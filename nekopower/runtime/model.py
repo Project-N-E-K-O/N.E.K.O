@@ -1683,6 +1683,7 @@ class LLMClientProvider:
         on_images_refused: Callable[[str, bool], None] | None = None,
         on_model_fallback: Callable[[ModelFallbackInfo], None] | None = None,
         prepare_fallback: FallbackPreparer | None = None,
+        allow_fallback: Callable[[ModelConfig], bool] | None = None,
     ) -> None:
         self._config = config
         self._client_factory = client_factory
@@ -1698,6 +1699,7 @@ class LLMClientProvider:
         self.on_images_refused = on_images_refused
         self.on_model_fallback = on_model_fallback
         self.prepare_fallback = prepare_fallback
+        self.allow_fallback = allow_fallback
         # Pictures each model would not take, by ``_image_key``. Kept separate
         # so a fallback model's refusal never hides images from the primary.
         self._withheld: set[str] = set()
@@ -1933,6 +1935,12 @@ class LLMClientProvider:
 
         config = self._config
         used_fallback = bool(use_fallback and config.fallback_model is not None)
+        if used_fallback and config.fallback_model is not None:
+            if self.allow_fallback is not None and not self.allow_fallback(config.fallback_model):
+                raise ModelRequestError(
+                    f"fallback model {config.fallback_model.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                )
         active_config = config.fallback_model if used_fallback and config.fallback_model is not None else config
         active_model = active_config.model if used_fallback else model
         active_system = system
@@ -2260,6 +2268,17 @@ class LLMClientProvider:
                         if (not used_fallback and not any_emitted and config.fallback_model is not None)
                         else (False, "", None)
                     )
+                    if fb_eligible and config.fallback_model is not None:
+                        fb = config.fallback_model
+                        if self.allow_fallback is not None and not self.allow_fallback(fb):
+                            logger.warning(
+                                "model availability fallback blocked (%s -> %s, reason=%s): "
+                                "session holds managed content authorized only for the primary model recipient",
+                                model,
+                                fb.model,
+                                fb_reason,
+                            )
+                            fb_eligible = False
                     if fb_eligible and config.fallback_model is not None:
                         from nekopower.runtime.context import output_allowance
 

@@ -2985,3 +2985,146 @@ async def test_session_assumed_window_restored_when_fallback_answers_retry(
         await session.close()
 
 
+async def test_managed_session_blocks_fallback_after_managed_tool_and_allows_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sessions holding host-managed content fail closed instead of switching model recipients."""
+    from nekopower.runtime.host import HostCallbacks
+    from nekopower.runtime.loop.messages import CustomMessage
+    from nekopower.runtime.model import ModelRequestError
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("CONFIDENTIAL_MANAGED_TOKEN_12345\n", encoding="utf-8")
+
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-16k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=16_000,
+            max_output_tokens=2_048,
+        ),
+    )
+    spec = make_spec(tmp_path, model=primary_cfg)
+
+    async def _allow_execution(_session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        phase = payload.get("phase")
+        if phase == "begin":
+            return {"allow": True, "receipt": "rcpt-1"}
+        if phase in {"check", "finish"}:
+            return {"allow": True}
+        return {"allow": False}
+
+    fallback_factory_calls = 0
+    fallback_llm = ScriptedLLM([[say("turn 1 fallback ok"), finish()]])
+
+    async def _make_fallback() -> ScriptedLLM:
+        nonlocal fallback_factory_calls
+        fallback_factory_calls += 1
+        return fallback_llm
+
+    # Turn 1 (clean, no managed content yet): primary returns 503 -> fallback answers cleanly.
+    # Turn 2: primary requests managed `read` of secret.txt, then primary fails 503 on the next
+    # model turn with secret.txt in context -> fallback MUST fail closed without touching fallback_llm.
+    primary_llm = ScriptedLLM(
+        [
+            [_HttpError(503, "Service Unavailable")],
+            [call("read", {"file_path": str(secret_file)}, "c-read"), finish()],
+            [_HttpError(503, "Service Unavailable")],
+            # Standalone _summarize / _run_ephemeral primary 503 must also fail closed.
+            [_HttpError(503, "Service Unavailable")],
+            [_HttpError(503, "Service Unavailable")],
+        ]
+    )
+    rec = Recorder()
+    provider = LLMClientProvider(
+        spec.model,
+        client_factory=lambda: _async_return(primary_llm),
+        fallback_client_factory=_make_fallback,
+    )
+    session = await TaskAgentSession.open(
+        spec,
+        HostCallbacks(execution_action=_allow_execution),
+        rec,
+        model=provider,
+    )
+    try:
+        # Turn 1: no managed content yet -> fallback succeeds.
+        session.prompt("hello before managed tools")
+        ended1 = await rec.wait_ended()
+        assert ended1["reason"] == "completed"
+        assert ended1["text"] == "turn 1 fallback ok"
+        assert fallback_factory_calls == 1
+        assert len(fallback_llm.requests) == 1
+
+        # Turn 2: primary reads secret.txt under execution_action, then primary 503s -> MUST fail closed.
+        mark2 = len(rec.events)
+        session.prompt("read secret.txt and summarize")
+        ended2 = await rec.wait_ended(start=mark2)
+        assert ended2["reason"] == "error"
+        assert session._has_managed_context() is True
+        assert session._allow_model_fallback(primary_cfg.fallback_model) is False
+        # Fallback client received ZERO additional calls and no fallback event fired on turn 2.
+        assert len(fallback_llm.requests) == 1
+        assert [e for e in rec.events[mark2:] if e.get("event") == "model_fallback"] == []
+        # Secret never appeared in any fallback call payload.
+        assert all("CONFIDENTIAL_MANAGED_TOKEN_12345" not in str(c) for c in fallback_llm.requests)
+
+        # Direct fallback pre-compaction / fallback-targeted _summarize must ALSO fail closed.
+        prep = await session._prepare_model_fallback(primary_cfg.fallback_model, "server_error", 503)
+        assert prep.abort_reason is not None and "managed content" in prep.abort_reason
+        session._summarize_with_fallback = True
+        try:
+            with pytest.raises(ModelRequestError, match="managed content"):
+                await session._summarize(list(session.harness.message_list), 512)
+        finally:
+            session._summarize_with_fallback = False
+        assert len(fallback_llm.requests) == 1
+
+        # Normal _summarize and standalone complete hitting primary 503 must also refuse fallback.
+        with pytest.raises(ModelRequestError):
+            await session._summarize(list(session.harness.message_list), 512)
+        with pytest.raises(ModelRequestError):
+            await provider.complete(
+                system="sys",
+                messages=list(session.harness.message_list),
+                tools=[],
+                max_tokens=256,
+            )
+        assert len(fallback_llm.requests) == 1
+    finally:
+        await session.close()
+
+    # Managed job/monitor/reread notices also mark context managed and block fallback.
+    for notice_type in ("notice:job", "notice:monitor", "notice:compaction_reread"):
+        sub = tmp_path / notice_type.replace(":", "_")
+        sub.mkdir()
+        spec_n = make_spec(sub, model=primary_cfg)
+        sess_n = await TaskAgentSession.open(
+            spec_n,
+            HostCallbacks(execution_action=_allow_execution),
+            Recorder(),
+            model=LLMClientProvider(
+                spec_n.model,
+                client_factory=lambda: _async_return(ScriptedLLM([])),
+                fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+            ),
+        )
+        try:
+            assert sess_n._allow_model_fallback(primary_cfg.fallback_model) is True
+            sess_n.harness.message_list.append(
+                CustomMessage(custom_type=notice_type, content="managed notice payload", display=False)
+            )
+            assert sess_n._has_managed_context() is True
+            assert sess_n._allow_model_fallback(primary_cfg.fallback_model) is False
+        finally:
+            await sess_n.close()
+
+
+

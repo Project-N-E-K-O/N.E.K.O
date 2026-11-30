@@ -636,6 +636,7 @@ class TaskAgentSession(SessionInbox):
             self._model.on_images_refused = self._images_refused
             self._model.on_model_fallback = self._on_model_fallback
             self._model.prepare_fallback = self._prepare_model_fallback
+            self._model.allow_fallback = self._allow_model_fallback
         self._summarize_with_fallback = False
         self._readable_roots: tuple[Path, ...] = ()
         self._withheld_tools: frozenset[str] = frozenset()
@@ -1346,6 +1347,17 @@ class TaskAgentSession(SessionInbox):
         from config.nekopower_settings import TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO
 
         del reason, status_code
+        if not self._allow_model_fallback(fallback):
+            return FallbackPreparation(
+                messages=(),
+                system=self._system,
+                tools=self._wire_tools,
+                max_tokens=None,
+                abort_reason=(
+                    f"fallback model {fallback.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                ),
+            )
         primary = self.spec.model
         window_shrunk = fallback.context_window < primary.context_window
         precompact_limit = int(fallback.context_window * TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
@@ -3247,22 +3259,63 @@ class TaskAgentSession(SessionInbox):
                     break
             raise
 
+    _MANAGED_CONTEXT_NOTICE_TYPES = frozenset(
+        {"notice:job", "notice:monitor", "notice:compaction_reread"}
+    )
+
     def _has_managed_context(self) -> bool:
         """Whether this session may hold content from host-managed tools.
 
-        Managed tool outputs (and any subsequent assistant quotes or compaction
-        summaries) are authorized only for this session's model recipient and
-        must never be forwarded verbatim to the independent memory-tier
-        goal stop evaluator.
+        Managed tool outputs (and any subsequent assistant quotes, job/monitor
+        notices, post-compaction file rereads, or compaction summaries) are
+        authorized only for this session's primary model recipient and must
+        never be forwarded verbatim to another model (such as the independent
+        memory-tier goal stop evaluator or an availability fallback model on a
+        different recipient).
         """
-        if not self._managed_tools:
+        from nekopower.runtime.execution import EXECUTION_TOOLS
+
+        managed_tools = getattr(self, "_managed_tools", frozenset())
+        has_managed_host = bool(managed_tools) or "execution_action" in self._host.capabilities
+        if not has_managed_host:
             return False
-        if self._compactions > 0 or any(row.kind == "summary" for row in self.transcript.rows()):
+        harness = getattr(self, "harness", None)
+        transcript = getattr(self, "transcript", None)
+        if harness is None or transcript is None:
+            # Fail closed if inspected before session initialization finishes.
+            return True
+        managed_names = managed_tools | EXECUTION_TOOLS
+        if self._compactions > 0 or any(row.kind == "summary" for row in transcript.rows()):
+            return True
+
+        def _is_managed_message(msg: AgentMessage) -> bool:
+            if isinstance(msg, ToolResultMessage) and msg.tool_name in managed_names:
+                return True
+            return isinstance(msg, CustomMessage) and msg.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES
+
+        if any(_is_managed_message(m) for m in harness.message_list):
             return True
         return any(
-            isinstance(m, ToolResultMessage) and m.tool_name in self._managed_tools
-            for m in self.harness.message_list
+            row.kind == "message" and row.message is not None and _is_managed_message(row.message)
+            for row in transcript.rows()
         )
+
+    def _allow_model_fallback(self, fallback: protocol.ModelConfig) -> bool:
+        """Fail closed before switching model recipients when managed content is present.
+
+        Host ``execution_action`` / ``managed_delivery`` grants bind content
+        disclosure to the primary model recipient ``(base_url, model)``. Once
+        managed content is in context, switching to a different model recipient
+        without re-authorization is refused.
+        """
+        primary = self.spec.model
+        if (fallback.provider_type, fallback.base_url, fallback.model) == (
+            primary.provider_type,
+            primary.base_url,
+            primary.model,
+        ):
+            return True
+        return not self._has_managed_context()
 
     def _goal_evidence_excerpt(self) -> str:
         """Build a compact tail excerpt of recent assistant/tool messages for Goal Stop evaluation."""
