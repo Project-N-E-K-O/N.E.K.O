@@ -104,7 +104,7 @@
 
       <!-- It works in a git worktree of its own, or left what it changed there for the user. -->
       <TreeActions v-if="selected.tree" :key="selected.tree.id" :tree="selected.tree" :title="selected.commission?.title" @changed="treeChanged" />
-      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">{{ treeSaid.said }}</p>
+      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">{{ treeSaid.said }}<a v-if="treeSaid.prUrl" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a></p>
 
       <!-- Whether another is to do what waits for it, busy with something else: drawn under it, not there yet. -->
       <div v-if="besides.length" class="besides">
@@ -317,7 +317,7 @@ rememberAsks()
 // familiar's: shown with that one only (the answer may come back after another was chosen).
 const answered = ref<{ id: string; said: string } | null>(null)
 // What came of the last thing done to its worktree: said after the worktree is gone from its card as well.
-const treeSaid = ref({ tree: '', said: '' })
+const treeSaid = ref({ tree: '', said: '', prUrl: '' })
 const busy = ref('')
 const sentence = ref('')
 const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
@@ -784,8 +784,8 @@ async function saveCard() {
   if (mine()) editing.value = false
 }
 
-function treeChanged(tree: string, said: string) {
-  treeSaid.value = { tree, said }
+function treeChanged(tree: string, said: string, prUrl = '') {
+  treeSaid.value = { tree, said, prUrl }
   void load()
 }
 
@@ -819,7 +819,7 @@ watch(() => props.selectedId, () => {
   mergeError.value = ''
   note.value = carried.id === props.selectedId ? carried.said : ''
   carried = { id: '', said: '' }
-  treeSaid.value = { tree: '', said: '' }
+  treeSaid.value = { tree: '', said: '', prUrl: '' }
   sentence.value = ''
   sideAnswer.value = null
   view.value = startingView()
@@ -863,4 +863,5 @@ onBeforeUnmount(() => {
 .besides { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .grow { flex: 1; }
 .block { margin-bottom: 12px; }
+.pr-link { margin-left: 6px; color: var(--el-color-primary); word-break: break-all; }
 </style>

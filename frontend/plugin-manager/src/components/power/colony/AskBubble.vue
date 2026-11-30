@@ -25,7 +25,7 @@
           :disabled="held" :data-option="option.label" @click="give({ selected: { [quickQuestion.id]: [option.label] }, text: reply })"
         >{{ option.label }}</button>
       </template>
-      <button v-if="shape !== 'permission' && !typing" type="button" class="pick plain" data-testid="bubble-say" @click="typing = true">{{ t('power.colony.say') }}</button>
+      <button v-if="shape !== 'permission' && !isPlanApproval && !typing" type="button" class="pick plain" data-testid="bubble-say" @click="typing = true">{{ t('power.colony.say') }}</button>
       <button type="button" class="pick plain" data-testid="bubble-more" @click="emit('more')">{{ t('power.colony.more') }}</button>
     </div>
     <form v-if="typing" class="say" @submit.prevent="send">
@@ -68,9 +68,11 @@ const box = ref<HTMLInputElement | null>(null)
 const shape = computed(() => askShape(props.ask))
 // Where it can only be answered in words, the line to type them in is there from the start.
 const typing = ref(shape.value === 'words')
+const isPlanApproval = computed(() => Boolean(props.ask.plan_approval) || (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim().length > 0))
 const quickChoices = computed(() => QUICK_CHOICES.filter(option => props.ask.options?.includes(option)))
 /** The one question that is answered by picking one of a few options; null where there is more to it. */
 const quickQuestion = computed(() => {
+  if (isPlanApproval.value) return null
   const questions = askQuestions(props.ask)
   const only = questions.length === 1 ? questions[0] : null
   return only && !only.multi && only.options.length && only.options.length <= QUICK_OPTIONS ? only : null

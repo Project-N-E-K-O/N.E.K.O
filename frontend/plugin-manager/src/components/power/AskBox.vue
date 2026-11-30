@@ -4,8 +4,8 @@
     <!-- Its questions, each with what it offers to pick from; anything else it asks, as lines. -->
     <template v-if="shape === 'questions'">
       <div v-for="(item, index) in questions" :key="item.id" class="question" :data-question="item.id">
-        <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${item.text}` : item.text }}</p>
-        <div v-if="item.options.length" class="options" role="group" :aria-label="item.text">
+        <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item.text)}` : questionText(item.text) }}</p>
+        <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item.text)">
           <button
             v-for="option in item.options" :key="option.label" type="button" class="option"
             :class="{ on: isPicked(item, option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.label)"
@@ -20,8 +20,8 @@
     <p v-for="(line, index) in shape === 'questions' ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
     <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon class="warning" data-testid="ask-warning" />
 
-    <!-- Full plan preview for plan-mode approvals, collapsed by default when long or expanded on demand. -->
-    <details v-if="planText" class="plan-preview" data-testid="ask-plan-preview" open>
+    <!-- Full plan preview for plan-mode approvals: expanded by default so the full plan is visible before approval. -->
+    <details v-if="planText" class="plan-preview" data-testid="ask-plan-preview" :open="planOpen" @toggle="onPlanToggle">
       <summary class="plan-head">
         <span>{{ t('power.ask.planPreview') }}</span>
         <span v-if="planPath" class="muted plan-path">{{ planPath }}</span>
@@ -117,16 +117,29 @@ function holdBack(ms: number) {
 // Drawn anew for a commission that showed another question a moment ago: held back as well, and
 // for what is left of that moment where it is this one that was taken away and is drawn again.
 holdBack(tookPlace(props.place, props.ask.id))
-const held = computed(() => props.busy !== '' || settling.value)
+const planOpen = ref(true)
+const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
+const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
+const planSummary = computed(() => (typeof props.ask.plan_summary === 'string' ? props.ask.plan_summary.trim() : ''))
+const planBlocked = computed(() => Boolean(planText.value) && !planOpen.value)
+const held = computed(() => props.busy !== '' || settling.value || planBlocked.value)
 const copied = ref(false)
 const copiedPlan = ref(false)
 const wholeText = ref<HTMLElement | null>(null)
 const planTextEl = ref<HTMLElement | null>(null)
 
+function onPlanToggle(event: Event) {
+  planOpen.value = Boolean((event.target as HTMLDetailsElement | null)?.open)
+}
+function questionText(raw: string): string {
+  if (planText.value && planSummary.value && raw === `${planSummary.value}\n\n${planText.value.trim()}`) {
+    return planSummary.value
+  }
+  return raw
+}
+
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
-const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
-const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
 const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
@@ -208,6 +221,7 @@ watch(() => props.ask.id, () => {
   picked.value = {}
   copied.value = false
   copiedPlan.value = false
+  planOpen.value = true
   holdBack(tookPlace(props.place, props.ask.id, true))
 })
 onBeforeUnmount(() => { if (settled) clearTimeout(settled) })

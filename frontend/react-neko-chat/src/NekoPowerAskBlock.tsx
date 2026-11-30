@@ -130,6 +130,7 @@ export function askView(question: Record<string, unknown>) {
     needsWhole: shape === 'permission' && (lineCut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.includes('\n')))),
     planText: text(question.plan_text),
     planPath: text(question.plan_path),
+    planSummary: text(question.plan_summary),
     options,
     questions,
     quick: questions.length === 1 && !questions[0].multi,
@@ -172,9 +173,11 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   // nothing from then on.
   const composing = useRef(false);
   useEffect(() => { composing.current = false; }, [block.state]);
+  const open = block.state === 'pending' || block.state === 'sending';
   const [wholeOpen, setWholeOpen] = useState(false);
-  const [planOpen, setPlanOpen] = useState(false);
-  useEffect(() => { setPlanOpen(false); }, [draftKey]);
+  // Keep plan text visible by default on pending approvals so a misleading summary cannot hide edits.
+  const [planOpen, setPlanOpen] = useState(open);
+  useEffect(() => { setPlanOpen(open); }, [draftKey, open]);
   const [settling, setSettling] = useState(settle);
   useEffect(() => {
     if (!settle) return;
@@ -182,8 +185,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
     return () => clearTimeout(timer);
   }, [settle]);
 
-  const open = block.state === 'pending' || block.state === 'sending';
-  const held = !interactive || block.state !== 'pending' || settling;
+  const planBlocked = open && Boolean(view.planText) && !planOpen;
+  const held = !interactive || block.state !== 'pending' || settling || planBlocked;
+  const displayQuestionText = (raw: string) => {
+    if (view.planText && view.planSummary && raw === `${view.planSummary}\n\n${view.planText.trim()}`) {
+      return view.planSummary;
+    }
+    return raw;
+  };
   const somePicked = Object.values(picked).some(labels => labels.length);
   const give = (given: Record<string, unknown>) => {
     if (held) return;
@@ -231,26 +240,29 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
       </header>
 
       {/* Its questions each on a line, with what they offer where they offer something; else one line. */}
-      {view.questions.length ? view.questions.map((item, index) => (
-        <div key={item.id} className="nekopower-ask-question" data-question={item.id}>
-          <p className="nekopower-ask-line">{view.questions.length > 1 ? `${index + 1}. ${item.text}` : item.text}</p>
-          {item.options.length && open ? (
-            <div className="nekopower-ask-options" role="group" aria-label={item.text}>
-              {item.options.map(option => {
-                const on = (picked[item.id] ?? []).includes(option.label);
-                return (
-                  <button key={option.label} type="button" className={`nekopower-ask-option${on ? ' is-on' : ''}`}
-                    aria-pressed={view.quick ? undefined : on} disabled={held} data-option={option.label}
-                    {...hit(`option:${item.id}:${option.label}`)} onClick={() => pick(item, option.label)}>
-                    <b>{option.label}</b>
-                    {option.description && !compact ? <span>{option.description}</span> : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      )) : (
+      {view.questions.length ? view.questions.map((item, index) => {
+        const shownText = displayQuestionText(item.text);
+        return (
+          <div key={item.id} className="nekopower-ask-question" data-question={item.id}>
+            <p className="nekopower-ask-line">{view.questions.length > 1 ? `${index + 1}. ${shownText}` : shownText}</p>
+            {item.options.length && open ? (
+              <div className="nekopower-ask-options" role="group" aria-label={shownText}>
+                {item.options.map(option => {
+                  const on = (picked[item.id] ?? []).includes(option.label);
+                  return (
+                    <button key={option.label} type="button" className={`nekopower-ask-option${on ? ' is-on' : ''}`}
+                      aria-pressed={view.quick ? undefined : on} disabled={held} data-option={option.label}
+                      {...hit(`option:${item.id}:${option.label}`)} onClick={() => pick(item, option.label)}>
+                      <b>{option.label}</b>
+                      {option.description && !compact ? <span>{option.description}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        );
+      }) : (
         <>
           {/* What an approval is asked for is drawn whole where nothing here opens all of it. */}
           <p className={`nekopower-ask-line${view.shape === 'permission' && !(needsWhole && view.whole) ? ' nekopower-ask-line-whole' : ''}`}>{view.line}</p>

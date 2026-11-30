@@ -465,25 +465,34 @@ describe('the question above the composer of the compact chat', () => {
     expect(view.container.querySelector('#compact-nekopower-ask-prompt')).toBeNull();
   });
 
-  it('toggles plan_text and renders plan_path on plan-approval cards in both card and bubble modes', () => {
+  it('shows full plan_text by default before approval and disables options when collapsed', () => {
     const planAsk = {
       kind: 'questions',
       id: 'q-plan',
+      plan_approval: true,
       plan_path: 'plans/refactor.md',
+      plan_summary: 'Approve this plan?',
       plan_text: '# Refactor Plan\n1. Split module\n2. Add tests',
-      questions: [{ id: '0', question: 'Approve this plan?', options: ['Approve', 'Cancel'] }],
+      questions: [{ id: '0', question: 'Approve this plan?\n\n# Refactor Plan\n1. Split module\n2. Add tests', options: ['Approve', 'Cancel'] }],
     };
     for (const presentation of ['card', 'bubble'] as const) {
       const shown = show(ask(planAsk), presentation);
       expect(shown.at('[data-ask-plan-path]').textContent).toBe('plans/refactor.md');
+      // Pending plan approval shows complete plan text immediately by default.
+      expect(shown.at('[data-ask-plan-text]').textContent).toContain('# Refactor Plan');
+      expect((shown.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(false);
+      // Collapsing hides plan text and blocks approval buttons until expanded again.
+      fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
       expect(shown.at('[data-ask-plan-text]')).toBeNull();
+      expect((shown.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
       fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
       expect(shown.at('[data-ask-plan-text]').textContent).toContain('# Refactor Plan');
-      fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
-      expect(shown.at('[data-ask-plan-text]')).toBeNull();
+      expect((shown.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(false);
       shown.unmount();
     }
+    // Answered historical cards collapse plan_text by default while remaining inspectable on toggle.
     const answered = show(ask(planAsk, { state: 'answered', answer: 'Approve' }));
+    expect(answered.at('[data-ask-plan-text]')).toBeNull();
     fireEvent.click(answered.at('[data-ask-plan="toggle"]'));
     expect(answered.at('[data-ask-plan-text]').textContent).toContain('Split module');
     answered.unmount();

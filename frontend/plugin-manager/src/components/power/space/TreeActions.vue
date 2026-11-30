@@ -84,7 +84,7 @@ import { describeConsoleError } from '../powerFormat'
  */
 const props = defineProps<{ tree: BoardTree | Worktree; title?: string }>()
 // What came of it is passed on as well: once it is merged or let go, this one is not shown any more.
-const emit = defineEmits<{ changed: [tree: string, said: string] }>()
+const emit = defineEmits<{ changed: [tree: string, said: string, prUrl?: string] }>()
 const { t, te } = useI18n()
 const busy = ref('')
 const note = ref('')
@@ -180,7 +180,8 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
     else note.value = said
   }
   // Gone, taken in hand elsewhere, at work again: what is shown is not how it stands.
-  emit('changed', tree.id, same ? said : '')
+  if (same && !failed && prUrl.value) emit('changed', tree.id, said, prUrl.value)
+  else emit('changed', tree.id, same ? said : '')
   busy.value = ''
 }
 

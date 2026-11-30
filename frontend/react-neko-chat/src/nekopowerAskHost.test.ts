@@ -1250,22 +1250,30 @@ describe('the cards of the chat window', () => {
     expect(messages.map(message => message.id)).toEqual(['nekopower-ask-c1-q2', 'nekopower-ask-c3-q6']);
   });
 
-  it('renders toggleable plan_text and plan_path inside HUD ask cards', () => {
+  it('shows full plan_text by default inside HUD ask cards and blocks approval when collapsed', () => {
     const planAsk = {
       kind: 'questions',
       id: 'q-plan-hud',
+      plan_approval: true,
       plan_path: 'plans/hud.md',
+      plan_summary: 'Go ahead?',
       plan_text: 'Step 1: verify\nStep 2: land',
-      questions: [{ id: '0', question: 'Go ahead?', options: ['Approve', 'Cancel'] }],
+      questions: [{ id: '0', question: 'Go ahead?\n\nStep 1: verify\nStep 2: land', options: ['Approve', 'Cancel'] }],
     };
     const box = asks.render({ taskId: 'c-plan', question: planAsk });
     document.body.append(box);
     expect(box.querySelector('.task-ask-plan-path')?.textContent).toBe('plans/hud.md');
     const pre = box.querySelector('.task-ask-plan') as HTMLElement;
-    expect(pre.style.display).toBe('none');
-    press(box.querySelector('[data-ask-plan="toggle"]'));
+    const approveBtn = box.querySelector('[data-option="Approve"]') as HTMLButtonElement;
     expect(pre.style.display).toBe('block');
     expect(pre.textContent).toContain('Step 1: verify');
+    expect(approveBtn.disabled).toBe(false);
+    press(box.querySelector('[data-ask-plan="toggle"]'));
+    expect(pre.style.display).toBe('none');
+    expect(approveBtn.disabled).toBe(true);
+    press(box.querySelector('[data-ask-plan="toggle"]'));
+    expect(pre.style.display).toBe('block');
+    expect(approveBtn.disabled).toBe(false);
   });
 
   it('rehydrates restored ask cards across window handoffs without dropping clicks or duplicating', async () => {

@@ -133,7 +133,7 @@ const emit = defineEmits<{
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
   /** Emitted whenever user drags, nudges, or tidies this territory so the host can persist coordinates. */
-  layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[], cleared: boolean]
+  layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[], cleared: boolean, changedIds: string[]]
 }>()
 const { t, te } = useI18n()
 
@@ -317,14 +317,15 @@ function drop(event: PointerEvent) {
       // Back to where it stood, put there by the user or not: the user may still say no.
       if (from) placed[id] = from
       else delete placed[id]
+      keepSpots(props.territory.key, { ...placed }, props.territory.members.map(member => member.id))
       emit('dismiss')
     } else {
       // Dropped outside the territory, it stands at its edge.
       placed[id] = intoTerritory(placed[id] ?? home(id))
       delete stroll[id]
       userEditedIds.add(id)
+      keep(false, [id])
     }
-    keep()
   }
   letGo()
 }
@@ -334,7 +335,8 @@ function cancel(event?: PointerEvent) {
   if (!id || (event && event.pointerId !== pointer)) return
   if (moved) {
     if (deferredHeldHostPos && deferredHeldHostPos.id === id && !userEditedIds.has(id)) {
-      placed[id] = deferredHeldHostPos.spot
+      if (deferredHeldHostPos.spot === null) delete placed[id]
+      else placed[id] = deferredHeldHostPos.spot
       deferredHeldHostPos = null
     } else if (from) {
       placed[id] = from
@@ -342,12 +344,14 @@ function cancel(event?: PointerEvent) {
       delete placed[id]
     }
     // Where another one was put with the keys meanwhile was kept with where this one was
-    // dragged to: kept again, without that.
-    keep(false)
+    // dragged to: refresh localStorage without treating the cancelled drag as a host edit.
+    keepSpots(props.territory.key, { ...placed }, props.territory.members.map(member => member.id))
+    pendingCacheSync = false
   }
   letGo()
 }
-let deferredHeldHostPos: { id: string; spot: Spot } | null = null
+let deferredHeldHostPos: { id: string; spot: Spot | null } | null = null
+let pendingCacheSync = false
 
 function letGo() {
   const releasedId = held.value
@@ -359,12 +363,18 @@ function letGo() {
   held.value = ''
   start = null
   pointer = null
+  let syncCache = pendingCacheSync
   if (deferredHeldHostPos && deferredHeldHostPos.id === releasedId && !userEditedIds.has(releasedId)) {
-    placed[releasedId] = deferredHeldHostPos.spot
+    if (deferredHeldHostPos.spot === null) delete placed[releasedId]
+    else placed[releasedId] = deferredHeldHostPos.spot
+    syncCache = true
+  }
+  deferredHeldHostPos = null
+  if (syncCache) {
+    pendingCacheSync = false
     const present = props.territory.members.map(member => member.id)
     keepSpots(props.territory.key, { ...placed }, present)
   }
-  deferredHeldHostPos = null
 }
 function clicked(id: string, event: MouseEvent) {
   // The click that ends a drag opens nothing.
@@ -387,29 +397,40 @@ function nudge(id: string, event: KeyboardEvent) {
   placed[id] = intoTerritory({ x: from.x + step.x, y: from.y + step.y })
   delete stroll[id]
   userEditedIds.add(id)
-  keep()
+  keep(false, [id])
 }
 
 // Members moved or tidied by the user during this mount: never overwritten by a later host GET.
 const userEditedIds = new Set<string>()
 
-function keep(cleared = false) {
+function keep(cleared = false, changedIds?: string[]) {
   const present = props.territory.members.map(member => member.id)
   const snapshot = { ...placed }
   keepSpots(props.territory.key, snapshot, present)
-  emit('layoutChanged', props.territory.key, snapshot, present, cleared)
+  emit('layoutChanged', props.territory.key, snapshot, present, cleared, changedIds ?? (cleared ? present : Object.keys(snapshot)))
 }
 
 function applySaved(key: string) {
-  const local = keptSpots(key)
-  const host = props.hostPositions ?? {}
+  const editedSpots: Record<string, Spot | null> = {}
+  for (const id of userEditedIds) editedSpots[id] = placed[id] ?? null
   for (const id of Object.keys(placed)) delete placed[id]
-  Object.assign(placed, local)
-  // Authoritative host positions override stale pre-load localStorage entries except for local session edits.
-  for (const [id, spot] of Object.entries(host)) {
-    if (!userEditedIds.has(id) && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
-      placed[id] = intoTerritory(spot)
+  if (props.hostPositions === undefined) {
+    Object.assign(placed, keptSpots(key))
+  } else {
+    // Authoritative host layout is loaded: populate from host response, dropping stale localStorage entries.
+    for (const [id, spot] of Object.entries(props.hostPositions)) {
+      if (!userEditedIds.has(id) && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+        placed[id] = intoTerritory(spot)
+      }
     }
+  }
+  for (const [id, spot] of Object.entries(editedSpots)) {
+    if (spot) placed[id] = spot
+    else delete placed[id]
+  }
+  if (props.hostPositions !== undefined) {
+    const present = props.territory.members.map(member => member.id)
+    keepSpots(key, { ...placed }, present)
   }
 }
 
@@ -432,7 +453,7 @@ watch(() => props.territory.key, key => {
   applySaved(key)
 }, { immediate: true })
 watch(() => props.hostPositions, host => {
-  if (!host) return
+  if (host === undefined) return
   const present = props.territory.members.map(member => member.id)
   let changed = false
   for (const [id, spot] of Object.entries(host)) {
@@ -447,13 +468,33 @@ watch(() => props.hostPositions, host => {
     placed[id] = clamped
     changed = true
   }
-  if (changed && !held.value) keepSpots(props.territory.key, { ...placed }, present)
+  // Reconcile removals (e.g. tidied on another device): clear cached positions absent from authoritative host layout.
+  for (const id of Object.keys(placed)) {
+    if (userEditedIds.has(id)) continue
+    const hostSpot = host[id]
+    if (hostSpot && Number.isFinite(hostSpot.x) && Number.isFinite(hostSpot.y)) continue
+    if (held.value === id) {
+      deferredHeldHostPos = { id, spot: null }
+      continue
+    }
+    delete placed[id]
+    changed = true
+  }
+  if (changed) {
+    if (!held.value) {
+      keepSpots(props.territory.key, { ...placed }, present)
+      pendingCacheSync = false
+    } else {
+      pendingCacheSync = true
+    }
+  }
 })
 watch(() => props.tidy, () => {
-  for (const member of props.territory.members) userEditedIds.add(member.id)
+  const present = props.territory.members.map(member => member.id)
+  for (const id of present) userEditedIds.add(id)
   for (const id of Object.keys(placed)) delete placed[id]
   for (const id of Object.keys(stroll)) delete stroll[id]
-  keep(true)
+  keep(true, present)
 })
 
 // How wide the territory is drawn, kept up with the page: 0 until it is known.

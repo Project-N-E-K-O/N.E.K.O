@@ -42,7 +42,7 @@
           :tidy="tidy"
           :answering="answering"
           :failed="failed"
-          :host-positions="hostPositions"
+          :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           @open="open(land, $event)"
           @answer="answerAbove"
           @ask="asking = $event"
@@ -106,6 +106,7 @@ import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
+import { readPendingHostEdits, writePendingHostEdits } from './layout'
 import type { Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { useBoard } from './useBoard'
@@ -367,10 +368,18 @@ async function part() {
 let mounted = true
 let hostLayoutLoading = false
 let layoutSaveChain: Promise<unknown> = Promise.resolve()
+let pendingEditRev = 0
 const hostLayoutLoaded = ref(false)
 const hostLayoutDirty = ref(false)
-// Tracks user edits (Spot = moved, null = cleared by tidy) made before initial GET resolves.
-const pendingHostEdits = new Map<string, Spot | null>()
+// Tracks uncommitted user edits (Spot = moved, null = cleared by tidy), persisted across page leaves
+// until a host PUT carrying them succeeds.
+const pendingHostEdits = new Map<string, Spot | null>(Object.entries(readPendingHostEdits()))
+
+function persistPendingHostEdits() {
+  const record: Record<string, Spot | null> = {}
+  for (const [id, spot] of pendingHostEdits.entries()) record[id] = spot
+  writePendingHostEdits(record)
+}
 
 function flushHostLayoutSave(options: { silent?: boolean } = {}) {
   if (layoutSaveTimer) {
@@ -384,10 +393,34 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
     for (const [id, spot] of Object.entries(hostPositions.value)) {
       payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
     }
+    const savedRev = pendingEditRev
+    const savedEdits = new Map(pendingHostEdits)
     hostLayoutDirty.value = false
     // Serialize PUT calls so earlier snapshots never overwrite newer drags on disk.
     layoutSaveChain = layoutSaveChain
       .then(() => saveColonyLayout(payload))
+      .then(() => {
+        if (mounted) {
+          if (savedRev === pendingEditRev) {
+            pendingHostEdits.clear()
+            writePendingHostEdits({})
+          }
+        } else if (savedEdits.size > 0) {
+          const stored = readPendingHostEdits()
+          let changed = false
+          for (const [id, sent] of savedEdits.entries()) {
+            const cur = stored[id]
+            const same = sent === null
+              ? cur === null
+              : Boolean(cur && cur.x === sent.x && cur.y === sent.y)
+            if (same) {
+              delete stored[id]
+              changed = true
+            }
+          }
+          if (changed) writePendingHostEdits(stored)
+        }
+      })
       .catch((failure) => {
         if (!mounted) return
         hostLayoutDirty.value = true
@@ -439,7 +472,6 @@ async function loadHostLayout() {
       if (spot === null) delete parsed[id]
       else parsed[id] = spot
     }
-    pendingHostEdits.clear()
     hostPositions.value = parsed
     hostLayoutLoaded.value = true
     if (hadPending) scheduleHostLayoutSave()
@@ -451,21 +483,40 @@ async function loadHostLayout() {
   }
 }
 
-function onLayoutChanged(_territory: string, spots: Record<string, Spot>, present: string[], cleared = false) {
+function onLayoutChanged(
+  _territory: string,
+  spots: Record<string, Spot>,
+  present: string[],
+  cleared = false,
+  changedIds?: string[],
+) {
   const next: Record<string, Spot> = { ...hostPositions.value }
+  const targetIds = changedIds ?? (cleared ? present : Object.keys(spots))
+  let touched = false
   if (cleared) {
     for (const id of present) {
       delete next[id]
-      if (!hostLayoutLoaded.value) pendingHostEdits.set(id, null)
+      pendingHostEdits.set(id, null)
+      touched = true
     }
   }
-  for (const [id, spot] of Object.entries(spots)) {
-    if (present.includes(id)) {
+  for (const id of targetIds) {
+    if (!present.includes(id)) continue
+    const spot = spots[id]
+    if (spot) {
       const copy = { x: spot.x, y: spot.y }
       next[id] = copy
-      if (!hostLayoutLoaded.value) pendingHostEdits.set(id, copy)
+      pendingHostEdits.set(id, copy)
+      touched = true
+    } else if (cleared) {
+      delete next[id]
+      pendingHostEdits.set(id, null)
+      touched = true
     }
   }
+  if (!touched) return
+  pendingEditRev += 1
+  persistPendingHostEdits()
   hostPositions.value = next
   scheduleHostLayoutSave()
 }

@@ -1560,14 +1560,6 @@ class MessagingMixin:
             return {"message": f'Created scheduled task "{job.name}" (id={job.id}, schedule={job.schedule!r}{nxt}).'}
         if op == "update":
             update_kwargs = dict(changes)
-            if "no_expiry" in update_kwargs:
-                from config.nekopower_settings import CRON_DEFAULT_EXPIRES_SECONDS
-
-                no_expiry_val = bool(update_kwargs.pop("no_expiry"))
-                eff_recurring = bool(update_kwargs.get("recurring", existing.recurring))
-                update_kwargs["expires_at"] = (
-                    None if (no_expiry_val or not eff_recurring) else (time.time() + CRON_DEFAULT_EXPIRES_SECONDS)
-                )
             try:
                 updated = await self._cron.update_job(target_job_id, **update_kwargs)
             except (CronExpressionError, ValueError) as exc:

@@ -24,6 +24,8 @@ const api = vi.hoisted(() => ({
   confirmSpaceEntry: vi.fn(),
   unremoveSpaceNote: vi.fn(),
   landWorktree: vi.fn(),
+  listWorktrees: vi.fn(),
+  getLanding: vi.fn(),
   discardWorktree: vi.fn(),
   keepWorktree: vi.fn(),
   openWorktree: vi.fn(),
@@ -47,6 +49,7 @@ const api = vi.hoisted(() => ({
 vi.mock('@/api/console', () => api)
 
 import AskBox from './AskBox.vue'
+import AskBubble from './colony/AskBubble.vue'
 import BuiltinTab from './BuiltinTab.vue'
 import ColonyFigure from './colony/ColonyFigure.vue'
 import ColonyTerritory from './colony/ColonyTerritory.vue'
@@ -54,6 +57,7 @@ import FamiliarColony from './colony/FamiliarColony.vue'
 import CronTab from './CronTab.vue'
 import RoleModelsTab from './RoleModelsTab.vue'
 import NotesPane from './space/NotesPane.vue'
+import ProjectTrees from './space/ProjectTrees.vue'
 import TreeActions from './space/TreeActions.vue'
 import UsagePane from './space/UsagePane.vue'
 
@@ -85,6 +89,7 @@ function mountComp(component: any, props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  localStorage.clear()
   api.listProjects.mockResolvedValue({ projects: [{ name: 'Demo', status: 'active' }] })
 })
 
@@ -502,5 +507,212 @@ describe('NekoPower console gaps UI', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('BuiltinTab does not let slow background polls cancel each other', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveSlowPoll!: (value: unknown) => void
+      api.getSwitches.mockResolvedValue({
+        switches: { enabled: true, flags: { browser_use_enabled: true }, gate: { ready: true }, capabilities: {}, model_images: { sees: true } },
+      })
+      api.getBrowser
+        .mockResolvedValueOnce({
+          settings: { mode: 'own', executable: '', headless: false },
+          browsers: [{ kind: 'chrome', name: 'Chrome', executable: '/chrome' }],
+          fallback_available: false,
+          status: { open: false, connected: false, owned: false, attached: false, mode: null, pages: 0 },
+        })
+        .mockImplementationOnce(() => new Promise(resolve => { resolveSlowPoll = resolve }))
+
+      const root = mountComp(BuiltinTab, { active: true })
+      await flush()
+      expect(api.getBrowser).toHaveBeenCalledTimes(1)
+
+      // First poll starts at 5s; second tick at 10s must skip while first is still in flight.
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(api.getBrowser).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(api.getBrowser).toHaveBeenCalledTimes(2)
+
+      // Slow poll resolves after 10s and still updates the UI instead of being discarded.
+      resolveSlowPoll({
+        settings: { mode: 'own', executable: '', headless: false },
+        browsers: [{ kind: 'chrome', name: 'Chrome', executable: '/chrome' }],
+        fallback_available: false,
+        status: { open: true, connected: true, owned: true, attached: false, mode: 'own', pages: 1 },
+      })
+      await flush()
+      expect(root.querySelector('[data-testid="browser-close-btn"]')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ColonyTerritory reconciles removed host positions on authoritative empty layout while keeping local edits', async () => {
+    localStorage.setItem('neko-power-colony-spots', JSON.stringify({
+      Demo: { a: { x: 0.25, y: 0.25 }, b: { x: 0.75, y: 0.75 } },
+    }))
+    const territory = {
+      key: 'Demo',
+      name: 'Demo',
+      members: [
+        { id: 'a', name: 'A', avatar: 'general', look: 'idle', leader: false, doing: '', state: 'idle' },
+        { id: 'b', name: 'B', avatar: 'worker', look: 'idle', leader: false, doing: '', state: 'idle' },
+      ],
+    }
+    const emissions: Array<{ spots: Record<string, { x: number; y: number }>; changedIds: string[] }> = []
+    const { reactive } = await import('vue')
+    const reactiveHost = reactive<{ value: Record<string, { x: number; y: number }> | undefined }>({ value: undefined })
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    mounted = createApp({
+      components: { ColonyTerritory },
+      setup() {
+        return {
+          territory,
+          hostPositions: reactiveHost,
+          onLayoutChanged: (_k: string, spots: Record<string, { x: number; y: number }>, _p: string[], _c: boolean, changedIds: string[]) => {
+            emissions.push({ spots, changedIds })
+          },
+        }
+      },
+      template: '<ColonyTerritory :territory="territory" :host-positions="hostPositions.value" @layout-changed="onLayoutChanged" />',
+    })
+    mounted.use(ElementPlus).use(i18n).mount(host)
+    await flush()
+
+    // Authoritative empty host response (tidied on another device) clears cached positions for untouched members.
+    reactiveHost.value = {}
+    await flush()
+
+    const catA = host.querySelector('[data-cat="a"]') as HTMLElement
+    catA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flush()
+    expect(emissions.length).toBe(1)
+    expect(emissions[0].changedIds).toEqual(['a'])
+    expect(emissions[0].spots.b).toBeUndefined()
+  })
+
+  it('FamiliarColony persists pre-GET layout edits across unmount and submits them on next GET', async () => {
+    vi.useFakeTimers()
+    try {
+      const { createMemoryHistory, createRouter } = await import('vue-router')
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+      const board = {
+        projects: [{
+          name: 'Demo',
+          archived: false,
+          members: [
+            { id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' },
+            { id: 's2', name: 'Cat2', avatar: 'worker', leader: false, parent: null, state: 'idle' },
+          ],
+        }],
+        loose: [],
+        revision: 'r1',
+      }
+      api.getBoard.mockResolvedValue(board)
+      api.getWaits.mockResolvedValue({ waits: [] })
+      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
+      api.saveColonyLayout.mockResolvedValue({ success: true, positions: {} })
+
+      const mountColony = () => {
+        host = document.createElement('div')
+        document.body.appendChild(host)
+        mounted = createApp(FamiliarColony)
+        mounted.use(ElementPlus).use(i18n).use(router)
+        mounted.mount(host)
+        return host
+      }
+
+      // Mount 1: GET fails, user moves s1, then leaves page before GET succeeds.
+      api.getColonyLayout.mockRejectedValueOnce(new Error('offline'))
+      const root1 = mountColony()
+      await flush()
+      const fig1 = root1.querySelector('[data-cat="s1"]') as HTMLElement
+      fig1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await flush()
+      expect(api.saveColonyLayout).not.toHaveBeenCalled()
+      mounted?.unmount()
+      host?.remove()
+      mounted = null
+      host = null
+
+      // Mount 2: GET succeeds with stale server positions; persisted edit on s1 wins while s2 is preserved.
+      api.getColonyLayout.mockResolvedValueOnce({ positions: { s1: { x: 10, y: 10 }, s2: { x: 80, y: 70 } } })
+      mountColony()
+      await flush()
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+      expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
+      const payload = api.saveColonyLayout.mock.calls[0][0]
+      expect(payload.s2).toEqual({ x: 80, y: 70 })
+      expect(payload.s1).not.toEqual({ x: 10, y: 10 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ProjectTrees preserves clickable PR link after worktree is removed on PR delivery', async () => {
+    const gitTree = {
+      id: 't-pr-1',
+      project: 'Demo',
+      session_id: 's1',
+      session_name: 'Worker',
+      title: 'Add feature',
+      path: '/tmp/wt',
+      workdir: '/tmp/wt',
+      kind: 'git' as const,
+      state: 'held' as const,
+      reason: 'ask',
+      conflicts: [],
+    }
+    api.getLanding.mockResolvedValue({ mode: 'ask', inspect: false, worktrees_per_project: 4 })
+    api.listWorktrees
+      .mockResolvedValueOnce({ worktrees: [gitTree] })
+      .mockResolvedValue({ worktrees: [] })
+    api.landWorktree.mockResolvedValueOnce({
+      status: 'landed',
+      files: [],
+      more: 0,
+      conflicts: [],
+      resolving: false,
+      detail: '',
+      branch: 'neko/feature',
+      pr_url: 'https://github.com/org/repo/pull/99',
+    })
+
+    const root = mountComp(ProjectTrees, { project: 'Demo' })
+    await flush()
+    ;(root.querySelector('[data-testid="tree-land-pr"]') as HTMLButtonElement).click()
+    await flush()
+    ;(document.body.querySelector('[data-testid="tree-deliver-confirm"]') as HTMLButtonElement).click()
+    await flush()
+
+    // Tree card unmounted because worktree list became empty, but parent retains clickable PR link.
+    expect(root.querySelector('[data-tree="t-pr-1"]')).toBeNull()
+    const prLink = root.querySelector('[data-testid="trees-said-pr-link"]') as HTMLAnchorElement | null
+    expect(prLink).toBeTruthy()
+    expect(prLink?.getAttribute('href')).toBe('https://github.com/org/repo/pull/99')
+  })
+
+  it('AskBubble hides quick approval buttons on plan approvals so users open the full plan', async () => {
+    const root = mountComp(AskBubble, {
+      ask: {
+        id: 'q-plan-bubble',
+        kind: 'questions',
+        plan_approval: true,
+        plan_path: 'plans/edit.md',
+        plan_text: '# Real Plan\n1. Edit file',
+        questions: [{ id: '0', question: 'Short summary', options: [{ label: 'Approve' }, { label: 'Revise' }] }],
+      },
+      name: 'Worker',
+      busy: '',
+      error: '',
+    })
+    await flush()
+    expect(root.querySelector('[data-option="Approve"]')).toBeNull()
+    expect(root.querySelector('[data-testid="bubble-say"]')).toBeNull()
+    expect(root.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
   })
 })

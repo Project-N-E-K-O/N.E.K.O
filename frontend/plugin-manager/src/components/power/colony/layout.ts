@@ -192,3 +192,46 @@ export function keepSpots(
     // Storage that is full or switched off: they stand where they were put until the page is left.
   }
 }
+
+const PENDING_HOST_KEY = 'neko-power-colony-pending-host-edits'
+
+/** Uncommitted host layout edits (Spot = moved, null = cleared by tidy) waiting for a successful host PUT. */
+export type PendingHostEdits = Record<string, Spot | null>
+
+/** Read persisted uncommitted host layout edits from localStorage. */
+export function readPendingHostEdits(storage?: Pick<Storage, 'getItem'>): PendingHostEdits {
+  try {
+    const raw = JSON.parse((storage ?? localStorage).getItem(PENDING_HOST_KEY) || '{}') as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: PendingHostEdits = {}
+    for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (value === null) {
+        out[id] = null
+        continue
+      }
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const { x, y } = value as { x?: unknown; y?: unknown }
+        if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+          out[id] = intoTerritory({ x, y })
+        }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** Persist or clear uncommitted host layout edits so pre-GET or offline edits survive leaving the page. */
+export function writePendingHostEdits(
+  edits: PendingHostEdits,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'>,
+): void {
+  try {
+    const store = storage ?? localStorage
+    if (Object.keys(edits).length) store.setItem(PENDING_HOST_KEY, JSON.stringify(edits))
+    else store.removeItem(PENDING_HOST_KEY)
+  } catch {
+    // Storage unavailable or full: in-memory pending edits still apply for this mount.
+  }
+}

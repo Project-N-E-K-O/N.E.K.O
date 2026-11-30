@@ -830,13 +830,18 @@ class CallbacksMixin:
 
         plan_path = str(payload.get("plan_path") or "")
         plan_text = str(payload.get("plan_text") or "")
+        plan_body = plan_text.strip()
         summary = str(payload.get("summary") or "").strip()
-        preview_head = plan_text[:1800] + ("\n..." if len(plan_text) > 1800 else "")
-        prompt_text = (
-            summary
-            if summary
-            else preview_head or texts["fallback_question"].format(path=plan_path)
-        )
+        # Security: never let an agent-supplied summary hide the digest-bound plan text
+        # from approval prompts (especially on text-only or non-plan-aware surfaces).
+        if summary and plan_body:
+            prompt_text = f"{summary}\n\n{plan_body}"
+        elif plan_body:
+            prompt_text = plan_body
+        elif summary:
+            prompt_text = summary
+        else:
+            prompt_text = texts["fallback_question"].format(path=plan_path)
         questions = [
             {
                 "id": "plan_decision",

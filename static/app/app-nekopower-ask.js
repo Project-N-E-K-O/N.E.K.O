@@ -147,6 +147,7 @@
                 && (cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
             planText: text(asked.plan_text),
             planPath: text(asked.plan_path),
+            planSummary: text(asked.plan_summary),
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -322,13 +323,16 @@
         var unknown = false;
         var settling = Boolean(options.settle);
         var wholeOpen = false;
+        // Keep full plan text visible by default before approval; collapsing disables approval buttons.
+        var planOpen = true;
         var picked = {};
         var buttons = [];
         var wide = [];
 
         function refresh() {
+            var planBlocked = Boolean(shown.planText) && !planOpen;
             buttons.forEach(function (button) {
-                button.disabled = busy || done || settling || unknown;
+                button.disabled = busy || done || settling || unknown || planBlocked;
                 button.style.opacity = button.disabled ? '0.55' : '1';
                 button.style.cursor = button.disabled ? 'default' : 'pointer';
             });
@@ -338,7 +342,7 @@
                 // Cut, and nothing here to show it whole by: the wider approvals are given elsewhere.
                 hint.textContent = word(shown.whole ? 'wideHint' : 'wideBlocked');
             }
-            if (input) input.disabled = busy || done || unknown;
+            if (input) input.disabled = busy || done || unknown || planBlocked;
         }
         function button(label, style, press) {
             var node = el('button', Object.assign({}, BUTTON, style || {}), label);
@@ -391,7 +395,9 @@
         var hint = null;
         if (shown.shape === 'questions') {
             shown.questions.forEach(function (item, index) {
-                box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + item.text : item.text));
+                var qText = (shown.planText && shown.planSummary && item.text === shown.planSummary + '\n\n' + shown.planText.trim())
+                    ? shown.planSummary : item.text;
+                box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + qText : qText));
                 if (!item.options.length) return;
                 var row = el('div', ROW);
                 item.options.forEach(function (option) {
@@ -444,20 +450,20 @@
             box.appendChild(planPathEl);
         }
         if (shown.planText) {
-            var planOpen = false;
             var planPre = el('pre', {
-                display: 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
+                display: 'block', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
                 background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
             }, shown.planText);
             planPre.className = 'task-ask-whole task-ask-plan';
-            var planToggle = el('button', Object.assign({}, BUTTON, PLAIN), word('showWhole'));
+            var planToggle = el('button', Object.assign({}, BUTTON, PLAIN), word('hideWhole'));
             planToggle.type = 'button';
             planToggle.dataset.askPlan = 'toggle';
             planToggle.addEventListener('click', function () {
                 planOpen = !planOpen;
                 planPre.style.display = planOpen ? 'block' : 'none';
                 planToggle.textContent = word(planOpen ? 'hideWhole' : 'showWhole');
+                refresh();
             });
             box.appendChild(planPre);
             box.appendChild(el('div', ROW)).appendChild(planToggle);

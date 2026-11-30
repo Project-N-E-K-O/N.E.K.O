@@ -202,6 +202,7 @@ const browserNote = ref('')
 const error = ref('')
 let alive = true
 let browserReqSeq = 0
+let browserRefreshing = false
 let browserPollTimer: ReturnType<typeof setInterval> | null = null
 
 /** Why a capability that is switched on cannot be used right now, or '' when it can or is off. */
@@ -255,7 +256,8 @@ async function load() {
 }
 
 async function refreshBrowserStatus() {
-  if (!alive || !props.active || document.hidden || loading.value || saving.value || closingBrowser.value) return
+  if (!alive || !props.active || document.hidden || loading.value || saving.value || closingBrowser.value || browserRefreshing) return
+  browserRefreshing = true
   const seq = ++browserReqSeq
   try {
     const nextBrowser = await getBrowser()
@@ -263,6 +265,8 @@ async function refreshBrowserStatus() {
     browser.value = nextBrowser
   } catch {
     // Ignore transient background refresh errors so existing controls stay usable.
+  } finally {
+    browserRefreshing = false
   }
 }
 

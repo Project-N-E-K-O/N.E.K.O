@@ -255,7 +255,8 @@ async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
         assert q["plan_text"] == payload["plan_text"]
         assert q["plan_path"] == payload["plan_path"]
         assert q["questions"][0]["header"] == expected_texts["header"]
-        assert q["questions"][0]["question"] == "Short summary"
+        assert "Short summary" in q["questions"][0]["question"]
+        assert payload["plan_text"].strip() in q["questions"][0]["question"]
         assert [o["label"] for o in q["questions"][0]["options"]] == [
             expected_texts["approve_keep_label"],
             expected_texts["approve_clear_label"],
@@ -854,3 +855,96 @@ async def test_context_breakdown_clamps_compact_buffer_when_used_exceeds_thresho
     assert result["free_hard"] == 1_000
     assert result["compact_buffer"] == 1_000
     assert result["system"] + result["tools"] + result["space_brief"] + result["messages"] + result["compact_buffer"] + result["free"] <= result["hard_limit"]
+
+
+async def test_cron_mode_transition_resets_expiry_via_tool_and_console_api(tmp_path: Path) -> None:
+    import time
+
+    host = make_host(tmp_path / "cron_mode", None, decision_llm=FakeDecisionLLM())
+    try:
+        async def allow_all(_cid: str, _ask: Any) -> str:
+            return "once"
+
+        host.permissions.set_asker(allow_all)
+        opened = await host.open_session("Lan", "cron-helper", preset="general")
+        sid = opened["session_id"]
+        comm, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            source="dispatch",
+            route="task_agent",
+            title="Cron mode test",
+            dispatch_text="cron mode",
+            user_text="cron mode",
+            session_id=sid,
+        )
+        host.task_agents._held_by[sid] = comm.id
+        try:
+            # 1. Recurring job starts with default 7-day expires_at.
+            created = await host.create_cron_job(
+                name="Weekly check",
+                schedule="0 9 * * 1-5",
+                prompt="Check weekly metrics",
+                lanlan_name="Lan",
+                recurring=True,
+            )
+            assert created.recurring is True
+            assert created.expires_at is not None
+
+            # 2. Switching recurring -> one-shot for a far-future timestamp (> 7 days) via tool clears expires_at
+            #    so the rescheduled one-shot job stays enabled instead of being silently disabled.
+            far_future = time.time() + 30 * 86400
+            msg = await host.task_agents._cb_session_cron(
+                sid,
+                {
+                    "action": "update",
+                    "job_id": created.id,
+                    "recurring": False,
+                    "schedule": str(int(far_future)),
+                },
+            )
+            assert "enabled" in msg["message"]
+            one_shot = await host.cron.get_job(created.id)
+            assert one_shot is not None
+            assert one_shot.recurring is False
+            assert one_shot.expires_at is None
+            assert one_shot.enabled is True
+            assert one_shot.next_run_at is not None
+
+            # 3. Switching back one-shot -> recurring without no_expiry applies default expiry.
+            await host.task_agents._cb_session_cron(
+                sid,
+                {
+                    "action": "update",
+                    "job_id": created.id,
+                    "recurring": True,
+                    "schedule": "0 10 * * *",
+                },
+            )
+            back_recurring = await host.cron.get_job(created.id)
+            assert back_recurring is not None
+            assert back_recurring.recurring is True
+            assert back_recurring.expires_at is not None
+
+            # 4. PATCH /console/cron/jobs/{id} stays symmetric (one-shot never gets a spurious expiry on no_expiry=False).
+            client = _console_client(host)
+            headers = {TOKEN_HEADER: TOKEN}
+            res_one = client.patch(
+                f"/console/cron/jobs/{created.id}",
+                json={"recurring": False, "schedule": str(int(far_future))},
+                headers=headers,
+            )
+            assert res_one.status_code == 200
+            assert res_one.json()["job"]["expires_at"] is None
+            assert res_one.json()["job"]["enabled"] is True
+
+            res_noexp = client.patch(
+                f"/console/cron/jobs/{created.id}",
+                json={"no_expiry": False},
+                headers=headers,
+            )
+            assert res_noexp.status_code == 200
+            assert res_noexp.json()["job"]["expires_at"] is None
+        finally:
+            host.task_agents._held_by.pop(sid, None)
+    finally:
+        await host.shutdown()
