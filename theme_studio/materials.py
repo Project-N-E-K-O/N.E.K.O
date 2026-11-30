@@ -667,7 +667,14 @@ def normalize_materials(raw: Any) -> tuple[dict[str, Any], list[str]]:
                     warnings.append(f"components.{name}.{key}: 非法值 {payload[key]!r}，已忽略")
                     continue
                 entry[key] = coerced
-            if entry["mode"] == "custom" and not any(k in entry for k in COMPONENT_PARAMS):
+            has_overrides = any(key in entry for key in COMPONENT_PARAMS)
+            if mode == "preset" and "preset" not in entry:
+                # Older panels could save unsupported preset IDs. Keep any explicit
+                # overrides, which the compiler already applied without the preset.
+                if not has_overrides:
+                    continue
+                entry["mode"] = "custom"
+            elif mode == "custom" and not has_overrides:
                 entry["mode"] = "inherit"
             components[name] = entry
         clean["components"] = components

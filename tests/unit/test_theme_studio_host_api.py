@@ -1050,6 +1050,33 @@ def test_component_opacity_uses_the_dark_tint_in_dark_mode():
 
 
 @pytest.mark.unit
+def test_component_preset_spec_matches_supported_presets_and_legacy_values_keep_their_effect(studio):
+    from theme_studio import materials as ts_materials
+
+    spec = theme_studio.run_entry_sync("material_spec", {}).value
+    assert spec["component_preset_ids"] == list(ts_materials.PRESETS)
+    assert "custom" in spec["presets"]
+    assert "custom" not in spec["component_preset_ids"]
+
+    raw = ts_materials.default_materials()
+    raw["components"] = {
+        "input": {"mode": "preset", "preset": "custom"},
+        "dialog": {"mode": "preset", "preset": "legacy", "blur": 17},
+        "topbar": {"mode": "preset", "preset": "clear"},
+    }
+    clean, _warnings = ts_materials.normalize_materials(raw)
+    assert clean["components"] == {
+        "dialog": {"mode": "custom", "blur": 17},
+        "topbar": {"mode": "preset", "preset": "clear"},
+    }
+    light, dark = ts_materials.compile_materials(clean)
+    for variables in (light, dark):
+        assert "--nts-mt-c-blur-input" not in variables
+        assert variables["--nts-mt-c-blur-dialog"] == "17px"
+        assert variables["--nts-mt-c-blur-topbar"] == "12px"
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("keyword", "rgb"), [("white", [255, 255, 255]), ("Black", [0, 0, 0]), ("transparent", [0, 0, 0])]
 )

@@ -355,7 +355,11 @@ test('submitPayload submits only added/edited custom_presets and keepEdits sync 
     EditedByA: makePresetSpecParams(16),
   };
   const initial = makeBaseMaterials(18, basePresets);
-  const harness = createStudioHarness(initial);
+  const input = { mode: 'custom', blur: 18, opacity: 0.6 };
+  initial.components = { input: { ...input } };
+  const harness = createStudioHarness(initial, {
+    specExtra: { components: [{ id: 'input', label: 'Input' }], component_params: ['blur'] },
+  });
   await harness.bootMaterials();
 
   const { NekoMaterials, __ntsPanel } = harness.window;
@@ -418,6 +422,7 @@ test('submitPayload submits only added/edited custom_presets and keepEdits sync 
     EditedByA: makePresetSpecParams(29),
     AddedByA: makePresetSpecParams(26),
   });
+  diskAfterSave.components = { input: { ...input } };
   NekoMaterials.sync({ enabled: true, materials: diskAfterSave }, { submitted: fullSnap });
   assert.equal(NekoMaterials.isDirty(), false);
 
@@ -431,6 +436,10 @@ test('submitPayload submits only added/edited custom_presets and keepEdits sync 
 
   rangeSave.value = '35';
   rangeSave.dispatchEvent({ type: 'input' });
+  clickTab('组件材质');
+  const inputBlur = harness.findDescendants(pane, (n) => n.getAttribute('type') === 'range')[0];
+  inputBlur.value = '25';
+  inputBlur.dispatchEvent({ type: 'input' });
 
   // Meanwhile, Panel B deleted EditedByA on disk and added AddedByB.
   const concurrentDisk = makeBaseMaterials(32, {
@@ -438,15 +447,61 @@ test('submitPayload submits only added/edited custom_presets and keepEdits sync 
     AddedByA: makePresetSpecParams(26),
     AddedByB: makePresetSpecParams(15),
   });
+  concurrentDisk.enabled = false;
+  concurrentDisk.quality = 'saver';
+  concurrentDisk.lock = true;
+  concurrentDisk.dark = { global: { blur: 45 } };
+  concurrentDisk.components = { input: { ...input, opacity: 0.2 } };
   NekoMaterials.sync({ enabled: true, materials: concurrentDisk }, { submitted: inflightSnap });
 
   assert.equal(NekoMaterials.isDirty(), true);
   const afterKeepEdits = NekoMaterials.snapshot();
   assert.equal(afterKeepEdits.global.blur, 35);
+  assert.equal(afterKeepEdits.enabled, false);
+  assert.equal(afterKeepEdits.quality, 'saver');
+  assert.equal(afterKeepEdits.lock, true);
+  assert.equal(afterKeepEdits.dark.global.blur, 45);
+  assert.deepEqual({ ...afterKeepEdits.components.input }, { mode: 'custom', blur: 25, opacity: 0.2 });
   assert.equal('EditedByA' in afterKeepEdits.custom_presets, false, 'concurrent delete must not remain in draft');
   assert.equal(afterKeepEdits.custom_presets.EditedByB.global.blur, 40);
   assert.equal(afterKeepEdits.custom_presets.AddedByB.global.blur, 15);
-  assert.deepEqual(Object.keys(NekoMaterials.submitPayload().custom_presets), []);
+  const nextPayload = NekoMaterials.submitPayload();
+  assert.deepEqual(Object.keys(nextPayload.custom_presets), []);
+  assert.equal(nextPayload.enabled, false);
+  assert.equal(nextPayload.quality, 'saver');
+});
+
+test('component preset choices and defaults follow the backend supported IDs', async () => {
+  const initial = makeBaseMaterials(22, { Studio: makePresetSpecParams(35) });
+  initial.preset = 'Studio';
+  const presets = {
+    clear: { params: makePresetSpecParams(14) },
+    frosted: { params: makePresetSpecParams(18) },
+    custom: { params: makePresetSpecParams(22) },
+  };
+  const harness = createStudioHarness(initial, {
+    specExtra: {
+      presets,
+      component_preset_ids: ['clear', 'frosted'],
+      components: [{ id: 'input', label: 'Input' }],
+    },
+  });
+  await harness.bootMaterials();
+  const { NekoMaterials } = harness.window;
+  const nav = harness.document.getElementById('mt-tabs');
+  nav.children.find((button) => button.textContent === '组件材质').click();
+  const pane = harness.document.getElementById('mt-pane');
+  const getSelects = () => harness.findDescendants(pane, (node) => node.tagName === 'SELECT');
+  const [mode] = getSelects();
+  mode.value = 'preset';
+  mode.dispatchEvent({ type: 'change' });
+
+  const select = getSelects()[1];
+  assert.deepEqual(select.children.map((option) => option.getAttribute('value')), ['clear', 'frosted']);
+  assert.equal(NekoMaterials.snapshot().components.input.preset, 'frosted');
+  select.value = 'clear';
+  select.dispatchEvent({ type: 'change' });
+  assert.equal(NekoMaterials.submitPayload().components.input.preset, 'clear');
 });
 
 test('renderMeta tracks name and enabled drafts independently across palette readbacks', () => {
@@ -637,6 +692,59 @@ test('Apply keeps a quick preset changed back to its original value while the wr
 
 test('a superseded rejection does not restore the submitted value over a newer quick preset', async () => {
   await checkQuickPresetDuringApply('--nts-glass-caustic');
+});
+
+test('Apply adopts another panel’s material settings and resubmits only the newer local blur as a draft', async () => {
+  const initial = makeBaseMaterials(22, {});
+  const harness = createStudioHarness(initial);
+  mountPanelDomStubs(harness);
+  await harness.bootMaterials();
+  const { NekoMaterials, __ntsPanel: panel } = harness.window;
+  const disk = { name: 'Saved', enabled: true, vars: {}, dark_vars: {}, materials: initial };
+  panel.state.palette = structuredClone(disk);
+  panel.renderMeta({ discard: true });
+  NekoMaterials.sync(disk);
+
+  const tabs = harness.document.getElementById('mt-tabs');
+  tabs.children.find((node) => node.textContent === '基础材质').click();
+  const pane = harness.document.getElementById('mt-pane');
+  const blur = harness.findDescendants(pane, (node) => node.getAttribute('type') === 'range')[0];
+  let finishFirstWrite;
+  const firstWrite = new Promise((resolve) => { finishFirstWrite = resolve; });
+  const submissions = [];
+  harness.setFetchHandler(async (url, options) => {
+    let result = {};
+    if (String(url).endsWith('/run/apply_theme')) {
+      const payload = JSON.parse(options.body);
+      submissions.push(payload);
+      if (submissions.length === 1) await firstWrite;
+      Object.assign(disk.vars, payload.vars);
+      if (payload.materials) disk.materials = structuredClone(payload.materials);
+      result = { rejected: [] };
+    } else if (String(url).endsWith('/run/get_theme')) {
+      result = structuredClone(disk);
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, result }; } };
+  });
+
+  panel.markEdited('--nts-accent', '#123456');
+  const applying = panel.applyTheme();
+  try {
+    assert.deepEqual(submissions[0].vars, { '--nts-accent': '#123456' });
+    assert.equal(submissions[0].materials, undefined);
+    blur.value = '37';
+    blur.dispatchEvent({ type: 'input' });
+    disk.materials = { ...makeBaseMaterials(25, {}), enabled: false, quality: 'saver' };
+  } finally {
+    finishFirstWrite();
+  }
+  await applying;
+  assert.equal(NekoMaterials.isDirty(), true);
+  await panel.applyTheme();
+  assert.equal(submissions[1].materials.global.blur, 37);
+  assert.equal(submissions[1].materials.enabled, false);
+  assert.equal(submissions[1].materials.quality, 'saver');
+  assert.equal(NekoMaterials.isDirty(), false);
 });
 
 test('preset delete, rename, and duplicate callbacks reconcile untouched custom_presets against server baseline', async () => {

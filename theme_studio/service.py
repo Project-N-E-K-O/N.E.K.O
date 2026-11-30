@@ -2224,6 +2224,7 @@ class ThemeStudioService(NekoPluginBase):
                         for comp in _materials.COMPONENTS
                     ],
                     "component_params": list(_materials.COMPONENT_PARAMS),
+                    "component_preset_ids": list(_materials.PRESETS),
                     "quality": [
                         {"id": mode, "label": _materials.quality_label(mode)}
                         for mode in _materials.QUALITY_MODES

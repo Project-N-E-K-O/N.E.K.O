@@ -851,7 +851,21 @@
     ['global', 'lighting', 'refraction', 'surface', 'animation'].forEach(function (section) {
       CURRENT[section] = reconcileUntouchedMap(CURRENT[section], prevBase[section], nextBase[section]);
     });
-    CURRENT.components = reconcileUntouchedMap(CURRENT.components, prevBase.components, nextBase.components);
+    var previousComponents = prevBase.components || {};
+    var nextComponents = nextBase.components || {};
+    var components = reconcileUntouchedMap(CURRENT.components, previousComponents, nextComponents);
+    Object.keys(components).forEach(function (id) {
+      var current = CURRENT.components[id];
+      var previous = previousComponents[id];
+      var next = nextComponents[id];
+      // Merge individual controls when all three versions use custom mode.
+      // A mode switch replaces the component's configuration as a unit.
+      if (current && previous && next && current.mode === 'custom' &&
+          previous.mode === 'custom' && next.mode === 'custom') {
+        components[id] = reconcileUntouchedMap(current, previous, next);
+      }
+    });
+    CURRENT.components = components;
     CURRENT.dark = reconcileUntouchedDark(CURRENT.dark, prevBase.dark, nextBase.dark);
     reconcileUntouchedPresets(prevBase.custom_presets, nextBase.custom_presets);
     // Preserve server top-level key order so JSON.stringify-based same() agrees cleanly.
@@ -1196,6 +1210,11 @@
   };
   /* ---------------- Component materials ---------------- */
 
+  function componentPresetIds() {
+    if (SPEC && Array.isArray(SPEC.component_preset_ids)) return SPEC.component_preset_ids;
+    return PRESET_ORDER().filter(function (id) { return id !== 'custom'; });
+  }
+
   function compControl(compId, param) {
     var entry = (CURRENT.components && CURRENT.components[compId]) || {};
     var row = el('div', { class: 'mt-comp-row' });
@@ -1227,10 +1246,11 @@
     if (mode === 'inherit') {
       delete CURRENT.components[compId];
     } else if (mode === 'preset') {
-      CURRENT.components[compId] = {
-        mode: 'preset',
-        preset: CURRENT.preset && CURRENT.preset !== 'custom' ? CURRENT.preset : 'frosted'
-      };
+      var presets = componentPresetIds();
+      if (!presets.length) return;
+      var fallback = presets.indexOf('frosted') >= 0 ? 'frosted' : presets[0];
+      var preset = presets.indexOf(CURRENT.preset) >= 0 ? CURRENT.preset : fallback;
+      CURRENT.components[compId] = { mode: 'preset', preset: preset };
     } else {
       CURRENT.components[compId] = {
         mode: 'custom',
@@ -1247,6 +1267,7 @@
 
   function componentCard(comp) {
     var entry = (CURRENT.components && CURRENT.components[comp.id]) || { mode: 'inherit' };
+    var presets = componentPresetIds();
     var card = el('div', { class: 'mt-comp' + (entry.mode === 'inherit' ? ' is-off' : '') });
 
     var head = el('div', { class: 'mt-comp-head' });
@@ -1258,6 +1279,7 @@
       ['preset', T('materials.comp.preset', '套用预设')],
       ['custom', T('materials.comp.custom', '自定义')]
     ].forEach(function (pair) {
+      if (pair[0] === 'preset' && !presets.length) return;
       var opt = el('option', { value: pair[0], text: pair[1] });
       if (entry.mode === pair[0]) opt.setAttribute('selected', '');
       modeSel.appendChild(opt);
@@ -1267,13 +1289,13 @@
 
     if (entry.mode === 'preset') {
       var presetSel = el('select', { class: 'mt-select' });
-      PRESET_ORDER().forEach(function (id) {
+      presets.forEach(function (id) {
         var opt = el('option', { value: id, text: presetLabel(id) });
         if (entry.preset === id) opt.setAttribute('selected', '');
         presetSel.appendChild(opt);
       });
       presetSel.addEventListener('change', function () {
-        CURRENT.components = CURRENT.components || {};
+        if (presets.indexOf(presetSel.value) < 0) return;
         CURRENT.components[comp.id] = { mode: 'preset', preset: presetSel.value };
         markDirty();
         renderPane();
@@ -1766,8 +1788,8 @@
 
   /**
    * Make the on-disk materials the new baseline.
-   * - options.submitted: the snapshot submitted on save. If CURRENT changed while saving,
-   *   keep CURRENT and only update BASELINE + untouched custom_presets.
+   * - options.submitted: the snapshot taken at Apply. Only changes since that
+   *   snapshot remain as drafts after the readback.
    * - options.discardBefore: the snapshot captured when a discardEdits Reload began.
    *   Fields still equal to discardBefore (confirmed for discard) reset to disk, while
    *   only fields changed while get_theme was in flight are preserved.
@@ -1779,10 +1801,7 @@
     var discardBefore = (options && Object.prototype.hasOwnProperty.call(options, 'discardBefore') &&
       options.discardBefore && typeof options.discardBefore === 'object')
       ? options.discardBefore : null;
-    var keepEdits = !!(options && Object.prototype.hasOwnProperty.call(options, 'submitted') &&
-      CURRENT && !same(CURRENT, options.submitted));
-    var prevBasePresets = (BASELINE && BASELINE.custom_presets && typeof BASELINE.custom_presets === 'object')
-      ? BASELINE.custom_presets : {};
+    var submitted = options && HAS.call(options, 'submitted') ? options.submitted || BASELINE : null;
     BASELINE_GEN += 1;
     BASELINE = ensureSections(clone(materials));
     if (discardBefore && CURRENT) {
@@ -1797,11 +1816,8 @@
         DIRTY = !same(CURRENT, BASELINE);
         options.discarded = !same(beforeReconcile, CURRENT);
       }
-    } else if (keepEdits) {
-      // Reconcile custom_presets that this panel did not edit against the refreshed disk
-      // baseline, so a concurrent delete/update from another panel is adopted without
-      // discarding edits made locally while the save was in flight.
-      reconcileUntouchedPresets(prevBasePresets, BASELINE.custom_presets);
+    } else if (submitted && CURRENT && !same(CURRENT, submitted)) {
+      reconcileUntouchedMaterials(submitted, BASELINE);
       DIRTY = !same(CURRENT, BASELINE);
     } else {
       CURRENT = ensureSections(clone(materials));
