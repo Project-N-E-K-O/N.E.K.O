@@ -764,10 +764,14 @@
     /**
      * 导出降级函数（当初始化失败时使用）
      *
-     * temporary: true 只给 10 秒安全网用——初始化还在进行，先让 window.t 有定义。
-     * 这时不派发 localechange：好几处等待方把第一次 localechange 当成「i18n 已到终态」，
-     * 收到就不再刷新（static/app/app.js 拉更新日志的语言、toast.html、theme-studio），
-     * 要等真正完成（finalizeInit）或真正失败（再调一次本函数）时的那一次。
+     * temporary: true 只给 10 秒安全网用——初始化还在进行，只先让 window.t 有定义。
+     * - 不动 window.i18n / updatePageTexts / updateLive2DDynamicTexts：初始化完成前它们
+     *   本来就是未定义，调用方按未定义处理；而好几处只用 `if (window.i18n)` 判断就直接调
+     *   window.i18n.on / .t（memory_browser.js、voice_clone.js、watch-together），换成没有
+     *   方法的空对象会直接报错。
+     * - 不派发 localechange：好几处等待方把第一次 localechange 当成「i18n 已到终态」，
+     *   收到就不再刷新（static/app/app.js 拉更新日志的语言、toast.html、theme-studio），
+     *   要等真正完成（finalizeInit）或真正失败（再调一次本函数）时的那一次。
      */
     function exportFallbackFunctions(options = {}) {
         const temporary = options.temporary === true;
@@ -782,6 +786,8 @@
             return key;
         };
 
+        if (temporary) return;
+
         window.i18n = {
             isInitialized: false,
             language: INITIAL_LANGUAGE,
@@ -795,8 +801,6 @@
         window.updateLive2DDynamicTexts = function () {
             console.warn('[i18n] Fallback updateLive2DDynamicTexts() called - no-op');
         };
-
-        if (temporary) return;
 
         // 通知所有 localechange 监听者（与正常初始化路径一致）
         window.dispatchEvent(new CustomEvent('localechange'));
@@ -817,8 +821,7 @@
         if (typeof i18nextHttpBackend === 'undefined') {
             console.warn('[i18n] ⚠️ i18nextHttpBackend 未加载，使用手动加载方式');
             // 已经占过位，直接走内部实现，别被自己的占位挡住
-            runI18nextInitWithoutBackend();
-            return;
+            return runI18nextInitWithoutBackend();
         }
 
         try {

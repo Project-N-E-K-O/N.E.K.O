@@ -10,8 +10,9 @@ keys for the rest of the session.
 
 These tests run the whole bootstrap in a node vm with the vendored i18next,
 a fake HTTP backend and a fake clock.  Each checkpoint reports what
-``window.t('probe')`` returns, how many backend reads happened and how many
-``localechange`` events were dispatched so far.
+``window.t('probe')`` returns, how many backend reads happened, how many
+``localechange`` events were dispatched so far and what ``window.i18n`` is
+(undefined, a plain fallback object, or the real i18next).
 """
 
 import json
@@ -159,6 +160,7 @@ vm.runInContext(fs.readFileSync(path.join(root, 'static/i18n-i18next.js'), 'utf8
       t: typeof sandbox.t === 'function' ? sandbox.t('probe') : typeof sandbox.t,
       reads: backendReads.length,
       localeChanges: localeChanges.length,
+      i18n: sandbox.i18n === undefined ? 'undefined' : (typeof sandbox.i18n.on === 'function' ? 'i18next' : 'plain'),
     };
   }
   report.hasBundle = typeof sandbox.i18next.hasResourceBundle === 'function'
@@ -204,11 +206,12 @@ def _at(report, ms):
 @pytest.mark.unit
 def test_slow_first_init_is_not_initialized_twice(node_path):
     report = _run(node_path, backendDelay=12_000, checkpoints=[10_500, 30_000])
-    # At 10.5s the safety net only hands out a temporary fallback t(), and
-    # does not announce it: waiters treat the first localechange as final.
-    assert _at(report, 10_500) == {"t": "probe", "reads": 1, "localeChanges": 0}
+    # At 10.5s the safety net only hands out a temporary fallback t(): it does
+    # not announce it (waiters treat the first localechange as final) and
+    # leaves window.i18n undefined (callers call .on/.t on any window.i18n).
+    assert _at(report, 10_500) == {"t": "probe", "reads": 1, "localeChanges": 0, "i18n": "undefined"}
     # The first initialization then completes, replaces it and announces once.
-    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1}
+    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
     assert report["hasBundle"] is True
     assert report["i18nErrors"] == []
     assert report["unhandled"] == []
@@ -217,8 +220,8 @@ def test_slow_first_init_is_not_initialized_twice(node_path):
 @pytest.mark.unit
 def test_fast_init_is_untouched_by_the_safety_net(node_path):
     report = _run(node_path, backendDelay=300, checkpoints=[1_000, 30_000])
-    assert _at(report, 1_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1}
-    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1}
+    assert _at(report, 1_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
+    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
     assert report["i18nErrors"] == []
 
 
@@ -228,8 +231,8 @@ def test_missing_backend_falls_through_to_manual_loading(node_path):
     # looks again, so initI18next has to run manual loading itself without
     # being stopped by its own one-shot claim.
     report = _run(node_path, backendVanishes=True, checkpoints=[1_000, 30_000])
-    assert _at(report, 1_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1}
-    assert _at(report, 30_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1}
+    assert _at(report, 1_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1, "i18n": "i18next"}
+    assert _at(report, 30_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1, "i18n": "i18next"}
     assert report["i18nErrors"] == []
 
 
@@ -239,7 +242,7 @@ def test_language_lookup_failure_ends_in_a_final_fallback(node_path):
     # The claimed initialization must end in the final fallback right away
     # instead of dying as an unhandled rejection.
     report = _run(node_path, storageThrows=True, backendDelay=300, checkpoints=[1_000, 30_000])
-    assert _at(report, 1_000) == {"t": "probe", "reads": 0, "localeChanges": 1}
-    assert _at(report, 30_000) == {"t": "probe", "reads": 0, "localeChanges": 1}
+    assert _at(report, 1_000) == {"t": "probe", "reads": 0, "localeChanges": 1, "i18n": "plain"}
+    assert _at(report, 30_000) == {"t": "probe", "reads": 0, "localeChanges": 1, "i18n": "plain"}
     assert report["i18nErrors"] == ["[i18n] Fatal error during initialization"]
     assert report["unhandled"] == []
