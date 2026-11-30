@@ -217,7 +217,9 @@
             for(const model of models){
                 const options=Array.from(select.options);
                 const verified=Boolean(model.installed);
-                const real=verified?options.find(option=>option.getAttribute('data-folder')===model.installed_folder):null;
+                const sameFolder=option=>option.getAttribute('data-folder')===model.installed_folder;
+                const real=verified?(options.find(option=>sameFolder(option)&&(!model.installed_location||option.getAttribute('data-location')===model.installed_location))
+                    || options.find(option=>sameFolder(option)&&!option.getAttribute('data-location'))):null;
                 // Local packages remain independent; only a synthetic entry is unavailable.
                 let option=real||options.find(option=>option.value===`optional:${model.id}`);
                 if(!option){option=document.createElement('option');option.value=`optional:${model.id}`;option.setAttribute('data-model-type','pngtuber');option.setAttribute('data-pngtuber','{}');select.appendChild(option);}

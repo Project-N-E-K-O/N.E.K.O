@@ -1662,7 +1662,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.warn('[PNGTuber] 解析模型配置失败:', error);
         }
 
-        const modelName = selectedOption.value || selectedOption.textContent || '';
+        const modelName = selectedOption.getAttribute('data-folder') || selectedOption.value || selectedOption.textContent || '';
         rememberSelectedPNGTuberModel(selectedOption, pngtuberConfig);
         return await previewPNGTuberConfig(pngtuberConfig, {
             name: modelName,
@@ -1691,17 +1691,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             || deriveFolder(talkingImage)
             || deriveFolder(metadataPath);
 
-        return Array.from(modelSelect.options).find(option => {
-            if (option.dataset.modelType !== 'pngtuber' || !option.value) return false;
+        const options = Array.from(modelSelect.options).filter(option => option.dataset.modelType === 'pngtuber' && option.value);
+        return options.find(option => {
             try {
                 const cfg = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
-                if (folderFromConfig && option.getAttribute('data-folder') === folderFromConfig) return true;
                 return (!!idleImage && cfg.idle_image === idleImage)
                     || (!!talkingImage && cfg.talking_image === talkingImage)
                     || (!!metadataPath && cfg.layered_metadata === metadataPath);
             } catch (_) {
                 return false;
             }
+        }) || options.find(option => {
+            if (!folderFromConfig || option.getAttribute('data-folder') !== folderFromConfig) return false;
+            try { JSON.parse(option.getAttribute('data-pngtuber') || '{}'); return true; }
+            catch (_) { return false; }
         }) || null;
     }
 
@@ -1717,20 +1720,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const findRememberedOption = () => {
             if (!rememberedPNGTuber) return null;
-            return Array.from(modelSelect.options).find(option => {
-                if (option.dataset.modelType !== 'pngtuber' || !option.value) return false;
-                if (rememberedPNGTuber.value && option.value === rememberedPNGTuber.value) return true;
-                if (rememberedPNGTuber.folder && option.getAttribute('data-folder') === rememberedPNGTuber.folder) return true;
-                if (rememberedPNGTuber.idle_image) {
-                    try {
-                        const cfg = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
-                        return cfg.idle_image === rememberedPNGTuber.idle_image;
-                    } catch (_) {
-                        return false;
+            const options = Array.from(modelSelect.options).filter(option => option.dataset.modelType === 'pngtuber' && option.value);
+            return options.find(option => rememberedPNGTuber.url && option.getAttribute('data-url') === rememberedPNGTuber.url)
+                || options.find(option => {
+                    if (rememberedPNGTuber.idle_image) {
+                        try {
+                            const cfg = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
+                            return cfg.idle_image === rememberedPNGTuber.idle_image;
+                        } catch (_) {
+                            return false;
+                        }
                     }
-                }
-                return false;
-            });
+                    return false;
+                }) || options.find(option => rememberedPNGTuber.value && option.value === rememberedPNGTuber.value)
+                || options.find(option => rememberedPNGTuber.folder && option.getAttribute('data-folder') === rememberedPNGTuber.folder);
         };
 
         let selectedOption = modelSelect.selectedOptions && modelSelect.selectedOptions[0];
@@ -1779,6 +1782,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             localStorage.setItem('lastPNGTuberModelSelection', JSON.stringify({
                 value: option.value || '',
                 folder: option.getAttribute('data-folder') || '',
+                url: option.getAttribute('data-url') || '',
                 idle_image: config && config.idle_image ? config.idle_image : '',
             }));
         } catch (_) {
@@ -3408,13 +3412,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const models = (data.success && Array.isArray(data.models)) ? data.models : [];
                 if (!modelSelect) return;
                 const selectedValue = modelSelect.value;
+                const selectedUrl = modelSelect.options[modelSelect.selectedIndex]?.getAttribute?.('data-url');
                 const selectedId = modelSelect.options[modelSelect.selectedIndex]?.dataset?.optionalId;
 
                 if (models.length > 0) {
                     modelSelect.innerHTML = '';
                     models.forEach(model => {
                         const option = document.createElement('option');
-                        option.value = model.folder || model.name || model.url;
+                        const legacyValue = model.folder || model.name || model.url;
+                        const sharedValue = models.some(other => other !== model && (other.folder || other.name || other.url) === legacyValue);
+                        option.value = sharedValue ? model.url || `${model.location || 'user'}:${legacyValue}` : legacyValue;
                         const name = model.name || model.folder || option.value;
                         const hasUserVariant = model.location === 'builtin' && models.some(other =>
                             other.location === 'user' && (other.name || other.folder || other.url) === name);
@@ -3423,6 +3430,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                             ? t('live2d.pngtuberDownload.builtinVariant', '{{name}}（内置版）', { name }) : name;
                         option.setAttribute('data-model-type', 'pngtuber');
                         option.setAttribute('data-folder', model.folder || '');
+                        option.setAttribute('data-location', model.location || '');
                         option.setAttribute('data-url', model.url || '');
                         option.setAttribute('data-pngtuber', JSON.stringify(model.pngtuber || {}));
                         modelSelect.appendChild(option);
@@ -3435,7 +3443,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateLive2DModelDropdown();
                 window.pngtuberOptionalSelector?.syncOptions({ notifyChange: false, acknowledgeLoaded: true });
                 if (options.preserveSelection) {
-                    const current = Array.from(modelSelect.options).find(option => option.value === selectedValue)
+                    const current = Array.from(modelSelect.options).find(option => selectedUrl && option.getAttribute('data-url') === selectedUrl)
+                        || Array.from(modelSelect.options).find(option => option.value === selectedValue)
                         || Array.from(modelSelect.options).find(option => selectedId && option.dataset.optionalId === selectedId);
                     if (current) modelSelect.value = current.value;
                 }
@@ -8837,7 +8846,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // pngtuber 时凭空出现导入的头像，列表刷新再失败时还可能被保存。
                 if (uploadCurrent() && result.folder && modelSelect) {
                     const option = Array.from(modelSelect.options).find(opt =>
-                        opt.value === result.folder || opt.getAttribute('data-folder') === result.folder
+                        opt.getAttribute('data-location') !== 'builtin'
+                        && (opt.value === result.folder || opt.getAttribute('data-folder') === result.folder)
                     );
                     if (option) {
                         modelSelect.value = option.value;

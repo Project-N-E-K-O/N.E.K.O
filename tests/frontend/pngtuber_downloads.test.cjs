@@ -325,7 +325,7 @@ test('completed install replaces only placeholder and preserves local package',(
 function concurrentSwitchFixture() {
  const requests=[],previews=[],events=[];let installed;
  const select={options:[{value:'live2d-old',dataset:{modelType:'live2d'}}],value:'live2d-old',get selectedIndex(){return this.options.findIndex(o=>o.value===this.value);},set innerHTML(value){this.options=[];this.value='';},appendChild(option){this.options.push(option);if(!this.value)this.value=option.value;}};
- const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,stale:false,modelSelect:select,live2dModelSelectBtn:{},window:{addEventListener:(name,fn)=>installed=fn},RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},document:{createElement:()=>({dataset:{},setAttribute(key,value){if(key==='data-model-type')this.dataset.modelType=value;this[key]=value;}})},updateLive2DModelDropdown:()=>events.push('dropdown'),updateLive2DModelSelectButtonText:()=>events.push('label'),showStatus:()=>events.push('error'),t:()=>'',console:{error(){}},selectAndPreviewFirstPNGTuberModelAfterModeSwitch:async preferred=>{previews.push({preferred,folder:select.options.find(o=>o.dataset.modelType==='pngtuber')?.value});}};
+ const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,stale:false,modelSelect:select,live2dModelSelectBtn:{},window:{addEventListener:(name,fn)=>installed=fn},RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},document:{createElement:()=>({dataset:{},getAttribute(key){return this[key]??null;},setAttribute(key,value){if(key==='data-model-type')this.dataset.modelType=value;this[key]=value;}})},updateLive2DModelDropdown:()=>events.push('dropdown'),updateLive2DModelSelectButtonText:()=>events.push('label'),showStatus:()=>events.push('error'),t:()=>'',console:{error(){}},selectAndPreviewFirstPNGTuberModelAfterModeSwitch:async preferred=>{previews.push({preferred,folder:select.options.find(o=>o.dataset.modelType==='pngtuber')?.value});}};
  runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    function clearPNGTuberPreviewControls('),box);
  const start=pageSource.indexOf('                void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});');assert.ok(start>0);const end=pageSource.indexOf('            } catch (error) {',start);
  vm.runInNewContext('async function switching(){const chainStale=()=>stale;const options={preferredPNGTuberConfig:{idle_image:"preferred.png"}};'+pageSource.slice(start,end)+'}',box);
@@ -582,6 +582,62 @@ for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])test('down
  selector.controller.setModels([{id:'yui',name:'YUI',state:'complete',published:true,installed:true,installed_folder:'installed',installed_location:'builtin',download_size:2097152}]);
  assert.equal(selector.nodes['pngtuber-resource-action'].hidden,true);assert.equal(selector.nodes['pngtuber-resource-action'].disabled,true);assert.equal(selector.nodes['pngtuber-resource-action'].title,translate(key('installed')));
 });
+async function sameFolderIdentityFixture(){
+ const f=concurrentSwitchFixture();
+ const models=['builtin','user'].map(location=>({name:'Twin',folder:'shared',location,
+  url:`${location==='builtin'?'/static/pngtuber':'/user_pngtuber'}/shared/model.json`,
+  pngtuber:{folder:'shared',idle_image:`${location==='builtin'?'/static/pngtuber':'/user_pngtuber'}/shared/idle.png`}}));
+ const loading=f.box.loadPNGTuberModels();f.requests[0].resolve({success:true,models});await loading;
+ return {...f,models};
+}
+test('source identity: same-folder options select and preview the user model without changing folder',async()=>{
+ const f=await sameFolderIdentityFixture(),[builtin,user]=f.select.options;
+ assert.notEqual(builtin.value,user.value);f.select.value=user.value;assert.equal(f.select.selectedIndex,1);
+ let preview;f.box.rememberSelectedPNGTuberModel=()=>{};f.box.previewPNGTuberConfig=async(config,info)=>preview={config,info};
+ vm.runInNewContext(pageBlock('    async function loadSelectedPNGTuberOption(', '    function findPNGTuberOptionByConfig('),f.box);
+ await f.box.loadSelectedPNGTuberOption(user);assert.equal(preview.info.folder,'shared');assert.equal(preview.info.name,'shared');assert.equal(preview.info.url,f.models[1].url);
+ assert.equal(preview.config.idle_image,f.models[1].pngtuber.idle_image);
+});
+test('source identity: refreshing or reordering same-folder models preserves the selected URL',async()=>{
+ const f=await sameFolderIdentityFixture();f.select.value=f.select.options[1].value;
+ for(const models of [f.models,[...f.models].reverse()]){
+  const loading=f.box.loadPNGTuberModels({preserveSelection:true});f.requests.at(-1).resolve({success:true,models});await loading;
+  assert.equal(f.select.options[f.select.selectedIndex].getAttribute('data-url'),f.models[1].url);
+ }
+});
+test('source identity: a duplicate arriving or disappearing does not change the chosen source',async()=>{
+ const f=await sameFolderIdentityFixture();f.select.value=f.select.options[1].value;
+ for(const models of [[f.models[1]],f.models]){
+  const loading=f.box.loadPNGTuberModels({preserveSelection:true});f.requests.at(-1).resolve({success:true,models});await loading;
+  assert.equal(f.select.options[f.select.selectedIndex].getAttribute('data-url'),f.models[1].url);
+ }
+});
+for(const saved of ['config','remembered'])test(`source identity: legacy folder remains supported with path matching first (${saved})`,async()=>{
+ const f=await sameFolderIdentityFixture();f.box.localStorage={getItem:()=>saved==='remembered'?JSON.stringify({value:'shared',folder:'shared',idle_image:f.models[1].pngtuber.idle_image}):null};
+ f.box.loadSelectedPNGTuberOption=async option=>option;
+ vm.runInNewContext(pageBlock('    function findPNGTuberOptionByConfig(', '    function rememberSelectedPNGTuberModel('),f.box);
+ assert.equal(await f.box.selectAndPreviewFirstPNGTuberModelAfterModeSwitch(saved==='config'?f.models[1].pngtuber:null),f.select.options[1]);
+ assert.equal(f.box.findPNGTuberOptionByConfig({folder:'shared'}),f.select.options[0]);
+});
+test('source identity: optional installation attaches to the correct same-folder source',()=>{
+ const f=selectorFixture(['shared']),builtin=f.select.options[0],user=f.add('shared');
+ builtin.value='/static/pngtuber/shared/model.json';builtin.setAttribute('data-location','builtin');
+ user.value='/user_pngtuber/shared/model.json';user.setAttribute('data-location','user');f.select.value=user.value;
+ f.controller.setModels([{id:'twin',name:'Twin',installed:true,state:'idle',installed_folder:'shared',installed_location:'user'}]);
+ assert.equal(user.dataset.optionalId,'twin');assert.equal(builtin.dataset.optionalId,undefined);assert.equal(f.select.value,user.value);
+});
+test('source identity: legacy folder fallback still rejects malformed model configuration',async()=>{
+ const f=await sameFolderIdentityFixture();f.select.options[0].setAttribute('data-pngtuber','invalid json');
+ vm.runInNewContext(pageBlock('    function findPNGTuberOptionByConfig(', '    async function selectAndPreviewFirstPNGTuberModelAfterModeSwitch('),f.box);
+ assert.equal(f.box.findPNGTuberOptionByConfig({folder:'shared'}),f.select.options[1]);
+});
+test('source identity: upload selects the same-folder user package',async()=>{
+ const f=await sameFolderIdentityFixture();f.select.dispatchEvent=()=>{};
+ Object.assign(f.box,{uploadCurrent:()=>true,result:{folder:'shared'},Event:class{}});
+ await vm.runInNewContext('(async()=>{'+pageBlock('                if (uploadCurrent() && result.folder && modelSelect) {',"                setTimeout(() => { uploadStatus.textContent = ''; }, 3000);")+'})()',f.box);
+ assert.equal(f.select.options[f.select.selectedIndex].getAttribute('data-url'),f.models[1].url);
+});
+
 test('download i18n: changing language repaints an installed-list error without a request or replacing focus targets',async()=>{
  const f=fixture({onInstalled:()=>false});f.root.t=localeTranslator('en');await flush();f.setData({state:'complete',installed:true});await f.controller.refresh();
  const row=f.panel.children[0],button=row.children[1],count=f.calls.length;assert.equal(row.children[2].textContent,localeTranslator('en')('live2d.pngtuberDownload.listRefreshFailed'));

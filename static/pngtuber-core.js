@@ -1667,7 +1667,8 @@
             this._reviewedPreparing = true;
             this._reviewedPreparingSlot = options.reviewedSlot || null;
             this._reviewedPreparingEmotion = options.emotion
-                || (options.source === 'slot-home' && index === this.activeLayeredEmotionIndex);
+                ? { name: options.emotion, options: options.emotionOptions ?? { durationMs: options.returnToDefaultAfterMs }, metadata }
+                : (options.source === 'slot-home' && index === this.activeLayeredEmotionIndex);
             this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
             const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
             const ownerIsCurrent = () => (!options.reviewedSlot || this.layeredSlotStack().at(-1) === options.reviewedSlot)
@@ -5506,6 +5507,11 @@
             if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()) {
                 this._reviewedSlotNeedsSync = this.layeredMetadata;
                 return false;
+            }
+            const preparingEmotion = this._reviewedPreparingEmotion;
+            if (top?.kind === 'talking' && this.emotionBlockedBySpeech()
+                && preparingEmotion?.metadata === this.layeredMetadata) {
+                this.setEmotion(preparingEmotion.name, preparingEmotion.options);
             }
             return this.setLayeredStateIndex(target, {
                 source: top ? `slot:${top.kind}` : 'slot-home',

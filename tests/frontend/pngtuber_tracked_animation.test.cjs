@@ -3610,6 +3610,23 @@ for(const first of ['loop','once'])for(const durationMs of [undefined,0,350])tes
  }
 });
 
+for(const cancel of ['none','clear-before','replace-before','model-before','clear-after','model-after'])test(`different-track speech preserves only current pending emotion (${cancel})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback='loop';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ const prepare=m.prepareReviewedEntry;let finish,delayed=true;
+ m.prepareReviewedEntry=index=>index===2&&delayed?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.setEmotion('happy',{durationMs:350});
+ if(cancel==='clear-before')m.clearEmotion({render:false});
+ if(cancel==='replace-before'){m.playLayeredAnimation(6,{force:true});await flushReviewed();}
+ if(cancel==='model-before'){m.layeredMetadata=JSON.parse(JSON.stringify(m.layeredMetadata));m.initializeTrackedPlayback(m.layeredMetadata,'/replacement.json');}
+ m.setSpeaking(true);await flushReviewed();delayed=false;finish([{image:{}}]);await flushReviewed();
+ if(cancel==='none'){assert.equal(m.layeredStateIndex,4);assert.equal(m.pendingEmotion?.name,'happy');assert.equal(m.pendingEmotion.metadata,m.layeredMetadata);assert.equal(m.pendingEmotion.options.durationMs,350);}
+ if(cancel==='clear-after')m.clearEmotion({render:false});
+ if(cancel==='model-after'){m.layeredMetadata=JSON.parse(JSON.stringify(m.layeredMetadata));m.initializeTrackedPlayback(m.layeredMetadata,'/replacement.json');}
+ m.setSpeaking(false);f.advance(1000);await flushReviewed();
+ if(cancel==='none'){assert.equal(m.currentEmotion,'happy');assert.equal(m.layeredStateIndex,2);assert.equal(m._reviewedReturnDeadline,m.layeredAnimationStart+350);}
+ else assert.notEqual(m.currentEmotion,'happy');
+});
+
 for(const moved of [false,true])test(`background position drag preserves tracked body clock (moved=${moved})`,async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.drag=[];
  m.layeredMetadata.tracked_animations[2].playback='loop';m.requestReviewedState(2,{force:true});await flushReviewed();
