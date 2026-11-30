@@ -227,7 +227,7 @@ _ENGLISH_RE = re.compile(
     r"(?=$|[.,;:!?])"
     r"|act\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[A-Za-z][A-Za-z0-9_'-]*(?:\s+[A-Za-z][A-Za-z0-9_'-]*){0,2}(?=$|[.,;:!?]))"
+    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
@@ -238,6 +238,15 @@ _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
     + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!?])",
+    re.IGNORECASE,
+)
+# "Act as a cat, not a dog, is fun." is also an activity assertion, not an
+# imperative; without this the comma after the first role noun ends the act
+# frame and the sentence is rejected.
+_ENGLISH_ACT_CONTRAST_KEEP_RE = re.compile(
+    _ENGLISH_PREFIX
+    + rf"act\s+(?:as|like)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!?])",
     re.IGNORECASE,
 )
@@ -286,6 +295,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_PRETENDING_CONTRAST_KEEP_RE.match(candidate):
+        return False
+    if _ENGLISH_ACT_CONTRAST_KEEP_RE.match(candidate):
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
