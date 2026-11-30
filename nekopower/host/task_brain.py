@@ -129,6 +129,10 @@ class Receipt:
     # For "answered" when the same utterance also tacked on an unrelated new
     # task (``Triage.also_new``): the receipt of dispatching that new task.
     also_receipt: Receipt | None = None
+    # True when an ``also_new`` task was mentioned alongside an answer that was
+    # ambiguous, unclear, or failed to deliver, so ``also_new`` was intentionally
+    # not dispatched.
+    also_new_not_dispatched: bool = False
 
     @property
     def first(self) -> Commission | None:
@@ -348,6 +352,8 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
                 titles=named, count=count, more=count - RECEIPT_LEFT_RUNNING_TITLES
             )
         note += " " + templates["left_running"].format(titles=named)
+    if receipt.also_new_not_dispatched:
+        note += f" {templates['also_new_not_dispatched']}"
     if receipt.kind == "no_capability":
         reason = _texts(NO_CAPABILITY_REASONS, lang).get(receipt.reason) or receipt.reason
         return templates["no_capability"].format(reason=reason) + note
@@ -358,7 +364,9 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
             f"- {commission.title} ({status_word(commission.status, lang)})" for commission in receipt.commissions
         )
         said = templates["ambiguous"].format(candidates=candidates)
-        return f"{said} {templates['by_buttons']}" if receipt.by_buttons else said
+        if receipt.by_buttons:
+            said = f"{said} {templates['by_buttons']}"
+        return said + note
     if receipt.kind == "stop_failed":
         said = []
         for key, items in (
@@ -374,10 +382,12 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     template = templates.get(receipt.kind)
     if template is None:
         return receipt.kind
-    rendered = template.format(title=title)
+    # Attach notes about the answered task (e.g. narrowed permission) before the
+    # separate ``also_new`` receipt so they clearly describe the first task.
+    rendered = template.format(title=title) + note
     if receipt.also_receipt is not None:
         rendered += templates["also_new"].format(receipt=render_receipt(receipt.also_receipt, lang))
-    return rendered + note
+    return rendered
 
 
 class _CancelNotTaken(RuntimeError):
@@ -786,7 +796,13 @@ class TaskBrain:
         if triage.kind == "nothing_active":
             return Receipt(kind="nothing_active", model_calls=calls)
         if triage.kind == "ambiguous":
-            return Receipt(kind="ambiguous", commissions=targets, model_calls=calls, by_buttons=triage.by_buttons)
+            return Receipt(
+                kind="ambiguous",
+                commissions=targets,
+                model_calls=calls,
+                by_buttons=triage.by_buttons,
+                also_new_not_dispatched=triage.also_new_deferred,
+            )
         if triage.kind == "duplicate" and targets:
             return Receipt(kind="duplicate", commissions=targets, model_calls=calls, unread=triage.unread)
         if triage.kind == "stop" and targets:
@@ -857,8 +873,20 @@ class TaskBrain:
         if triage.kind == "answer" and targets:
             target = targets[0]
             is_permission = (target.question() or {}).get("kind") == "permission"
+            also_new = ""
+            if triage.also_new:
+                from nekopower.host.task_agents.types import is_also_new_grounded
+
+                anchor_text = request.user_text.strip() or text
+                if is_also_new_grounded(triage.also_new, anchor_text):
+                    also_new = triage.also_new
             if is_permission and triage.choice is None:
-                return Receipt(kind="unclear_answer", commissions=[target], model_calls=calls)
+                return Receipt(
+                    kind="unclear_answer",
+                    commissions=[target],
+                    model_calls=calls,
+                    also_new_not_dispatched=triage.also_new_deferred or bool(also_new),
+                )
             # Not when NekoPower was switched off, or everything stopped, while
             # the answer was read (two requests to a model): what it allows
             # would start the work again.
@@ -873,22 +901,29 @@ class TaskBrain:
                 "choice": triage.choice,
                 "question_id": (target.question() or {}).get("id"),
             }
-            if triage.also_new:
+            if is_permission and request.user_text.strip():
+                answer_kwargs["user_text"] = request.user_text.strip()
+            if also_new:
                 if is_permission:
-                    answer_kwargs["also_new"] = triage.also_new
+                    answer_kwargs["also_new"] = also_new
                 else:
                     from nekopower.host.task_agents.types import strip_also_new_clause
 
-                    stripped = strip_also_new_clause(text, triage.also_new)
+                    stripped = strip_also_new_clause(text, also_new)
                     if stripped:
                         answer_text = stripped
             delivered = await self.answer(target.id, answer_text, **answer_kwargs)
             if not delivered:
-                return Receipt(kind="ambiguous", commissions=[target], model_calls=calls)
+                return Receipt(
+                    kind="ambiguous",
+                    commissions=[target],
+                    model_calls=calls,
+                    also_new_not_dispatched=bool(also_new),
+                )
             also_receipt: Receipt | None = None
-            if triage.also_new:
+            if also_new:
                 also_receipt = await self._dispatch_new_directly(
-                    triage.also_new,
+                    also_new,
                     lanlan_name=lanlan_name,
                     conversation_id=conversation_id,
                     lang=lang,
@@ -1702,6 +1737,7 @@ class TaskBrain:
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         also_new: str = "",
+        user_text: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for one.
 
@@ -1714,6 +1750,8 @@ class TaskBrain:
         kwargs: dict[str, Any] = {"question_id": question_id, "selected": selected}
         if also_new:
             kwargs["also_new"] = also_new
+        if user_text:
+            kwargs["user_text"] = user_text
         return await self._task_agents.answer(commission_id, text, choice, **kwargs)
 
     # -- query ------------------------------------------------------------
@@ -1783,11 +1821,8 @@ class TaskBrain:
                 text=truncate_to_tokens(answer, QUERY_RESULT_MAX_TOKENS), can_do=can_do, reason=reason, model_calls=calls
             )
 
-        active, recent = await self._visible_query_commissions(
-            lanlan_name=lanlan_name,
-            now=now,
-            recent_limit=QUERY_LEDGER_ROWS * 4,
-        )
+        active, recent = await self._visible_query_commissions(lanlan_name=lanlan_name, now=now)
+        full_visible = [*active, *recent]
         if text:
             # Which one is meant: the commissions sharing most words with the question first.
             def relevance(commission: Commission) -> float:
@@ -1812,7 +1847,9 @@ class TaskBrain:
         recent = [*ended, *recent]
         listed = [*active, *recent]
         list_truncated = total_available > len(listed)
-        short_ids = _short_ids(listed)
+        # Disambiguate each shown ID against the full visibility window so any
+        # listed short ID resolves uniquely in ``_query_by_id`` (O(k * N) = O(N)).
+        short_ids = {item.id: _short_id_for(item.id, full_visible) for item in listed}
 
         def render_list(*, with_ids: bool) -> tuple[list[str], set[str], bool]:
             any_row_truncated = False

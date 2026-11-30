@@ -479,6 +479,7 @@ RECEIPT_TEXTS = {
         "left_running": "（同一项目、同一只使魔或同一个插件下还有在办的，这次没停：{titles}。请告诉用户；要一起停，请用户再说一声。）",
         "left_running_more": "{titles} 等 {count} 件",
         "also_new": "；另外，{receipt}",
+        "also_new_not_dispatched": "（顺带提到的另一件事尚未派发，请先确认后再说一次。）",
     },
     'zh-TW': {
         "accepted": "已受理：{title}",
@@ -500,6 +501,7 @@ RECEIPT_TEXTS = {
         "left_running": "（同一專案、同一隻使魔或同一個外掛下還有在辦的，這次沒停：{titles}。請告訴使用者；要一起停，請使用者再說一聲。）",
         "left_running_more": "{titles} 等 {count} 件",
         "also_new": "；另外，{receipt}",
+        "also_new_not_dispatched": "（順帶提到的另一件事尚未派發，請先確認後再說一次。）",
     },
     'en': {
         "accepted": "Accepted: {title}",
@@ -521,6 +523,7 @@ RECEIPT_TEXTS = {
         "left_running": "(Still under way and not stopped, of the same project, familiar or plugin: {titles}. Tell the user; if those were meant too, the user can say so.)",
         "left_running_more": "{titles} and {more} more",
         "also_new": "; also, {receipt}",
+        "also_new_not_dispatched": "(The separate new task mentioned alongside this has not been dispatched yet; please confirm and say it again.)",
     },
     'ja': {
         "accepted": "受け付けました：{title}",
@@ -542,6 +545,7 @@ RECEIPT_TEXTS = {
         "left_running": "（同じプロジェクト・同じ使い魔・同じプラグインで、まだ進めていて今回は止めていない用件があります：{titles}。ユーザーに伝えてください。一緒に止めるなら、ユーザーにもう一度言ってもらってください。）",
         "left_running_more": "{titles} など {count} 件",
         "also_new": "。あわせて、{receipt}",
+        "also_new_not_dispatched": "（あわせて伝えられた別の用件はまだ依頼していません。先に確認してから、もう一度伝えてください。）",
     },
     'ko': {
         "accepted": "접수했습니다: {title}",
@@ -563,6 +567,7 @@ RECEIPT_TEXTS = {
         "left_running": "(같은 프로젝트·사역마·플러그인에서 아직 진행 중이고 이번에 중지하지 않은 일이 있습니다: {titles}. 사용자에게 알려 주세요. 함께 중지하려면 사용자에게 다시 말해 달라고 하세요.)",
         "left_running_more": "{titles} 등 {count}건",
         "also_new": "; 그리고 {receipt}",
+        "also_new_not_dispatched": "(함께 언급한 다른 일은 아직 맡기지 않았습니다. 먼저 확인한 뒤 다시 말씀해 주세요.)",
     },
     'ru': {
         "accepted": "Принято: {title}",
@@ -584,6 +589,7 @@ RECEIPT_TEXTS = {
         "left_running": "(Ещё выполняется и не остановлено — из того же проекта, фамильяра или плагина: {titles}. Скажите об этом пользователю; если он имел в виду и это, пусть скажет ещё раз.)",
         "left_running_more": "{titles} и ещё {more}",
         "also_new": "; кроме того, {receipt}",
+        "also_new_not_dispatched": "(Другая задача, упомянутая заодно, ещё не отправлена в работу; сначала уточните это и повторите её.)",
     },
     'es': {
         "accepted": "Aceptado: {title}",
@@ -605,6 +611,7 @@ RECEIPT_TEXTS = {
         "left_running": "(Sigue en marcha y no se detuvo, del mismo proyecto, familiar o plugin: {titles}. Díselo al usuario; si también se refería a eso, que lo diga.)",
         "left_running_more": "{titles} y {more} más",
         "also_new": "; además, {receipt}",
+        "also_new_not_dispatched": "(La otra tarea mencionada de paso aún no se ha enviado; confirma esto primero y vuelve a pedirla.)",
     },
     'pt': {
         "accepted": "Aceito: {title}",
@@ -626,6 +633,7 @@ RECEIPT_TEXTS = {
         "left_running": "(Ainda em andamento e não interrompido, do mesmo projeto, familiar ou plugin: {titles}. Avise o usuário; se ele também queria isso, ele pode dizer.)",
         "left_running_more": "{titles} e mais {more}",
         "also_new": "; além disso, {receipt}",
+        "also_new_not_dispatched": "(A outra tarefa mencionada junto ainda não foi encaminhada; confirme isto primeiro e peça novamente.)",
     },
 }
 
@@ -734,50 +742,115 @@ PERMISSION_BUTTONS_ONLY_TEXT = {
 # instruction to pass on to the waiting task agent (``extract_permission_note``).
 PERMISSION_APPROVAL_PHRASES = {
     'zh': (
-        "本次允许", "仅本会话允许", "始终允许", "允许这次", "同意这次", "没问题",
-        "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
+        "仅本会话允许", "本会话允许", "允许这一次", "允许一次", "本次允许", "总是允许", "始终允许",
+        "允许这次", "同意这次", "用户同意了", "用户说可以", "用户允许了", "用户批准了", "用户放行了",
+        "用户说行", "用户说好", "用户同意", "用户允许", "可以继续", "继续执行", "继续吧", "执行吧",
+        "没问题", "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
         "好啊", "好哒", "行吧", "行啊", "行呀", "允许", "同意", "准了", "批准",
         "放行", "通过", "可以", "是的", "嗯嗯", "嗯", "哦", "好", "行", "中", "成", "对", "是",
     ),
     'zh-TW': (
-        "本次允許", "僅本會話允許", "始終允許", "允許這次", "同意這次", "沒問題",
-        "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
+        "僅本會話允許", "本會話允許", "允許這一次", "允許一次", "本次允許", "總是允許", "始終允許",
+        "允許這次", "同意這次", "使用者同意了", "使用者說可以", "使用者允許了", "使用者批准了", "使用者放行了",
+        "使用者同意", "使用者允許", "用戶同意了", "用戶說可以", "用戶允許了", "可以繼續", "繼續執行", "繼續吧", "執行吧",
+        "沒問題", "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
         "好啊", "好噠", "行吧", "行啊", "行呀", "允許", "同意", "准了", "批准",
         "放行", "通過", "可以", "是的", "嗯嗯", "嗯", "哦", "好", "行", "對", "是",
     ),
     'en': (
-        "allow this once", "allow for this session", "always allow", "yes please",
-        "go ahead", "sounds good", "sure thing", "of course", "all right",
+        "allow for this session", "allow this session", "allow this once", "allow once", "always allow",
+        "the user agrees", "the user agreed", "the user allows", "the user allowed", "the user approves",
+        "the user approved", "the user said yes", "the user said ok", "user agrees", "user agreed",
+        "user allows", "user allowed", "user approves", "user approved", "user said yes",
+        "please proceed", "go for it", "go ahead", "carry on", "yes please",
+        "sounds good", "sure thing", "of course", "all right", "go on", "proceed",
         "approved", "approve", "allowed", "allow", "alright", "agreed", "agree",
         "okay", "ok", "yes", "yep", "yeah", "yup", "sure", "fine", "please",
     ),
     'ja': (
-        "このセッションだけ許可", "今回だけ許可", "常に許可", "お願いします",
-        "いいですよ", "大丈夫です", "分かりました", "わかりました", "了解です",
-        "許可します", "許可する", "オッケー", "オーケー", "いいよ", "許可", "承認",
-        "了解", "はい", "うん", "ええ", "いい",
+        "このセッションだけ許可", "今回だけ許可", "一度だけ許可", "常に許可", "いつも許可",
+        "ユーザーが同意しました", "ユーザーが許可しました", "ユーザーが承認しました",
+        "進めてください", "続けてください", "お願いします", "進めて", "いいですよ",
+        "大丈夫です", "分かりました", "わかりました", "了解です", "許可します", "許可する",
+        "オッケー", "オーケー", "いいよ", "許可", "承認", "了解", "はい", "うん", "ええ", "いい",
     ),
     'ko': (
-        "이번 세션만 허용", "이번만 허용", "항상 허용", "알겠습니다", "알겠어요",
+        "이번 세션만 허용", "이번만 허용", "한 번만 허용", "항상 허용", "늘 허용",
+        "사용자가 동의했습니다", "사용자가 허용했습니다", "사용자가 승인했습니다",
+        "진행하세요", "진행해 주세요", "계속하세요", "알겠습니다", "알겠어요",
         "괜찮아요", "좋습니다", "좋아요", "허용합니다", "허용해요", "허용", "승인",
         "동의", "그래요", "그래", "좋아", "응", "네", "예",
     ),
     'ru': (
-        "разрешить только в этот раз", "разрешить на эту сессию", "разрешать всегда",
-        "разрешаю", "разрешить", "одобряю", "согласен", "согласна", "пожалуйста",
-        "хорошо", "ладно", "конечно", "давай", "можно", "окей", "ок", "ага", "угу", "да",
+        "разрешить только в этот раз", "разрешить на эту сессию", "разрешить один раз", "разрешать всегда",
+        "пользователь согласен", "пользователь разрешил", "пользователь одобрил",
+        "продолжайте", "продолжай", "действуй", "разрешаю", "разрешить", "одобряю",
+        "согласен", "согласна", "пожалуйста", "хорошо", "ладно", "конечно", "давай",
+        "можно", "окей", "ок", "ага", "угу", "да",
     ),
     'es': (
-        "permitir solo esta vez", "permitir en esta sesión", "permitir siempre",
-        "de acuerdo", "por supuesto", "está bien", "esta bien", "adelante",
-        "permitir", "permiso", "aprobar", "aprobado", "claro", "vale", "bueno",
-        "bien", "sí", "si", "ok",
+        "permitir solo esta vez", "permitir una vez", "permitir en esta sesión", "permitir siempre",
+        "el usuario está de acuerdo", "el usuario acepta", "el usuario permite", "el usuario aprobó",
+        "por favor continúa", "adelante", "continúa", "continua", "de acuerdo", "por supuesto",
+        "está bien", "esta bien", "permitir", "permiso", "aprobar", "aprobado",
+        "claro", "vale", "bueno", "bien", "sí", "si", "ok",
     ),
     'pt': (
-        "permitir só desta vez", "permitir nesta sessão", "permitir sempre",
-        "com certeza", "de acordo", "tudo bem", "pode ir", "pode ser",
-        "permitir", "aprovar", "aprovado", "beleza", "claro", "certo", "pode",
-        "sim", "ok",
+        "permitir só desta vez", "permitir uma vez", "permitir nesta sessão", "permitir sempre",
+        "o usuário concorda", "o usuário concordou", "o usuário permite", "o usuário aprovou",
+        "por favor continue", "pode continuar", "pode seguir", "com certeza", "de acordo",
+        "tudo bem", "pode ir", "pode ser", "continue", "permitir", "aprovar", "aprovado",
+        "beleza", "claro", "certo", "pode", "sim", "ok",
+    ),
+}
+
+# Pure denial words, button labels, and bare third-person refusal paraphrases
+# across the 8 supported languages. Matched whole-clause only when extracting
+# substantive steering notes from a ``deny`` permission reply so negation words
+# in substantive clauses ("don't delete tmp") are never stripped.
+PERMISSION_DENIAL_PHRASES = {
+    'zh': (
+        "本次拒绝", "拒绝这次", "拒绝执行", "用户拒绝了", "用户不同意", "用户不允许",
+        "用户说不行", "用户说不要", "用户说不", "用户拒绝", "不同意", "不允许",
+        "不批准", "不放行", "不通过", "不可以", "拒绝", "不行", "不要", "算了",
+        "取消", "不用了", "不用", "别了", "不", "否",
+    ),
+    'zh-TW': (
+        "本次拒絕", "拒絕這次", "拒絕執行", "使用者拒絕了", "使用者不同意", "使用者不允許",
+        "使用者說不行", "使用者說不要", "使用者說不", "使用者拒絕", "用戶拒絕了", "用戶不同意",
+        "用戶不允許", "用戶說不行", "不同意", "不允許", "不批准", "不放行", "不通過",
+        "不可以", "拒絕", "不行", "不要", "算了", "取消", "不用了", "不用", "別了", "不", "否",
+    ),
+    'en': (
+        "the user does not allow", "the user doesn't allow", "the user denies", "the user denied",
+        "the user denied it", "the user refuses", "the user refused", "the user refused it",
+        "the user rejects", "the user rejected", "the user rejected it", "the user said no",
+        "user denies", "user denied", "user refuses", "user refused", "user said no",
+        "no thank you", "no thanks", "never mind", "nevermind", "deny this", "deny once",
+        "no way", "do not", "don't", "dont", "denied", "deny", "rejected", "reject",
+        "refused", "refuse", "cancel", "nope", "nah", "no",
+    ),
+    'ja': (
+        "ユーザーが拒否しました", "ユーザーが断りました", "許可しません", "許可しない",
+        "拒否します", "拒否する", "キャンセル", "だめです", "ダメです", "やめて",
+        "いいえ", "いや", "だめ", "ダメ", "拒否", "却下", "中止",
+    ),
+    'ko': (
+        "사용자가 거부했습니다", "사용자가 거절했습니다", "사용자가 안 된다고 했습니다",
+        "허용하지 않음", "허용 안 함", "거부합니다", "거절합니다", "안 됩니다", "안 돼요",
+        "아니요", "아니오", "아니", "거부", "거절", "취소", "싫어요", "싫어", "안 돼",
+    ),
+    'ru': (
+        "пользователь отказал", "пользователь против", "пользователь не разрешил",
+        "не разрешаю", "отказать", "отклонить", "отмена", "не надо", "нельзя", "нет", "неа",
+    ),
+    'es': (
+        "el usuario rechazó", "el usuario denegó", "el usuario dijo que no", "el usuario no permite",
+        "no gracias", "mejor no", "denegar", "rechazar", "cancelar", "no",
+    ),
+    'pt': (
+        "o usuário recusou", "o usuário negou", "o usuário disse não", "o usuário não permite",
+        "não obrigado", "melhor não", "negar", "recusar", "cancelar", "não", "nao",
     ),
 }
 
@@ -1787,9 +1860,9 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "now\", \"hold on\" or \"don't\" said to it refuse what it asks (\"deny\"); only dropping the work itself is a "
     "stop. If the REQUEST both answers a waiting item and also tacks on a separate, unrelated new task in the same "
     "sentence (\"yes, and also check the weather\"), still classify it as \"answer\" and put only that unrelated "
-    "new task in \"also_new\" (in the user's language). Never put extra constraints, conditions, scope limits, or "
-    "instructions for the same waiting item into \"also_new\" (\"yes, but only delete the temp files\" has no "
-    "\"also_new\").\n"
+    "new task in \"also_new\" as one short phrase or sentence (in the user's language). Never put extra constraints, "
+    "conditions, scope limits, or instructions for the same waiting item into \"also_new\" (\"yes, but only delete "
+    "the temp files\" has no \"also_new\").\n"
     "\"stop\": it asks to stop, cancel or drop work under way, and says which: give every item it means (\"stop "
     "everything on the shop site\" can be several, \"stop all of it\" is all). A stop that does not say which, while "
     "several items are under way (\"stop it\", \"hold on\"), is \"unsure\". Stopping something that is none of the "

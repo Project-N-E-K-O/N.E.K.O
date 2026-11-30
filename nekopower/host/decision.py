@@ -215,6 +215,9 @@ class Triage:
     # ("yes, and also check the weather"), to be dispatched directly once the
     # answer is accepted. Never set when the answer is ambiguous or unclear.
     also_new: str = ""
+    # True when an ``also_new`` task was present in the reading but intentionally
+    # not dispatched because the answer itself was ambiguous or unclear.
+    also_new_deferred: bool = False
 
 
 @dataclass(slots=True)
@@ -1339,12 +1342,35 @@ class LexicalDecisionModel:
         waiting = list(all_waiting)
         approvals = [item_id for item_id, item in all_waiting.items() if (item.question() or {}).get("kind") == "permission"]
 
-        def which(targets: list[str], *, words_cannot: bool = False) -> tuple[Triage | None, int, bool]:
+        def which(
+            targets: list[str], *, words_cannot: bool = False, also_new_deferred: bool = False
+        ) -> tuple[Triage | None, int, bool]:
             # Which, the user is asked. Among several requests for approval, or
             # questions that offer the same answers, words would say no more
             # when asked again: she is told the buttons on each question do.
             by_buttons = words_cannot or (len(targets) > 1 and all(target in approvals for target in targets))
-            return Triage(kind="ambiguous", targets=targets, by_buttons=by_buttons, model_calls=1), 1, False
+            return (
+                Triage(
+                    kind="ambiguous",
+                    targets=targets,
+                    by_buttons=by_buttons,
+                    model_calls=1,
+                    also_new_deferred=also_new_deferred,
+                ),
+                1,
+                False,
+            )
+
+        raw_also_new = reading.get("also_new")
+        also_new = ""
+        if isinstance(raw_also_new, str):
+            cleaned_also = " ".join(raw_also_new.split())
+            if cleaned_also:
+                from nekopower.host.task_agents.types import is_also_new_grounded
+
+                anchor_text = request.user_text.strip() or request.dispatch_text.strip()
+                if is_also_new_grounded(cleaned_also, anchor_text):
+                    also_new = truncate_to_tokens(cleaned_also, DISPATCH_TEXT_MAX_TOKENS)
 
         # One commission on two rows (it ended while the lists were read) is
         # one: what goes on with it takes the row of it that ended, anything
@@ -1362,11 +1388,11 @@ class LexicalDecisionModel:
         if does == "unsure" and len(picked) == 1:
             # Unsure, of one (on one row or on the two of one that ended): that
             # one, the user is asked of.
-            return which([picked[0][1].id])
+            return which([picked[0][1].id], also_new_deferred=bool(also_new))
         if (does == "unsure" or does in ("answer", "add")) and len(picked) > 1:
             # It means one of these and cannot say which (an answer or an
             # addition is to one): which, the user is asked.
-            return which([item.id for _place, item in picked])
+            return which([item.id for _place, item in picked], also_new_deferred=bool(also_new))
         if does in ("unsure", "stop") and reading.get("items") in (None, []):
             # Some of the work is meant, and none is named ("stop it" read with
             # no items). (Numbers it gave that are none of the items are no
@@ -1384,13 +1410,18 @@ class LexicalDecisionModel:
             candidates = [*everything, *(item_id for item_id in waiting if item_id not in everything)]
             if candidates:
                 # Which, the user is asked (of the one there is, as of one it named).
-                return which(candidates)
+                return which(candidates, also_new_deferred=bool(also_new))
         # Whether the sentence itself says which item it means (names its
         # work, project, familiar, command, file or an option it picks).
         said_which = reading.get("named") is True
 
         def answered(
-            target: Commission, choice: str | None, calls: int = 1, *, also_new: str = ""
+            target: Commission,
+            choice: str | None,
+            calls: int = 1,
+            *,
+            also_new: str = "",
+            also_new_deferred: bool = False,
         ) -> tuple[Triage | None, int, bool]:
             # (A choice is read for a request for approval alone.) Read from
             # what was typed or said, an answer allows the one
@@ -1406,6 +1437,7 @@ class LexicalDecisionModel:
                 Triage(
                     kind="answer", targets=[target.id], choice="once" if narrowed else choice,
                     narrowed=offered_here, model_calls=calls, also_new=also_new,
+                    also_new_deferred=also_new_deferred,
                 ),
                 calls,
                 False,
@@ -1415,14 +1447,6 @@ class LexicalDecisionModel:
         if does == "answer" and picked:
             _place, target = picked[0]
             if target.status == "waiting_user" and target.question():
-                # Optional unrelated new task tacked onto the same utterance
-                # ("yes, and also check the weather").
-                raw_also_new = reading.get("also_new")
-                also_new = ""
-                if isinstance(raw_also_new, str):
-                    cleaned_also = " ".join(raw_also_new.split())
-                    if cleaned_also:
-                        also_new = truncate_to_tokens(cleaned_also, DISPATCH_TEXT_MAX_TOKENS)
                 # When another question waiting offers an answer the target
                 # offers too ("Cats" to two that offer Cats / Dogs, or "the dog
                 # one"), the answer names neither, whatever the model makes of
@@ -1447,7 +1471,7 @@ class LexicalDecisionModel:
                     # user is asked, and none of them is answered on a guess.
                     # (Where the answers are shared, naming the question again
                     # would be asked about again: the buttons say which.)
-                    return which(waiting, words_cannot=shared)
+                    return which(waiting, words_cannot=shared, also_new_deferred=bool(also_new))
                 if (target.question() or {}).get("kind") == "permission":
                     if len(approvals) > 1:
                         # Several requests for approval wait: which this allows
@@ -1457,12 +1481,18 @@ class LexicalDecisionModel:
                         # decided by a reading words a task agent wrote could
                         # steer.) Asked again, the words would say no more:
                         # she is told the buttons on each question do.
-                        return which(approvals)
+                        return which(approvals, also_new_deferred=bool(also_new))
                     # What it chose is read apart, from the user's words alone.
                     # Never carry ``also_new`` when the permission answer itself
                     # was unclear (``choice is None``).
                     choice = await self._read_choice(request, target)
-                    return answered(target, choice, calls=2, also_new=also_new if choice is not None else "")
+                    return answered(
+                        target,
+                        choice,
+                        calls=2,
+                        also_new=also_new if choice is not None else "",
+                        also_new_deferred=bool(also_new) and choice is None,
+                    )
                 return answered(target, None, also_new=also_new)
         if does == "stop" and picked:
             stopped = [item.id for place, item in picked if place == _UNDER_WAY]

@@ -6117,6 +6117,7 @@ class TaskAgentManager(
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
         also_new: str = "",
+        user_text: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -6162,6 +6163,7 @@ class TaskAgentManager(
             session.question.set_result(
                 {
                     "text": text,
+                    "user_text": user_text,
                     "choice": choice,
                     "selected": selected,
                     "replied_in_chat": replied_in_chat,

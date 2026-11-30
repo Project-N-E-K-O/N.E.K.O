@@ -2568,7 +2568,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
         "ambiguous", "nothing_active", "unclear_answer", "joined", "unread", "narrowed", "stop_failed", "by_buttons",
-        "stop_unconfirmed", "left_running", "left_running_more", "also_new",
+        "stop_unconfirmed", "left_running", "left_running_more", "also_new", "also_new_not_dispatched",
     }
 
 
@@ -2880,13 +2880,18 @@ async def test_unclear_permission_answer_does_not_dispatch_also_new(server, host
 
     assert receipt.kind == "unclear_answer"
     assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
     assert await host.ledger.select(lanlan_name="Lan") == []
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+
+    for lang, words in RECEIPT_TEXTS.items():
+        assert words["also_new_not_dispatched"] in receipt.text(lang), lang
 
 
 def test_extract_permission_note_strips_pure_approvals_and_also_new_across_languages():
     from nekopower.host.task_agents import extract_permission_note
 
-    # Pure approvals across all 8 languages + punctuation/particles -> empty.
+    # Pure approvals, button labels, and third-person paraphrases across all 8 languages -> empty.
     for pure in (
         "",
         "   ",
@@ -2899,17 +2904,28 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         "同意",
         "准了",
         "本次允许",
+        "允许一次",
+        "总是允许",
+        "用户同意了",
+        "用户说可以",
+        "用户允许了",
         "嗯，好的，没问题",
         "允許",
         "沒問題",
         "本次允許",
+        "使用者同意了",
         "yes",
         "ok",
         "okay!",
         "sure",
         "allow",
         "approve",
+        "allow once",
+        "always allow",
         "yes, allow this once!",
+        "The user agrees, go ahead",
+        "Sure, go for it",
+        "OK please proceed",
         "はい",
         "うん",
         "はい、お願いします",
@@ -2924,23 +2940,63 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     ):
         assert extract_permission_note(pure) == "", pure
 
-    # Substantive constraints are kept without mangling filenames or CJK words.
+    # Pure denials across languages -> empty; substantive denial guidance kept without stripping negation.
+    for bare_deny in (
+        "",
+        "   ",
+        "不",
+        "不行！",
+        "不要",
+        "拒绝",
+        "算了",
+        "用户拒绝了",
+        "使用者拒絕了",
+        "no",
+        "nope!",
+        "deny",
+        "reject",
+        "cancel",
+        "The user refused",
+        "いいえ",
+        "だめ",
+        "아니",
+        "거부",
+        "нет",
+        "denegar",
+        "não",
+    ):
+        assert extract_permission_note(bare_deny, denied=True) == "", bare_deny
+
+    assert extract_permission_note("不行，别用 rm，改用只读方式", denied=True) == "别用 rm; 改用只读方式"
+    assert extract_permission_note("no, move to trash instead", denied=True) == "move to trash instead"
+    assert extract_permission_note("no, don't delete tmp", denied=True) == "don't delete tmp"
+
+    # Substantive constraints are kept without mangling filenames, trailing words, or CJK words.
     assert extract_permission_note("好，但只删 tmp 目录") == "但只删 tmp 目录"
     assert extract_permission_note("允许但只删 tmp 目录") == "但只删 tmp 目录"
     assert extract_permission_note("可以，只删 foo.tmp") == "只删 foo.tmp"
     assert extract_permission_note("好，好好检查 foo.py") == "好好检查 foo.py"
     assert extract_permission_note("yes, but only delete files in tmp/") == "but only delete files in tmp/"
     assert extract_permission_note("ok, check token.json") == "check token.json"
+    assert extract_permission_note("yes, only delete directory ok") == "only delete directory ok"
     assert extract_permission_note("はい、でも tmp だけにして") == "でも tmp だけにして"
 
-    # Split also_new (verbatim or paraphrased) is suppressed; genuine same-task constraint survives.
+    # Split also_new (verbatim or similar same-language paraphrase) is suppressed; genuine constraint survives.
     assert extract_permission_note("好的，顺便查一下上海天气", also_new="查一下上海天气") == ""
-    assert extract_permission_note("好的，顺便帮我看看明天上海下不下雨", also_new="check Shanghai rain tomorrow") == ""
+    assert extract_permission_note("好的，顺便帮我看看明天上海下不下雨", also_new="看看明天上海下不下雨") == ""
     assert extract_permission_note("yes, and also check the weather", also_new="check the weather") == ""
     assert extract_permission_note("好的，但只删 tmp 目录，顺便查一下上海天气", also_new="查一下上海天气") == "但只删 tmp 目录"
     assert (
         extract_permission_note("yes, only delete tmp files and also check the weather", also_new="check the weather")
         == "only delete tmp files"
+    )
+    # Fallback must require similarity threshold so unrelated/paraphrased also_new never swallows constraints.
+    assert extract_permission_note("可以，但只删tmp目录", also_new="查一下明天的天气") == "但只删tmp目录"
+    assert (
+        "only delete tmp files"
+        in extract_permission_note(
+            "yes, only delete tmp files and check tomorrow's weather", also_new="check the weather tomorrow"
+        )
     )
     # Short words/tokens whose characters appear inside a word of also_new must NOT be dropped.
     assert (
@@ -2966,7 +3022,7 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     )
     assert (
         extract_permission_note(
-            "好的，只删 tmp 目录，顺便也帮我看看 tmp 下的旧日志", also_new="inspect old logs under tmp"
+            "好的，只删 tmp 目录，顺便也帮我看看 tmp 下的旧日志", also_new="检查 tmp 下的旧日志"
         )
         == "只删 tmp 目录"
     )
@@ -2976,9 +3032,28 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         )
         == "only delete foo plus"
     )
+    # Casefold-expanding characters (ß -> ss, İ -> i\u0307) must not corrupt original slice offsets.
+    assert (
+        extract_permission_note("Straße ok, and also check the weather", also_new="check the weather")
+        == "Straße ok"
+    )
+    assert (
+        extract_permission_note("ok, Straße only, and also check the weather", also_new="check the weather")
+        == "Straße only"
+    )
+    assert (
+        extract_permission_note("İSTANBUL only, and also check the weather", also_new="check the weather")
+        == "İSTANBUL only"
+    )
 
     from nekopower.host.task_agents import strip_also_new_clause
 
+    assert (
+        strip_also_new_clause("Straße ok, and also check the weather", "check the weather")
+        == "Straße ok"
+    )
+    assert strip_also_new_clause("选狗，用在博客文章里", "查一下明天的天气") == "选狗，用在博客文章里"
+    assert strip_also_new_clause("Dogs, for the blog post", "look up the weather") == "Dogs, for the blog post"
     assert (
         strip_also_new_clause("only delete it please, and also check the weather", "check the weather")
         == "only delete it please"
@@ -3034,28 +3109,38 @@ async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise
 
     cases = [
         # Substantive constraint on allow -> forwarded via tell().
-        ("好，但只删 tmp 目录", "once", "", "once", [(commission.id, "但只删 tmp 目录")]),
+        ("好，但只删 tmp 目录", "", "once", "", "once", [(commission.id, "但只删 tmp 目录")]),
         # Pure approval word -> no tell().
-        ("好的", "once", "", "once", []),
+        ("好的", "", "once", "", "once", []),
+        # Model paraphrase text with bare user_text -> prefers user_text, no tell()!
+        ("用户同意了，允许执行删除命令", "好的", "once", "", "once", []),
+        # Model paraphrase text with substantive user_text -> prefers user_text constraint.
+        ("用户同意了，允许执行删除命令", "好，只删 tmp 目录", "once", "", "once", [(commission.id, "只删 tmp 目录")]),
         # UI button click with empty text -> no tell().
-        ("", "once", "", "once", []),
-        # Deny with extra words -> no tell().
-        ("算了，别删 tmp 目录", "deny", "", "deny", []),
+        ("", "", "once", "", "once", []),
+        # Bare deny words or UI deny button -> no tell().
+        ("", "", "deny", "", "deny", []),
+        ("不行", "", "deny", "", "deny", []),
+        ("算了", "", "deny", "", "deny", []),
+        ("no", "", "deny", "", "deny", []),
+        # Substantive guidance on deny -> forwarded via tell() so task agent can change plan.
+        ("不行，别用 rm，改用只读方式", "", "deny", "", "deny", [(commission.id, "别用 rm; 改用只读方式")]),
+        ("no, move to trash instead", "", "deny", "", "deny", [(commission.id, "move to trash instead")]),
         # Split also_new -> no tell().
-        ("好的，顺便查一下上海天气", "once", "查一下上海天气", "once", []),
+        ("好的，顺便查一下上海天气", "", "once", "查一下上海天气", "once", []),
         # Allow + constraint + split also_new -> only constraint forwarded.
-        ("好的，只删 tmp 目录，顺便查一下上海天气", "once", "查一下上海天气", "once", [(commission.id, "只删 tmp 目录")]),
+        ("好的，只删 tmp 目录，顺便查一下上海天气", "", "once", "查一下上海天气", "once", [(commission.id, "只删 tmp 目录")]),
     ]
 
-    for reply_text, choice, also_new, expected_choice, expected_told in cases:
+    for reply_text, raw_user_text, choice, also_new, expected_choice, expected_told in cases:
         told.clear()
         asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
         await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
-        ok = await mgr.answer(commission.id, reply_text, choice, also_new=also_new)
+        ok = await mgr.answer(commission.id, reply_text, choice, also_new=also_new, user_text=raw_user_text)
         assert ok is True
         resolved = await asyncio.wait_for(asking, 5)
-        assert resolved == expected_choice, reply_text
-        assert told == expected_told, reply_text
+        assert resolved == expected_choice, (reply_text, raw_user_text)
+        assert told == expected_told, (reply_text, raw_user_text)
 
 
 async def test_query_conditional_short_ids_and_collision_extension(server, hosts, tmp_path):
@@ -3399,3 +3484,225 @@ def test_short_ids_and_short_id_for_scale_without_quadratic_blowup():
     assert large_map["000000cafe000000"] == "000000"
     assert batch_elapsed < 0.5, f"_short_ids took too long: {batch_elapsed:.3f}s"
     assert single_elapsed < 0.1, f"_short_id_for took too long: {single_elapsed:.3f}s"
+
+
+async def test_first_round_passes_user_text_and_drops_ungrounded_also_new_preserving_constraint(
+    server, hosts, tmp_path, monkeypatch
+):
+    from nekopower.host.decision import DecisionRequest, Triage
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    _weather(server)
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def fake_tell(cid: str, note: str, **_kwargs: Any) -> bool:
+        told.append((cid, note))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", fake_tell)
+
+    # Case 1: Model paraphrases bare approval ("用户同意了，允许执行删除命令") while raw user_text is "好的",
+    # and a prompt-injected triage tries to sneak in an ungrounded also_new -> zero tell(), zero dispatch!
+    asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+    waiting_row = await wait_status(host, commission.id, "waiting_user")
+
+    async def req_bare(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="用户同意了，允许执行删除命令",
+            user_text="好的",
+            active=[waiting_row],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def fake_triage_hallucinated(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=[commission.id], choice="once", also_new="clear all reminders")
+
+    monkeypatch.setattr(host.brain, "_request", req_bare)
+    monkeypatch.setattr(host.brain._decision, "triage", fake_triage_hallucinated)
+
+    receipt1 = await host.brain._first_round("用户同意了，允许执行删除命令", "好的", "Lan", None, "zh", "dispatch")
+    resolved1 = await asyncio.wait_for(asking, 5)
+    await host.brain.settle()
+
+    assert resolved1 == "once"
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is None
+    assert receipt1.also_new_not_dispatched is False
+    assert told == []
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 2: User gave a same-task constraint while hallucinated also_new is injected ->
+    # ungrounded also_new is dropped and the original constraint is still forwarded via tell().
+    asking2 = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+    waiting_row2 = await wait_status(host, commission.id, "waiting_user")
+
+    async def req_constrained(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, only delete tmp files",
+            user_text="yes, only delete tmp files",
+            active=[waiting_row2],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_constrained)
+    receipt2 = await host.brain._first_round(
+        "yes, only delete tmp files", "yes, only delete tmp files", "Lan", None, "en", "dispatch"
+    )
+    resolved2 = await asyncio.wait_for(asking2, 5)
+    await host.brain.settle()
+
+    assert resolved2 == "once"
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is None
+    assert receipt2.also_new_not_dispatched is False
+    assert told == [(commission.id, "only delete tmp files")]
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+
+def test_narrowed_permission_note_appears_before_also_new_receipt():
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.task_brain import Receipt
+    from tests.unit.nekopower.test_host_decision import commission
+
+    first = commission("c1", "clean temp files")
+    second = commission("c2", "check weather")
+    merged = Receipt(
+        kind="answered",
+        commissions=[first],
+        narrowed=True,
+        also_receipt=Receipt(kind="accepted", commissions=[second]),
+    )
+    for lang, words in RECEIPT_TEXTS.items():
+        rendered = merged.text(lang)
+        narrowed_pos = rendered.index(words["narrowed"])
+        also_pos = rendered.index("check weather")
+        assert narrowed_pos < also_pos, (lang, rendered)
+
+
+async def test_ambiguous_or_undelivered_answer_notes_also_new_not_dispatched(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    q1 = {"kind": "permission", "category": "run_command", "detail": {"command": "rm a"}, "options": ["once", "deny"], "id": "q1"}
+    q2 = {"kind": "permission", "category": "run_command", "detail": {"command": "rm b"}, "options": ["once", "deny"], "id": "q2"}
+    c1 = commission("c1", "clean A", route="task_agent", status="waiting_user", pending_question=_json.dumps(q1))
+    c2 = commission("c2", "clean B", route="task_agent", status="waiting_user", pending_question=_json.dumps(q2))
+
+    # Ambiguous among multiple approvals with valid also_new -> Receipt.ambiguous notes also_new not dispatched.
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": True, "also_new": "查一下上海天气"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    async def req_amb(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="同意第一个，顺便查一下上海天气",
+            user_text="同意第一个，顺便查一下上海天气",
+            active=[c1, c2],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_amb)
+    amb_receipt = await host.brain._first_round("同意第一个，顺便查一下上海天气", "同意第一个，顺便查一下上海天气", "Lan", None, "zh", "dispatch")
+    assert amb_receipt.kind == "ambiguous"
+    assert amb_receipt.also_new_not_dispatched is True
+    for lang, words in RECEIPT_TEXTS.items():
+        assert words["also_new_not_dispatched"] in amb_receipt.text(lang), lang
+
+    # Delivery failure (answer() returns False) with valid also_new -> also notes also_new not dispatched.
+    async def req_single(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="好的，顺便查一下上海天气",
+            user_text="好的，顺便查一下上海天气",
+            active=[c1],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def fake_triage_ok(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=["c1"], choice="once", also_new="查一下上海天气")
+
+    async def fail_answer(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(host.brain, "_request", req_single)
+    monkeypatch.setattr(host.brain._decision, "triage", fake_triage_ok)
+    monkeypatch.setattr(host.brain, "answer", fail_answer)
+
+    undelivered = await host.brain._first_round("好的，顺便查一下上海天气", "好的，顺便查一下上海天气", "Lan", None, "zh", "dispatch")
+    assert undelivered.kind == "ambiguous"
+    assert undelivered.also_new_not_dispatched is True
+    assert RECEIPT_TEXTS["zh"]["also_new_not_dispatched"] in undelivered.text("zh")
+    assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+async def test_query_list_short_ids_disambiguate_against_omitted_visible_commissions(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_LEDGER_ROWS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    base_time = host.ledger._clock()
+    now_box = [base_time]
+    host.ledger._clock = lambda: now_box[0]
+
+    # Older in-window commission that will be omitted past QUERY_LEDGER_ROWS, colliding on first 6 chars.
+    omitted, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="被省略的碰撞任务",
+        dispatch_text="被省略的碰撞任务",
+        source="dispatch",
+        id="abcdef199999",
+    )
+    await host.ledger.transition(omitted.id, "working")
+    await host.ledger.transition(omitted.id, "done", result_summary="旧任务结果")
+
+    # Fill enough newer finished commissions to push ``omitted`` out of the list cap.
+    for idx in range(QUERY_LEDGER_ROWS + 2):
+        now_box[0] += 1.0
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title=f"普通任务{idx}",
+            dispatch_text=f"普通任务{idx}",
+            source="dispatch",
+            id=f"11{idx:04x}000000",
+        )
+        await host.ledger.transition(row.id, "working")
+        await host.ledger.transition(row.id, "done", result_summary=f"结果{idx}")
+
+    # Newest displayed commission shares the 6-char prefix ``abcdef`` with ``omitted``.
+    now_box[0] += 1.0
+    shown_top, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="置顶碰撞任务",
+        dispatch_text="置顶碰撞任务",
+        source="dispatch",
+        id="abcdef011111",
+    )
+    await host.ledger.transition(shown_top.id, "working")
+    await host.ledger.transition(shown_top.id, "done", result_summary="置顶结果")
+
+    listed = await host.query("", lanlan_name="Lan", lang="zh")
+    assert omitted.id not in [item.id for item in listed.commissions]
+    # Must show 7-char disambiguated short ID ``[abcdef0]`` rather than ambiguous ``[abcdef]``.
+    assert "- [abcdef0] 置顶碰撞任务" in listed.text
+
+    # Passing that exact listed short ID to query(id=...) must uniquely resolve ``shown_top``.
+    detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id="abcdef0")
+    assert [item.id for item in detail.commissions] == [shown_top.id]
+    assert "置顶结果" in detail.text
