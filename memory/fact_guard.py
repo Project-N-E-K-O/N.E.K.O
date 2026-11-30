@@ -38,6 +38,11 @@ __all__ = ["is_hypothetical_statement"]
 _CJK_NAME = r"[^，。；;：:,\s]{1,16}?"
 _CJK_REPORTING = r"(?:说|表示|提到|称|问)"
 _CJK_PREFIX = rf"^(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
+_CJK_WORK_TYPES = r"(?:电影|歌曲|书|小说|作品|剧|动漫|游戏|动画|歌)"
+_CJK_PREFERENCE_TAIL = (
+    rf"(?:是|为)(?:[^，。；;：:,\s]{{1,12}})?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
+    rf"{_CJK_WORK_TYPES}(?:之一)?"
+)
 
 # Explicit hypothetical / role-play cues.  These are rejected regardless of
 # whether the sentence uses the master's real name; the reporting-verb prefix
@@ -46,11 +51,15 @@ _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
     r"假设(?!检验|测试)"
+    r"|假設(?!檢驗|測試)"
     r"|假如|假使"
     r"|就当(?!前|时|地|天|下)"
     r"|假装(?=(?:自己|[我你他她它]|我们|你们|他们|这|那))"
+    r"|假裝(?=(?:自己|[我你他她它]|我們|你們|他們|這|那))"
     r"|设想(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
+    r"|設想(?=(?:一下|自己|[我你他她它]|我們|你們|他們))"
     r"|想象(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
+    r"|想像(?=(?:一下|自己|[我你他她它]|我們|你們|他們))"
     r"|幻想(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
     r")"
 )
@@ -62,6 +71,8 @@ _CJK_CONDITIONAL_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
     r"(?:如果|要是|倘若)\s*(?:我|你|您|俺|咱|我们|你们|咱们)"
+    r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?"
+    rf"{_CJK_PREFERENCE_TAIL}(?:，|,))"
     r"|若(?=是|要|我|你|您|他|她|它|有一天)"
     r")"
 )
@@ -83,9 +94,8 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
     r"^(?:假如|如果|要是|倘若|若)"
     r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
     r"[^，。；;,!?！？\n]{1,40}?"
-    r"(?:是|为)(?:[^，。；;：:,\s]{1,12})?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
-    r"(?:电影|歌曲|书|小说|作品|剧|动漫|游戏|动画|歌)(?:之一)?"
-    r"(?=$|[，。；;！？!?、\s])"
+    rf"{_CJK_PREFERENCE_TAIL}"
+    r"(?=$|[。；;！？!?、\s])"
 )
 
 # English framing.  A plain "if" is kept for third-person habits; only
@@ -100,6 +110,8 @@ _ENGLISH_RE = re.compile(
     r"|suppose\b|supposing\b"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
     r"|imagining\b"
+    r"|hypothetical(?:ly)?\s*[：:]\s*"
+    r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
     r"|in\s+character|roleplay\s+as|role-play\s+as"
     r"|jokingly|as\s+a\s+joke"
