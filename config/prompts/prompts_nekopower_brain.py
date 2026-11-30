@@ -915,14 +915,14 @@ PERMISSION_ADDITIVE_BRIDGE_PHRASES = {
 # a same-task constraint/prohibition (e.g. "yes, do not delete backups",
 # "yes, only delete tmp files") and rejected as ``also_new``.
 PERMISSION_NEGATION_OR_LIMIT_PREFIXES = {
-    'zh': ("不要再", "千万别", "不过只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "仅仅", "除了", "别", "勿", "只", "仅"),
-    'zh-TW': ("不要再", "千萬別", "不過只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "僅僅", "除了", "別", "勿", "只", "僅"),
+    'zh': ("不要再", "千万别", "不过只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "仅仅", "除了", "但是", "不过", "只是", "别", "勿", "只", "仅", "但"),
+    'zh-TW': ("不要再", "千萬別", "不過只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "僅僅", "除了", "但是", "不過", "只是", "別", "勿", "只", "僅", "但"),
     'en': ("but do not", "but don't", "but only", "do not", "don't", "dont", "never", "without", "avoid", "except", "only", "just", "not", "no", "but"),
     'ja': ("しないで", "しない", "やめて", "ただし", "禁止", "のみ", "だけ", "でも"),
     'ko': ("하지 마", "하지마", "하지만", "말고", "금지", "오직", "다만", "안", "만"),
-    'ru': ("но только", "но не", "никогда", "только", "лишь", "без", "не"),
-    'es': ("pero solo", "pero no", "solamente", "nunca", "solo", "sólo", "sin", "no"),
-    'pt': ("mas só", "mas não", "somente", "apenas", "nunca", "sem", "não", "nao", "só"),
+    'ru': ("но только", "но не", "никогда", "только", "лишь", "без", "не", "но"),
+    'es': ("pero solo", "pero no", "solamente", "nunca", "solo", "sólo", "sin", "no", "pero"),
+    'pt': ("mas só", "mas não", "somente", "apenas", "nunca", "sem", "não", "nao", "só", "mas"),
 }
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure

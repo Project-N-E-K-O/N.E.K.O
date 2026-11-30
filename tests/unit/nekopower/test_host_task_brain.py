@@ -3008,6 +3008,57 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert is_also_new_grounded("upload tmp files to cloud storage", "yes; also upload tmp files to cloud storage") is True
     assert is_also_new_grounded("delete backups", "yes, do not delete backups") is False
     assert is_also_new_grounded("do not delete backups", "yes, do not delete backups") is False
+    assert is_also_new_grounded("also do not delete backups", "yes, do not delete backups") is False
+    # Non-additive bridges ("please", "and please", "请", "帮我") must NEVER bypass the negation/limit guard.
+    assert is_also_new_grounded("please do not delete backups", "yes, please do not delete backups") is False
+    assert (
+        extract_permission_note("yes, please do not delete backups", also_new="please do not delete backups")
+        == "do not delete backups"
+    )
+    assert is_also_new_grounded("and please only delete tmp files", "yes, and please only delete tmp files") is False
+    assert (
+        extract_permission_note("yes, and please only delete tmp files", also_new="and please only delete tmp files")
+        == "and please only delete tmp files"
+    )
+    assert is_also_new_grounded("请不要删备份", "好，请不要删备份") is False
+    assert extract_permission_note("好，请不要删备份", also_new="请不要删备份") == "请不要删备份"
+    assert is_also_new_grounded("帮我只删tmp目录", "好的，帮我只删tmp目录") is False
+    assert extract_permission_note("好的，帮我只删tmp目录", also_new="帮我只删tmp目录") == "帮我只删tmp目录"
+    # Approval/denial-prefixed and whole-utterance echoes must NEVER bypass the negation/limit guard.
+    assert is_also_new_grounded("yes, only delete tmp files", "yes, only delete tmp files") is False
+    assert (
+        extract_permission_note("yes, only delete tmp files", also_new="yes, only delete tmp files")
+        == "only delete tmp files"
+    )
+    assert is_also_new_grounded("yes, do not delete backups", "yes, do not delete backups") is False
+    assert (
+        extract_permission_note("yes, do not delete backups", also_new="yes, do not delete backups")
+        == "do not delete backups"
+    )
+    assert is_also_new_grounded("yes only delete tmp files", "yes only delete tmp files") is False
+    assert is_also_new_grounded("yes and do not delete backups", "yes and do not delete backups") is False
+    assert is_also_new_grounded("好的，不要删备份", "好的，不要删备份") is False
+    assert extract_permission_note("好的，不要删备份", also_new="好的，不要删备份") == "不要删备份"
+    assert is_also_new_grounded("可以，但只删tmp目录", "可以，但只删tmp目录") is False
+    assert extract_permission_note("可以，但只删tmp目录", also_new="可以，但只删tmp目录") == "但只删tmp目录"
+    assert is_also_new_grounded("可以，但不要删备份", "可以，但不要删备份") is False
+    assert is_also_new_grounded("但不要删备份", "可以，但不要删备份") is False
+    assert is_also_new_grounded("允许但只删tmp", "允许但只删tmp") is False
+    assert is_also_new_grounded("no, do not delete backups", "no, do not delete backups") is False
+    assert is_also_new_grounded("yes, check the weather", "yes, check the weather") is False
+    # Explicit additive bridges still allow separate tasks even when phrased negatively.
+    assert (
+        is_also_new_grounded(
+            "also don't forget to check the weather", "yes; also don't forget to check the weather"
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "don't forget to check the weather", "yes; also don't forget to check the weather"
+        )
+        is True
+    )
     assert extract_permission_note("yes, do not delete backups") == "do not delete backups"
     assert extract_permission_note("yes, do not delete backups", also_new="delete backups") == "do not delete backups"
 
@@ -3142,6 +3193,23 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     )
     assert strip_also_new_clause("Check the weather. Answer is -1", "check the weather") == "Answer is -1"
     assert strip_also_new_clause("Check the weather, .env", "check the weather") == ".env"
+    # Separator dashes at splice edges are cleaned while single '-' and CLI flags stay verbatim.
+    assert strip_also_new_clause("Use CSV — and also check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV -- and also check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV – check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Check the weather — answer is -1", "check the weather") == "answer is -1"
+    assert strip_also_new_clause("Check the weather -- -1", "check the weather") == "-1"
+    assert strip_also_new_clause("Check the weather -- --verbose", "check the weather") == "--verbose"
+    assert strip_also_new_clause("-1 — and also check the weather", "check the weather") == "-1"
+    assert (
+        extract_permission_note("yes, only delete foo plus — check the weather", also_new="check the weather")
+        == "only delete foo plus"
+    )
+    assert (
+        extract_permission_note("yes, only delete foo plus, check the weather", also_new="check the weather")
+        == "only delete foo plus"
+    )
+    assert extract_permission_note("yes; also, check the weather", also_new="check the weather") == ""
     # Fallback path (paraphrased also_new) must also preserve negative numbers and JSON verbatim.
     assert (
         strip_also_new_clause('{"x": 1, "y": 2}, and also check New York\'s weather', "check the weather in New York")

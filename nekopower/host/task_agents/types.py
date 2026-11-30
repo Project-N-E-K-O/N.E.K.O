@@ -1103,16 +1103,41 @@ _ALSO_NEW_CONNECTING_PUNCT = " \t\r\n,;，、；。！？!?"
 
 
 def _trim_splice_left(text: str) -> str:
-    """Strip only connecting punctuation at the left edge after a removed span."""
+    """Strip only connecting punctuation and separator dashes at the left edge after a removed span."""
     current = text.lstrip(_ALSO_NEW_CONNECTING_PUNCT)
-    while current.startswith(".") and (len(current) == 1 or current[1].isspace()):
-        current = current[1:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
+    while current:
+        if current.startswith(".") and (len(current) == 1 or current[1].isspace()):
+            current = current[1:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
+            continue
+        if current[0] in "—–":
+            current = current[1:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
+            continue
+        if current.startswith("--"):
+            dash_end = 2
+            while dash_end < len(current) and current[dash_end] == "-":
+                dash_end += 1
+            if dash_end == len(current) or not _is_word_char(current[dash_end]):
+                current = current[dash_end:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
+                continue
+        break
     return current
 
 
 def _trim_splice_right(text: str) -> str:
-    """Strip only connecting punctuation at the right edge before a removed span."""
-    return text.rstrip(_ALSO_NEW_CONNECTING_PUNCT)
+    """Strip only connecting punctuation and separator dashes at the right edge before a removed span."""
+    current = text.rstrip(_ALSO_NEW_CONNECTING_PUNCT)
+    while current:
+        if current[-1] in "—–":
+            current = current[:-1].rstrip(_ALSO_NEW_CONNECTING_PUNCT)
+            continue
+        if current.endswith("--"):
+            dash_start = len(current) - 2
+            while dash_start > 0 and current[dash_start - 1] == "-":
+                dash_start -= 1
+            current = current[:dash_start].rstrip(_ALSO_NEW_CONNECTING_PUNCT)
+            continue
+        break
+    return current
 
 
 def _is_cjk_text(text: str) -> bool:
@@ -1367,13 +1392,18 @@ def _same_clause_tail(text: str) -> str:
     return text[start:end].strip()
 
 
-def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
-    """Strip leading transition/conjunction phrases introducing an ``also_new`` clause."""
+def _strip_bridge_prefix_detailed(text: str) -> tuple[str, bool, bool]:
+    """Strip leading transition/conjunction phrases introducing an ``also_new`` clause.
+
+    Returns ``(cleaned, stripped_any, stripped_additive)``.
+    """
     cleaned = text.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
-        return "", False
+        return "", False, False
     prefixes = _permission_bridge_prefixes()
+    additive = _permission_additive_bridges()
     stripped_any = False
+    stripped_additive = False
     while cleaned:
         matched = False
         lowered, starts, ends = _casefold_with_map(cleaned)
@@ -1385,14 +1415,22 @@ def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
                 continue
             rest = cleaned[raw_span[1] :]
             if not rest:
-                return "", True
+                return "", True, stripped_additive or (prefix in additive)
             if _is_cjk_text(prefix) or not _is_word_char(rest[0]):
                 cleaned = rest.lstrip(_PERMISSION_EDGE_PUNCT)
                 stripped_any = True
+                if prefix in additive:
+                    stripped_additive = True
                 matched = True
                 break
         if not matched:
             break
+    return cleaned, stripped_any, stripped_additive
+
+
+def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
+    """Strip leading transition/conjunction phrases introducing an ``also_new`` clause."""
+    cleaned, stripped_any, _stripped_additive = _strip_bridge_prefix_detailed(text)
     return cleaned, stripped_any
 
 
@@ -1586,6 +1624,36 @@ def _strip_denial_words(clause: str) -> str:
     return current
 
 
+def _strip_non_additive_and_approval_prefixes(text: str) -> str:
+    """Strip leading non-additive bridges and approval words to expose hidden constraint starters."""
+    current = text.strip(_PERMISSION_EDGE_PUNCT)
+    prefixes = _permission_bridge_prefixes()
+    additive = _permission_additive_bridges()
+    while current:
+        before = current
+        current = _strip_approval_words(current)
+        if not current:
+            return ""
+        lowered, starts, ends = _casefold_with_map(current)
+        for prefix in prefixes:
+            if prefix in additive:
+                continue
+            if not lowered.startswith(prefix):
+                continue
+            raw_span = _folded_span_to_raw(0, len(prefix), starts, ends)
+            if raw_span is None:
+                continue
+            rest = current[raw_span[1] :]
+            if not rest:
+                return ""
+            if _is_cjk_text(prefix) or not _is_word_char(rest[0]):
+                current = rest.lstrip(_PERMISSION_EDGE_PUNCT)
+                break
+        if current == before:
+            break
+    return current
+
+
 def _validate_also_new_span(
     text: str,
     start: int,
@@ -1593,6 +1661,7 @@ def _validate_also_new_span(
     depths: list[int],
     *,
     span_has_bridge: bool,
+    span_has_additive_bridge: bool,
 ) -> tuple[bool, bool] | None:
     """Validate that ``text[start:end]`` is a standalone, affirmative, unquoted ``also_new`` clause.
 
@@ -1614,7 +1683,7 @@ def _validate_also_new_span(
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
     before = text[:start].rstrip(" \t\r\n")
     stripped_any_bridge = span_has_bridge
-    has_additive_bridge = span_has_bridge
+    has_additive_bridge = span_has_additive_bridge
     left_ok = False
 
     if not before or _ends_with_clause_sep(before):
@@ -1640,13 +1709,23 @@ def _validate_also_new_span(
     if not left_ok:
         return None
 
-    # Reject negated or restrictive clauses ("do not delete backups", "only delete tmp")
-    # unless introduced by an explicit additive bridge ("also don't forget ...").
     clause_body = text[start:end]
-    if span_has_bridge:
-        clause_body, _ = _strip_bridge_prefix(clause_body)
-    if not has_additive_bridge and _has_negation_or_limit_prefix(clause_body):
-        return None
+    # Reject spans whose leading top-level clause is a bare approval or denial:
+    # ``also_new`` must never swallow the user's permission answer clause.
+    body_clauses = _top_level_clause_spans(clause_body)
+    if len(body_clauses) > 1:
+        first_s, first_e = body_clauses[0]
+        first_clause = clause_body[first_s:first_e]
+        if not _strip_approval_words(first_clause) or not _strip_denial_words(first_clause):
+            return None
+
+    # Reject negated or restrictive clauses ("do not delete backups", "only delete tmp",
+    # "yes only delete tmp", "please do not delete backups") unless introduced by an
+    # explicit additive bridge ("also don't forget ...").
+    if not has_additive_bridge:
+        stripped_body = _strip_non_additive_and_approval_prefixes(clause_body)
+        if not stripped_body or _has_negation_or_limit_prefix(stripped_body):
+            return None
 
     return stripped_any_bridge, has_additive_bridge
 
@@ -1658,18 +1737,25 @@ def _find_grounded_also_new_span(text: str, also_clean: str) -> tuple[int, int] 
     depths = _enclosure_depths(text)
     folded_text, starts, ends = _casefold_with_map(text)
 
-    also_unbridged, had_own_bridge = _strip_bridge_prefix(also_clean)
-    candidates: list[tuple[str, bool]] = [(also_clean, had_own_bridge)]
+    also_unbridged, had_own_bridge, had_own_additive = _strip_bridge_prefix_detailed(also_clean)
+    candidates: list[tuple[str, bool, bool]] = [(also_clean, had_own_bridge, had_own_additive)]
     if also_unbridged and also_unbridged.casefold() != also_clean.casefold():
-        candidates.append((also_unbridged, False))
+        candidates.append((also_unbridged, False, False))
 
-    for needle, span_has_bridge in candidates:
+    for needle, span_has_bridge, span_has_additive in candidates:
         raw_spans = _find_word_bounded_spans(
             text, needle.casefold(), folded_text=folded_text, starts=starts, ends=ends
         )
         valid: list[tuple[tuple[int, int], bool]] = []
         for span in raw_spans:
-            checked = _validate_also_new_span(text, span[0], span[1], depths, span_has_bridge=span_has_bridge)
+            checked = _validate_also_new_span(
+                text,
+                span[0],
+                span[1],
+                depths,
+                span_has_bridge=span_has_bridge,
+                span_has_additive_bridge=span_has_additive,
+            )
             if checked is not None:
                 valid.append((span, checked[0]))
         if valid:
@@ -1680,7 +1766,15 @@ def _find_grounded_also_new_span(text: str, also_clean: str) -> tuple[int, int] 
 
 def _splice_out_span(raw: str, start: int, end: int) -> str:
     """Remove ``raw[start:end]`` and its adjacent transition/connecting punctuation verbatim."""
-    before, _ = _strip_trailing_bridge(_trim_splice_right(raw[:start]))
+    raw_prefix = raw[:start]
+    if _ends_with_clause_sep(raw_prefix):
+        before = _trim_splice_right(raw_prefix)
+        cleaned, raw_before, stripped_any, _add, _emb = _strip_trailing_bridge_detailed(before)
+        if stripped_any and (not raw_before or _ends_with_clause_sep(raw_before)):
+            before = _trim_splice_right(cleaned)
+    else:
+        before, _ = _strip_trailing_bridge(_trim_splice_right(raw_prefix))
+        before = _trim_splice_right(before)
     after = _trim_splice_left(raw[end:])
     if before and after:
         return f"{before}; {after}"
@@ -1753,18 +1847,21 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
 
     analyzed: list[tuple[int, int, float, bool]] = []
     for s, e in spans:
-        unbridged, had_bridge = _strip_bridge_prefix(raw[s:e])
+        raw_clause = raw[s:e]
+        unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(raw_clause)
         if not unbridged:
             continue
-        if not had_bridge and _has_negation_or_limit_prefix(unbridged):
-            continue
+        if not had_additive:
+            check_body = _strip_non_additive_and_approval_prefixes(raw_clause)
+            if not check_body or _has_negation_or_limit_prefix(check_body):
+                continue
         visible = _strip_enclosed_text(unbridged)
-        analyzed.append((s, e, similarity(visible, also_clean), had_bridge))
+        analyzed.append((s, e, similarity(visible, also_clean), had_additive))
 
     qualifying = [
         idx
-        for idx, (_s, _e, score, had_bridge) in enumerate(analyzed)
-        if _meets_also_new_threshold(score, had_bridge=had_bridge)
+        for idx, (_s, _e, score, had_additive) in enumerate(analyzed)
+        if _meets_also_new_threshold(score, had_bridge=had_additive)
     ]
     if not qualifying:
         return raw, False
@@ -1820,19 +1917,21 @@ def _drop_also_new_fallback(
 
     analyzed: list[tuple[str, float, bool]] = []
     for clause in expanded:
-        unbridged, had_bridge = _strip_bridge_prefix(clause)
+        unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(clause)
         if not unbridged:
             continue
-        if not had_bridge and _has_negation_or_limit_prefix(unbridged):
-            analyzed.append((clause, 0.0, False))
-            continue
+        if not had_additive:
+            check_body = _strip_non_additive_and_approval_prefixes(clause)
+            if not check_body or _has_negation_or_limit_prefix(check_body):
+                analyzed.append((clause, 0.0, False))
+                continue
         visible = _strip_enclosed_text(unbridged)
-        analyzed.append((clause, similarity(visible, also_clean), had_bridge))
+        analyzed.append((clause, similarity(visible, also_clean), had_additive))
 
     qualifying = [
         idx
-        for idx, (_clause, score, had_bridge) in enumerate(analyzed)
-        if _meets_also_new_threshold(score, had_bridge=had_bridge)
+        for idx, (_clause, score, had_additive) in enumerate(analyzed)
+        if _meets_also_new_threshold(score, had_bridge=had_additive)
     ]
     if not qualifying:
         return clauses, False
