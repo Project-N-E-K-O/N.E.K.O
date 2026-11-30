@@ -1,0 +1,853 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Persistent Task DAG on-demand tools (more_tools group ``tasks``), boundaries, board, and team wiring."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from config import nekopower_settings as settings
+from config.prompts import prompts_nekopower as texts
+from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+from nekopower.host.board import doing_of
+from nekopower.runtime.host import HostCallbacks
+from nekopower.runtime.tools.base import ToolError
+from nekopower.runtime.tools.tasks import TASKS_FILENAME, TaskDagStore, TaskStoreCorruptError
+from nekopower.runtime.tools.todo import TodoState
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say
+from tests.unit.nekopower.test_host_tree_work import (  # noqa: F401 - fixtures used by name
+    _by_role,
+    _dispatch,
+    _one_after_the_other,
+    _report,
+    _shop,
+    hosts,
+    wait_status,
+)
+from utils.tokenize import count_tokens
+
+pytestmark = pytest.mark.unit
+
+
+def _offered(llm: ScriptedLLM) -> dict[str, dict[str, Any]]:
+    return {tool["function"]["name"]: tool["function"] for tool in llm.overrides[0]["tools"]}
+
+
+def _tool_ends(events: Any) -> dict[str, dict[str, Any]]:
+    return {end["tool_call_id"]: end for end in events.of("tool_end")}
+
+
+def _dummy_commission(title: str = "Refactor auth") -> Any:
+    return SimpleNamespace(title=title)
+
+
+# ---------------------------------------------------------------------------
+# Core TaskDagStore semantics
+# ---------------------------------------------------------------------------
+
+
+def test_task_create_monotonic_ids_and_persistence_across_reload(tmp_path: Path) -> None:
+    path = tmp_path / TASKS_FILENAME
+    store = TaskDagStore(path)
+    store.load()
+
+    t1 = store.create(subject="Design schema", description="Define JSON structure")
+    t2 = store.create(subject="Write tests", active_form="Writing tests")
+    assert (t1.id, t2.id) == ("1", "2")
+    assert path.is_file()
+
+    deleted, unblocked = store.update(task_id="2", status="deleted")
+    assert deleted.status == "deleted" and unblocked == []
+
+    # Deleted IDs must never be reused.
+    t3 = store.create(subject="Implement tools")
+    assert t3.id == "3"
+
+    # Reload into a brand-new store instance preserves highest_id and tasks.
+    reloaded = TaskDagStore(path)
+    reloaded.load()
+    snap = reloaded.snapshot()
+    assert snap.highest_id == 3
+    assert sorted(snap.tasks) == ["1", "3"]
+    t4 = reloaded.create(subject="Verify snapshots")
+    assert t4.id == "4"
+
+
+def test_bidirectional_blocks_and_blocked_by_sync(tmp_path: Path) -> None:
+    store = TaskDagStore(tmp_path / TASKS_FILENAME)
+    t1 = store.create(subject="Step 1")
+    t2 = store.create(subject="Step 2", blocked_by=[t1.id])
+    t3 = store.create(subject="Step 0", blocks=[t1.id])
+
+    snap = store.snapshot()
+    assert snap.tasks["3"].blocks == ["1"]
+    assert snap.tasks["1"].blocked_by == ["3"]
+    assert snap.tasks["1"].blocks == ["2"]
+    assert snap.tasks["2"].blocked_by == ["1"]
+
+    # Adding and removing edges keeps both sides symmetric.
+    store.update(task_id="3", add_blocks=["2"])
+    snap = store.snapshot()
+    assert snap.tasks["3"].blocks == ["1", "2"]
+    assert snap.tasks["2"].blocked_by == ["1", "3"]
+
+    store.update(task_id="2", remove_blocked_by=["3"])
+    snap = store.snapshot()
+    assert snap.tasks["3"].blocks == ["1"]
+    assert snap.tasks["2"].blocked_by == ["1"]
+
+    # Unknown reference raises ToolError and leaves state untouched.
+    before = json.loads((tmp_path / TASKS_FILENAME).read_text(encoding="utf-8"))
+    with pytest.raises(ToolError, match="#99 does not exist"):
+        store.update(task_id="1", add_blocks=["99"])
+    assert json.loads((tmp_path / TASKS_FILENAME).read_text(encoding="utf-8")) == before
+
+
+def test_cycle_detection_rejects_direct_and_transitive_cycles(tmp_path: Path) -> None:
+    path = tmp_path / TASKS_FILENAME
+    store = TaskDagStore(path)
+    t1 = store.create(subject="A")
+    t2 = store.create(subject="B", blocked_by=[t1.id])
+    t3 = store.create(subject="C", blocked_by=[t2.id])
+    before = path.read_text(encoding="utf-8")
+
+    # Self-dependency.
+    with pytest.raises(ToolError, match="cycle"):
+        store.update(task_id=t1.id, add_blocked_by=[t1.id])
+    assert path.read_text(encoding="utf-8") == before
+
+    # Direct 2-cycle on update.
+    with pytest.raises(ToolError, match="cycle"):
+        store.update(task_id=t1.id, add_blocked_by=[t2.id])
+    assert path.read_text(encoding="utf-8") == before
+
+    # Transitive 3-cycle: 1 -> 2 -> 3 -> 1.
+    with pytest.raises(ToolError, match="cycle"):
+        store.update(task_id=t3.id, add_blocks=[t1.id])
+    assert path.read_text(encoding="utf-8") == before
+
+    # Cycle on create (simultaneously blocking and blocked_by same task).
+    with pytest.raises(ToolError, match="cycle"):
+        store.create(subject="Bad", blocks=[t1.id], blocked_by=[t1.id])
+    assert path.read_text(encoding="utf-8") == before
+
+    # Transitive cycle on create: 1 -> 2 -> 3, new task blocked_by 3 and blocks 1.
+    with pytest.raises(ToolError, match="cycle"):
+        store.create(subject="Loop", blocks=[t1.id], blocked_by=[t3.id])
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_task_update_partial_fields_metadata_merge_and_delete_cascade(tmp_path: Path) -> None:
+    store = TaskDagStore(tmp_path / TASKS_FILENAME)
+    t1 = store.create(
+        subject="Build API",
+        description="Initial spec",
+        owner="alice",
+        metadata={"priority": "high", "drop_me": True},
+    )
+    t2 = store.create(subject="Build UI", blocked_by=[t1.id])
+    t3 = store.create(subject="Ship release", blocked_by=[t2.id])
+
+    # Partial update modifies only supplied fields and merges metadata (None deletes key).
+    updated, _ = store.update(
+        task_id=t1.id,
+        active_form="Building API",
+        metadata={"drop_me": None, "pr": 42},
+    )
+    assert updated.subject == "Build API"
+    assert updated.description == "Initial spec"
+    assert updated.owner == "alice"
+    assert updated.active_form == "Building API"
+    assert updated.metadata == {"priority": "high", "pr": 42}
+
+    # Non-finite metadata float is rejected.
+    with pytest.raises(ToolError, match="finite"):
+        store.update(task_id=t1.id, metadata={"score": float("nan")})
+
+    # Empty update is rejected.
+    with pytest.raises(ToolError, match="at least one field"):
+        store.update(task_id=t1.id)
+
+    # Deleting #1 cascades cleanup to #2 and unblocks #2.
+    deleted, unblocked = store.update(task_id=t1.id, status="deleted")
+    assert deleted.status == "deleted"
+    assert unblocked == [t2.id]
+    snap = store.snapshot()
+    assert t1.id not in snap.tasks
+    assert snap.tasks[t2.id].blocked_by == []
+    assert snap.tasks[t3.id].blocked_by == [t2.id]
+
+
+def test_task_complete_auto_unblocks_and_list_get_formatting(tmp_path: Path) -> None:
+    store = TaskDagStore(tmp_path / TASKS_FILENAME)
+    t1 = store.create(subject="Write core", active_form="Writing core", owner="alice")
+    t2 = store.create(subject="Add docs", blocked_by=[t1.id], owner="bob")
+    store.update(task_id=t1.id, status="in_progress")
+
+    before_list = store.list_tasks()
+    assert "#1 [in_progress] Write core (Writing core) [owner: alice]" in before_list
+    assert "#2 [pending] Add docs [owner: bob] [blocked by: #1]" in before_list
+    assert store.active_doing() == "Writing core"
+
+    # Completing #1 automatically unblocks #2.
+    _, unblocked = store.update(task_id=t1.id, status="completed")
+    assert unblocked == [t2.id]
+
+    after_list = store.list_tasks(include_completed=False)
+    assert "#1" not in after_list
+    assert "#2 [pending] Add docs [owner: bob] [ready]" in after_list
+    assert store.list_tasks(owner="alice", status="completed").startswith("#1 [completed]")
+    assert store.list_tasks(owner="nobody") == "(no matching tasks)"
+
+    details = store.get_task(t2.id)
+    assert "Task #2 [pending]" in details
+    assert "Subject: Add docs" in details
+    assert "Blocked by: #1" in details
+    assert "State: ready (no open blockers)" in details
+
+
+def test_concurrent_multi_thread_writes_preserve_monotonic_ids_and_valid_json(tmp_path: Path) -> None:
+    path = tmp_path / TASKS_FILENAME
+    workers = 8
+    per_worker = 4
+    barrier = threading.Barrier(workers)
+
+    def _run_worker(worker_idx: int) -> list[str]:
+        store = TaskDagStore(path, shared=True)
+        barrier.wait()
+        ids: list[str] = []
+        for step in range(per_worker):
+            created = store.create(subject=f"w{worker_idx}-s{step}", owner=f"worker-{worker_idx}")
+            store.update(task_id=created.id, status="in_progress", actor=f"worker-{worker_idx}")
+            store.update(task_id=created.id, status="completed", actor=f"worker-{worker_idx}")
+            ids.append(created.id)
+        return ids
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_run_worker, range(workers)))
+
+    all_ids = [tid for group in results for tid in group]
+    expected_total = workers * per_worker
+    assert len(all_ids) == expected_total
+    assert sorted(int(tid) for tid in all_ids) == list(range(1, expected_total + 1))
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["highest_id"] == expected_total
+    assert len(payload["tasks"]) == expected_total
+    assert all(task["status"] == "completed" for task in payload["tasks"])
+
+
+def test_corrupt_file_recovery_and_symlink_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / TASKS_FILENAME
+    path.write_text("{not valid json", encoding="utf-8")
+
+    store = TaskDagStore(path)
+    # Startup load recovers gracefully without crashing the session.
+    store.load()
+    assert store.open_tasks() == []
+    # Explicit write still surfaces corruption rather than silently clobbering.
+    with pytest.raises(TaskStoreCorruptError):
+        store.create(subject="Should fail on corrupt file")
+
+    # Symlink refusal.
+    sym_path = tmp_path / "sym_tasks.json"
+    sym_store = TaskDagStore(sym_path)
+    monkeypatch.setattr(os.path, "islink", lambda p: Path(p) == sym_path)
+    with pytest.raises(ToolError, match="symbolic link"):
+        sym_store.create(subject="No symlinks")
+
+
+def test_open_summary_respects_token_budget_cap(tmp_path: Path) -> None:
+    store = TaskDagStore(tmp_path / TASKS_FILENAME)
+    for i in range(40):
+        store.create(subject=f"Implement subsystem component number {i} with full verification")
+    budget = 120
+    lines = store.open_summary(max_tokens=budget)
+    assert lines
+    assert lines[-1].startswith("... (+") and "more_tools task_list" in lines[-1]
+    assert count_tokens("\n".join(lines)) <= budget + 25
+
+
+# ---------------------------------------------------------------------------
+# On-demand more_tools wiring and session lifecycle
+# ---------------------------------------------------------------------------
+
+
+async def test_tasks_mounted_only_in_more_tools_with_zero_top_level_tools(tmp_path: Path) -> None:
+    llm = ScriptedLLM([
+        [
+            call("more_tools", {"group": "tasks"}, "g1", index=0),
+            more("task_create", {"subject": "Parse config", "active_form": "Parsing config"}, "c1", index=1),
+            more("task_create", {"subject": "Validate config", "blocked_by": ["1"]}, "c2", index=2),
+            more("task_update", {"task_id": "1", "status": "completed"}, "u1", index=3),
+            more("task_list", {"include_completed": False}, "l1", index=4),
+            more("task_get", {"task_id": "2"}, "get1", index=5),
+            # Validation runs against task_create's own schema before execution.
+            more("task_create", {}, "bad1", index=6),
+            finish("tool_calls"),
+        ],
+        [say("all done"), finish()],
+    ])
+    spec = make_spec(tmp_path, top_level=True)
+    session, events = await open_session(spec, llm, HostCallbacks())
+    try:
+        session.prompt("plan work")
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    offered = _offered(llm)
+    assert not ({"task_create", "task_update", "task_list", "task_get"} & set(offered))
+    assert "- tasks:" in offered["more_tools"]["description"]
+    assert ON_DEMAND_GROUPS["tasks"]["line"] in offered["more_tools"]["description"]
+
+    ends = _tool_ends(events)
+    assert ends["g1"]["text"].startswith(f"Group tasks. {ON_DEMAND_GROUPS['tasks']['guidance']}")
+    for name in ("task_create", "task_update", "task_list", "task_get"):
+        assert f"\n{name}: " in ends["g1"]["text"]
+    assert not ends["c1"]["is_error"] and "#1 [pending] Parse config" in ends["c1"]["text"]
+    assert not ends["c2"]["is_error"] and "[blocked by: #1]" in ends["c2"]["text"]
+    assert not ends["u1"]["is_error"] and "Unblocked: #2" in ends["u1"]["text"]
+    assert "#2 [pending] Validate config [ready]" in ends["l1"]["text"]
+    assert "Task #2 [pending]" in ends["get1"]["text"]
+    assert ends["bad1"]["is_error"] and "task_create needs subject" in ends["bad1"]["text"]
+
+    # Persisted on disk in session_dir/tasks.json.
+    persisted = json.loads((Path(spec.session_dir) / TASKS_FILENAME).read_text(encoding="utf-8"))
+    assert persisted["highest_id"] == 2
+    assert [item["status"] for item in persisted["tasks"]] == ["completed", "pending"]
+
+
+async def test_session_reloads_and_reanchors_open_tasks_across_compaction(tmp_path: Path) -> None:
+    spec = make_spec(tmp_path, top_level=True)
+    # Seed persistent board on disk as from an earlier run.
+    seed = TaskDagStore(Path(spec.session_dir) / TASKS_FILENAME)
+    t1 = seed.create(subject="Finished step")
+    seed.update(task_id=t1.id, status="completed")
+    t2 = seed.create(subject="Active migration", active_form="Migrating DB")
+    seed.update(task_id=t2.id, status="in_progress")
+    seed.create(subject="Run smoke suite", blocked_by=[t2.id])
+
+    llm = ScriptedLLM([
+        [say("continuing"), finish()],
+        [say("after compaction"), finish()],
+    ])
+    session, events = await open_session(spec, llm, HostCallbacks())
+    try:
+        session.prompt("continue")
+        await events.wait_ended()
+
+        # First request injects reloaded open tasks into <runtime_context> (and omits completed #1).
+        first_req = json.dumps(llm.requests[0])
+        assert "Task board:" in first_req
+        assert "#2 [in_progress] Active migration (Migrating DB)" in first_req
+        assert "#3 [pending] Run smoke suite [blocked by: #2]" in first_req
+        assert "Finished step" not in first_req
+
+        # Compaction reloads disk state and appends notice:tasks (<task-board>) re-anchor.
+        await session._after_compaction(tell=True)
+        anchored = [
+            msg
+            for msg in session.harness.message_list
+            if getattr(msg, "custom_type", "") == "notice:tasks"
+        ]
+        assert len(anchored) == 1
+        assert texts.TASK_DAG_COMPACTION_HEADER in anchored[0].content
+        assert "#2 [in_progress] Active migration" in anchored[0].content
+        assert "#3 [pending] Run smoke suite [blocked by: #2]" in anchored[0].content
+
+        # Next turn does not duplicate the exact same open task lines inside <runtime_context>.
+        mark = len(events.events)
+        session.prompt("next step")
+        await events.wait_ended(start=mark)
+        second_ctx = [
+            m["content"]
+            for m in llm.requests[1]
+            if isinstance(m.get("content"), str) and "<runtime_context>" in m["content"]
+        ]
+        assert second_ctx and "Task board:" not in second_ctx[-1]
+    finally:
+        await session.close()
+
+
+async def test_idle_reminder_includes_open_dag_tasks_and_resets_on_task_update(tmp_path: Path) -> None:
+    spec = make_spec(tmp_path, top_level=True)
+    (Path(spec.workdir) / "a.txt").write_text("hello\n", encoding="utf-8")
+    holder: dict[str, Any] = {}
+
+    async def _bump_idle_counter() -> None:
+        session = holder["session"]
+        session._turns_since_todo_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_todo_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+
+    llm = ScriptedLLM([
+        [more("task_create", {"subject": "Long refactor"}, "c1"), finish("tool_calls")],
+        [_bump_idle_counter, call("read", {"file_path": "a.txt"}, "r1"), finish("tool_calls")],
+        [more("task_update", {"task_id": "1", "status": "in_progress"}, "u1"), finish("tool_calls")],
+        [call("read", {"file_path": "a.txt"}, "r2"), finish("tool_calls")],
+        [say("done"), finish()],
+    ])
+    session, events = await open_session(spec, llm, HostCallbacks())
+    holder["session"] = session
+    try:
+        session.prompt("work")
+        await events.wait_ended()
+
+        # Request 2 (right after read r1) receives TASK_DAG_IDLE_NUDGE once; request 3 updates the task,
+        # resetting the counter so request 4 carries only that single prior nudge (no second nudge).
+        assert json.dumps(llm.requests[2]).count(texts.TASK_DAG_IDLE_NUDGE) == 1
+        assert json.dumps(llm.requests[4]).count(texts.TASK_DAG_IDLE_NUDGE) == 1
+        assert session._turns_since_todo_write < settings.TASK_AGENT_TODO_NUDGE_TURNS
+    finally:
+        await session.close()
+
+
+async def test_idle_reminder_combines_open_todos_and_dag_tasks(tmp_path: Path) -> None:
+    spec = make_spec(tmp_path, top_level=True)
+    (Path(spec.workdir) / "b.txt").write_text("hi\n", encoding="utf-8")
+    holder: dict[str, Any] = {}
+
+    async def _arm_both() -> None:
+        session = holder["session"]
+        session.todos.write([{"content": "Verify rollout", "status": "in_progress"}])
+        session._turns_since_todo_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_todo_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+
+    llm = ScriptedLLM([
+        [more("task_create", {"subject": "Track migration"}, "c1"), finish("tool_calls")],
+        [_arm_both, call("read", {"file_path": "b.txt"}, "r1"), finish("tool_calls")],
+        [say("noted"), finish()],
+    ])
+    session, events = await open_session(spec, llm, HostCallbacks())
+    holder["session"] = session
+    try:
+        session.prompt("work")
+        await events.wait_ended()
+        assert texts.TODO_AND_TASKS_IDLE_NUDGE in json.dumps(llm.requests[2])
+    finally:
+        await session.close()
+
+
+async def test_leave_behind_clears_private_board_but_preserves_shared_board(tmp_path: Path) -> None:
+    # Private top-level session: _leave_behind clears tasks while preserving highest_id.
+    private_dir = tmp_path / "private"
+    private_dir.mkdir()
+    private_spec = make_spec(private_dir, top_level=True)
+    private_session, _ = await open_session(private_spec, ScriptedLLM([[say("ok"), finish()]]), HostCallbacks())
+    try:
+        assert private_session.tasks is not None
+        private_session.tasks.create(subject="Old commission task")
+        private_session._leave_behind()
+        await private_session.flush()
+        assert private_session.tasks.open_tasks() == []
+        disk = json.loads((Path(private_spec.session_dir) / TASKS_FILENAME).read_text(encoding="utf-8"))
+        assert disk["tasks"] == [] and disk["highest_id"] == 1
+    finally:
+        await private_session.close()
+
+    # Shared team worker: _leave_behind must NEVER clear the shared board.
+    shared_path = tmp_path / "shared_tasks.json"
+    shared_store = TaskDagStore(shared_path, shared=True)
+    shared_store.create(subject="Shared team item", owner="alice")
+
+    worker_dir = tmp_path / "worker"
+    worker_dir.mkdir()
+    worker_spec = make_spec(
+        worker_dir,
+        top_level=False,
+        task_board_path=str(shared_path),
+        task_owner="alice",
+    )
+    worker_session, _ = await open_session(worker_spec, ScriptedLLM([[say("ok"), finish()]]), HostCallbacks())
+    try:
+        worker_session._leave_behind()
+        await worker_session.flush()
+        disk = json.loads(shared_path.read_text(encoding="utf-8"))
+        assert len(disk["tasks"]) == 1 and disk["tasks"][0]["subject"] == "Shared team item"
+    finally:
+        await worker_session.close()
+
+
+async def test_leader_detects_external_worker_mutation_in_runtime_context(tmp_path: Path) -> None:
+    spec = make_spec(tmp_path, top_level=True)
+    board_path = Path(spec.session_dir) / TASKS_FILENAME
+
+    async def _mutate_as_worker() -> None:
+        worker_store = TaskDagStore(board_path, shared=True)
+        worker_store.update(task_id="1", status="completed", actor="worker-a")
+        worker_store.create(subject="Follow-up discovered by worker", owner="worker-a", actor="worker-a")
+
+    llm = ScriptedLLM([
+        [more("task_create", {"subject": "Assigned to worker", "owner": "worker-a"}, "c1"), finish("tool_calls")],
+        [_mutate_as_worker, call("read", {"file_path": "note.txt"}, "r1"), finish("tool_calls")],
+        [say("saw update"), finish()],
+    ])
+    (tmp_path / "note.txt").write_text("hi\n", encoding="utf-8")
+    session, events = await open_session(spec, llm, HostCallbacks())
+    try:
+        session.prompt("coordinate")
+        await events.wait_ended()
+        # Request 2 is built right after the worker mutated tasks.json during request 1's turn.
+        latest_ctx = [
+            m["content"]
+            for m in llm.requests[2]
+            if isinstance(m.get("content"), str) and "<runtime_context>" in m["content"]
+        ]
+        assert latest_ctx and "Follow-up discovered by worker" in latest_ctx[-1]
+    finally:
+        await session.close()
+
+
+# ---------------------------------------------------------------------------
+# Access & safety boundaries
+# ---------------------------------------------------------------------------
+
+
+async def test_fork_withheld_tools_blocks_task_writes_and_allows_reads(tmp_path: Path) -> None:
+    assert "task_create" in settings.TASK_AGENT_FORK_WITHHELD_TOOLS
+    assert "task_update" in settings.TASK_AGENT_FORK_WITHHELD_TOOLS
+    assert "task_list" not in settings.TASK_AGENT_FORK_WITHHELD_TOOLS
+    assert "task_get" not in settings.TASK_AGENT_FORK_WITHHELD_TOOLS
+
+    spec = make_spec(
+        tmp_path,
+        top_level=True,
+        disabled_tools=list(settings.TASK_AGENT_FORK_WITHHELD_TOOLS),
+    )
+    TaskDagStore(Path(spec.session_dir) / TASKS_FILENAME).create(subject="Existing task")
+
+    llm = ScriptedLLM([
+        [
+            more("task_list", {}, "l1", index=0),
+            more("task_get", {"task_id": "1"}, "g1", index=1),
+            more("task_create", {"subject": "Should fail"}, "c1", index=2),
+            more("task_update", {"task_id": "1", "status": "completed"}, "u1", index=3),
+            finish("tool_calls"),
+        ],
+        [say("inspected only"), finish()],
+    ])
+    session, events = await open_session(spec, llm, HostCallbacks())
+    try:
+        session.prompt("inspect tasks")
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    more_desc = _offered(llm)["more_tools"]["description"]
+    tasks_line = next(line for line in more_desc.split("\n") if line.startswith("- tasks:"))
+    assert tasks_line.endswith(" Not for this session: task_create, task_update.")
+
+    ends = _tool_ends(events)
+    assert not ends["l1"]["is_error"] and "#1 [pending] Existing task" in ends["l1"]["text"]
+    assert not ends["g1"]["is_error"] and "Subject: Existing task" in ends["g1"]["text"]
+    assert ends["c1"]["is_error"] and "task_create is not available right now" in ends["c1"]["text"]
+    assert ends["u1"]["is_error"] and "task_update is not available right now" in ends["u1"]["text"]
+
+
+async def test_plan_mode_allows_task_dag_tools_matching_todo_write(tmp_path: Path) -> None:
+    async def _approve_plan(_session_id: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        return {"approved": True}
+
+    host = HostCallbacks(plan_approval=_approve_plan)
+    llm = ScriptedLLM([
+        [call("enter_plan_mode", {"reason": "plan refactor"}, "p1"), finish("tool_calls")],
+        [
+            more("task_create", {"subject": "Plan step 1"}, "c1", index=0),
+            more("task_update", {"task_id": "1", "status": "in_progress"}, "u1", index=1),
+            more("task_list", {}, "l1", index=2),
+            more("task_get", {"task_id": "1"}, "g1", index=3),
+            call("todo_write", {"todos": [{"content": "Plan step 1", "status": "in_progress"}]}, "t1", index=4),
+            call("write", {"file_path": "outside.txt", "content": "nope"}, "w1", index=5),
+            finish("tool_calls"),
+        ],
+        [say("planned"), finish()],
+    ])
+    session, events = await open_session(make_spec(tmp_path, top_level=True), llm, host)
+    try:
+        session.prompt("plan this", human=True)
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    ends = _tool_ends(events)
+    assert not ends["p1"]["is_error"]
+    assert not ends["c1"]["is_error"]
+    assert not ends["u1"]["is_error"]
+    assert not ends["l1"]["is_error"]
+    assert not ends["g1"]["is_error"]
+    assert not ends["t1"]["is_error"]
+    assert ends["w1"]["is_error"] and not (tmp_path / "outside.txt").exists()
+
+
+async def test_ordinary_subagent_child_has_no_tasks_group_and_cannot_mutate(tmp_path: Path) -> None:
+    llm = ScriptedLLM([
+        [more("task_create", {"subject": "Nope"}, "c1"), finish("tool_calls")],
+        [say("done"), finish()],
+    ])
+    spec = make_spec(tmp_path, top_level=False)
+    session, events = await open_session(spec, llm, HostCallbacks(session_list=lambda _s, _p: _async_dict({"text": "none"})))
+    try:
+        session.prompt("work")
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    more_desc = _offered(llm)["more_tools"]["description"]
+    assert "- tasks:" not in more_desc
+    ends = _tool_ends(events)
+    assert ends["c1"]["is_error"]
+    assert not (Path(spec.session_dir) / TASKS_FILENAME).exists()
+
+
+async def _async_dict(value: dict[str, Any]) -> dict[str, Any]:
+    return value
+
+
+async def test_shared_team_board_worker_owner_scoping_and_readonly_child(tmp_path: Path) -> None:
+    board_path = tmp_path / "team_tasks.json"
+    leader_store = TaskDagStore(board_path, shared=True)
+    leader_store.create(subject="Unassigned task")
+    leader_store.create(subject="Bob's task", owner="bob")
+
+    # Writable worker "alice" can inspect all tasks, auto-claim unassigned, update own,
+    # create unassigned/own tasks, and is blocked from mutating Bob's task or assigning to Bob.
+    alice_llm = ScriptedLLM([
+        [
+            more("task_list", {}, "l1", index=0),
+            more("task_update", {"task_id": "1", "status": "in_progress"}, "claim1", index=1),
+            more("task_update", {"task_id": "2", "status": "completed"}, "steal1", index=2),
+            more("task_update", {"task_id": "2", "status": "deleted"}, "del_bob", index=3),
+            more("task_create", {"subject": "Assign bob", "owner": "bob"}, "assign_bob", index=4),
+            more("task_create", {"subject": "Alice subtask", "owner": "alice", "blocked_by": ["2"]}, "own_create", index=5),
+            finish("tool_calls"),
+        ],
+        [say("alice done"), finish()],
+    ])
+    alice_dir = tmp_path / "alice"
+    alice_dir.mkdir()
+    alice_spec = make_spec(
+        alice_dir,
+        top_level=False,
+        task_board_path=str(board_path),
+        task_owner="alice",
+    )
+    alice, alice_events = await open_session(alice_spec, alice_llm, HostCallbacks())
+    try:
+        alice.prompt("work on team board")
+        await alice_events.wait_ended()
+    finally:
+        await alice.close()
+
+    ends = _tool_ends(alice_events)
+    assert "#1 [pending] Unassigned task" in ends["l1"]["text"] and "#2 [pending] Bob's task" in ends["l1"]["text"]
+    assert not ends["claim1"]["is_error"] and "[owner: alice]" in ends["claim1"]["text"]
+    assert ends["steal1"]["is_error"] and 'owned by "bob"' in ends["steal1"]["text"]
+    assert ends["del_bob"]["is_error"] and 'owned by "bob"' in ends["del_bob"]["text"]
+    assert ends["assign_bob"]["is_error"] and "shared task board restriction" in ends["assign_bob"]["text"]
+    assert not ends["own_create"]["is_error"] and "#3 [pending] Alice subtask [owner: alice] [blocked by: #2]" in ends["own_create"]["text"]
+
+    # Read-only team member can inspect shared board but cannot create/update.
+    scout_llm = ScriptedLLM([
+        [
+            more("task_list", {}, "sl1", index=0),
+            more("task_create", {"subject": "Scout write"}, "sc1", index=1),
+            more("task_update", {"task_id": "1", "status": "completed"}, "su1", index=2),
+            finish("tool_calls"),
+        ],
+        [say("scout done"), finish()],
+    ])
+    scout_dir = tmp_path / "scout"
+    scout_dir.mkdir()
+    scout_spec = make_spec(
+        scout_dir,
+        top_level=False,
+        task_board_path=str(board_path),
+        task_owner="scout",
+        disabled_tools=["task_create", "task_update"],
+    )
+    scout, scout_events = await open_session(scout_spec, scout_llm, HostCallbacks())
+    try:
+        scout.prompt("read board")
+        await scout_events.wait_ended()
+    finally:
+        await scout.close()
+
+    scout_ends = _tool_ends(scout_events)
+    assert not scout_ends["sl1"]["is_error"] and "#2 [pending] Bob's task" in scout_ends["sl1"]["text"]
+    assert scout_ends["sc1"]["is_error"] and "task_create is not available right now" in scout_ends["sc1"]["text"]
+    assert scout_ends["su1"]["is_error"] and "task_update is not available right now" in scout_ends["su1"]["text"]
+
+
+# ---------------------------------------------------------------------------
+# todo_write active_form + board.py rendering
+# ---------------------------------------------------------------------------
+
+
+def test_todo_write_active_form_backward_compatible_and_restored() -> None:
+    state = TodoState()
+    # Without active_form: exact legacy shape preserved.
+    state.write([{"content": "Run tests", "status": "in_progress"}])
+    assert state.items == [{"content": "Run tests", "status": "in_progress"}]
+    assert state.active_doing() == "Run tests"
+
+    # With active_form: preserved and preferred by active_doing.
+    state.write([
+        {"content": "Write code", "status": "completed", "active_form": "Writing code"},
+        {"content": "Run tests", "status": "in_progress", "active_form": "Running unit tests"},
+    ])
+    assert state.items == [
+        {"content": "Write code", "status": "completed", "active_form": "Writing code"},
+        {"content": "Run tests", "status": "in_progress", "active_form": "Running unit tests"},
+    ]
+    assert state.active_doing() == "Running unit tests"
+
+    restored = TodoState()
+    restored.restore(state.items)
+    assert restored.items == state.items
+    assert restored.active_doing() == "Running unit tests"
+
+
+def test_board_doing_of_prefers_active_form_for_todo_and_task_dag() -> None:
+    comm = _dummy_commission("Ship DAG")
+
+    # todo_write prefers active_form over content.
+    calls_todo = (
+        {"tool_name": "read", "args": json.dumps({"file_path": "a.py"})},
+        {
+            "tool_name": "todo_write",
+            "args": json.dumps({
+                "todos": [{"content": "Run tests", "status": "in_progress", "active_form": "Running tests"}]
+            }),
+        },
+    )
+    assert doing_of(comm, calls_todo) == "Ship DAG · Running tests · read: a.py"
+
+    # task_update via more_tools surfaces active_form and is treated as _NOT_A_STEP.
+    calls_dag = (
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Implementing DAG"}})},
+        {"tool_name": "edit", "args": json.dumps({"file_path": "tasks.py"})},
+    )
+    assert doing_of(comm, calls_dag) == "Ship DAG · Implementing DAG · edit: tasks.py"
+
+    # Newer task_update refining active_form without repeating status is picked up.
+    calls_refined = (
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "active_form": "Verifying DAG tests"}})},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress"}})},
+    )
+    assert doing_of(comm, calls_refined) == "Ship DAG · Verifying DAG tests"
+
+    # Completing the task clears its active label instead of showing stale progress.
+    calls_completed = (
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "completed"}})},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Stale work"}})},
+    )
+    assert doing_of(comm, calls_completed) == "Ship DAG"
+
+    # Truncated JSON on more_tools task_update still extracts active_form via _read_cut.
+    truncated = '{"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Building index", "description": "very long'
+    assert doing_of(comm, ({"tool_name": "more_tools", "args": truncated},)) == "Ship DAG · Building index"
+
+
+# ---------------------------------------------------------------------------
+# Host start_team integration
+# ---------------------------------------------------------------------------
+
+
+async def test_start_team_wires_shared_task_board_to_writable_and_readonly_members(hosts: Any, tmp_path: Path) -> None:
+    parts = [
+        {"name": "builder", "description": "builds the module", "brief": "Build module. ROLE-BUILDER"},
+        {"name": "reviewer", "preset": "scout", "description": "inspects tasks", "brief": "Inspect tasks. ROLE-SCOUT"},
+    ]
+    seen_specs: dict[str, Any] = {}
+
+    class _LeadLLM:
+        def __init__(self) -> None:
+            self.stage = 0
+
+        async def astream(self, messages: list[dict[str, Any]], **_overrides: Any):  # noqa: ANN201
+            text = json.dumps(messages)
+            back = text.count("[child task agent ")
+            if self.stage == 0:
+                self.stage = 1
+                steps = [more("task_create", {"subject": "Build core", "owner": "builder"}, "t1"), finish("tool_calls")]
+            elif self.stage == 1:
+                self.stage = 2
+                steps = [call("start_team", {"parts": parts}), finish("tool_calls")]
+            elif back >= 2 and self.stage == 2:
+                self.stage = 3
+                steps = [more("task_list", {}, "tl1"), finish("tool_calls")]
+            elif self.stage == 3:
+                self.stage = 4
+                steps = [_report("team finished")[0], finish("tool_calls")]
+            else:
+                steps = [say("waiting"), finish("stop")]
+            for step in steps:
+                yield step
+
+        async def aclose(self) -> None:
+            return None
+
+    builder_llm = ScriptedLLM([
+        [more("task_update", {"task_id": "1", "status": "completed"}, "bu1"), finish("tool_calls")],
+        _report("builder completed #1"),
+    ])
+    scout_llm = ScriptedLLM([
+        [
+            more("task_list", {}, "sl1", index=0),
+            more("task_create", {"subject": "Scout forbidden"}, "sc1", index=1),
+            finish("tool_calls"),
+        ],
+        _report("scout inspected"),
+    ])
+    lead_llm = _LeadLLM()
+    selector = _by_role(lead_llm, {"ROLE-BUILDER": builder_llm, "ROLE-SCOUT": scout_llm})
+
+    def _capture_and_select(spec: Any) -> Any:
+        key = "lead" if spec.top_level else (spec.task_owner or spec.session_id)
+        seen_specs[key] = spec
+        return selector(spec)
+
+    host, _trees, _workdir = await _shop(hosts, tmp_path, _capture_and_select, allow=True)
+    receipt = await _dispatch(host, "redo the footer of the shop site")
+    await wait_status(host, receipt.commission_id, "done")
+
+    lead_spec = seen_specs["lead"]
+    expected_board = str(Path(lead_spec.session_dir) / TASKS_FILENAME)
+    assert seen_specs["builder"].task_board_path == expected_board
+    assert seen_specs["builder"].task_owner == "builder"
+    assert "task_update" not in seen_specs["builder"].disabled_tools
+
+    assert seen_specs["reviewer"].task_board_path == expected_board
+    assert seen_specs["reviewer"].task_owner == "reviewer"
+    assert "task_create" in seen_specs["reviewer"].disabled_tools
+    assert "task_update" in seen_specs["reviewer"].disabled_tools
+
+    # Verify builder actually completed the leader's task on disk.
+    disk = json.loads(Path(expected_board).read_text(encoding="utf-8"))
+    assert disk["tasks"][0]["id"] == "1"
+    assert disk["tasks"][0]["status"] == "completed"
+    # Verify scout's read succeeded and write was refused.
+    scout_tool_results = [m["content"] for m in scout_llm.requests[1] if m.get("role") == "tool"]
+    assert any("#1" in content for content in scout_tool_results)
+    assert any("task_create is not available right now" in content for content in scout_tool_results)

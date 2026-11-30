@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from nekopower.runtime.protocol import RuntimeLimits
     from nekopower.runtime.tools.goal import GoalState
     from nekopower.runtime.tools.jobs import JobRegistry
+    from nekopower.runtime.tools.tasks import TaskDagStore
     from nekopower.runtime.tools.todo import TodoState
 
 logger = logging.getLogger(__name__)
@@ -460,6 +461,9 @@ class ToolContext:
     clear_for_plan: Callable[[str], Awaitable[bool]] | None = None
     goal_evidence: Callable[[], str] | None = None
     goal_redacted: Callable[[], bool] | None = None
+    tasks: "TaskDagStore | None" = None
+    task_board_path: Path | None = None
+    task_owner: str | None = None
 
     def resolve(self, raw: str) -> Path:
         """Resolve a model-supplied path against the session working directory."""

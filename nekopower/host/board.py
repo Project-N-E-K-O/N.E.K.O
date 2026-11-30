@@ -114,12 +114,14 @@ _TREE_AT_WORK: frozenset[str] = frozenset({"landing", "resolving"})
 _TREE_WAITS: frozenset[str] = frozenset({"held", "unlanded"})
 
 # Tool calls that say nothing of what a session is at: its reports, and the
-# todo list, which is read for the item in progress instead.
-_NOT_A_STEP: frozenset[str] = frozenset({"report", "todo_write"})
+# todo list / task DAG writes, which are read for the item in progress instead.
+_NOT_A_STEP: frozenset[str] = frozenset({"report", "todo_write", "task_create", "task_update"})
 # What a tool was called on, by the argument that says so, the first that is there.
 _OBJECT_KEYS: tuple[str, ...] = (
     "file_path", "path", "command", "pattern", "url", "query", "name", "description", "session", "agent",
+    "subject", "task_id",
 )
+_CUT_EXTRA_KEYS: tuple[str, ...] = ("tool", "group", "status", "active_form")
 _PATH_KEYS: frozenset[str] = frozenset({"file_path", "path"})
 _USAGE: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
 
@@ -169,7 +171,7 @@ def _read_cut(text: str) -> dict[str, Any]:
     """
     decoder = json.JSONDecoder()
     found: dict[str, Any] = {}
-    for key in _OBJECT_KEYS:
+    for key in (*_CUT_EXTRA_KEYS, *_OBJECT_KEYS):
         at = re.search(rf'"{key}"\s*:\s*(?=")', text)
         if at is None:
             continue
@@ -193,20 +195,26 @@ def _read_cut(text: str) -> dict[str, Any]:
     return found
 
 
-def _step(call: dict[str, Any]) -> str:
-    """Return a tool call in a few words: the tool, and what it was called on when its arguments say."""
+def _unwrap_call(call: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Return ``(effective_tool_name, effective_args)``, unwrapping ``more_tools`` when it invokes a tool."""
     name = str(call.get("tool_name") or "")
     args = _arguments(call)
     if name == "more_tools":
-        # A tool reached through ``more_tools`` is shown as the tool it is, with what it
-        # was called on; a group that is read, as that.
         reached = args.get("tool")
         if isinstance(reached, str) and reached.strip():
-            name = reached.strip()
-            given = args.get("arguments")
-            args = given if isinstance(given, dict) else {}
-        elif isinstance(args.get("group"), str) and args["group"].strip():
-            return f"{name}: {args['group'].strip()}"
+            if "arguments" in args:
+                given = args.get("arguments")
+                return reached.strip(), (given if isinstance(given, dict) else {})
+            # Truncated ``more_tools`` JSON recovered by ``_read_cut`` carries flat keys.
+            return reached.strip(), {k: v for k, v in args.items() if k != "tool"}
+    return name, args
+
+
+def _step(call: dict[str, Any]) -> str:
+    """Return a tool call in a few words: the tool, and what it was called on when its arguments say."""
+    name, args = _unwrap_call(call)
+    if name == "more_tools" and isinstance(args.get("group"), str) and args["group"].strip():
+        return f"{name}: {args['group'].strip()}"
     for key in _OBJECT_KEYS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
@@ -215,6 +223,48 @@ def _step(call: dict[str, Any]) -> str:
                 value = "/".join(PurePath(value.replace("\\", "/")).parts[-2:])
             return f"{name}: {' '.join(value.split())}"
     return name
+
+
+def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
+    """Return the active display phrase from the latest ``todo_write`` or task DAG update."""
+    ended_tasks: set[str] = set()
+    latest_label: dict[str, str] = {}
+    pending_task_id: str | None = None
+    for call in calls:
+        name, args = _unwrap_call(call)
+        if name == "todo_write":
+            if pending_task_id is None:
+                listed = args.get("todos")
+                for item in listed if isinstance(listed, list) else []:
+                    if isinstance(item, dict) and item.get("status") == "in_progress":
+                        label = str(item.get("active_form") or "").strip() or str(item.get("content") or "").strip()
+                        if label:
+                            return label
+                return None
+            continue
+        if name == "task_update":
+            tid = str(args.get("task_id") or "").strip()
+            status = str(args.get("status") or "").strip()
+            label = str(args.get("active_form") or "").strip() or str(args.get("subject") or "").strip()
+            if tid and label and tid not in latest_label:
+                latest_label[tid] = label
+            if pending_task_id is not None:
+                if tid == pending_task_id and label:
+                    return label
+                continue
+            if status in ("completed", "deleted", "pending") and tid:
+                ended_tasks.add(tid)
+                continue
+            if status == "in_progress" and tid not in ended_tasks:
+                resolved = label or (latest_label.get(tid) if tid else "")
+                if resolved:
+                    return resolved
+                if tid:
+                    pending_task_id = tid
+                continue
+    if pending_task_id is not None:
+        return f"task #{pending_task_id}"
+    return None
 
 
 def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...]) -> str:
@@ -228,16 +278,12 @@ def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...]) -
     if commission is None:
         return ""
     parts = [_cut(commission.title, BOARD_DOING_PART_MAX_TOKENS)]
-    todos = next((call for call in calls if call.get("tool_name") == "todo_write"), None)
-    if todos is not None:
-        listed = _arguments(todos).get("todos")
-        for item in listed if isinstance(listed, list) else []:
-            if isinstance(item, dict) and item.get("status") == "in_progress" and item.get("content"):
-                parts.append(_cut(item["content"], BOARD_DOING_PART_MAX_TOKENS))
-                break
+    active = _active_progress(calls)
+    if active:
+        parts.append(_cut(active, BOARD_DOING_PART_MAX_TOKENS))
     # (A call that names no tool is no step either: the one before it is the last.)
     last = next(
-        (call for call in calls if (name := str(call.get("tool_name") or "")) and name not in _NOT_A_STEP), None
+        (call for call in calls if (name := _unwrap_call(call)[0]) and name not in _NOT_A_STEP), None
     )
     if last is not None:
         parts.append(_cut(_step(last), BOARD_DOING_PART_MAX_TOKENS))

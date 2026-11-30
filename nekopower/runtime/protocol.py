@@ -225,6 +225,10 @@ class TaskAgentSpec(_Strict):
     # The host's capability gateway. Its tools are offered next to the
     # built-in ones; without it the session has the built-in tools only.
     gateway: GatewaySpec | None = None
+    # Optional shared task DAG board path (e.g. shared across a leader's team).
+    task_board_path: str | None = None
+    # Optional member identity on a shared task board (enforces owner scoping).
+    task_owner: str | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -2743,6 +2743,16 @@ class TaskAgentManager(
         if template is None:
             template = await self._template_of(kept)
         withheld.update(template.withheld())
+        task_board_path: str | None = None
+        task_owner: str | None = None
+        if commission.parent_id is not None:
+            chosen = await self._chosen(commission.id)
+            raw_board = chosen.get("task_board_path")
+            if isinstance(raw_board, str) and raw_board.strip():
+                task_board_path = raw_board.strip()
+                task_owner = commission.name or kept.name
+                if template.read_only:
+                    withheld.update(("task_create", "task_update"))
         if kept.kind != "project":
             # Only the leader of a project hands a commission over, or starts a team for one.
             withheld.update(("hand_over", "start_team"))
@@ -2772,6 +2782,8 @@ class TaskAgentManager(
             image_evict_at=image_evict_at,
             gateway=gateway,
             limits=limits,
+            task_board_path=task_board_path,
+            task_owner=task_owner,
         )
 
     async def _leave_cleared(self, session: _Session) -> None:
