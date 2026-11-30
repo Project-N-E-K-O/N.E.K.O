@@ -76,7 +76,7 @@
 五种配置模式是 `permissions.py` 的 `MODES`（`auto`、`first_ask`、`always_ask`、`allow`、`deny`，默认均为 `auto`，按 `AUTO_POLICY` 折算），四个选项是 `CHOICES`（始终允许、仅本会话、本次、拒绝），含义和例外在设计稿 10.1、6.10 节。改权限相关代码时记住几条：
 
 - 代码里没定义过的类别按「每次都问」，不会默认放行；权限文件在但读不出来时全部按禁止。
-- 键鼠（`keyboard_mouse`）的「本次允许」放行到 task agent 这一轮跑完（`RUN_SCOPED_CATEGORIES`）。日常浏览器（`browser`）与静默无头浏览器（`headless_browser`）均为委托级授权（`COMMISSION_SCOPED_CATEGORIES`）：批准后同一件委托（含续跑和同队子使魔）内不再重复询问（含「每次都问」），拒绝不留授权；仅日常 `browser` 在默认 `auto` 模式下复用已打开或已接管的可见窗口时不重问，`headless_browser` 没有可见窗口（在 `auto` / `first_ask` / `always_ask` 下每件新委托询问一次，除非设为 `allow`）。
+- 键鼠（`keyboard_mouse`）的「本次允许」放行到 task agent 这一轮跑完（`RUN_SCOPED_CATEGORIES`）。日常浏览器（`browser`）与静默无头浏览器（`headless_browser`）均为委托级授权（`COMMISSION_SCOPED_CATEGORIES`）：批准后同一件委托（含续跑和同队子使魔）内不再重复询问（含「每次都问」），拒绝不留授权；仅日常 `browser` 在默认 `auto` 模式下复用已打开或已接管的可见窗口时不重问，但若该委托或其祖先链收到过其他会话写入的文本（`received_external_input` / 血缘上的 `external` 标记），该委托原有会话/本轮授权会被清除并与旧团队授权隔离，且 `_has_external_input` 会阻止仅凭已开窗口复用跳过询问——在没有其他有效授权（如该类已设为 `allow`，或收到外部输入后重新批准）时，下一次调用会重新询问；`headless_browser` 没有可见窗口（在 `auto` / `first_ask` / `always_ask` 下每件新委托询问一次，除非设为 `allow`）。
 - 「用户关掉浏览器后要不要重新打开」（`browser_reopen`）和「使魔编制调整 / 规则请求配老大」（`staffing`）不属于权限页可放行的类别：一律 `ask_each_time`，只有本次允许和拒绝，答案不保存。`staffing` 另有 24h 被拒冷却、单委托同种 1 次、单项目每天最多 6 次限制；`open_session`（召唤新长期成员或组队）已不再区分只读与会写，经 `_may_open` 走 `PermissionGate.check` 默认询问一次，但遵循权限页配置（设为 `allow` 时不问直接放行，设为 `deny` 时直接拒绝）。
 - **适度安全底线（`#4227`）**：高破坏性 / 远端管道执行命令（如 `rm -rf /`、`curl ... | bash`、`git push --force`、`git reset --hard`）与敏感路径写（`.git/hooks`、`~/.ssh`、`~/.aws`、`~/.gnupg`）强制 `ask_each_time`，不会因宽泛 `"allow"` 静默放行（仍尊重 `"deny"`）。
 
