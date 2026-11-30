@@ -1455,6 +1455,31 @@ class VRMManager {
         }
     }
 
+    retireAfterNonVrmCommit() {
+        const vrm = this.currentModel?.vrm;
+        if (!vrm && !this._isLoadingModel) return;
+
+        // A non-VRM switch won without starting another VRM load to fence the old one.
+        ++this._activeLoadToken;
+        this._loadState = 'idle';
+        this._isModelReadyForInteraction = false;
+        this.pauseRendering();
+        if (!vrm) return;
+
+        // A load may also have attached between the initial teardown and commit.
+        this.currentModel = null;
+        if (vrm.scene) {
+            vrm.scene.visible = false;
+            vrm.scene.removeFromParent();
+        }
+        this.animation?.reset?.();
+        this.animationMixer?.stopAllAction();
+        this.animationMixer = null;
+        this._disposeShadowResources();
+        this.cleanupUI?.();
+        void this.core?._disposeAbandonedVRM(vrm);
+    }
+
     async loadModel(modelUrl, options = {}) {
         this._pendingModelLoadCount += 1;
         this._isLoadingModel = true;

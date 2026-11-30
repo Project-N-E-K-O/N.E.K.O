@@ -2244,6 +2244,10 @@
             rolledBackRenderer = null;
             rolledBackPngtuberName = null;
             const mountedType = configuredRenderer(window.lanlan_config);
+            if (localModelPage && mountedType !== 'vrm') {
+                try { window.vrmManager?.retireAfterNonVrmCommit?.(); }
+                catch (error) { console.warn('[猫娘切换] 收尾 VRM 加载失败:', error); }
+            }
             const mounted = getMountedRenderer(mountedType);
             // Publish the mounted path at the actual commit, never from a retired startup.
             if (mountedType === 'mmd' && mounted && window.mmdManager.currentModel?.url) {

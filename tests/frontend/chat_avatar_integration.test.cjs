@@ -6040,3 +6040,77 @@ for (const variant of ['changed asset', 'same asset', 'new owner', 'query previe
         if (variant === 'new owner') assert.equal(w.lanlan_config.lanlan_name, 'B');
     });
 }
+
+for (const variant of ['after pngtuber commit', 'before pngtuber commit', 'rollback', 'vrm successor']) {
+    test('pinned VRM download observes the committed renderer boundary: ' + variant, {timeout: 5000}, async () => {
+        const h = setupReviewWindow('/A'), w = h.window;
+        w.__NEKO_MULTI_WINDOW__ = false;
+        const reading = deferred(), page = deferred(), downloading = deferred(), releaseVrm = deferred();
+        const bLoading = deferred(), releaseB = deferred(), attemptedMount = deferred();
+        const old = '/static/vrm/old.vrm', saved = '/static/vrm/saved.vrm', b = '/static/vrm/B.vrm';
+        const paths = [], removed = [], disposed = [];
+        h.context.fetch = async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                reading.resolve(); await page.promise;
+                return {ok:true, json:async () => desktopAvatarConfig('A', 'vrm', 0, saved)};
+            }
+            if (url === '/api/characters') return {ok:true, json:async () => ({'猫娘':{
+                A:{model_type:'vrm',vrm:old,_reserved:{character_uid:UID_A}},
+                B:variant==='vrm successor' ? {model_type:'vrm',vrm:b,_reserved:{character_uid:UID_B}}
+                    : {model_type:'pngtuber',pngtuber:{idle_image:'/B.png'},_reserved:{character_uid:UID_B}},
+            }})};
+            return {ok:true, json:async () => ({})};
+        };
+        w.PNGTuberManager = function PNGTuberManager() {};
+        w.loadPNGTuberAvatar = async () => {
+            bLoading.resolve(); await releaseB.promise;
+            if (variant==='rollback') throw new Error('B asset failed after teardown');
+        };
+        reviewFbAttachVrm(h);
+        const m = w.vrmManager;
+        m._disposeShadowResources = () => {};
+        m.core = {_disposeAbandonedVRM: async vrm => {disposed.push(vrm.path);}};
+        m._loadModelInternal = async (url, opts, token) => {
+            if (url === saved) {downloading.resolve(); await releaseVrm.promise;}
+            if (!m._isLoadTokenActive(token)) return null;
+            const scene={visible:true,removeFromParent(){removed.push(url);}};
+            const model={url, vrm:{scene,path:url}};
+            paths.push(url);
+            m.currentModel=model;
+            if (url === saved) attemptedMount.resolve();
+            return model;
+        };
+        const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+        await reading.promise;
+        assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
+        assert.equal(m.currentModel.url,old);
+        page.resolve();
+        assert.equal(await ready,true);
+        await downloading.promise;
+        const token=m._activeLoadToken;
+        const successor=w.handleCatgirlSwitch('B','A',{switchRevision:84});
+        if (variant!=='vrm successor') {
+            await bLoading.promise;
+            assert.equal(m._activeLoadToken,token,'unsettled target must not retire the recoverable load');
+            if (variant==='before pngtuber commit') {
+                releaseVrm.resolve();
+                await attemptedMount.promise;
+                assert.equal(m.currentModel.url,saved,'exercise a load attaching before final commit');
+            }
+            releaseB.resolve();
+        }
+        assert.equal(await successor,variant!=='rollback');
+        releaseVrm.resolve();
+        if (variant==='before pngtuber commit') {
+            await new Promise(setImmediate);
+            if ([...h.timers.values()].some(t=>t.delay===50)) await advanceModelBootTimer(h,50);
+        }
+        await boot;
+        const expected = variant==='rollback'?saved:variant==='vrm successor'?b:null;
+        assert.equal(m.currentModel?.url??null,expected);
+        assert.deepEqual(paths,variant==='before pngtuber commit'?[old,saved]:expected?[old,expected]:[old]);
+        assert.deepEqual(removed,variant==='before pngtuber commit'?[saved]:[]);
+        assert.deepEqual(disposed,variant==='before pngtuber commit'?[saved]:[]);
+        if(variant==='rollback')assert.equal(m._activeLoadToken,token);
+    });
+}
