@@ -1175,6 +1175,8 @@ def test_a_preset_that_reads_only_has_none_of_the_plugin_tools_and_one_that_writ
     for name in ("scout", "planner"):
         assert "plugins" in made[name].withheld()
     assert "plugin_create" in made["inspector"].withheld() and "plugins" not in made["inspector"].withheld()
+    # What runs a plugin's code is asked for, and stays with it.
+    assert not {"plugin_run", "plugin_check", "plugin_try", "plugin_list"} & made["inspector"].withheld()
     assert not {"plugins", "plugin_create"} & made["worker"].withheld()
 
 

@@ -2237,9 +2237,9 @@ class CapabilityGateway:
     async def _refuse_if_not_served(self, commission: Commission, capability: Capability) -> dict[str, Any] | None:
         """Refuse a plugin entry this commission is not served now (``_serves``, as it stands); None when it is."""
         grant = self._by_commission.get(commission.id)
-        if capability.in_development:
-            # Whose it is, read anew: what was read before the user was asked may be old.
-            self._registry.forget_owners()
+        # Whose it is, read anew: what was read before the user was asked may be old, also of one
+        # put in development meanwhile. (Read only while a plugin is in development.)
+        self._registry.forget_owners()
         current = next((item for item in await self._registry.callable_by_task_agents() if item.id == capability.id), None)
         if current is None or grant is None or _serves(grant, current):
             # (One gone meanwhile is answered by the run, as before.)

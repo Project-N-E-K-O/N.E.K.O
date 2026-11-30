@@ -194,3 +194,31 @@ async def test_one_whose_project_cannot_be_told_once_the_user_answered_is_refuse
     result = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
     assert result.get("isError") and "cannot be told now which project" in _text(result)
     assert not server.run_requests
+
+
+async def test_one_put_in_development_for_another_project_while_the_user_was_asked_is_not_called(host, server):
+    owners: dict[str, str | None] = {"hello_tool": "Hello project"}
+    _catalog(server, owners, host)
+    listed = next(item for item in server.catalog if item["id"] == "hello_tool")
+    listed["in_development"] = False  # not in development when the call is made
+
+    async def read() -> dict[str, str | None]:
+        return dict(owners)
+
+    host.registry._development_owners = read
+    await host.permission_store.set_mode("plugin_entry", "first_ask")
+    commission = await _commission(host, project="Hello project")
+    host.gateway.issue(commission.id, project=commission.project)
+    grant = host.gateway._by_commission[commission.id]
+    await host.registry._owners()  # whose it is, read and kept a moment ago
+
+    async def meanwhile(_cid: str, _question: Any) -> str:
+        listed["in_development"] = True
+        owners["hello_tool"] = "Mail"
+        host.catalog.invalidate()  # the plugin list says so by now; whose it is was read before
+        return "once"
+
+    host.permissions.set_asker(meanwhile)
+    result = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
+    assert result.get("isError") and "belongs to another project now" in _text(result)
+    assert not server.run_requests
