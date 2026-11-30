@@ -250,9 +250,10 @@ let reloadPending = false
 /** Declared reasons come in the UI language: read the panel again in the new one. */
 async function reloadForLocale() {
   reloadPending = true
+  // Any read still on its way is in an older language: dropped, even during a save.
+  const seq = ++reloadSeq
   // Read once the save is done: an answer read now could predate it.
   if (busy.value !== null) return
-  const seq = ++reloadSeq
   const generation = sourceGeneration
   try {
     const next = await getPermissionPanel(current.value.plugin_id)

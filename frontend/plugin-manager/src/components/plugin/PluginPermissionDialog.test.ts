@@ -179,6 +179,30 @@ describe('the UI language', () => {
     expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason')
   })
 
+  it('drops an older-language read when the language changes again during a save', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    let finish: (value: PermissionPanel) => void = () => {}
+    api.decidePermission.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    uiLocale.ref.value = 'ja'
+    await flush()
+    // The ru read answers during the save: it is dropped and does not cancel the read after it.
+    answers[0]!(said('ru reason'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).not.toContain('ru reason')
+    finish(said('ru reason, saved'))
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    answers[1]!(said('ja reason'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ja reason')
+  })
+
   it('drops a language read that a save overtakes, and reads again after the save', async () => {
     const answers = deferred()
     const p = said('default language')
