@@ -1630,7 +1630,7 @@
     title.appendChild(el('span', { class: 'mt-pv-off', id: 'mt-pv-off', text: T('materials.preview.off', '材质未启用') }));
     syncOffTag();
     title.appendChild(el('button', {
-      class: 'mt-pv-bg', type: 'button', id: 'mt-pv-compare',
+      class: 'mt-pv-bg' + (REF_ON ? ' is-on' : ''), type: 'button', id: 'mt-pv-compare',
       title: T('materials.preview.compareTitle', '右半屏显示参数默认值下的原始材质，拖滑块时能直接对比调整前后'),
       text: T('materials.preview.compare', '对比原始'),
       'on:click': function () { toggleCompare(); }
@@ -1647,7 +1647,7 @@
     }));
     wrap.appendChild(title);
 
-    var stage = el('div', { class: 'mt-pv', id: 'mt-pv', 'data-bg': BG_MODE, 'data-compare': '0' });
+    var stage = el('div', { class: 'mt-pv', id: 'mt-pv', 'data-bg': BG_MODE, 'data-compare': REF_ON ? '1' : '0' });
     stage.appendChild(el('div', { class: 'mt-pv-wall' }));
 
     stage.appendChild(buildStack());
@@ -1686,12 +1686,14 @@
     return wrap;
   }
 
-  function mount(root) {
-    if (!root || MOUNTED) return;
+  function mount(root, force) {
+    if (!root || (MOUNTED && !force)) return;
     if (!CURRENT) {
       CURRENT = deepDefaults();
       BASELINE = clone(CURRENT);
     }
+    PREVIEW_APPLIED = [];
+    REF_APPLIED = [];
     root.textContent = '';
     var shell = el('div', { class: 'mt-shell' });
 
@@ -1960,7 +1962,7 @@
     applyPreset: function (id) { applyPreset(id); },
     refreshTexts: function () {
       var root = byId('materials-root');
-      if (MOUNTED && SPEC && root) mount(root);
+      if (MOUNTED && SPEC && root) mount(root, true);
     },
     isPresetOpPending: function () { return presetOpPending; },
     whenPresetOpIdle: function () { return presetOpPromise || Promise.resolve(); }
