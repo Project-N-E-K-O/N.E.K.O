@@ -644,3 +644,42 @@ async def test_the_question_about_packages_names_the_plugin_and_its_packages_and
     await _do(setup, "plugin_run", plugin_id="weather_now")
     deps = setup.asker.asked[1]
     assert set(deps.detail) == {"tool", "title"} and deps.detail["title"].startswith("weather_now: requests")
+
+
+async def test_a_check_another_commission_began_is_not_taken_up_and_one_left_over_is_dropped_with_its_commission(setup, monkeypatch):
+    import asyncio
+
+    from nekopower.host import plugin_dev
+
+    monkeypatch.setattr(plugin_dev, "CHECK_WAIT_SECONDS", 0.05)
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    release = asyncio.Event()
+
+    async def slow(project_id: str) -> Any:
+        setup.bench.calls.append(("precheck", project_id))
+        await release.wait()
+        return {"passed": True}
+
+    setup.bench.precheck = slow  # type: ignore[method-assign]
+    first, second = _commission("c1"), _commission("c2")
+    args = {"plugin_id": "weather_now"}
+    assert "still running" in await setup.desk.carry_out(first, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+    release.set()
+    await asyncio.sleep(0)
+    # Another commission starts its own, and is asked for it.
+    assert '"passed": true' in await setup.desk.carry_out(second, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+    assert len([call for call in setup.bench.calls if call[0] == "precheck"]) == 2
+    assert len(setup.asker.asked) == 2
+    # The first never took its report up: dropped when it is over.
+    setup.desk.forget("c1")
+    assert setup.desk._checks == {}
+
+
+async def test_switching_to_the_mode_a_running_plugin_has_asks_nothing_ahead(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    setup.bench.records[0]["in_development"] = True
+    await setup.desk.carry_out(
+        _commission(), "plugin_dev_mode", {"plugin_id": "weather_now", "on": True}, project="Weather",
+        workdir=str(setup.mine), ahead=True,
+    )
+    assert setup.asker.asked == []

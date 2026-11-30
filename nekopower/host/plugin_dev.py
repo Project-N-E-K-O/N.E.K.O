@@ -279,9 +279,10 @@ class PluginDesk:
         self._rulings: dict[str, list[_Ruling]] = {}
         # The host's own folder, where no plugin is made (``HostPaths.root``).
         self._host_root = host_root
-        # Prechecks under way, by workbench project: a call waits a while and, when one takes
-        # longer, the next call takes up the same one (a check runs for minutes at most).
-        self._checks: dict[str, asyncio.Task[Any]] = {}
+        # Prechecks under way, by commission and workbench project: a call waits a while and,
+        # when one takes longer, the next call of the same commission takes up the same one (a
+        # check runs for minutes at most). Not another commission's: it was not asked about.
+        self._checks: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
     def _now(self) -> float:
         return self._clock() if self._clock is not None else asyncio.get_running_loop().time()
@@ -372,10 +373,12 @@ class PluginDesk:
         if tool == "plugin_try":
             await self._clear_try(commission, plugin_id, str(arguments.get("entry") or "").strip(), ahead=True)
             return
-        if tool == "plugin_dev_mode" and not record.get("running"):
-            # Switching one that does not run reloads nothing: nothing is asked.
+        if tool == "plugin_dev_mode" and (
+            not record.get("running") or bool(record.get("in_development")) == (arguments.get("on") is True)
+        ):
+            # Switching one that does not run, or to what it is, reloads nothing: nothing is asked.
             return
-        if tool == "plugin_check" and str(record.get("project_id")) in self._checks:
+        if tool == "plugin_check" and (commission.id, str(record.get("project_id"))) in self._checks:
             # The call takes up the check under way.
             return
         allowed = (await self._clear_run(commission, record, project, tool=tool, ahead=True)).allow
@@ -497,21 +500,27 @@ class PluginDesk:
         """
         record = await self._own(project, arguments.get("plugin_id"))
         project_id = str(record.get("project_id"))
-        check = self._checks.get(project_id)
+        key = (str(commission.id), project_id)
+        check = self._checks.get(key)
+        taken_up = check is not None
         if check is None:
             decision = await self._clear_run(commission, record, project, tool="plugin_check", ahead=False)
             if not decision.allow:
                 raise RuntimeError(f"not checked: {decision.reason or 'declined'}")
             check = asyncio.ensure_future(self.workbench.precheck(project_id))
-            self._checks[project_id] = check
+            self._checks[key] = check
             # (Its outcome is read by the call that takes it up; one nobody takes up is let go.)
             check.add_done_callback(lambda task: task.cancelled() or task.exception())
         await asyncio.wait({check}, timeout=CHECK_WAIT_SECONDS)
         if not check.done():
             return f"The check of {record.get('plugin_id')} is still running: call plugin_check again in a while for its report."
-        self._checks.pop(project_id, None)
+        self._checks.pop(key, None)
         report = check.result()
-        return _cut(json.dumps(report, ensure_ascii=False) if not isinstance(report, str) else report)
+        text = _cut(json.dumps(report, ensure_ascii=False) if not isinstance(report, str) else report)
+        if taken_up:
+            # Of the code as it was when the check began: a change made since is not in it.
+            return f"(The check begun by an earlier call, of the code as it was then; check again after a change.)\n{text}"
+        return text
 
     async def _dev_mode(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
         record = await self._own(project, arguments.get("plugin_id"))
@@ -559,8 +568,11 @@ class PluginDesk:
             ruling.until = self._now() + GATEWAY_CLEARED_CALL_SECONDS
 
     def forget(self, commission_id: str) -> None:
-        """Drop what was asked ahead for a commission that is over."""
+        """Drop what was asked ahead for a commission that is over, and the checks it did not take up."""
         self._rulings.pop(commission_id, None)
+        for key in [key for key in self._checks if key[0] == str(commission_id)]:
+            # (The plugin server finishes a check it began; its report is for nobody now.)
+            self._checks.pop(key, None)
 
     async def _decide(
         self,
