@@ -42,7 +42,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from config.native_runtime import env_for_user_programs
 from config.prompts import prompts_nekopower as texts
 from nekopower.runtime.loop.tools import AgentTool
 from nekopower.runtime.prompt import frame_untrusted_notification
@@ -567,7 +566,7 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
 
         scope = OUTPUT_SCOPE.get()
         argv = shell_argv(kind, command)
-        env = {**env_for_user_programs(os.environ), **ENV_OVERRIDES}
+        env = {**procs.env_for_task_agent_subprocess(os.environ), **ENV_OVERRIDES}
 
         def reserve(stream: str) -> Any:
             return lambda: ctx.spill.reserve(f"monitor-{stream}", ".log", scope=scope)

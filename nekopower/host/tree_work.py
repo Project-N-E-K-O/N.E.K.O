@@ -4087,6 +4087,10 @@ class TreeWork:
         if ahead:
             return {}
         inspect = bool(payload.get("inspect"))
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        leader_dir = leader.session_dir or str(await asyncio.to_thread(self._session_dir_of, leader))
+        team_board_path = str(Path(leader_dir) / TASKS_FILENAME) if leader_dir else None
         taken: list[dict[str, Any]] = []
         refused: list[tuple[str, str]] = []
         # Stagger sibling members of the same preset behind the first member's
@@ -4104,6 +4108,8 @@ class TreeWork:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(first_live.first_output.wait(), timeout=stagger_seconds)
             chosen: dict[str, Any] = {"team": True}
+            if team_board_path:
+                chosen["task_board_path"] = team_board_path
             if part["writes"]:
                 chosen["seat"] = "tree"
                 if inspect:

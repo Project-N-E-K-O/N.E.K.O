@@ -57,6 +57,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -205,6 +206,24 @@ class PluginModelSlots:
             return None
         config = await asyncio.to_thread(lambda: self._manager().get_model_api_config(model_type))
         return host_model_config(config)
+
+    async def host_tier(self, model_type: str) -> dict[str, Any] | None:
+        """Return any configured main-app model tier by name (for opt-in fallback slots)."""
+        name = str(model_type or "").strip()
+        if not name:
+            return None
+        config = await asyncio.to_thread(lambda: self._manager().get_model_api_config(name))
+        return host_model_config(config)
+
+
+def configured_fallback_model_slot() -> str:
+    """Return the opt-in fallback slot/tier setting (empty when disabled, default OFF)."""
+    from config import nekopower_settings
+
+    configured = str(getattr(nekopower_settings, "TASK_AGENT_FALLBACK_MODEL_SLOT", "") or "").strip()
+    if configured:
+        return configured
+    return os.environ.get("NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT", "").strip()
 
 
 def model_ident(base_url: Any, model: Any) -> str:
@@ -710,6 +729,52 @@ class RoleModels:
         if found.ident != ident and not found.tier:
             raise SlotUnavailable(SLOT_CHANGED)
         return found
+
+    async def resolve_fallback(
+        self,
+        target: str | None = None,
+        *,
+        primary: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve an opt-in fallback slot id or main-app tier, returning None when disabled or identical to primary.
+
+        Never raises on unavailable or misconfigured fallback slots so the
+        primary session starts unaffected, and never logs credentials.
+        """
+        raw = str(target if target is not None else configured_fallback_model_slot()).strip()
+        if not raw:
+            return None
+        config: dict[str, Any] | None = None
+        try:
+            if raw.startswith(_SLOT_PREFIX):
+                choice = await self.slot(raw)
+                config = choice.config
+            elif raw == AGENT_TIER:
+                config = await self._agent_config()
+            elif self.slots is not None:
+                config = await self.slots.tier(raw)
+                if config is None:
+                    host_tier = getattr(self.slots, "host_tier", None)
+                    if callable(host_tier):
+                        config = await host_tier(raw)
+        except SlotUnavailable as exc:
+            logger.debug("fallback model slot %r is unavailable (%s); continuing without fallback", raw, exc.code)
+            return None
+        except Exception as exc:  # noqa: BLE001 - fallback resolution is strictly best effort
+            logger.debug(
+                "resolving fallback model slot %r failed (%s); continuing without fallback",
+                raw,
+                type(exc).__name__,
+            )
+            return None
+        if not config or not config.get("model") or not _http_address(config):
+            return None
+        if primary is not None and primary.get("model"):
+            primary_id = model_ident(primary.get("base_url"), primary.get("model"))
+            fallback_id = model_ident(config.get("base_url"), config.get("model"))
+            if primary_id == fallback_id:
+                return None
+        return dict(config)
 
 
 def dataclass_replace(choice: Choice, **changes: Any) -> Choice:

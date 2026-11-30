@@ -717,6 +717,10 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                                 'description': 'pending (not started) | in_progress (now) | completed (done).',
                                 'enum': ['pending', 'in_progress', 'completed'],
                             },
+                            'active_form': {
+                                'type': 'string',
+                                'description': 'Label shown while in_progress.',
+                            },
                         },
                         'required': ['content', 'status'],
                     },
@@ -1405,6 +1409,164 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
                         },
                     },
                     'required': ['name', 'description'],
+                },
+            },
+        },
+    },
+    'tasks': {
+        'line': (
+            'persistent task DAG (task_create, task_update, task_list, task_get).'
+        ),
+        'guidance': (
+            'Persistent task DAG stored across steps or shared with a team. Use todo_write for simple '
+            'linear checklists; use these when tasks have dependencies or owners. Mark a task '
+            'in_progress before starting and completed only after verification. Completing a task '
+            'automatically unblocks dependents; status deleted removes the task and cleans up its '
+            'dependency links. On a shared team board, teammates may only claim unassigned tasks or '
+            'update their own (the team leader may assign tasks to any member).'
+        ),
+        'tools': {
+            'task_create': {
+                'description': (
+                    'Create a persistent task with a monotonic integer string id ("1", "2", ...), '
+                    'optional owner, metadata, and bidirectional blocks/blocked_by dependency links.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'subject': {
+                            'type': 'string',
+                            'description': 'Short imperative task title.',
+                        },
+                        'description': {
+                            'type': 'string',
+                            'description': 'Detailed scope, files, or acceptance criteria.',
+                        },
+                        'active_form': {
+                            'type': 'string',
+                            'description': 'Optional present-continuous text shown while in_progress.',
+                        },
+                        'blocks': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Existing task IDs that cannot proceed until this task completes.',
+                        },
+                        'blocked_by': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Existing task IDs that must complete before this task.',
+                        },
+                        'owner': {
+                            'type': 'string',
+                            'description': 'Optional owner name.',
+                        },
+                        'metadata': {
+                            'type': 'object',
+                            'description': 'Optional structured metadata object.',
+                        },
+                    },
+                    'required': ['subject'],
+                },
+            },
+            'task_update': {
+                'description': (
+                    'Incrementally update one task by id: status (pending | in_progress | completed | '
+                    'deleted), fields, owner, dependency edges, or merged metadata (null value deletes a key).'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'task_id': {
+                            'type': 'string',
+                            'description': 'Task id string (e.g. "1").',
+                        },
+                        'status': {
+                            'type': 'string',
+                            'enum': ['pending', 'in_progress', 'completed', 'deleted'],
+                            'description': 'New status; deleted removes the task and cleans up references.',
+                        },
+                        'subject': {
+                            'type': 'string',
+                            'description': 'Updated imperative title.',
+                        },
+                        'description': {
+                            'type': 'string',
+                            'description': 'Updated detailed description.',
+                        },
+                        'active_form': {
+                            'type': 'string',
+                            'description': 'Updated present-continuous text shown while in_progress.',
+                        },
+                        'owner': {
+                            'type': 'string',
+                            'description': 'Updated owner name, or empty string to unassign.',
+                        },
+                        'add_blocks': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Task IDs to add to blocks.',
+                        },
+                        'add_blocked_by': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Task IDs to add to blocked_by.',
+                        },
+                        'remove_blocks': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Task IDs to remove from blocks.',
+                        },
+                        'remove_blocked_by': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Task IDs to remove from blocked_by.',
+                        },
+                        'metadata': {
+                            'type': 'object',
+                            'description': 'Metadata keys to merge (set a key to null to delete it).',
+                        },
+                    },
+                    'required': ['task_id'],
+                },
+            },
+            'task_list': {
+                'description': (
+                    'List tasks with id, status, subject, active_form, owner, and currently open '
+                    'blocked_by IDs (highlighting ready unblocked tasks).'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'status': {
+                            'type': 'string',
+                            'enum': ['pending', 'in_progress', 'completed'],
+                            'description': 'Optional status filter.',
+                        },
+                        'owner': {
+                            'type': 'string',
+                            'description': 'Optional owner filter.',
+                        },
+                        'include_completed': {
+                            'type': 'boolean',
+                            'description': 'Include completed tasks. Defaults to true.',
+                        },
+                    },
+                },
+            },
+            'task_get': {
+                'description': (
+                    'Read full details for one task by id, including description, dependencies, '
+                    'owner, and metadata.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'task_id': {
+                            'type': 'string',
+                            'description': 'Task id string (e.g. "1").',
+                        },
+                    },
+                    'required': ['task_id'],
                 },
             },
         },
