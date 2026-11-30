@@ -94,10 +94,18 @@ def get_plugin_format_file(plugin_id: str) -> str:
 # Sensitive-information filtering.
 # ──────────────────────────────────────────────────────────────────────────
 
+_QUOTED_OR_TOKEN_VALUE = (
+    r'(?:"(?:\\.|[^"\\\r\n])*"?'
+    r"|'(?:\\.|[^'\\\r\n])*'?"
+    r'|[^"\'\s]+)'
+)
 REDACT_PATTERNS = [
-    re.compile(r'(password|passwd|pwd)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
-    re.compile(r'(token|api_key|apikey|secret)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
-    re.compile(r'(authorization|auth)["\']?\s*[:=]\s*["\']?(?:(?:bearer|basic)\s+)?[^"\'\s]+', re.I),
+    re.compile(rf'(password|passwd|pwd)["\']?\s*[:=]\s*{_QUOTED_OR_TOKEN_VALUE}', re.I),
+    re.compile(rf'(token|api_key|apikey|secret)["\']?\s*[:=]\s*{_QUOTED_OR_TOKEN_VALUE}', re.I),
+    re.compile(
+        rf'(authorization|auth)["\']?\s*[:=]\s*(?:(?:bearer|basic)\s+)?{_QUOTED_OR_TOKEN_VALUE}',
+        re.I,
+    ),
 ]
 _SENSITIVE_EXTRA_KEY_RE = re.compile(
     r"(?:^|_)(?:password|passwd|pwd|token|api_key|apikey|secret|authorization|auth)$",

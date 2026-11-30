@@ -1424,10 +1424,25 @@ class TelemetryStorage:
     # -- Maintenance --
 
     def prune_old_events(self, max_days: int = 180) -> int:
-        cutoff = (date.today() - timedelta(days=max_days)).isoformat()
+        today = date.today()
+        cutoff = (today - timedelta(days=max_days)).isoformat()
+        # Keep seen_batches markers at least through the daily_stats acceptance window
+        # (past + future skew) so retried batches cannot bypass dedup and double-count.
+        seen_retention_days = max(max_days, DAILY_STATS_PAST_DAYS + DAILY_STATS_FUTURE_DAYS)
+        seen_cutoff = (today - timedelta(days=seen_retention_days)).isoformat()
         with self._transaction() as conn:
-            result = conn.execute("DELETE FROM events WHERE event_date < ?", (cutoff,))
-            conn.execute("DELETE FROM seen_batches WHERE received_at < ?", (cutoff,))
+            row = conn.execute(
+                "SELECT last_event_id FROM edge_build_cursor WHERE id = 1"
+            ).fetchone()
+            last_id = row["last_event_id"] if row else 0
+            result = conn.execute(
+                "DELETE FROM events WHERE event_date < ? AND id <= ?",
+                (cutoff, last_id),
+            )
+            conn.execute(
+                "DELETE FROM seen_batches WHERE received_at < ?",
+                (seen_cutoff,),
+            )
             return result.rowcount
 
     def prune_old_instruments(self, max_days: int = 180) -> int:

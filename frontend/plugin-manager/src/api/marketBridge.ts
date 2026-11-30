@@ -9,12 +9,25 @@
  * and now the install-task store) — keep this the only implementation.
  */
 const LOG_PREFIX = '[market-bridge]'
+const LEGACY_TOKEN_STORAGE_KEY = 'neko_bridge_token'
 export const MARKET_AUTH_CHANGED_EVENT = 'neko-market-auth-changed'
 
 let cachedToken = ''
 let inflightToken: Promise<string> | null = null
 
+/** Best-effort cleanup of the retired persistent bridge token key. */
+export function clearLegacyBridgeTokenStorage(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY)
+    }
+  } catch {
+    // Restricted or disabled storage contexts can ignore cleanup failures.
+  }
+}
+
 export async function ensureBridgeToken(forceRefresh = false): Promise<string> {
+  clearLegacyBridgeTokenStorage()
   if (forceRefresh) {
     cachedToken = ''
   }

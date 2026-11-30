@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { openExternalUrl } from '@/utils/openExternal'
-import { MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
+import { clearLegacyBridgeTokenStorage, MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 
 type MarketOAuthState =
   | 'ready'
@@ -75,6 +75,7 @@ export function useMarketAuth() {
   const marketAuthBusy = ref(false)
   const marketLogoutBusy = ref(false)
   const bridgeToken = ref('')
+  clearLegacyBridgeTokenStorage()
   let marketAuthPollTimer: number | null = null
   let marketReadinessRetryTimer: number | null = null
   let marketReadinessRetryAttempts = 0
@@ -99,6 +100,7 @@ export function useMarketAuth() {
   })
 
   async function ensureBridgeToken(options: { forceRefresh?: boolean } = {}): Promise<string> {
+    clearLegacyBridgeTokenStorage()
     if (bridgeToken.value && !options.forceRefresh) return bridgeToken.value
     if (options.forceRefresh) {
       bridgeToken.value = ''

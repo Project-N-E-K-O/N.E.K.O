@@ -445,6 +445,12 @@ def test_plugin_logging_redacts_credentials_across_formats_and_extra(isolated_lo
     adapter = plogging.get_logger("secret-test").bind(api_key="sk-bound-secret", token_count=42)
     adapter.info("bearer: Authorization: Bearer sk-msg-secret")
     adapter.info("percent: password=%s", "pw-percent-secret")
+    adapter.info("quoted-single: password='%s' tail=visible", "first private tail")
+    adapter.info("quoted-escape: password='%s' after=ok", r"it\'s private tail")
+    adapter.info('quoted-double: api_key="%s" user=alice', r'my \"escaped\" secret value')
+    adapter.info('quoted-unclosed: token="%s', "truncated multi word secret")
+    adapter.info('auth-quoted: Authorization: "Bearer quoted multi secret" ok=1')
+    adapter.info('auth-bearer-quoted: Authorization: Bearer "bearer quoted secret" ok=2')
     adapter.info("brace: token={}", "tok-brace-secret")
     adapter.info("extra-call", token="tok-kw-secret")
     try:
@@ -459,11 +465,23 @@ def test_plugin_logging_redacts_credentials_across_formats_and_extra(isolated_lo
             "sk-bound-secret",
             "sk-msg-secret",
             "pw-percent-secret",
+            "first",
+            "private tail",
+            "escaped",
+            "secret value",
+            "truncated multi word secret",
+            "quoted multi secret",
+            "bearer quoted secret",
             "tok-brace-secret",
             "tok-kw-secret",
             "sk-trace-secret",
         ):
             assert secret not in text
+        assert "tail=visible" in text
+        assert "after=ok" in text
+        assert "user=alice" in text
+        assert "ok=1" in text
+        assert "ok=2" in text
         assert "***REDACTED***" in text
 
     # Numeric metric keys must not be redacted by _redact_extra_mapping.

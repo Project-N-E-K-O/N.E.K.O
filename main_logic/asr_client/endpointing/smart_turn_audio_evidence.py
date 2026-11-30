@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 import wave
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeAlias
@@ -249,21 +249,32 @@ class _WavSmartTurnAudioEvidenceRecorder:
     def _writer_loop(self) -> None:
         index_stream = None
         broken = False
-        initial_prune_done = False
+
+        def _close_index_stream() -> None:
+            nonlocal index_stream
+            _close_stream(index_stream)
+            index_stream = None
+
         while True:
             command = self._commands.get()
             if isinstance(command, _WriteTurnCommand):
                 if broken:
                     continue
                 try:
-                    if not initial_prune_done:
-                        initial_prune_done = True
-                        if self._target_root.exists():
-                            _prune_expired_runs(
-                                self._target_root,
-                                exclude=self._run_dir,
-                                max_age_seconds=self._max_age_seconds,
-                            )
+                    if self._target_root.exists():
+                        _prune_expired_runs(
+                            self._target_root,
+                            exclude=self._run_dir,
+                            max_age_seconds=self._max_age_seconds,
+                        )
+                        if _prune_expired_current_run_wavs(
+                            self._run_dir,
+                            exclude_wav=command.wav_path,
+                            max_age_seconds=self._max_age_seconds,
+                        ):
+                            _close_index_stream()
+                            surviving = {p.name for p in self._run_dir.glob("turn-*.wav")}
+                            _compact_index_file(self._run_dir, keep_wav_names=surviving)
                     _ensure_private_dir(self._target_root)
                     _ensure_private_dir(self._run_dir)
                     _write_pcm16_wav(command.wav_path, command.pcm16)
@@ -279,13 +290,13 @@ class _WavSmartTurnAudioEvidenceRecorder:
                         current_run_dir=self._run_dir,
                         current_wav_path=command.wav_path,
                         max_total_bytes=self._max_total_bytes,
+                        on_before_index_rewrite=_close_index_stream,
                     )
                 except Exception:
                     broken = True
-                    _close_stream(index_stream)
-                    index_stream = None
+                    _close_index_stream()
                 continue
-            _close_stream(index_stream)
+            _close_index_stream()
             command.completed.set()
             return
 
@@ -403,6 +414,13 @@ def _write_pcm16_wav(path: Path, pcm16: bytes) -> None:
         wav_file.writeframes(pcm16)
 
 
+def _file_size_bytes(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _dir_size_bytes(path: Path) -> int:
     total = 0
     try:
@@ -415,6 +433,107 @@ def _dir_size_bytes(path: Path) -> int:
     except OSError:
         return total
     return total
+
+
+def _write_private_text_atomic(path: Path, text: str) -> None:
+    tmp_path = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    try:
+        if os.name != "nt":
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            fd = os.open(tmp_path, flags, _POSIX_FILE_MODE)
+            try:
+                os.chmod(tmp_path, _POSIX_FILE_MODE)
+                fh = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+            except Exception:
+                os.close(fd)
+                raise
+            with fh:
+                fh.write(text)
+                fh.flush()
+        else:
+            with tmp_path.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+                fh.flush()
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _compact_index_file(
+    run_dir: Path,
+    *,
+    keep_wav_names: set[str],
+    current_wav_name: str | None = None,
+    max_index_bytes: int | None = None,
+) -> None:
+    index_path = run_dir / "index.jsonl"
+    if not index_path.exists():
+        return
+    try:
+        raw_lines = index_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+
+    kept: list[str] = []
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and parsed.get("file") in keep_wav_names:
+            kept.append(stripped)
+
+    if max_index_bytes is not None and kept:
+        while len(kept) > 1:
+            encoded_len = len(("\n".join(kept) + "\n").encode("utf-8"))
+            if encoded_len <= max_index_bytes:
+                break
+            if current_wav_name is not None and len(kept) == 1:
+                break
+            kept.pop(0)
+
+    content = ("\n".join(kept) + "\n") if kept else ""
+    try:
+        _write_private_text_atomic(index_path, content)
+    except OSError:
+        return
+
+
+def _prune_expired_current_run_wavs(
+    run_dir: Path,
+    *,
+    exclude_wav: Path | None,
+    max_age_seconds: int,
+) -> bool:
+    if not run_dir.exists():
+        return False
+    now = time.time()
+    removed = False
+    try:
+        wav_files = list(run_dir.glob("turn-*.wav"))
+    except OSError:
+        return False
+    for wav_file in wav_files:
+        if exclude_wav is not None and wav_file == exclude_wav:
+            continue
+        try:
+            mtime = wav_file.stat().st_mtime
+        except OSError:
+            continue
+        if (now - mtime) > max_age_seconds:
+            try:
+                wav_file.unlink()
+                removed = True
+            except OSError:
+                continue
+    return removed
 
 
 def _prune_expired_runs(
@@ -437,6 +556,17 @@ def _prune_expired_runs(
             continue
         if (now - mtime) > max_age_seconds:
             shutil.rmtree(entry, ignore_errors=True)
+            continue
+        if _prune_expired_current_run_wavs(
+            entry,
+            exclude_wav=None,
+            max_age_seconds=max_age_seconds,
+        ):
+            surviving = {p.name for p in entry.glob("turn-*.wav")}
+            if surviving:
+                _compact_index_file(entry, keep_wav_names=surviving)
+            else:
+                shutil.rmtree(entry, ignore_errors=True)
 
 
 def _enforce_total_bytes_budget(
@@ -445,6 +575,7 @@ def _enforce_total_bytes_budget(
     current_run_dir: Path,
     current_wav_path: Path,
     max_total_bytes: int,
+    on_before_index_rewrite: Callable[[], None] | None = None,
 ) -> None:
     total_bytes = _dir_size_bytes(target_root)
     if total_bytes <= max_total_bytes:
@@ -470,13 +601,16 @@ def _enforce_total_bytes_budget(
     for _, _, run_dir in run_entries:
         if total_bytes <= max_total_bytes:
             return
-        removed_bytes = _dir_size_bytes(run_dir)
+        before_bytes = _dir_size_bytes(run_dir)
         shutil.rmtree(run_dir, ignore_errors=True)
-        total_bytes = max(0, total_bytes - removed_bytes)
+        after_bytes = _dir_size_bytes(run_dir) if run_dir.exists() else 0
+        freed_bytes = max(0, before_bytes - after_bytes)
+        total_bytes = max(0, total_bytes - freed_bytes)
 
     if total_bytes <= max_total_bytes:
         return
 
+    deleted_wav = False
     try:
         wav_entries: list[tuple[float, str, Path, int]] = []
         for wav_file in current_run_dir.glob("turn-*.wav"):
@@ -490,14 +624,29 @@ def _enforce_total_bytes_budget(
         wav_entries.sort()
         for _, _, wav_file, size in wav_entries:
             if total_bytes <= max_total_bytes:
-                return
+                break
             try:
                 wav_file.unlink()
+                deleted_wav = True
                 total_bytes = max(0, total_bytes - size)
             except OSError:
                 continue
     except OSError:
         return
+
+    if deleted_wav or total_bytes > max_total_bytes:
+        if on_before_index_rewrite is not None:
+            on_before_index_rewrite()
+        index_path = current_run_dir / "index.jsonl"
+        non_index_bytes = max(0, _dir_size_bytes(target_root) - _file_size_bytes(index_path))
+        max_index_bytes = max(0, max_total_bytes - non_index_bytes)
+        surviving = {p.name for p in current_run_dir.glob("turn-*.wav")}
+        _compact_index_file(
+            current_run_dir,
+            keep_wav_names=surviving,
+            current_wav_name=current_wav_path.name,
+            max_index_bytes=max_index_bytes,
+        )
 
 
 def _allowed_value(value: str, allowed: frozenset[str]) -> str:

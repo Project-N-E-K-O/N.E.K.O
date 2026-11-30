@@ -717,4 +717,38 @@ describe('useMarketAuth', () => {
     expect(auth.marketAccountSummary.value).toBeNull()
     expect(auth.marketAccountSummaryBusy.value).toBe(false)
   })
+
+  it('purges legacy persisted neko_bridge_token without reading it into memory', async () => {
+    const sentAuthHeaders: Array<string | null> = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/market/bridge-token') {
+        return jsonResponse({ bridge_token: 'fresh-memory-token' })
+      }
+      const headers = new Headers(init?.headers)
+      sentAuthHeaders.push(headers.get('Authorization'))
+      return jsonResponse({ authenticated: true, user: { username: 'neko' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    localStorage.setItem('neko_bridge_token', 'legacy-persisted-token')
+    const auth = useMarketAuth()
+    expect(localStorage.getItem('neko_bridge_token')).toBeNull()
+
+    // Also verify storage cleanup runs safely on token refresh when removeItem throws.
+    localStorage.setItem('neko_bridge_token', 'legacy-reseeded')
+    await auth.loadMarketAuthStatus()
+    expect(localStorage.getItem('neko_bridge_token')).toBeNull()
+    expect(sentAuthHeaders).toEqual(['Bearer fresh-memory-token'])
+
+    const removeSpy = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    try {
+      const authWithBlockedStorage = useMarketAuth()
+      await authWithBlockedStorage.loadMarketAuthStatus()
+      expect(authWithBlockedStorage.marketAuth.value.authenticated).toBe(true)
+    } finally {
+      removeSpy.mockRestore()
+    }
+  })
 })

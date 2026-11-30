@@ -368,11 +368,17 @@ class DenylistRequest(BaseModel):
     steam_user_id: str
 
 
-@app.post("/api/v1/admin/canonical/denylist", dependencies=[Depends(require_admin)])
-async def admin_canonical_denylist(request: Request, payload: DenylistRequest):
-    """Account deletion: Steam64 into denylist (prevents resurrection) + redact source data + delete edges + recompute."""
+def _reject_denylist_query_param(request: Request) -> None:
     if "steam_user_id" in request.query_params:
         raise HTTPException(400, "steam_user_id must be provided in JSON body")
+
+
+@app.post(
+    "/api/v1/admin/canonical/denylist",
+    dependencies=[Depends(require_admin), Depends(_reject_denylist_query_param)],
+)
+async def admin_canonical_denylist(payload: DenylistRequest):
+    """Account deletion: Steam64 into denylist (prevents resurrection) + redact source data + delete edges + recompute."""
     async with _canonical_lock:
         sid = await asyncio.to_thread(storage.add_steam_id_to_denylist, payload.steam_user_id)
         if not sid:

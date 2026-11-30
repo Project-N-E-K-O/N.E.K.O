@@ -2518,6 +2518,12 @@ async def handle_proactive_chat(
         # Falls back to the entry snapshot if the refresh fails / is unavailable.
         # (The idle Focus decision no longer consumes a snapshot — it is a pure
         # charge cooldown — so this block only feeds the prompt now.)
+        # Only abort rounds that entered with an activity_snapshot (F0172 mid-round
+        # privacy activation). Rounds where activity_snapshot is None never
+        # observed activity/screen state (either privacy mode was already on at
+        # entry per lines 912-936 or entry snapshot capture failed), so
+        # non-vision proactive sources (news/music/topics) remain allowed while
+        # vision sources stay independently guarded by vision_consent_check.
         if activity_snapshot is not None and await _privacy_mode_active_for_round(mgr):
             activity_snapshot = None
             display_snap = None
@@ -2672,6 +2678,7 @@ async def handle_proactive_chat(
         # exact episode/turn (race guard: a no-op if inline moved it since).
         lifecycle.mark_phase2(mgr.state.snapshot())
 
+        # Keep the same activity_snapshot precondition as the pre-enrichment gate above.
         if activity_snapshot is not None and await _privacy_mode_active_for_round(mgr):
             return await _end_proactive(
                 ProactiveChatResult(
@@ -2729,6 +2736,7 @@ async def handle_proactive_chat(
                     message="vision consent revoked before delivery",
                 ),
             ))
+        # Keep the same activity_snapshot precondition as the pre-enrichment gate above.
         if activity_snapshot is not None and await _privacy_mode_active_for_round(mgr):
             logger.info("[%s] 隐私模式在生成期间开启，放弃本轮投递", lanlan_name)
             return await _end_proactive(ProactiveChatResult(

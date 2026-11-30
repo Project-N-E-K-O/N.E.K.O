@@ -59,7 +59,7 @@ describe('fetchBridge token privacy', () => {
     localStorage.setItem('neko_bridge_token', 'stale-local-storage-token')
     const token = await ensureBridgeToken(true)
     expect(token).toBe('tok-1')
-    expect(localStorage.getItem('neko_bridge_token')).toBe('stale-local-storage-token')
+    expect(localStorage.getItem('neko_bridge_token')).toBeNull()
 
     const res = await fetchBridge('/market/installed', undefined, { authorizationHeader: false })
     expect(res?.status).toBe(200)
@@ -67,6 +67,28 @@ describe('fetchBridge token privacy', () => {
       { url: '/market/installed', auth: 'Bearer tok-1' },
       { url: '/market/installed', auth: 'Bearer tok-2' },
     ])
-    expect(localStorage.getItem('neko_bridge_token')).toBe('stale-local-storage-token')
+    expect(localStorage.getItem('neko_bridge_token')).toBeNull()
+  })
+
+  it('ignores localStorage access errors while purging legacy bridge tokens', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/market/bridge-token') {
+          return new Response(JSON.stringify({ bridge_token: 'tok-fresh' }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }),
+    )
+    const removeSpy = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+
+    try {
+      await expect(ensureBridgeToken(true)).resolves.toBe('tok-fresh')
+      expect(removeSpy).toHaveBeenCalledWith('neko_bridge_token')
+    } finally {
+      removeSpy.mockRestore()
+    }
   })
 })
