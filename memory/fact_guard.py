@@ -74,14 +74,14 @@ _CJK_ROLE_NOUN = (
 _CJK_ROLE_CONNECTOR = r"(?:的|和|与|與|、|,|，|或|或者|跟|及)"
 _CJK_ROLE_PREFERENCE = (
     rf"(?:最)?(?:喜欢|喜歡|爱看|愛看|爱听|愛聽|爱玩|愛玩|爱|愛)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
-    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?.])"
 )
 # A complete work assertion must end here or at punctuation.  A following
 # title delimiter such as ``《原神》中的角色`` is a role-target continuation,
 # not proof that the whole sentence is a preference.
 _CJK_ROLE_PREFERENCE_FULL = (
     rf"(?:最)?(?:喜欢|喜歡|爱看|愛看|爱听|愛聽|爱玩|愛玩|爱|愛)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
-    rf"(?=$|[，。；;！？!?])"
+    rf"(?=$|[，。；;！？!?.])"
 )
 _CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
 # A role target ends at a boundary, continues with an action, or takes a
@@ -137,9 +137,9 @@ _CJK_FAKE_KEEP_RE = re.compile(
     rf"{_CJK_ROLE_PREFERENCE_FULL}"
     rf"|(?:最)?常用[^，。；;！？]{{0,16}}?(?:方式|方法|手段|做法|策略|办法|辦法|习惯|習慣|口头禅|口頭禪|说法|說法|表达|表達|句式|措辞|措辭|技巧|流程|规则|規則)"
     rf"|(?:我|你|他|她|它)(?:家)?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
-    rf"(?=$|[，。；;！？!?])"
+    rf"(?=$|[，。；;！？!?.])"
     rf"|(?:[^，。；;！？]{{0,16}}?)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
-    rf"(?=$|[，。；;！？!?])"
+    rf"(?=$|[，。；;！？!?.])"
     rf")"
 )
 
@@ -214,9 +214,17 @@ _ENGLISH_RE = re.compile(
     r"(?=$|[.,;:!?])"
     r"|act\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    r"(?=$|[.,;:!?])"
+    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+[A-Za-z][A-Za-z0-9_'-]*(?:\s+[A-Za-z][A-Za-z0-9_'-]*){0,2}(?=$|[.,;:!?]))"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+# "Pretending that he is a cat, not a dog, is Alex's favorite game." is the
+# subject of a complete assertion; the comma is not a roleplay boundary.
+_ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
+    rf"^[“\"']?\s*pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    rf"(?=$|[.,;:!?])",
     re.IGNORECASE,
 )
 
@@ -260,6 +268,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_FAKE_KEEP_RE.match(candidate):
         return False
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
+        return False
+    if _ENGLISH_PRETENDING_CONTRAST_KEEP_RE.match(candidate):
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
