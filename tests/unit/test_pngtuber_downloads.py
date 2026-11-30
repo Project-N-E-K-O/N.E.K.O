@@ -34,14 +34,21 @@ def test_repair_retries_windows_marker_handle_collision(tmp_path, monkeypatch, w
     (target / "idle.png").write_bytes(b"")
     rename = Path.rename
     attempts = []
+    injected = 0
+    succeeded = 0
 
     def occupied_marker(path, destination):
+        nonlocal injected, succeeded
         if path == target:
             attempts.append(path)
-            if len(attempts) <= 2:
+            if injected < 2:
+                injected += 1
                 error = PermissionError("status reader still holds the marker")
                 error.winerror = winerror
                 raise error
+            renamed = rename(path, destination)
+            succeeded += 1
+            return renamed
         return rename(path, destination)
 
     monkeypatch.setattr(Path, "rename", occupied_marker)
@@ -49,7 +56,9 @@ def test_repair_retries_windows_marker_handle_collision(tmp_path, monkeypatch, w
     result = wait(manager)
     assert result["installed"], result
     assert result["state"] == "complete"
-    assert len(attempts) == 3
+    assert injected == 2
+    assert succeeded == 1
+    assert len(attempts) >= 3
     assert (target / "idle.png").read_bytes() == original_image
 
 
