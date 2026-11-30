@@ -163,6 +163,8 @@ from memory.fact_guard import is_hypothetical_statement
         "We're pretending to be cats.",
         "He's pretending to be a cat.",
         "She's acting as a cat.",
+        "Let's say I'm a cat.",
+        "Say I'm a cat.",
         "我们来假装是猫",
         "让我们假装是猫",
         "我假装是猫",
