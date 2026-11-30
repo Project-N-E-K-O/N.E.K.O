@@ -69,7 +69,7 @@ const messages: PluginConsentMessages = {
     notDeclared: "插件没有声明",
     manifestUnavailableCell: "声明暂时读不到",
     undeclaredWarning: "插件没说明为什么要用",
-    scanSummary: "扫到 · {files} 个文件 {sites} 处",
+    scanSummary: "{files} 个文件 {sites} 处",
     foundByScan: "扫描发现",
     scanPossible: "（可能用到）",
     scanNone: "扫描没发现（可能藏在看不透的代码里）",

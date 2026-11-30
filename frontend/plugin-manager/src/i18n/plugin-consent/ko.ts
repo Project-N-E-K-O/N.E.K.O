@@ -69,7 +69,7 @@ const messages: PluginConsentMessages = {
     notDeclared: "플러그인이 선언하지 않음",
     manifestUnavailableCell: "지금은 선언을 읽을 수 없음",
     undeclaredWarning: "플러그인이 왜 필요한지 설명하지 않았습니다",
-    scanSummary: "발견 · 파일 {files}개, {sites}곳",
+    scanSummary: "파일 {files}개, {sites}곳",
     foundByScan: "스캔으로 발견",
     scanPossible: " (사용 가능성)",
     scanNone: "스캔에서 발견되지 않음(들여다볼 수 없는 코드 안에 있을 수 있음)",

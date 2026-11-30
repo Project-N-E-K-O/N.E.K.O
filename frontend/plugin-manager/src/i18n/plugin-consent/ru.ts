@@ -69,7 +69,7 @@ const messages: PluginConsentMessages = {
     notDeclared: "Плагин не объявил",
     manifestUnavailableCell: "Объявление сейчас не читается",
     undeclaredWarning: "Плагин не объяснил, зачем это нужно",
-    scanSummary: "Найдено · файлов: {files}, мест: {sites}",
+    scanSummary: "файлов: {files}, мест: {sites}",
     foundByScan: "Найдено сканированием",
     scanPossible: " (возможно)",
     scanNone: "Сканирование не нашло (может быть в коде, который оно не видит)",

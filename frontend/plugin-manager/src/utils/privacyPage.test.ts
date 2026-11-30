@@ -241,6 +241,8 @@ describe('formatRunTime', () => {
   it('writes one time for one use and a span within a day', () => {
     expect(formatRunTime({ earliest: local(28, 22, 34), latest: local(28, 22, 34), count: 1 }, t, now)).toBe('today 22:34')
     expect(formatRunTime({ earliest: local(28, 22, 34), latest: local(28, 22, 59), count: 26 }, t, now)).toBe('today 22:34–22:59')
+    const seconds = (s: number) => new Date(2026, 10, 28, 22, 34, s).toISOString()
+    expect(formatRunTime({ earliest: seconds(10), latest: seconds(50), count: 2 }, t, now)).toBe('today 22:34')
   })
 
   it('writes each end with its offset when the clock was turned back inside the run', () => {

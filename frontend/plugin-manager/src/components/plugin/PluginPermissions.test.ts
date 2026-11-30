@@ -1203,6 +1203,8 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     serve(panel({ rows: [], counts: noneCounts, blind_spots: { files: [], counted: 0, not_analyzed_files: 4 } }))
     const root = await mount()
     expect(q(root, 'no-permission-not-analyzed')!.textContent).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":4}')
+    // Said once: the developer details do not repeat it on this view.
+    expect(root.querySelector('[data-test="not-analyzed"]')).toBeNull()
     serve(panel({ rows: [], counts: noneCounts }))
     const none = await mount()
     expect(q(none, 'no-permission')).not.toBeNull()

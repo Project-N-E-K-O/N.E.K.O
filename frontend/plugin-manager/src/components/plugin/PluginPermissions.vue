@@ -314,7 +314,7 @@
             <ul v-if="scanWarnings.length" class="perm-dev__locations" data-test="scan-warnings">
               <li v-for="(item, index) in scanWarnings" :key="index">{{ item }}</li>
             </ul>
-            <p v-if="panel.blind_spots.not_analyzed_files" class="perm-muted" data-test="not-analyzed">
+            <p v-if="panel.blind_spots.not_analyzed_files && !noPermission" class="perm-muted" data-test="not-analyzed">
               {{ t('pluginConsent.tab.blindSpots.notAnalyzed', { n: panel.blind_spots.not_analyzed_files }) }}
             </p>
           </div>

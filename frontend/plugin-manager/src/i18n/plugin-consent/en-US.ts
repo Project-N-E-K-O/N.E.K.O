@@ -68,7 +68,7 @@ const messages = {
     notDeclared: "Not declared by the plugin",
     manifestUnavailableCell: "Declaration cannot be read right now",
     undeclaredWarning: "The plugin does not say why it needs this",
-    scanSummary: "Found · {sites} place(s) in {files} file(s)",
+    scanSummary: "{sites} place(s) in {files} file(s)",
     foundByScan: "Found by scan",
     scanPossible: " (possibly)",
     scanNone: "Not found by the scan (it may be in code the scan cannot see into)",

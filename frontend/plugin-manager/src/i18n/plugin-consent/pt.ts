@@ -69,7 +69,7 @@ const messages: PluginConsentMessages = {
     notDeclared: "Não declarado pelo plugin",
     manifestUnavailableCell: "Não é possível ler a declaração agora",
     undeclaredWarning: "O plugin não explica por que precisa disso",
-    scanSummary: "Encontrado · {sites} local(is) em {files} arquivo(s)",
+    scanSummary: "{sites} local(is) em {files} arquivo(s)",
     foundByScan: "Encontrado pela análise",
     scanPossible: " (possivelmente)",
     scanNone: "Não encontrado pela análise (pode estar em código que ela não enxerga)",

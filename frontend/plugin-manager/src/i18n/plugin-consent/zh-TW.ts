@@ -69,7 +69,7 @@ const messages: PluginConsentMessages = {
     notDeclared: "外掛沒有聲明",
     manifestUnavailableCell: "聲明暫時讀不到",
     undeclaredWarning: "外掛沒說明為什麼要用",
-    scanSummary: "掃到 · {files} 個檔案 {sites} 處",
+    scanSummary: "{files} 個檔案 {sites} 處",
     foundByScan: "掃描發現",
     scanPossible: "（可能用到）",
     scanNone: "掃描沒發現（可能藏在看不透的程式碼裡）",

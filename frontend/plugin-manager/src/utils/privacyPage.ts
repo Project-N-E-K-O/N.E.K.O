@@ -244,6 +244,8 @@ export function formatRunTime(run: Pick<UseRun, 'earliest' | 'latest' | 'count'>
   if (from.isValid() && to.isValid() && from.utcOffset() !== to.utcOffset()) {
     return `${start} (UTC${from.format('Z')})–${formatUseTime(run.latest, t, now)} (UTC${to.format('Z')})`
   }
+  // Records within one minute would read "22:34–22:34".
+  if (from.isValid() && to.isValid() && from.isSame(to, 'minute')) return start
   if (from.isValid() && to.isValid() && from.isSame(to, 'day')) return `${start}–${to.format('HH:mm')}`
   return `${start}–${formatUseTime(run.latest, t, now)}`
 }

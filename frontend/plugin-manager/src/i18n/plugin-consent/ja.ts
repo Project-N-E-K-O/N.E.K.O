@@ -69,7 +69,7 @@ const messages: PluginConsentMessages = {
     notDeclared: "プラグインは宣言していません",
     manifestUnavailableCell: "宣言を今は読み込めません",
     undeclaredWarning: "プラグインは使う理由を説明していません",
-    scanSummary: "検出 · {files} ファイル {sites} 箇所",
+    scanSummary: "{files} ファイル {sites} 箇所",
     foundByScan: "スキャンで検出",
     scanPossible: "（使う可能性）",
     scanNone: "スキャンでは見つかりません（見通せないコードの中にあるかもしれません）",
