@@ -2133,3 +2133,148 @@ async def test_fallback_image_refusal_does_not_withhold_image_from_primary() -> 
     assert _IMAGE_WITHHELD not in str(recovered_multi_wire)
     assert "data:image/png;base64,T0xE" in str(recovered_multi_wire)
     assert "data:image/png;base64,TkVX" in str(recovered_multi_wire)
+
+
+@pytest.mark.asyncio
+async def test_anthropic_nonzero_tool_block_indices_pre_dispatch_and_preserve_order():
+    """Anthropic responses with thinking/text before tool_use must normalize and pre-dispatch in order."""
+    from types import SimpleNamespace
+    from utils.llm_client.anthropic_client import ChatAnthropic
+
+    # Part 1: ChatAnthropic.astream maps raw Anthropic block indices (2, 3) after thinking@0 and text@1
+    # onto contiguous 0-based tool_call_deltas indices (0, 1).
+    fake_events = [
+        SimpleNamespace(
+            type="content_block_start",
+            index=0,
+            content_block=SimpleNamespace(type="thinking", thinking="", signature=""),
+        ),
+        SimpleNamespace(
+            type="content_block_delta",
+            index=0,
+            delta=SimpleNamespace(type="thinking_delta", thinking="pondering"),
+        ),
+        SimpleNamespace(
+            type="content_block_start",
+            index=1,
+            content_block=SimpleNamespace(type="text", text=""),
+        ),
+        SimpleNamespace(
+            type="content_block_delta",
+            index=1,
+            delta=SimpleNamespace(type="text_delta", text="Let me check both files."),
+        ),
+        SimpleNamespace(
+            type="content_block_start",
+            index=2,
+            content_block=SimpleNamespace(type="tool_use", id="toolu_a", name="read", input={}),
+        ),
+        SimpleNamespace(
+            type="content_block_delta",
+            index=2,
+            delta=SimpleNamespace(type="input_json_delta", partial_json='{"file_path":"a.txt"}'),
+        ),
+        SimpleNamespace(
+            type="content_block_start",
+            index=3,
+            content_block=SimpleNamespace(type="tool_use", id="toolu_b", name="read", input={}),
+        ),
+        SimpleNamespace(
+            type="content_block_delta",
+            index=3,
+            delta=SimpleNamespace(type="input_json_delta", partial_json='{"file_path":"b.txt"}'),
+        ),
+        SimpleNamespace(
+            type="message_delta",
+            delta=SimpleNamespace(stop_reason="tool_use"),
+            usage=None,
+        ),
+    ]
+
+    class _FakeStreamCtx:
+        async def __aenter__(self):
+            async def _gen():
+                for ev in fake_events:
+                    yield ev
+            return _gen()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    async def _noop_close() -> None:
+        return None
+
+    client = ChatAnthropic(model="claude-sonnet-4-5", api_key="sk-ant-test", max_tokens=1024, timeout=30.0)
+    orig_aclient = client._aclient
+    try:
+        client._aclient = SimpleNamespace(
+            messages=SimpleNamespace(stream=lambda **kwargs: _FakeStreamCtx()),
+            close=_noop_close,
+        )
+        chunks = [ch async for ch in client.astream([{"role": "user", "content": "hi"}])]
+    finally:
+        client._aclient = orig_aclient
+        await client.aclose()
+
+    deltas = [d for ch in chunks if ch.tool_call_deltas for d in ch.tool_call_deltas]
+    assert [(d["index"], d["function"]["name"], d["function"]["arguments"]) for d in deltas] == [
+        (0, "read", ""),
+        (0, "", '{"file_path":"a.txt"}'),
+        (1, "read", ""),
+        (1, "", '{"file_path":"b.txt"}'),
+    ]
+
+    # Part 2: Even if raw Anthropic non-zero block indices (2, 3) reach _ResponseBuilder directly,
+    # ToolCallEndEvent fires mid-stream when block 3 opens (enabling streaming pre-dispatch).
+    builder = _ResponseBuilder("claude-sonnet-4-5", "anthropic")
+    builder.feed(LLMStreamChunk(content="Let me check both files."))
+    ev_start_2 = builder.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 2, "id": "t2", "type": "function", "function": {"name": "read", "arguments": '{"file_path":"a.txt"}'}}],
+        )
+    )
+    assert not any(isinstance(ev, ToolCallEndEvent) for ev in ev_start_2)
+    ev_start_3 = builder.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 3, "id": "t3", "type": "function", "function": {"name": "read", "arguments": '{"file_path":"b.txt"}'}}],
+        )
+    )
+    mid_emitted = [ev.tool_call.id for ev in ev_start_3 if isinstance(ev, ToolCallEndEvent)]
+    assert mid_emitted == ["t2"]
+    ev_finish_reason = builder.feed(LLMStreamChunk(content="", finish_reason="tool_calls"))
+    assert [ev.tool_call.id for ev in ev_finish_reason if isinstance(ev, ToolCallEndEvent)] == ["t3"]
+    done = [ev for ev in builder.finish() if isinstance(ev, AssistantDoneEvent)][0]
+    assert [c.id for c in done.message.tool_calls] == ["t2", "t3"]
+
+    # Part 3: Interleaved incomplete write@1 + complete read@2 + read@3 on Anthropic still blocks
+    # pre-dispatch past write@1 and keeps final order [write@1, read@2, read@3].
+    interleaved = _ResponseBuilder("claude-sonnet-4-5", "anthropic")
+    interleaved.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[
+                {"index": 1, "id": "w1", "type": "function", "function": {"name": "write", "arguments": '{"file_path":"x.txt",'}},
+                {"index": 2, "id": "r2", "type": "function", "function": {"name": "read", "arguments": '{"file_path":"x.txt"}'}},
+            ],
+        )
+    )
+    ev_open_3 = interleaved.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 3, "id": "r3", "type": "function", "function": {"name": "read", "arguments": '{"file_path":"y.txt"}'}}],
+        )
+    )
+    assert not any(isinstance(ev, ToolCallEndEvent) for ev in ev_open_3)
+    interleaved.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 1, "function": {"arguments": '"content":"ok"}'}}],
+        )
+    )
+    ev_end = interleaved.feed(LLMStreamChunk(content="", finish_reason="tool_calls"))
+    assert [ev.tool_call.id for ev in ev_end if isinstance(ev, ToolCallEndEvent)] == ["w1", "r2", "r3"]
+    done2 = [ev for ev in interleaved.finish() if isinstance(ev, AssistantDoneEvent)][0]
+    assert [c.id for c in done2.message.tool_calls] == ["w1", "r2", "r3"]
+

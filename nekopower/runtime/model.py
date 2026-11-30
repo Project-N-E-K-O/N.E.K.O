@@ -1115,6 +1115,7 @@ class _ResponseBuilder:
         self._tool_slots: dict[int, dict[str, Any]] = {}
         self._emitted_tool_indices: dict[int, int] = {}
         self._next_emit_index = 0
+        self._max_emitted_tool_index: int | None = None
         self._next_tool_position = 0
 
     # -- text and thinking ----------------------------------------------------
@@ -1198,10 +1199,28 @@ class _ResponseBuilder:
 
         Stops immediately at the lowest un-emitted expected slot index that is
         missing or incomplete so interleaved fragments can never reorder tool
-        calls or let a later read overtake an earlier mutating call.
+        calls or let a later read overtake an earlier mutating call. Supports
+        sparse/non-zero content-block indices on Anthropic streams and once
+        ``finish_reason`` arrives (``before_index is None``).
         """
         events: list[AssistantMessageEvent] = []
         allow_empty_args = before_index is None
+        sparse_indices = before_index is None or self.partial.provider == "anthropic"
+        if sparse_indices:
+            for idx in sorted(self._tool_slots):
+                if before_index is not None and idx >= before_index:
+                    break
+                if idx in self._emitted_tool_indices:
+                    continue
+                if self._max_emitted_tool_index is not None and idx < self._max_emitted_tool_index:
+                    break
+                emitted = self._emit_complete_tool_slot(idx, allow_empty_args=allow_empty_args)
+                if not emitted:
+                    break
+                self._max_emitted_tool_index = idx
+                self._next_emit_index = max(self._next_emit_index, idx + 1)
+                events.extend(emitted)
+            return events
         while True:
             idx = self._next_emit_index
             if before_index is not None and idx >= before_index:
@@ -1211,6 +1230,7 @@ class _ResponseBuilder:
             emitted = self._emit_complete_tool_slot(idx, allow_empty_args=allow_empty_args)
             if not emitted:
                 break
+            self._max_emitted_tool_index = idx
             self._next_emit_index += 1
             events.extend(emitted)
         return events
@@ -1265,6 +1285,7 @@ class _ResponseBuilder:
             ]
             self._emitted_tool_indices.clear()
         self._next_emit_index = 0
+        self._max_emitted_tool_index = None
         self._tool_slots.clear()
         return names
 
