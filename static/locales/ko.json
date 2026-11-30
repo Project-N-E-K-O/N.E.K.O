@@ -1207,7 +1207,17 @@
         "exportSelectionCount": "{{selected}} / {{total}} 선택됨",
         "imageUnavailable": "이미지를 표시할 수 없습니다.",
         "openImage": "이미지 열기",
-        "closeImage": "닫기"
+        "closeImage": "닫기",
+        "miniGameInviteOptionAccept": "좋아, 가자!",
+        "miniGameInviteOptionDecline": "지금은 됐어",
+        "miniGameInviteOptionLater": "좀 이따",
+        "theaterInviteOptionAccept": "좋아, 가자",
+        "theaterInviteOptionDecline": "이번엔 패스",
+        "theaterInviteOptionLater": "좀 이따",
+        "watchTogetherInviteOptionAccept": "같이 보자!",
+        "watchTogetherInviteOptionDecline": "지금은 됐어",
+        "watchTogetherInviteOptionLater": "좀 이따",
+        "cardPluginNotRunning": "플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요."
     },
     "voiceControl": {
         "startVoice": "음성 시작",
@@ -2024,7 +2034,37 @@
         "pngtuberStatePreview": "상태 미리보기",
         "pngtuberImportProjectFile": "프로젝트 파일 가져오기",
         "pngtuberImportFolder": "폴더 가져오기",
-        "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다."
+        "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (내장 버전)",
+            "saveBlocked": "모델을 다운로드하고 선택한 다음, 로딩이 완료되면 설정을 저장하세요.",
+            "idle": "다운로드 안 됨",
+            "downloading": "다운로드 중",
+            "verifying": "검증 중",
+            "installing": "설치 중",
+            "cancelling": "취소 중",
+            "cancelled": "취소됨",
+            "failed": "다운로드 실패 · 재시도 가능",
+            "installed": "설치됨",
+            "unpublished": "리소스가 아직 공개되지 않았습니다",
+            "retryLoad": "불러오기 재시도",
+            "cancelDownload": "다운로드 취소",
+            "retryDownload": "다운로드 재시도",
+            "download": "모델 다운로드",
+            "operationFailed": "작업 실패",
+            "listRefreshFailed": "모델은 설치되었지만 목록을 불러오지 못했습니다. 다시 시도해 주세요.",
+            "statusUnavailable": "선택 모델을 일시적으로 불러올 수 없습니다. 재시도 중: {{error}}",
+            "reloadInstalled": "설치됨 · 불러오기 재시도",
+            "downloadProgress": "다운로드 중 {{percent}}%",
+            "downloadRequired": "{{size}} MB · 다운로드 필요",
+            "selectModel": "모델 선택",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "기본 모델이 설치되어 있습니다. 여기서는 삭제할 수 없습니다",
+            "deleteModel": "모델 삭제",
+            "downloadCancel": "다운로드 중 · 클릭하여 취소",
+            "verifyingInstall": "모델 검증 및 설치 중",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {
@@ -4790,7 +4830,9 @@
             "unsure": "전달됐는지 아직 알 수 없어요. 잠시 후 다시 확인해 주세요.",
             "goneUnsure": "이 질문은 끝났어요. 이번 답이 반영됐는지는 알 수 없어요.",
             "wideBlocked": "여기서는 전체 내용을 볼 수 없어요. \"항상 허용\" 같은 선택은 NekoPower 화면에서 해 주세요",
-            "cwd": "디렉터리"
+            "cwd": "디렉터리",
+            "enableNekoPowerTitle": "냥파워 켜기",
+            "enableNekoPowerQuestion": "{{name}}이(가) 냥파워를 켜서 컴퓨터에서 대신 일을 하고 싶어 합니다. 허락할까요?"
         },
         "taskHud": {
             "tasksTab": "작업",
@@ -4827,6 +4869,39 @@
                 "inspector": "감독 고양이",
                 "planner": "책사 고양이",
                 "general": "일꾼 고양이"
+            }
+        },
+        "hudNotice": {
+            "modelWindowReminder": "모델 \"{{model}}\"이(가) 받을 수 있는 컨텍스트가 지금까지 기준으로 삼던 {{was}} token보다 작아서, 냥파워가 자동으로 {{window}} token 기준으로 바꾸었습니다. 앞으로 이 모델의 컨텍스트 길이는 직접 설정해야 합니다. 이 숫자를 바꾸는 화면은 아직 없습니다.",
+            "taskFailed": {
+                "start": "사역마가 일을 시작하지 못했습니다.",
+                "run": "사역마가 도중에 오류로 멈췄습니다.",
+                "model_key": "사역마가 사용한 모델의 API 키가 서비스 제공자에게 거부되었습니다(잘못 입력했거나 만료되었거나 이 모델을 쓸 권한이 없을 수 있습니다). API 설정에서 이 모델의 키를 확인해 주세요.",
+                "model_quota": "사역마가 사용한 모델 서비스의 할당량 또는 잔액이 소진되었습니다. 충전하거나 다른 API로 바꾼 뒤 다시 시도해 주세요.",
+                "error": " 오류: {{detail}}",
+                "again": " 이 메시지는 나중에 자동으로 다시 시도됩니다. 그만두려면 \"전부 멈춰\"라고 말해 주세요."
+            },
+            "treeLanded": {
+                "landed": "프로젝트 폴더에 반영했습니다: {{files}}",
+                "more": " 외 {{more}}개",
+                "branch": "브랜치 {{branch}}({{commit}})에 커밋했습니다: {{files}}",
+                "pr": "브랜치 {{branch}}를 푸시하고 PR을 열었습니다({{pr_url}}): {{files}}",
+                "outside": "\n이 중 프로젝트 폴더 밖(저장소의 다른 곳): {{files}}",
+                "skipped": "\n반영하지 않은 파일(너무 크거나 그 자체가 저장소): {{files}}. 여기에 남아 있습니다: {{path}}",
+                "pendingKept": "{{detail}}; 워크트리를 그대로 유지했습니다."
+            },
+            "treeNotLanded": {
+                "conflict": "작업은 끝났지만 변경 내용이 프로젝트 폴더의 현재 내용과 충돌했습니다. 사역마가 {{rounds}}번 병합을 시도했지만 해결하지 못해 아직 반영되지 않았습니다.",
+                "failed": "작업은 끝났지만 변경 내용을 프로젝트 폴더에 쓰지 못했습니다.",
+                "inspection": "작업은 끝났지만 감독 고양이의 검수를 {{rounds}}번 모두 통과하지 못해 변경 내용이 아직 반영되지 않았습니다.",
+                "ask": "작업이 끝났습니다. 변경 내용은 사본에 둔 채, 반영할지 말지 말씀해 주시기를 기다리고 있습니다.",
+                "stopped": "작업이 끝나기 전에 멈췄습니다. 그때까지의 변경 내용은 사본에 남아 있고 반영되지 않았습니다.",
+                "restart": "NekoPower가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
+                "where": " 변경 내용 위치: {{path}}",
+                "files": " 충돌한 파일: {{files}}",
+                "copies": " 프로젝트 폴더의 일부 파일을 원래대로 되돌리지 못했습니다. 원본은 여기에 있습니다: {{path}}",
+                "choices": " 사역마 카드에서 다시 시도, 버리기, 직접 처리 중에서 고를 수 있습니다.",
+                "choices_ask": " 사역마 카드에서 반영 또는 버리기를 고를 수 있습니다."
             }
         }
     },
@@ -7948,6 +8023,12 @@
             "toastRefused": "작별 인사 중이라 이 메시지는 보내지 않았어요",
             "recallAlready": "이미 작별 인사를 하고 있어요",
             "composerPlaceholder": "작별 인사 중…"
+        },
+        "inviteError": {
+            "invite_expiring": "초대가 곧 만료됩니다. 상대에게 다시 초대해 달라고 하세요.",
+            "room_full": "방이 가득 찼습니다.",
+            "self_invite": "자신이 보낸 초대는 수락할 수 없습니다.",
+            "role_taken": "이미 다른 사람이 차지한 자리입니다."
         }
     },
     "visitFrame": {
@@ -9240,7 +9321,14 @@
                 "fallbackHint": "backdrop-filter를 지원하지 않는 환경(구형 엔진 / 하드웨어 가속 꺼짐)에서는 자동으로 단색 반투명으로 대체되어, 반쯤 렌더링된 젖빛 유리가 나타나지 않습니다."
             },
             "preset": {
-                "customDesc": "사용자 프리셋 · 클릭하면 전체 적용"
+                "customDesc": "사용자 프리셋 · 클릭하면 전체 적용",
+                "clear": "투명 유리",
+                "frosted": "젖빛 유리",
+                "liquid": "리퀴드 글래스 (Apple)",
+                "smoke": "스모크 유리",
+                "soft": "부드러운 유리",
+                "prism": "프리즘 유리",
+                "custom": "사용자 지정"
             },
             "presetDesc": {
                 "clear": "맑은 유리, 약한 염색",
@@ -9308,6 +9396,303 @@
                 "button": "버튼",
                 "dialogTitle": "대화 상자 제목",
                 "dialogBody": "대화 상자 내용에는 ‘대화 상자’ 컴포넌트 재질이 적용됩니다."
+            },
+            "param": {
+                "ambientAlpha": {
+                    "label": "환경 반사 불투명도"
+                },
+                "ambientBlur": {
+                    "label": "환경 반사 흐림"
+                },
+                "ambientColor": {
+                    "label": "환경 반사 색상"
+                },
+                "ambientDirection": {
+                    "label": "환경 반사 방향"
+                },
+                "ambientIntensity": {
+                    "label": "환경 반사 강도"
+                },
+                "ambientRange": {
+                    "label": "환경 반사 범위"
+                },
+                "animation": {
+                    "label": "애니메이션 전체"
+                },
+                "blur": {
+                    "label": "흐림 반경"
+                },
+                "blurLevel": {
+                    "label": "흐림 단계"
+                },
+                "borderAlpha": {
+                    "label": "테두리 불투명도"
+                },
+                "borderWidth": {
+                    "label": "테두리 두께"
+                },
+                "brightness": {
+                    "label": "배경 밝기"
+                },
+                "dispAlpha": {
+                    "label": "분산 불투명도"
+                },
+                "dispRange": {
+                    "label": "분산 범위"
+                },
+                "dispShift": {
+                    "label": "분산 색상 이동"
+                },
+                "dispStrength": {
+                    "label": "분산 강도"
+                },
+                "dispWidth": {
+                    "label": "분산 가장자리 너비"
+                },
+                "dyeAlpha": {
+                    "label": "색 불투명도"
+                },
+                "dyeGradient": {
+                    "label": "그라데이션 색조 강도"
+                },
+                "dyePrimary": {
+                    "label": "색조 주색"
+                },
+                "dyeSecondary": {
+                    "label": "색조 보조색"
+                },
+                "dyeStrength": {
+                    "label": "색 농도"
+                },
+                "dyeWarmth": {
+                    "label": "따뜻함 / 차가움"
+                },
+                "dynamic": {
+                    "label": "동적 조명"
+                },
+                "dynamicIntensity": {
+                    "label": "동적 조명 강도"
+                },
+                "dynamicRange": {
+                    "label": "동적 조명 범위"
+                },
+                "dynamicReflect": {
+                    "label": "동적 반사"
+                },
+                "dynamicSpeed": {
+                    "label": "동적 조명 속도"
+                },
+                "easing": {
+                    "label": "이징 곡선"
+                },
+                "edgeAlpha": {
+                    "label": "가장자리 빛 불투명도"
+                },
+                "edgeBottom": {
+                    "label": "하단 반사광"
+                },
+                "edgeColor": {
+                    "label": "가장자리 빛 색상"
+                },
+                "edgeFade": {
+                    "label": "가장자리 페이드"
+                },
+                "edgeIntensity": {
+                    "label": "가장자리 빛 강도"
+                },
+                "edgeLeft": {
+                    "label": "왼쪽 가장자리 밝기"
+                },
+                "edgeRight": {
+                    "label": "오른쪽 가장자리 밝기"
+                },
+                "edgeTop": {
+                    "label": "상단 하이라이트 (반사광 선)"
+                },
+                "edgeWidth": {
+                    "label": "가장자리 빛 너비"
+                },
+                "enterDuration": {
+                    "label": "등장 애니메이션 시간"
+                },
+                "exitDuration": {
+                    "label": "퇴장 애니메이션 시간"
+                },
+                "expandDuration": {
+                    "label": "펼치기 / 접기 시간"
+                },
+                "hover": {
+                    "label": "호버 하이라이트"
+                },
+                "hoverDuration": {
+                    "label": "호버 애니메이션 시간"
+                },
+                "innerAlpha": {
+                    "label": "내부 하이라이트 불투명도"
+                },
+                "innerDouble": {
+                    "label": "이중 내부 하이라이트"
+                },
+                "innerIntensity": {
+                    "label": "내부 하이라이트 강도"
+                },
+                "innerPos": {
+                    "label": "내부 하이라이트 위치"
+                },
+                "innerRange": {
+                    "label": "내부 하이라이트 범위"
+                },
+                "innerShadow": {
+                    "label": "안쪽 그림자"
+                },
+                "innerShadowStrength": {
+                    "label": "안쪽 그림자 강도"
+                },
+                "innerSoftness": {
+                    "label": "내부 하이라이트 부드러움"
+                },
+                "liquid": {
+                    "label": "액체 움직임"
+                },
+                "liquidAmp": {
+                    "label": "변형 폭"
+                },
+                "liquidRange": {
+                    "label": "물결 범위"
+                },
+                "liquidSmooth": {
+                    "label": "부드러움"
+                },
+                "liquidSpeed": {
+                    "label": "변형 속도"
+                },
+                "liquidStrength": {
+                    "label": "액체 효과 강도"
+                },
+                "mouseDelay": {
+                    "label": "마우스 추적 지연"
+                },
+                "mouseFollow": {
+                    "label": "마우스 추적 강도"
+                },
+                "noise": {
+                    "label": "노이즈 텍스처"
+                },
+                "noiseAlpha": {
+                    "label": "노이즈 불투명도"
+                },
+                "noiseDensity": {
+                    "label": "노이즈 밀도"
+                },
+                "noiseSize": {
+                    "label": "노이즈 크기"
+                },
+                "noiseStrength": {
+                    "label": "노이즈 강도"
+                },
+                "opacity": {
+                    "label": "유리 불투명도 (낮을수록 투명)"
+                },
+                "press": {
+                    "label": "클릭 눌림 효과"
+                },
+                "pressDuration": {
+                    "label": "클릭 애니메이션 시간"
+                },
+                "radius": {
+                    "label": "전체 모서리 반경"
+                },
+                "radiusButton": {
+                    "label": "버튼 모서리 반경"
+                },
+                "radiusCard": {
+                    "label": "카드 모서리 반경"
+                },
+                "radiusDialog": {
+                    "label": "대화상자 모서리 반경"
+                },
+                "radiusInput": {
+                    "label": "입력창 모서리 반경"
+                },
+                "reducedMotion": {
+                    "label": "동작 줄이기"
+                },
+                "refractAlpha": {
+                    "label": "굴절 불투명도"
+                },
+                "refractBlur": {
+                    "label": "굴절 흐림"
+                },
+                "refractEdge": {
+                    "label": "굴절 가장자리"
+                },
+                "refractLocal": {
+                    "label": "국소 굴절 강도"
+                },
+                "refractRange": {
+                    "label": "굴절 범위"
+                },
+                "refractStrength": {
+                    "label": "굴절 강도"
+                },
+                "saturation": {
+                    "label": "배경 채도"
+                },
+                "shadowBlur": {
+                    "label": "바깥 그림자 흐림"
+                },
+                "shadowDistance": {
+                    "label": "바깥 그림자 거리"
+                },
+                "shadowSpread": {
+                    "label": "바깥 그림자 확산"
+                },
+                "shadowStrength": {
+                    "label": "바깥 그림자 강도"
+                },
+                "spotIntensity": {
+                    "label": "스포트라이트 강도"
+                },
+                "spotRadius": {
+                    "label": "스포트라이트 반경"
+                },
+                "spotSpeed": {
+                    "label": "추적 속도"
+                },
+                "spotlight": {
+                    "label": "마우스 스포트라이트"
+                },
+                "tint": {
+                    "label": "유리 바탕색"
+                },
+                "tintStrength": {
+                    "label": "배경 색조 강도"
+                }
+            },
+            "section": {
+                "animation": "애니메이션과 상호작용",
+                "global": "기본 재질",
+                "lighting": "빛과 반사",
+                "refraction": "굴절과 액체",
+                "surface": "표면 디테일"
+            },
+            "component": {
+                "bubble": "채팅 말풍선",
+                "button": "버튼",
+                "chat": "메인 채팅 패널",
+                "dialog": "대화상자",
+                "input": "입력창",
+                "menu": "드롭다운 메뉴",
+                "plugin": "플러그인 카드",
+                "settings": "설정 패널",
+                "sidebar": "메시지 영역",
+                "topbar": "상단 도구 모음"
+            },
+            "quality": {
+                "balanced": "균형",
+                "high": "고품질",
+                "saver": "절전",
+                "ultra": "최고"
             }
         },
         "page": {
@@ -9473,6 +9858,240 @@
                 "tagsPlaceholder": "쉼표로 구분, 최대 4개(각 12자)",
                 "textAria": "팔레트 JSON",
                 "cancel": "취소"
+            }
+        },
+        "shareCard": {
+            "title": "테마 스튜디오",
+            "base": "바탕",
+            "panel": "패널",
+            "accent": "강조",
+            "assistant": "도우미",
+            "user": "사용자",
+            "rim": "유리 테두리",
+            "noMaterial": "재질 없음",
+            "counts": "라이트 {{light}} · 다크 {{dark}}"
+        },
+        "backend": {
+            "core": {
+                "operationFailed": "작업에 실패했습니다",
+                "operationFailedDetail": "작업에 실패했습니다: {{error}}",
+                "unknownEntry": "알 수 없는 테마 스튜디오 작업: {{entry_id}}",
+                "unknownError": "알 수 없는 오류"
+            },
+            "library": {
+                "apply": {
+                    "emptyEntry": "테마 항목 {{name}}에 사용할 수 있는 색상 변수가 없습니다(대개 이전 버전에서 저장된 빈 항목). 적용하면 현재 색상이 모두 지워지므로 적용하지 않았습니다.",
+                    "failed": "테마를 전환하지 못했습니다: {{error}}",
+                    "missingBackground": "{{key}}: 참조한 배경 이미지가 더 이상 없어 기본값으로 되돌렸습니다"
+                },
+                "archive": {
+                    "duplicateName": "압축 파일에 중복된 파일 이름이 있습니다: {{name}}",
+                    "illegalPath": "압축 파일에 허용되지 않는 경로가 있습니다: {{name}}",
+                    "jsonNotObject": "압축 파일의 JSON은 객체여야 합니다.",
+                    "jsonParseFailed": "압축 파일의 JSON을 해석할 수 없습니다: {{error}}",
+                    "noThemeJson": "압축 파일에 theme.json이 없습니다(테마 공유 패키지에는 JSON 팔레트가 하나 있어야 합니다).",
+                    "notZip": "공유 패키지가 올바른 zip 압축 파일이 아닙니다.",
+                    "tooLarge": "공유 패키지가 너무 큽니다({{size}}바이트, 최대 {{limit}}바이트).",
+                    "tooManyEntries": "압축 파일의 항목이 너무 많습니다({{count}}개, 최대 {{limit}}).",
+                    "uncompressedTooLarge": "압축 파일의 압축 해제 크기가 너무 큽니다({{total}}바이트, 최대 {{limit}})."
+                },
+                "background": {
+                    "dataTooLarge": "이미지가 너무 큽니다(base64가 한도를 초과함).",
+                    "emptyData": "이미지 내용이 비어 있습니다.",
+                    "invalidBase64": "이미지 내용이 올바른 base64가 아닙니다.",
+                    "saveFailed": "배경 이미지를 저장하지 못했습니다: {{error}}"
+                },
+                "backup": {
+                    "empty": "테마 라이브러리에 아직 사용자 테마가 없어 백업할 내용이 없습니다.",
+                    "entryInvalidJson": "{{name}}은(는) 올바른 JSON이 아닙니다: {{error}}",
+                    "entryNotObject": "{{name}}의 내용이 테마 객체가 아닙니다",
+                    "failed": "테마 라이브러리를 백업하지 못했습니다: {{error}}",
+                    "noThemes": "백업 패키지에 테마가 없습니다(themes/*.json 필요).",
+                    "notZip": "백업 패키지가 올바른 zip 파일이 아닙니다.",
+                    "tooLarge": "백업 패키지가 너무 큽니다({{size}}바이트, 최대 {{limit}}바이트).",
+                    "tooManyEntries": "백업 패키지의 항목이 너무 많습니다({{count}}개, 최대 {{limit}}개).",
+                    "uncompressedTooLarge": "백업 패키지의 압축 해제 크기가 너무 큽니다({{total}}바이트, 최대 {{limit}}바이트)."
+                },
+                "delete": {
+                    "builtin": "내장 테마는 삭제할 수 없습니다(앱과 함께 배포됩니다). 수정한 버전을 남기려면 '적용'을 누른 뒤 '라이브러리에 저장'으로 사본을 저장하세요.",
+                    "failed": "라이브러리 테마를 삭제하지 못했습니다: {{error}}",
+                    "invalidId": "라이브러리 항목 id가 올바르지 않아 삭제를 거부했습니다: {{theme_id}}",
+                    "outsideDir": "항목 경로가 테마 라이브러리 폴더 밖에 있어 삭제를 거부했습니다."
+                },
+                "deleteMany": {
+                    "invalid": "삭제할 테마를 하나 이상 선택하세요.",
+                    "tooMany": "한 번에 최대 {{limit}}개의 테마만 삭제할 수 있습니다."
+                },
+                "entry": {
+                    "badFormat": "테마 라이브러리 항목의 형식이 올바르지 않습니다.",
+                    "corrupted": "테마 라이브러리 항목이 손상되었습니다: {{error}}",
+                    "invalidId": "테마 라이브러리 항목 id가 올바르지 않습니다.",
+                    "notFound": "테마 라이브러리에 이 테마가 없습니다: {{theme_id}}",
+                    "readFailed": "테마 라이브러리 항목을 읽지 못했습니다: {{error}}"
+                },
+                "export": {
+                    "failed": "테마 공유 패키지를 내보내지 못했습니다: {{error}}",
+                    "tooLarge": "{{what}}의 크기가 {{size}} MB로 복원 한도 {{limit}} MB를 넘어 가져올 때 거부됩니다. 배경 이미지는 그대로 패키지에 포함됩니다. '변수 편집 → 채팅 배경 이미지'에서 이미지를 몇 장 제거한 뒤 내보내거나, 색상만 내보내세요(JSON 내보내기).",
+                    "whatLibraryBackup": "이 테마 라이브러리 백업",
+                    "whatShareBundle": "이 공유 패키지"
+                },
+                "exportFile": {
+                    "packFailed": "테마를 패키징하지 못했습니다: {{error}}",
+                    "paramNotString": "내보내기 매개변수 {{param}}은(는) 문자열이어야 합니다. 받은 형식: {{type}}.",
+                    "readFailed": "테마를 읽지 못했습니다: {{error}}",
+                    "unsupportedKind": "지원하지 않는 내보내기 형식입니다: {{kind}}(zip / json / library만 가능)."
+                },
+                "full": "테마 라이브러리가 가득 찼습니다(최대 {{limit}}개). 일부를 삭제한 후 저장하세요.",
+                "import": {
+                    "dataTooLarge": "공유 패키지가 너무 큽니다(base64가 한도를 초과함).",
+                    "emptyData": "공유 패키지 내용이 비어 있습니다.",
+                    "failed": "테마 공유 패키지를 가져오지 못했습니다: {{error}}",
+                    "invalidBase64": "공유 패키지 내용이 올바른 base64가 아닙니다.",
+                    "missingBackground": "{{key}}: 참조한 배경 이미지가 이 기기에 없어 기본값으로 되돌렸습니다",
+                    "noUsableVars": "공유 패키지에 사용할 수 있는 팔레트 변수가 없습니다(Theme Studio 공유 패키지가 아닐 수 있습니다)."
+                },
+                "list": {
+                    "failed": "테마 라이브러리 목록을 불러오지 못했습니다: {{error}}"
+                },
+                "restore": {
+                    "allFailed": "백업 패키지의 테마를 하나도 가져오지 못했습니다: {{reason}}",
+                    "dataTooLarge": "백업 패키지가 너무 큽니다(base64가 한도를 초과함).",
+                    "emptyData": "백업 패키지 내용이 비어 있습니다.",
+                    "fallbackName": "테마",
+                    "importFailed": "가져오기 실패: {{error}}",
+                    "invalidBase64": "백업 패키지 내용이 올바른 base64가 아닙니다.",
+                    "noUsableVars": "이 테마에는 사용할 수 있는 팔레트 변수가 없습니다.",
+                    "nothingInBundle": "패키지에 가져올 수 있는 테마가 없습니다",
+                    "parseFailed": "백업 패키지를 해석하지 못했습니다: {{error}}",
+                    "unknownEntry": "알 수 없는 항목"
+                },
+                "save": {
+                    "failed": "테마 라이브러리에 저장하지 못했습니다: {{error}}",
+                    "noUsableVars": "현재 테마에 사용할 수 있는 색상 변수가 없습니다(방금 기본값으로 되돌렸을 수 있습니다). 색상을 몇 개 조정한 뒤 라이브러리에 저장하세요."
+                },
+                "schedule": {
+                    "notSaved": "일정이 저장되지 않았습니다: {{errors}}",
+                    "readFailed": "자동 테마 전환 일정을 읽지 못했습니다: {{error}}",
+                    "saveFailed": "자동 테마 전환 일정을 저장하지 못했습니다: {{error}}"
+                },
+                "trash": {
+                    "exists": "이 ID를 가진 테마가 이미 있습니다.",
+                    "failed": "테마 휴지통을 업데이트할 수 없습니다: {{error}}",
+                    "missing": "휴지통에 이 테마가 없습니다.",
+                    "outsideDir": "테마 라이브러리 또는 휴지통 폴더가 링크여서 복원을 거부했습니다."
+                },
+                "updateMeta": {
+                    "builtin": "내장 테마는 이름이나 메모를 바꿀 수 없습니다(앱과 함께 배포됩니다). '적용' + '라이브러리에 저장'으로 사본을 만든 뒤 그 사본을 수정하세요.",
+                    "emptyName": "테마 이름은 비워 둘 수 없습니다.",
+                    "failed": "테마 정보를 수정하지 못했습니다: {{error}}",
+                    "invalidId": "라이브러리 항목 id가 올바르지 않아 수정을 거부했습니다: {{theme_id}}",
+                    "invalidTags": "태그 형식이 올바르지 않습니다. 문자열 목록(또는 쉼표로 구분한 문자열 하나)을 보내야 하며, 각 태그는 텍스트여야 합니다.",
+                    "nothingToChange": "변경할 내용이 없습니다(name / note / tags 중 아무것도 지정되지 않음).",
+                    "outsideDir": "항목 경로가 테마 라이브러리 폴더 밖에 있어 수정을 거부했습니다."
+                }
+            },
+            "shareCard": {
+                "renderFailed": "미리보기 이미지를 만들지 못했습니다: {{error}}"
+            },
+            "theme": {
+                "apply": {
+                    "enabledNotBool": "enabled: 불리언 값으로 해석할 수 없습니다 {{value}}",
+                    "materialsNotObject": "materials: 객체여야 합니다. 받은 형식: {{type}}",
+                    "nameNotString": "name: 문자열이어야 합니다. 받은 형식: {{type}}",
+                    "nothingWritten": "변경 사항이 하나도 저장되지 않았습니다: {{errors}}",
+                    "writeFailed": "테마 쓰기에 실패했습니다: {{error}}"
+                },
+                "dayKind": {
+                    "weekday": "평일",
+                    "weekend": "주말"
+                },
+                "errorSeparator": "; ",
+                "export": {
+                    "failed": "테마 내보내기에 실패했습니다: {{error}}"
+                },
+                "file": {
+                    "empty": "테마 파일이 비어 있습니다.",
+                    "invalidJson": "테마 파일이 올바른 JSON이 아닙니다: {{error}}",
+                    "missingVars": "테마 파일에 vars / dark_vars 필드가 없습니다.",
+                    "notObject": "테마 파일은 JSON 객체여야 합니다.",
+                    "notUtf8": "테마 파일이 UTF-8 텍스트가 아닙니다. 파일을 잘못 선택했을 수 있습니다.",
+                    "tooLong": "테마 파일이 너무 깁니다({{length}}자, 최대 {{limit}}자)."
+                },
+                "getTheme": {
+                    "failed": "테마를 읽지 못했습니다: {{error}}"
+                },
+                "image": {
+                    "empty": "이미지 내용이 비어 있습니다.",
+                    "saveFailed": "이미지 저장에 실패했습니다: {{error}}",
+                    "tooLarge": "이미지가 너무 큽니다({{size}}바이트, 최대 {{limit}}바이트).",
+                    "unsupportedFormat": "지원하지 않는 이미지 형식입니다(png / jpg / webp / gif만 가능)."
+                },
+                "import": {
+                    "backgroundMissing": "{{key}}: 참조한 배경 이미지가 더 이상 없어 기본값으로 되돌렸습니다",
+                    "empty": "가져올 내용이 비어 있습니다.",
+                    "failed": "테마 가져오기에 실패했습니다: {{error}}",
+                    "invalidJson": "가져올 내용이 올바른 JSON이 아닙니다: {{error}}",
+                    "missingVars": "가져올 내용에 vars / dark_vars 필드가 없습니다.",
+                    "noUsableVars": "가져올 내용에 사용할 수 있는 변수가 없습니다(변수 이름이나 값을 인식할 수 없음). 가져오기를 취소했으며 현재 팔레트는 바뀌지 않았습니다.",
+                    "notObject": "가져올 내용은 JSON 객체여야 합니다.",
+                    "notString": "가져올 내용은 문자열이어야 합니다. 받은 형식: {{type}}.",
+                    "tooLong": "가져올 내용이 너무 깁니다({{length}}자, 최대 {{limit}}자)."
+                },
+                "listSeparator": ", ",
+                "loaderReport": {
+                    "notObject": "report는 객체여야 합니다.",
+                    "writeFailed": "진단 기록 쓰기에 실패했습니다: {{error}}"
+                },
+                "materialSpec": {
+                    "readFailed": "재질 파라미터 표를 읽지 못했습니다: {{error}}"
+                },
+                "palette": {
+                    "badValue": "{{label}}: {{var}}의 값이 잘못되어 거부했습니다 {{value}}",
+                    "badVarName": "{{label}}: 잘못된 변수 이름이라 거부했습니다 {{var}}",
+                    "notObject": "{{label}}: 객체여야 합니다",
+                    "unknownVar": "{{label}}: 알 수 없는 변수 이름이라 거부했습니다 {{var}} (오타인가요? README의 변수 목록을 확인하세요)",
+                    "valueNotString": "{{label}}: {{var}}의 값은 문자열이어야 합니다"
+                },
+                "permissionHint": "테마 저장에 실패했습니다: {{error}}. 테마 스튜디오 데이터 디렉터리({{data_dir}})의 쓰기 권한을 확인하고 다른 프로세스가 사용 중인지 확인해 주세요.",
+                "preset": {
+                    "copySuffix": "사본",
+                    "deleteFailed": "사용자 프리셋 삭제에 실패했습니다: {{error}}",
+                    "limitReached": "사용자 프리셋 한도(최대 {{limit}}개)에 도달했습니다. 기존 프리셋을 삭제한 뒤 저장해 주세요.",
+                    "nameEmpty": "name은 비워 둘 수 없습니다.",
+                    "nameReserved": "'{{name}}'은(는) 기본 프리셋의 이름입니다. 다른 프리셋 이름을 지정하세요.",
+                    "nameTaken": "'{{name}}'라는 이름의 사용자 프리셋이 이미 있습니다.",
+                    "nameTooLong": "프리셋 이름은 최대 40자입니다(현재 {{length}}자).",
+                    "notFound": "'{{name}}'라는 이름의 사용자 프리셋이 없습니다.",
+                    "saveFailed": "사용자 프리셋 저장에 실패했습니다: {{error}}"
+                },
+                "previewMaterials": {
+                    "failed": "재질 변수 컴파일에 실패했습니다: {{error}}"
+                },
+                "reset": {
+                    "failed": "기본 테마 복원에 실패했습니다: {{error}}",
+                    "themeJsonUnreadable": "지금은 theme.json을 읽을 수 없습니다(사용 중이거나 권한이 없을 수 있음). 저장된 재질 프리셋을 잃지 않도록 이번에는 기본값으로 되돌리지 않았습니다. 잠시 후 다시 시도하세요."
+                },
+                "schedule": {
+                    "enabledNotBool": "enabled가 인식할 수 있는 불리언 값이 아닙니다: {{value}}",
+                    "fieldNotObject": "{{field}}은(는) 객체여야 합니다",
+                    "notObject": "일정 데이터는 JSON 객체여야 합니다",
+                    "readFailed": "일정을 읽지 못했습니다: {{error}}",
+                    "unknownZones": "{{day}}의 알 수 없는 시간대: {{zones}}",
+                    "zoneBadId": "{{day}} 시간대 '{{zone}}'의 테마 id가 올바르지 않습니다: {{value}}",
+                    "zoneMissingTheme": "{{day}} 시간대 '{{zone}}'이(가) 존재하지 않는 테마를 참조합니다: {{theme_id}}",
+                    "zoneNotString": "{{day}} 시간대 '{{zone}}'의 값은 문자열 테마 id여야 합니다"
+                },
+                "shareJson": {
+                    "failed": "테마 JSON 생성에 실패했습니다: {{error}}",
+                    "noShareableVars": "이 테마에는 공유할 수 있는 팔레트 변수가 없습니다."
+                },
+                "status": {
+                    "readFailed": "실행 상태를 읽지 못했습니다: {{error}}"
+                },
+                "themeJson": {
+                    "parseFailed": "theme.json 구문 분석에 실패했습니다: {{error}}",
+                    "readFailed": "theme.json 읽기에 실패했습니다: {{error}}"
+                }
             }
         }
     }

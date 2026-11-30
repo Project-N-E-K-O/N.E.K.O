@@ -292,3 +292,6 @@ plugin/plugins/data/user_profile_cache.json
 /docs/**/*after*.jpeg
 /docs/**/*before*.webp
 /docs/**/*after*.webp
+
+# Shared PNGTuber process locks are runtime cache files.
+.neko-pngtuber-locks/

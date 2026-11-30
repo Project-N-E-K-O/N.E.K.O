@@ -1042,6 +1042,61 @@ async def _send_nekopower_question(event: dict) -> None:
             logger.warning("[EventBus] nekopower_question send failed for lanlan=%s: %s", event.get("lanlan_name"), e)
 
 
+def _apply_role_placeholders_to_ui_notice(
+    notice: dict,
+    *,
+    lanlan_name: str,
+    master_name: str,
+) -> dict:
+    """Expand ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` inside structured HUD ``ui_notice`` leaves."""
+
+    def _expand_str(value: str) -> str:
+        return core.apply_role_placeholders(
+            value,
+            lanlan_name=lanlan_name,
+            master_name=master_name,
+        )
+
+    def _expand_part(part):
+        if isinstance(part, str):
+            return _expand_str(part)
+        if not isinstance(part, dict):
+            return part
+        out = dict(part)
+        if isinstance(out.get("parts"), list):
+            out["parts"] = [_expand_part(item) for item in out["parts"]]
+        if isinstance(out.get("params"), dict):
+            out["params"] = {
+                k: (
+                    _expand_str(v)
+                    if isinstance(v, str)
+                    else (_expand_part(v) if isinstance(v, dict) and isinstance(v.get("parts"), list) else v)
+                )
+                for k, v in out["params"].items()
+            }
+        if isinstance(out.get("fallback"), str):
+            out["fallback"] = _expand_str(out["fallback"])
+        return out
+
+    expanded = dict(notice)
+    if isinstance(expanded.get("prefix_text"), str) and expanded["prefix_text"]:
+        expanded["prefix_text"] = _expand_str(expanded["prefix_text"])
+    if isinstance(expanded.get("parts"), list):
+        expanded["parts"] = [_expand_part(item) for item in expanded["parts"]]
+    if isinstance(expanded.get("params"), dict):
+        expanded["params"] = {
+            k: (
+                _expand_str(v)
+                if isinstance(v, str)
+                else (_expand_part(v) if isinstance(v, dict) and isinstance(v.get("parts"), list) else v)
+            )
+            for k, v in expanded["params"].items()
+        }
+    if isinstance(expanded.get("fallback"), str):
+        expanded["fallback"] = _expand_str(expanded["fallback"])
+    return expanded
+
+
 async def _handle_agent_event(event: dict):
     """Receive agent_server events over ZeroMQ and dispatch them to core/websocket."""
     try:
@@ -1862,6 +1917,12 @@ async def _handle_agent_event(event: dict):
                             "source": "brain",
                             "status": cb_status,
                         }
+                        if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                            notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
+                                event["ui_notice"],
+                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                                master_name=getattr(mgr, "master_name", "") or "",
+                            )
                         err_msg = event.get("error_message") or ""
                         if err_msg:
                             notif["error_message"] = err_msg[
@@ -1892,6 +1953,12 @@ async def _handle_agent_event(event: dict):
                         "source": event.get("source", "brain"),
                         "status": event.get("status", "error"),
                     }
+                    if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                        notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
+                            event["ui_notice"],
+                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            master_name=getattr(mgr, "master_name", "") or "",
+                        )
                     err_msg = event.get("error_message") or ""
                     if err_msg:
                         notif["error_message"] = err_msg[

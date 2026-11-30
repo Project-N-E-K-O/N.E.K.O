@@ -37,8 +37,6 @@ from config import (
 from config.prompts.prompts_proactive import (
     MINI_GAME_INVITE_KEYWORDS,
     MINI_GAME_INVITE_LINES_BY_GAME,
-    MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES,
-    MINI_GAME_INVITE_OPTION_LABELS,
     THEATER_STORY_INVITE_LINES,
     normalize_mini_game_invite_locale,
 )
@@ -864,6 +862,17 @@ def _render_mini_game_invite_line(
         return template.replace('{master_name}', safe_master).strip()
 
 
+_INVITE_OPTION_FALLBACK_LABELS: dict[str, str] = {
+    "accept": "Let's play!",
+    "decline": "Not feeling it",
+    "later": "Maybe later",
+}
+_INVITE_OPTION_FALLBACK_OVERRIDES: dict[str, dict[str, str]] = {
+    "theater": {"accept": "Let's go", "decline": "Not this time"},
+    "watch-together": {"accept": "Let's watch!", "decline": "Not in the mood"},
+}
+
+
 def _build_mini_game_invite_options_payload(
     *,
     invite_lang: str,
@@ -872,24 +881,20 @@ def _build_mini_game_invite_options_payload(
 ) -> dict[str, Any]:
     """Build the WS payload for the frontend ChoicePrompt.
 
-    Labels go through i18n (the accept/decline/later options); choice is the
-    wire-format identifier (used when the frontend button click posts back to
-    the endpoint) and stays unchanged.
-
-    ``invite_lang`` is normalized to a prompt-dict key first: the lookup is an
-    exact ``.get``, so an unnormalized tag (``zh_TW`` / ``zh-Hant`` / ``tchinese``)
-    would silently fall through to the Simplified labels."""
-    locale = normalize_mini_game_invite_locale(invite_lang)
-    if locale not in MINI_GAME_INVITE_OPTION_LABELS:
-        locale = 'zh'
+    Button display labels are localized on the frontend from
+    ``static/locales/*.json`` by ``(game_type, choice)``; ``label`` carries an
+    English fallback for callers without a loaded locale bundle, while
+    ``choice`` is the stable wire-format identifier posted back on click.
+    """
+    del invite_lang
     labels = {
-        **MINI_GAME_INVITE_OPTION_LABELS.get(locale, {}),
-        **MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES.get(game_type, {}).get(locale, {}),
+        **_INVITE_OPTION_FALLBACK_LABELS,
+        **_INVITE_OPTION_FALLBACK_OVERRIDES.get(game_type, {}),
     }
     options = [
-        {'choice': 'accept', 'label': labels.get('accept', 'Yes')},
-        {'choice': 'decline', 'label': labels.get('decline', 'No')},
-        {'choice': 'later', 'label': labels.get('later', 'Later')},
+        {'choice': 'accept', 'label': labels['accept']},
+        {'choice': 'decline', 'label': labels['decline']},
+        {'choice': 'later', 'label': labels['later']},
     ]
     return {
         'type': 'mini_game_invite_options',

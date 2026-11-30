@@ -149,6 +149,7 @@ def build_console_router(
     switches: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     read_browser: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     write_browser: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+    close_browser: Callable[[], Awaitable[dict[str, Any]]] | None = None,
 ) -> APIRouter:
     """Return the ``/console`` routes over the host ``get_host`` gives.
 
@@ -219,6 +220,14 @@ def build_console_router(
                 raise
             raise _refuse(400, "bad_browser_setting", message=str(exc.detail)) from None
         return {"success": True, **{key: value for key, value in changed.items() if key != "success"}}
+
+    @router.post("/browser/close")
+    async def close_visible_browser() -> dict[str, Any]:
+        """Close the N.E.K.O.-owned visible browser window, or detach cleanly from an attached browser."""
+        if close_browser is None:
+            raise _refuse(404, "no_browser_control")
+        result = await close_browser()
+        return {"success": True, **{key: value for key, value in result.items() if key != "success"}}
 
     # -- the runtime ------------------------------------------------------
 
@@ -963,6 +972,24 @@ def build_console_router(
             raise _refuse(404, "no_familiar")
         return {"success": True, "written": list(written)}
 
+    @router.post("/familiars/{session_id}/rename")
+    async def rename_familiar(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Rename a familiar (its agent record and current session name)."""
+        name = text_of(payload or {}, "name", required=True)
+        if not name or not name.strip():
+            raise _refuse(400, "bad_name")
+        host = await get_host()
+        try:
+            renamed = await host.rename(session_id, name.strip())
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code == "name_taken":
+                raise _refuse(409, "name_taken") from None
+            raise _refuse(400, code if code in ("bad_name", "not_renameable") else "bad_name") from None
+        return {"success": True, **renamed}
+
     @router.post("/familiars/{session_id}/duty")
     async def change_duty(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Change what kind of task agent a session is (its preset), as the user asks.
@@ -1589,19 +1616,27 @@ def build_console_router(
     # -- the model each kind of task agent is sent to ------------------------
 
     @router.get("/role-models")
-    async def get_role_models() -> dict[str, Any]:
-        """Return the model setting of every preset, what it comes to, and the slots to choose from."""
+    async def get_role_models(project: str | None = None) -> dict[str, Any]:
+        """Return the model setting of every preset (globally or for ``project``), what it comes to, and selectable slots."""
+        project, _ = scope(project)
         host = await get_host()
-        return {"success": True, **(await host.role_models())}
+        view = await (host.role_models(project) if project is not None else host.role_models())
+        return {"success": True, **view}
 
     @router.post("/role-models")
     async def set_role_model(payload: dict[str, Any]) -> dict[str, Any]:
         """Set the model the new task agents of one preset are sent to; ``value`` None goes back to its default."""
         payload = payload or {}
         preset, value = payload.get("preset"), payload.get("value")
+        project, _ = scope(payload.get("project"))
         host = await get_host()
+        await there(host, project)
         try:
-            view = await host.set_role_model(preset, value)
+            view = await (
+                host.set_role_model(preset, value, project=project)
+                if project is not None
+                else host.set_role_model(preset, value)
+            )
         except ValueError as exc:
             code = str(exc)
             known = (
@@ -1613,6 +1648,30 @@ def build_console_router(
             # The file of settings is there and cannot be read: nothing was written over it.
             raise _refuse(409, "role_models_unreadable") from None
         return {"success": True, **view}
+
+    @router.get("/colony/layout")
+    async def get_colony_layout() -> dict[str, Any]:
+        """Return persisted colony map node coordinates."""
+        host = await get_host()
+        positions = await host.get_colony_layout()
+        return {"success": True, "positions": positions}
+
+    @router.put("/colony/layout")
+    async def save_colony_layout(payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist colony map node coordinates (full replace, or delta merge when ``merge`` is true)."""
+        body = payload or {}
+        positions = body.get("positions")
+        if not isinstance(positions, dict):
+            raise _refuse(400, "bad_layout")
+        merge = body.get("merge", False)
+        if not isinstance(merge, bool):
+            raise _refuse(400, "bad_flag", field="merge")
+        host = await get_host()
+        try:
+            saved = await (host.patch_colony_layout(positions) if merge else host.set_colony_layout(positions))
+        except OSError:
+            raise _refuse(409, "layout_not_saved") from None
+        return {"success": True, "positions": saved}
 
     # -- one task agent: what was said in it, what it used ---------------------
 
@@ -1951,6 +2010,11 @@ def build_console_router(
         for num_field in ("expires_at", "jitter_seconds"):
             if num_field in body:
                 changes[num_field] = parse_finite_float(body[num_field], num_field)
+        if "no_expiry" in body:
+            if not isinstance(body["no_expiry"], bool):
+                raise _refuse(400, "bad_flag", field="no_expiry")
+            if "expires_at" not in body:
+                changes["no_expiry"] = body["no_expiry"]
         if not changes:
             raise _refuse(400, "nothing_to_change")
         host = await get_host()

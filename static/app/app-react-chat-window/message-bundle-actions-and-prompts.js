@@ -309,6 +309,7 @@
 
     I.renderWindow = function renderWindow() {
         if (window.nekoChatHistory) window.nekoChatHistory.publish();
+        else if (typeof I.persistWebAskHistory === 'function') I.persistWebAskHistory();
         var overlay = I.getOverlay();
         if (!overlay || overlay.hidden) return;
         if (!I.mounted && I.getCurrentChatSurfaceMode() === 'compact') {
@@ -2086,6 +2087,94 @@
         })), messages.length);
     };
 
+    var WEB_ASK_HISTORY_KEY = 'neko:web_ask_history:v1';
+    var WEB_ASK_HISTORY_MAX_CARDS = 20;
+    var WEB_ASK_HISTORY_MAX_CHARS = 8;
+    var restoredWebAskChars = Object.create(null);
+
+    function webAskCharKey(explicitName) {
+        var name = typeof explicitName === 'string' && explicitName.trim()
+            ? explicitName.trim()
+            : ((window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string'
+                ? window.lanlan_config.lanlan_name.trim() : '') || '__default__');
+        return name;
+    }
+
+    function safeWebAskStorage() {
+        try {
+            return typeof window.sessionStorage !== 'undefined' ? window.sessionStorage : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function readWebAskStore() {
+        try {
+            var storage = safeWebAskStorage();
+            if (!storage) return {};
+            var raw = storage.getItem(WEB_ASK_HISTORY_KEY);
+            if (!raw) return {};
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (_) {
+            return {};
+        }
+    }
+
+    I.persistWebAskHistory = function persistWebAskHistory(explicitName) {
+        if (window.nekoChatHistory) return;
+        try {
+            var storage = safeWebAskStorage();
+            if (!storage) return;
+            var terminal = I.state.messages.filter(function (message) {
+                if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return false;
+                var b = message.blocks[0];
+                return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
+            }).slice(-WEB_ASK_HISTORY_MAX_CARDS);
+            if (!terminal.length) return;
+            var store = readWebAskStore();
+            var charKey = webAskCharKey(explicitName);
+            var existing = Array.isArray(store[charKey]) ? store[charKey] : [];
+            var byId = new Map();
+            existing.concat(terminal).forEach(function (message) {
+                if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return;
+                byId.delete(message.id);
+                byId.set(message.id, message);
+            });
+            store[charKey] = Array.from(byId.values()).slice(-WEB_ASK_HISTORY_MAX_CARDS);
+            var keys = Object.keys(store);
+            while (keys.length > WEB_ASK_HISTORY_MAX_CHARS) {
+                delete store[keys.shift()];
+            }
+            storage.setItem(WEB_ASK_HISTORY_KEY, JSON.stringify(store));
+        } catch (_) {
+            /* ignore quota or privacy storage failures */
+        }
+    };
+
+    I.restoreWebAskHistory = function restoreWebAskHistory(explicitName) {
+        if (window.nekoChatHistory) return false;
+        if (!safeWebAskStorage()) return false;
+        var charKey = webAskCharKey(explicitName);
+        if (restoredWebAskChars[charKey]) return false;
+        restoredWebAskChars[charKey] = true;
+        var store = readWebAskStore();
+        var saved = Array.isArray(store[charKey]) ? store[charKey].filter(function (message) {
+            if (!message || !message.id || !Array.isArray(message.blocks) || !message.blocks.length) return false;
+            var b = message.blocks[0];
+            return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
+        }).slice(-WEB_ASK_HISTORY_MAX_CARDS) : [];
+        if (!saved.length) return false;
+        var existingIds = new Set(I.state.messages.map(function (message) { return message && message.id; }));
+        var missing = saved.filter(function (message) { return !existingIds.has(message.id); });
+        if (!missing.length) return false;
+        I.restoreChatHistory({
+            messages: missing.concat(I.state.messages),
+            updatedAt: Date.now()
+        });
+        return true;
+    };
+
     I.setComposerHidden = function setComposerHidden(hidden) {
         var next = !!hidden;
         var wasEffectiveHidden = I.getEffectiveComposerHidden();
@@ -2468,6 +2557,10 @@
         // session_id 是 uuid 实际撞概率几乎 0，对偶清理更干净）。codex P2 指出。
         I.state.choicePrompt = null;
         I.state._launchedMiniGameSessionIds = Object.create(null);
+        // 角色切换或清空聊天后允许再次按角色从 sessionStorage 恢复 Web 端已终态的使魔询问卡片。
+        Object.keys(restoredWebAskChars).forEach(function (key) {
+            delete restoredWebAskChars[key];
+        });
         I.renderWindow();
     }
 

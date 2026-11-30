@@ -1207,7 +1207,17 @@
         "exportSelectionCount": "{{selected}} / {{total}} selecionado",
         "imageUnavailable": "Imagem indisponível.",
         "openImage": "Abrir imagem",
-        "closeImage": "Fechar"
+        "closeImage": "Fechar",
+        "miniGameInviteOptionAccept": "Vamos jogar!",
+        "miniGameInviteOptionDecline": "Não estou a fim",
+        "miniGameInviteOptionLater": "Talvez depois",
+        "theaterInviteOptionAccept": "Vamos",
+        "theaterInviteOptionDecline": "Dessa vez não",
+        "theaterInviteOptionLater": "Talvez depois",
+        "watchTogetherInviteOptionAccept": "Vamos assistir!",
+        "watchTogetherInviteOptionDecline": "Agora não estou a fim",
+        "watchTogetherInviteOptionLater": "Talvez depois",
+        "cardPluginNotRunning": "O plugin não está em execução. Inicie-o primeiro antes de realizar esta ação."
     },
     "voiceControl": {
         "startVoice": "Iniciar voz",
@@ -2024,7 +2034,37 @@
         "pngtuberStatePreview": "Prévia de estado",
         "pngtuberImportProjectFile": "Importar arquivo de projeto",
         "pngtuberImportFolder": "Importar pasta",
-        "pngtuberImportSuccess": "O modelo PNGTuber foi importado com sucesso."
+        "pngtuberImportSuccess": "O modelo PNGTuber foi importado com sucesso.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (versão integrada)",
+            "saveBlocked": "Baixe e selecione um modelo e aguarde o carregamento terminar antes de salvar as configurações.",
+            "idle": "Não baixado",
+            "downloading": "Baixando",
+            "verifying": "Verificando",
+            "installing": "Instalando",
+            "cancelling": "Cancelando",
+            "cancelled": "Cancelado",
+            "failed": "Falha no download; é possível tentar novamente",
+            "installed": "Instalado",
+            "unpublished": "Recursos ainda não publicados",
+            "retryLoad": "Tentar carregar novamente",
+            "cancelDownload": "Cancelar download",
+            "retryDownload": "Tentar download novamente",
+            "download": "Baixar modelo",
+            "operationFailed": "A operação falhou",
+            "listRefreshFailed": "O modelo está instalado, mas não foi possível carregar a lista. Tente carregar novamente.",
+            "statusUnavailable": "Os modelos opcionais estão temporariamente indisponíveis. Tentando novamente: {{error}}",
+            "reloadInstalled": "Instalado; tentar carregar novamente",
+            "downloadProgress": "Baixando {{percent}}%",
+            "downloadRequired": "{{size}} MB · Download necessário",
+            "selectModel": "Selecionar modelo",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "O modelo integrado está instalado; não é possível excluí-lo aqui",
+            "deleteModel": "Excluir modelo",
+            "downloadCancel": "Baixando; clique para cancelar",
+            "verifyingInstall": "Verificando e instalando o modelo",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {
@@ -4790,7 +4830,9 @@
             "unsure": "Ainda não se sabe se foi entregue. Confira de novo daqui a pouco.",
             "goneUnsure": "Esta pergunta já terminou; não se sabe se esta resposta foi a que valeu.",
             "wideBlocked": "Não dá para mostrar tudo aqui: conceda as permissões mais amplas na janela do NekoPower",
-            "cwd": "Na pasta"
+            "cwd": "Na pasta",
+            "enableNekoPowerTitle": "Ativar o NekoPower",
+            "enableNekoPowerQuestion": "{{name}} quer ativar o NekoPower para fazer coisas no computador por você. Você concorda?"
         },
         "taskHud": {
             "tasksTab": "Tarefas",
@@ -4827,6 +4869,39 @@
                 "inspector": "Gato capataz",
                 "planner": "Gato estrategista",
                 "general": "Gato trabalhador"
+            }
+        },
+        "hudNotice": {
+            "modelWindowReminder": "O modelo «{{model}}» aceita menos contexto do que os {{was}} tokens com que se contava, por isso o NekoPower passou por si mesmo a contar com {{window}} tokens para ele. Mais tarde você terá de definir por conta própria o comprimento de contexto deste modelo; ainda não há tela para alterar esse número.",
+            "taskFailed": {
+                "start": "O familiar não conseguiu começar.",
+                "run": "O familiar parou no meio por um erro.",
+                "model_key": "O provedor recusou a chave de API do modelo que o familiar usou: pode estar errada, expirada ou sem acesso a este modelo. Verifique a chave desse modelo nas configurações de API.",
+                "model_quota": "O provedor do modelo que o familiar usou informa que a cota ou o saldo acabou. Recarregue ou mude para outra API e tente de novo.",
+                "error": " Erro: {{detail}}",
+                "again": " A mensagem será tentada de novo mais tarde, sozinha; para parar, diga «pare tudo»."
+            },
+            "treeLanded": {
+                "landed": "Aplicado na pasta do projeto: {{files}}",
+                "more": " e mais {{more}}",
+                "branch": "Confirmado na branch {{branch}} ({{commit}}): {{files}}",
+                "pr": "Enviado para a branch {{branch}} e aberto PR ({{pr_url}}): {{files}}",
+                "outside": "\nDestes, fora da pasta do projeto (em outra parte do repositório): {{files}}",
+                "skipped": "\nNão aplicados (grandes demais, ou são um repositório próprio): {{files}}. Ficam em: {{path}}",
+                "pendingKept": "{{detail}}; a árvore de trabalho foi mantida."
+            },
+            "treeNotLanded": {
+                "conflict": "O trabalho está feito, mas as alterações conflitam com o que há agora na pasta do projeto. O familiar tentou mesclá-las {{rounds}} vezes sem conseguir, então ainda não foram aplicadas.",
+                "failed": "O trabalho está feito, mas as alterações não puderam ser gravadas na pasta do projeto.",
+                "inspection": "O trabalho está feito, mas o inspetor não o aprovou em {{rounds}} rodadas, então as alterações ainda não foram aplicadas.",
+                "ask": "O trabalho está feito. As alterações aguardam em uma cópia até você dizer se devem ser aplicadas.",
+                "stopped": "O trabalho parou antes de terminar. O que foi alterado até então fica em uma cópia, sem aplicar.",
+                "restart": "O NekoPower reiniciou antes de aplicar as alterações desta tarefa. Elas ficam em uma cópia.",
+                "where": " As alterações estão em: {{path}}",
+                "files": " Arquivos em conflito: {{files}}",
+                "copies": " Alguns arquivos da pasta do projeto não puderam voltar ao que eram; os originais estão em: {{path}}",
+                "choices": " No cartão do familiar você pode escolher: tentar de novo, descartar ou cuidar disso você mesmo.",
+                "choices_ask": " No cartão do familiar você pode escolher: aplicar ou descartar."
             }
         }
     },
@@ -7948,6 +8023,12 @@
             "toastRefused": "Elas estão se despedindo; a mensagem não foi enviada",
             "recallAlready": "Elas já estão se despedindo",
             "composerPlaceholder": "Se despedindo…"
+        },
+        "inviteError": {
+            "invite_expiring": "O convite está prestes a expirar. Peça um novo convite.",
+            "room_full": "A sala está cheia.",
+            "self_invite": "Você não pode aceitar o próprio convite.",
+            "role_taken": "Essa vaga já está ocupada."
         }
     },
     "visitFrame": {
@@ -9240,7 +9321,14 @@
                 "fallbackHint": "Ambientes sem suporte a backdrop-filter (motores antigos / aceleração de hardware desativada) usam cor sólida semitransparente, então nunca aparece vidro fosco renderizado pela metade."
             },
             "preset": {
-                "customDesc": "Predefinição personalizada · clique para aplicar o conjunto"
+                "customDesc": "Predefinição personalizada · clique para aplicar o conjunto",
+                "clear": "Vidro transparente",
+                "frosted": "Vidro fosco",
+                "liquid": "Vidro líquido (Apple)",
+                "smoke": "Vidro fumê",
+                "soft": "Vidro suave",
+                "prism": "Vidro prisma",
+                "custom": "Personalizado"
             },
             "presetDesc": {
                 "clear": "Vidro transparente, tingimento leve",
@@ -9308,6 +9396,303 @@
                 "button": "Botão",
                 "dialogTitle": "Título do diálogo",
                 "dialogBody": "O conteúdo do diálogo usa o material do componente “Diálogo”."
+            },
+            "param": {
+                "ambientAlpha": {
+                    "label": "Opacidade do reflexo ambiente"
+                },
+                "ambientBlur": {
+                    "label": "Desfoque do reflexo ambiente"
+                },
+                "ambientColor": {
+                    "label": "Cor do reflexo ambiente"
+                },
+                "ambientDirection": {
+                    "label": "Direção do reflexo ambiente"
+                },
+                "ambientIntensity": {
+                    "label": "Intensidade do reflexo ambiente"
+                },
+                "ambientRange": {
+                    "label": "Alcance do reflexo ambiente"
+                },
+                "animation": {
+                    "label": "Animações"
+                },
+                "blur": {
+                    "label": "Raio de desfoque"
+                },
+                "blurLevel": {
+                    "label": "Nível de desfoque"
+                },
+                "borderAlpha": {
+                    "label": "Opacidade da borda"
+                },
+                "borderWidth": {
+                    "label": "Largura da borda"
+                },
+                "brightness": {
+                    "label": "Brilho do fundo"
+                },
+                "dispAlpha": {
+                    "label": "Opacidade da dispersão"
+                },
+                "dispRange": {
+                    "label": "Alcance da dispersão"
+                },
+                "dispShift": {
+                    "label": "Deslocamento de cor da dispersão"
+                },
+                "dispStrength": {
+                    "label": "Intensidade da dispersão"
+                },
+                "dispWidth": {
+                    "label": "Largura da borda de dispersão"
+                },
+                "dyeAlpha": {
+                    "label": "Opacidade da cor"
+                },
+                "dyeGradient": {
+                    "label": "Intensidade do tom em gradiente"
+                },
+                "dyePrimary": {
+                    "label": "Cor de tom principal"
+                },
+                "dyeSecondary": {
+                    "label": "Cor de tom secundária"
+                },
+                "dyeStrength": {
+                    "label": "Intensidade da cor"
+                },
+                "dyeWarmth": {
+                    "label": "Tendência quente / fria"
+                },
+                "dynamic": {
+                    "label": "Iluminação dinâmica"
+                },
+                "dynamicIntensity": {
+                    "label": "Intensidade da iluminação dinâmica"
+                },
+                "dynamicRange": {
+                    "label": "Alcance da iluminação dinâmica"
+                },
+                "dynamicReflect": {
+                    "label": "Reflexo dinâmico"
+                },
+                "dynamicSpeed": {
+                    "label": "Velocidade da iluminação dinâmica"
+                },
+                "easing": {
+                    "label": "Curva de aceleração"
+                },
+                "edgeAlpha": {
+                    "label": "Opacidade da luz de borda"
+                },
+                "edgeBottom": {
+                    "label": "Reflexo inferior"
+                },
+                "edgeColor": {
+                    "label": "Cor da luz de borda"
+                },
+                "edgeFade": {
+                    "label": "Esmaecimento da borda"
+                },
+                "edgeIntensity": {
+                    "label": "Intensidade da luz de borda"
+                },
+                "edgeLeft": {
+                    "label": "Brilho da borda esquerda"
+                },
+                "edgeRight": {
+                    "label": "Brilho da borda direita"
+                },
+                "edgeTop": {
+                    "label": "Brilho superior (linha especular)"
+                },
+                "edgeWidth": {
+                    "label": "Largura da luz de borda"
+                },
+                "enterDuration": {
+                    "label": "Duração da animação de entrada"
+                },
+                "exitDuration": {
+                    "label": "Duração da animação de saída"
+                },
+                "expandDuration": {
+                    "label": "Duração de expandir / recolher"
+                },
+                "hover": {
+                    "label": "Brilho ao passar o cursor"
+                },
+                "hoverDuration": {
+                    "label": "Duração da animação ao passar o cursor"
+                },
+                "innerAlpha": {
+                    "label": "Opacidade do brilho interno"
+                },
+                "innerDouble": {
+                    "label": "Brilho interno duplo"
+                },
+                "innerIntensity": {
+                    "label": "Intensidade do brilho interno"
+                },
+                "innerPos": {
+                    "label": "Posição do brilho interno"
+                },
+                "innerRange": {
+                    "label": "Alcance do brilho interno"
+                },
+                "innerShadow": {
+                    "label": "Sombra interna"
+                },
+                "innerShadowStrength": {
+                    "label": "Intensidade da sombra interna"
+                },
+                "innerSoftness": {
+                    "label": "Suavidade do brilho interno"
+                },
+                "liquid": {
+                    "label": "Movimento líquido"
+                },
+                "liquidAmp": {
+                    "label": "Amplitude da deformação"
+                },
+                "liquidRange": {
+                    "label": "Alcance da ondulação"
+                },
+                "liquidSmooth": {
+                    "label": "Suavidade"
+                },
+                "liquidSpeed": {
+                    "label": "Velocidade da deformação"
+                },
+                "liquidStrength": {
+                    "label": "Intensidade do efeito líquido"
+                },
+                "mouseDelay": {
+                    "label": "Atraso de acompanhamento do mouse"
+                },
+                "mouseFollow": {
+                    "label": "Intensidade de acompanhamento do mouse"
+                },
+                "noise": {
+                    "label": "Textura de ruído"
+                },
+                "noiseAlpha": {
+                    "label": "Opacidade do ruído"
+                },
+                "noiseDensity": {
+                    "label": "Densidade do ruído"
+                },
+                "noiseSize": {
+                    "label": "Tamanho do ruído"
+                },
+                "noiseStrength": {
+                    "label": "Intensidade do ruído"
+                },
+                "opacity": {
+                    "label": "Opacidade do vidro (menor = mais transparente)"
+                },
+                "press": {
+                    "label": "Efeito de pressionar"
+                },
+                "pressDuration": {
+                    "label": "Duração da animação de clique"
+                },
+                "radius": {
+                    "label": "Raio de canto global"
+                },
+                "radiusButton": {
+                    "label": "Raio de canto dos botões"
+                },
+                "radiusCard": {
+                    "label": "Raio de canto dos cartões"
+                },
+                "radiusDialog": {
+                    "label": "Raio de canto dos diálogos"
+                },
+                "radiusInput": {
+                    "label": "Raio de canto das entradas"
+                },
+                "reducedMotion": {
+                    "label": "Reduzir movimento"
+                },
+                "refractAlpha": {
+                    "label": "Opacidade da refração"
+                },
+                "refractBlur": {
+                    "label": "Desfoque da refração"
+                },
+                "refractEdge": {
+                    "label": "Borda da refração"
+                },
+                "refractLocal": {
+                    "label": "Intensidade da refração local"
+                },
+                "refractRange": {
+                    "label": "Alcance da refração"
+                },
+                "refractStrength": {
+                    "label": "Intensidade da refração"
+                },
+                "saturation": {
+                    "label": "Saturação do fundo"
+                },
+                "shadowBlur": {
+                    "label": "Desfoque da sombra externa"
+                },
+                "shadowDistance": {
+                    "label": "Distância da sombra externa"
+                },
+                "shadowSpread": {
+                    "label": "Expansão da sombra externa"
+                },
+                "shadowStrength": {
+                    "label": "Intensidade da sombra externa"
+                },
+                "spotIntensity": {
+                    "label": "Intensidade do holofote"
+                },
+                "spotRadius": {
+                    "label": "Raio do holofote"
+                },
+                "spotSpeed": {
+                    "label": "Velocidade de acompanhamento"
+                },
+                "spotlight": {
+                    "label": "Holofote do mouse"
+                },
+                "tint": {
+                    "label": "Cor base do vidro"
+                },
+                "tintStrength": {
+                    "label": "Intensidade do tom de fundo"
+                }
+            },
+            "section": {
+                "animation": "Animação e interação",
+                "global": "Material base",
+                "lighting": "Luz e reflexos",
+                "refraction": "Refração e líquido",
+                "surface": "Detalhes da superfície"
+            },
+            "component": {
+                "bubble": "Balões de chat",
+                "button": "Botões",
+                "chat": "Painel principal de chat",
+                "dialog": "Diálogos",
+                "input": "Caixa de entrada",
+                "menu": "Menus suspensos",
+                "plugin": "Cartões de plugins",
+                "settings": "Painel de configurações",
+                "sidebar": "Área de mensagens",
+                "topbar": "Barra de ferramentas superior"
+            },
+            "quality": {
+                "balanced": "Equilibrado",
+                "high": "Alta qualidade",
+                "saver": "Economia de energia",
+                "ultra": "Ultra"
             }
         },
         "page": {
@@ -9473,6 +9858,240 @@
                 "tagsPlaceholder": "Separadas por vírgula, até 4 (12 caracteres cada)",
                 "textAria": "JSON da paleta",
                 "cancel": "Cancelar"
+            }
+        },
+        "shareCard": {
+            "title": "Theme Studio",
+            "base": "Base",
+            "panel": "Painel",
+            "accent": "Destaque",
+            "assistant": "Assistente",
+            "user": "Usuário",
+            "rim": "Borda",
+            "noMaterial": "Sem material",
+            "counts": "Claro {{light}} · Escuro {{dark}}"
+        },
+        "backend": {
+            "core": {
+                "operationFailed": "A operação falhou",
+                "operationFailedDetail": "A operação falhou: {{error}}",
+                "unknownEntry": "Ação do Theme Studio desconhecida: {{entry_id}}",
+                "unknownError": "Erro desconhecido"
+            },
+            "library": {
+                "apply": {
+                    "emptyEntry": "A entrada de tema {{name}} não tem variáveis de cor utilizáveis (geralmente uma entrada vazia salva por uma versão antiga). Ela não foi aplicada, pois apagaria as cores atuais.",
+                    "failed": "Falha ao trocar de tema: {{error}}",
+                    "missingBackground": "{{key}}: a imagem de fundo referenciada não existe mais; voltou ao estilo nativo"
+                },
+                "archive": {
+                    "duplicateName": "O arquivo compactado contém um nome de arquivo duplicado: {{name}}",
+                    "illegalPath": "O arquivo compactado contém um caminho inválido: {{name}}",
+                    "jsonNotObject": "O JSON do arquivo compactado deve ser um objeto.",
+                    "jsonParseFailed": "Não foi possível analisar o JSON do arquivo compactado: {{error}}",
+                    "noThemeJson": "O arquivo compactado não tem theme.json (um pacote de tema deve conter uma paleta JSON).",
+                    "notZip": "O pacote de compartilhamento não é um arquivo zip válido.",
+                    "tooLarge": "O pacote de compartilhamento é grande demais ({{size}} bytes, limite {{limit}} bytes).",
+                    "tooManyEntries": "O arquivo compactado tem entradas demais ({{count}}, limite {{limit}}).",
+                    "uncompressedTooLarge": "O arquivo compactado é grande demais depois de descompactado ({{total}} bytes, limite {{limit}})."
+                },
+                "background": {
+                    "dataTooLarge": "A imagem é grande demais (o base64 excede o limite).",
+                    "emptyData": "A imagem está vazia.",
+                    "invalidBase64": "O conteúdo da imagem não é base64 válido.",
+                    "saveFailed": "Falha ao salvar a imagem de fundo: {{error}}"
+                },
+                "backup": {
+                    "empty": "A biblioteca de temas ainda não tem temas próprios, então não há nada para fazer backup.",
+                    "entryInvalidJson": "{{name}} não é um JSON válido: {{error}}",
+                    "entryNotObject": "{{name}} não contém um objeto de tema",
+                    "failed": "Falha ao fazer backup da biblioteca de temas: {{error}}",
+                    "noThemes": "O backup não contém temas (esperado themes/*.json).",
+                    "notZip": "O backup não é um arquivo zip válido.",
+                    "tooLarge": "O backup é grande demais ({{size}} bytes, limite {{limit}} bytes).",
+                    "tooManyEntries": "O backup tem entradas demais ({{count}}, limite {{limit}}).",
+                    "uncompressedTooLarge": "O backup é grande demais depois de descompactado ({{total}} bytes, limite {{limit}} bytes)."
+                },
+                "delete": {
+                    "builtin": "Temas integrados não podem ser excluídos (vêm com o aplicativo). Para manter uma versão modificada, clique em Aplicar e depois em Salvar na biblioteca para guardar uma cópia.",
+                    "failed": "Falha ao excluir o tema da biblioteca: {{error}}",
+                    "invalidId": "Id de entrada da biblioteca inválido; exclusão recusada: {{theme_id}}",
+                    "outsideDir": "O caminho da entrada está fora da pasta da biblioteca de temas; exclusão recusada."
+                },
+                "deleteMany": {
+                    "invalid": "Selecione pelo menos um tema para excluir.",
+                    "tooMany": "Você pode excluir no máximo {{limit}} temas de uma vez."
+                },
+                "entry": {
+                    "badFormat": "A entrada da biblioteca de temas tem um formato inválido.",
+                    "corrupted": "A entrada da biblioteca de temas está corrompida: {{error}}",
+                    "invalidId": "O id da entrada da biblioteca de temas é inválido.",
+                    "notFound": "Este tema não está na biblioteca de temas: {{theme_id}}",
+                    "readFailed": "Falha ao ler a entrada da biblioteca de temas: {{error}}"
+                },
+                "export": {
+                    "failed": "Falha ao exportar o pacote do tema: {{error}}",
+                    "tooLarge": "{{what}} tem {{size}} MB e excede o limite de restauração de {{limit}} MB, então seria rejeitado na importação. As imagens de fundo são empacotadas como estão: remova algumas em Editor de variáveis → Imagem de fundo do chat antes de exportar, ou exporte só as cores (Exportar JSON).",
+                    "whatLibraryBackup": "Este backup da biblioteca de temas",
+                    "whatShareBundle": "Este pacote de compartilhamento"
+                },
+                "exportFile": {
+                    "packFailed": "Falha ao empacotar o tema: {{error}}",
+                    "paramNotString": "O parâmetro de exportação {{param}} deve ser uma string; recebido {{type}}.",
+                    "readFailed": "Falha ao ler o tema: {{error}}",
+                    "unsupportedKind": "Formato de exportação não suportado: {{kind}} (apenas zip / json / library)."
+                },
+                "full": "A biblioteca de temas está cheia (limite {{limit}}). Exclua alguns temas antes de salvar.",
+                "import": {
+                    "dataTooLarge": "O pacote de compartilhamento é grande demais (o base64 excede o limite).",
+                    "emptyData": "O pacote de compartilhamento está vazio.",
+                    "failed": "Falha ao importar o pacote do tema: {{error}}",
+                    "invalidBase64": "O conteúdo do pacote de compartilhamento não é base64 válido.",
+                    "missingBackground": "{{key}}: a imagem de fundo referenciada não existe neste dispositivo; voltou ao estilo nativo",
+                    "noUsableVars": "O pacote de compartilhamento não tem variáveis de paleta utilizáveis (talvez não seja um pacote do Theme Studio)."
+                },
+                "list": {
+                    "failed": "Falha ao listar a biblioteca de temas: {{error}}"
+                },
+                "restore": {
+                    "allFailed": "Nenhum dos temas do backup pôde ser importado: {{reason}}",
+                    "dataTooLarge": "O backup é grande demais (o base64 excede o limite).",
+                    "emptyData": "O backup está vazio.",
+                    "fallbackName": "Tema",
+                    "importFailed": "Falha na importação: {{error}}",
+                    "invalidBase64": "O conteúdo do backup não é base64 válido.",
+                    "noUsableVars": "Este tema não tem variáveis de paleta utilizáveis.",
+                    "nothingInBundle": "O pacote não tem temas importáveis",
+                    "parseFailed": "Falha ao analisar o backup: {{error}}",
+                    "unknownEntry": "Entrada desconhecida"
+                },
+                "save": {
+                    "failed": "Falha ao salvar na biblioteca de temas: {{error}}",
+                    "noUsableVars": "O tema atual não tem variáveis de cor utilizáveis (talvez tenha acabado de ser redefinido). Ajuste algumas cores antes de salvá-lo na biblioteca."
+                },
+                "schedule": {
+                    "notSaved": "A programação não foi salva: {{errors}}",
+                    "readFailed": "Falha ao ler a programação de troca automática de tema: {{error}}",
+                    "saveFailed": "Falha ao salvar a programação de troca automática de tema: {{error}}"
+                },
+                "trash": {
+                    "exists": "Já existe um tema com este identificador.",
+                    "failed": "Não foi possível atualizar a lixeira de temas: {{error}}",
+                    "missing": "Não há nenhuma cópia deste tema na lixeira.",
+                    "outsideDir": "A pasta da biblioteca de temas ou da lixeira é um link; restauração recusada."
+                },
+                "updateMeta": {
+                    "builtin": "Temas integrados não podem ser renomeados nem ter a nota alterada (vêm com o aplicativo). Use Aplicar + Salvar na biblioteca para guardar uma cópia e edite essa cópia.",
+                    "emptyName": "O nome do tema não pode ficar vazio.",
+                    "failed": "Falha ao atualizar as informações do tema: {{error}}",
+                    "invalidId": "Id de entrada da biblioteca inválido; alteração recusada: {{theme_id}}",
+                    "invalidTags": "Etiquetas inválidas: envie uma lista de strings (ou uma única string separada por vírgulas); cada etiqueta deve ser texto.",
+                    "nothingToChange": "Nada para alterar (nenhum de name / note / tags foi informado).",
+                    "outsideDir": "O caminho da entrada está fora da pasta da biblioteca de temas; alteração recusada."
+                }
+            },
+            "shareCard": {
+                "renderFailed": "Falha ao gerar a prévia em imagem: {{error}}"
+            },
+            "theme": {
+                "apply": {
+                    "enabledNotBool": "enabled: não é possível interpretar como booleano {{value}}",
+                    "materialsNotObject": "materials: deve ser um objeto, recebido {{type}}",
+                    "nameNotString": "name: deve ser uma string, recebido {{type}}",
+                    "nothingWritten": "Nenhuma alteração foi gravada: {{errors}}",
+                    "writeFailed": "Falha ao gravar o tema: {{error}}"
+                },
+                "dayKind": {
+                    "weekday": "dias úteis",
+                    "weekend": "fins de semana"
+                },
+                "errorSeparator": "; ",
+                "export": {
+                    "failed": "Falha ao exportar o tema: {{error}}"
+                },
+                "file": {
+                    "empty": "O arquivo do tema está vazio.",
+                    "invalidJson": "O arquivo do tema não é um JSON válido: {{error}}",
+                    "missingVars": "O arquivo do tema não tem o campo vars / dark_vars.",
+                    "notObject": "O arquivo do tema deve ser um objeto JSON.",
+                    "notUtf8": "O arquivo do tema não é texto UTF-8. Talvez você tenha escolhido o arquivo errado.",
+                    "tooLong": "O arquivo do tema é longo demais ({{length}} caracteres, limite {{limit}})."
+                },
+                "getTheme": {
+                    "failed": "Falha ao ler o tema: {{error}}"
+                },
+                "image": {
+                    "empty": "A imagem está vazia.",
+                    "saveFailed": "Falha ao salvar a imagem: {{error}}",
+                    "tooLarge": "A imagem é grande demais ({{size}} bytes, limite {{limit}} bytes).",
+                    "unsupportedFormat": "Formato de imagem não suportado (apenas png / jpg / webp / gif)."
+                },
+                "import": {
+                    "backgroundMissing": "{{key}}: a imagem de fundo referenciada não existe mais; voltou à aparência nativa",
+                    "empty": "O conteúdo importado está vazio.",
+                    "failed": "Falha ao importar o tema: {{error}}",
+                    "invalidJson": "O conteúdo importado não é um JSON válido: {{error}}",
+                    "missingVars": "O conteúdo importado não tem o campo vars / dark_vars.",
+                    "noUsableVars": "O conteúdo importado não tem variáveis utilizáveis (nenhum nome ou valor foi reconhecido). A importação foi cancelada e a paleta atual não mudou.",
+                    "notObject": "O conteúdo importado deve ser um objeto JSON.",
+                    "notString": "O conteúdo importado deve ser uma string, recebido {{type}}.",
+                    "tooLong": "O conteúdo importado é longo demais ({{length}} caracteres, limite {{limit}})."
+                },
+                "listSeparator": ", ",
+                "loaderReport": {
+                    "notObject": "report deve ser um objeto.",
+                    "writeFailed": "Falha ao gravar o registro de diagnóstico: {{error}}"
+                },
+                "materialSpec": {
+                    "readFailed": "Falha ao ler a tabela de parâmetros de materiais: {{error}}"
+                },
+                "palette": {
+                    "badValue": "{{label}}: valor inválido para {{var}}, rejeitado {{value}}",
+                    "badVarName": "{{label}}: nome de variável inválido, rejeitado {{var}}",
+                    "notObject": "{{label}}: deve ser um objeto",
+                    "unknownVar": "{{label}}: nome de variável desconhecido, rejeitado {{var}} (erro de digitação? Veja a lista de variáveis no README)",
+                    "valueNotString": "{{label}}: o valor de {{var}} deve ser uma string"
+                },
+                "permissionHint": "Falha ao salvar o tema: {{error}}. Verifique as permissões de escrita no diretório de dados do Theme Studio ({{data_dir}}) e certifique-se de que nenhum outro processo o esteja bloqueando.",
+                "preset": {
+                    "copySuffix": "cópia",
+                    "deleteFailed": "Falha ao excluir a predefinição personalizada: {{error}}",
+                    "limitReached": "Limite de predefinições personalizadas atingido (máximo {{limit}}); exclua uma predefinição existente primeiro.",
+                    "nameEmpty": "name não pode ficar vazio.",
+                    "nameReserved": "\"{{name}}\" é o nome de uma predefinição integrada; escolha outro nome para a predefinição.",
+                    "nameTaken": "Já existe uma predefinição personalizada chamada \"{{name}}\".",
+                    "nameTooLong": "O nome da predefinição pode ter no máximo 40 caracteres (atual: {{length}}).",
+                    "notFound": "Não existe uma predefinição personalizada chamada \"{{name}}\".",
+                    "saveFailed": "Falha ao salvar a predefinição personalizada: {{error}}"
+                },
+                "previewMaterials": {
+                    "failed": "Falha ao compilar as variáveis de materiais: {{error}}"
+                },
+                "reset": {
+                    "failed": "Falha ao restaurar o tema padrão: {{error}}",
+                    "themeJsonUnreadable": "Não é possível ler theme.json no momento (pode estar em uso ou sem permissão). Para não perder suas predefinições de materiais salvas, o tema não foi restaurado. Tente novamente mais tarde."
+                },
+                "schedule": {
+                    "enabledNotBool": "enabled não é um booleano reconhecível: {{value}}",
+                    "fieldNotObject": "{{field}} deve ser um objeto",
+                    "notObject": "Os dados do agendamento devem ser um objeto JSON",
+                    "readFailed": "Falha ao ler o agendamento: {{error}}",
+                    "unknownZones": "Períodos desconhecidos em {{day}}: {{zones}}",
+                    "zoneBadId": "Id de tema inválido no período \"{{zone}}\" ({{day}}): {{value}}",
+                    "zoneMissingTheme": "O período \"{{zone}}\" ({{day}}) faz referência a um tema que não existe: {{theme_id}}",
+                    "zoneNotString": "O valor do período \"{{zone}}\" ({{day}}) deve ser um id de tema em texto"
+                },
+                "shareJson": {
+                    "failed": "Falha ao gerar o JSON do tema: {{error}}",
+                    "noShareableVars": "Este tema não tem variáveis de paleta que possam ser compartilhadas."
+                },
+                "status": {
+                    "readFailed": "Falha ao ler o status de execução: {{error}}"
+                },
+                "themeJson": {
+                    "parseFailed": "Falha ao analisar theme.json: {{error}}",
+                    "readFailed": "Falha ao ler theme.json: {{error}}"
+                }
             }
         }
     }

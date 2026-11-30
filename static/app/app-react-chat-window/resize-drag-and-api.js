@@ -1100,6 +1100,7 @@
         // 旧 launchMiniGame（accept-only）路径，让 codex P2 的 cross-window
         // dismiss 一致性能 cover decline / later 路径。
         handleMiniGameInviteResolved: I.handleMiniGameInviteResolved,
+        restoreWebAskHistory: I.restoreWebAskHistory,
         isMounted: function () { return I.mounted; }
     });
 

@@ -320,6 +320,8 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --include-package=starlette"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=jinja2"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=websockets"
+          # filelock lazily imports its async locks; chat-sync needs AsyncFileLock.
+          NUITKA_OPTS="$NUITKA_OPTS --include-package=filelock"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=app"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=config"
           # The generated launcher carries selective --nofollow-import-to
