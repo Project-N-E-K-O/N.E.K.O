@@ -483,6 +483,36 @@ def test_remaining_corrupt_images_rejected(tmp_path,kind):
     image=target/("idle.png" if kind=="config" else "layers/layer.png");image.write_bytes(b"broken")
     with pytest.raises(ValueError,match="image"):unpack_builtin_pngtuber._validate_package(target)
 
+
+@pytest.mark.parametrize("name", [
+    "yui-chibi-" + "a" * 16,
+    ".yui-chibi-" + "a" * 16 + ".backup",
+    ".yui-chibi-" + "a" * 16 + "." + "b" * 32 + ".tmp",
+    "YUI-CHIBI-" + "A" * 16,
+    ".YUI-CHIBI-" + "A" * 16 + ".backup",
+])
+def test_review_build_rejects_versioned_optional_artifacts_without_deleting(tmp_path, name):
+    output = tmp_path / "static/pngtuber"
+    target = output / name
+    target.mkdir(parents=True)
+    (target / "keep.txt").write_text("preserve")
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"version": 1, "models": [{"package": {"folder": "yui-chibi"}}]}))
+    with pytest.raises(ValueError, match="preserved"):
+        unpack_builtin_pngtuber.check_optional_build_outputs(catalog, output, [])
+    assert (target / "keep.txt").read_text() == "preserve"
+
+
+@pytest.mark.parametrize("name", ["yui-chibi-notes", "yui-chibi-" + "a" * 15, "yui-chibi-" + "a" * 17])
+def test_review_build_keeps_unrelated_optional_lookalike_directories(tmp_path, name):
+    output = tmp_path / "static/pngtuber"
+    target = output / name
+    target.mkdir(parents=True)
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"version": 1, "models": [{"package": {"folder": "yui-chibi"}}]}))
+    unpack_builtin_pngtuber.check_optional_build_outputs(catalog, output, [])
+    assert target.is_dir()
+
 def test_remaining_fragment_layer_path_is_rejected(tmp_path):
     model=_write_valid_pack(tmp_path/"packs")
     target=unpack_builtin_pngtuber.unpack_model(model,tmp_path/"packs",tmp_path/"out")

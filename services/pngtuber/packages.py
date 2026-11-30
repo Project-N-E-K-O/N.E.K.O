@@ -92,6 +92,20 @@ def _decode_image(path: Path, fingerprint: tuple) -> None:
         raise ValueError(f"invalid PNGTuber image: {path.name}") from error
 
 
+def _validate_compatibility_pngs(package_dir: Path) -> None:
+    from PIL import Image
+
+    root = package_dir.resolve()
+    for relative in ("idle.png", "assets/idle-first.png"):
+        path = root / relative
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError(f"missing or unsafe compatibility PNG: {relative}")
+        _validate_image(path)
+        with Image.open(path) as image:
+            if image.format != "PNG":
+                raise ValueError(f"invalid compatibility PNG: {relative}")
+
+
 def _validate_package(package_dir: Path) -> None:
     model = _read_json(package_dir / "model.json")
     if model.get("model_type") != "pngtuber":
@@ -295,6 +309,7 @@ def _unpack_model(
     ):
         raise ValueError("invalid built-in PNGTuber folder")
     folder_name = folder_path.name
+    compatibility_pngs = re.fullmatch(r"yui-chibi(?:-[0-9a-f]{16})?", folder_name) is not None
 
     parts = _archive_parts(model)
     expected_hash = parts[0]["archive_sha256"] if model.get("archives") is None else model["archive_sha256"].lower()
@@ -322,6 +337,8 @@ def _unpack_model(
         if (marker.is_file() and (target_dir / "model.json").is_file()
                 and existing_files == model.get("file_count")
                 and marker.read_text(encoding="utf-8").strip() == expected_hash):
+            if compatibility_pngs:
+                _validate_compatibility_pngs(target_dir)
             _validate_package(target_dir)
             print(f"[build_frontend] PNGTuber {folder} up to date, skip")
             return target_dir
@@ -375,6 +392,8 @@ def _unpack_model(
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(info) as source, destination.open("xb") as output:
                         shutil.copyfileobj(source, output, CHUNK_SIZE)
+        if compatibility_pngs:
+            _validate_compatibility_pngs(temp_dir)
         _validate_package(temp_dir)
         (temp_dir / READY_MARKER).write_text(expected_hash, encoding="utf-8")
         if target_dir.exists():
@@ -461,9 +480,13 @@ def check_optional_build_outputs(catalog: Path, output_root: Path, builtin_model
         if target.is_symlink() or target.resolve() != target.absolute():
             raise ValueError("unsafe optional PNGTuber build output")
         target.resolve().relative_to(root)
-        targets.extend([target, root / f".{folder}.backup"])
-        targets.extend(path for path in root.glob(f".{folder}.*.tmp")
-                       if re.fullmatch(r"\." + re.escape(folder) + r"\.[0-9a-f]{32}\.tmp", path.name))
+        name = re.escape(folder) + r"(?:-[0-9a-f]{16})?"
+        artifacts = re.compile(rf"(?:{name}|\.{name}\.backup|\.{name}\.[0-9a-f]{{32}}\.tmp)", re.IGNORECASE)
+        for path in root.iterdir() if root.is_dir() else ():
+            if artifacts.fullmatch(path.name):
+                if path.is_symlink() or path.resolve() != path.absolute():
+                    raise ValueError("unsafe optional PNGTuber build output")
+                targets.append(path)
     for target in targets:
         if target.exists():
             raise ValueError(

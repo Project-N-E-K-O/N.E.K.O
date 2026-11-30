@@ -654,7 +654,7 @@
         }
 
         setLayeredStateIndex(index, options = {}) {
-            if (this.hasReviewedActions() && !options.reviewedCommit) return this.requestReviewedState(Math.max(0, Math.min(this.getLayeredStateCount() - 1, Number(index) || 0)), { ...options, reviewedIdleEntry: true });
+            if (this.hasReviewedActions() && !options.reviewedCommit) return this.requestReviewedState(Math.max(0, Math.min(this.getLayeredStateCount() - 1, Number(index) || 0)), { ...options, reviewedIdleEntry: true, reviewedSupersededEmotion: this.pendingEmotion });
             if (!this.isLayeredActive()) return false;
             const stateCount = this.getLayeredStateCount();
             const nextIndex = Math.max(0, Math.min(stateCount - 1, Number(index) || 0));
@@ -683,6 +683,7 @@
             // 槽里的动作此刻已被盖掉，留着它只会在结束时把用户刚选中的状态抢走。
             // 槽自己发起的切换（source 以 slot 开头）不参与这个判断。
             if (!isSlotChange) {
+                if (this.pendingEmotion && this.pendingEmotion === options.reviewedSupersededEmotion) this.clearPendingEmotion();
                 this.layeredSlotHomeIndex = nextIndex;
                 this.layeredTransientSlots = [];
                 this._reviewedSlotHomePolicy = null;
@@ -718,7 +719,7 @@
 
         playLayeredAnimation(target, options = {}) {
             if (this._renderingPaused) return false;
-            if (this.hasReviewedActions()) return this.requestReviewedState(this.resolveLayeredAnimationTarget(target), { ...options, reviewedIdleEntry: true });
+            if (this.hasReviewedActions()) return this.requestReviewedState(this.resolveLayeredAnimationTarget(target), { ...options, reviewedIdleEntry: true, reviewedSupersededEmotion: this.pendingEmotion });
             if (!this.isLayeredActive()) return false;
             return this.setLayeredStateIndex(this.resolveLayeredAnimationTarget(target), {
                 returnToDefaultAfterMs: options.returnToDefaultAfterMs ?? (() => {
@@ -1515,7 +1516,32 @@
 
         reviewedEntryIndices(data) {
             const initial = this.trackedLoopSelection(data, 0).index;
-            return Array.from({ length: Math.min(6, data.frames.length) }, (_, i) => (initial + i) % data.frames.length);
+            const limit = Math.min(6, data.frames.length);
+            if (data.playback === 'once') return Array.from({ length: limit }, (_, i) => (initial + i) % data.frames.length);
+            const loop = data.loop || {};
+            const end = Math.max(1, Math.min(data.duration_ms, Number(loop.end_ms) || data.duration_ms));
+            const start = Math.max(0, Math.min(end - 1, Number(loop.start_ms) || 0));
+            const overlap = Math.max(0, Math.min((end - start) / 3, Number(loop.crossfade_ms) || 0));
+            const firstTime = start + overlap, cycle = end - firstTime, fadeAt = cycle - overlap;
+            const indices = new Set();
+            let elapsed = 0;
+            // Visit actual sample boundaries, including both sides of a crossfade.
+            for (let step = 0; step < limit * 2 + 2 && indices.size < limit; step++) {
+                const selection = this.trackedLoopSelection(data, elapsed);
+                for (const index of [selection.index, selection.blendIndex]) {
+                    if (index != null && indices.size < limit) indices.add(index);
+                }
+                const frame = data.frames[selection.index];
+                let next = frame.time_ms + frame.duration_ms - firstTime;
+                if (overlap && elapsed < fadeAt) next = Math.min(next, fadeAt);
+                if (selection.blendIndex != null) {
+                    const head = data.frames[selection.blendIndex];
+                    next = Math.min(next, fadeAt + head.time_ms + head.duration_ms - start);
+                }
+                if (next <= elapsed || next >= cycle) break;
+                elapsed = next + Number.EPSILON * Math.max(1, end) * 4;
+            }
+            return Array.from(indices);
         }
 
         reviewedIdleChoices(healthyOnly = false) {
@@ -1655,6 +1681,7 @@
                 if ((options.reviewedIdleEntry || idleIndices.includes(index) || options.emotion || options.returnToDefaultAfterMs !== undefined)
                     && (this._reviewedPreparing || this._reviewedRetry || this._reviewedRecovery || this._reviewedQueued)) this.cancelReviewedRequests();
                 if (!/^slot(:|-)/.test(String(options.source || ''))) {
+                    if (this.pendingEmotion && this.pendingEmotion === options.reviewedSupersededEmotion) this.clearPendingEmotion();
                     this.layeredSlotHomeIndex = index;
                     this.layeredTransientSlots = [];
                     current.reviewedSlot = null;
@@ -1744,7 +1771,8 @@
                 this.setLayeredStateIndex(index, {
                     source: options.source || 'reviewed', reviewedCommit: true,
                     emotion: options.emotion, returnToDefaultAfterMs: options.returnToDefaultAfterMs,
-                    reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy, reviewedSlot: options.reviewedSlot
+                    reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy, reviewedSlot: options.reviewedSlot,
+                    reviewedSupersededEmotion: options.reviewedSupersededEmotion
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
@@ -5542,6 +5570,8 @@
                     if (homePolicy) this.applyReviewedPlaybackOptions({ reviewedHomePolicy: homePolicy });
                     this._reviewedSlotHomePolicy = null;
                 }
+                if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()
+                    && this._trackedPlayback?.reviewedSlot) this._reviewedSlotNeedsSync = this.layeredMetadata;
                 return false;
             }
             if (this.hasReviewedActions() && (this._renderingPaused || this._reviewedHidden)) {

@@ -409,8 +409,9 @@ def main(argv: list[str] | None = None) -> int:
     optional_root = dist_root / "static/pngtuber"
     if any((path / ".neko-pngtuber-locks").exists() for path in (optional_root, optional_root.parent)):
         issues.append("PNGTuber installation lock files must not be bundled")
-    if (any((optional_root / name).exists() for name in ("yui-chibi", ".yui-chibi.backup"))
-            or any(re.fullmatch(r"\.yui-chibi\.[0-9a-f]{32}\.tmp", path.name) for path in optional_root.glob(".yui-chibi.*.tmp"))):
+    optional_name = r"yui-chibi(?:-[0-9a-f]{16})?"
+    optional_artifact = re.compile(rf"(?:{optional_name}|\.{optional_name}\.backup|\.{optional_name}\.[0-9a-f]{{32}}\.tmp)", re.IGNORECASE)
+    if optional_root.is_dir() and any(optional_artifact.fullmatch(path.name) for path in optional_root.iterdir()):
         issues.append("optional YUI Chibi assets must not be bundled; use the optional resource download")
     for rel, contains in _REQUIRED_ASSETS:
         problem = _check_asset(dist_root, rel, contains)

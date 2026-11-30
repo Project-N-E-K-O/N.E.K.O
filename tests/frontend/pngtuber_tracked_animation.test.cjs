@@ -811,8 +811,10 @@ test('reviewed guest visit animations require a matched real departure and dedup
     m.handleReviewedVisit({side:'guest',action:'departed',visit_id:'v1'});m.handleReviewedVisit({side:'guest',action:'departed',visit_id:'v1'});m.handleReviewedVisit({side:'guest',action:'ended',visit_id:'wrong'});assert.deepEqual(calls,[7]);
     m.handleReviewedVisit({side:'guest',action:'ended',visit_id:'v1'});m.handleReviewedVisit({side:'guest',action:'ended',visit_id:'v1'});assert.deepEqual(calls,[7,6]);
 });
-test('reviewed leisure never replaces speech and legacy data has identity perspective',async()=>{
-    const {manager:m,context}=reviewedFixture();m.requestReviewedState(5);await flushReviewed();m.isSpeaking=true;m.reviewedPlaybackTick(200);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+test('committed reviewed leisure yields to speech and legacy data has identity perspective',async()=>{
+    const {manager:m,context,window}=reviewedFixture();window.getReviewedPNGTuberActivity=()=>({proactiveEnabled:false,owner:true,busy:false});
+    m.requestReviewedState(5,{source:'reviewed-leisure'});await flushReviewed();assert.equal(m.layeredStateIndex,5);
+    m.isSpeaking=true;m.reviewedPlaybackTick(200);await flushReviewed();assert.equal(m.layeredStateIndex,0);
     const calls=[];const ctx=new Proxy({},{get:(_,k)=>(...args)=>calls.push([k,...args]),set:()=>true});m._trackedViseme='a';m.drawTrackedVectorMouth(ctx,{x:20,y:25},.8);assert.equal(calls.some(x=>x[0]==='transform'),false);
     for(const amount of [0,.8]){calls.length=0;m.drawTrackedVectorMouth(ctx,{x:20,y:25,mouth_rotation:.1,mouth_perspective:{scale_x:.9,scale_y:.85,shear:.02}},amount);assert(calls.some(x=>x[0]==='transform'));assert.equal(calls.filter(x=>x[0]==='save').length,calls.filter(x=>x[0]==='restore').length)}
 });
@@ -1357,7 +1359,7 @@ test('actual input restarts the leisure countdown rather than adding a second qu
 
 
 test('fallback speech opens on consecutive utterances after stopLipSync closes the viseme', t => {
-    const { manager: m, context } = realReviewedFixture();
+    const { manager: m, context } = realReviewedFixture({fakeTimers:true});
     delete m.stopSpeakingMouthAnimation;
     t.after(() => { m.stopSpeakingMouthAnimation(); m.clearLayeredTimers(); });
     m._trackedPlayback.cache.set(0, { name: 'decoded body' });
@@ -3806,4 +3808,67 @@ test('optional review: paused then hidden emotion expires during speech without 
  f.advance(7000);m.show();f.advance(8000);m.resumeRendering();await flushReviewed();
  m.setSpeaking(false);await flushReviewed();
  assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
+});
+
+for(const mode of ['different','same','set-index','delayed','failed','newer-emotion'])test(`review nine: explicit action only retires older pending emotion on commit (${mode})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.reviewed_actions.groups.angry=[3];
+ m.layeredMetadata.tracked_animations[4].playback=m.layeredMetadata.tracked_animations[5].playback='loop';
+ m.setSpeaking(true);await flushReviewed();m.setEmotion('happy',{durationMs:0});const pending=m.pendingEmotion;
+ const prepare=m.prepareReviewedEntry;let finish,reject;if(['delayed','failed','newer-emotion'].includes(mode))m.prepareReviewedEntry=()=>new Promise((resolve,fail)=>{finish=resolve;reject=fail;});
+ if(mode==='set-index')m.setLayeredStateIndex(4,{source:'api'});else m.playLayeredAnimation(mode==='same'?5:6);
+ if(finish){assert.equal(m.pendingEmotion,pending);if(mode==='newer-emotion')m.setEmotion('angry',{durationMs:0});if(mode==='failed')reject(Error('uncommitted action'));else finish([{image:{}}]);}
+ await flushReviewed();
+ if(mode==='failed')assert.equal(m.pendingEmotion,pending);
+ else if(mode==='newer-emotion')assert.equal(m.pendingEmotion.name,'angry');
+ else assert.equal(m.pendingEmotion,null);
+ m.prepareReviewedEntry=prepare;m.setSpeaking(false);f.advance(300);await flushReviewed();
+ if(mode==='failed'||mode==='newer-emotion')assert.equal(m.currentEmotion,mode==='failed'?'happy':'angry');
+ else assert.equal(m.layeredStateIndex,['same','set-index'].includes(mode)?4:5);
+});
+
+for(const expired of [false,true])test(`review nine: cancelled drag restores same-track speech home policy (expired=${expired})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.playLayeredAnimation(5,{returnToDefaultAfterMs:500});await flushReviewed();const deadline=m._reviewedReturnDeadline,start=m.layeredAnimationStart;
+ f.advance(200);m.setSpeaking(true);await flushReviewed();
+ const prepare=m.prepareReviewedEntry;let finish;m.prepareReviewedEntry=index=>index===5?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ f.advance(300);const gesture=m._dragState={moved:true};m.showDragImage();assert.ok(m._reviewedPreparingDrag);
+ f.advance(400);m.setSpeaking(false);await flushReviewed();assert.equal(m._reviewedReturnDeadline,null);
+ f.advance(expired?700:450);m.releaseReviewedDrag(gesture);m._dragState=null;await flushReviewed();
+ if(expired)assert.equal(m.layeredStateIndex,0);
+ else {assert.equal(m._reviewedReturnDeadline,deadline);assert.equal(m.layeredAnimationStart,start);f.advance(deadline+1);m.reviewedPlaybackTick(deadline+1);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
+ finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+
+test('review nine: independent action still owns handoff after same-track speech release',async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback=m.layeredMetadata.tracked_animations[5].playback='loop';
+ m.playLayeredAnimation(5,{returnToDefaultAfterMs:500});await flushReviewed();f.advance(200);m.setSpeaking(true);await flushReviewed();
+ let finish;m.prepareReviewedEntry=()=>new Promise(resolve=>finish=resolve);m.playLayeredAnimation(6);m.setSpeaking(false);await flushReviewed();
+ finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,5);assert.equal(m._reviewedSlotNeedsSync,null);
+ f.advance(900);m.reviewedPlaybackTick(900);await flushReviewed();assert.equal(m.layeredStateIndex,5);
+});
+
+for(const [name,start,end,crossfade,bad,commit,expected] of [
+ ['trimmed-tail',0,200,0,2,true,[0,1]],
+ ['trimmed-head-tail',200,400,0,4,true,[2,3]],
+ ['crossfade-tail',0,600,200,6,true,[2,3,4,0,5,1]],
+ ['crossfade-required-head',0,600,200,0,false,[2,3,4,0,5,1]],
+])test(`review nine: entry decodes only reachable loop samples (${name})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.playLayeredAnimation(3,{force:true});await flushReviewed();
+ m.layeredMetadata=JSON.parse(JSON.stringify(m.layeredMetadata));
+ const original=m.layeredMetadata.tracked_animations[0];
+ m.layeredMetadata.tracked_animations[0]={...original,duration_ms:800,loop:{start_ms:start,end_ms:end,crossfade_ms:crossfade},frames:Array.from({length:8},(_,i)=>({time_ms:i*100,duration_ms:100,image:`crop-${i}.png`,x:20,y:25}))};
+ delete m.prepareReviewedEntry;const offset=f.images.length;m.requestReviewedState(0,{force:true,reviewedIdleEntry:true});
+ for(const image of f.images.slice(offset)){if(image.url.endsWith(`crop-${bad}.png`))image.onerror(Error('controlled frame failure'));else image.onload();}
+ await flushReviewed();assert.equal(m.layeredStateIndex,commit?0:2);
+ assert.deepEqual(Array.from(m.reviewedEntryIndices(m.layeredMetadata.tracked_animations[0])),expected);
+});
+
+for(const speaking of [false,true])test(`review nine: real leisure admission checks speech before committing (speaking=${speaking})`,async t=>{
+ const f=closureFixture(t),m=f.m,events=[];f.window.getReviewedPNGTuberActivity=()=>({proactiveEnabled:false,owner:true,busy:false});
+ f.window.dispatchEvent=event=>events.push(event);m.isSpeaking=speaking;const body=m._trackedPlayback;
+ assert.equal(m.requestReviewedState(5,{source:'reviewed-leisure'}),!speaking);await flushReviewed();
+ assert.equal(m.layeredStateIndex,speaking?0:5);
+ if(speaking){assert.equal(m._trackedPlayback,body);assert.equal(events.length,0);}
+ else assert.equal(events.filter(event=>event.type==='pngtuber-layered-state-changed').length,1);
 });

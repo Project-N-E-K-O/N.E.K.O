@@ -22,7 +22,7 @@ from urllib.parse import unquote
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.pngtuber.packages import MAX_FILE_SIZE, MAX_COMBINED_FILES, MAX_COMBINED_SIZE, _validate_package, parts_fingerprint
+from services.pngtuber.packages import MAX_FILE_SIZE, MAX_COMBINED_FILES, MAX_COMBINED_SIZE, _validate_package, _validate_compatibility_pngs, parts_fingerprint
 from services.pngtuber.publish import publication_lock, publish_files, recover_publication
 
 PART_SIZE = 64 * 1024 * 1024
@@ -153,6 +153,7 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
         model["pngtuber"]["layered_metadata"] = "metadata.actions.json"
         write_json(stage / "model.json", model)
         write_json(stage / "metadata.actions.json", metadata)
+        _validate_compatibility_pngs(stage)
         _validate_package(stage)
         members = sorted(p for p in stage.rglob("*") if p.is_file())
         if len(members) > MAX_COMBINED_FILES or sum(p.stat().st_size for p in members) > MAX_COMBINED_SIZE:

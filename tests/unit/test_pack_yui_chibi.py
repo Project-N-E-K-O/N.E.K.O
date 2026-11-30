@@ -614,19 +614,22 @@ def test_readonly_package_lock_falls_back_without_changing_mutating_lock_identit
 
 def test_denied_lock_cache_in_writable_root_never_falls_back_to_home(tmp_path, monkeypatch):
     import errno
-    root = packs(tmp_path);real_os = publish.os
+    root = packs(tmp_path);real_os = publish.os;probes = []
     class ScopedOS:
         def __getattr__(self, name): return getattr(real_os, name)
         def open(self, path, *args, **kwargs):
             if Path(path).parent == root / ".neko-pngtuber-locks":
                 raise PermissionError(errno.EACCES, "lock cache denied")
+            if Path(path).name.startswith(".neko-lock-probe-"):
+                probes.append(Path(path))
             return real_os.open(path, *args, **kwargs)
     monkeypatch.setattr(publish, "os", ScopedOS());monkeypatch.setattr(publish.Path, "home", lambda: tmp_path / "home")
     with pytest.raises(PermissionError, match="lock cache denied"):
-        with publish.publication_lock(root, "publish"):
+        with publish.publication_lock(root, "publish", immutable=True):
             pytest.fail("writable shared resource must not use a private lock")
     assert not (tmp_path / "home/.cache/neko-pngtuber-locks").exists()
     assert not list(root.glob(".neko-lock-probe-*"))
+    assert len(probes) == 1
 
 
 def test_unreadable_utf8_marker_is_rebuilt_from_valid_archives(tmp_path):
@@ -737,3 +740,61 @@ def test_remaining_shared_readonly_reader_never_enters_recovery_under_home_lock(
     with pytest.raises(PermissionError):unpack.unpack_model({"folder":"test"},root,tmp_path/"out")
     assert entered == []
     assert not (tmp_path/"reader-home/.cache/neko-pngtuber-locks").exists()
+
+
+def incompatible_png(kind):
+    if kind == "truncated":
+        return PNG_PLATE[:24]
+    import io
+    from PIL import Image
+    output = io.BytesIO()
+    Image.new("RGB", (2, 2), "red").save(output, format="JPEG")
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("relative", ["idle.png", "assets/idle-first.png"])
+@pytest.mark.parametrize("kind", ["truncated", "jpeg"])
+def test_review_compatibility_png_is_validated_before_publication(tmp_path, relative, kind):
+    src, dest = source(tmp_path), packs(tmp_path)
+    compatibility = tmp_path / "compatibility"
+    (compatibility / "assets").mkdir(parents=True)
+    for name in ("idle.png", "assets/idle-first.png"):
+        (compatibility / name).write_bytes(PNG_PLATE)
+    (compatibility / relative).write_bytes(incompatible_png(kind))
+    before = snapshot(dest)
+    with pytest.raises(ValueError, match="image|PNG"):
+        pack.build(src, dest, compatibility)
+    assert snapshot(dest) == before
+
+
+def test_review_valid_compatibility_png_bytes_are_not_reencoded(tmp_path):
+    src, dest = source(tmp_path), packs(tmp_path)
+    compatibility = tmp_path / "compatibility"
+    (compatibility / "assets").mkdir(parents=True)
+    expected = {name: body_bytes(name) for name in ("idle.png", "assets/idle-first.png")}
+    for name, content in expected.items():
+        (compatibility / name).write_bytes(content)
+    entry = pack.build(src, dest, compatibility)
+    target = unpack.unpack_model(entry, dest, tmp_path / "runtime")
+    assert {name: (target / name).read_bytes() for name in expected} == expected
+
+
+@pytest.mark.parametrize("relative", ["idle.png", "assets/idle-first.png"])
+@pytest.mark.parametrize("damage", ["missing-same-count", "truncated", "jpeg"])
+@pytest.mark.parametrize("versioned", [False, True])
+def test_review_ready_installation_repairs_compatibility_png(tmp_path, relative, damage, versioned):
+    src, dest = source(tmp_path), packs(tmp_path)
+    entry = pack.build(src, dest)
+    if versioned:
+        entry = {**entry, "folder": "yui-chibi-" + entry["archive_sha256"][:16]}
+    install = unpack.unpack_private_model if versioned else unpack.unpack_model
+    target = install(entry, dest, tmp_path / "runtime")
+    expected = (target / relative).read_bytes()
+    if damage == "missing-same-count":
+        (target / relative).unlink()
+        (target / "notes.txt").write_text("not a compatibility image")
+    else:
+        (target / relative).write_bytes(incompatible_png(damage))
+    repaired = install(entry, dest, tmp_path / "runtime")
+    assert (repaired / relative).read_bytes() == expected
+    assert not (repaired / "notes.txt").exists()
