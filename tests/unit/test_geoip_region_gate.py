@@ -42,6 +42,11 @@ ConfigManager = config_manager_pkg.ConfigManager
 core_config_mod = config_manager_pkg.core_config
 
 
+# tests/unit/conftest.py stubs the probe start for every unit test; this module
+# tests the probe itself, so keep the real method (captured before any fixture runs).
+_REAL_ENSURE_IP_PROBE_STARTED = core_config_mod.CoreConfigMixin.__dict__['_ensure_ip_probe_started']
+
+
 class _Probe(core_config_mod.CoreConfigMixin):
     """Bare mixin carrier — _check_non_mainland only needs the sub-checks."""
 
@@ -85,6 +90,8 @@ def config_manager(clean_user_data_dir, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def reset_geo_state(monkeypatch):
+    monkeypatch.setattr(
+        core_config_mod.CoreConfigMixin, '_ensure_ip_probe_started', _REAL_ENSURE_IP_PROBE_STARTED)
     monkeypatch.setattr(core_config_mod, 'GEOIP_FORCE_NON_MAINLAND', None)
     monkeypatch.setattr(ConfigManager, '_ip_probe_wake', threading.Event())
     monkeypatch.setattr(ConfigManager, '_ip_probe_in_flight', threading.Event())

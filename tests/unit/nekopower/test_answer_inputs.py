@@ -73,8 +73,8 @@ def test_a_label_is_the_same_with_or_without_the_blanks_around_it():
 def test_an_answer_in_words_alone_is_read_as_it_always_was():
     answers = build_answers(QUESTIONS, "vercel please, tags a and b")
 
-    # Looked for in the words, with all that brings: the "c" of "vercel" picks the tag "c".
-    assert _selected(answers) == [["Vercel"], [], ["a", "b", "c"]]
+    # Looked for in the words with ASCII word boundaries: the "c" inside "vercel" does not pick tag "c".
+    assert _selected(answers) == [["Vercel"], [], ["a", "b"]]
 
 
 @pytest.mark.parametrize(

@@ -25,9 +25,11 @@ import logging
 from fastapi import HTTPException
 
 from utils.character_name import validate_character_name
-from utils.logger_config import setup_logging
+from utils.logger_config import install_httpx_filter, setup_logging
 
 logger, log_config = setup_logging(service_name="Memory", log_level=logging.INFO)
+# Same httpx log filter as Main and the plugin process (idempotent per process).
+install_httpx_filter()
 
 
 def validate_lanlan_name(name: str) -> str:

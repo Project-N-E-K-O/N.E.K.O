@@ -431,7 +431,8 @@ async def test_background_job_completion_is_reported_to_the_session(tmp_path: Pa
         notice = llm.requests[2][-1]
         assert notice["role"] == "user"
         assert notice["content"].startswith(f"background job job-1 ({SHELL}: ")
-        assert notice["content"].endswith("finished [status: completed, exit code: 0]. Output:\nall built")
+        assert "finished [status: completed, exit code: 0]. Output:\nall built" in notice["content"]
+        assert "[SYSTEM NOTIFICATION - NOT USER INPUT]" in notice["content"]
         if managed:
             from nekopower.runtime.session import TRANSCRIPT_FILE
             await session.flush()
@@ -502,7 +503,9 @@ async def test_a_blocking_job_read_yields_to_the_user(tmp_path: Path) -> None:
         waited = events.of("tool_end")[1]["text"]
         # The wait ended without killing the job and says why.
         assert waited == "(no new output)\n[status: running, user steered]"
-        assert llm.requests[2][-1] == {"role": "user", "content": "Stop waiting, I need something else."}
+        assert llm.requests[2][-1]["role"] == "user"
+        assert llm.requests[2][-1]["content"].startswith("Stop waiting, I need something else.")
+        assert "<system-reminder>" in llm.requests[2][-1]["content"]
     finally:
         await session.close()
 
@@ -738,7 +741,12 @@ def test_powershell_candidates_prefer_version_seven() -> None:
     assert argv[1:5] == ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
     assert argv[5].startswith("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ")
     assert argv[5].endswith("Get-Date")
-    assert shell.ENV_OVERRIDES == {"NO_COLOR": "1", "PAGER": "cat", "GIT_PAGER": "cat"}
+    assert shell.ENV_OVERRIDES == {
+        "NO_COLOR": "1",
+        "PAGER": "cat",
+        "GIT_PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
     assert shell.shell_kind("win32") == "pwsh" and shell.shell_kind("linux") == "bash"
 
 

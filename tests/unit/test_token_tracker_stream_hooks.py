@@ -454,46 +454,58 @@ async def test_async_stream_plain_break_records_without_gc():
         await client.aclose()
 
 
-def test_dropped_stream_wrapper_gc_under_tracker_lock_does_not_deadlock():
+def test_dropped_stream_wrapper_gc_under_tracker_lock_does_not_deadlock(tmp_path, monkeypatch):
     """Dropping sync and async stream wrappers while holding TokenTracker._lock never deadlocks during GC."""
+    import atexit
     import threading
 
-    tracker = tt.TokenTracker.get_instance()
+    from utils.token_tracker import reporting
+
+    monkeypatch.setattr(tt, "get_config_manager", lambda: SimpleNamespace(config_dir=tmp_path))
+    monkeypatch.setattr(reporting, "_DO_NOT_TRACK", True)
+    tracker = tt.TokenTracker()
+    atexit.unregister(tracker._atexit_save)
+    monkeypatch.setattr(tt.TokenTracker, "get_instance", classmethod(lambda cls: tracker))
     error: list[BaseException] = []
+
+    sync_wrap = _handle_sync_stream(
+        SimpleNamespace(),
+        lambda *_a, **_kw: _FakeSyncStream([_chunk(None)]),
+        (),
+        {"model": "gpt-gc"},
+        "conversation",
+    )
+
+    async def _build_async():
+        return await _handle_async_stream(
+            SimpleNamespace(),
+            lambda *_a, **_kw: asyncio.sleep(0, result=_FakeAsyncStream([_chunk(None)])),
+            (),
+            {"model": "gpt-gc-async"},
+            "conversation",
+        )
+
+    async_wrap = asyncio.run(_build_async())
+    async_gen = async_wrap.__aiter__()
+    # Keep the only strong references in refs so the worker drops them under lock
+    # without counting asyncio.run setup time against the deadlock timeout.
+    refs = [sync_wrap, async_gen, async_wrap]
+    del sync_wrap, async_gen, async_wrap
+    gc_started = threading.Event()
 
     def _worker():
         try:
-            sync_wrap = _handle_sync_stream(
-                SimpleNamespace(),
-                lambda *_a, **_kw: _FakeSyncStream([_chunk(None)]),
-                (),
-                {"model": "gpt-gc"},
-                "conversation",
-            )
-
-            async def _build_async():
-                return await _handle_async_stream(
-                    SimpleNamespace(),
-                    lambda *_a, **_kw: asyncio.sleep(0, result=_FakeAsyncStream([_chunk(None)])),
-                    (),
-                    {"model": "gpt-gc-async"},
-                    "conversation",
-                )
-
-            async_wrap = asyncio.run(_build_async())
-            async_gen = async_wrap.__aiter__()
-
+            gc_started.set()
             with tracker._lock:
-                del sync_wrap
-                del async_gen
-                del async_wrap
+                refs.clear()
                 gc.collect()
         except BaseException as exc:  # pragma: no cover - surfaced by assertion below
             error.append(exc)
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
-    thread.join(timeout=3.0)
+    assert gc_started.wait(timeout=10.0), "Worker thread did not start"
+    thread.join(timeout=15.0)
     assert not thread.is_alive(), "Deadlock detected during GC while TokenTracker._lock was held"
     assert error == []
 
@@ -519,31 +531,37 @@ def test_started_sync_iterator_dropped_under_tracker_lock_defers_and_drains_once
     monkeypatch.setattr(reporting, "_DO_NOT_TRACK", True)
     tracker = tt.TokenTracker()
     atexit.unregister(tracker._atexit_save)
+    monkeypatch.setattr(tt.TokenTracker, "get_instance", classmethod(lambda cls: tracker))
     error: list[BaseException] = []
     wrapper_holder: list = []
 
+    wrapper = _handle_sync_stream(
+        SimpleNamespace(),
+        lambda *_a, **_kw: _FakeSyncStream(chunks),
+        (),
+        {"model": "gpt-iter-lock"},
+        "conversation",
+    )
+    wrapper_holder.append(wrapper)
+    it = iter(wrapper)
+    next(it)
+    iter_refs = [it]
+    del wrapper, it
+    gc_started = threading.Event()
+
     def _worker():
         try:
-            with patch.object(tt.TokenTracker, "get_instance", return_value=tracker):
-                wrapper = _handle_sync_stream(
-                    SimpleNamespace(),
-                    lambda *_a, **_kw: _FakeSyncStream(chunks),
-                    (),
-                    {"model": "gpt-iter-lock"},
-                    "conversation",
-                )
-                wrapper_holder.append(wrapper)
-                it = iter(wrapper)
-                next(it)
-                with tracker._lock:
-                    del it
-                    gc.collect()
+            gc_started.set()
+            with tracker._lock:
+                iter_refs.clear()
+                gc.collect()
         except BaseException as exc:  # pragma: no cover - surfaced by assertion below
             error.append(exc)
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
-    thread.join(timeout=3.0)
+    assert gc_started.wait(timeout=10.0), "Worker thread did not start"
+    thread.join(timeout=15.0)
     assert not thread.is_alive(), "Deadlock detected closing started sync iterator while TokenTracker._lock was held"
     assert error == []
     assert len(tracker._pending_records) == 1

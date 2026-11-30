@@ -435,3 +435,51 @@ def test_degraded_plugin_logging_escapes_controls(isolated_log_dir, capsys, temp
     assert r"external=response\x07\x1b[2J" in output
     assert "\x07" not in output
     assert "\x1b" not in output
+
+
+def test_plugin_logging_recovers_after_captured_stdout_closes(isolated_log_dir, monkeypatch):
+    import io
+    import sys
+
+    first_out = io.StringIO()
+    second_out = io.StringIO()
+    err_sink = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", first_out)
+    monkeypatch.setattr(sys, "stderr", err_sink)
+
+    plogging.setup_plugin_logging("PluginServer", own_root=False)
+    adapter = plogging.get_logger("closed-stdout-contract")
+    adapter.info("first-record")
+    assert "first-record" in first_out.getvalue()
+
+    monkeypatch.setattr(sys, "stdout", second_out)
+    first_out.close()
+
+    adapter.error("second-record")
+    assert "second-record" in second_out.getvalue()
+    assert err_sink.getvalue() == ""
+
+
+def test_degraded_plugin_logging_recovers_after_captured_stderr_closes(isolated_log_dir, monkeypatch):
+    import io
+    import sys
+
+    isolated_log_dir.mkdir(parents=True, exist_ok=True)
+    (isolated_log_dir / "plugin").write_text("blocked")
+
+    first_err = io.StringIO()
+    second_err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", first_err)
+
+    _, config = plogging.setup_plugin_logging("Plugin_demo", own_root=False)
+    assert config is None
+    adapter = plogging.get_logger("closed-stderr-contract")
+    adapter.error("first-degraded")
+    assert "first-degraded" in first_err.getvalue()
+
+    monkeypatch.setattr(sys, "stderr", second_err)
+    first_err.close()
+
+    adapter.error("second-degraded")
+    assert "second-degraded" in second_err.getvalue()
+    assert "Logging error" not in second_err.getvalue()

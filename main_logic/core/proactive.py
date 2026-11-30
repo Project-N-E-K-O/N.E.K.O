@@ -213,11 +213,13 @@ class ProactiveMixin:
 
     # Called by main service to update Agent-mode switches.
     def update_agent_flags(self, flags: dict):
+        was_on = bool((getattr(self, "agent_flags", None) or {}).get('agent_enabled', False))
         try:
             for k in [
                 'agent_enabled',
                 'computer_use_enabled',
                 'browser_use_enabled',
+                'headless_browser_enabled',
                 'user_plugin_enabled',
             ]:
                 if k in flags and isinstance(flags[k], bool):
@@ -234,6 +236,21 @@ class ProactiveMixin:
                 self._fire_task(self._sync_tools_to_active_session())
         except Exception:
             logger.debug("[%s] task tools not re-registered after a flag update", self.lanlan_name, exc_info=True)
+        # Switched on while a session is up (the panel, or the enable_nekopower card): that
+        # session opened with NekoPower off and says so, and Gemini Live fixes its tools at
+        # connect. It is renewed (owner, 2026-11-27). The switch is written here before the
+        # agent process takes the command; taken back (or switched off again) meanwhile, the
+        # renewal is dropped with the session it prepared.
+        try:
+            now_on = bool(self.agent_flags.get('agent_enabled'))
+            if not was_on and now_on:
+                self._nekopower_on_count = getattr(self, "_nekopower_on_count", 0) + 1
+                if self.session is not None and self.is_active:
+                    self._renew_for_nekopower_on()
+            elif was_on and not now_on:
+                self._drop_nekopower_renewal()
+        except Exception:
+            logger.debug("[%s] session not renewed after NekoPower came on", self.lanlan_name, exc_info=True)
 
     # ------------------------------------------------------------------
     # Voice-chat proactive text trigger (dedicated path)
@@ -1712,6 +1729,7 @@ class ProactiveMixin:
                         lanlan_name=self.lanlan_name,
                         master_name=self.master_name,
                         passive=False,
+                        spoken=True,
                     )
                     delivered_ids = {
                         cb.get("_callback_delivery_id")

@@ -96,4 +96,6 @@ docker build -f docker/Dockerfile -t neko-local:standard .
 docker build -f docker/Dockerfile.full -t neko-local:full .
 ```
 
+どちらの Dockerfile も BuildKit が必要です（Docker 23 以降の既定の builder、または `docker buildx build`）。frontend stage で `FROM --platform=$BUILDPLATFORM` を使っているためです。
+
 Generated certificate は self-signed で public-trust TLS ではありません。診断は `docker compose ps`、`docker logs neko`、`curl -f http://127.0.0.1:48911/health`。

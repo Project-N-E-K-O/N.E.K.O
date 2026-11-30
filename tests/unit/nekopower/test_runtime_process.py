@@ -48,8 +48,16 @@ def _spec(tmp_path: Path, session_id: str, base_url: str) -> TaskAgentSpec:
 
 def _last_user_text(body: dict[str, Any]) -> str:
     for message in reversed(body["messages"]):
-        if message["role"] == "user" and not str(message["content"]).startswith("<runtime_context>"):
-            return str(message["content"])
+        if message["role"] == "user":
+            text = str(message["content"])
+            # Consecutive plain-text user/notice turns are merged on OpenAI wire (LOOP-04):
+            # strip a leading <runtime_context>...</runtime_context> header if present.
+            if text.startswith("<runtime_context>") and "</runtime_context>" in text:
+                rest = text.split("</runtime_context>", 1)[1].lstrip()
+                if rest:
+                    return rest
+                continue
+            return text
     return ""
 
 
@@ -149,7 +157,7 @@ async def test_one_child_serves_many_sessions_and_exits_when_idle(tmp_path: Path
             again = await events.wait_ended("alpha", timeout=90, start=mark)
             assert again["text"] == "resumed fine"
             history = [str(message["content"]) for message in server.requests[-1]["messages"]]
-            assert "do the alpha task" in history and "alpha reported" in history
+            assert any("do the alpha task" in s for s in history) and "alpha reported" in history
         finally:
             await runtime.shutdown()
     assert runtime.pid is None
@@ -1049,16 +1057,16 @@ async def test_the_child_asks_before_its_requests_copies_a_session_and_sums_one_
 
     def respond(body: dict) -> list[dict]:
         last = body["messages"][-1]
-        if last["role"] == "user" and last["content"] == texts.COMPACTION_INSTRUCTION:
+        if last["role"] == "user" and texts.COMPACTION_INSTRUCTION in str(last["content"]):
             return [sse_text("## Current Work\n- the four steps are done"), sse_finish(), sse_usage(2_500, 40)]
         text = _last_user_text(body)
         if text.startswith("Do step "):
             index = text.split()[2].rstrip(".")
             words = " ".join(f"s{index}w{count}" for count in range(300))
             return [sse_text(f"Finished step {index}. {words}"), sse_finish()]
-        if text.startswith("No more may be used."):
+        if "No more may be used." in text:
             return [sse_text("Handing over: four steps are done."), sse_finish()]
-        if text == "Where were we?":
+        if "Where were we?" in text:
             return [sse_text("At step 3."), sse_finish()]
         return [sse_text("Nothing to say."), sse_finish()]
 
@@ -1095,10 +1103,9 @@ async def test_the_child_asks_before_its_requests_copies_a_session_and_sums_one_
             answers.append({"notice": "No more may be used. Hand over what you have."})
             handed = await run("alpha", "Go on.")
             assert handed["text"] == "Handing over: four steps are done."
-            assert [m["content"] for m in server.requests[-1]["messages"][-2:]] == [
-                "Go on.",
-                "No more may be used. Hand over what you have.",
-            ]
+            # Consecutive plain-text user/notice messages are merged on OpenAI wire (LOOP-04).
+            tail_user = str(server.requests[-1]["messages"][-1]["content"])
+            assert "Go on." in tail_user and tail_user.endswith("No more may be used. Hand over what you have.")
             # Told to stop, the run ends without a request.
             answers.append({"stop": True})
             stopped = await run("alpha", "Once more.")
@@ -1122,8 +1129,8 @@ async def test_the_child_asks_before_its_requests_copies_a_session_and_sums_one_
             copied = server.requests[-1]
             assert system_of(copied) == system_of(server.requests[0])
             said = [str(m["content"]) for m in copied["messages"]]
-            assert "Do step 0." in said and "Handing over: four steps are done." in said
-            assert said[-1] == "Where were we?" and asked[-1] == "beta"
+            assert any("Do step 0." in s for s in said) and "Handing over: four steps are done." in said
+            assert "Where were we?" in said[-1] and asked[-1] == "beta"
 
             # A record that is not there: said so, and nothing is waited for.
             mark = len(events.events)
@@ -1141,7 +1148,7 @@ async def test_the_child_asks_before_its_requests_copies_a_session_and_sums_one_
             summed = await events.wait_ended("alpha", timeout=90, start=mark)
             assert summed["reason"] == "completed" and not summed.get("error")
             assert len(server.requests) == requests + 1
-            assert server.requests[-1]["messages"][-1]["content"] == texts.COMPACTION_INSTRUCTION
+            assert texts.COMPACTION_INSTRUCTION in str(server.requests[-1]["messages"][-1]["content"])
             assert system_of(server.requests[-1]) == system_of(server.requests[0])
             assert [e["count"] for e in events.of("compacted", "alpha")] == [1]
             told = [(e["summary"], e["input"], e["output"]) for e in events.of("usage", "alpha")]

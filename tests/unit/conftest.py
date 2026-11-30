@@ -78,6 +78,17 @@ def _reset_shared_state():
     main_server_steamworks = (
         getattr(main_server, "steamworks", None) if had_main_server else None
     )
+    # on_startup() / runtime init flip these through ``global`` assignment; a
+    # test that leaves limited mode on makes every later request through the
+    # real ``main_server.app`` in the same worker answer 409.
+    main_server_limited_mode = (
+        (
+            main_server._main_runtime_limited_mode_enabled,
+            main_server._main_runtime_limited_mode_reason,
+        )
+        if had_main_server
+        else (False, "")
+    )
 
     try:
         yield
@@ -102,6 +113,10 @@ def _reset_shared_state():
             main_server.steamworks = (
                 main_server_steamworks if had_main_server else None
             )
+            (
+                main_server._main_runtime_limited_mode_enabled,
+                main_server._main_runtime_limited_mode_reason,
+            ) = main_server_limited_mode
 
 
 @pytest.fixture(autouse=True)
@@ -296,6 +311,32 @@ def _reset_steam_workshop_library_roots():
         manager = getattr(module, "_config_manager", None) if module is not None else None
         if manager is not None:
             manager._steam_workshop_library_roots = list(snapshot)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_geoip_probe(monkeypatch):
+    """Keep free-route config reads from contacting ip-api.com.
+
+    ``get_core_config()`` on a free route calls ``_check_non_mainland``, which
+    starts the background ``geoip-probe`` thread; its ``_ip_probe_once`` makes a
+    real HTTP request. Tests that only need a free-route config would otherwise
+    depend on the network and leave a retrying daemon thread behind. With the
+    probe never started, the region falls back to Steam / the mainland default,
+    exactly as when the probe has no verdict yet.
+    ``test_geoip_region_gate.py`` exercises the probe itself and restores the
+    real method in its own fixture.
+
+    Unlike the reset fixtures above, this one imports the module on purpose:
+    patching only an already-loaded module would miss tests that import it
+    for the first time inside the test body.
+    """
+    from utils.config_manager import core_config
+
+    monkeypatch.setattr(
+        core_config.CoreConfigMixin,
+        "_ensure_ip_probe_started",
+        staticmethod(lambda: None),
+    )
 
 
 @pytest.fixture(autouse=True)

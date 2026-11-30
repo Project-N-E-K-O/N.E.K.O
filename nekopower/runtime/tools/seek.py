@@ -49,6 +49,7 @@ LEVEL_DESCRIPTIONS: dict[str, str] = {
         "ignoring leading and trailing whitespace and treating typographic dashes, quotes and "
         "spaces as their ASCII forms"
     ),
+    "unicode_escape": "converting between literal Unicode characters and \\uXXXX escapes",
 }
 
 _DASHES = (0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x2212)

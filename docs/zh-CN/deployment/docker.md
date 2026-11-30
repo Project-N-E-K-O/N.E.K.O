@@ -121,6 +121,8 @@ docker build -f docker/Dockerfile -t neko-local:standard .
 docker build -f docker/Dockerfile.full -t neko-local:full .
 ```
 
+两个 Dockerfile 都需要 BuildKit（Docker 23 起默认使用；也可以用 `docker buildx build`），因为前端阶段用了 `FROM --platform=$BUILDPLATFORM`。
+
 随后设置 `NEKO_IMAGE`。入口脚本生成的是自签名证书，不等于公网可信 TLS。诊断用 `docker compose ps`、`docker logs neko` 和 `curl -f http://127.0.0.1:48911/health`。
 
 在 2 核 2G 等低配云服务器上部署，请继续阅读[低配云服务器部署](./low-spec-server)：内存、磁盘、安全配置与可选的宿主机自愈看门狗。

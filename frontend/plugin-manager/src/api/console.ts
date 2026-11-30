@@ -161,9 +161,10 @@ function scopeParams(scope: SpaceScope = {}): Record<string, string> {
 
 const get = <T>(url: string, params?: Record<string, string | number>) =>
   request.get<T, T>(url, { ...quiet, params }) as Promise<T>
-// The folder dialog stays open for two minutes, a draft is given 45 seconds: longer than a request usually waits.
+// The folder dialog stays open for two minutes, a draft is given 45 seconds, and cleaning large directories may take a while.
 const PICK_TIMEOUT_MS = 140_000
 const DRAFT_TIMEOUT_MS = 65_000
+const CLEAN_TIMEOUT_MS = 125_000
 const send = <T>(
   method: 'post' | 'put' | 'patch' | 'delete', url: string, data?: unknown, params?: Record<string, string>, timeout?: number,
 ) => request.request<T, T>({ ...quiet, method, url, data, params, ...(timeout ? { timeout } : {}) }) as Promise<T>
@@ -195,7 +196,7 @@ export interface Switches {
   task_hud_visible?: boolean
 }
 
-export type DeviceSwitch = 'computer_use_enabled' | 'browser_use_enabled'
+export type DeviceSwitch = 'computer_use_enabled' | 'browser_use_enabled' | 'headless_browser_enabled'
 /** What a console page may switch besides the one for all of it. */
 export type ConsoleSwitch = DeviceSwitch | 'task_hud_visible'
 
@@ -242,15 +243,43 @@ export interface BoardCommission {
 
 export type FamiliarState = 'working' | 'waiting_user' | 'idle' | 'asleep' | 'compacting' | (string & {})
 
+/** How far a familiar has come: its level, and how many things done that level begins and ends with. */
+export interface FamiliarLevel { level: number; done: number; since: number; next: number }
+/** A share of the things a familiar did: `part` of `of`, in whole percent; null of too few to say anything. */
+export interface GrowthShare { part: number; of: number; value: number | null }
+/** How far a familiar has come and how it works, counted by the host from what is on record. */
+export interface FamiliarGrowth {
+  level: FamiliarLevel
+  stats: { reliable: GrowthShare; clean: GrowthShare; independent: GrowthShare; social: GrowthShare }
+  /** How long it usually is at work on one it gets done, in seconds; null with none done. */
+  pace_seconds: number | null
+  streak: number
+  best_streak: number
+  projects: number
+  days: number
+  /** How many it did as which kind of familiar, the most first. */
+  mastery: { preset: string; done: number }[]
+  /** What it has earned, the one that stands highest first; `title` is the first of them. */
+  badges: string[]
+  title: string | null
+}
 /** One familiar: a session of a task agent, as the board shows it. */
 export interface BoardCard {
   id: string
+  /** The familiar it is a session of; null for one another familiar started, and for a copy. */
+  agent_id?: string | null
+  /** How far that familiar has come; null for a session that is no familiar's own. */
+  level?: FamiliarLevel | null
+  /** That it takes no work until the user recalls it: `idle` (out of use for long) or `dismissed`; empty otherwise. */
+  shelved?: string
   name: string
   kind: string
   lanlan_name: string | null
   runtime: string | null
   workdir: string | null
   preset: string
+  /** The kind it still works as, where its kind was changed and it has not started work since; else null. */
+  preset_was?: string | null
   avatar: string
   /** The name a template of the user's gave itself; empty for a built-in preset. */
   label: string
@@ -267,6 +296,8 @@ export interface BoardCard {
   model: string | null
   /** Why the model set for its preset could not be used and its default was; absent when it could. */
   model_fallback?: string | null
+  /** The slot of the model panel the user set for this one, whatever its kind; null (or left out) when it goes by its kind. */
+  model_set?: string | null
   usage?: { requests: number; tokens: number }
   context_tokens?: number
   last_active_at?: number | null
@@ -319,7 +350,7 @@ export interface Landing {
   /** Whether what clashed went back to its familiar to merge. */
   resolving: boolean
   detail: string
-  kept_copies?: string[]
+  kept_copies?: string | string[]
   /** Changed outside the project's directory, elsewhere in its repository: landed with the rest. */
   outside?: string[]
   /** Not carried over (too large, a repository of their own): still in the worktree, which stays. */
@@ -371,8 +402,24 @@ export interface FamiliarTemplate {
   description: string
   avatar: string
   source: string
+  /** Whether a familiar of it can change files, with a tool or through a command. */
+  changes_files?: boolean | null
+  /** Whether a familiar of it is held to it for certain in the built-in runtime only: in dsh it runs too, held to it by what it is told. */
+  needs_builtin?: boolean | null
   valid: boolean
   error: string
+}
+
+/** What came of changing what kind of familiar a session is. */
+export interface DutyChange {
+  session_id: string
+  preset: string
+  was: string
+  seat: string
+  changed: boolean
+  widened: boolean
+  /** A run of it is under way, which goes on as the kind it was. */
+  at_work: boolean
 }
 
 /** The form of a new familiar, as the user fills it in or as the model drafted it. */
@@ -400,6 +447,122 @@ export const makeFamiliar = (form: FamiliarForm & { workdir?: string }) =>
   send<{ project: SpaceProject; session_id: string }>('post', '/console/familiars', { ...form, workdir: form.workdir || undefined })
 export const writeCard = (sessionId: string, lines: { title?: string; duty?: string; summary?: string }) =>
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
+/** Make a familiar another kind (its preset); it holds from the next time the familiar starts work. */
+export const changeDuty = (sessionId: string, preset: string) =>
+  send<DutyChange>('post', `/console/familiars/${encodeURIComponent(sessionId)}/duty`, { preset })
+/** A familiar that takes no work until it is recalled: dismissed by the user, or out of use for long (`idle`). */
+export interface ShelvedFamiliar {
+  /** What it is recalled by, and what its record is read by. */
+  session_id: string
+  agent_id: string
+  name: string
+  kind: string
+  /** The project it is a member of; null for one that belongs to none. */
+  project: string | null
+  lanlan_name: string | null
+  preset: string
+  avatar: string
+  label: string
+  title: string
+  duty: string
+  summary: string
+  shelved: 'dismissed' | 'idle' | (string & {})
+  /** Since when, in seconds: when it was dismissed, or when its last thing was over. */
+  since: number
+  /** How many things it has done. */
+  done: number
+  /** How far it has come. */
+  level?: FamiliarLevel
+  last_active_at: number
+}
+export interface Library { familiars: ShelvedFamiliar[]; total: number }
+/** What came of recalling a familiar: the session it works in from here on, and whether that is a new one. */
+export interface FamiliarRecall {
+  session_id: string
+  agent_id: string
+  was: string
+  project: string | null
+  changed: boolean
+  anew: boolean
+}
+export interface ResumeJob {
+  id: string
+  title: string
+  project: string | null
+  /** As the ledger has it, or `resting`. */
+  status: string
+  created_at: number
+  started_at: number | null
+  ended_at: number | null
+  /** The beginning of how it ended. */
+  result: string
+  session_id: string | null
+}
+/** Something on record of a familiar itself: `duty_changed`, `dismissed`, `recalled`, `model_set` or `merged`. */
+export interface ResumeEvent {
+  at: number
+  kind: string
+  session_id: string | null
+  detail: Record<string, unknown>
+}
+/** What a familiar has done so far, put together from what is on record of it. */
+export interface FamiliarResume {
+  agent: {
+    id: string; name: string; lanlan_name: string | null; created_at: number
+    dismissed_at: number | null; recalled_at: number | null
+    /** The session it works in, and what that one is. */
+    session_id: string; kind: string | null; project: string | null; preset: string
+    title: string; duty: string; summary: string
+    /** Empty while it takes work; `idle` or `dismissed`. */
+    shelved: string
+  }
+  sessions: { id: string; name: string; kind: string; project: string | null; created_at: number; last_active_at: number; current: boolean }[]
+  counts: { all: number; done: number; failed: number; cancelled: number; blocked: number; under_way: number }
+  usage: { requests: number; input: number; output: number; cache_read: number; cache_write: number; tokens: number }
+  projects: { project: string | null; first_at: number; last_at: number; done: number; commissions: number; archived: boolean }[]
+  /** The newest first; `next` is passed as `before` for the page of older ones while `more` says there are some. */
+  jobs: ResumeJob[]
+  next: number | null
+  more: boolean
+  events: ResumeEvent[]
+  growth?: FamiliarGrowth
+}
+export const dismissFamiliar = (sessionId: string) =>
+  send<{ session_id: string; agent_id: string; changed: boolean; dismissed_at: number | null }>(
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/dismiss`, {},
+  )
+/** What came of setting which model one familiar is sent to. */
+export interface FamiliarModel {
+  session_id: string
+  /** The slot it is set to; null when it goes by its kind. */
+  model_set: string | null
+  was: string | null
+  /** The model it is sent to from its next start, by name; null when none is known. */
+  model: string | null
+  changed: boolean
+  /** A run of it is under way, which goes on with the model it was opened with. */
+  at_work: boolean
+}
+/** Set the slot of the model panel one familiar is sent to, whatever its kind; null has it go by its kind again. */
+export const setFamiliarModel = (sessionId: string, slot: string | null) =>
+  send<FamiliarModel>('post', `/console/familiars/${encodeURIComponent(sessionId)}/model`, { slot })
+/** Merge a member of a project into another one of it, which takes over all it did and had. */
+export const mergeFamiliar = (sessionId: string, into: string) =>
+  send<{ session_id: string; merged: string; name: string; commissions: string[] }>(
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/merge`, { into },
+  )
+/** Recall a shelved familiar: where it was, or into `project`. */
+export const recallFamiliar = (sessionId: string, project?: string) =>
+  send<FamiliarRecall>('post', `/console/familiars/${encodeURIComponent(sessionId)}/recall`, project ? { project } : {})
+/** The shelved familiars of a project, or with `project` null those that belong to none. */
+export const getLibrary = (project: string | null, offset = 0, limit?: number) => {
+  const params: Record<string, string | number> = project === null ? { loose: 'true' } : { project }
+  if (offset) params.offset = offset
+  if (limit) params.limit = limit
+  return get<Library>('/console/library', params)
+}
+export const getResume = (sessionId: string, before?: number) =>
+  get<FamiliarResume>(`/console/familiars/${encodeURIComponent(sessionId)}/resume`, before ? { before } : undefined)
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
 export const tellCommission = (commissionId: string, text: string) =>
@@ -671,7 +834,7 @@ export interface RoleModelPreset {
   valid: boolean
   /** The id of a slot, "inherit", or null for its default. */
   setting: string | null
-  default: 'agent' | 'inherit' | (string & {})
+  default: 'agent' | 'advanced' | 'inherit' | (string & {})
   can_inherit: boolean
   in_effect: RoleModelInEffect
 }
@@ -756,10 +919,149 @@ export const setPermission = (category: string, mode: PermissionMode, expectedVe
 export const getWindow = () => get<{ window: ModelWindow | null }>('/console/window')
 export const setWindow = (changes: WindowChanges) => send<{ window: ModelWindow }>('post', '/console/window', changes)
 
-// -- where things are -----------------------------------------------------------
+// -- where things are & disk space management -----------------------------------
+
+export interface DiskUsage {
+  total: number
+  used: number
+  free: number
+}
+
+export type StorageCategoryKey =
+  | 'worktrees'
+  | 'work_dirs'
+  | 'transcripts'
+  | 'space'
+  | 'dsh'
+  | 'browser_profile'
+  | 'other'
+  | (string & {})
+
+export interface StorageCategory {
+  key: StorageCategoryKey
+  bytes: number
+  bytes_whole: boolean
+  count: number
+  reclaimable_bytes: number
+  cleanable: boolean
+}
+
+export interface StorageWorktree {
+  id: string
+  kind: 'tracked' | 'orphan' | (string & {})
+  project: string | null
+  title: string
+  session_name: string
+  session_id: string | null
+  commission_id: string | null
+  state: TreeState | 'discarding' | 'orphan'
+  reason: string
+  conflicts: string[]
+  path: string
+  workdir: string
+  exists: boolean
+  bytes: number
+  bytes_whole: boolean
+  created_at: number | null
+  updated_at: number | null
+  can_clean: boolean
+  can_land: boolean
+  stale: boolean
+}
+
+export interface StorageWorkDir {
+  id: string
+  scope: 'session' | 'project' | (string & {})
+  project: string
+  session_id: string | null
+  session_name: string
+  title: string
+  session_status: string
+  path: string
+  bytes: number
+  bytes_whole: boolean
+  file_count: number
+  empty: boolean
+  last_active_at: number | null
+  in_use: boolean
+  can_clean: boolean
+  stale: boolean
+  referenced_by_project: boolean
+}
+
+export interface StorageTranscripts {
+  bytes: number
+  bytes_whole: boolean
+  sessions: number
+  expired_count: number
+  expired_bytes: number
+  outputs_count: number
+  outputs_bytes: number
+}
+
+export interface StorageSettingsValues {
+  auto_clean_work_dirs: boolean
+  work_dir_kept_days: number
+  auto_clean_worktrees: boolean
+  worktree_kept_days: number
+}
+
+export interface StorageSettings extends StorageSettingsValues {
+  transcript_kept_days: number
+  min_days: number
+  max_days: number
+  defaults: StorageSettingsValues
+}
+
+export interface StorageOverview {
+  disk: DiskUsage | null
+  total_bytes: number
+  total_whole: boolean
+  reclaimable_bytes: number
+  categories: StorageCategory[]
+  places: Place[]
+  worktrees: StorageWorktree[]
+  worktrees_more: number
+  work_dirs: StorageWorkDir[]
+  work_dirs_more: number
+  transcripts: StorageTranscripts
+  settings: StorageSettings
+}
+
+export interface WorkDirCleanResult {
+  cleaned: string[]
+  freed_bytes: number
+  failed: Array<{ id: string; code: string }>
+}
+
+export interface WorktreeCleanResult {
+  cleaned: string[]
+  deferred: string[]
+  freed_bytes: number
+  failed: Array<{ id: string; code: string }>
+}
+
+export interface TranscriptCleanResult {
+  cleaned: number
+  freed_bytes: number
+  skipped: number
+}
+
+export type StorageOpenKind = 'place' | 'work_dir' | 'worktree'
 
 export const getPlaces = () => get<{ places: Place[] }>('/console/places')
 export const openPlace = (key: string) => send<{ success: boolean }>('post', '/console/places/open', { key })
+export const getStorage = () => get<StorageOverview>('/console/storage')
+export const setStorageSettings = (changes: Partial<StorageSettingsValues>) =>
+  send<{ settings: StorageSettings }>('post', '/console/storage/settings', changes)
+export const cleanWorkDirs = (ids: string[]) =>
+  send<WorkDirCleanResult>('post', '/console/storage/work-dirs/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
+export const cleanWorktrees = (ids: string[]) =>
+  send<WorktreeCleanResult>('post', '/console/storage/worktrees/clean', { ids }, undefined, CLEAN_TIMEOUT_MS)
+export const cleanTranscripts = (mode: 'expired' | 'outputs' = 'expired') =>
+  send<TranscriptCleanResult>('post', '/console/storage/transcripts/clean', { mode }, undefined, CLEAN_TIMEOUT_MS)
+export const openStorageItem = (kind: StorageOpenKind, id: string) =>
+  send<{ success: boolean }>('post', '/console/storage/open', { kind, id })
 
 // -- the task agent space -------------------------------------------------------
 

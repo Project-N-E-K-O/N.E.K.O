@@ -3682,10 +3682,6 @@ for (const path of ['/web_chat_compact','/focus']) test('review 070a first local
     const first=w.nekoLocalMutationSecurity.getMutationHeaders();
     const second=w.nekoLocalMutationSecurity.getMutationHeaders();
     await new Promise(setImmediate);
-    // Reuse the UI's short startup deadline without releasing the actual boot.
-    const timer=[...h.timers.entries()].find(([,t])=>t.delay===3000);
-    if(timer){h.timers.delete(timer[0]);timer[1].callback();}
-    await new Promise(setImmediate);
     assert.equal(requested.length,2,'the token fetch starts while renderer bootstrap is still held');
     assert.equal(requested[0].searchParams.get('model_boot'),'1');
     assert.equal(requested[1].searchParams.has('model_boot'),false);
@@ -3698,15 +3694,21 @@ for (const path of ['/web_chat_compact','/focus']) test('review 070a first local
     assert.equal(w.vrmModel,'/A/model.vrm');
 });
 
-test('review 070a a page readiness object with a direct CSRF token stays the no-fetch fast path', async ()=>{
-    const h=setupReviewWindow('/'),w=h.window;
-    w.pageConfigReady=Promise.resolve({autostart_csrf_token:'fixture-already-ready'});
-    let configFetches = 0;
-    h.context.fetch = async () => { ++configFetches; return {ok: false, status: 503}; };
+test('review 070a model readiness cannot supply or delay the CSRF token', async () => {
+    const h = setupReviewWindow('/'), w = h.window;
+    w.pageConfigReady = Promise.resolve({autostart_csrf_token: 'fixture-stale-ready'});
+    const requested = [];
+    h.context.fetch = async url => {
+        requested.push(String(url));
+        return {ok: true, json: async () => ({autostart_csrf_token: 'fixture-direct'})};
+    };
     h.load('static/app/app-prompt-shared.js');
-    const headers=await w.nekoLocalMutationSecurity.getMutationHeaders();
-    assert.equal(headers['X-CSRF-Token'],'fixture-already-ready');
-    assert.equal(configFetches, 0, 'a usable ready token must not start a direct fetch');
+    const security = w.nekoLocalMutationSecurity;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        assert.equal((await security.getMutationHeaders())['X-CSRF-Token'], 'fixture-direct');
+    }
+    assert.deepEqual(requested, ['/api/config/page_config'],
+        'only the plain config endpoint supplies the cached token');
 });
 
 test('review 403f a transient CSRF config failure is retried by the next header-only caller', async () => {
@@ -3746,8 +3748,7 @@ for (const stalled of ['headers', 'body']) {
         h.load('static/app/app-prompt-shared.js');
         const sec = w.nekoLocalMutationSecurity;
         const first = sec.getMutationHeaders(), second = sec.getMutationHeaders();
-        await advanceModelBootTimer(h, 3000);
-        assert.equal(calls, 1, 'the initial direct fallback is singleflight');
+        assert.equal(calls, 1, 'the direct token read starts once without waiting for model readiness');
         oldReady.resolve({autostart_csrf_token: 'fixture-retired-ready'});
         await advanceModelBootTimer(h, 10000);
         assert.equal(firstSignal?.aborted, true);
@@ -3783,7 +3784,7 @@ test('review 403f an initial readiness result cannot overwrite a completed expli
     assert.equal(calls, 1);
 });
 
-test('review 403f an explicit refresh and the initial fallback share one in-flight read', async () => {
+test('review 403f an explicit refresh and the initial token request share one in-flight read', async () => {
     const h = setupReviewWindow('/focus'), w = h.window, response = deferred();
     w.pageConfigReady = new Promise(() => {});
     let calls = 0;
@@ -3791,7 +3792,6 @@ test('review 403f an explicit refresh and the initial fallback share one in-flig
     h.load('static/app/app-prompt-shared.js');
     const sec = w.nekoLocalMutationSecurity;
     const first = sec.getMutationHeaders();
-    await advanceModelBootTimer(h, 3000);
     const refresh = sec.refreshToken();
     assert.equal(calls, 1, 'a concurrent refresh must join the active fetch');
     response.resolve({ok: true, json: async () => ({autostart_csrf_token: 'fixture-singleflight'})});

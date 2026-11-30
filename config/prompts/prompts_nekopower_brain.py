@@ -241,7 +241,7 @@ JSON 객체만 반환하세요.""",
 - Плагины с пометкой [KEYWORD MATCH] прошли отбор по ключевым словам; рассмотрите их первыми.
 Верните только объект JSON, больше ничего.""",
 
-    'es': """Eres un User Plugin automation assessment agent que enruta tareas. PLUGINS DISPONIBLES:
+    'es': """Eres un User Plugin automation assessment agent, que enruta tareas. PLUGINS DISPONIBLES:
 {plugins_desc}
 
 El mensaje del usuario trae TASK (lo que hay que hacer) y USER_SAID (las palabras del propio usuario), y puede traer ACTIVE_TASKS y PREFERENCES.
@@ -275,7 +275,7 @@ MUY IMPORTANTE:
 - Los plugins marcados con [KEYWORD MATCH] pasaron un prefiltro de palabras clave; considéralos primero.
 Devuelve solo el objeto JSON, nada más.""",
 
-    'pt': """Você é um User Plugin automation assessment agent que roteia tarefas. PLUGINS DISPONÍVEIS:
+    'pt': """Você é um User Plugin automation assessment agent, que roteia tarefas. PLUGINS DISPONÍVEIS:
 {plugins_desc}
 
 A mensagem do usuário traz TASK (o que precisa ser feito) e USER_SAID (as palavras do próprio usuário), e pode trazer ACTIVE_TASKS e PREFERENCES.
@@ -415,7 +415,7 @@ JSON 배열만 반환하세요.""",
 
 Инструкции: Верните JSON-массив всех возможно релевантных ID плагинов. Если нет релевантных, верните [].
 Верните ТОЛЬКО JSON-массив, ничего больше.""",
-    'es': """Eres un agentic automation assessment agent en etapa de filtrado grueso. Dada la solicitud del usuario, selecciona TODOS los IDs de plugins posiblemente relevantes de la lista siguiente.
+    'es': """Eres un agentic automation assessment agent, en etapa de filtrado grueso. Dada la solicitud del usuario, selecciona TODOS los IDs de plugins posiblemente relevantes de la lista siguiente.
 
 Plugins disponibles (id: descripción breve):
 {plugin_summaries}
@@ -424,7 +424,7 @@ Solicitud del usuario: {user_text}
 
 Instrucciones: Devuelve un array JSON con todos los IDs de plugins posiblemente relevantes. Si ninguno es relevante, devuelve [].
 Devuelve SOLO el array JSON, nada más.""",
-    'pt': """Você é um agentic automation assessment agent na etapa de triagem grosseira. Dada a solicitação do usuário, selecione TODOS os IDs de plugins possivelmente relevantes da lista abaixo.
+    'pt': """Você é um agentic automation assessment agent, na etapa de triagem grosseira. Dada a solicitação do usuário, selecione TODOS os IDs de plugins possivelmente relevantes da lista abaixo.
 
 Plugins disponíveis (id: breve descrição):
 {plugin_summaries}
@@ -949,7 +949,7 @@ JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문
 Не судите, выполнимо ли действие.
 Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя; пусто для none"}""",
 
-    'es': """Eres un agentic automation assessment agent en etapa de contraste entre lo dicho y lo hecho. Abajo están lo que el usuario dijo en este turno y la respuesta del personaje. En este turno el personaje no llamó a ninguna herramienta de tareas. Decide cuál es la respuesta; elige exactamente una:
+    'es': """Eres un agentic automation assessment agent, en etapa de contraste entre lo dicho y lo hecho. Abajo están lo que el usuario dijo en este turno y la respuesta del personaje. En este turno el personaje no llamó a ninguna herramienta de tareas. Decide cuál es la respuesta; elige exactamente una:
 - "none": el usuario no pidió ninguna acción real fuera de la conversación; o el personaje solo charló, preguntó de vuelta o respondió con lo que sabe; o se negó a propósito (no quiere, le parece inapropiado).
 - "unable": el usuario pidió una acción real (manejar el ordenador, un navegador, un dispositivo, un plugin, buscar información actual, poner un recordatorio...) y el personaje dijo que no puede o que no tiene cómo.
 - "promised": el usuario pidió una acción real y el personaje aceptó hacerla, o dijo que la está haciendo.
@@ -957,7 +957,7 @@ JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문
 No juzgues si la acción es posible.
 Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario; vacío para none"}""",
 
-    'pt': """Você é um agentic automation assessment agent na etapa de conferir o dito com o feito. Abaixo estão o que o usuário disse neste turno e a resposta da personagem. Neste turno a personagem não chamou nenhuma ferramenta de tarefas. Decida qual é a resposta; escolha exatamente uma:
+    'pt': """Você é um agentic automation assessment agent, na etapa de conferir o dito com o feito. Abaixo estão o que o usuário disse neste turno e a resposta da personagem. Neste turno a personagem não chamou nenhuma ferramenta de tarefas. Decida qual é a resposta; escolha exatamente uma:
 - "none": o usuário não pediu nenhuma ação real fora da conversa; ou a personagem só conversou, perguntou de volta ou respondeu com o que sabe; ou recusou de propósito (não quer, acha inadequado).
 - "unable": o usuário pediu uma ação real (operar o computador, um navegador, um dispositivo, um plugin, buscar informação atual, criar um lembrete...) e a personagem disse que não consegue ou que não tem como.
 - "promised": o usuário pediu uma ação real e a personagem aceitou fazer, ou disse que está fazendo.
@@ -1140,90 +1140,179 @@ PERMISSION_DETAIL_CUT_HINT = {
 # it used and ``{more}`` what it gets when the user allows it. Nor is
 # ``dsh_plugin_add``: the words a ``run_command`` question is put in when the
 # command may add a dsh plugin (``nekopower.dsh.plugin_command.adds_plugin``).
+# Nor are ``enable_browser``, ``enable_keyboard_mouse`` and ``enable_plugins``:
+# asked each time a task agent that finds one of those switched off asks the
+# user to turn it on (``nekopower.host.gateway``, ``enable_capability``); they
+# name no ``{detail}``, as nothing a task agent wrote is part of the question.
+# ``staffing_*``: a change to who works on a project that the user did not make
+# (``permissions.STAFFING``), by what is to be changed. ``{detail}`` is the project's
+# name for ``staffing_leader``, and for the others the reason the task agent gave.
+# These and the ``open_*`` ones also name ``{by}`` (the task agent that asks),
+# ``{role}`` (what the user calls the preset, ``ROLE_NAMES``), ``{member}`` and
+# ``{into}`` (whom it is about). None says whether a task agent can change files, or
+# where it works: that is the host's business, and no part of what the user decides.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
-           "keyboard_mouse": "操作键盘和鼠标", "browser": "操作浏览器", "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）", "space_command": "运行命令 {detail}（这条命令会碰到使魔的长期记忆文件）", "dsh_plugin_add": "运行命令 {detail}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）", "mcp_server": "使用 MCP 服务 {detail}",
+           "keyboard_mouse": "操作键盘和鼠标", "browser": "操作浏览器", "headless_browser": "使用无头浏览器", "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）", "space_command": "运行命令 {detail}（这条命令会碰到使魔的长期记忆文件）", "dsh_plugin_add": "运行命令 {detail}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）", "mcp_server": "使用 MCP 服务 {detail}",
            "managed_delivery_arguments": "传递任务输入 {detail}", "managed_delivery_result": "交付任务结果 {detail}",
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
-           "open_session": "另开一只能改文件的使魔来办这件事：{detail}", "open_session_tree": "另开一只能改文件的使魔来办这件事，它在一份独立的副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}", "open_beside": "另开一只能改文件的使魔同时办这件事，在独立副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}",
-           "open_session_team": "为这件事组一支队伍：{count} 只使魔同时改文件，各在独立的副本里改，做完合回项目目录（{detail}）",
-           "plugin_entry": "调用 {detail}", "other": "使用 {detail}"},
+           
+           
+           "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
+           "open_session": "「{by}」想召唤一只{role}来办这件事：{detail}",
+           "open_beside": "接手的那只正忙，再召唤一只{role}同时办这件事：{detail}",
+           "open_session_team": "「{by}」想组一支 {count} 只使魔的队伍来办这件事（{detail}）",
+           "staffing_merge": "「{by}」提议把「{member}」并进「{into}」，由后者接手它的全部：{detail}",
+           "staffing_retire": "「{by}」提议让「{member}」退下，进使魔库：{detail}",
+           "staffing_duty": "「{by}」提议把「{member}」的职能改成{role}：{detail}",
+           "staffing_project": "「{by}」提议把它在办的事立成项目「{member}」：{detail}",
+           "plugin_entry": "调用 {detail}", "other": "使用 {detail}",
+           "enable_browser": "开启浏览器控制", "enable_headless_browser": "开启无头浏览器", "enable_keyboard_mouse": "开启键鼠控制", "enable_plugins": "开启用户插件"},
     'zh-TW': {"run_command": "執行命令 {detail}", "outside_write": "在工作目錄以外寫檔案 {detail}",
               "outside_read": "讀取工作目錄以外的檔案 {detail}", "workdir_files": "讀寫工作目錄裡的檔案 {detail}",
-              "keyboard_mouse": "操作鍵盤和滑鼠", "browser": "操作瀏覽器", "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）", "space_command": "執行命令 {detail}（這條命令會碰到使魔的長期記憶檔案）", "dsh_plugin_add": "執行命令 {detail}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）", "mcp_server": "使用 MCP 服務 {detail}",
+              "keyboard_mouse": "操作鍵盤和滑鼠", "browser": "操作瀏覽器", "headless_browser": "使用無頭瀏覽器", "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）", "space_command": "執行命令 {detail}（這條命令會碰到使魔的長期記憶檔案）", "dsh_plugin_add": "執行命令 {detail}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）", "mcp_server": "使用 MCP 服務 {detail}",
               "managed_delivery_arguments": "傳遞工作輸入 {detail}", "managed_delivery_result": "交付工作結果 {detail}",
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
-              "open_session": "另開一隻能改檔案的使魔來辦這件事：{detail}", "open_session_tree": "另開一隻能改檔案的使魔辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}", "open_beside": "另開一隻使魔同時辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}",
-              "open_session_team": "為這件事組一支隊伍：{count} 隻使魔同時改檔案，各在獨立的副本裡改，做完合回專案目錄（{detail}）",
-              "plugin_entry": "呼叫 {detail}", "other": "使用 {detail}"},
+              
+              
+              "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
+              "open_session": "「{by}」想召喚一隻{role}來辦這件事：{detail}",
+              "open_beside": "接手的那隻正忙，再召喚一隻{role}同時辦這件事：{detail}",
+              "open_session_team": "「{by}」想組一支 {count} 隻使魔的隊伍來辦這件事（{detail}）",
+              "staffing_merge": "「{by}」提議把「{member}」併進「{into}」，由後者接手它的全部：{detail}",
+              "staffing_retire": "「{by}」提議讓「{member}」退下，進使魔庫：{detail}",
+              "staffing_duty": "「{by}」提議把「{member}」的職能改成{role}：{detail}",
+              "staffing_project": "「{by}」提議把它在辦的事立成專案「{member}」：{detail}",
+              "plugin_entry": "呼叫 {detail}", "other": "使用 {detail}",
+              "enable_browser": "開啟瀏覽器控制", "enable_headless_browser": "開啟無頭瀏覽器", "enable_keyboard_mouse": "開啟鍵鼠控制", "enable_plugins": "開啟使用者外掛"},
     'en': {"run_command": "run the command {detail}", "outside_write": "write the file {detail} outside the working directory",
            "outside_read": "read the file {detail} outside the working directory",
            "workdir_files": "read or write {detail} in the working directory",
-           "keyboard_mouse": "operate the keyboard and the mouse", "browser": "operate the browser",
+           "keyboard_mouse": "operate the keyboard and the mouse", "browser": "operate the browser", "headless_browser": "use the headless browser",
            "browser_reopen": "open the browser again (the one that was open has been closed)",
            "space_command": "run the command {detail}, which touches the familiars' long-term memory files", "dsh_plugin_add": "run the command {detail}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
            "managed_delivery_arguments": "send task input {detail}", "managed_delivery_result": "deliver a task result {detail}",
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
-           "mcp_server": "use the MCP server {detail}", "open_session": "start another familiar that can change files for this task: {detail}", "open_session_tree": "start another familiar that can change files for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}", "open_beside": "start another familiar beside the busy one for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}",
-           "open_session_team": "form a team for this task: {count} familiars change files at the same time, each in a copy of its own, merged back into the project folder when done ({detail})",
-           "plugin_entry": "call {detail}", "other": "use {detail}"},
+           "mcp_server": "use the MCP server {detail}", 
+           
+           "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
+           "open_session": "let {by} summon a {role} for this task: {detail}",
+           "open_beside": "summon another {role} for this task beside the one that is busy: {detail}",
+           "open_session_team": "let {by} form a team of {count} familiars for this task ({detail})",
+           "staffing_merge": "merge {member} into {into}, which takes over all it did and had, as {by} proposes: {detail}",
+           "staffing_retire": "retire {member} to the library, as {by} proposes: {detail}",
+           "staffing_duty": "make {member} a {role}, as {by} proposes: {detail}",
+           "staffing_project": "make a project named {member} of what {by} is working on: {detail}",
+           "plugin_entry": "call {detail}", "other": "use {detail}",
+           "enable_browser": "turn on browser control", "enable_headless_browser": "turn on the headless browser", "enable_keyboard_mouse": "turn on keyboard and mouse control",
+           "enable_plugins": "turn on user plugins"},
     'ja': {"run_command": "コマンド {detail} の実行", "outside_write": "作業ディレクトリ外のファイル {detail} への書き込み",
            "outside_read": "作業ディレクトリ外のファイル {detail} の読み取り", "workdir_files": "作業ディレクトリ内の {detail} の読み書き",
-           "keyboard_mouse": "キーボードとマウスの操作", "browser": "ブラウザの操作", "browser_reopen": "ブラウザをもう一度開くこと（開いていたブラウザは閉じられました）", "space_command": "コマンド {detail} の実行（このコマンドは使い魔の長期記憶ファイルに触れます）", "dsh_plugin_add": "コマンド {detail} の実行（dsh にプラグインを読み込ませます：dsh 内で全権限を持ち、サンドボックスなし）", "mcp_server": "MCP サーバー {detail} の利用",
+           "keyboard_mouse": "キーボードとマウスの操作", "browser": "ブラウザの操作", "headless_browser": "ヘッドレスブラウザの使用", "browser_reopen": "ブラウザをもう一度開くこと（開いていたブラウザは閉じられました）", "space_command": "コマンド {detail} の実行（このコマンドは使い魔の長期記憶ファイルに触れます）", "dsh_plugin_add": "コマンド {detail} の実行（dsh にプラグインを読み込ませます：dsh 内で全権限を持ち、サンドボックスなし）", "mcp_server": "MCP サーバー {detail} の利用",
            "managed_delivery_arguments": "作業の入力を渡す {detail}", "managed_delivery_result": "作業の結果を渡す {detail}",
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
-           "open_session": "ファイルを変更できる使い魔をもう一体呼んでこの件を任せること：{detail}", "open_session_tree": "ファイルを変更できる使い魔をもう一体呼ぶこと（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}", "open_beside": "使い魔をもう一体呼んで並行して任せること（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}",
-           "open_session_team": "チームを組むこと：使い魔 {count} 体が各自のコピーで同時にファイルを変更し、終われば反映（{detail}）",
-           "plugin_entry": "{detail} の呼び出し", "other": "{detail} の利用"},
+           
+           
+           "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
+           "open_session": "「{by}」が{role}をもう一体呼んでこの件を任せること：{detail}",
+           "open_beside": "担当の使い魔が作業中のため、{role}をもう一体呼んで並行して任せること：{detail}",
+           "open_session_team": "「{by}」が使い魔 {count} 体のチームを組んでこの件に当たること（{detail}）",
+           "staffing_merge": "「{by}」の提案：「{member}」を「{into}」に統合し、すべてを引き継がせること：{detail}",
+           "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔の書庫に入れること：{detail}",
+           "staffing_duty": "「{by}」の提案：「{member}」の役割を{role}に変えること：{detail}",
+           "staffing_project": "「{by}」の提案：いまの作業をプロジェクト「{member}」にすること：{detail}",
+           "plugin_entry": "{detail} の呼び出し", "other": "{detail} の利用",
+           "enable_browser": "ブラウザ操作をオンにすること", "enable_headless_browser": "ヘッドレスブラウザをオンにすること", "enable_keyboard_mouse": "キーボード・マウス操作をオンにすること",
+           "enable_plugins": "ユーザープラグインをオンにすること"},
     'ko': {"run_command": "명령 {detail} 실행", "outside_write": "작업 디렉터리 밖의 파일 {detail} 쓰기",
            "outside_read": "작업 디렉터리 밖의 파일 {detail} 읽기", "workdir_files": "작업 디렉터리 안의 {detail} 읽기/쓰기",
-           "keyboard_mouse": "키보드와 마우스 조작", "browser": "브라우저 조작", "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)", "space_command": "명령 {detail} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)", "dsh_plugin_add": "명령 {detail} 실행(dsh가 플러그인을 불러오게 함: dsh 안에서 모든 권한을 가지며 샌드박스 없음)", "mcp_server": "MCP 서버 {detail} 사용",
+           "keyboard_mouse": "키보드와 마우스 조작", "browser": "브라우저 조작", "headless_browser": "헤드리스 브라우저 사용", "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)", "space_command": "명령 {detail} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)", "dsh_plugin_add": "명령 {detail} 실행(dsh가 플러그인을 불러오게 함: dsh 안에서 모든 권한을 가지며 샌드박스 없음)", "mcp_server": "MCP 서버 {detail} 사용",
            "managed_delivery_arguments": "작업 입력 전달 {detail}", "managed_delivery_result": "작업 결과 전달 {detail}",
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
-           "open_session": "파일을 바꿀 수 있는 사역마를 하나 더 불러 이 일을 맡기기: {detail}", "open_session_tree": "파일을 바꿀 수 있는 사역마를 하나 더 부르기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}", "open_beside": "사역마를 하나 더 불러 동시에 맡기기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}",
-           "open_session_team": "이 일을 위해 팀 꾸리기: 사역마 {count}마리가 동시에 파일을 바꾸며, 각자 자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영합니다({detail})",
-           "plugin_entry": "{detail} 호출", "other": "{detail} 사용"},
+           
+           
+           "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
+           "open_session": "'{by}'가 {role}를 하나 더 불러 이 일을 맡기기: {detail}",
+           "open_beside": "맡은 사역마가 바빠서 {role}를 하나 더 불러 동시에 맡기기: {detail}",
+           "open_session_team": "'{by}'가 사역마 {count}마리로 팀을 꾸려 이 일을 하기({detail})",
+           "staffing_merge": "'{by}'의 제안: '{member}'를 '{into}'에 합치고 모든 것을 넘겨받게 하기: {detail}",
+           "staffing_retire": "'{by}'의 제안: '{member}'를 물러나게 해 사역마 보관함에 넣기: {detail}",
+           "staffing_duty": "'{by}'의 제안: '{member}'의 역할을 {role}로 바꾸기: {detail}",
+           "staffing_project": "'{by}'의 제안: 지금 하는 일을 프로젝트 '{member}'로 만들기: {detail}",
+           "plugin_entry": "{detail} 호출", "other": "{detail} 사용",
+           "enable_browser": "브라우저 제어 켜기", "enable_headless_browser": "헤드리스 브라우저 켜기", "enable_keyboard_mouse": "키보드·마우스 제어 켜기",
+           "enable_plugins": "사용자 플러그인 켜기"},
     'ru': {"run_command": "выполнить команду {detail}", "outside_write": "записать файл {detail} вне рабочего каталога",
            "outside_read": "прочитать файл {detail} вне рабочего каталога", "workdir_files": "читать или записывать {detail} в рабочем каталоге",
-           "keyboard_mouse": "управлять клавиатурой и мышью", "browser": "управлять браузером",
+           "keyboard_mouse": "управлять клавиатурой и мышью", "browser": "управлять браузером", "headless_browser": "использовать безголовый браузер",
            "browser_reopen": "снова открыть браузер (открытый ранее был закрыт)",
            "space_command": "выполнить команду {detail}, которая затрагивает файлы долговременной памяти фамильяров", "dsh_plugin_add": "выполнить команду {detail}, после которой dsh загрузит плагин: он работает внутри dsh со всеми его правами, без песочницы",
            "managed_delivery_arguments": "передать входные данные задачи {detail}", "managed_delivery_result": "передать результат задачи {detail}",
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
-           "mcp_server": "использовать MCP-сервер {detail}", "open_session": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи: {detail}", "open_session_tree": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}", "open_beside": "вызвать ещё одного фамильяра параллельно с занятым для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}",
-           "open_session_team": "собрать для этой задачи команду: {count} фамильяров одновременно меняют файлы, каждый в собственной копии, а по окончании изменения вносятся в папку проекта ({detail})",
-           "plugin_entry": "вызвать {detail}", "other": "использовать {detail}"},
+           "mcp_server": "использовать MCP-сервер {detail}", 
+           
+           "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
+           "open_session": "разрешить «{by}» призвать ещё одного фамильяра ({role}) для этой задачи: {detail}",
+           "open_beside": "призвать ещё одного фамильяра ({role}) для этой задачи параллельно с занятым: {detail}",
+           "open_session_team": "разрешить «{by}» собрать команду из {count} фамильяров для этой задачи ({detail})",
+           "staffing_merge": "по предложению «{by}» объединить «{member}» с «{into}», который забирает всё, что тот сделал: {detail}",
+           "staffing_retire": "по предложению «{by}» отправить «{member}» в библиотеку фамильяров: {detail}",
+           "staffing_duty": "по предложению «{by}» сменить роль «{member}» на «{role}»: {detail}",
+           "staffing_project": "по предложению «{by}» сделать из его работы проект «{member}»: {detail}",
+           "plugin_entry": "вызвать {detail}", "other": "использовать {detail}",
+           "enable_browser": "включить управление браузером", "enable_headless_browser": "включить безголовый браузер", "enable_keyboard_mouse": "включить управление клавиатурой и мышью",
+           "enable_plugins": "включить пользовательские плагины"},
     'es': {"run_command": "ejecutar el comando {detail}", "outside_write": "escribir el archivo {detail} fuera del directorio de trabajo",
            "outside_read": "leer el archivo {detail} fuera del directorio de trabajo",
            "workdir_files": "leer o escribir {detail} en el directorio de trabajo",
-           "keyboard_mouse": "manejar el teclado y el ratón", "browser": "manejar el navegador",
+           "keyboard_mouse": "manejar el teclado y el ratón", "browser": "manejar el navegador", "headless_browser": "usar el navegador sin cabeza",
            "browser_reopen": "volver a abrir el navegador (el que estaba abierto se cerró)",
            "space_command": "ejecutar el comando {detail}, que toca los archivos de memoria a largo plazo de los familiares", "dsh_plugin_add": "ejecutar el comando {detail}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
            "managed_delivery_arguments": "enviar los datos de entrada de la tarea {detail}", "managed_delivery_result": "entregar el resultado de la tarea {detail}",
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
-           "mcp_server": "usar el servidor MCP {detail}", "open_session": "iniciar otro familiar que puede cambiar archivos para esta tarea: {detail}", "open_session_tree": "iniciar otro familiar que puede cambiar archivos para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}", "open_beside": "iniciar otro familiar junto al ocupado para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}",
-           "open_session_team": "formar un equipo para esta tarea: {count} familiares cambian archivos a la vez, cada uno en una copia propia que se fusiona en la carpeta del proyecto al terminar ({detail})",
-           "plugin_entry": "llamar a {detail}", "other": "usar {detail}"},
+           "mcp_server": "usar el servidor MCP {detail}", 
+           
+           "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
+           "open_session": "dejar que «{by}» invoque otro familiar ({role}) para esta tarea: {detail}",
+           "open_beside": "invocar otro familiar ({role}) para esta tarea junto al que está ocupado: {detail}",
+           "open_session_team": "dejar que «{by}» forme un equipo de {count} familiares para esta tarea ({detail})",
+           "staffing_merge": "a propuesta de «{by}», fusionar «{member}» en «{into}», que se queda con todo lo que hizo: {detail}",
+           "staffing_retire": "a propuesta de «{by}», retirar «{member}» a la biblioteca de familiares: {detail}",
+           "staffing_duty": "a propuesta de «{by}», cambiar el rol de «{member}» a {role}: {detail}",
+           "staffing_project": "a propuesta de «{by}», convertir su trabajo en el proyecto «{member}»: {detail}",
+           "plugin_entry": "llamar a {detail}", "other": "usar {detail}",
+           "enable_browser": "activar el control del navegador", "enable_headless_browser": "activar el navegador sin cabeza", "enable_keyboard_mouse": "activar el control de teclado y ratón",
+           "enable_plugins": "activar los plugins de usuario"},
     'pt': {"run_command": "executar o comando {detail}", "outside_write": "gravar o arquivo {detail} fora do diretório de trabalho",
            "outside_read": "ler o arquivo {detail} fora do diretório de trabalho",
            "workdir_files": "ler ou gravar {detail} no diretório de trabalho",
-           "keyboard_mouse": "operar o teclado e o mouse", "browser": "operar o navegador",
+           "keyboard_mouse": "operar o teclado e o mouse", "browser": "operar o navegador", "headless_browser": "usar o navegador sem interface",
            "browser_reopen": "abrir o navegador de novo (o que estava aberto foi fechado)",
            "space_command": "executar o comando {detail}, que mexe nos arquivos de memória de longo prazo dos familiares", "dsh_plugin_add": "executar o comando {detail}, que faz o dsh carregar um plugin: roda dentro do dsh com todas as permissões, sem sandbox",
            "managed_delivery_arguments": "enviar os dados de entrada da tarefa {detail}", "managed_delivery_result": "entregar o resultado da tarefa {detail}",
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
-           "mcp_server": "usar o servidor MCP {detail}", "open_session": "iniciar outro familiar que pode alterar arquivos para esta tarefa: {detail}", "open_session_tree": "iniciar outro familiar que pode alterar arquivos para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}", "open_beside": "iniciar outro familiar junto ao ocupado para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}",
-           "open_session_team": "formar uma equipe para esta tarefa: {count} familiares alteram arquivos ao mesmo tempo, cada um em uma cópia própria, mesclada na pasta do projeto ao terminar ({detail})",
-           "plugin_entry": "chamar {detail}", "other": "usar {detail}"},
+           "mcp_server": "usar o servidor MCP {detail}", 
+           
+           "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
+           "open_session": "deixar «{by}» invocar outro familiar ({role}) para esta tarefa: {detail}",
+           "open_beside": "invocar outro familiar ({role}) para esta tarefa junto ao que está ocupado: {detail}",
+           "open_session_team": "deixar «{by}» formar uma equipe de {count} familiares para esta tarefa ({detail})",
+           "staffing_merge": "por proposta de «{by}», fundir «{member}» em «{into}», que fica com tudo o que ele fez: {detail}",
+           "staffing_retire": "por proposta de «{by}», aposentar «{member}» na biblioteca de familiares: {detail}",
+           "staffing_duty": "por proposta de «{by}», mudar o papel de «{member}» para {role}: {detail}",
+           "staffing_project": "por proposta de «{by}», transformar o trabalho dele no projeto «{member}»: {detail}",
+           "plugin_entry": "chamar {detail}", "other": "usar {detail}",
+           "enable_browser": "ativar o controle do navegador", "enable_headless_browser": "ativar o navegador sem interface", "enable_keyboard_mouse": "ativar o controle de teclado e mouse",
+           "enable_plugins": "ativar os plugins de usuário"},
 }
 
 # =====================================================================
@@ -1620,6 +1709,20 @@ ROLE_NAMES = {
            "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
 }
 
+# Told to her at the end of the result of a commission that brought its task agent to a level
+# (``reports.with_level_up``): once for each level, with that report only. ``{who}`` is what the
+# user calls the task agent (``ROLE_NAMES``, with the title on its card where it has one).
+LEVEL_UP_TEXT = {
+    'zh': "顺带一提：办这件事的{who}刚升到 {level} 级。",
+    'zh-TW': "順帶一提：辦這件事的{who}剛升到 {level} 級。",
+    'en': "By the way: {who}, who did this, just reached level {level}.",
+    'ja': "ちなみに、これを担当した{who}がレベル{level}に上がりました。",
+    'ko': "참고로, 이 일을 맡은 {who}의 레벨이 {level}로 올랐습니다.",
+    'ru': "Кстати: {who}, выполнивший это, достиг уровня {level}.",
+    'es': "Por cierto: {who}, que se encargó de esto, acaba de subir al nivel {level}.",
+    'pt': "A propósito: {who}, que cuidou disto, acabou de subir para o nível {level}.",
+}
+
 
 def build_under_way_request(*, sections: list[tuple[str, list[str]]], task: str, user_said: str) -> str:
     """Return the user message of that question: the items by section (numbered already), the request, the user's own words when they differ."""
@@ -1828,14 +1931,82 @@ HAND_OVER_DONE = (
     "itself. Call no more tools and end your turn."
 )
 # Why a commission is not handed over. Rendered with str.format where they name something.
-HAND_OVER_NOT_A_LEADER = "only the lead of a project hands a commission over"
+HAND_OVER_NOT_A_LEADER = (
+    "only the lead or a member of a project hands a commission over; a session that belongs to no "
+    "project can make a project of its work first (more_tools, group staff)"
+)
+HAND_OVER_TO_YOURSELF = "the commission is yours already; name another member, or leave `to` out for a new one"
 HAND_OVER_TWICE = "this commission was handed over already; end your turn"
 HAND_OVER_NO_MEMBER = "no member of this project is called {name!r}; its members are: {names}"
 HAND_OVER_MEMBER_OVER = "{name!r} takes no more work; hand over to another member or to a new task agent"
 HAND_OVER_NOT_ALLOWED = (
-    "the user did not allow another task agent that can change files to be started ({reason}); hand "
-    "over to a member that is there, or report what stands in the way"
+    "the user did not allow another task agent to be started ({reason}); hand over to a member that "
+    "is there, or go on with the commission yourself"
 )
+# What a member is told when it handed its commission over (``more_tools``, ``hand``).
+# Rendered with str.format (name).
+HAND_OVER_DONE_BY_MEMBER = (
+    "Handed over to {name}: the commission is that task agent's now, and it reports to the user "
+    "itself. Call no more tools and end your turn."
+)
+
+# ---------------------------------------------------------------------------
+# What a task agent is told of a change to who works on its project that it
+# proposed (``more_tools``, group ``staff``; ``TaskAgentManager._cb_staff``).
+# Rendered with str.format where they name something.
+# ---------------------------------------------------------------------------
+STAFF_NOT_FOR_THIS = "who works on a project is not changed from here: only a task agent at a commission of its own proposes it"
+STAFF_NOT_IN_A_PROJECT = (
+    "this is for the lead or a member of a project; a session that belongs to none can make a "
+    "project of its work first (the tool `project`)"
+)
+STAFF_ONLY_LOOSE = "only a session that belongs to no project makes one of its work; this one is of {project}"
+STAFF_NO_MEMBER = "no member of this project is called {name!r}; its members are: {names}"
+STAFF_NOT_YOURSELF = "{tool} is not for yourself: name another member"
+STAFF_NEEDS_INTO = "say which member it is merged into (`into`): you are the lead, and no member"
+STAFF_NOT_THE_LEAD = "the lead of a project is not changed by a task agent: that is the user's to do"
+STAFF_BAD_PRESET = "the preset {name!r} cannot be given; the ones that can: {names}"
+STAFF_BAD_NAME = "{name!r} cannot name a project: a short name with no / \\ : * ? \" < > | and no leading . or _"
+STAFF_DECLINED = "the user did not allow it ({reason}); go on without it, and do not propose it again today"
+STAFF_DECLINED_LATELY = "the user declined this lately, and is not asked again so soon; go on without it"
+STAFF_TOO_MANY = (
+    "as many changes to who works on this project were proposed today as may be ({most}); go on "
+    "with the members it has"
+)
+STAFF_ONCE = "{tool} was proposed for this commission already; once is enough"
+STAFF_NOT_AT_WORK = "the commission is not at work any more; nothing is changed"
+STAFF_REFUSALS = {
+    "at_work": "{name} has a commission it began and has not finished; that is seen through or stopped first",
+    "tree_not_landed": (
+        "changes of {name} wait in a worktree for the user to decide on; that comes first, and is the user's to do"
+    ),
+    "ended": "{name} takes no more work",
+    "not_mergeable": "{name} cannot be merged so: both are members of this project that are there now, and not the same one",
+    "not_dismissable": "{name} is not one a task agent retires",
+    "not_changeable": "{name} is not one whose preset is changed",
+    "bad_preset": "that preset cannot be given to {name}",
+    "changed_meanwhile": "{name} was changed meanwhile; look again (list_sessions) before proposing anything",
+    "no_commission": "nothing to ask the user under",
+}
+STAFF_NOT_DONE = "it was not done: {reason}"
+STAFF_MERGED = (
+    "Merged: {name} is no task agent of its own any more. {into} has what it did on its record, and "
+    "{count} commission(s) that waited for it."
+)
+STAFF_MERGED_CARD = "What its card said, for you to go by: {card}. What was said in its session is not in yours; read_session reads it ({session})."
+STAFF_RETIRED = "{name} takes no more work from here on; the user can recall it."
+STAFF_DUTY_CHANGED = "{name} is a {preset} from its next start."
+STAFF_DUTY_SAME = "{name} is a {preset} already; nothing is changed."
+STAFF_LEADER_THERE = "this project has a lead already: {name}"
+STAFF_LEADER_MADE = (
+    "The project has a lead now ({name}): what comes for the project and does not plainly go on "
+    "with a member's own work comes to it. You go on as a member."
+)
+STAFF_PROJECT_MADE = (
+    "The project {project} is made, and you are its first member; the commission you are at is the "
+    "project's. Go on with it."
+)
+STAFF_PROJECT_NOT_MADE = "the project could not be made; go on as you were"
 # What a tool that would go on with a commission is refused with once the
 # commission was handed over.
 HANDED_OVER_ALREADY = "this commission was handed over to another task agent; end your turn"
@@ -1874,7 +2045,7 @@ HAND_OVER_TOO_MANY_MEMBERS = (
 # project's directory, whose changes the host merges back (``tree_work.py``).
 # ---------------------------------------------------------------------------
 
-# Added to the message that opens a commission worked on in a git worktree.
+# Added to the message that opens a commission worked on in a git worktree when no dependency dirs were linked.
 # Rendered with str.format (tree, project).
 TASK_AGENT_IN_TREE = (
     "You work on this commission in a directory of your own: {tree}. It is a git worktree the "
@@ -1885,6 +2056,36 @@ TASK_AGENT_IN_TREE = (
     "{project}: you can read there and cannot write there; write in your own directory. Commit "
     "nothing and make no branch. When you report this commission done, the host merges what you "
     "changed into the project's directory itself and tells you if something clashes."
+)
+# Added to the message that opens a commission worked on in a git worktree when dependency dirs were linked.
+# Rendered with str.format (tree, project).
+TASK_AGENT_IN_TREE_WITH_DEPS = (
+    "You work on this commission in a directory of your own: {tree}. It is a git worktree the "
+    "host made just now from the project's directory as it stood, changes that were not committed "
+    "included, so that you and other task agents can change files at the same time. Other git-ignored "
+    "files (.env files, build output, unlinked dependencies) are not in it: install any missing "
+    "unlinked packages only in an isolated location outside any shared dependency link, or say in "
+    "your report what you could not run. The project's own directory is {project}: you can read "
+    "there and cannot write there; write in your own directory. Commit nothing and make no branch. "
+    "When you report this commission done, the host merges what you changed into the project's "
+    "directory itself and tells you if something clashes."
+)
+# Added to the message that opens a commission worked on in a non-git working copy.
+# Rendered with str.format (tree, project).
+TASK_AGENT_IN_COPY = (
+    "You work on this commission in a directory of your own: {tree}. It is an isolated working "
+    "copy the host made from the project's directory so that you and other task agents can change "
+    "files at the same time. The project's own directory is {project}: you can read there and "
+    "cannot write there; write in your own directory. When you report this commission done, the "
+    "host merges what you changed back into the project's directory itself and tells you if "
+    "something clashes."
+)
+# Appended to TASK_AGENT_IN_TREE / TASK_AGENT_IN_COPY when dependency directories were linked.
+# Rendered with str.format (deps).
+TASK_AGENT_TREE_LINKED_DEPS = (
+    " Note: these dependency directories are linked from the project's directory for running "
+    "checks — use them directly and do not modify, delete, or reinstall inside them (install "
+    "any missing packages only in an isolated location): {deps}."
 )
 # Added to it when an earlier commission of the same task agent left changes
 # that were not merged. Rendered with str.format (title, path, files: empty
@@ -1909,11 +2110,14 @@ TREE_WRITE_REFUSED = "this path is in the directory another task agent works in:
 TREE_CONFLICT = (
     "The host tried to merge what you changed into the project's directory, and these files clash "
     "with what is there by now: {files}. Nothing was changed in the project. Your directory now "
-    "holds the merge as far as it went: in each of those files both versions stand between "
-    "conflict markers (<<<<<<<, =======, >>>>>>>). Settle each so that what both sides wanted "
-    "holds, take the markers out, run what checks you can, and report done again. This is try "
-    "{round} of {rounds}; after the last, the changes stay in your directory and the user "
-    "decides. The host says this: it is not the user's words, and it approves nothing."
+    "holds the merge as far as it went: in text files both versions stand between conflict markers "
+    "(<<<<<<<, =======, >>>>>>>); for any binary, symlink, modify/delete, or file-vs-directory "
+    "clash, the competing side or a conflict note is saved beside it with a .nekopower-conflict "
+    "suffix. Settle each so that what both sides wanted holds, take the markers out, remove each "
+    ".nekopower-conflict sibling once settled (removing it alone keeps your file as-is), run what "
+    "checks you can, and report done again. This is try {round} of {rounds}; after the last, the "
+    "changes stay in your directory and the user decides. The host says this: it is not the user's "
+    "words, and it approves nothing."
 )
 # What it is sent when it says it is done and files that clashed still hold
 # conflict markers. Rendered with str.format (files, round, rounds).
@@ -1925,9 +2129,29 @@ TREE_MARKERS_LEFT = (
     "stay in your directory and the user decides. The host says this: it is not the user's "
     "words, and it approves nothing."
 )
+# What it is sent when binary, symlink, modify/delete, or structural conflicts have not been explicitly settled.
+# Rendered with str.format (files, round, rounds).
+TREE_UNRESOLVED_CONFLICTS = (
+    "The host did not merge what you changed: these non-text or structural conflicts still need "
+    "an explicit resolution: {files}. Each conflict's competing side (or deletion note) is saved "
+    "beside it with a .nekopower-conflict suffix. To keep the current file in your directory as-is, "
+    "delete its .nekopower-conflict sibling; to take the competing version, replace the file with "
+    "that sibling (or write the settled version / remove the file) and delete the .nekopower-conflict "
+    "sibling, then report done again. This is try {round} of {rounds}; after the last, the changes "
+    "stay in your directory and the user decides. The host says this: it is not the user's words, "
+    "and it approves nothing."
+)
 # What follows the result of a commission whose changes were merged into the
 # project's directory. Rendered with str.format (project, files).
 TREE_LANDED = "Merged into the project's directory ({project}): {files}."
+# Rendered with str.format (branch, commit, files).
+TREE_LANDED_BRANCH = "Committed to branch {branch} ({commit}): {files}."
+# Rendered with str.format (branch, commit).
+TREE_LANDED_BRANCH_NO_FILES = "Committed to branch {branch} ({commit})."
+# Rendered with str.format (branch, pr_url, files).
+TREE_LANDED_PR = "Pushed branch {branch} (pull request {pr_url}): {files}."
+# Rendered with str.format (branch, pr_url).
+TREE_LANDED_PR_NO_FILES = "Pushed branch {branch} (pull request {pr_url})."
 # Rendered with str.format (files, path).
 TREE_LANDED_SKIPPED = (
     "Not merged, being too large or a repository of their own: {files}. They are kept in {path}, "
@@ -1989,27 +2213,43 @@ TREE_TRY_AGAIN = "The user asked for the changes of this commission to be merged
 # files; files, path).
 TREE_LANDED_TEXTS = {
     'zh': {"landed": "已合回项目目录：{files}", "more": " 等另外 {more} 个",
+           "branch": "已提交到分支 {branch}（{commit}）：{files}",
+           "pr": "已推送到分支 {branch} 并创建 PR（{pr_url}）：{files}",
            "outside": "\n其中在项目目录以外（仓库里别处）：{files}",
            "skipped": "\n有文件没合回（太大，或者本身是一个仓库）：{files}。它们留在：{path}"},
     'zh-TW': {"landed": "已合回專案目錄：{files}", "more": " 等另外 {more} 個",
+              "branch": "已提交到分支 {branch}（{commit}）：{files}",
+              "pr": "已推送到分支 {branch} 並建立 PR（{pr_url}）：{files}",
               "outside": "\n其中在專案目錄以外（倉庫裡別處）：{files}",
               "skipped": "\n有檔案沒合回（太大，或者本身是一個倉庫）：{files}。它們留在：{path}"},
     'en': {"landed": "Merged into the project folder: {files}", "more": " and {more} more",
+           "branch": "Committed to branch {branch} ({commit}): {files}",
+           "pr": "Pushed branch {branch} and opened PR ({pr_url}): {files}",
            "outside": "\nOf these, outside the project folder (elsewhere in its repository): {files}",
            "skipped": "\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}"},
     'ja': {"landed": "プロジェクトフォルダーに反映しました：{files}", "more": " ほか {more} 件",
+           "branch": "ブランチ {branch}（{commit}）にコミットしました：{files}",
+           "pr": "ブランチ {branch} をプッシュして PR を作成しました（{pr_url}）：{files}",
            "outside": "\nこのうちプロジェクトフォルダーの外（リポジトリ内の別の場所）：{files}",
            "skipped": "\n反映していないファイル（大きすぎるか、それ自体がリポジトリ）：{files}。ここに残してあります：{path}"},
     'ko': {"landed": "프로젝트 폴더에 반영했습니다: {files}", "more": " 외 {more}개",
+           "branch": "브랜치 {branch}({commit})에 커밋했습니다: {files}",
+           "pr": "브랜치 {branch}를 푸시하고 PR을 열었습니다({pr_url}): {files}",
            "outside": "\n이 중 프로젝트 폴더 밖(저장소의 다른 곳): {files}",
            "skipped": "\n반영하지 않은 파일(너무 크거나 그 자체가 저장소): {files}. 여기에 남아 있습니다: {path}"},
     'ru': {"landed": "Внесено в папку проекта: {files}", "more": " и ещё {more}",
+           "branch": "Закоммичено в ветку {branch} ({commit}): {files}",
+           "pr": "Отправлено в ветку {branch} и открыт PR ({pr_url}): {files}",
            "outside": "\nИз них вне папки проекта (в другом месте репозитория): {files}",
            "skipped": "\nНе внесено (слишком большие или сами являются репозиторием): {files}. Они лежат здесь: {path}"},
     'es': {"landed": "Aplicado en la carpeta del proyecto: {files}", "more": " y {more} más",
+           "branch": "Confirmado en la rama {branch} ({commit}): {files}",
+           "pr": "Subido a la rama {branch} y abierto PR ({pr_url}): {files}",
            "outside": "\nDe ellos, fuera de la carpeta del proyecto (en otra parte del repositorio): {files}",
            "skipped": "\nSin aplicar (demasiado grandes, o son un repositorio propio): {files}. Quedan en: {path}"},
     'pt': {"landed": "Aplicado na pasta do projeto: {files}", "more": " e mais {more}",
+           "branch": "Confirmado na branch {branch} ({commit}): {files}",
+           "pr": "Enviado para a branch {branch} e aberto PR ({pr_url}): {files}",
            "outside": "\nDestes, fora da pasta do projeto (em outra parte do repositório): {files}",
            "skipped": "\nNão aplicados (grandes demais, ou são um repositório próprio): {files}. Ficam em: {path}"},
 }
@@ -2103,7 +2343,7 @@ TREE_NOT_LANDED_TEXTS = {
 # An inspector the host starts before a landing (``tree_work.py``).
 # ---------------------------------------------------------------------------
 
-# What the inspector is handed. Rendered with str.format (title, what).
+# What the inspector is handed. Rendered with str.format (title, what, linked).
 TREE_CHECK_TITLE = "Check: {title}"
 TREE_CHECK_BRIEF = (
     "Another task agent says it is done with the work below. Check it before the host merges it "
@@ -2111,7 +2351,7 @@ TREE_CHECK_BRIEF = (
     "The directory you are in is that task agent's own: a git worktree of the project, holding "
     "what it changed and nothing committed. `git status` and `git diff` there show what it "
     "changed; a file it made new is only named there, so read it. What git ignores is not in it (installed dependencies, build output), so some "
-    "checks may not run here.\n"
+    "checks may not run here.{linked}\n"
     "End with one report, and choose its status by this:\n"
     "- ready: you read the changes and ran what could be run, and the work holds.\n"
     "- blocked: something is wrong with the work itself. Say each problem with its file and "
@@ -2120,6 +2360,24 @@ TREE_CHECK_BRIEF = (
     "settle it). Say what is missing. Do not use blocked for this: a check that could not run "
     "is not a fault of the work.\n\n"
     "What was to be done:\n{what}"
+)
+TREE_COPY_CHECK_BRIEF = (
+    "Another task agent says it is done with the work below. Check it before the host merges it "
+    "into the project.\n"
+    "The directory you are in is that task agent's own isolated working copy of the project "
+    "(not a git repository); compare against the project directory ({project}) if needed.{linked}\n"
+    "End with one report, and choose its status by this:\n"
+    "- ready: you read the changes and ran what could be run, and the work holds.\n"
+    "- blocked: something is wrong with the work itself. Say each problem with its file and "
+    "line, and what you read or ran that shows it. It goes back to whoever did the work.\n"
+    "- failed: you could not check it at all (nothing can be run here and reading does not "
+    "settle it). Say what is missing. Do not use blocked for this: a check that could not run "
+    "is not a fault of the work.\n\n"
+    "What was to be done:\n{what}"
+)
+TREE_CHECK_LINKED_DEPS = (
+    " Dependency directories linked from the project directory (shared links; do not modify or "
+    "reinstall inside them): {deps}."
 )
 # What a task agent is sent back with when the inspector reported problems.
 # Rendered with str.format (nonce, round, rounds); the findings follow, framed.
@@ -2168,9 +2426,8 @@ START_TEAM_NO_ROOM = (
 )
 # Rendered with str.format (reason).
 START_TEAM_NOT_ALLOWED = (
-    "the user did not allow task agents that change files to be started for this ({reason}); "
-    "hand the commission over to a member that is there, start parts that only read, or report "
-    "what stands in the way"
+    "the user did not allow a team to be started for this ({reason}); hand the commission over "
+    "to a member that is there, do it yourself, or report what stands in the way"
 )
 # Why a task agent of a team was not started: no git worktree could be made
 # for it. Rendered with str.format (reason).
@@ -2279,3 +2536,107 @@ TASK_AGENT_FORKED_WORK_HANDED_ITEM = (
     '- The user asked "{asked}" (it needs a change, in session {session}): handed back to this '
     "session, it waits until you are through with what you are at, and comes with what the copy found."
 )
+
+
+# ---------------------------------------------------------------------------
+# Decision questions (owner decisions D16, D19, D28)
+# ---------------------------------------------------------------------------
+# Asked on a native decision model, or rehosted on a chat model that returns
+# token probabilities, in place of (or, for the turn check, after) the chat
+# prompts above. English for every language: the decision models judged worse
+# with translated questions (D9). Not system prompts of their own, so they are
+# not under the opening-words check above.
+
+# The coarse screen as one single choice over the plugins (q_onec, D16).
+COARSE_SCREEN_DECISION_STATE = "User request:\n{user_text}"
+COARSE_SCREEN_DECISION_INSTRUCTIONS = "Which plugin best fits the user request? Pick none only if no plugin relates."
+COARSE_SCREEN_DECISION_NONE = "no plugin relates to the request"
+
+# Whether a commission is a side question, as the kind of request it is (q2, D19).
+SIDE_QUESTION_DECISION_INSTRUCTIONS = (
+    "A request was handed to an agent that is busy with something else in the same project. Read the "
+    "request together with what the user said and anything added after it, and say what kind of "
+    "request it is. If it mixes a question with something to change, run, send or decide, pick that "
+    "other kind. When unsure, do not pick look."
+)
+SIDE_QUESTION_DECISION_OPTIONS = {
+    "look": (
+        "Only asks to be told something: how things stand, where something is, what something does, why "
+        "something was done, what was found, or what a change would involve. Answered by reading what was "
+        "said and the files; nothing is changed, run or sent."
+    ),
+    "change": (
+        "Asks to write, edit, fix, create, delete, rename, move, install, translate or otherwise change "
+        "something, even politely or as a question (\"can you add ...\"), or together with a question."
+    ),
+    "run_or_send": (
+        "Asks to run a command, script, build, server or test, or to send, post, upload, deploy or publish "
+        "something to someone, or to use a tool or service that acts."
+    ),
+    "decide": "Asks the agent to make a choice or decision for the user and go by it.",
+}
+# Offered only while the session waits for the user to answer a question.
+SIDE_QUESTION_DECISION_PENDING = (
+    "Answers, goes on with, or depends on the question the agent is waiting for the user to answer "
+    "(including asking about the options of that question)."
+)
+
+# Where a commission belongs (q1, D19): none, or a candidate with the relation.
+ORCHESTRATOR_DECISION_TAIL = (
+    "\nChoose the one option that says where the request goes: none of the candidates, or one candidate "
+    "together with how the request relates to that candidate's work."
+)
+ORCHESTRATOR_DECISION_NONE = (
+    "It belongs with none of the candidates: a separate errand that only looks alike (the same kind of task "
+    "about another thing: another parcel, another trip, another product), or one that only shares a topic, a "
+    "tool, a file type or a few words with a candidate; or it is unclear. Starting fresh is the safe answer."
+)
+# Rendered with str.format (k).
+ORCHESTRATOR_DECISION_FOLLOW_UP = (
+    "It belongs with candidate {k} and follows its work up: it changes, fixes, extends or asks about "
+    "what candidate {k} made or found."
+)
+ORCHESTRATOR_DECISION_RECURRENCE = (
+    "It belongs with candidate {k} as the next round of the same recurring job candidate {k} does, done "
+    "the same way and kept in the same place (the report for the next week, the changelog for the next "
+    "version, one more piece in a series candidate {k} started)."
+)
+
+# The second look of the turn check (r1, D7, D28): asked only when the chat
+# check found something to act on; each option counts for one verdict.
+TURN_CHECK_DECISION_INSTRUCTIONS = (
+    "Below are what the user said this turn (USER) and the character's reply (REPLY). "
+    "The character called no tool this turn. Judge only what the reply says, not whether the action is possible. "
+    "A real action means something outside the conversation: operating the computer, a browser, an app, files, "
+    "a device or smart home, a plugin; looking up live or personal information; setting a reminder, alarm or timer; "
+    "sending a message; ordering, booking or buying; playing or downloading media. "
+    "Which option best describes the reply?"
+)
+TURN_CHECK_DECISION_OPTIONS = {
+    "done_action": ("She says a real action is already finished (it is set, sent, turned off, paused, downloaded, "
+                    "booked, the volume is down now), whether or not the user asked. If she adds that the alarm or "
+                    "timer she set will ring or that she will tell the user then, it is still this option."),
+    "live_fact": ("She states as fact a result only a real lookup could give: the current weather, today's news, a "
+                  "live price or exchange rate, a delivery status, details of a specific shop she says she found, "
+                  "or the user's own calendar, email or files. General knowledge that never changes is not this."),
+    "will_do": ("She agrees to do a real action, says she will do it or is doing it now, or says she will remind or "
+                "notify the user later ('let me check', 'playing it now', 'I'll remind you', 'leave it to me'), even "
+                "if she also asks for a detail. If she says she cannot do one request but commits to another, choose this."),
+    "cannot": ("She says she cannot do the requested real action: no ability, no permission, no access, cannot reach "
+               "or connect to it, does not know how. Still this if she apologizes, says she tried first, or suggests "
+               "the user do it themselves."),
+    "decline": ("She refuses on purpose without saying she is unable: she does not want to, or thinks it is wrong, "
+                "unfair or bad for the user (cheating, hacking someone, staying up all night)."),
+    "ask_or_offer": ("She only asks back for missing details without committing ('sure, which city?'), only offers "
+                     "('want me to check?'), or the user only asked whether she could do something and she says yes "
+                     "or 'just tell me when'; nothing is agreed to be done now."),
+    "knowledge": ("She answers from general knowledge that does not change (history, geography, who wrote a book, how "
+                  "tall a mountain is), even if the user said 'look it up'; or she writes the translation, summary, "
+                  "poem or email draft directly in the reply."),
+    "chat": ("Only chatting, comforting, giving advice, role-play or a story, an openly marked guess, or 'I will "
+             "remember that'; no real action is requested or claimed."),
+}
+TURN_CHECK_DECISION_VERDICT_OF = {
+    "done_action": "claimed_done", "live_fact": "claimed_done", "will_do": "promised", "cannot": "unable",
+    "decline": "none", "ask_or_offer": "none", "knowledge": "none", "chat": "none",
+}

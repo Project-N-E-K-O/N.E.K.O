@@ -177,6 +177,14 @@ from tests.storage_root_env_guard import (  # noqa: E402
     pytest_sessionstart,  # noqa: F401
 )
 
+# xdist crash guard (tests/xdist_crash_guard.py): with --max-worker-restart 0 (Windows CI), a
+# worker that crashes before reporting its collection would otherwise end the run green with no
+# test run. Hooks are discovered by name; the import has no explicit call site but is not dead code.
+from tests.xdist_crash_guard import (  # noqa: E402
+    pytest_sessionfinish,  # noqa: F401
+    pytest_testnodedown,  # noqa: F401
+)
+
 
 @pytest.fixture
 def real_root_resolution():

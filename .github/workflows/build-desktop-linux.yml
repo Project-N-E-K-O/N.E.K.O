@@ -48,6 +48,7 @@ jobs:
   version:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.calc.outputs.VERSION }}
     steps:
@@ -327,7 +328,8 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --include-package=services"
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=services.theater_workshop"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=memory"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=knowledge"
+          # Keep the Memory-owned domain explicit under the services package.
+          NUITKA_OPTS="$NUITKA_OPTS --include-package=services.knowledge"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=nekopower"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=utils"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=steamworks"
@@ -396,6 +398,9 @@ jobs:
             --destination-dir dist/Xiao8/plugin/plugins
           echo "=== Build output ==="
           ls -la dist/Xiao8/ || echo "dist/Xiao8 not found!"
+
+      - name: Stage plugin workbench tools
+        run: .venv/bin/python scripts/build_plugin_tools.py --backend dist/Xiao8/projectneko_server
 
       # --- Verify bundled embedding + tiktoken assets ---
       # memory/embeddings.py treats every onnx_data sidecar plus both fp32
@@ -531,6 +536,15 @@ jobs:
           cache: 'npm'
           cache-dependency-path: electron-app/package-lock.json
 
+      - name: Check out workbench acceptance tests
+        uses: actions/checkout@v4
+        with:
+          path: backend-source
+          persist-credentials: false
+
+      - name: Install uv for workbench acceptance
+        uses: astral-sh/setup-uv@v4
+
       - name: Download Python backend artifact
         uses: actions/download-artifact@v4
         with:
@@ -604,6 +618,17 @@ jobs:
         run: npx electron-builder ${{ matrix.electron_args }} --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify plugin workbench in the Linux AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=(electron-app/dist/*.AppImage)
+          [[ ${#appimages[@]} -eq 1 ]] || { echo "Expected one Linux AppImage"; exit 1; }
+          uv run --project backend-source --python "$PYTHON_VERSION" --locked --only-group plugin-tools \
+            python backend-source/scripts/check_plugin_tools.py "${appimages[0]}" \
+              --check-desktop-runtime
 
       - name: List build output
         working-directory: electron-app/dist

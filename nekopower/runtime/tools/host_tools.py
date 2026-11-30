@@ -59,22 +59,57 @@ def _host_note(reply: dict[str, Any]) -> str:
     return f" {message}" if isinstance(message, str) and message.strip() else ""
 
 
-def render_answers(reply: dict[str, Any]) -> str:
-    """Render the host's answers as the compact JSON the model receives."""
+def render_answers(
+    reply: dict[str, Any],
+    *,
+    choice_question_ids: frozenset[str] | None = None,
+) -> str:
+    """Render the host's answers as compact JSON plus optional safety guidance."""
+    from config.prompts import prompts_nekopower as texts
+    from nekopower.runtime.prompt import wrap_system_reminder
+
+    if reply.get("cancelled") is True:
+        return texts.ASK_USER_NO_ANSWER_TEXT
+
     answers = []
+    has_any_answer = False
+    has_custom_on_choice = False
     for item in reply.get("answers") or []:
         if not isinstance(item, dict):
             continue
+        qid = str(item.get("id", ""))
         selected = item.get("selected")
+        selected_list = [str(label) for label in selected] if isinstance(selected, list) else []
         entry: dict[str, Any] = {
-            "id": str(item.get("id", "")),
-            "selected": [str(label) for label in selected] if isinstance(selected, list) else [],
+            "id": qid,
+            "selected": selected_list,
         }
         custom = item.get("custom")
         if isinstance(custom, str) and custom:
             entry["custom"] = custom
+            has_any_answer = True
+            if choice_question_ids is not None and qid in choice_question_ids:
+                has_custom_on_choice = True
+        if selected_list:
+            has_any_answer = True
         answers.append(entry)
-    return _compact({"answers": answers})
+
+    replied_in_chat = bool(reply.get("replied_in_chat"))
+    if not has_any_answer and not replied_in_chat:
+        return texts.ASK_USER_NO_ANSWER_TEXT
+
+    payload: dict[str, Any] = {"answers": answers}
+    if replied_in_chat:
+        payload["replied_in_chat"] = True
+    rendered = _compact(payload)
+    reminders: list[str] = []
+    if replied_in_chat:
+        reminders.append(texts.ASK_USER_REPLIED_IN_CHAT_GUIDANCE)
+    elif has_custom_on_choice:
+        reminders.append(texts.ASK_USER_CUSTOM_ANSWER_GUIDANCE)
+    if reminders:
+        rendered = f"{rendered}\n\n{wrap_system_reminder(' '.join(reminders))}"
+    return rendered
 
 
 def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:
@@ -89,11 +124,70 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
     if "ask_user" in capabilities:
 
         async def ask_user_question(args: dict[str, Any], call: ToolCallInfo) -> str:
-            questions = list(args["questions"])
+            from config.nekopower_settings import ASK_OPTION_PREVIEW_MAX_TOKENS
+            from utils.tokenize import count_tokens, truncate_to_tokens
+
+            questions = [dict(q) if isinstance(q, dict) else q for q in args["questions"]]
             if not questions:
                 raise ToolError("questions must contain at least one question")
-            reply = await ask_host("ask_user", {"questions": questions}, call)
-            return render_answers(reply)
+            seen_ids: set[str] = set()
+            seen_texts: set[str] = set()
+            choice_question_ids: set[str] = set()
+            for idx, item in enumerate(questions):
+                if not isinstance(item, dict):
+                    raise ToolError(f"questions[{idx}] must be an object")
+                qid = str(item.get("id") or "").strip()
+                qtext = str(item.get("question") or "").strip()
+                if not qid:
+                    raise ToolError(f"questions[{idx}].id must be a non-empty string")
+                if not qtext:
+                    raise ToolError(f'question "{qid}" must have non-empty question text')
+                if qid in seen_ids:
+                    raise ToolError(f'duplicate question id "{qid}"')
+                seen_ids.add(qid)
+                norm_q = qtext.casefold()
+                if norm_q in seen_texts:
+                    raise ToolError(f'duplicate question text in "{qid}"')
+                seen_texts.add(norm_q)
+                options = item.get("options")
+                if options is not None:
+                    if not isinstance(options, list) or len(options) < 1:
+                        raise ToolError(
+                            f'question "{qid}" options must contain at least 1 choice when provided'
+                        )
+                    choice_question_ids.add(qid)
+                    seen_labels: set[str] = set()
+                    normalized_options: list[dict[str, Any]] = []
+                    for opt_idx, opt in enumerate(options):
+                        if not isinstance(opt, dict):
+                            raise ToolError(f'question "{qid}" options[{opt_idx}] must be an object')
+                        label = str(opt.get("label") or "").strip()
+                        if not label:
+                            raise ToolError(f'question "{qid}" options[{opt_idx}].label must be non-empty')
+                        norm_label = label.casefold()
+                        if norm_label in seen_labels:
+                            raise ToolError(f'question "{qid}" has duplicate option label "{label}"')
+                        seen_labels.add(norm_label)
+                        norm_opt = dict(opt)
+                        preview = norm_opt.get("preview")
+                        if preview is not None:
+                            preview_text = str(preview)
+                            if count_tokens(preview_text) > ASK_OPTION_PREVIEW_MAX_TOKENS:
+                                norm_opt["preview"] = truncate_to_tokens(
+                                    preview_text, ASK_OPTION_PREVIEW_MAX_TOKENS
+                                )
+                            else:
+                                norm_opt["preview"] = preview_text
+                        normalized_options.append(norm_opt)
+                    item["options"] = normalized_options
+            active_jobs = len(ctx.jobs.running()) + (
+                len(ctx.monitors.active_monitors()) if ctx.monitors is not None else 0
+            )
+            ask_payload: dict[str, Any] = {"questions": questions}
+            if active_jobs > 0:
+                ask_payload["active_jobs"] = active_jobs
+            reply = await ask_host("ask_user", ask_payload, call)
+            return render_answers(reply, choice_question_ids=frozenset(choice_question_ids))
 
         tools.append(define_tool(schemas["ask_user_question"], ask_user_question))
 
@@ -104,6 +198,26 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             summary = str(args["summary"]).strip()
             if not summary:
                 raise ToolError("summary must be a non-empty string")
+            # MULTI-12: when a terminal ready/blocked report is attempted while an
+            # active goal exists, run the independent zero-tool stop evaluator first.
+            goal = ctx.goals.current if ctx.goals is not None else None
+            if (
+                status in ("ready", "blocked")
+                and goal is not None
+                and goal.phase == "active"
+                and "goal_evaluate" in capabilities
+            ):
+                from nekopower.runtime.tools.goal import evaluate_goal_stop
+
+                feedback = await evaluate_goal_stop(
+                    ctx,
+                    goal,
+                    proposed_action="complete" if status == "ready" else "blocked",
+                    proposed_reason=summary,
+                    call=call,
+                )
+                if feedback is not None:
+                    return text_result(feedback, terminate=None)
             payload = {
                 "status": status,
                 "summary": summary,
@@ -135,14 +249,31 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
     if "note_lesson" in capabilities:
 
         async def note_lesson(args: dict[str, Any], call: ToolCallInfo) -> str:
-            title = str(args["title"]).strip()
-            content = str(args["content"]).strip()
-            if not title or not content:
-                raise ToolError("title and content must be non-empty strings")
-            payload = {
+            title = str(args.get("title") or "").strip()
+            content = str(args.get("content") or "").strip()
+            category = str(args["category"])
+            forget = bool(args.get("forget"))
+            raw_supersedes = args.get("supersedes")
+            if isinstance(raw_supersedes, list):
+                supersedes: Any = [str(item).strip() for item in raw_supersedes if str(item).strip()]
+            elif isinstance(raw_supersedes, str) and raw_supersedes.strip():
+                supersedes = raw_supersedes.strip()
+            else:
+                supersedes = None
+            if category == "feedback" and (forget or supersedes):
+                raise ToolError("forget and supersedes are not supported for category='feedback'")
+            if forget and content:
+                raise ToolError(
+                    "omit content when forget=true; to replace an entry with corrected content, use supersedes without forget"
+                )
+            if not title or (not content and not forget):
+                raise ToolError(
+                    "title and content must be non-empty strings (content may be omitted only when forget=true)"
+                )
+            payload: dict[str, Any] = {
                 "title": title,
                 "content": content,
-                "category": str(args["category"]),
+                "category": category,
                 "scope": str(args.get("scope", "project")),
                 # How it is known (required: a call without it is turned
                 # down before it gets here), and the files that show it.
@@ -151,10 +282,30 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 "confidence": str(args["confidence"]),
                 "evidence": [str(path) for path in args.get("evidence") or [] if str(path).strip()],
             }
+            if supersedes:
+                payload["supersedes"] = supersedes
+            if forget:
+                payload["forget"] = True
             reply = await ask_host("note_lesson", payload, call)
             return f"lesson submitted.{_host_note(reply)}"
 
-        tools.append(define_tool(schemas["note_lesson"], note_lesson))
+        from config.prompts.prompts_nekopower_space import (
+            NOTE_LESSON_FORGET_PARAMETER,
+            NOTE_LESSON_SUPERSEDES_PARAMETER,
+        )
+
+        note_schema = schemas["note_lesson"]
+        note_params = dict(note_schema["parameters"])
+        note_params["properties"] = {
+            **note_params["properties"],
+            "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+            "forget": NOTE_LESSON_FORGET_PARAMETER,
+        }
+        note_params["required"] = [
+            field for field in note_params.get("required", ()) if field != "content"
+        ]
+        note_schema = {**note_schema, "parameters": note_params}
+        tools.append(define_tool(note_schema, note_lesson))
 
     if offers_subagents(capabilities):
 
@@ -170,7 +321,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             prompt = str(args["prompt"])
             if not prompt.strip():
                 raise ToolError("prompt must be a non-empty string")
-            payload = {
+            payload: dict[str, Any] = {
                 "description": str(args["description"]),
                 "prompt": prompt,
                 "name": name,
@@ -179,6 +330,11 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             if args.get("preset"):
                 # Which preset it is started with; the host knows which there are.
                 payload["preset"] = str(args["preset"]).strip()
+            if args.get("fork") is True:
+                payload["fork"] = True
+                payload["tool_call_id"] = call.id
+            if ctx.plan is not None and ctx.plan.active:
+                payload["plan_active"] = True
             reply = await ask_host("subagent_start", payload, call)
             started = reply.get("name")
             if not isinstance(started, str) or not started:
@@ -211,7 +367,12 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             agent = str(args["agent"])
             if not agent.strip():
                 raise ToolError("agent must be a non-empty string")
-            await ask_host("subagent_interrupt", {"agent": agent}, call)
+            payload: dict[str, Any] = {"agent": agent}
+            if args.get("graceful") is True:
+                payload["graceful"] = True
+            await ask_host("subagent_interrupt", payload, call)
+            if payload.get("graceful"):
+                return f"graceful wrap-up requested for agent {agent}"
             return f"interrupt requested for agent {agent}"
 
         async def wait_agent(args: dict[str, Any], call: ToolCallInfo) -> str:
@@ -347,4 +508,55 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
 
         tools.append(define_tool(schemas["start_team"], start_team))
 
+    groups = on_demand_groups(capabilities)
+    if groups and "more_tools" in schemas:
+
+        async def more_tools(args: dict[str, Any], call: ToolCallInfo) -> str:
+            wanted = str(args.get("tool") or "").strip()
+            if not wanted:
+                group = str(args.get("group") or "").strip()
+                if group not in groups:
+                    raise ToolError(f"no group {group!r}; the groups are: {', '.join(groups)}")
+                return group_text(group, groups[group])
+            owner = next((name for name, group in groups.items() if wanted in group["tools"]), None)
+            if owner is None:
+                raise ToolError(
+                    f"no tool {wanted!r}; call with `group` alone to read a group's tools ({', '.join(groups)})"
+                )
+            given = args.get("arguments")
+            if given is None:
+                given = {}
+            if not isinstance(given, dict):
+                raise ToolError("arguments must be an object")
+            schema = groups[owner]["tools"][wanted]
+            missing = [
+                name
+                for name in schema["parameters"].get("required", [])
+                if not str(given.get(name) if given.get(name) is not None else "").strip()
+            ]
+            if missing:
+                raise ToolError(f"{wanted} needs {', '.join(missing)}.\n{tool_text(wanted, schema)}")
+            return said(await ask_host(owner, {"tool": wanted, "arguments": dict(given)}, call), "message")
+
+        tools.append(define_tool(schemas["more_tools"], more_tools))
+
     return tools
+
+
+def on_demand_groups(capabilities: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Return the groups of ``more_tools`` a host with ``capabilities`` carries out, by name."""
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    return {name: group for name, group in ON_DEMAND_GROUPS.items() if name in capabilities}
+
+
+def tool_text(name: str, schema: dict[str, Any]) -> str:
+    """Return one tool of a group as a model reads it: what it does, and what it takes."""
+    return f"{name}: {schema['description']}\n  arguments: {_compact(schema['parameters'])}"
+
+
+def group_text(name: str, group: dict[str, Any]) -> str:
+    """Return a group of ``more_tools`` as a model reads it when it asks for it: what is said of it, then its tools."""
+    lines = [f"Group {name}. {group['guidance']}", "Call one with `tool` and `arguments`:"]
+    lines.extend(tool_text(tool, schema) for tool, schema in group["tools"].items())
+    return "\n".join(lines)

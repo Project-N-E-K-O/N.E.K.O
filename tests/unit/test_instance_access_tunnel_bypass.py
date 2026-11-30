@@ -600,20 +600,21 @@ _INTERNAL_HTTPX_EXEMPT_SITES = {
     ("plugin/server/routes/knowledge_market.py", "_download"),
     ("plugin/server/routes/knowledge_market.py", "_report_subscription_best_effort"),
     ("plugin/server/routes/knowledge_market.py", "_report_unsubscribe_best_effort"),
+    # This factory only fetches from Market. The relay to Main has its own signed client.
+    ("plugin/server/routes/model_market.py", "_client"),
     # Only the external Market upload is exempt; the Main artifact client
     # in the same function must still carry hooks (one exemption per site).
     ("plugin/server/routes/knowledge_publish.py", "_publish_owned"),
-    ("plugin/server/routes/market_bridge.py", "_proxy_market_catalog"),
-    ("plugin/server/routes/market_bridge.py", "_proxy_market_authenticated"),
+    ("plugin/server/routes/_market_bridge_proxy.py", "_proxy_market_catalog"),
+    ("plugin/server/routes/_market_bridge_proxy.py", "_proxy_market_authenticated"),
     ("plugin/server/routes/market_bridge.py", "market_feedback_avatars"),
-    ("plugin/server/routes/market_bridge.py", "_measure_github_proxy_sources.probe"),
-    ("plugin/server/routes/market_bridge.py", "_market_catalog_client"),
-    ("plugin/server/routes/market_bridge.py", "_exchange_oauth_code"),
-    ("plugin/server/routes/market_bridge.py", "_refresh_oauth_token"),
-    ("plugin/server/routes/market_bridge.py", "_revoke_oauth_token_best_effort"),
-    ("plugin/server/routes/market_bridge.py", "_fetch_auth_userinfo"),
-    ("plugin/server/routes/market_bridge.py", "_probe_market_user"),
-    ("plugin/server/routes/market_bridge.py", "_report_market_install"),
+    ("plugin/server/routes/_market_bridge_proxy.py", "_measure_github_proxy_sources.probe"),
+    ("plugin/server/routes/_market_bridge_proxy.py", "_market_catalog_client"),
+    ("plugin/server/routes/_market_bridge_oauth.py", "_exchange_oauth_code"),
+    ("plugin/server/routes/_market_bridge_oauth.py", "_refresh_oauth_token"),
+    ("plugin/server/routes/_market_bridge_oauth.py", "_revoke_oauth_token_best_effort"),
+    ("plugin/server/routes/_market_bridge_oauth.py", "_fetch_auth_userinfo"),
+    ("plugin/server/routes/_market_bridge_oauth.py", "_probe_market_user"),
 }
 
 
