@@ -3,7 +3,9 @@
 Only the project identity, its source directory and two workbench-only
 settings are stored; every other attribute is read from the project itself
 when listed. The settings are optional keys: ``familiar_project`` names the
-familiar (task agent) project the plugin is written for, ``in_development``
+familiar (task agent) project the plugin is written for and
+``familiar_workdir`` is that project's directory (both set or both absent),
+``in_development``
 keeps a plugin away from the task brain, the main dialogue and automatic hot
 reload. A record without them reads as no familiar project and not in
 development, and a record is written back without the keys that hold their
@@ -27,7 +29,7 @@ from utils.file_utils import atomic_write_json, read_json_tolerating_replace
 
 STORE_VERSION = 1
 _REQUIRED_FIELDS = frozenset({"project_id", "source_dir", "added_at"})
-_OPTIONAL_FIELDS = frozenset({"familiar_project", "in_development"})
+_OPTIONAL_FIELDS = frozenset({"familiar_project", "familiar_workdir", "in_development"})
 _lock = threading.RLock()
 
 
@@ -37,6 +39,7 @@ class ProjectRecord:
     source_dir: Path
     added_at: str
     familiar_project: str | None = None
+    familiar_workdir: Path | None = None
     in_development: bool = False
 
 
@@ -68,6 +71,14 @@ def _parse(data: object) -> list[ProjectRecord]:
             isinstance(familiar_project, str) and familiar_project
         ):
             raise ValueError("familiar_project must be a non-empty string or null")
+        raw_workdir = item.get("familiar_workdir")
+        if raw_workdir is not None and not (isinstance(raw_workdir, str) and raw_workdir):
+            raise ValueError("familiar_workdir must be a non-empty string or null")
+        familiar_workdir = Path(raw_workdir) if raw_workdir is not None else None
+        if familiar_workdir is not None and not familiar_workdir.is_absolute():
+            raise ValueError("familiar_workdir must be absolute")
+        if (familiar_project is None) != (familiar_workdir is None):
+            raise ValueError("familiar_project and familiar_workdir go together")
         in_development = item.get("in_development", False)
         if not isinstance(in_development, bool):
             raise ValueError("in_development must be a boolean")
@@ -84,6 +95,7 @@ def _parse(data: object) -> list[ProjectRecord]:
                 source_dir,
                 item["added_at"],
                 familiar_project=familiar_project,
+                familiar_workdir=familiar_workdir,
                 in_development=in_development,
             )
         )
@@ -124,6 +136,8 @@ def _serialize(record: ProjectRecord) -> dict[str, object]:
     # Defaults are left out, so such a record keeps the original key set.
     if record.familiar_project is not None:
         item["familiar_project"] = record.familiar_project
+    if record.familiar_workdir is not None:
+        item["familiar_workdir"] = str(record.familiar_workdir)
     if record.in_development:
         item["in_development"] = True
     return item
@@ -152,6 +166,7 @@ def add_record(
     source_dir: Path,
     *,
     familiar_project: str | None = None,
+    familiar_workdir: Path | None = None,
     in_development: bool = False,
 ) -> ProjectRecord:
     """Register an absolute, already validated directory."""
@@ -168,6 +183,7 @@ def add_record(
             source_dir=source_dir,
             added_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             familiar_project=familiar_project,
+            familiar_workdir=familiar_workdir,
             in_development=in_development,
         )
         _write([*records, record])
@@ -192,18 +208,20 @@ _UNSET = object()
 def update_record(
     project_id: str,
     *,
-    familiar_project: object = _UNSET,
+    familiar: object = _UNSET,
     in_development: object = _UNSET,
 ) -> tuple[ProjectRecord, ProjectRecord]:
     """Change the workbench settings of one record; returns (before, after).
 
-    ``familiar_project`` takes a validated name or None (no familiar project);
-    an argument left out keeps its value. Nothing is written when nothing
-    changes.
+    ``familiar`` takes a validated ``(name, absolute directory)`` pair, or
+    None for no familiar project; an argument left out keeps its value.
+    Nothing is written when nothing changes.
     """
     changes: dict[str, object] = {}
-    if familiar_project is not _UNSET:
-        changes["familiar_project"] = familiar_project
+    if familiar is not _UNSET:
+        name, workdir = familiar if familiar is not None else (None, None)  # type: ignore[misc]
+        changes["familiar_project"] = name
+        changes["familiar_workdir"] = workdir
     if in_development is not _UNSET:
         changes["in_development"] = bool(in_development)
     with _lock:

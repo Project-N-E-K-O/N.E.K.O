@@ -18,7 +18,6 @@ from plugin.server.application import plugin_toolchain as toolchain
 from plugin.server.application.plugin_projects import (
     AuthoringProject,
     CreatedProject,
-    DevelopmentChange,
     ProjectIdentity,
     ProjectMetadata,
     ProjectPreview,
@@ -58,8 +57,9 @@ class FamiliarSettingsRequest(BaseModel):
     project and off for one without.
     """
 
-    # Validated by the service (INVALID_FAMILIAR_PROJECT), like the setting below.
+    # Validated by the service (INVALID_FAMILIAR_PROJECT): set together or not at all.
     familiar_project: str | None = None
+    familiar_workdir: str | None = None
     in_development: StrictBool | None = None
 
 
@@ -77,10 +77,11 @@ class DevelopmentRequest(BaseModel):
 
 
 class FamiliarProjectRequest(BaseModel):
-    """``null`` clears the familiar project."""
+    """Name and directory of the familiar project, both or neither; ``null`` clears it."""
 
     model_config = ConfigDict(extra="forbid")
     familiar_project: str | None
+    familiar_workdir: str | None = None
 
 
 class ProjectMetadataRequest(BaseModel):
@@ -155,6 +156,7 @@ async def create_plugin_project(body: ProjectRequest):
             body.parent_dir,
             body.identity(),
             familiar_project=body.familiar_project,
+            familiar_workdir=body.familiar_workdir,
             in_development=body.in_development,
         )
     )
@@ -166,6 +168,7 @@ async def register_plugin_project(body: RegisterRequest):
         service.register_project(
             body.source_dir,
             familiar_project=body.familiar_project,
+            familiar_workdir=body.familiar_workdir,
             in_development=body.in_development,
         )
     )
@@ -176,7 +179,7 @@ async def update_project_metadata(project_id: str, body: ProjectMetadataRequest)
     return await _call(service.update_project_metadata(project_id, ProjectMetadata(**body.model_dump())))
 
 
-@mutation_router.put("/{project_id}/development", response_model=DevelopmentChange)
+@mutation_router.put("/{project_id}/in-development", response_model=AuthoringProject)
 async def set_project_development(project_id: str, body: DevelopmentRequest):
     # A running plugin is reloaded once so the change applies at once.
     return await _call(service.set_project_development(project_id, body.in_development))
@@ -185,7 +188,9 @@ async def set_project_development(project_id: str, body: DevelopmentRequest):
 @mutation_router.put("/{project_id}/familiar-project", response_model=AuthoringProject)
 async def set_project_familiar_project(project_id: str, body: FamiliarProjectRequest):
     return await _call(
-        service.set_project_familiar_project(project_id, body.familiar_project)
+        service.set_project_familiar_project(
+            project_id, body.familiar_project, body.familiar_workdir
+        )
     )
 
 

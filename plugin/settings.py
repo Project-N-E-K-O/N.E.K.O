@@ -99,22 +99,6 @@ def get_plugin_state_root() -> Path:
     return Path(get_plugins_directory()).resolve()
 
 
-PLUGIN_DEV_DIRECTORY_NAME = "plugin_dev"
-
-
-def get_plugin_dev_root() -> Path:
-    """Return ``<data root>/plugin_dev/``, where familiars write plugins.
-
-    Each familiar project gets ``plugin_dev/<familiar project>/`` and every
-    plugin of it a directory below (``<familiar project>/<plugin_id>/``). The
-    directory is not moved by a storage-location migration (see
-    ``utils/storage/migration.py``); nothing is created here.
-    """
-    from utils.config_manager import get_config_manager
-
-    return Path(get_config_manager(migrate=False).app_docs_dir) / PLUGIN_DEV_DIRECTORY_NAME
-
-
 def get_user_plugin_exec_root(*, state_root: Path | None = None) -> Path:
     """Return the writable root for user-installed plugin code.
 

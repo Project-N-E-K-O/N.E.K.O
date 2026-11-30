@@ -149,7 +149,8 @@ const listed: AuthoringProject = {
   running: false,
   problem: null,
   familiar_project: null,
-  familiar_binding: 'none',
+  familiar_workdir: null,
+  binding: null,
   in_development: false,
 }
 /** A project whose local and remote state passes every publish gate, without a release. */
@@ -526,7 +527,7 @@ describe('authoring workbench backed by the server project list', () => {
 
   it('marks a familiar project on its card and opens it in the familiar space', async () => {
     api.listPluginProjects.mockResolvedValue([
-      { ...listed, familiar_project: 'weather', familiar_binding: 'valid', in_development: true },
+      { ...listed, familiar_project: 'weather', familiar_workdir: 'C:/dev/weather', binding: 'valid', in_development: true },
       { ...listed, project_id: 'p2', source_dir: 'G:/By/hand' },
     ])
     const container = await mount()
@@ -546,7 +547,7 @@ describe('authoring workbench backed by the server project list', () => {
   it('says when the folder no longer matches its familiar project', async () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([
-      { ...listed, familiar_project: 'weather', familiar_binding: 'invalid' },
+      { ...listed, familiar_project: 'weather', familiar_workdir: 'C:/dev/weather', binding: 'invalid' },
     ])
     const container = await mount()
     const alert = container.querySelector('[data-testid="authoring-binding-invalid"]')
@@ -563,9 +564,9 @@ describe('authoring workbench backed by the server project list', () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
     api.setPluginProjectDevelopment.mockResolvedValue({
-      project: { ...listed, running: true, in_development: true },
-      reload: 'reloaded',
-      reload_error: null,
+      ...listed,
+      running: true,
+      in_development: true,
     })
     const container = await mount()
     expect(container.querySelector('[data-testid="authoring-binding-invalid"]')).toBeNull()
@@ -580,13 +581,13 @@ describe('authoring workbench backed by the server project list', () => {
     expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
   })
 
-  it('keeps the saved state and warns when the reload after switching fails', async () => {
+  it('keeps the saved state and warns when the plugin did not come back after switching', async () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
     api.setPluginProjectDevelopment.mockResolvedValue({
-      project: { ...listed, running: false, in_development: false },
-      reload: 'failed',
-      reload_error: 'boom',
+      ...listed,
+      running: false,
+      in_development: false,
     })
     const container = await mount()
     const toggle = container.querySelector(
@@ -597,7 +598,7 @@ describe('authoring workbench backed by the server project list', () => {
     await settle()
     expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', false)
     expect(toggle.classList.contains('is-checked')).toBe(false)
-    expect(document.body.textContent).toContain(`${en.inDevelopmentReloadFailed} boom`)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
   })
 
   it('reads the publish status only when its tab opens and lists the steps', async () => {

@@ -19,7 +19,7 @@
       >{{ detailed ? project.familiar_project : t('authoring.familiarAuthored') }}</el-tag
     >
     <el-tag
-      v-if="project.familiar_binding === 'invalid'"
+      v-if="project.binding === 'invalid'"
       size="small"
       type="warning"
       effect="light"

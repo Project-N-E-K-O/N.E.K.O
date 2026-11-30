@@ -1,7 +1,7 @@
 """Workbench projects written by familiars: the familiar project and the development state.
 
 Covers the two optional record fields (old records keep reading), the binding
-to ``<data root>/plugin_dev/<familiar project>/``, the HTTP settings, and what
+to the familiar project's directory, the HTTP settings, and what
 the development state keeps a plugin out of: the plugin list says so, the
 hot reload watcher skips it, and the main dialogue gets none of its tools.
 """
@@ -41,7 +41,6 @@ def isolated(monkeypatch, tmp_path_factory):
     state_dir = tmp_path_factory.mktemp("state")
     data_root = tmp_path_factory.mktemp("data")
     monkeypatch.setattr(settings, "get_plugin_state_root", lambda: state_dir / "plugins")
-    monkeypatch.setattr(settings, "get_plugin_dev_root", lambda: data_root / "plugin_dev")
     monkeypatch.setattr(
         operation_lock, "_operation_file_lock_path", lambda: state_dir / "operation.lock"
     )
@@ -104,7 +103,9 @@ def test_an_old_record_reads_as_no_familiar_project_and_not_in_development(tmp_p
 
     [record] = store.list_records()
 
-    assert (record.familiar_project, record.in_development) == (None, False)
+    assert (record.familiar_project, record.familiar_workdir, record.in_development) == (
+        None, None, False,
+    )
 
 
 def test_a_write_keeps_old_records_in_their_original_shape(tmp_path):
@@ -112,30 +113,48 @@ def test_a_write_keeps_old_records_in_their_original_shape(tmp_path):
     write_store([original])
 
     store.add_record(tmp_path / "b")
-    store.add_record(tmp_path / "c", familiar_project="weather", in_development=True)
+    store.add_record(
+        tmp_path / "c",
+        familiar_project="weather",
+        familiar_workdir=tmp_path / "weather",
+        in_development=True,
+    )
 
     first, second, third = saved_projects()
     # Default values are not written: a store that never used the settings
     # keeps the key set builds before them require.
     assert first == original
     assert second.keys() == {"project_id", "source_dir", "added_at"}
-    assert (third["familiar_project"], third["in_development"]) == ("weather", True)
+    assert (third["familiar_project"], third["familiar_workdir"], third["in_development"]) == (
+        "weather", str(tmp_path / "weather"), True,
+    )
     assert [
-        (item.familiar_project, item.in_development) for item in store.list_records()
-    ] == [(None, False), (None, False), ("weather", True)]
+        (item.familiar_project, item.familiar_workdir, item.in_development)
+        for item in store.list_records()
+    ] == [(None, None, False), (None, None, False), ("weather", tmp_path / "weather", True)]
 
 
 def test_settings_round_trip_and_return_to_the_old_shape(tmp_path):
     record = store.add_record(tmp_path / "a")
 
     before, after = store.update_record(
-        record.project_id, familiar_project="weather", in_development=True
+        record.project_id, familiar=("weather", tmp_path / "w"), in_development=True
     )
     assert (before.in_development, after.in_development) == (False, True)
-    assert saved_projects()[0]["familiar_project"] == "weather"
+    assert saved_projects()[0]["familiar_workdir"] == str(tmp_path / "w")
 
-    store.update_record(record.project_id, familiar_project=None, in_development=False)
+    store.update_record(record.project_id, familiar=None, in_development=False)
     assert saved_projects()[0].keys() == {"project_id", "source_dir", "added_at"}
+
+
+def test_the_removed_record_carries_its_familiar_project(tmp_path):
+    record = store.add_record(
+        tmp_path / "a", familiar_project="weather", familiar_workdir=tmp_path / "w"
+    )
+
+    removed = store.remove_record(record.project_id)
+
+    assert (removed.familiar_project, removed.familiar_workdir) == ("weather", tmp_path / "w")
 
 
 def test_an_unchanged_setting_writes_nothing(tmp_path):
@@ -160,8 +179,11 @@ def test_update_of_an_unknown_project_is_not_found():
     [
         {"in_development": "yes"},
         {"in_development": 1},
-        {"familiar_project": ""},
-        {"familiar_project": 3},
+        {"familiar_project": "", "familiar_workdir": "/w"},
+        {"familiar_project": 3, "familiar_workdir": "/w"},
+        {"familiar_project": "weather"},
+        {"familiar_workdir": "/w"},
+        {"familiar_project": "weather", "familiar_workdir": "relative/w"},
         {"unknown": True},
     ],
 )
@@ -174,7 +196,9 @@ def test_malformed_settings_are_refused_not_dropped(tmp_path, extra):
 
 
 def test_null_familiar_project_reads_as_none(tmp_path):
-    write_store([{**old_record("p1", tmp_path / "a"), "familiar_project": None}])
+    write_store([
+        {**old_record("p1", tmp_path / "a"), "familiar_project": None, "familiar_workdir": None}
+    ])
 
     assert store.list_records()[0].familiar_project is None
 
@@ -184,75 +208,88 @@ def test_null_familiar_project_reads_as_none(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def _binding(source: Path, familiar_project: str | None = "weather") -> str:
-    record = store.ProjectRecord("p1", source, "t", familiar_project=familiar_project)
+def _binding(source: Path, workdir: Path | None) -> str | None:
+    record = store.ProjectRecord(
+        "p1",
+        source,
+        "t",
+        familiar_project=None if workdir is None else "weather",
+        familiar_workdir=workdir,
+    )
     return service.familiar_binding(record)
 
 
 def test_no_familiar_project_has_no_binding(tmp_path):
-    assert _binding(tmp_path, None) == "none"
+    assert _binding(tmp_path, None) is None
 
 
 def test_the_familiar_project_directory_and_one_right_below_it_are_bound(plugin_dev):
     project_dir = plugin_dev / "weather"
     (project_dir / "weather_tool").mkdir(parents=True)
 
-    assert _binding(project_dir) == "valid"
-    assert _binding(project_dir / "weather_tool") == "valid"
+    assert _binding(project_dir, project_dir) == "valid"
+    assert _binding(project_dir / "weather_tool", project_dir) == "valid"
+
+
+def test_an_existing_plugin_outside_plugin_dev_is_bound_to_its_own_directory(tmp_path):
+    # A familiar that takes over an existing plugin works in that plugin's directory.
+    existing = tmp_path / "Projects" / "old_tool"
+    existing.mkdir(parents=True)
+
+    assert _binding(existing, existing) == "valid"
 
 
 def test_a_directory_elsewhere_is_not_bound(plugin_dev, tmp_path):
     (plugin_dev / "other" / "weather_tool").mkdir(parents=True)
+    (plugin_dev / "weather").mkdir()
     (tmp_path / "weather" / "weather_tool").mkdir(parents=True)
+    project_dir = plugin_dev / "weather"
 
-    assert _binding(plugin_dev / "other" / "weather_tool") == "invalid"
-    assert _binding(tmp_path / "weather" / "weather_tool") == "invalid"
-    # The plugin_dev root itself belongs to no familiar project.
-    assert _binding(plugin_dev) == "invalid"
-
-
-def test_a_hand_edited_name_that_is_not_one_directory_is_not_bound(plugin_dev):
-    target = plugin_dev / "weather" / "weather_tool"
-    target.mkdir(parents=True)
-
-    assert _binding(target, str(plugin_dev / "weather")) == "invalid"
-    assert _binding(target, "weather/../weather") == "invalid"
+    assert _binding(plugin_dev / "other" / "weather_tool", project_dir) == "invalid"
+    assert _binding(tmp_path / "weather" / "weather_tool", project_dir) == "invalid"
+    # The parent of the familiar project directory is not inside it.
+    assert _binding(plugin_dev, project_dir) == "invalid"
 
 
 def test_two_levels_below_is_not_bound(plugin_dev):
     nested = plugin_dev / "weather" / "group" / "weather_tool"
     nested.mkdir(parents=True)
 
-    assert _binding(nested) == "invalid"
+    assert _binding(nested, plugin_dev / "weather") == "invalid"
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
 def test_a_link_into_the_familiar_project_does_not_bind_its_target(plugin_dev, tmp_path):
     outside = tmp_path / "outside" / "weather_tool"
     outside.mkdir(parents=True)
-    (plugin_dev / "weather").mkdir()
-    link = plugin_dev / "weather" / "weather_tool"
+    project_dir = plugin_dev / "weather"
+    project_dir.mkdir()
+    link = project_dir / "weather_tool"
     try:
         link.symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links are not permitted here")
 
     # A registered directory is resolved, so the record holds the target.
-    assert _binding(link.resolve()) == "invalid"
+    assert _binding(link.resolve(), project_dir) == "invalid"
     # A record that still names the link: what it points to now decides.
-    assert _binding(link) == "invalid"
+    assert _binding(link, project_dir) == "invalid"
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
-def test_a_linked_familiar_project_directory_does_not_bind(plugin_dev, tmp_path):
+def test_a_linked_project_directory_binds_only_what_is_inside_it(plugin_dev, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "weather_tool").mkdir(parents=True)
+    project_dir = plugin_dev / "weather"
     try:
-        (plugin_dev / "weather").symlink_to(elsewhere, target_is_directory=True)
+        project_dir.symlink_to(elsewhere, target_is_directory=True)
     except OSError:
         pytest.skip("symbolic links are not permitted here")
 
-    assert _binding(plugin_dev / "weather" / "weather_tool") == "invalid"
+    # Written and resolved, the plugin is right below the project directory.
+    assert _binding(project_dir / "weather_tool", project_dir) == "valid"
+    # The resolved target of the plugin alone does not match the written directory.
+    assert _binding(elsewhere / "weather_tool", project_dir) == "invalid"
 
 
 # ---------------------------------------------------------------------------
@@ -271,9 +308,9 @@ async def test_a_person_creates_a_project_out_of_development(tmp_path):
         assert created.status_code == 201, created.text
         [listed] = (await http.get("/plugin-projects")).json()
 
-    assert (listed["familiar_project"], listed["familiar_binding"], listed["in_development"]) == (
-        None, "none", False,
-    )
+    assert (
+        listed["familiar_project"], listed["familiar_workdir"], listed["binding"], listed["in_development"]
+    ) == (None, None, None, False)
     assert saved_projects()[0].keys() == {"project_id", "source_dir", "added_at"}
 
 
@@ -284,14 +321,16 @@ async def test_a_familiar_project_starts_in_development_and_bound(plugin_dev):
     async with make_client() as http:
         created = await http.post(
             "/plugin-projects/create",
-            json=_create_body(parent, "weather_tool", familiar_project="weather"),
+            json=_create_body(
+                parent, "weather_tool", familiar_project="weather", familiar_workdir=str(parent)
+            ),
         )
         assert created.status_code == 201, created.text
         [listed] = (await http.get("/plugin-projects")).json()
 
-    assert (listed["familiar_project"], listed["familiar_binding"], listed["in_development"]) == (
-        "weather", "valid", True,
-    )
+    assert (
+        listed["familiar_project"], listed["familiar_workdir"], listed["binding"], listed["in_development"]
+    ) == ("weather", str(parent), "valid", True)
 
 
 @pytest.mark.asyncio
@@ -300,55 +339,76 @@ async def test_register_takes_the_settings_and_an_explicit_state_wins(plugin_dev
     async with make_client() as http:
         registered = await http.post(
             "/plugin-projects/register",
-            json={"source_dir": str(source), "familiar_project": "weather", "in_development": False},
+            json={
+                "source_dir": str(source),
+                "familiar_project": "weather",
+                "familiar_workdir": str(source.parent),
+                "in_development": False,
+            },
         )
     assert registered.status_code == 201, registered.text
     body = registered.json()
-    assert (body["familiar_project"], body["familiar_binding"], body["in_development"]) == (
+    assert (body["familiar_project"], body["binding"], body["in_development"]) == (
         "weather", "valid", False,
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["", "..", ".", "a/b", "a\\b", " lead", "trail.", "c:d", "x\ny", "n" * 129])
-async def test_a_familiar_project_that_cannot_name_a_directory_is_refused(tmp_path, name):
+@pytest.mark.parametrize(
+    "familiar",
+    [
+        {"familiar_project": "weather", "familiar_workdir": None},
+        {"familiar_project": None, "familiar_workdir": "/abs/weather"},
+        {"familiar_project": "weather"},
+        {"familiar_project": "", "familiar_workdir": "/abs/weather"},
+        {"familiar_project": "x\ny", "familiar_workdir": "/abs/weather"},
+        {"familiar_project": "n" * 129, "familiar_workdir": "/abs/weather"},
+        {"familiar_project": "weather", "familiar_workdir": "relative/weather"},
+        {"familiar_project": "weather", "familiar_workdir": "/abs/../weather"},
+        {"familiar_project": "weather", "familiar_workdir": ""},
+    ],
+)
+async def test_an_unusable_familiar_project_is_refused(tmp_path, familiar):
     record = store.add_record(tmp_path)
     async with make_client() as http:
         response = await http.put(
-            f"/plugin-projects/{record.project_id}/familiar-project",
-            json={"familiar_project": name},
+            f"/plugin-projects/{record.project_id}/familiar-project", json=familiar
         )
-        # Creation strips surrounding spaces from every text field, this one too.
         created = await http.post(
-            "/plugin-projects/create",
-            json=_create_body(tmp_path, "never_written", familiar_project=name.strip(" ") or name),
+            "/plugin-projects/create", json=_create_body(tmp_path, "never_written", **familiar)
         )
-    assert response.status_code == 400
-    if name.strip(" ") != name:
-        return
-    assert created.status_code == 400
-    assert response.json()["detail"]["code"] == "INVALID_FAMILIAR_PROJECT"
-    assert created.json()["detail"]["code"] == "INVALID_FAMILIAR_PROJECT"
+        registered = await http.post(
+            "/plugin-projects/register", json={"source_dir": str(tmp_path), **familiar}
+        )
+    for answer in (response, created, registered):
+        assert answer.status_code == 400, answer.text
+        assert answer.json()["detail"]["code"] == "INVALID_FAMILIAR_PROJECT"
     assert not (tmp_path / "never_written").exists()
+    assert store.list_records() == [record]
 
 
 @pytest.mark.asyncio
-async def test_familiar_project_can_be_set_and_cleared_without_touching_the_state(plugin_dev):
+async def test_familiar_project_can_be_set_and_cleared_without_touching_the_state(plugin_dev, tmp_path):
     source = scaffold(plugin_dev / "weather", "weather_tool")
     record = store.add_record(source, in_development=True)
     async with make_client() as http:
         url = f"/plugin-projects/{record.project_id}/familiar-project"
-        set_ = await http.put(url, json={"familiar_project": "weather"})
-        moved = await http.put(url, json={"familiar_project": "news"})
-        cleared = await http.put(url, json={"familiar_project": None})
+        set_ = await http.put(
+            url, json={"familiar_project": "weather", "familiar_workdir": str(source.parent)}
+        )
+        moved = await http.put(
+            url, json={"familiar_project": "news", "familiar_workdir": str(tmp_path / "news")}
+        )
+        cleared = await http.put(url, json={"familiar_project": None, "familiar_workdir": None})
         missing = await http.put(url, json={})
 
-    assert (set_.json()["familiar_binding"], set_.json()["in_development"]) == ("valid", True)
+    assert (set_.json()["binding"], set_.json()["in_development"]) == ("valid", True)
+    assert set_.json()["familiar_workdir"] == str(source.parent)
     # A mismatch is reported, never repaired.
-    assert moved.json()["familiar_binding"] == "invalid"
-    assert store.list_records()[0].source_dir == source
-    assert (cleared.json()["familiar_project"], cleared.json()["familiar_binding"]) == (None, "none")
+    assert moved.json()["binding"] == "invalid"
+    assert (cleared.json()["familiar_project"], cleared.json()["binding"]) == (None, None)
     assert cleared.json()["in_development"] is True
+    assert store.list_records()[0].source_dir == source
     assert missing.status_code == 422
 
 
@@ -387,14 +447,15 @@ async def test_switching_a_running_plugin_reloads_it_once(tmp_path, monkeypatch,
     _loaded(record, "demo_tool")
     monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
     async with make_client() as http:
-        url = f"/plugin-projects/{record.project_id}/development"
+        url = f"/plugin-projects/{record.project_id}/in-development"
         on = await http.put(url, json={"in_development": True})
         again = await http.put(url, json={"in_development": True})
         off = await http.put(url, json={"in_development": False})
 
     assert on.status_code == 200, on.text
-    assert (on.json()["reload"], on.json()["project"]["in_development"]) == ("reloaded", True)
-    assert (again.json()["reload"], off.json()["reload"]) == ("unchanged", "reloaded")
+    assert (on.json()["in_development"], again.json()["in_development"]) == (True, True)
+    assert off.json()["in_development"] is False
+    # Only the two real changes reload.
     assert lifecycle.calls == [("demo_tool", True), ("demo_tool", True)]
     assert store.list_records()[0].in_development is False
 
@@ -406,16 +467,16 @@ async def test_switching_a_stopped_plugin_does_not_start_it(tmp_path, monkeypatc
     monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: False)
     async with make_client() as http:
         response = await http.put(
-            f"/plugin-projects/{record.project_id}/development", json={"in_development": True}
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
         )
 
-    assert response.json()["reload"] == "not_running"
+    assert response.json()["in_development"] is True
     assert lifecycle.calls == []
     assert store.list_records()[0].in_development is True
 
 
 @pytest.mark.asyncio
-async def test_a_failed_reload_keeps_the_saved_state_and_says_why(tmp_path, monkeypatch):
+async def test_a_failed_reload_keeps_the_saved_state(tmp_path, monkeypatch):
     fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=500))
     monkeypatch.setattr(lifecycle_service, "PluginLifecycleService", lambda: fake)
     monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
@@ -423,19 +484,22 @@ async def test_a_failed_reload_keeps_the_saved_state_and_says_why(tmp_path, monk
     _loaded(record, "demo_tool")
     async with make_client() as http:
         response = await http.put(
-            f"/plugin-projects/{record.project_id}/development", json={"in_development": True}
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
         )
 
     assert response.status_code == 200
-    assert (response.json()["reload"], response.json()["reload_error"]) == ("failed", "boom")
+    assert response.json()["in_development"] is True
+    assert fake.calls == [("demo_tool", True)]
     assert store.list_records()[0].in_development is True
 
 
 @pytest.mark.asyncio
 async def test_development_of_an_unknown_project_is_not_found():
     async with make_client() as http:
-        response = await http.put("/plugin-projects/nope/development", json={"in_development": True})
-        bad = await http.put("/plugin-projects/nope/development", json={"in_development": "on"})
+        response = await http.put(
+            "/plugin-projects/nope/in-development", json={"in_development": True}
+        )
+        bad = await http.put("/plugin-projects/nope/in-development", json={"in_development": "on"})
     assert response.status_code == 404
     assert response.json()["detail"]["code"] == "PROJECT_NOT_FOUND"
     assert bad.status_code == 422
@@ -452,11 +516,11 @@ async def test_settings_routes_use_the_plugin_mutation_guard(tmp_path):
         headers={"Origin": "https://evil.example"},
     ) as http:
         development = await http.put(
-            f"/plugin-projects/{record.project_id}/development", json={"in_development": True}
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
         )
         familiar = await http.put(
             f"/plugin-projects/{record.project_id}/familiar-project",
-            json={"familiar_project": "weather"},
+            json={"familiar_project": "weather", "familiar_workdir": str(tmp_path)},
         )
     assert development.status_code == familiar.status_code == 403
     assert store.list_records()[0] == record

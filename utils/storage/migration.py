@@ -117,7 +117,7 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     # a directory of its own, apart from the session directories, so that it
     # can move as a whole (``nekopower.host.paths.SpacePaths``).
     "nekopower/task_agent_space",
-    # Not ``plugin_dev`` (``plugin.settings.get_plugin_dev_root``), where
+    # Not ``plugin_dev`` (``utils.config_manager.get_plugin_dev_directory``), where
     # familiars write plugins: like the task agents' directories its sources
     # may hold links (virtual environments, ``node_modules``), and the
     # workbench records them by absolute path, so a moved copy would not be

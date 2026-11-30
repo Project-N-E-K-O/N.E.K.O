@@ -70,17 +70,12 @@ export interface AuthoringProject {
     | null
   /** The familiar project the plugin is written for; set by the familiar space, kept after a person edits it. */
   familiar_project: string | null
-  /** Whether the folder is `plugin_dev/<familiar project>/` or right below it; only reported, never fixed. */
-  familiar_binding: 'none' | 'valid' | 'invalid'
+  /** That familiar project's directory; set together with `familiar_project`. */
+  familiar_workdir: string | null
+  /** Whether the folder is `familiar_workdir` or right below it; null without a familiar project. Only reported, never fixed. */
+  binding: 'valid' | 'invalid' | null
   /** In development: not offered to the task brain or the main dialogue, not hot reloaded. */
   in_development: boolean
-}
-
-/** What turning the development state on or off did; a running plugin is reloaded once. */
-export interface PluginProjectDevelopmentChange {
-  project: AuthoringProject
-  reload: 'unchanged' | 'not_running' | 'reloaded' | 'failed'
-  reload_error: string | null
 }
 
 const config = {
@@ -100,12 +95,13 @@ export const updatePluginProjectMetadata = (
   metadata: PluginProjectMetadata
 ): Promise<AuthoringProject> =>
   put(`/plugin-projects/${encodeURIComponent(projectId)}/metadata`, metadata, config)
+/** A running plugin is reloaded once; a failed reload keeps the saved state. */
 export const setPluginProjectDevelopment = (
   projectId: string,
   inDevelopment: boolean
-): Promise<PluginProjectDevelopmentChange> =>
+): Promise<AuthoringProject> =>
   put(
-    `/plugin-projects/${encodeURIComponent(projectId)}/development`,
+    `/plugin-projects/${encodeURIComponent(projectId)}/in-development`,
     { in_development: inDevelopment },
     config
   )

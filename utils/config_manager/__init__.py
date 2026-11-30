@@ -317,6 +317,19 @@ def get_plugins_directory(app_name=None):
     return manager.plugins_dir
 
 
+PLUGIN_DEV_DIRECTORY_NAME = "plugin_dev"
+
+
+def get_plugin_dev_directory() -> Path:
+    """Return ``<data root>/plugin_dev/``, where familiars write plugins.
+
+    Shared by the plugin server and nekopower. A familiar project's plugins go
+    below ``plugin_dev/<familiar project>/``. Not moved by a storage-location
+    migration (see ``utils/storage/migration.py``); nothing is created here.
+    """
+    return Path(get_config_manager(migrate=False).app_docs_dir) / PLUGIN_DEV_DIRECTORY_NAME
+
+
 def load_json_config(filename, default_value=None):
     """Load JSON config"""
     return get_config_manager().load_json_config(filename, default_value)

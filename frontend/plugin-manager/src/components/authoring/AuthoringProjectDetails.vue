@@ -13,7 +13,7 @@
       </details>
     </el-alert>
     <el-alert
-      v-if="project.familiar_binding === 'invalid'"
+      v-if="project.binding === 'invalid'"
       :title="t('authoring.bindingInvalidHint', { project: project.familiar_project ?? '' })"
       type="warning"
       :closable="false"
@@ -232,18 +232,14 @@ async function setDevelopment(value: string | number | boolean) {
   if (switchingDevelopment.value) return
   switchingDevelopment.value = true
   try {
-    const change = await setPluginProjectDevelopment(props.project.project_id, value === true)
-    emit('updated', change.project)
-    if (change.reload === 'failed') {
-      ElMessage.warning(
-        change.reload_error
-          ? `${t('authoring.inDevelopmentReloadFailed')} ${change.reload_error}`
-          : t('authoring.inDevelopmentReloadFailed')
-      )
+    const wasRunning = props.project.running
+    const updated = await setPluginProjectDevelopment(props.project.project_id, value === true)
+    emit('updated', updated)
+    // The server reloads a running plugin; one that is no longer running did not come back.
+    if (wasRunning && !updated.running) {
+      ElMessage.warning(t('authoring.inDevelopmentReloadFailed'))
     } else {
-      ElMessage.success(
-        t(change.reload === 'reloaded' ? 'authoring.inDevelopmentReloaded' : 'authoring.saved')
-      )
+      ElMessage.success(t(wasRunning ? 'authoring.inDevelopmentReloaded' : 'authoring.saved'))
     }
   } catch (error) {
     ElMessage.error(describeError(error, 'saveFailed'))

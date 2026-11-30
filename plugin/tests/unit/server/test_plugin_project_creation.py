@@ -499,7 +499,8 @@ async def test_created_project_is_listed_from_its_live_manifest(app, tmp_path):
                 "running": False,
                 "problem": None,
                 "familiar_project": None,
-                "familiar_binding": "none",
+                "familiar_workdir": None,
+                "binding": None,
                 "in_development": False,
             }
         ]
