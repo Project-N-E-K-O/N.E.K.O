@@ -31,21 +31,20 @@ import re
 
 __all__ = ["is_hypothetical_statement"]
 
-# Sentence-initial framing, optionally preceded by the subject and a reporting
-# verb the extractor commonly uses ("用户说如果……").  The guard stays
-# conservative: it never scans the middle of a sentence, where "如果" may be a
-# real condition attached to an asserted fact.
+# Sentence-initial framing, optionally preceded by a reporting phrase such as
+# "用户说如果……".  A bare subject is deliberately not accepted: "用户如果对
+# 花生过敏" / "用户梦到……" / "用户假装……" describe real facts, not hypotheses.
 _CJK_SUBJECT = r"(?:用户|主人|玩家|对方|发言人|master|user|他|她)"
 _CJK_REPORTING = r"(?:说|表示|提到|称|问|认为|觉得)"
 _CJK_PREFIX = (
-    rf"^(?:{_CJK_SUBJECT})?\s*(?:{_CJK_REPORTING})?\s*[：:]?\s*[“\"'「『]?"
+    rf"^(?:(?:{_CJK_SUBJECT})?\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
 )
 
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
     r"假设(?!检验|测试)"
-    r"|假如|假使|如果|要是|倘若|若(?!干)"
+    r"|假如|假使|如果|要是|倘若|若(?!干|い|者|虫|無|无|有)"
     r"|就当|假装"
     r"|设想|想象(?!力|小说|小說|作品|文学|文學)"
     r"|幻想(?!乡|鄉|郷|小说|小說|作品|文学|文學)"
@@ -63,16 +62,28 @@ _CJK_ROLEPLAY_RE = re.compile(
     r")"
 )
 
+# A work title can itself begin with 假如/如果 (假如爱有天意, 如果爱).  Keep the
+# narrow case where the rest of the sentence is a preference predicate about a
+# work; a title starting with a pronoun is not exempted, so a real hypothetical
+# about the user still falls through to the guards below.
+_CJK_TITLE_PREFERENCE_RE = re.compile(
+    r"^(?:假如|如果|要是|倘若|若)"
+    r"(?!用户|主人|我|你|他|她)"
+    r"[^，。；;,!?！？\n]{1,40}?"
+    r"(?:是|为)(?:用户|主人|我)?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
+    r"(?:电影|歌曲|歌|书|小说|作品|剧|动漫|游戏|动画)"
+)
+
 # English framing.  "roleplay as" / "in character" are role-play cues;
 # bare "roleplay" is not rejected because it can be a genuine genre preference.
 _ENGLISH_RE = re.compile(
     r"^(?:(?:the|a)\s+)?(?:user|master|speaker|i|he|she|they)?\s*"
-    r"(?:(?:said|says|mentioned|asked|thought)\s*[：:]?\s*[“\"']?\s*)?"
+    r"(?:(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
     r"(?:"
     r"if|suppose|supposing|pretend|pretending"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
     r"|imagining\b"
-    r"|hypothetical|what\s+if"
+    r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
     r"|in\s+character|roleplay\s+as|role-play\s+as"
     r"|jokingly|as\s+a\s+joke"
     r")\b",
@@ -90,10 +101,10 @@ _OTHER_LOCALE_RE = re.compile(
     r"|ロールプレイ(?:[：:]|で|の中|として|中)"
     r"|만약|가정(?!법|적)|만일|상상(?!력|소설|작품)"
     r"|역할극(?:[：:]|에서|중|으로)"
-    r"|если|предположим|допустим|представь|вообрази"
-    r"|supongamos|imagina|hipotétic"
+    r"|если\b|предположим\b|допустим\b|представь\b|вообрази\b"
+    r"|supongamos\b|imagina\b|hipotétic"
     r"|juego\s+de\s+rol(?:[：:]|en\s+el\s+que|donde)"
-    r"|suponha|hipotétic"
+    r"|suponha\b|hipotétic"
     r")",
     re.IGNORECASE,
 )
@@ -112,6 +123,8 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     candidate = text.strip().lstrip(" \t\r\n，。；;：:,!?！？…—-“”\"'「」『』")
     if not candidate:
+        return False
+    if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
