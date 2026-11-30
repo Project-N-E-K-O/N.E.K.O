@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from functools import lru_cache
 import os
 import re
 import threading
@@ -158,21 +159,172 @@ def _args_may_contain_sensitive(args: Any) -> bool:
     return False
 
 
-_DEFAULT_EXC_FORMATTER = logging.Formatter()
+@lru_cache(maxsize=256)
+def _redacted_exception_type(
+    exc_cls: type[BaseException], fallback_base: bool
+) -> type[BaseException]:
+    """Create a cached proxy exception class whose string representation is redacted."""
+    base: type[BaseException] = BaseException if fallback_base else exc_cls
+    namespace = {
+        "__module__": exc_cls.__module__,
+        "__qualname__": exc_cls.__qualname__,
+        "__str__": lambda self: self._neko_redacted_text,
+        "__repr__": lambda self: f"{exc_cls.__name__}({self._neko_redacted_text!r})",
+    }
+    return type(exc_cls.__name__, (base,), namespace)
 
 
-def _effective_unwrapped_handlers(logger_name: str) -> list[logging.Handler]:
-    """Return active handlers in dispatch order that lack _RedactingLogFormatter."""
-    unwrapped: list[logging.Handler] = []
+def _instantiate_redacted_exception(
+    exc_cls: type[BaseException], redacted_text: str
+) -> BaseException:
+    """Instantiate a redacted proxy clone preserving exception type where possible."""
+    try:
+        proxy_cls = _redacted_exception_type(exc_cls, False)
+        try:
+            clone = BaseException.__new__(proxy_cls)
+        except TypeError:
+            clone = exc_cls.__new__(proxy_cls)
+    except TypeError:
+        proxy_cls = _redacted_exception_type(exc_cls, True)
+        clone = BaseException.__new__(proxy_cls)
+    clone._neko_redacted_text = redacted_text  # type: ignore[attr-defined]
+    return clone
+
+
+def _redact_exception(
+    exc: BaseException | None, _seen: dict[int, BaseException] | None = None
+) -> BaseException | None:
+    """Return a cycle-safe redacted clone when any text in the exception graph matches."""
+    if exc is None:
+        return None
+    if _seen is None:
+        _seen = {}
+    eid = id(exc)
+    if eid in _seen:
+        return _seen[eid]
+
+    try:
+        raw_text = str(exc)
+    except Exception:
+        raw_text = ""
+    redacted_text = _redact_sensitive(raw_text)
+    changed = redacted_text != raw_text
+
+    raw_notes = getattr(exc, "__notes__", None)
+    redacted_notes: list[Any] | None = None
+    if isinstance(raw_notes, list):
+        redacted_notes = [
+            _redact_sensitive(note) if isinstance(note, str) else note
+            for note in raw_notes
+        ]
+        if redacted_notes != raw_notes:
+            changed = True
+
+    raw_args = getattr(exc, "args", ())
+    redacted_args = tuple(
+        _redact_sensitive(arg) if isinstance(arg, str) else arg for arg in raw_args
+    )
+    if redacted_args != raw_args:
+        changed = True
+
+    is_syntax_err = isinstance(exc, SyntaxError)
+    syntax_msg = getattr(exc, "msg", None) if is_syntax_err else None
+    syntax_text = getattr(exc, "text", None) if is_syntax_err else None
+    redacted_syntax_msg = (
+        _redact_sensitive(syntax_msg) if isinstance(syntax_msg, str) else syntax_msg
+    )
+    redacted_syntax_text = (
+        _redact_sensitive(syntax_text) if isinstance(syntax_text, str) else syntax_text
+    )
+    if redacted_syntax_msg != syntax_msg or redacted_syntax_text != syntax_text:
+        changed = True
+
+    _seen[eid] = exc
+    cause = _redact_exception(exc.__cause__, _seen)
+    context = _redact_exception(exc.__context__, _seen)
+    if cause is not exc.__cause__ or context is not exc.__context__:
+        changed = True
+
+    sub_excs: tuple[BaseException, ...] | None = None
+    if isinstance(exc, BaseExceptionGroup):
+        redacted_grp_msg = _redact_sensitive(exc.message)
+        sub_excs = tuple(_redact_exception(sub, _seen) or sub for sub in exc.exceptions)
+        if redacted_grp_msg != exc.message or any(
+            sub is not orig for sub, orig in zip(sub_excs, exc.exceptions)
+        ):
+            changed = True
+
+    if not changed:
+        return exc
+
+    if isinstance(exc, BaseExceptionGroup):
+        grp_cls = ExceptionGroup if isinstance(exc, ExceptionGroup) else BaseExceptionGroup
+        clone: BaseException = grp_cls(
+            _redact_sensitive(exc.message), list(sub_excs or exc.exceptions)
+        )
+    else:
+        clone = _instantiate_redacted_exception(type(exc), redacted_text)
+        try:
+            clone.args = redacted_args
+        except Exception:
+            pass
+        if is_syntax_err:
+            for attr in ("filename", "lineno", "offset", "end_lineno", "end_offset"):
+                if hasattr(exc, attr):
+                    try:
+                        setattr(clone, attr, getattr(exc, attr))
+                    except Exception:
+                        pass
+            try:
+                clone.msg = redacted_syntax_msg  # type: ignore[attr-defined]
+                clone.text = redacted_syntax_text  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+    clone.__traceback__ = exc.__traceback__
+    clone.__cause__ = cause
+    clone.__context__ = context
+    clone.__suppress_context__ = exc.__suppress_context__
+    if redacted_notes is not None:
+        clone.__notes__ = redacted_notes  # type: ignore[attr-defined]
+    _seen[eid] = clone
+    return clone
+
+
+def _ensure_handler_format_redaction(handler: logging.Handler) -> None:
+    """Wrap handler.format idempotently so host formatters keep identity and formatException policy."""
+    if isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
+        return
+    orig_format = handler.format
+    if getattr(orig_format, "_neko_redacting_format", False):
+        return
+
+    def _redacting_handler_format(record: logging.LogRecord) -> str:
+        if not getattr(record, "_neko_plugin_redact", False):
+            return orig_format(record)
+        orig_exc_text = record.exc_text
+        try:
+            rendered = orig_format(record)
+        finally:
+            if orig_exc_text is None and record.exc_info:
+                record.exc_text = None
+        return _redact_sensitive(rendered)
+
+    _redacting_handler_format._neko_redacting_format = True  # type: ignore[attr-defined]
+    try:
+        handler.format = _redacting_handler_format  # type: ignore[method-assign]
+    except (AttributeError, TypeError):
+        pass
+
+
+def _ensure_logger_chain_format_redaction(logger_name: str) -> None:
     lg: logging.Logger | None = logging.getLogger(logger_name)
     while lg is not None:
         for handler in lg.handlers:
-            if not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
-                unwrapped.append(handler)
+            _ensure_handler_format_redaction(handler)
         if not lg.propagate:
             break
         lg = lg.parent
-    return unwrapped
 
 
 class _RedactingLogFilter(logging.Filter):
@@ -197,21 +349,23 @@ class _RedactingLogFilter(logging.Filter):
                 redacted_msg = _redact_sensitive(record.msg)
                 if redacted_msg != record.msg:
                     record.msg = redacted_msg
-        if record.exc_info and not record.exc_text:
-            unwrapped = _effective_unwrapped_handlers(record.name)
-            if unwrapped:
-                fmt = unwrapped[0].formatter or _DEFAULT_EXC_FORMATTER
-                try:
-                    formatted_exc = fmt.formatException(record.exc_info)
-                    redacted_exc = _redact_sensitive(formatted_exc)
-                    if redacted_exc != formatted_exc:
-                        record.exc_text = redacted_exc
-                except Exception:
-                    pass
-        elif isinstance(record.exc_text, str):
-            redacted_exc = _redact_sensitive(record.exc_text)
-            if redacted_exc != record.exc_text:
-                record.exc_text = redacted_exc
+        if (
+            isinstance(record.exc_info, tuple)
+            and len(record.exc_info) == 3
+            and isinstance(record.exc_info[1], BaseException)
+        ):
+            try:
+                redacted_exc = _redact_exception(record.exc_info[1])
+                if redacted_exc is not None and redacted_exc is not record.exc_info[1]:
+                    record.exc_info = (record.exc_info[0], redacted_exc, record.exc_info[2])
+            except Exception:
+                pass
+        if isinstance(record.exc_text, str):
+            redacted_exc_text = _redact_sensitive(record.exc_text)
+            if redacted_exc_text != record.exc_text:
+                record.exc_text = redacted_exc_text
+        record._neko_plugin_redact = True  # type: ignore[attr-defined]
+        _ensure_logger_chain_format_redaction(record.name)
         return True
 
 
@@ -226,7 +380,13 @@ class _RedactingLogFormatter(logging.Formatter):
         self._inner = inner
 
     def format(self, record: logging.LogRecord) -> str:
-        return _redact_sensitive(self._inner.format(record))
+        orig_exc_text = record.exc_text
+        try:
+            rendered = self._inner.format(record)
+        finally:
+            if orig_exc_text is None and record.exc_info:
+                record.exc_text = None
+        return _redact_sensitive(rendered)
 
 
 def _wrap_handler_formatter(handler: logging.Handler) -> None:

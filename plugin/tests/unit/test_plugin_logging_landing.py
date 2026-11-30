@@ -653,15 +653,14 @@ def test_plugin_logging_redacts_failed_percent_format_and_preserves_host_format_
             raise RuntimeError("plain failure")
         except RuntimeError:
             adapter.error("plain exc", exc_info=True)
-        plain_calls = format_exc_calls
-        assert plain_calls >= 1
+        assert format_exc_calls == 1
         assert "HOST_HIDDEN_TRACEBACK" in captured_text[-1]
 
         try:
             raise RuntimeError("Authorization: Bearer private-token alice@example.com")
         except RuntimeError:
             adapter.error("secret exc", exc_info=True)
-        assert format_exc_calls > plain_calls
+        assert format_exc_calls == 2
         assert "HOST_HIDDEN_TRACEBACK" in captured_text[-1]
         assert "private-token" not in captured_text[-1]
         assert "alice@example.com" not in captured_text[-1]
@@ -697,3 +696,95 @@ def test_plugin_logging_redacts_failed_percent_format_and_preserves_host_format_
         default_logger.handlers = old_d_handlers
         default_logger.setLevel(old_d_level)
         default_logger.propagate = old_d_propagate
+
+
+def test_plugin_logging_dual_handler_critical_hiding_and_error_redaction(
+    isolated_log_dir,
+):
+    host_logger = logging.getLogger("N.E.K.O.Plugin.dual_handler_exc_contract")
+    old_handlers = list(host_logger.handlers)
+    old_level = host_logger.level
+    old_propagate = host_logger.propagate
+    critical_text: list[str] = []
+    error_text: list[str] = []
+
+    class HostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            return "HOST_HIDDEN_TRACEBACK"
+
+    class CaptureHandler(logging.Handler):
+        def __init__(self, sink: list[str]) -> None:
+            super().__init__()
+            self._sink = sink
+
+        def emit(self, record):
+            self._sink.append(self.format(record))
+
+    critical_formatter = HostFormatter("%(message)s")
+    critical_handler = CaptureHandler(critical_text)
+    critical_handler.setLevel(logging.CRITICAL)
+    critical_handler.setFormatter(critical_formatter)
+
+    error_formatter = logging.Formatter("%(message)s")
+    error_handler = CaptureHandler(error_text)
+    error_handler.setLevel(logging.ERROR)
+    error_handler.setFormatter(error_formatter)
+
+    host_logger.handlers = [critical_handler, error_handler]
+    host_logger.setLevel(logging.ERROR)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("dual_handler_exc_contract")
+
+        try:
+            try:
+                raise ValueError("token=inner-secret")
+            except ValueError as inner:
+                err = RuntimeError("Authorization: Bearer private-token")
+                err.add_note("password=note-secret")
+                raise err from inner
+        except RuntimeError:
+            adapter.error("err with secret", exc_info=True)
+
+        assert critical_text == []
+        assert len(error_text) == 1
+        assert "Authorization=***REDACTED***" in error_text[0]
+        assert "token=***REDACTED***" in error_text[0]
+        assert "password=***REDACTED***" in error_text[0]
+        assert "private-token" not in error_text[0]
+        assert "inner-secret" not in error_text[0]
+        assert "note-secret" not in error_text[0]
+
+        try:
+            raise RuntimeError("Authorization: Bearer private-token alice@example.com")
+        except RuntimeError:
+            adapter.critical("crit with secret", exc_info=True)
+
+        assert len(critical_text) == 1
+        assert "HOST_HIDDEN_TRACEBACK" in critical_text[0]
+        assert "private-token" not in critical_text[0]
+        assert "alice@example.com" not in critical_text[0]
+        assert len(error_text) == 2
+        assert "private-token" not in error_text[1]
+        assert "Authorization=***REDACTED***" in error_text[1]
+
+        # Reverse order: error_handler runs first, critical_handler must still hide via HostFormatter.
+        host_logger.handlers = [error_handler, critical_handler]
+        try:
+            raise RuntimeError("Authorization: Bearer private-token alice@example.com")
+        except RuntimeError:
+            adapter.critical("crit reverse order", exc_info=True)
+
+        assert len(critical_text) == 2
+        assert "HOST_HIDDEN_TRACEBACK" in critical_text[1]
+        assert "private-token" not in critical_text[1]
+        assert "alice@example.com" not in critical_text[1]
+        assert len(error_text) == 3
+        assert "private-token" not in error_text[2]
+        assert "Authorization=***REDACTED***" in error_text[2]
+        assert critical_handler.formatter is critical_formatter
+        assert error_handler.formatter is error_formatter
+    finally:
+        host_logger.handlers = old_handlers
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate
