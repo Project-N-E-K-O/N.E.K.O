@@ -118,6 +118,12 @@ export interface PendingPermissions {
   to_confirm?: PendingPluginItems[]
   /** Plugins with earlier decisions that still have items to decide; older servers omit it. */
   upgraded?: PendingPluginItems[]
+  /**
+   * High-risk items the scan found for plugins that declare nothing: asked
+   * before a manual start only (still listed with the inferred items on the
+   * privacy page). Older servers omit it.
+   */
+  inferred_high?: PendingPluginItems[]
   first_use: Array<{
     plugin_id: string
     permission: string

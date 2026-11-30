@@ -48,6 +48,16 @@ describe('readStartReview', () => {
     expect(dialogModule.preload).toHaveBeenCalled()
   })
 
+  it('asks about the high-risk inferred items of a plugin that declares nothing', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET] }] }))
+    expect((await readStartReview('demo'))?.request).toEqual({ kind: 'inferred', items: [NET] })
+    // Once decided (or with only medium and low items) the server lists none: nothing is asked.
+    api.getPermissionPanel.mockClear()
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [] }))
+    expect(await readStartReview('demo')).toBeNull()
+    expect(api.getPermissionPanel).not.toHaveBeenCalled()
+  })
+
   it('asks nothing for a plugin not listed, or only used while undecided', async () => {
     api.getPendingPermissions.mockResolvedValue(pending({
       to_confirm: [{ plugin_id: 'other', items: [NET] }],
@@ -128,6 +138,18 @@ describe('usePluginStartGate', () => {
     const dialog = usePermissionStartDialog()
     expect(dialog.active?.request).toEqual({ kind: 'first', items: [NET] })
     expect(dialog.active?.pluginName).toBe('Plugin demo')
+    expect(pluginStore.start).not.toHaveBeenCalled()
+    dialog.answer(true)
+    expect(await started).toBe(true)
+    expect(pluginStore.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the dialog for the high-risk items of a plugin that declares nothing, and never blocks the start', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET] }] }))
+    const started = usePluginStartGate().startWithReview('demo')
+    await flush()
+    const dialog = usePermissionStartDialog()
+    expect(dialog.active?.request).toEqual({ kind: 'inferred', items: [NET] })
     expect(pluginStore.start).not.toHaveBeenCalled()
     dialog.answer(true)
     expect(await started).toBe(true)

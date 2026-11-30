@@ -163,6 +163,9 @@ const messages: PluginConsentMessages = {
       later: "Quando ele usar estas, elas aparecerão em “Aguardando você”: {names}",
       notStart: "Não iniciar",
     },
+    inferred: {
+      intro: "Este plugin não declara quais permissões usa. A análise indica que ele usa as permissões de alto risco abaixo. Decida cada uma. Você pode alterá-las a qualquer momento na aba Permissões.",
+    },
     upgrade: {
       title: "“{name}” tem permissões ainda sem decisão",
       intro: "As permissões abaixo ainda não foram decididas. Decida cada uma.",
