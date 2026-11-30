@@ -242,12 +242,19 @@ def build_host_tools(
                 )
                 if feedback is not None:
                     return text_result(feedback, terminate=None)
-            payload = {
+            payload: dict[str, Any] = {
                 "status": status,
                 "summary": summary,
                 "details": str(args["details"]) if args.get("details") else None,
                 "delivery": str(args["delivery"]) if args.get("delivery") else None,
             }
+            raw_artifacts = args.get("artifacts")
+            if raw_artifacts is None:
+                raw_artifacts = args.get("media")
+            if isinstance(raw_artifacts, list):
+                artifacts = [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
+                if artifacts:
+                    payload["artifacts"] = artifacts
             told = dict(payload)
             if args.get("duty"):
                 # What the session says it takes from now on: for the host,
@@ -261,12 +268,20 @@ def build_host_tools(
 
         schema = schemas["report"]
         if ctx.top_level:
-            # A session of its own has a card to say what it takes on; a
-            # task agent another one started has none of its own to write.
-            from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+            # A top-level session reports directly to the user (inline media
+            # artifacts) and maintains its own card (`duty`); a child task agent
+            # started by another task agent reports only back to its parent.
+            from config.prompts.prompts_nekopower_tools import (
+                REPORT_ARTIFACTS_PARAMETER,
+                REPORT_DUTY_PARAMETER,
+            )
 
             parameters = dict(schema["parameters"])
-            parameters["properties"] = {**parameters["properties"], "duty": REPORT_DUTY_PARAMETER}
+            parameters["properties"] = {
+                **parameters["properties"],
+                "artifacts": REPORT_ARTIFACTS_PARAMETER,
+                "duty": REPORT_DUTY_PARAMETER,
+            }
             schema = {**schema, "parameters": parameters}
         tools.append(define_tool(schema, report))
 
