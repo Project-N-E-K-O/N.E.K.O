@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 
@@ -17,9 +18,16 @@ def test_character_switch_resets_avatar_lock_after_successful_model_load():
     assert "window.live2dManager.setLocked(false, { updateFloatingButtons: !hiddenByModelManager })" in source
     assert "rehideMainUIIfModelManagerOwnsVisibility('character-switch-lock-reset')" in source
 
-    vrm_load = source.index("await window.vrmManager.loadModel(modelUrl);")
+    vrm_branch = source.index("let modelUrl = vrmModelPath;")
     vrm_reset = source.index("resetAvatarLockForCharacterSwitch('vrm');")
-    assert vrm_load < vrm_reset
+    # The switch can capture the load Promise first to preserve its ownership token.
+    # In both forms, the load must finish and the switch must still own the renderer.
+    assert re.search(
+        r"(?:await\s+window\.vrmManager\.loadModel\(modelUrl\);"
+        r"|const\s+(?P<load>\w+)\s*=\s*\w+\.loadModel\(modelUrl\);"
+        r"[\s\S]*?\bawait\s+(?P=load);)\s*throwIfStale\(\);",
+        source[vrm_branch:vrm_reset],
+    ), "VRM must await its model and check switch ownership before resetting the lock"
 
     mmd_load = source.index("await window.mmdManager.loadModel(mmdModelUrl, {")
     mmd_load_end = source.index("});", mmd_load) + len("});")

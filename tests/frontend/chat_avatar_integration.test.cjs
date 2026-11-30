@@ -5920,6 +5920,51 @@ for (const terminal of ['rollback', 'commit', 'ordinary failure', 'bfcache', 'pa
     });
 }
 
+for (const outcome of ['success', 'load failure', 'timeout']) {
+    test('the VRM lock resets only after a current switch loads: ' + outcome, {timeout: 5000}, async () => {
+        const h = setupReviewWindow('/'), w = h.window;
+        const entered = deferred(), received = deferred(), locks = [];
+        const next = '/static/vrm/B.vrm';
+        w.__NEKO_MULTI_WINDOW__ = false;
+        h.context.fetch = async url => {
+            if (url === '/api/characters') return {ok: true, json: async () => ({'猫娘': {
+                B: {model_type:'vrm', vrm:next, _reserved:{character_uid:UID_B}},
+            }})};
+            return {ok: true, json: async () => ({})};
+        };
+        const loads = reviewFbAttachVrm(h);
+        const manager = w.vrmManager;
+        manager.core = {setLocked: locked => locks.push([locked, manager.currentModel?.url])};
+        const load = manager._loadModelInternal.bind(manager);
+        manager._loadModelInternal = async (...args) => {
+            entered.resolve();
+            await received.promise;
+            if (outcome === 'load failure') throw new Error('fixture model read failed');
+            return load(...args);
+        };
+
+        const switching = w.handleCatgirlSwitch('B', '', {switchRevision:83});
+        try {
+            await entered.promise;
+            assert.equal(w.appState.isSwitchingCatgirl, true);
+            assert.equal(manager.currentModel, null);
+            assert.deepEqual(locks, [], 'a pending model must not reset the avatar lock');
+            if (outcome === 'timeout') {
+                await advanceModelBootTimer(h, 45000);
+                assert.equal(w.appState.isSwitchingCatgirl, false);
+                assert.deepEqual(locks, [], 'the timed-out switch has not reset the lock');
+            }
+        } finally {
+            received.resolve();
+        }
+
+        assert.equal(await switching, outcome === 'success');
+        assert.deepEqual(loads, outcome === 'load failure' ? [] : [next]);
+        assert.deepEqual(locks, outcome === 'success' ? [[false, next]] : [],
+            'only a successful, current switch may unlock the loaded model');
+    });
+}
+
 for (const [beforeMount, sharedAsset] of [[false, false], [false, true], [true, false], [true, true]]) {
     test('pinned cold VRM recovers after watchdog (beforeMount=' + beforeMount + ', shared=' + sharedAsset + ')',
         {timeout: 5000}, async () => {
