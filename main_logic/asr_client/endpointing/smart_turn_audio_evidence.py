@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import secrets
+import stat
 import threading
 import time
 import wave
@@ -219,8 +220,14 @@ def _retry_pending_closed_run_compactions(
                 continue
             surviving = {p.name for p in _iter_managed_run_wavs(run_dir)}
             if surviving:
+                try:
+                    orig_latest_mtime: float | None = _run_dir_latest_mtime(run_dir)
+                except OSError:
+                    orig_latest_mtime = None
                 if _compact_index_file(run_dir, keep_wav_names=surviving):
                     _clear_closed_run_pending_compact(run_dir)
+                _restore_mtime_not_newer(run_dir / "index.jsonl", orig_latest_mtime)
+                _restore_mtime_not_newer(run_dir, orig_latest_mtime)
             else:
                 _remove_evidence_run_dir(run_dir)
 
@@ -492,77 +499,81 @@ class _WavSmartTurnAudioEvidenceRecorder:
                     index_flushed = False
                     try:
                         with _root_budget_lock(self._target_root):
-                            if self._target_root.exists():
-                                _prune_expired_runs(
-                                    self._target_root,
-                                    exclude=self._run_dir,
-                                    max_age_seconds=self._max_age_seconds,
-                                )
-                                if _prune_expired_current_run_wavs(
-                                    self._run_dir,
-                                    exclude_wav=command.wav_path,
-                                    max_age_seconds=self._max_age_seconds,
-                                ):
-                                    pending_index_compact = True
-                                _retry_pending_index_compact()
-                                _retry_pending_quota_cleanup()
-                            else:
-                                pending_index_compact = False
-                                pending_quota_cleanup = False
-                                pending_rollback_wav = None
-                                pending_eviction_runs.clear()
-                            if pending_quota_cleanup:
-                                continue
-                            turn_bytes = (
-                                _WAV_HEADER_BYTES
-                                + len(command.pcm16)
-                                + len((command.index_line + "\n").encode("utf-8"))
-                            )
-                            retained_index_bytes = (
-                                _file_size_bytes(self._run_dir / "index.jsonl")
-                                if pending_index_compact and self._run_dir.exists()
-                                else 0
-                            )
-                            if turn_bytes + retained_index_bytes > self._max_total_bytes:
+                            try:
                                 if self._target_root.exists():
-                                    _run_quota_enforcement(current_wav_path=None)
-                                continue
-                            _ensure_private_dir(self._target_root)
-                            _ensure_private_dir(self._run_dir)
-                            wav_started = True
-                            _write_pcm16_wav(command.wav_path, command.pcm16)
-                            index_path = self._run_dir / "index.jsonl"
-                            index_touched = True
-                            if index_stream is not None and not _stream_matches_path(
-                                index_stream, index_path
-                            ):
+                                    _prune_expired_runs(
+                                        self._target_root,
+                                        exclude=self._run_dir,
+                                        max_age_seconds=self._max_age_seconds,
+                                    )
+                                    if _prune_expired_current_run_wavs(
+                                        self._run_dir,
+                                        exclude_wav=command.wav_path,
+                                        max_age_seconds=self._max_age_seconds,
+                                    ):
+                                        pending_index_compact = True
+                                    _retry_pending_index_compact()
+                                    _retry_pending_quota_cleanup()
+                                else:
+                                    pending_index_compact = False
+                                    pending_quota_cleanup = False
+                                    pending_rollback_wav = None
+                                    pending_eviction_runs.clear()
+                                if pending_quota_cleanup:
+                                    continue
+                                turn_bytes = (
+                                    _WAV_HEADER_BYTES
+                                    + len(command.pcm16)
+                                    + len((command.index_line + "\n").encode("utf-8"))
+                                )
+                                retained_index_bytes = (
+                                    _file_size_bytes(self._run_dir / "index.jsonl")
+                                    if pending_index_compact and self._run_dir.exists()
+                                    else 0
+                                )
+                                if turn_bytes + retained_index_bytes > self._max_total_bytes:
+                                    if self._target_root.exists():
+                                        _run_quota_enforcement(current_wav_path=None)
+                                    continue
+                                _ensure_private_dir(self._target_root)
+                                _ensure_private_dir(self._run_dir)
+                                wav_started = True
+                                _write_pcm16_wav(command.wav_path, command.pcm16)
+                                index_path = self._run_dir / "index.jsonl"
+                                index_touched = True
+                                if index_stream is not None and not _stream_matches_path(
+                                    index_stream, index_path
+                                ):
+                                    _close_index_stream()
+                                if index_stream is None:
+                                    index_stream = _open_private_append_text(index_path)
+                                index_stream.write(command.index_line)
+                                index_stream.write("\n")
+                                index_stream.flush()
+                                index_flushed = True
+                                _run_quota_enforcement(current_wav_path=command.wav_path)
+                            except Exception:
+                                broken = True
                                 _close_index_stream()
-                            if index_stream is None:
-                                index_stream = _open_private_append_text(index_path)
-                            index_stream.write(command.index_line)
-                            index_stream.write("\n")
-                            index_stream.flush()
-                            index_flushed = True
-                            _run_quota_enforcement(current_wav_path=command.wav_path)
+                                if wav_started and not index_flushed:
+                                    try:
+                                        with _root_budget_lock(self._target_root):
+                                            _cleanup_failed_turn(
+                                                command.wav_path,
+                                                compact_index=index_touched,
+                                            )
+                                    except Exception:
+                                        if command.wav_path.exists():
+                                            pending_failed_turn_wav = command.wav_path
+                                        if index_touched:
+                                            pending_index_compact = True
+                                elif index_flushed:
+                                    pending_quota_cleanup = True
+                                    if command.wav_path.exists():
+                                        pending_rollback_wav = command.wav_path
                     except Exception:
                         broken = True
                         _close_index_stream()
-                        if wav_started and not index_flushed:
-                            try:
-                                with _root_budget_lock(self._target_root):
-                                    _cleanup_failed_turn(
-                                        command.wav_path,
-                                        compact_index=index_touched,
-                                    )
-                            except Exception:
-                                if command.wav_path.exists():
-                                    pending_failed_turn_wav = command.wav_path
-                                if index_touched:
-                                    pending_index_compact = True
-                        elif index_flushed:
-                            pending_quota_cleanup = True
-                            if command.wav_path.exists():
-                                pending_rollback_wav = command.wav_path
                     continue
                 if self._target_root.exists():
                     with _root_budget_lock(self._target_root):
@@ -783,9 +794,14 @@ def _restore_mtime_not_newer(path: Path, max_mtime: float | None) -> None:
     if max_mtime is None:
         return
     try:
-        current = path.stat().st_mtime
-        if current > max_mtime:
-            os.utime(path, (max_mtime, max_mtime))
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return
+        if st.st_mtime > max_mtime:
+            if os.utime in os.supports_follow_symlinks:
+                os.utime(path, (max_mtime, max_mtime), follow_symlinks=False)
+            else:
+                os.utime(path, (max_mtime, max_mtime))
     except OSError:
         return
 

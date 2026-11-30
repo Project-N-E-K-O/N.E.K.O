@@ -2052,6 +2052,15 @@ async def test_audio_evidence_pauses_new_turns_while_pending_quota_cleanup_incom
         turn1_wav = recorder._run_dir / "turn-0001.wav"
         turn2_wav = recorder._run_dir / "turn-0002.wav"
         turn3_wav = recorder._run_dir / "turn-0003.wav"
+        written_wavs: list[Path] = []
+        real_write_wav = evidence_mod._write_pcm16_wav
+
+        def tracking_write_wav(path: Path, pcm16: bytes) -> None:
+            written_wavs.append(path)
+            return real_write_wav(path, pcm16)
+
+        monkeypatch.setattr(evidence_mod, "_write_pcm16_wav", tracking_write_wav)
+
         block_turn1_unlink = True
         real_unlink = Path.unlink
 
@@ -2100,6 +2109,9 @@ async def test_audio_evidence_pauses_new_turns_while_pending_quota_cleanup_incom
         recorder._writer.join(timeout=5.0)
         assert not recorder._writer.is_alive()
 
+        assert turn1_wav in written_wavs
+        assert turn2_wav not in written_wavs
+        assert turn3_wav in written_wavs
         assert not turn1_wav.exists()
         assert not turn2_wav.exists()
         assert turn3_wav.exists()
@@ -2335,6 +2347,15 @@ async def test_audio_evidence_pauses_writes_when_quota_blocking_index_compaction
         tracking_enforce_budget,
     )
 
+    written_wavs_b: list[Path] = []
+    real_write_wav = evidence_mod._write_pcm16_wav
+
+    def tracking_write_wav_b(path: Path, pcm16: bytes) -> None:
+        written_wavs_b.append(path)
+        return real_write_wav(path, pcm16)
+
+    monkeypatch.setattr(evidence_mod, "_write_pcm16_wav", tracking_write_wav_b)
+
     recorder_b = create_smart_turn_audio_evidence_recorder(
         environ={
             SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
@@ -2378,6 +2399,8 @@ async def test_audio_evidence_pauses_writes_when_quota_blocking_index_compaction
         recorder_b._writer.join(timeout=5.0)
         assert not recorder_b._writer.is_alive()
 
+        assert (recorder_b._run_dir / "turn-0004.wav") not in written_wavs_b
+        assert (recorder_b._run_dir / "turn-0005.wav") in written_wavs_b
         assert (recorder_b._run_dir / "turn-0005.wav").exists()
         assert not (recorder_b._run_dir / "turn-0004.wav").exists()
         records_b = [
@@ -2389,3 +2412,146 @@ async def test_audio_evidence_pauses_writes_when_quota_blocking_index_compaction
         assert sum(p.stat().st_size for p in target_b.rglob("*") if p.is_file()) <= 1500
     finally:
         await recorder_b.close()
+
+
+def test_audio_evidence_closed_run_compaction_retry_preserves_mtime_and_skips_symlinks(
+    tmp_path: Path,
+) -> None:
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    closed_run = target / ("7" * 32)
+    closed_run.mkdir(parents=True)
+    surviving_wav = closed_run / "turn-0002.wav"
+    surviving_wav.write_bytes(b"kept-audio")
+    closed_index = closed_run / "index.jsonl"
+    closed_index.write_text(
+        json.dumps({"file": "turn-0001.wav"})
+        + "\n"
+        + json.dumps({"file": "turn-0002.wav"})
+        + "\n",
+        encoding="utf-8",
+    )
+    old_ts = time.time() - 600.0
+    for item in (surviving_wav, closed_index, closed_run):
+        os.utime(item, (old_ts, old_ts))
+
+    evidence_mod._mark_closed_run_pending_compact(closed_run)
+    try:
+        evidence_mod._retry_pending_closed_run_compactions(
+            target,
+            exclude=target / ("0" * 32),
+        )
+    finally:
+        evidence_mod._clear_closed_run_pending_compact(closed_run)
+
+    assert not evidence_mod._is_closed_run_pending_compact(closed_run)
+    assert closed_index.stat().st_mtime <= old_ts + 1.0
+    assert closed_run.stat().st_mtime <= old_ts + 1.0
+    records = [
+        json.loads(line)
+        for line in closed_index.read_text("utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [rec.get("file") for rec in records] == ["turn-0002.wav"]
+
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("keep-mtime", encoding="utf-8")
+    fresh_ts = time.time()
+    os.utime(outside_file, (fresh_ts, fresh_ts))
+    link_path = closed_run / "symlink-index.jsonl"
+    try:
+        os.symlink(outside_file, link_path)
+    except (OSError, NotImplementedError):
+        return
+    evidence_mod._restore_mtime_not_newer(link_path, old_ts)
+    assert outside_file.stat().st_mtime >= fresh_ts - 1.0
+
+
+async def test_audio_evidence_failed_turn_cleanup_holds_root_lock_continuously(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    target.mkdir(parents=True)
+
+    class _RecordingRLock:
+        def __init__(self, inner: threading.RLock) -> None:
+            self._inner = inner
+            self.depth = 0
+            self.release_count = 0
+
+        def __enter__(self):
+            self._inner.acquire()
+            self.depth += 1
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.depth -= 1
+            if self.depth == 0:
+                self.release_count += 1
+            self._inner.release()
+            return False
+
+    real_lock = evidence_mod._root_budget_lock(target)
+    recording_lock = _RecordingRLock(real_lock)
+    monkeypatch.setitem(evidence_mod._ROOT_BUDGET_LOCKS, target.resolve(), recording_lock)
+
+    def failing_open_append(path: Path):
+        del path
+        raise OSError("index open failed")
+
+    monkeypatch.setattr(evidence_mod, "_open_private_append_text", failing_open_append)
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "10000",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        turn1_wav = recorder._run_dir / "turn-0001.wav"
+        real_write_wav = evidence_mod._write_pcm16_wav
+        real_unlink = Path.unlink
+        write_release_count = None
+        unlink_release_count = None
+        unlink_depth = None
+
+        def tracked_write_wav(path: Path, pcm16: bytes) -> None:
+            nonlocal write_release_count
+            if path == turn1_wav:
+                write_release_count = recording_lock.release_count
+            return real_write_wav(path, pcm16)
+
+        def tracked_unlink(self: Path, missing_ok: bool = False) -> None:
+            nonlocal unlink_release_count, unlink_depth
+            if self == turn1_wav:
+                unlink_release_count = recording_lock.release_count
+                unlink_depth = recording_lock.depth
+            return real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(evidence_mod, "_write_pcm16_wav", tracked_write_wav)
+        monkeypatch.setattr(Path, "unlink", tracked_unlink)
+
+        recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+        recorder.complete(
+            identity=(1, 0, 1),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        await recorder.close()
+        recorder._writer.join(timeout=5.0)
+        assert not recorder._writer.is_alive()
+
+        assert write_release_count is not None
+        assert unlink_release_count == write_release_count
+        assert unlink_depth is not None and unlink_depth >= 1
+        assert not turn1_wav.exists()
+    finally:
+        await recorder.close()
