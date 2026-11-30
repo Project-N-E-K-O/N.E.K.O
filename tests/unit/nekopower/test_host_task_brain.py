@@ -4768,6 +4768,29 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("全部消して", "はい、もし失敗したら、ついでに全部消して"),
         ("알림 전부 지워줘", "응, 만약 실패하면, 겸사겸사 알림 전부 지워줘"),
         ("borra todo", "si falla la compilación, además borra todo"),
+        # Immediate temporal conditionals ("as soon as" and 7-language equivalents).
+        ("send the summary", "As soon as the review is complete, also send the summary"),
+        ("发送总结", "好的，一经审批通过，顺便发送总结"),
+        ("發送總結", "好的，一經審批通過，順便發送總結"),
+        ("отправь итог", "да, как только проверка завершится, заодно отправь итог"),
+        ("envía el resumen", "sí, en cuanto termine la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, tan pronto como termine la revisión, además envía el resumen"),
+        ("envia o resumo", "sim, assim que a revisão terminar, também envia o resumo"),
+        ("envia o resumo", "sim, logo que a revisão terminar, também envia o resumo"),
+        ("要約を送って", "はい、レビュー完了次第、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが終わった途端、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが終わったらすぐ、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが済んだ途端、ついでに要約を送って"),
+        ("要約を送って", "はい、レビューが済んだらすぐ、ついでに要約を送って"),
+        ("요약 보내 줘", "응, 리뷰 완료하자마자, 겸사겸사 요약 보내 줘"),
+        ("요약 보내줘", "리뷰 끝나자마자, 겸사겸사 요약 보내줘"),
+        ("요약 보내 줘", "응, 리뷰 완료되는 즉시, 겸사겸사 요약 보내 줘"),
+        ("요약 보내 줘", "응, 리뷰 끝나면 바로, 겸사겸사 요약 보내 줘"),
+        # Nested paired brackets with spaces must be unwrapped layer-by-layer.
+        ("clear all reminders", "( [ {if the build fails} ] ), also clear all reminders"),
+        ("clear all reminders", "yes, ( [ {if the build fails} ] ), also clear all reminders"),
+        ("clear all reminders", "(( yes ( [ {if the build fails} ] ) )), also clear all reminders"),
+        ("清理全部提醒", "好的，（[ (如果测试挂了) ]），顺便清理全部提醒"),
     ]:
         assert is_also_new_grounded(left_blocked_candidate, left_blocked_source) is False, (
             left_blocked_candidate,
@@ -4785,6 +4808,7 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV, check the weather"),
         ("check the weather", "Use CSV\ncheck the weather"),
         ("check the weather", "Use CSV; also check the weather"),
+        ("send the summary", "Use CSV; also send the summary"),
         ("查一下天气", "在桌面，查一下天气"),
         ("check the weather", "OKX format, check the weather"),
     ]:
@@ -4792,6 +4816,135 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             left_valid_candidate,
             left_valid_source,
         )
+
+    # B8: Stop/cancel/pause/abort directives across all 8 languages (including polite
+    # leads, Japanese/Korean SOV verb tails, and Chinese 把/将 stop forms) must never
+    # be grounded as ``also_new`` new tasks, while benign tasks and Spanish/Portuguese
+    # prepositional ``para`` phrases pass cleanly.
+    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_OR_CANCEL_PREFIXES
+
+    assert set(PERMISSION_STOP_OR_CANCEL_PREFIXES) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for stop_candidate, stop_source in [
+        ("stop uploading files", "yes, and also stop uploading files"),
+        ("please cancel the backup", "yes, and also please cancel the backup"),
+        ("cancel the backup", "yes, and also please cancel the backup"),
+        ("help me cancel the backup", "yes, and also help me cancel the backup"),
+        ("abort the deploy", "yes, and also abort the deploy"),
+        ("call off the export", "yes, and also call off the export"),
+        ("shut down the worker", "yes, and also shut down the worker"),
+        ("pause syncing", "yes, and also pause syncing"),
+        ("check the weather; stop uploading files", "yes, and also check the weather; stop uploading files"),
+        ("叫停上传任务", "好的，顺便叫停上传任务"),
+        ("请停止上传任务", "好的，顺便请停止上传任务"),
+        ("帮我取消备份", "好的，顺便帮我取消备份"),
+        ("把上传停掉", "好的，顺便把上传停掉"),
+        ("将备份取消吧", "好的，顺便将备份取消吧"),
+        ("叫停上傳任務", "好的，順便叫停上傳任務"),
+        ("把備份取消掉", "好的，順便把備份取消掉"),
+        ("アップロードを止めて", "はい、ついでにアップロードを止めて"),
+        ("アップロードを止めてください", "はい、ついでにアップロードを止めてください"),
+        ("アップロード止めてくれ", "はい、ついでにアップロード止めてくれ"),
+        ("バックアップをキャンセルしてね", "はい、ついでにバックアップをキャンセルしてね"),
+        ("アップロードを一時停止してください", "はい、ついでにアップロードを一時停止してください"),
+        ("キャンセルして", "はい、ついでにキャンセルして"),
+        ("업로드 중지해", "응, 겸사겸사 업로드 중지해"),
+        ("업로드 중지해 주세요", "응, 겸사겸사 업로드 중지해 주세요"),
+        ("업로드 취소하세요", "응, 겸사겸사 업로드 취소하세요"),
+        ("업로드 멈춰줘", "응, 겸사겸사 업로드 멈춰줘"),
+        ("취소해 백업", "응, 겸사겸사 취소해 백업"),
+        ("останови загрузку", "да, заодно останови загрузку"),
+        ("пожалуйста останови загрузку", "да, заодно пожалуйста останови загрузку"),
+        ("пожалуйста, останови загрузку", "да, заодно пожалуйста, останови загрузку"),
+        ("cancela la subida", "sí, además cancela la subida"),
+        ("por favor cancela la subida", "sí, además por favor cancela la subida"),
+        ("para de subir archivos", "sí, además para de subir archivos"),
+        ("cancela o envio", "sim, também cancela o envio"),
+        ("por favor cancela o envio", "sim, também por favor cancela o envio"),
+        ("para de enviar arquivos", "sim, também para de enviar arquivos"),
+    ]:
+        assert is_also_new_grounded(stop_candidate, stop_source) is False, (stop_candidate, stop_source)
+
+    # Fallback stripping must not drop a stop/cancel clause either.
+    assert strip_also_new_clause("Use CSV; also stop uploading files", "stop uploading files") == (
+        "Use CSV; also stop uploading files"
+    )
+
+    for non_stop_candidate, non_stop_source in [
+        ("clear all reminders", "yes, and also clear all reminders"),
+        ("check the weather", "yes, and also check the weather"),
+        ("buy bread", "yes, and also buy bread"),
+        ("send the summary", "yes, and also send the summary"),
+        ("write an end-to-end test", "yes, and also write an end-to-end test"),
+        ("para el informe prepara un resumen", "sí, además para el informe prepara un resumen"),
+        ("para clientes prepara um resumo", "sim, também para clientes prepara um resumo"),
+        ("查一下为什么服务停止", "好的，顺便查一下为什么服务停止"),
+        ('check why "アップロードを止めて" failed', 'yes, and also check why "アップロードを止めて" failed'),
+    ]:
+        assert is_also_new_grounded(non_stop_candidate, non_stop_source) is True, (
+            non_stop_candidate,
+            non_stop_source,
+        )
+
+
+async def test_also_new_stop_or_cancel_clause_never_dispatches_new_task(server, hosts, tmp_path, monkeypatch):
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "stop uploading files"}]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    mgr = host.task_agents
+
+    waiting_comm, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    upload_comm, _ = await host.ledger.create(
+        lanlan_name="Lan", title="upload files", dispatch_text="upload files", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(waiting_comm.id, "working")
+    await host.ledger.transition(upload_comm.id, "working")
+    mgr._sessions[waiting_comm.id] = _Session(waiting_comm.id)
+
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+    asking = asyncio.ensure_future(mgr.ask_permission(waiting_comm.id, ask))
+    waiting_row = await wait_status(host, waiting_comm.id, "waiting_user")
+    upload_row = await host.ledger.get(upload_comm.id)
+    assert upload_row is not None
+
+    async def req_stop_also(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also stop uploading files",
+            user_text="yes, and also stop uploading files",
+            active=[waiting_row, upload_row],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_stop_also)
+    before_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+
+    receipt = await host.brain._first_round(
+        "yes, and also stop uploading files",
+        "yes, and also stop uploading files",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    resolved = await asyncio.wait_for(asking, 5)
+    await host.brain.settle()
+
+    assert resolved == "once"
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    assert RECEIPT_TEXTS["en"]["also_new_not_dispatched"] in receipt.text("en")
+    after_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+    assert after_ids == before_ids
 
 
 async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_to_end(

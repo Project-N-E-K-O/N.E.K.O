@@ -875,11 +875,11 @@ PERMISSION_BRIDGE_PREFIXES = {
     'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "请帮我", "麻烦帮我", "顺便", "顺带", "另外", "还有", "以及", "并且", "然后", "帮我", "麻烦", "请"),
     'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "請幫我", "麻煩幫我", "順便", "順帶", "另外", "還有", "以及", "並且", "然後", "幫我", "麻煩", "請"),
     'en': ("and by the way", "and also", "by the way", "could you please", "can you please", "could you", "can you", "help me", "please", "also", "plus", "btw", "and"),
-    'ja': ("それからついでに", "ついでに", "あと", "それから", "また", "ちなみに"),
-    'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참"),
-    'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "заодно", "кстати", "ещё", "и"),
-    'es': ("y por cierto", "y además", "por cierto", "además", "también", "y"),
-    'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás", "também", "e"),
+    'ja': ("それからついでに", "ついでに", "あと", "それから", "また", "ちなみに", "どうか"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참", "제발"),
+    'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "пожалуйста", "заодно", "кстати", "ещё", "и"),
+    'es': ("y por cierto", "y además", "por cierto", "por favor", "además", "también", "y"),
+    'pt': ("e aliás", "e além disso", "e também", "além disso", "por favor", "aliás", "também", "e"),
 }
 
 # Unambiguous transition phrases that can split an inline ``also_new`` task from
@@ -1014,15 +1014,15 @@ PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES = (
 PERMISSION_CONDITIONAL_PREFIXES = {
     'zh': (
         "只有当", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
-        "万一", "除非", "只要", "假设", "假定", "一旦", "每当", "等到", "直到", "免得", "以免",
+        "万一", "除非", "只要", "假设", "假定", "一旦", "一经", "每当", "等到", "直到", "免得", "以免",
     ),
     'zh-TW': (
         "只有當", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
-        "萬一", "除非", "只要", "假設", "假定", "一旦", "每當", "等到", "直到", "免得", "以免",
+        "萬一", "除非", "只要", "假設", "假定", "一旦", "一經", "每當", "等到", "直到", "免得", "以免",
     ),
     'en': (
         "on condition that", "provided that", "providing that", "assuming that", "supposing that",
-        "as long as", "in case", "only if", "even if", "unless", "provided", "providing",
+        "as long as", "as soon as", "in case", "only if", "even if", "unless", "provided", "providing",
         "assuming", "supposing", "whenever", "before", "after", "until", "till", "while",
         "when", "once", "if",
     ),
@@ -1036,18 +1036,19 @@ PERMISSION_CONDITIONAL_PREFIXES = {
     ),
     'ru': (
         "в случае если", "до того как", "после того как", "при условии", "только если",
-        "даже если", "прежде чем", "в случае", "пока не", "лишь бы", "предположим",
+        "даже если", "прежде чем", "как только", "в случае", "пока не", "лишь бы", "предположим",
         "допустим", "покуда", "когда", "если", "пока", "раз",
     ),
     'es': (
-        "siempre y cuando", "con tal de que", "en caso de que", "después de que", "a no ser que",
-        "antes de que", "a menos que", "siempre que", "en caso de", "incluso si", "salvo que",
-        "hasta que", "solo si", "sólo si", "suponiendo que", "mientras", "cuando", "si",
+        "siempre y cuando", "con tal de que", "en caso de que", "después de que", "tan pronto como",
+        "a no ser que", "antes de que", "a menos que", "siempre que", "en caso de", "incluso si",
+        "en cuanto", "salvo que", "hasta que", "solo si", "sólo si", "suponiendo que", "mientras",
+        "cuando", "si",
     ),
     'pt': (
         "a não ser que", "a nao ser que", "a menos que", "caso contrário", "contanto que",
-        "em caso de", "depois que", "antes que", "desde que", "apenas se", "mesmo se",
-        "salvo se", "supondo que", "enquanto", "até que", "ate que", "só se", "so se",
+        "em caso de", "depois que", "antes que", "desde que", "assim que", "apenas se", "mesmo se",
+        "logo que", "salvo se", "supondo que", "enquanto", "até que", "ate que", "só se", "so se",
         "quando", "caso", "se",
     ),
 }
@@ -1059,9 +1060,89 @@ PERMISSION_CONDITIONAL_SUFFIXES = (
     # Chinese (Simplified & Traditional)
     "的话", "的話",
     # Japanese
-    "なければ", "したら", "場合は", "のときは", "のとき",
+    "たらすぐに", "たらすぐ", "だらすぐに", "だらすぐ", "た途端に", "た途端", "だ途端に", "だ途端",
+    "なければ", "したら", "場合は", "のときは", "のとき", "次第",
     # Korean
-    "경우에는", "않으면", "하면",
+    "경우에는", "자마자", "는 즉시", "면 바로", "않으면", "하면",
+)
+
+# Stop / cancel / pause / abort directive starters across all 8 languages.
+# Clauses beginning with one of these (after stripping bridges/polite leads)
+# are stop/cancel requests rather than unrelated new tasks and must never be
+# grounded as ``also_new`` (which would bypass stop triage and dispatch a new
+# task). Deliberately omits bare Spanish/Portuguese ``para`` so prepositional
+# phrases like "para el informe prepara un resumen" never false-match.
+PERMISSION_STOP_OR_CANCEL_PREFIXES = {
+    'zh': ("不要再", "不用再", "别再", "停止", "叫停", "取消", "中止", "终止", "中断", "暂停", "停下", "停掉", "关掉", "算了"),
+    'zh-TW': ("不要再", "不用再", "別再", "停止", "叫停", "取消", "中止", "終止", "中斷", "暫停", "停下", "停掉", "關掉", "算了"),
+    'en': ("call off", "shut down", "stop", "cancel", "abort", "halt", "kill", "terminate", "pause", "suspend"),
+    'ja': ("一時停止", "キャンセル", "取り消", "停止", "中止", "中断", "やめ", "止め"),
+    'ko': ("일시정지", "중지", "중단", "취소", "멈춰", "멈추", "그만", "종료"),
+    'ru': (
+        "приостановите", "приостановить", "приостанови",
+        "остановите", "остановить", "останови",
+        "прекратите", "прекратить", "прекрати",
+        "отмените", "отменить", "отмени",
+        "прервите", "прервать", "прерви",
+        "завершить", "заверши",
+        "стоп", "убей",
+    ),
+    'es': (
+        "interrumpir", "interrumpe", "suspender", "suspende",
+        "cancelar", "cancela", "cancele", "detener", "detenga",
+        "abortar", "aborta", "aborte", "pausar", "pausa", "pause",
+        "frenar", "frena", "parar", "para de", "detén", "deten", "pare",
+    ),
+    'pt': (
+        "interromper", "interrompa", "suspender", "suspende",
+        "cancelar", "cancela", "cancele", "encerrar", "encerra",
+        "abortar", "aborta", "aborte", "pausar", "pausa", "pause",
+        "parar", "para de", "pare",
+    ),
+}
+
+# Japanese object-plus-stop markers (e.g. "アップロードを止めて", "バックアップをキャンセルして").
+PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS = (
+    "を一時停止", "をキャンセル", "を取り消", "を中止", "を停止", "を中断", "をやめ", "を止め",
+)
+
+# Trailing polite/modal suffixes stripped before checking SOV/object-fronted stop stems.
+PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS = (
+    # Japanese
+    "お願いします", "おねがいします", "ください", "くれ", "ね", "よ",
+    # Korean
+    "주십시오", "주세요", "세요", "줘요", "줘", "요",
+    # Chinese
+    "一下", "吧", "了", "啊", "呀", "呢",
+)
+
+# Japanese and Korean SOV clause-final stop/cancel verb stems (matched after
+# stripping optional trailing polite fillers above). Japanese entries always
+# contain kana so shared bare kanji nouns ("停止"/"中止"/"中断") do not
+# false-match Chinese diagnostic queries such as "查一下为什么服务停止".
+PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES = (
+    # Japanese
+    "一時停止して", "キャンセルして", "取り消して", "中止して", "停止して", "中断して",
+    "止めて", "やめて",
+    "一時停止する", "キャンセルする", "取り消す", "中止する", "停止する", "中断する",
+    "止める", "やめる",
+    "キャンセル", "取り消し",
+    # Korean
+    "일시정지해", "일시정지하", "일시정지",
+    "중지해", "중지하", "중지",
+    "중단해", "중단하", "중단",
+    "취소해", "취소하", "취소",
+    "멈춰", "멈추",
+    "그만해", "그만하", "그만둬", "그만두", "그만",
+    "종료해", "종료하", "종료",
+)
+
+# Chinese object-fronting prefixes ("把..." / "将...") paired with clause-final
+# stop verbs (e.g. "把上传停掉", "将备份取消吧") without matching diagnostic
+# queries such as "查一下为什么服务停止".
+PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_PREFIXES = ("把", "将", "將")
+PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES = (
+    "停掉", "停下", "叫停", "取消掉", "取消", "中止", "终止", "終止", "中断", "中斷", "暂停", "暫停", "关掉", "關掉", "停止",
 )
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure

@@ -1981,7 +1981,128 @@ def _is_sov_reminder_allow_suffix(clause: str) -> bool:
     return any(cleaned.endswith(suffix) for suffix in PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES)
 
 
-_OUTER_BRACKET_CHARS = "()[]{}（）【】"
+_PAIRED_OUTER_BRACKETS = (
+    ("(", ")"),
+    ("[", "]"),
+    ("{", "}"),
+    ("（", "）"),
+    ("【", "】"),
+)
+
+
+def _peel_one_outer_bracket_pair(text: str) -> str:
+    """Strip one outermost matching bracket pair when it encloses the entire ``text``."""
+    for opener, closer in _PAIRED_OUTER_BRACKETS:
+        if text.startswith(opener) and text.endswith(closer) and len(text) > len(opener) + len(closer):
+            depths = _enclosure_depths(text)
+            if all(depths[idx] >= 1 for idx in range(1, len(text))):
+                return text[len(opener) : -len(closer)].strip(_PERMISSION_EDGE_PUNCT)
+    return ""
+
+
+def _unwrap_bracket_and_prefix_layers(clause: str) -> list[str]:
+    """Return ``clause`` and every successively unwrapped outer bracket or approval/bridge layer."""
+    candidates: list[str] = []
+    idx = 0
+
+    def enqueue(raw: str) -> None:
+        item = raw.strip(_PERMISSION_EDGE_PUNCT)
+        if item and item not in candidates:
+            candidates.append(item)
+
+    enqueue(clause)
+    while idx < len(candidates):
+        current = candidates[idx]
+        idx += 1
+        unwrapped = _peel_one_outer_bracket_pair(current)
+        if unwrapped and len(unwrapped) < len(current):
+            enqueue(unwrapped)
+        stripped = _strip_non_additive_and_approval_prefixes(current)
+        if stripped and len(stripped) < len(current):
+            enqueue(stripped)
+    return candidates
+
+
+def _is_hangul_text(text: str) -> bool:
+    """Return whether ``text`` contains any Korean Hangul syllable character."""
+    return any("\uac00" <= ch <= "\ud7a3" for ch in text)
+
+
+def _strip_stop_suffix_fillers(text: str) -> str:
+    """Strip optional trailing polite/modal suffixes before matching SOV stop/cancel stems."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS
+
+    fillers = sorted(PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS, key=lambda item: (-len(item), item))
+    current = text.strip(_PERMISSION_EDGE_PUNCT)
+    while current:
+        matched = False
+        for filler in fillers:
+            if current.endswith(filler) and len(current) > len(filler):
+                current = current[: -len(filler)].strip(_PERMISSION_EDGE_PUNCT)
+                matched = True
+                break
+        if not matched:
+            break
+    return current
+
+
+def _has_stop_or_cancel_clause(clause: str) -> bool:
+    """Return whether ``clause`` is a stop, cancel, pause, or abort directive."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS,
+        PERMISSION_STOP_OR_CANCEL_PREFIXES,
+        PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES,
+        PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_PREFIXES,
+        PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES,
+    )
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    body = cleaned
+    while body:
+        before = body
+        body = _strip_bridge_prefix(body)[0]
+        if not body:
+            return False
+        body = _strip_non_additive_and_approval_prefixes(body)
+        if not body:
+            return False
+        if body == before:
+            break
+
+    prefixes = sorted(
+        {phrase.casefold() for values in PERMISSION_STOP_OR_CANCEL_PREFIXES.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    lowered, starts, ends = _casefold_with_map(body)
+    for prefix in prefixes:
+        if not lowered.startswith(prefix):
+            continue
+        raw_span = _folded_span_to_raw(0, len(prefix), starts, ends)
+        if raw_span is None:
+            continue
+        rest = body[raw_span[1] :]
+        if not rest:
+            return True
+        if _is_cjk_text(prefix) or _is_hangul_text(prefix) or not _is_word_char(rest[0]):
+            return True
+
+    unquoted = _strip_enclosed_text(body).strip(_PERMISSION_EDGE_PUNCT)
+    if not unquoted:
+        return False
+    if any(marker in unquoted for marker in PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS):
+        return True
+
+    stem = _strip_stop_suffix_fillers(unquoted)
+    if any(stem.endswith(suffix) for suffix in PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES):
+        return True
+
+    if unquoted.startswith(PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_PREFIXES):
+        if any(stem.endswith(suffix) for suffix in PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES):
+            return True
+
+    return False
 
 
 def _has_conditional_prefix(clause: str) -> bool:
@@ -2024,41 +2145,13 @@ def _has_conditional_clause(clause: str) -> bool:
     """Return whether a non-bare-approval ``clause`` carries a conditional prefix or suffix."""
     if not _strip_permission_clauses_verbatim(clause, denied=False):
         return False
-    candidates: list[str] = []
-
-    def add_candidate(raw: str) -> None:
-        item = raw.strip(_PERMISSION_EDGE_PUNCT)
-        if item and item not in candidates:
-            candidates.append(item)
-
-    add_candidate(clause)
-    add_candidate(clause.strip(_PERMISSION_EDGE_PUNCT).strip(_OUTER_BRACKET_CHARS))
-    for item in list(candidates):
-        stripped = _strip_non_additive_and_approval_prefixes(item)
-        add_candidate(stripped)
-        add_candidate(stripped.strip(_OUTER_BRACKET_CHARS))
-
+    candidates = _unwrap_bracket_and_prefix_layers(clause)
     return any(_has_conditional_prefix(item) or _has_conditional_suffix(item) for item in candidates)
 
 
 def _has_unbridged_left_modifier(clause: str) -> bool:
     """Return whether a single-clause unbridged left prefix modifies or gates the following clause."""
-    candidates: list[str] = []
-
-    def add_candidate(raw: str) -> None:
-        item = raw.strip(_PERMISSION_EDGE_PUNCT)
-        if item and item not in candidates:
-            candidates.append(item)
-
-    add_candidate(clause)
-    unbracketed = clause.strip(_PERMISSION_EDGE_PUNCT).strip(_OUTER_BRACKET_CHARS)
-    add_candidate(unbracketed)
-    for item in list(candidates):
-        stripped = _strip_non_additive_and_approval_prefixes(item)
-        add_candidate(stripped)
-        add_candidate(stripped.strip(_OUTER_BRACKET_CHARS))
-
-    for item in candidates:
+    for item in _unwrap_bracket_and_prefix_layers(clause):
         if (
             _has_negation_or_limit_prefix(item)
             or _has_retraction_prefix(item)
@@ -2077,22 +2170,24 @@ def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = Fa
         PERMISSION_RETRACTION_PREFIXES,
     )
 
-    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT).strip(_OUTER_BRACKET_CHARS).strip(_PERMISSION_EDGE_PUNCT)
-    if not cleaned:
-        return False
-    body = _strip_non_additive_and_approval_prefixes(cleaned)
-    if not body:
-        return False
-    if not _strip_denial_words(body):
-        return not allow_bare_denial
     bare_starters = frozenset(
         phrase.casefold()
         for table in (PERMISSION_NEGATION_OR_LIMIT_PREFIXES, PERMISSION_RETRACTION_PREFIXES)
         for values in table.values()
         for phrase in values
     )
-    lowered = body.translate(_APOSTROPHE_TRANSLATION).casefold()
-    return lowered in bare_starters
+    for item in _unwrap_bracket_and_prefix_layers(clause):
+        body = _strip_non_additive_and_approval_prefixes(item)
+        if not body:
+            continue
+        if not _strip_denial_words(body):
+            if not allow_bare_denial:
+                return True
+            continue
+        lowered = body.translate(_APOSTROPHE_TRANSLATION).casefold()
+        if lowered in bare_starters:
+            return True
+    return False
 
 
 def _permission_trailing_fillers() -> tuple[str, ...]:
@@ -2325,13 +2420,16 @@ def _validate_also_new_span(
         return None
 
     clause_body = text[start:end]
-    # Reject spans where any top-level clause (including clauses separated by
-    # unambiguous inline bridges such as "and by the way") is a bare
-    # approval/denial, a retraction/self-correction, or a negated/restrictive
-    # constraint ("do not delete backups", "only delete tmp", "also deny",
-    # "check the weather; do not change the export format"). Only an explicit
-    # reminder starter ("don't forget ...") introduced by an additive bridge on
-    # that clause is whitelisted.
+    # Reject stop/cancel/pause/abort directives (never dispatch them as new tasks
+    # via ``also_new``) and reject spans where any top-level clause (including
+    # clauses separated by unambiguous inline bridges such as "and by the way")
+    # is a bare approval/denial, a retraction/self-correction, a stop/cancel
+    # directive, or a negated/restrictive constraint ("do not delete backups",
+    # "only delete tmp", "also deny", "check the weather; do not change the
+    # export format"). Only an explicit reminder starter ("don't forget ...")
+    # introduced by an additive bridge on that clause is whitelisted.
+    if _has_stop_or_cancel_clause(clause_body):
+        return None
     body_clauses = _expanded_top_level_clauses(clause_body)
     if not body_clauses:
         return None
@@ -2350,6 +2448,8 @@ def _validate_also_new_span(
         if not check_part or not _strip_denial_words(check_part):
             return None
         if not _has_unquoted_substantive_text(check_part):
+            return None
+        if _has_stop_or_cancel_clause(check_part):
             return None
         if _has_retraction_prefix(check_part):
             return None
@@ -2624,6 +2724,8 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         if _has_sov_negation_or_hesitation_suffix(check_body):
             if not (had_additive and _is_sov_reminder_allow_suffix(check_body)):
                 continue
+        if _has_stop_or_cancel_clause(check_body):
+            continue
         if not _has_unquoted_substantive_text(check_body):
             continue
         visible = _strip_enclosed_text(unbridged)
