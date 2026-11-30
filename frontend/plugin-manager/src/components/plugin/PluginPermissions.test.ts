@@ -224,12 +224,17 @@ describe('PluginPermissions tab', () => {
     expect(q(root, `condition-${NET}`)).toBeNull()
   })
 
-  it('shows "when it may", with its self-reported tag in the developer details, and saves a change', async () => {
+  it('shows "when it may" with "as the plugin reports" next to it and saves a change', async () => {
     serve(panel())
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ condition: 'anytime' })] }))
     const root = await mount()
     const condition = q(root, `condition-${NET}`)!
-    expect(condition.textContent).not.toContain('pluginConsent.tab.condition.selfReported')
+    // Next to the choice, as plain grey words (no tag background), and in the developer details.
+    const basis = q(root, `self-reported-${NET}`)!
+    expect(condition.contains(basis)).toBe(true)
+    expect(basis.textContent).toBe('pluginConsent.tab.condition.selfReported')
+    expect(basis.classList).toContain('perm-muted')
+    expect(basis.classList).not.toContain('perm-tag')
     expect(q(root, `dev-state-${NET}`)!.textContent).toContain('pluginConsent.tab.condition.selfReported')
     const select = q(root, `condition-select-${NET}`) as HTMLSelectElement
     expect(select.disabled).toBe(false)

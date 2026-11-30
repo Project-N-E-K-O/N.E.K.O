@@ -879,6 +879,12 @@ const RowFacts = defineComponent({
                   ),
                 ),
               ),
+              // "While in use" is what the plugin reports: said next to the choice.
+              h(
+                'span',
+                { class: 'perm-muted perm-condition__basis', 'data-test': `self-reported-${row.permission}` },
+                t('pluginConsent.tab.condition.selfReported'),
+              ),
               // Said once the item is allowed; until then it keeps its place unseen,
               // so greyed rows do not all repeat it and allowing moves nothing.
               lock
