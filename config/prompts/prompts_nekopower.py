@@ -379,6 +379,13 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "you just edited or wrote just to verify — those calls track file state and report failures.",
     ),
     (
+        "read_image",
+        ("read_image",),
+        "When delivering a visual artifact (image, chart, poster, or rendered page), inspect it "
+        "once with read_image before reporting, and attach final output paths cleanly via report "
+        "`artifacts`.",
+    ),
+    (
         "write",
         ("write",),
         "Read an existing file before overwriting it with write and prefer edit for targeted "

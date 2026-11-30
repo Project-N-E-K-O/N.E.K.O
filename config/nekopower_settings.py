@@ -2514,3 +2514,39 @@ DSH_RETRY_SECONDS = 300.0
 or did not load the permission guard) new commissions go to the built-in
 runtime without trying dsh again. A commission that began in dsh is tried
 there all the same: only dsh has what was said in it."""
+
+# ---------------------------------------------------------------------------
+# Task-agent media artifacts (inline delivery & image-gen plugin contract)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES = 10 * 1024 * 1024
+"""Maximum size in bytes of a single local image artifact attached to a task
+agent report for inline chat delivery."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT = 4
+"""Maximum number of validated image artifacts attached to one task agent
+report."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS = 16 * 1024 * 1024
+"""Maximum pixel area (width * height) accepted per validated image artifact,
+guarding against decompression bombs."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
+"""Maximum frame count accepted for animated GIF or WebP artifacts."""
+
+TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
+"""Maximum seconds ``_end`` waits for local media artifact collection before
+falling back to the text report without blocking event pumping."""
+
+TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
+"""Total in-memory byte ceiling of the main server's read-only task-agent
+media store (``/api/agent/media/{artifact_id}``)."""
+
+TASK_AGENT_MEDIA_STORE_TTL_SECONDS = 3600.0
+"""Retention TTL in seconds for each image registered in the task-agent
+media store."""
+
+IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
+"""Maximum number of reference images allowed by the standard image
+generation/editing plugin contract."""
+

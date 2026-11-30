@@ -470,6 +470,7 @@ class ReportEvent(_SessionEvent):
     summary: str
     details: str | None = None
     delivery: ReportDelivery | None = None
+    artifacts: list[str] | None = None
 
 
 class UsageEvent(_SessionEvent):

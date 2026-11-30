@@ -822,6 +822,19 @@ REPORT_DUTY_PARAMETER: dict[str, Any] = {
     ),
 }
 
+# Optional inline image deliverables attached to a top-level session's report.
+# Child task agents report back to their parent rather than to the user's chat.
+REPORT_ARTIFACTS_PARAMETER: dict[str, Any] = {
+    'type': 'array',
+    'description': (
+        'Optional local image file paths inside your workspace or outputs directory '
+        'to display inline to the user (at most 4 images: PNG, JPEG, WebP, or GIF).'
+    ),
+    'items': {
+        'type': 'string',
+    },
+}
+
 # ---------------------------------------------------------------------------
 # Tools a session is not offered with the others: needed only now and then,
 # they are reached through ``more_tools``, by group. Each group a session
