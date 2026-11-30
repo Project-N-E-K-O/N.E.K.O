@@ -411,8 +411,10 @@ def build_host_tools(
             return f"interrupt requested for agent {agent}"
 
         tools.append(define_tool(schemas["subagent"], subagent))
-        if "subagent" not in hidden:
-            # What looks after the task agents a session started is for one that starts them.
+        if "subagent" not in hidden or ("start_team" in capabilities and "start_team" not in hidden):
+            # What looks after the task agents a session started is for one that starts them:
+            # with ``subagent``, or as a team (a leader opened without ``subagent`` still has
+            # its team to list, speak to and stop).
             on_demand("agents", "list_agents", list_agents)
             on_demand("agents", "send_message", send_message)
             on_demand("agents", "interrupt_agent", interrupt_agent)

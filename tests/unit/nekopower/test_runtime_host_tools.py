@@ -227,7 +227,8 @@ async def test_a_session_that_starts_no_task_agents_has_nothing_that_looks_after
         tmp_path,
         host,
         [more("send_message", {"agent": "lead", "message": "half way"}), finish("tool_calls")],
-        disabled_tools=["subagent"],
+        # As a task agent another one started is opened: with neither tool that starts any.
+        disabled_tools=["subagent", "start_team"],
     )
 
     # Not a line of the tool it reads of them in, and not a tool it can call by name there:
@@ -236,6 +237,27 @@ async def test_a_session_that_starts_no_task_agents_has_nothing_that_looks_after
     assert "\n- agents: " not in told and "\n- sessions: " in told
     end = events.of("tool_end")[0]
     assert end["is_error"] is True and "send_message is not available right now" in end["text"]
+
+
+async def test_a_leader_opened_without_subagent_still_looks_after_its_team(tmp_path: Path) -> None:
+    log: list = []
+    host = HostCallbacks(**{name: _recording({}, log) for name in HOST_CALLS})
+
+    events, llm = await _run(
+        tmp_path,
+        host,
+        [more("interrupt_agent", {"agent": "worker-1"}), finish("tool_calls")],
+        disabled_tools=["subagent"],
+    )
+
+    # It starts a team with start_team, and what it is told when it reports with the team at
+    # work names interrupt_agent: there for it, though it starts no task agent by itself.
+    offered = _offered(llm)
+    assert "subagent" not in offered and "start_team" in offered
+    assert "\n- agents: " in offered["more_tools"]["description"]
+    end = events.of("tool_end")[0]
+    assert end["is_error"] is False and end["text"] == "interrupt requested for agent worker-1"
+    assert ("s1", {"agent": "worker-1"}) in log
 
 
 async def test_nothing_waits_for_a_task_agent_with_a_tool(tmp_path: Path) -> None:
@@ -440,16 +462,28 @@ async def test_a_turn_that_ends_with_nothing_said_once_only_waiting_remains_is_n
     assert pushed is (last in _COMES_TO_NOTHING) and len(llm.requests) == (3 if pushed else 2)
 
 
-@pytest.mark.parametrize("between", ["what the runtime says of itself", "what was said to it"])
+_BRINGS_NO_WORK = ("what the runtime says of itself", "a reminder to keep the todo list", "a reminder of plan mode")
+
+
+@pytest.mark.parametrize("between", [*_BRINGS_NO_WORK, "what was said to it"])
 async def test_what_comes_between_a_wake_that_was_set_and_a_reply_with_nothing_in_it(tmp_path: Path, between: str) -> None:
-    from config.prompts.prompts_nekopower import EMPTY_COMPLETION_NUDGE
+    from config import nekopower_settings as settings
+    from config.prompts.prompts_nekopower import EMPTY_COMPLETION_NUDGE, TODO_IDLE_NUDGE
 
     holder: dict = {}
 
     async def set_wake(session_id: str, payload: dict) -> dict:
+        session = holder["session"]
         if between == "what the runtime says of itself":
             # As where the time is due to be said again: said in front of the next request.
-            holder["session"]._context_due = True
+            session._context_due = True
+        elif between == "a reminder to keep the todo list":
+            # As in long work: things still to do on the list, which was not written for a while.
+            session.todos.write([{"content": "ship it", "status": "pending"}])
+            session._turns_since_todo_write = session._turns_since_todo_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        elif between == "a reminder of plan mode":
+            session.plan.active = True
+            session.plan.turns_in_plan = settings.PLAN_REMINDER_INTERVAL_TURNS - 1
         else:
             holder["session"].steer("Use the staging server instead.")
         return {"message": "A wake is set."}
@@ -471,9 +505,14 @@ async def test_what_comes_between_a_wake_that_was_set_and_a_reply_with_nothing_i
 
     said = json.dumps(llm.requests[1])
     pushed = EMPTY_COMPLETION_NUDGE in json.dumps(llm.requests)
-    if between == "what the runtime says of itself":
+    if between in _BRINGS_NO_WORK:
         # The notice stands between the wake and the reply, and brings no work: only waiting remains.
-        assert "<runtime_context>" in said.split("A wake is set.")[1] and not pushed and len(llm.requests) == 2
+        notice = {
+            "what the runtime says of itself": "<runtime_context>",
+            "a reminder to keep the todo list": TODO_IDLE_NUDGE,
+            "a reminder of plan mode": "Plan mode is ",
+        }[between]
+        assert notice in said.split("A wake is set.")[1] and not pushed and len(llm.requests) == 2
     else:
         # What the user said is to be acted on: a reply with nothing in it came to nothing.
         assert "Use the staging server instead." in said.split("A wake is set.")[1] and pushed

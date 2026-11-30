@@ -451,6 +451,61 @@ async def test_a_member_opens_another_for_a_piece_of_work_of_its_own_and_is_woke
     assert "two fonts: Inter and Lora" in json.dumps(member.requests[-1])
 
 
+@pytest.mark.parametrize("beside", ["nothing else", "a question it asked being answered"])
+async def test_a_session_that_waits_for_a_member_it_opened_is_not_told_that_all_it_started_is_over(hosts, tmp_path, monkeypatch, beside):
+    monkeypatch.setattr(settings, "TEAM_STALL_SECONDS", 0.2)
+    counted, count = _gate()
+    found, find = _gate()
+    lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
+    member = ScriptedLLM([
+        [call("subagent", {"description": "counts the pages", "prompt": "Count the pages. PART-COUNT"}), finish("tool_calls")],
+        [more("open", OPEN), finish("tool_calls")],
+        # It waits for both.
+        END,
+        # The count is back. The member it opened is not: it waits on.
+        END,
+        _report("the header is fixed, with the two fonts the site uses"),
+    ])
+    counter = ScriptedLLM([[count, say("3 pages"), finish()]])
+    scout = ScriptedLLM([[find, *_report("two fonts: Inter and Lora")]])
+    scripts = {"PART-COUNT": counter, "PART-FONTS": scout, "header": member}
+    host, _trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, scripts))
+
+    def at_rest() -> bool:
+        live = host.task_agents._sessions.get(receipt.commission_id)
+        return live is None or bool(live.idle)
+
+    receipt = await _dispatch(host, "fix the header of the shop site")
+    await wait_until(lambda: len(member.requests) >= 3 and len(scout.requests) == 1, what="both being at work")
+    if beside == "a question it asked being answered":
+        # A copy of another session answers a question it asked. With that at work the session
+        # is kept open when its turn is over, and its commission does not rest: what leaves a
+        # resting commission alone does not hold the reminder back here.
+        asking = await host.ledger.get(receipt.commission_id)
+        await host.ledger.create(
+            lanlan_name="Lan", title="which port?", dispatch_text="which port?", user_text="", source="ask",
+            route="task_agent", parent_id=receipt.commission_id, name="asked", project=asking.project,
+        )
+    counted.set()
+    await wait_until(lambda: len(member.requests) >= 4 and at_rest(), what="the count being back, and the turn after it over")
+    # Every task agent it started is over, and the commission stands: but not still. Longer
+    # than a session is left alone before it is reminded of that.
+    await asyncio.sleep(settings.TEAM_STALL_SECONDS * 4)
+
+    # Not told to carry on or report: the member it opened is at work, and wakes it. (Told so,
+    # it would report, and the commission would be over before what it waits for is back.)
+    assert "Every task agent you started for this commission is over" not in _said_to(member)
+    assert await _event_payloads(host, receipt.commission_id, "stall_reminded") == []
+    stands = await host.ledger.get(receipt.commission_id)
+    assert len(member.requests) == 4 and stands.status == "working"
+    assert stands.resting is (beside == "nothing else")
+
+    found.set()
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert done.result_summary == "the header is fixed, with the two fonts the site uses"
+    assert "two fonts: Inter and Lora" in json.dumps(member.requests[-1])
+
+
 @pytest.mark.parametrize("why", ["declined", "no brief", "too long", "no project", "full", "no place beside the caller"])
 async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypatch, why):
     arguments = dict(OPEN)
@@ -507,6 +562,29 @@ async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypa
         assert [item.preset for item in await host.ledger.members("Lan", "Shop site")] == ["worker"]
     if why == "declined":
         assert allowed == ["hand_over", "open"]
+
+
+async def test_no_member_that_changes_files_is_opened_by_one_that_had_to_do_without_a_worktree(hosts, tmp_path):
+    lead = ScriptedLLM([
+        *_hand_over(description="fixes the footer", brief="Fix it. PART-FOOTER"),
+        *_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"),
+    ])
+    first = ScriptedLLM([_report("the footer is fixed")])
+    second = ScriptedLLM([[more("open", {**OPEN, "preset": "worker"}), finish("tool_calls")], _report("the header is fixed")])
+    host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, {"PART-FOOTER": first, "PART-HEADER": second}))
+    trees.unusable = "not a git repository"
+
+    for part in ("footer", "header"):
+        receipt = await _dispatch(host, f"fix the {part} of the shop site")
+        await wait_status(host, receipt.commission_id, "done")
+
+    # The second member is one that is to work in a worktree of its own, beside the first. None
+    # could be made for this commission: it changed files in the project's directory, as the
+    # first does, and whoever starts there waits for it. So would one it opens, which it waits for.
+    members = sorted(await host.ledger.members("Lan", "Shop site"), key=lambda member: member.seat)
+    assert [(member.preset, member.seat) for member in members] == [("worker", ""), ("worker", "tree")]
+    refused = next(message["content"] for message in second.requests[1] if message.get("role") == "tool")
+    assert "it would wait for your commission to be over while you wait for it" in refused
 
 
 # ---------------------------------------------------------------------------

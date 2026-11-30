@@ -4051,7 +4051,8 @@ class TreeWork:
         with ``subagent``: a session ends its turn to wait for them, and
         has no tool to look with meanwhile. Looked at a while after one
         of them ended: by rule, with no model asked. The reminder gives
-        the session a turn.
+        the session a turn. Not sent while the commission still waits to
+        be woken for something else (``wakes_pending``): that gives it one.
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
@@ -4075,6 +4076,14 @@ class TreeWork:
                 if self._started_by_its_parent(item)
             ]
             if any(item.status in _STILL_WORKING for item in started):
+                return
+            if await self._ledger.wakes_pending(commission_id=commission_id):
+                # It does not stand still: something it asked to be woken for is still to come
+                # (a member it opened or a note it asked to hear back of, a time it set), and
+                # gives it a turn by itself. Mostly such a commission rests, and is left alone
+                # above; not while its session is kept open (a copy answers a question it
+                # asked, a job of its own runs). Reminded now, it would be told to carry on or
+                # report, and report over the head of what it waits for.
                 return
             live = self._sessions.get(commission_id)
             if live is not None and (not live.ready or not live.idle or live.settling or live.awaiting_prompt or live.closing):

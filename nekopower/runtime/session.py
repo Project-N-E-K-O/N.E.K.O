@@ -236,7 +236,14 @@ _ENDS_TURN_SILENTLY = frozenset({"subagent", "start_team", "hand_over"})
 _WAITS_THROUGH_MORE_TOOLS = frozenset({"schedule_wake", "ask_session", "hand", "open"})
 # The notice in which the runtime says what changed about itself (``_inject_runtime_context``).
 _RUNTIME_CONTEXT_NOTICE = "notice:runtime_context"
-
+# What the runtime puts in after a turn with calls in it that reminds the session of how it
+# works and gives it nothing to do: with one of these behind a call after which only waiting
+# remains, only waiting remains still (``_only_waiting_remains``). Not what tells it to do
+# something over (a batch that half ended the turn, a reply that was cut off), nor what the
+# host says of how much may still be used.
+_BRINGS_NO_WORK = frozenset(
+    {_RUNTIME_CONTEXT_NOTICE, "notice:todo_reminder", "notice:plan_reminder", "notice:background_active"}
+)
 
 def _only_waiting_remains(messages: Sequence[Any]) -> bool:
     """Whether what a turn did last, before a reply with nothing in it, was a call after which only waiting remains.
@@ -244,13 +251,14 @@ def _only_waiting_remains(messages: Sequence[Any]) -> bool:
     Of the tool results right in front of that reply (one batch of
     calls), any that went through: a call that failed set nothing going.
     What the runtime says of itself between them and the reply (the
-    time, the jobs that run, the todo list) is looked past: it brings
+    time, the jobs that run, the todo list, a reminder to keep the todo
+    list or of plan mode: ``_BRINGS_NO_WORK``) is looked past: it brings
     the session no work. Not anything else that came in between (what
     the user said, what a task agent handed back): that is to be acted on.
     """
     results: list[ToolResultMessage] = []
     at = len(messages) - 2
-    while at >= 0 and isinstance(messages[at], CustomMessage) and messages[at].custom_type == _RUNTIME_CONTEXT_NOTICE:
+    while at >= 0 and isinstance(messages[at], CustomMessage) and messages[at].custom_type in _BRINGS_NO_WORK:
         at -= 1
     while at >= 0 and isinstance(messages[at], ToolResultMessage):
         results.append(messages[at])
