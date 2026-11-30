@@ -2465,14 +2465,24 @@
             const end = Math.max(1, Math.min(data.duration_ms, Number(loop.end_ms) || data.duration_ms));
             const start = Math.max(0, Math.min(end - 1, Number(loop.start_ms) || 0));
             const overlap = Math.max(0, Math.min((end - start) / 3, Number(loop.crossfade_ms) || 0));
-            const phase = data.playback === 'once' ? Math.min(elapsed, data.duration_ms - 0.001)
-                : start + overlap + elapsed % (end - start - overlap);
-            let aheadMs = data.frames[index].time_ms + data.frames[index].duration_ms - phase + 0.001;
+            let aheadElapsed = elapsed, ahead = selection;
             for (let step = 0; !snapshot && step < 5; step++) {
-                const ahead = this.trackedLoopSelection(data, elapsed + aheadMs);
+                const once = data.playback === 'once';
+                const phase = once ? Math.min(aheadElapsed, data.duration_ms - 0.001)
+                    : start + overlap + aheadElapsed % (end - start - overlap);
+                const frame = data.frames[ahead.index];
+                let boundary = Math.min(frame.time_ms + frame.duration_ms, once ? data.duration_ms : end);
+                if (!once && overlap && phase < end - overlap) boundary = Math.min(boundary, end - overlap);
+                let delta = boundary - phase;
+                if (ahead.blendIndex !== null) {
+                    const head = data.frames[ahead.blendIndex];
+                    const headPhase = start + phase - (end - overlap);
+                    delta = Math.min(delta, head.time_ms + head.duration_ms - headPhase);
+                }
+                aheadElapsed += Math.max(0, delta) + 0.001;
+                ahead = this.trackedLoopSelection(data, aheadElapsed);
                 this.requestTrackedFrame(ahead.index);
                 if (ahead.blendIndex !== null) this.requestTrackedFrame(ahead.blendIndex);
-                aheadMs += data.frames[ahead.index].duration_ms;
             }
             if (!snapshot && playback.cache.has(index)) playback.lastIndex = index;
             const image = playback.cache.get(playback.lastIndex) || this.layeredImages.get(0);
@@ -3907,6 +3917,7 @@
             const limits = this.layeredMetadata?.scale_limits;
             if (!limits || typeof limits !== 'object') return { min: SCALE_MIN, max: SCALE_MAX };
             const valid = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
+            if (valid(limits.min) && valid(limits.max) && limits.min > limits.max) return { min: SCALE_MIN, max: SCALE_MAX };
             const min = valid(limits.min) ? clampNumber(limits.min, SCALE_MIN, SCALE_MAX, SCALE_MIN) : SCALE_MIN;
             const max = valid(limits.max) ? clampNumber(limits.max, SCALE_MIN, SCALE_MAX, SCALE_MAX) : SCALE_MAX;
             return min <= max ? { min, max } : { min: SCALE_MIN, max: SCALE_MAX };
@@ -5730,6 +5741,8 @@
                         this._reviewedSlotHomePolicy = null;
                         if (speech) return true;
                     }
+                    // A committed transient action releases itself on its own playback clock.
+                    if (this.layeredSlotStack().length) return true;
                     return this.requestReviewedState(0, { source: 'emotion-clear', returnToIdle: true });
                 }
                 return true;

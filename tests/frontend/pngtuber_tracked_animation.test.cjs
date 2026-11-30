@@ -785,6 +785,54 @@ function reviewedFixture(options = {}) {
 }
 const flushReviewed=()=>new Promise(resolve=>setImmediate(resolve));
 
+for(const [name,start,end,overlap,elapsed,expected] of [
+ ['cropped-tail',0,1910,0,1900,[20,0,1,2,3,4]],
+ ['natural-end',0,2000,0,1900,[20,0,1,2,3,4]],
+ ['cropped-head-and-tail',100,1910,0,1800,[20,2,3,4,5,6]],
+ ['crossfade-head-boundaries',0,1910,120,1660,[18,18,0,19,0,19,1,19,2,20,2]],
+])test(`review four: prefetch follows actual sample boundaries (${name})`,t=>{
+ const f=closureFixture(t),m=f.m,p=m._trackedPlayback;let at=0;
+ p.data={...p.data,duration_ms:2000,playback:'loop',loop:{start_ms:start,end_ms:end,crossfade_ms:overlap},
+  frames:[50,50,...Array(19).fill(100)].map((duration_ms,i)=>{const frame={time_ms:at,duration_ms,image:`frame-${i}.png`,x:20,y:25};at+=duration_ms;return frame;})};
+ const calls=[];m.requestTrackedFrame=index=>calls.push(index);m.reviewedPlaybackTick=()=>{};
+ m.layeredAnimationStart=100;m.drawTrackedPlayback(f.context,100+elapsed);
+ assert.deepEqual(calls,expected);
+});
+
+for(const [limits,expected] of [
+ [{min:8,max:6},{min:0.1,max:5}],
+ [{min:0.04,max:0.02},{min:0.1,max:5}],
+ [{min:0.2,max:2},{min:0.2,max:2}],
+ [{min:0.2},{min:0.2,max:5}],
+ [{max:0.6},{min:0.1,max:0.6}],
+ [{min:NaN,max:0.6},{min:0.1,max:0.6}],
+])test(`review four: scale policy validates raw endpoint order (${JSON.stringify(limits)})`,()=>{
+ const {manager:m,metadata}=fixture();m.layeredMetadata=metadata;metadata.scale_limits=limits;
+ assert.deepEqual(JSON.parse(JSON.stringify(m.getModelScaleLimits())),expected);
+ if(limits.min>limits.max){m.setActiveScale(5);m.setActiveScale(4);assert.equal(m.config.scale,4);}
+});
+
+for(const playback of ['loop','once'])test(`review four: clearing emotion preserves ${playback} click until completion`,async t=>{
+ const f=closureFixture(t),m=f.m;
+ m.layeredMetadata.state_catalog[3].name='click';m.layeredMetadata.tracked_animations[2].playback='loop';m.layeredMetadata.tracked_animations[3].playback=playback;
+ m.requestReviewedState(2,{emotion:'happy',returnToDefaultAfterMs:0});await flushReviewed();
+ m.handleClick(avatarClickEvent());await flushReviewed();assert.equal(m.layeredStateIndex,3);
+ const slot=m.layeredSlotStack().at(-1),body=m._trackedPlayback,start=m.layeredAnimationStart;
+ f.advance(start+100);
+ m.clearEmotion();await flushReviewed();
+ assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);assert.equal(m._reviewedSlotHomePolicy,null);
+ assert.equal(m.layeredStateIndex,3);assert.equal(m.layeredSlotStack().at(-1),slot);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);
+ f.advance(start+body.data.duration_ms-1);m.reviewedPlaybackTick(start+body.data.duration_ms-1);await flushReviewed();assert.equal(m.layeredStateIndex,3);
+ body.lastIndex=body.data.frames.length-1;f.advance(start+body.data.duration_ms+1);m.reviewedPlaybackTick(start+body.data.duration_ms+1);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.layeredSlotStack().length,0);assert.equal(m.currentEmotion,null);
+});
+
+test('review four: clearing emotion without a transient slot still returns directly to idle',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[2].playback='loop';
+ m.requestReviewedState(2,{emotion:'happy',returnToDefaultAfterMs:0});await flushReviewed();m.clearEmotion();await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);
+});
+
 test('reviewed entry starts only after decode and latest request wins',async()=>{
     const {manager:m}=reviewedFixture();let resolve;const delayed=new Promise(r=>{resolve=r});m.prepareReviewedEntry=index=>index===2?delayed:Promise.resolve([{image:{name:'latest'}}]);
     m.requestReviewedState(2);assert.equal(m.layeredStateIndex,0);m.requestReviewedState(3);await flushReviewed();assert.equal(m.layeredStateIndex,3);
@@ -1340,21 +1388,33 @@ test('a transient frame error can recover without resetting the action clock', a
     m.clearLayeredTimers();
 });
 
-test('actual input restarts the leisure countdown rather than adding a second quiet window', async () => {
-    const { manager: m, window, advance, wallNow } = realReviewedFixture();
+test('actual input restarts the leisure countdown rather than adding a second quiet window', async t => {
+    const { manager: m, window, advance, wallNow } = realReviewedFixture({fakeTimers:true});
+    t.after(() => m.clearLayeredTimers());
     const activity = { proactiveEnabled: false, owner: true, busy: false, inputAt: wallNow() };
     window.getReviewedPNGTuberActivity = () => activity;
+    const request=m.requestReviewedState.bind(m),leisure=[];
+    m.requestReviewedState=(index,options={})=>{if(options.source==='reviewed-leisure')leisure.push(index);return request(index,options);};
     advance(100);
     m.reviewedPlaybackTick(100);
-    advance(30090);
-    m.reviewedPlaybackTick(30090);
+    advance(10100);
+    activity.inputAt=wallNow();
+    m.reviewedPlaybackTick(10100);
+    advance(30100);
+    m.reviewedPlaybackTick(30100);
     await flushReviewed();
     assert.equal(m.layeredStateIndex, 0);
-    advance(30110);
-    m.reviewedPlaybackTick(30110);
+    assert.equal(leisure.length,0);
+    advance(40099);
+    m.reviewedPlaybackTick(40099);
+    assert.equal(leisure.length,0);
+    advance(40100);
+    m.reviewedPlaybackTick(40100);
     await flushReviewed();
     assert.equal(m.layeredStateIndex, 5);
-    m.clearLayeredTimers();
+    assert.equal(leisure.length,1);
+    m.reviewedPlaybackTick(40101);
+    assert.equal(leisure.length,1);
 });
 
 
