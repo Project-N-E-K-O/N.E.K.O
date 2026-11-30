@@ -41,6 +41,17 @@
         </el-button>
       </header>
 
+      <!-- Nothing to decide: no summary, but a running plugin can still be stopped here. -->
+      <div v-else-if="running" class="perm-run" data-test="run-controls">
+        <el-button
+          :loading="stopAction.isStopping(pluginId)"
+          data-test="stop-plugin"
+          @click="stopAction.stop(pluginId)"
+        >
+          {{ t('pluginConsent.tab.stop') }}
+        </el-button>
+      </div>
+
       <p v-for="notice in notices" :key="notice.key" class="perm-notice" :data-test="notice.key">
         {{ notice.text }}
         <el-button
@@ -57,7 +68,13 @@
       </p>
 
       <div class="perm-table">
-        <p v-if="noPermission" class="perm-none" data-test="no-permission">{{ t('pluginConsent.tab.noPermission') }}</p>
+        <div v-if="noPermission" class="perm-none" data-test="no-permission">
+          <p>{{ t('pluginConsent.tab.noPermission') }}</p>
+          <!-- The sentence above leaves out files the scan does not read: said here, not only in the developer details. -->
+          <p v-if="panel.blind_spots.not_analyzed_files" class="perm-muted" data-test="no-permission-not-analyzed">
+            {{ t('pluginConsent.tab.blindSpots.notAnalyzed', { n: panel.blind_spots.not_analyzed_files }) }}
+          </p>
+        </div>
         <div v-else class="perm-head">
           <div class="perm-head__cell">
             <strong>{{ t('pluginConsent.tab.declaredHeader') }}</strong>
@@ -974,10 +991,18 @@ const RowFacts = defineComponent({
   font-size: 13px;
 }
 .perm-none {
-  margin: 0;
+  display: grid;
+  gap: 4px;
   padding: 14px 16px;
   color: var(--el-text-color-regular);
   font-size: 14px;
+}
+.perm-none p {
+  margin: 0;
+}
+.perm-run {
+  display: flex;
+  justify-content: flex-end;
 }
 .perm-tier {
   display: flex;

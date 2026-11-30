@@ -1161,7 +1161,7 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
   it('shows one sentence for a plugin that needs no permission, and keeps the developer details', async () => {
     serve(panel({ rows: [], counts: noneCounts, tiers: [] }))
     const root = await mount()
-    expect(q(root, 'no-permission')!.textContent).toBe('pluginConsent.tab.noPermission')
+    expect(q(root, 'no-permission')!.textContent!.trim()).toBe('pluginConsent.tab.noPermission')
     expect(root.querySelector('.perm-safe')!.textContent).toBe('pluginConsent.tab.safe')
     for (const test of ['summary', 'tier-high', 'tier-medium', 'tier-low', 'blind-spots', 'expand-all']) {
       expect(q(root, test)).toBeNull()
@@ -1181,11 +1181,30 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, 'blind-spots')!.textContent).toContain('a.py')
   })
 
-  it('leaves the run controls to the page header for a plugin that needs no permission', async () => {
+  it('keeps "Stop plugin" for a running plugin that needs no permission', async () => {
     serve(panel({ rows: [], counts: noneCounts, tiers: [] }))
     const root = await mount()
     expect(q(root, 'summary')).toBeNull()
-    expect(q(root, 'stop-plugin')).toBeNull()
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as never)
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: () => {} }) as never)
+    q(root, 'stop-plugin')!.click()
+    await flush()
+    expect(pluginStore.stop).toHaveBeenCalled()
+    pluginStore.status = 'stopped'
+    expect(q(await mount(), 'run-controls')).toBeNull()
+  })
+
+  it('says under "needs no permission" how many files the scan does not read, only when there are some', async () => {
+    serve(panel({ rows: [], counts: noneCounts, blind_spots: { files: [], counted: 0, not_analyzed_files: 4 } }))
+    const root = await mount()
+    expect(q(root, 'no-permission-not-analyzed')!.textContent).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":4}')
+    serve(panel({ rows: [], counts: noneCounts }))
+    const none = await mount()
+    expect(q(none, 'no-permission')).not.toBeNull()
+    expect(q(none, 'no-permission-not-analyzed')).toBeNull()
+    // The full layout keeps it in the developer details only.
+    serve(panel({ blind_spots: { files: [], counted: 0, not_analyzed_files: 4 } }))
+    expect(q(await mount(), 'no-permission-not-analyzed')).toBeNull()
   })
 
   it('does not say "needs no permission" while the scan is still running', async () => {
