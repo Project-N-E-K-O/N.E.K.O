@@ -47,6 +47,8 @@ from memory.fact_guard import is_hypothetical_statement
         "假裝是哥哥最喜歡的歌手",
         "假装是哥哥的剑",
         "假装是哥哥的剑，很锋利",
+        "假装成我最喜欢的游戏《原神》中的角色",
+        "假装成用户最常用的机器人",
         "Pretending that he is a cat.",
         "Pretending that I am a cat.",
         "假装是医生",

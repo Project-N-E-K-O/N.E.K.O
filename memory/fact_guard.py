@@ -76,6 +76,13 @@ _CJK_ROLE_PREFERENCE = (
     rf"(?:最)?(?:喜欢|喜歡|爱看|愛看|爱听|愛聽|爱玩|愛玩|爱|愛)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
     rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
 )
+# A complete work assertion must end here or at punctuation.  A following
+# title delimiter such as ``《原神》中的角色`` is a role-target continuation,
+# not proof that the whole sentence is a preference.
+_CJK_ROLE_PREFERENCE_FULL = (
+    rf"(?:最)?(?:喜欢|喜歡|爱看|愛看|爱听|愛聽|爱玩|愛玩|爱|愛)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
+    rf"(?=$|[，。；;！？!?])"
+)
 _CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
 # A role target ends at a boundary, continues with an action, or takes a
 # non-work noun after 的 (哥哥的剑).  A work preference after 的 is the
@@ -127,11 +134,12 @@ _CJK_ROLEPLAY_ANY_RE = re.compile(
 _CJK_FAKE_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
     rf"(?:是|成|为|為|做|当|當)?[^，。；;！？]{{0,16}}?(?:"
-    rf"{_CJK_ROLE_PREFERENCE}|(?:最)?常用[^，。；;！？]{{1,16}}"
+    rf"{_CJK_ROLE_PREFERENCE_FULL}"
+    rf"|(?:最)?常用[^，。；;！？]{{0,16}}?(?:方式|方法|手段|做法|策略|办法|辦法|习惯|習慣|口头禅|口頭禪|说法|說法|表达|表達|句式|措辞|措辭|技巧|流程|规则|規則)"
     rf"|(?:我|你|他|她|它)(?:家)?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
-    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+    rf"(?=$|[，。；;！？!?])"
     rf"|(?:[^，。；;！？]{{0,16}}?)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
-    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+    rf"(?=$|[，。；;！？!?])"
     rf")"
 )
 
