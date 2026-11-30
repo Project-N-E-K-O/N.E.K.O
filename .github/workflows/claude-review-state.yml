@@ -50,7 +50,9 @@ jobs:
       github.event.action == 'labeled' &&
       github.event.label.name == 'claude-converged'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Worst case: 3 fetches x 3 attempts x (45 s + 5 s) + a 45 s revert = 495 s,
+    # so the fail-closed revert still runs before the job is killed.
+    timeout-minutes: 10
     steps:
       - name: Revert claude-converged unless Codex reviewed the head
         env:
@@ -61,15 +63,17 @@ jobs:
         run: |
           set -euo pipefail
           revert() {
-            gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
+            timeout 45 gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
           }
-          # Retry transient API failures. If GitHub still cannot be read, fail
+          # Retry transient API failures; each attempt is capped at 45 s so a hung
+          # request counts as a failure instead of running into the job timeout
+          # before revert can run. If GitHub still cannot be read, fail
           # closed: revert the label (a PR must never stay converged unverified)
           # and fail the job so the error is visible instead of silent.
           fetch() {
             local out
             for _ in 1 2 3; do
-              if out=$("$@"); then
+              if out=$(timeout 45 "$@"); then
                 printf '%s\n' "$out"
                 return 0
               fi
