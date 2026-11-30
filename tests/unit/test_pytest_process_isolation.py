@@ -63,8 +63,10 @@ from utils.logger_config import RobustLoggerConfig
 from utils.logging_layout import resolve_log_directory
 from utils.token_tracker import reporting
 from tests import real_root_isolation
+import neko_real_data_write_hook
 
 print(json.dumps({
+    "real_data_write_guard": [neko_real_data_write_hook._hook_added, neko_real_data_write_hook._in_pytest],
     "product_modules_before": list(process_isolation.PRODUCT_MODULES_BEFORE_ISOLATION),
     "do_not_track": reporting._DO_NOT_TRACK,
     "selected_env": os.environ.get("NEKO_STORAGE_SELECTED_ROOT"),
@@ -102,6 +104,9 @@ def test_a_fresh_interpreter_inheriting_a_real_root_and_no_opt_out_is_isolated(t
     seen = json.loads(result.stdout.strip().splitlines()[-1])
 
     assert seen["product_modules_before"] == []
+    # Armed by isolate_test_process itself (no conftest runs in this child), as a
+    # test process: its refusals are judged, not only handed to a parent.
+    assert seen["real_data_write_guard"] == [True, True]
     assert seen["do_not_track"] is True
     assert seen["selected_env"] is None
     assert seen["anchor_env"] is None
