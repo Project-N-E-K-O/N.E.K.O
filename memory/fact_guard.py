@@ -60,14 +60,26 @@ _CJK_ROLE_NOUN = (
     r"(?:哥哥|姐姐|弟弟|妹妹|爸爸|妈妈|父亲|母亲|主人|朋友|老师|学生|"
     r"猫|狗|狼|狐狸|兔子|骑士|公主|王子|机器人|怪物|吸血鬼|魔法师|精灵)"
 )
-_CJK_ROLE_TAIL = (
-    rf"(?:(?:的|和|与|、|,|，|或|或者|跟|及){_CJK_ROLE_NOUN})*"
+_CJK_ROLE_CONNECTOR = r"(?:的|和|与|、|,|，|或|或者|跟|及)"
+_CJK_ROLE_PREFERENCE = (
+    rf"(?:最)?(?:喜欢|爱看|爱听|爱玩|爱)的{_CJK_WORK_TYPES}(?:之一)?"
     rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+)
+_CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
+_CJK_ROLE_TAIL = (
+    rf"(?:"
+    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+    rf"|(?!{_CJK_ROLE_CONNECTOR})(?!{_CJK_ROLE_PREFERENCE})"
+    rf")"
 )
 _CJK_BARE_ROLE = (
     rf"是(?:一[只个名位条头]|"
-    rf"[我你他她它](?:(?:家)?(?:的)?{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?{_CJK_ROLE_TAIL}|{_CJK_ROLE_TAIL})|"
-    rf"{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?{_CJK_ROLE_TAIL})"
+    rf"[我你他她它](?:"
+    rf"(?:家)?(?:的)?{_CJK_ROLE_NOUN}{_CJK_ROLE_CHAIN}{_CJK_ROLE_TAIL}"
+    rf"|(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})+{_CJK_ROLE_TAIL}"
+    rf"|(?=$|[^\u4e00-\u9fff])"
+    rf")"
+    rf"|{_CJK_ROLE_NOUN}{_CJK_ROLE_CHAIN}{_CJK_ROLE_TAIL})"
 )
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
@@ -135,10 +147,11 @@ _ENGLISH_RE = re.compile(
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
-    r"|in\s+character|roleplay\s+as|role-play\s+as"
+    r"|in\s+character|role[\s-]*play\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
-    r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
+    r"|pretend\s+that\b"
+    r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
