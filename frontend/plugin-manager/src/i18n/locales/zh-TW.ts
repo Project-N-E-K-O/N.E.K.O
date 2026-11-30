@@ -845,6 +845,9 @@ export default {
       openPathNoBridge: '只有桌面應用程式裡才能開啟本機檔案。',
       openPathFailed: '無法開啟該路徑：{message}',
       unsafeTargetBlocked: '目標位址不安全，已攔截'
+    },
+    hostedUi: {
+      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。'
     }
   },
   package: {

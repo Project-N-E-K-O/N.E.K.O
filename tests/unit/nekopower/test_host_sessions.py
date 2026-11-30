@@ -788,11 +788,20 @@ async def test_the_user_is_told_once_that_a_model_takes_less_context_than_was_as
     assert note.payload["delivery_mode"] == "silent" and note.payload["visibility"] == ["hud"]
     assert note.payload["receipt"] == "context_window"
     assert note.payload["lanlan_name"] == "Lan" and note.payload["task_id"] is None
-    # In the language of the commission, with the model and both numbers; and it names no
-    # place to set the number in, there being none yet.
-    assert note.payload["text"] == brain_texts.MODEL_WINDOW_REMINDER_TEXT["zh"].format(
+    # English fallback text plus structured ui_notice for frontend i18n rendering.
+    expected_text = brain_texts.MODEL_WINDOW_REMINDER_FALLBACK_EN.format(
         model="fake-model", was=200_000, window=131_072
     )
+    assert note.payload["text"] == expected_text
+    assert note.payload["ui_notice"] == {
+        "parts": [
+            {
+                "key": "agent.hudNotice.modelWindowReminder",
+                "params": {"model": "fake-model", "was": 200_000, "window": 131_072},
+                "fallback": expected_text,
+            }
+        ]
+    }
     assert "fake-model" in note.payload["text"] and "131072" in note.payload["text"]
     described = await host.model_capabilities.describe_window(None, "fake-model")
     assert described["reminded"] == 131_072
@@ -830,9 +839,19 @@ async def test_a_reminder_that_could_not_be_written_is_made_the_next_time(hosts,
     await host.task_agents._handle(learned)
     (made,) = (await outbox(host))[before:]
     # What its sessions were managed for before anything was learned, not what was learned meanwhile.
-    assert made.payload["text"] == brain_texts.MODEL_WINDOW_REMINDER_TEXT["en"].format(
+    expected_text = brain_texts.MODEL_WINDOW_REMINDER_FALLBACK_EN.format(
         model="fake-model", was=200_000, window=131_072
     )
+    assert made.payload["text"] == expected_text
+    assert made.payload["ui_notice"] == {
+        "parts": [
+            {
+                "key": "agent.hudNotice.modelWindowReminder",
+                "params": {"model": "fake-model", "was": 200_000, "window": 131_072},
+                "fallback": expected_text,
+            }
+        ]
+    }
     release.set()
     await wait_status(host, first.commission_id, "done")
 
@@ -868,12 +887,19 @@ async def test_a_reminder_cut_short_by_a_shutdown_is_not_on_record_as_made(hosts
 
 
 def test_the_reminder_is_there_in_every_language_and_is_short() -> None:
+    import json
+    from pathlib import Path
     from utils.tokenize import count_tokens
 
-    texts = brain_texts.MODEL_WINDOW_REMINDER_TEXT
-    assert set(texts) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
-    for lang, text in texts.items():
-        said = text.format(model="some-model", was=200_000, window=131_072)
+    locales_dir = Path(__file__).resolve().parents[3] / "static" / "locales"
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        bundle = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        text = bundle["agent"]["hudNotice"]["modelWindowReminder"]
+        said = (
+            text.replace("{{model}}", "some-model")
+            .replace("{{was}}", "200000")
+            .replace("{{window}}", "131072")
+        )
         assert "some-model" in said and "200000" in said and "131072" in said, lang
         # Short enough to be read on the HUD. (It is in no model's context.)
         assert count_tokens(said) <= 130, (lang, count_tokens(said))

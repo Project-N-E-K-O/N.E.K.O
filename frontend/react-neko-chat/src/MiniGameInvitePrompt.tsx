@@ -23,6 +23,19 @@ export default function MiniGameInvitePrompt({ prompt, presentation, disabled = 
     : theater
       ? i18n('chat.theaterInviteHint', 'Accepting opens the theater; you can leave any time.')
       : i18n('chat.miniGameInviteHint', 'Shall we play together?');
+  const optionPrefix = watchTogether
+    ? 'chat.watchTogetherInviteOption'
+    : theater
+      ? 'chat.theaterInviteOption'
+      : 'chat.miniGameInviteOption';
+  const choiceSuffix: Record<string, string> = {
+    accept: 'Accept',
+    decline: 'Decline',
+    later: 'Later',
+  };
+  const resolveOptionLabel = (choice: string, fallback: string): string => (
+    choiceSuffix[choice] ? i18n(`${optionPrefix}${choiceSuffix[choice]}`, fallback) : fallback
+  );
   return (
     <section className={`mini-game-invite mini-game-invite-${presentation}`}
       data-invite-session-id={prompt.sessionId} data-compact-no-drag="true"
@@ -39,14 +52,17 @@ export default function MiniGameInvitePrompt({ prompt, presentation, disabled = 
       </header>
       <div className="mini-game-invite-actions" role="group"
         aria-label={i18n('chat.miniGameInviteOptionsAriaLabel', 'Mini-game invite options')}>
-        {prompt.options.slice(0, 3).map(option => (
-          <button key={option.choice} type="button" className="mini-game-invite-action"
-            data-invite-choice={option.choice} aria-label={option.label} disabled={disabled}
-            onClick={() => onSelect(option)}>
-            <span aria-hidden="true">{({ accept: '√', decline: '×', later: '◷' } as Record<string, string>)[option.choice]}</span>
-            <span>{option.label}</span>
-          </button>
-        ))}
+        {prompt.options.slice(0, 3).map(option => {
+          const label = resolveOptionLabel(option.choice, option.label);
+          return (
+            <button key={option.choice} type="button" className="mini-game-invite-action"
+              data-invite-choice={option.choice} aria-label={label} disabled={disabled}
+              onClick={() => onSelect(option)}>
+              <span aria-hidden="true">{({ accept: '√', decline: '×', later: '◷' } as Record<string, string>)[option.choice]}</span>
+              <span>{label}</span>
+            </button>
+          );
+        })}
       </div>
     </section>
   );

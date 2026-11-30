@@ -413,6 +413,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -427,6 +428,9 @@ class Reporter:
         Stores nothing. Returns None for a silent commission and for one
         started by another task agent, which are not reported to her.
         ``shown`` is what the HUD shows, when that is not ``summary``.
+        ``ui_notice``, when given, carries structured frontend i18n keys so the
+        HUD renders the notice in the active UI language while keeping ``text``
+        as fallback.
         ``visibility``, when given, says where it is shown as it is written
         (``[]``: nowhere); without it the main server shows it on the HUD.
         """
@@ -456,6 +460,8 @@ class Reporter:
             "expires_in_s": expires_in_s,
             "title": commission.title,
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            payload["ui_notice"] = ui_notice
         if visibility is not None:
             payload["visibility"] = list(visibility)
         return KIND_TASK_RESULT, payload
@@ -469,6 +475,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -490,6 +497,7 @@ class Reporter:
             summary=summary,
             status=status,
             shown=shown,
+            ui_notice=ui_notice,
             detail=detail,
             error_message=error_message,
             source_kind=source_kind,
@@ -590,14 +598,23 @@ class Reporter:
         }
         return await self._add(commission, KIND_RECEIPT, payload)
 
-    async def note(self, lanlan_name: str, *, about: str, text: str, commission: Commission | None = None) -> int:
+    async def note(
+        self,
+        lanlan_name: str,
+        *,
+        about: str,
+        text: str,
+        commission: Commission | None = None,
+        ui_notice: dict[str, Any] | None = None,
+    ) -> int:
         """Show the user something of the host itself, as it is written: on the HUD, and to no model.
 
         For what is about how NekoPower is set (the context length a model
         is counted with, say), which the user is to know and no model has
         any use for: she is not told, so it is in nobody's context, costs
         no model call and no token, and is not worded anew. ``text`` is
-        written for the user to read as it stands.
+        the fallback string; ``ui_notice`` carries frontend i18n keys so the
+        HUD renders in the active UI language.
 
         Not tied to a commission in what is sent: it is about the host.
         Shown once, where a front end is connected then; what it says is
@@ -613,6 +630,8 @@ class Reporter:
             "delivery_mode": "silent",
             "visibility": ["hud"],
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            payload["ui_notice"] = ui_notice
         return await self._add(commission, KIND_RECEIPT, payload)
 
     async def turn_notice(

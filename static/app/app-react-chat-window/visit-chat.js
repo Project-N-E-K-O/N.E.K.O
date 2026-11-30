@@ -1848,6 +1848,10 @@
         if (code === 'VISIT_INVITE_INVALID') {
             var reason = (body.details && body.details.reason) || body.reason || '';
             if (reason === 'invite_expired') return t('visit.preview.expired', '邀请码已过期');
+            if (reason === 'invite_expiring') return t('visit.inviteError.invite_expiring', '邀请即将过期，请让对方重新邀请');
+            if (reason === 'room_full') return t('visit.inviteError.room_full', '房间已满');
+            if (reason === 'self_invite') return t('visit.inviteError.self_invite', '不能接受自己发出的邀请');
+            if (reason === 'role_taken') return t('visit.inviteError.role_taken', '这个位置已经有人了');
             if (reason === 'peer_blocked') return t('visit.join.blocked', '你已屏蔽此人');
             return t('visit.preview.invalid', '邀请码无效');
         }

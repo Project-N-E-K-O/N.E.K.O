@@ -1571,11 +1571,11 @@ def _normalize_startup_greeting_language(lang: str) -> str:
 def normalize_mini_game_invite_locale(lang: str) -> str:
     """Normalize a locale to a key of the mini-game invite dicts, which include zh-TW.
 
-    Public on purpose: the consumer lives in ``main_logic.proactive_chat`` and the
-    two tables it indexes (``MINI_GAME_INVITE_LINES_BY_GAME`` and
-    ``MINI_GAME_INVITE_OPTION_LABELS``) live here. Exporting the normalizer next to
-    the tables keeps "which key scheme does this dict use" answerable in one place —
-    ``config.prompts._locale`` itself stays package-private.
+    Public on purpose: the consumer lives in ``main_logic.proactive_chat`` and
+    the spoken invitation tables (``MINI_GAME_INVITE_LINES_BY_GAME`` and
+    ``THEATER_STORY_INVITE_LINES``) live here. Exporting the normalizer next to
+    the tables keeps "which key scheme does this dict use" answerable in one
+    place — ``config.prompts._locale`` itself stays package-private.
 
     ⚠️ This only pays off if the caller hands over a locale that still carries the
     script. ``zh-TW`` that was already collapsed to ``zh`` upstream cannot be
@@ -4122,81 +4122,6 @@ MINI_GAME_INVITE_LINES_BY_GAME: dict[str, dict[str, str]] = {
         "ru": "{master_name}, не хочешь сыграть со мной быстрый раунд в угадай рисунок?",
         "es": "{master_name}, ¿quieres jugar una ronda rápida de dibujo y adivinanzas conmigo?",
         "pt": "{master_name}, quer jogar uma rodada rápida de desenho e adivinhação comigo?",
-    },
-}
-
-# ---------- Three mini-game invitation buttons ----------
-# choice is a wire identifier (accept/decline/later), not UI text; render labels through
-# MINI_GAME_INVITE_OPTION_LABELS locales. Frontend ChoicePrompt displays
-# label and submits choice. Acceptance is enthusiastic but restrained,
-# refusal polite but warm, and later unhurried; meanings remain distinct.
-MINI_GAME_INVITE_OPTION_LABELS: dict[str, dict[str, str]] = {
-    "zh": {
-        "accept": "来一局！",
-        "decline": "现在不想玩",
-        "later": "等一会儿",
-    },
-    "zh-TW": {
-        "accept": "來一局！",
-        "decline": "現在不想玩",
-        # Taiwan colloquial wait-a-moment is 等一下 rather than 等一會兒.
-        "later": "等一下",
-    },
-    "en": {
-        "accept": "Let's play!",
-        "decline": "Not feeling it",
-        "later": "Maybe later",
-    },
-    "ja": {
-        "accept": "やろう！",
-        "decline": "今はパス",
-        "later": "あとでね",
-    },
-    "ko": {
-        "accept": "좋아, 가자!",
-        "decline": "지금은 됐어",
-        "later": "좀 이따",
-    },
-    "ru": {
-        "accept": "Давай сыграем!",
-        "decline": "Сейчас нет настроения",
-        "later": "Чуть позже",
-    },
-    "es": {
-        "accept": "¡Vamos a jugar!",
-        "decline": "No me apetece",
-        "later": "Quizá luego",
-    },
-    "pt": {
-        "accept": "Vamos jogar!",
-        "decline": "Não estou a fim",
-        "later": "Talvez depois",
-    },
-}
-
-# Per-game wording layered over MINI_GAME_INVITE_OPTION_LABELS for invitations that
-# are not a game round. Same locale keys; a missing option keeps the shared label.
-MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
-    # Accepting a theater invite steps into the story, not into a game round.
-    "theater": {
-        "zh": {"accept": "好，走吧", "decline": "这次先不了"},
-        "zh-TW": {"accept": "好，走吧", "decline": "這次先不了"},
-        "en": {"accept": "Let's go", "decline": "Not this time"},
-        "ja": {"accept": "行こう", "decline": "今回はやめとく"},
-        "ko": {"accept": "좋아, 가자", "decline": "이번엔 패스"},
-        "ru": {"accept": "Пойдём", "decline": "Не в этот раз"},
-        "es": {"accept": "Vamos", "decline": "Esta vez no"},
-        "pt": {"accept": "Vamos", "decline": "Dessa vez não"},
-    },
-    "watch-together": {
-        "zh": {"accept": "一起看！", "decline": "现在不想看"},
-        "zh-TW": {"accept": "一起看！", "decline": "現在不想看"},
-        "en": {"accept": "Let's watch!", "decline": "Not in the mood"},
-        "ja": {"accept": "見よう！", "decline": "今はいいや"},
-        "ko": {"accept": "같이 보자!", "decline": "지금은 됐어"},
-        "ru": {"accept": "Давай посмотрим!", "decline": "Сейчас не хочется"},
-        "es": {"accept": "¡Vamos a verlo!", "decline": "Ahora no me apetece"},
-        "pt": {"accept": "Vamos assistir!", "decline": "Agora não estou a fim"},
     },
 }
 
