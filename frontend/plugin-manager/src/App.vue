@@ -21,6 +21,13 @@
         :onClose="closeFor(startDialog.active.key)"
       />
     </div>
+    <div v-if="dependencyInstall.active" class="consent-loader-host">
+      <PluginDependencyDialog
+        :key="dependencyInstall.active.pluginId"
+        :request="dependencyInstall.active"
+        @close="dependencyInstall.finish(false)"
+      />
+    </div>
   </el-config-provider>
 </template>
 
@@ -30,11 +37,16 @@ import { elementLocale, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
 import { PermissionStartDialog } from './components/plugin/permissionStartDialog'
 import { usePermissionStartDialog } from './stores/permissionStartDialog'
+import { deferredPanel } from './components/common/deferredPanel'
+import { usePluginDependencyInstall } from './stores/pluginDependencyInstall'
 
 // The dialog before a manual start. Its module is loaded before it is asked
 // for; if the loader still shows its own box, closing that box starts the
 // plugin, as a failed read does: the dialog never keeps a plugin from starting.
 const startDialog = usePermissionStartDialog()
+// Installing a plugin's uv.lock dependencies before its first start (loaded when asked for).
+const dependencyInstall = usePluginDependencyInstall()
+const PluginDependencyDialog = deferredPanel(() => import('./components/plugin/PluginDependencyDialog.vue'))
 // Each handler is bound to its own dialog: a late answer from a replaced one is dropped.
 function resultFor(key: number, pluginId: string) {
   return (result: { start: boolean; changed: boolean }) =>

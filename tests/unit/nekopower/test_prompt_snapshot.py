@@ -132,7 +132,7 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
         "subagent", "list_agents", "send_message", "interrupt_agent", "wait_agent",
         "list_sessions", "read_session", "message_session", "schedule_wake", "ask_session",
         # (For the leader of a project alone: the host withholds them from every other session.)
-        "hand_over", "start_team",
+        "hand_over", "start_team", "more_tools",
     }
     assert "bash" not in full_names
     # Only read-only tools may run side by side.
@@ -154,6 +154,10 @@ def test_subagent_tools_need_all_four_host_callbacks() -> None:
 
 
 def test_tool_definitions_are_exactly_those_in_config() -> None:
+    from config.prompts.prompts_nekopower_space import (
+        NOTE_LESSON_FORGET_PARAMETER,
+        NOTE_LESSON_SUPERSEDES_PARAMETER,
+    )
     from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
 
     tools, _system, schemas = _build("win32", "C:\\w", frozenset(HOST_CALLS), images=True)
@@ -165,8 +169,22 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
         **plain,
         "parameters": {**plain["parameters"], "properties": {**plain["parameters"]["properties"], "duty": REPORT_DUTY_PARAMETER}},
     }
+    plain_note = catalog["note_lesson"]
+    with_note_corrections = {
+        **plain_note,
+        "parameters": {
+            **plain_note["parameters"],
+            "properties": {
+                **plain_note["parameters"]["properties"],
+                "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+                "forget": NOTE_LESSON_FORGET_PARAMETER,
+            },
+            "required": [f for f in plain_note["parameters"].get("required", ()) if f != "content"],
+        },
+    }
+    overrides = {"report": with_duty, "note_lesson": with_note_corrections}
     for schema in schemas:
-        assert schema == (with_duty if schema["name"] == "report" else catalog[schema["name"]])
+        assert schema == overrides.get(schema["name"], catalog[schema["name"]])
     reported = next(schema for schema in schemas if schema["name"] == "report")
     assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "duty"]
     # The catalog itself is as it was: a task agent another one started is offered report without it.

@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // 主题工坊可读性审计新增文字渐变提示文案后刷新语言包缓存。
-    const LOCALE_VERSION = '2026-11-29-theme-studio-audit-gradient-toast';
+    // 合并主分支与主题工坊语言包后刷新缓存。
+    const LOCALE_VERSION = '2026-11-30-theme-studio-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

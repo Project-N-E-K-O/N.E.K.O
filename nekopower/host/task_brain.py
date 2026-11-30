@@ -502,9 +502,11 @@ class TaskBrain:
         What a sentence that adds something can go on with (``decision.LexicalDecisionModel.read_under_way``):
         done, failed or stopped within ``FOLLOW_UP_RECENT_SECONDS``, her own
         (not one a task agent started for itself), and worked on in a session
-        that has not ended (``Ledger.session_alive``: a session of one
-        commission is not gone on with from the eighth day on, however far
-        the guess by words is set to reach).
+        that is gone on with (``Ledger.goes_on_in``: a session of one
+        commission is not from the eighth day on, however far the guess by
+        words is set to reach; nor is one whose task agent the user
+        dismissed, also where the commission was carried on in a copy of
+        it, which what follows it up is moved out of).
         """
         from config.nekopower_settings import FOLLOW_UP_RECENT_SECONDS, FOLLOW_UP_ROWS
 
@@ -518,7 +520,8 @@ class TaskBrain:
         for item in ended:
             session_id = item.session_id or ""
             if session_id not in alive:
-                alive[session_id] = await self._ledger.session_alive(await self._ledger.get_session(session_id))
+                # (Hers every one, so of the kind that is moved out of a copy it was carried on in.)
+                alive[session_id] = await self._ledger.goes_on_in(session_id)
             if alive[session_id]:
                 goes_on.append(item)
         return goes_on

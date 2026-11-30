@@ -35,6 +35,8 @@ from .models import (
     ENTRY_EXPIRED,
     _OUTDATED,
     _SUPERSEDED_BY,
+    _RULE_CONFLICT,
+    _RULES_HANDLE,
     redact,
     Entry,
     _Document,
@@ -86,6 +88,19 @@ class TidyMixin:
         """Return the layers tidying looks over: the space as a whole (None), then every project in use."""
         return await self._read(lambda: [None, *(project.name for project in self._active_projects())])
 
+    def _layer_rules_text(self, project: str | None) -> str:
+        """Return authoritative user rules visible to ``project`` (global + project AGENTS.md). Blocking."""
+        paths = self._paths()
+        parts: list[str] = []
+        global_rules = self._text_to_change(paths.rules(None)).strip()
+        if global_rules:
+            parts.append(f"Global rules (AGENTS.md):\n{global_rules}")
+        if project is not None:
+            project_rules = self._text_to_change(paths.rules(project)).strip()
+            if project_rules:
+                parts.append(f"Project {project} rules (AGENTS.md):\n{project_rules}")
+        return "\n\n".join(parts)
+
     async def read_layer(self, project: str | None) -> Layer:
         """Return the entries of a layer as tidying reads them; see ``Layer``."""
 
@@ -95,30 +110,55 @@ class TidyMixin:
                 files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
             except OSError:
                 files = []
-            entries: list[Entry] = []
-            made: set[str] = set()
-            marks: dict[str, str] = {}
-            said: dict[str, str] = {}
+            loaded: list[tuple[Path, str]] = []
+            raw_by_id: dict[str, str] = {}
             for path in files:
                 text = self._read_text(path)
                 if text is None:
                     continue
+                loaded.append((path, text))
+                raw_by_id[path.stem] = text
+            usage = self._usage_for_layer(project, raw_by_id=raw_by_id)
+            entries: list[Entry] = []
+            made: set[str] = set()
+            marks: dict[str, str] = {}
+            said: dict[str, str] = {}
+            for path, text in loaded:
                 document = _parse_document(text)
                 try:
                     modified = path.stat().st_mtime
                 except OSError:
                     modified = self._clock()
-                entries.append(self._entry_of(document, path.stem, project, modified, with_content=True))
+                entry = self._entry_of(document, path.stem, project, modified, with_content=True)
+                stats = usage.get(path.stem)
+                if stats:
+                    stored_id = stats.get("identity")
+                    if not stored_id or stored_id == self._entry_usage_tag(text):
+                        from dataclasses import replace as _replace
+
+                        entry = _replace(
+                            entry,
+                            reads=int(stats.get("reads") or 0),
+                            last_read_at=float(stats.get("last_read_at") or 0.0),
+                        )
+                entries.append(entry)
                 marks[path.stem] = _text_mark(text)
                 said[path.stem] = _said_mark(document)
                 if _listed(document, "texts"):
                     made.add(path.stem)
-            return Layer(project, tuple(entries), frozenset(made), marks, said)
+            rules_text = self._layer_rules_text(project)
+            rules_mark = _text_mark(rules_text) if rules_text else ""
+            return Layer(project, tuple(entries), frozenset(made), marks, said, rules_text, rules_mark, usage)
 
         return await self._read(work)
 
     async def tidy_entries(
-        self, project: str | None, operation: dict[str, Any], marks: dict[str, str]
+        self,
+        project: str | None,
+        operation: dict[str, Any],
+        marks: dict[str, str],
+        *,
+        rules_mark: str = "",
     ) -> tuple[str, dict[str, str | None]]:
         """Make one change a model asked for when it looked over a layer, if it holds. Returns what became of it.
 
@@ -171,7 +211,29 @@ class TidyMixin:
                     return self._tidy_merge(project, str(operation["from"]), str(operation["into"]), marks, allowed)
                 if kind == "outdated":
                     return self._tidy_outdated(
-                        project, str(operation["entry"]), str(operation["by"]), operation.get("why"), marks
+                        project,
+                        str(operation["entry"]),
+                        str(operation["by"]),
+                        operation.get("why"),
+                        marks,
+                        by_rules=bool(operation.get("by_rules")),
+                        rules_mark=rules_mark,
+                    )
+                if kind == "flag_rule_conflict":
+                    return self._tidy_flag_rule_conflict(
+                        project,
+                        str(operation["entry"]),
+                        operation.get("why"),
+                        marks,
+                        rules_mark=rules_mark,
+                    )
+                if kind == "drop_section":
+                    return self._tidy_drop_section(
+                        project,
+                        str(operation["entry"]),
+                        operation.get("section_date"),
+                        operation.get("by_date"),
+                        marks,
                     )
                 if kind == "retitle":
                     return self._tidy_retitle(
@@ -250,6 +312,8 @@ class TidyMixin:
         target_read = self._tidy_read(project, target_id, marks)
         if ENTRY_EXPIRED in (source_read[2].status, target_read[2].status):
             raise _NotMade("an entry that expired is not merged")
+        if source_read[2].tainted or target_read[2].tainted:
+            raise _NotMade("a tainted pending entry is not merged")
         if source_read[2].status == ENTRY_ACTIVE and target_read[2].status == ENTRY_PENDING:
             # A guess goes into what is in effect, whichever way round they were named.
             source_read, target_read = target_read, source_read
@@ -584,24 +648,57 @@ class TidyMixin:
         return size <= SPACE_CONSOLIDATE_MERGED_MAX_TOKENS
 
     def _tidy_outdated(
-        self, project: str | None, entry_id: str, by_id: str, why: Any, marks: dict[str, str]
+        self,
+        project: str | None,
+        entry_id: str,
+        by_id: str,
+        why: Any,
+        marks: dict[str, str],
+        *,
+        by_rules: bool = False,
+        rules_mark: str = "",
     ) -> tuple[str, dict[str, str | None]]:
-        """Have an entry expire because a newer one says otherwise; see ``tidy_entries``."""
+        """Have an entry expire because a newer one or authoritative user rules say otherwise; see ``tidy_entries``."""
         from config.nekopower_settings import SPACE_CONSOLIDATE_REASON_MAX_TOKENS
 
-        if entry_id == by_id:
+        is_rules = by_rules or (by_id == _RULES_HANDLE and bool(rules_mark) and by_id not in marks)
+        if not is_rules and entry_id == by_id:
             raise _NotMade("an entry does not make itself out of date")
         paths = self._paths()
         _before, _said, entry = self._tidy_read(project, entry_id, marks)
-        _by_before, _by_said, by = self._tidy_read(project, by_id, marks)
         if entry.status == ENTRY_EXPIRED:
             raise _NotMade(f"{entry.id} has expired already")
+        today = _date(self._clock())
+
+        if is_rules:
+            expected_rules = rules_mark
+            current_rules = self._layer_rules_text(project)
+            if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
+                raise _NotMade("user rules are missing or changed since the layer was looked over")
+            reason = _space_facade._cut(_one_line(redact(str(why or ""))), SPACE_CONSOLIDATE_REASON_MAX_TOKENS) or "contradicts user rules (AGENTS.md)"
+
+            def change_by_rules(document: _Document) -> None:
+                latest_rules = self._layer_rules_text(project)
+                if not latest_rules or _text_mark(latest_rules) != expected_rules:
+                    raise _NotMade("user rules changed since the layer was looked over")
+                document.set("status", ENTRY_EXPIRED)
+                document.set("expired", today)
+                document.drop("notice")
+                document.drop(_RULE_CONFLICT)
+                document.set(_OUTDATED, reason)
+                document.set(_SUPERSEDED_BY, _RULES_HANDLE)
+
+            written = self._edit_as_shown(paths.memory_dir(project) / f"{entry.id}.md", marks[entry_id], change_by_rules)
+            if entry.status == ENTRY_ACTIVE:
+                self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{entry.id}.md")
+            return "made", {entry.id: written}
+
+        _by_before, _by_said, by = self._tidy_read(project, by_id, marks)
         if by.status != ENTRY_ACTIVE:
             raise _NotMade(f"{by.id}, which says otherwise, is not in effect")
         if by.updated < entry.updated:
             raise _NotMade(f"{by.id}, which says otherwise, is older than {entry.id}")
         reason = _space_facade._cut(_one_line(redact(str(why or ""))), SPACE_CONSOLIDATE_REASON_MAX_TOKENS) or by.title
-        today = _date(self._clock())
 
         by_path = paths.memory_dir(project) / f"{by.id}.md"
 
@@ -614,6 +711,7 @@ class TidyMixin:
             document.set("status", ENTRY_EXPIRED)
             document.set("expired", today)
             document.drop("notice")
+            document.drop(_RULE_CONFLICT)
             document.set(_OUTDATED, reason)
             document.set(_SUPERSEDED_BY, by.id)
 
@@ -622,6 +720,114 @@ class TidyMixin:
         # expired and still has its line loses it at the next look.
         if entry.status == ENTRY_ACTIVE:
             self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{entry.id}.md")
+        return "made", {entry.id: written}
+
+    def _tidy_flag_rule_conflict(
+        self, project: str | None, entry_id: str, why: Any, marks: dict[str, str], *, rules_mark: str = ""
+    ) -> tuple[str, dict[str, str | None]]:
+        """Flag an entry for user verification against AGENTS.md without editing rules or expiring the entry."""
+        from config.nekopower_settings import SPACE_CONSOLIDATE_REASON_MAX_TOKENS
+
+        expected_rules = rules_mark
+        current_rules = self._layer_rules_text(project)
+        if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
+            raise _NotMade("user rules are missing or changed since the layer was looked over")
+        _before, _said, entry = self._tidy_read(project, entry_id, marks)
+        if entry.status == ENTRY_EXPIRED:
+            raise _NotMade(f"{entry.id} has expired")
+        reason = (
+            _space_facade._cut(_one_line(redact(str(why or ""))), SPACE_CONSOLIDATE_REASON_MAX_TOKENS)
+            or "contradicts AGENTS.md — verify which is current"
+        )
+
+        def change(document: _Document) -> None:
+            latest_rules = self._layer_rules_text(project)
+            if not latest_rules or _text_mark(latest_rules) != expected_rules:
+                raise _NotMade("user rules changed since the layer was looked over")
+            document.set(_RULE_CONFLICT, reason)
+
+        written = self._edit_as_shown(self._paths().memory_dir(project) / f"{entry.id}.md", marks[entry_id], change)
+        return "made", {entry.id: written}
+
+    def _tidy_drop_section(
+        self, project: str | None, entry_id: str, section_date: Any, by_date: Any, marks: dict[str, str]
+    ) -> tuple[str, dict[str, str | None]]:
+        """Drop an earlier dated section superseded by a later section inside the same host-made entry.
+
+        The model only names existing section dates; it cannot emit any new text,
+        preserving the structured prompt-injection boundary.
+        """
+        from config.nekopower_settings import SPACE_ENTRY_DESCRIPTION_MAX_TOKENS
+
+        drop_day = str(section_date or "").strip()
+        keep_day = str(by_date or "").strip()
+        try:
+            datetime.strptime(drop_day, "%Y-%m-%d")
+            datetime.strptime(keep_day, "%Y-%m-%d")
+        except ValueError:
+            raise _NotMade("section_date and by_date must both be YYYY-MM-DD dates") from None
+        if drop_day >= keep_day:
+            raise _NotMade("section_date must be earlier than by_date")
+        _before, document, entry = self._tidy_read(project, entry_id, marks)
+        if entry.status == ENTRY_EXPIRED:
+            raise _NotMade(f"{entry.id} has expired")
+        kept_marks = _listed(document, "texts")
+        dated = _space_facade._dated_texts_of(document.body, kept_marks)
+        if dated is None or len(dated) < 2:
+            raise _NotMade(f"{entry.id} has no separable dated sections to drop")
+        effective_days = [day or entry.created for day, _text in dated]
+        if keep_day not in effective_days:
+            raise _NotMade(f"{entry.id} has no section dated {keep_day}")
+        if drop_day not in effective_days:
+            raise _NotMade(f"{entry.id} has no section dated {drop_day}")
+        if effective_days.count(drop_day) > 1:
+            raise _NotMade(f"{entry.id} has more than one section dated {drop_day}")
+        remaining = [
+            (day, text, mark)
+            for (day, text), mark, eff in zip(dated, kept_marks, effective_days, strict=True)
+            if eff != drop_day
+        ]
+        if not remaining or len(remaining) == len(dated):
+            raise _NotMade(f"dropping {drop_day} would leave {entry.id} empty or unchanged")
+
+        parts: list[str] = []
+        for idx, (day, text, _mark) in enumerate(remaining):
+            if idx == 0:
+                parts.append(text.strip())
+            else:
+                heading_day = day or entry.created
+                parts.append(f"## {heading_day}\n\n{text.strip()}")
+        new_body = "\n\n".join(parts)
+        new_marks = [mark for _day, _text, mark in remaining]
+
+        new_created = entry.created
+        if effective_days[0] == drop_day:
+            new_created = remaining[0][0] or entry.created
+
+        described = document.get("description")
+        redescribed = described
+        old_first_auto = _space_facade._cut(_one_line(dated[0][1]), SPACE_ENTRY_DESCRIPTION_MAX_TOKENS)
+        if effective_days[0] == drop_day and described == old_first_auto:
+            redescribed = _space_facade._cut(_one_line(remaining[0][1]), SPACE_ENTRY_DESCRIPTION_MAX_TOKENS)
+
+        def change(replaced: _Document) -> None:
+            replaced.body = new_body
+            replaced.set("texts", ", ".join(new_marks))
+            if new_created != entry.created:
+                replaced.set("created", new_created)
+            if redescribed != described:
+                replaced.set("description", redescribed)
+
+        paths = self._paths()
+        written = self._edit_as_shown(paths.memory_dir(project) / f"{entry.id}.md", marks[entry_id], change)
+        if redescribed != described and entry.status == ENTRY_ACTIVE:
+            target = f"{paths.MEMORY_DIR}/{entry.id}.md"
+            was, now_line = _index_line(entry.title, target, described), _index_line(entry.title, target, redescribed)
+            try:
+                self._index_reline(paths.index(project), was, now_line)
+            except OSError:
+                logger.warning("the line of an entry whose section was dropped could not be changed", exc_info=True)
+                self._line_to_put(project, entry.id).described.add(described)
         return "made", {entry.id: written}
 
     def _tidy_retitle(

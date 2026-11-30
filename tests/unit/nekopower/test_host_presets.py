@@ -35,7 +35,7 @@ from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_ho
 
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
-CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "schedule_wake", "start_team", "subagent"]
+CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "more_tools", "schedule_wake", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 
@@ -979,7 +979,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.

@@ -246,6 +246,10 @@ export type FamiliarState = 'working' | 'waiting_user' | 'idle' | 'asleep' | 'co
 /** One familiar: a session of a task agent, as the board shows it. */
 export interface BoardCard {
   id: string
+  /** The familiar it is a session of; null for one another familiar started, and for a copy. */
+  agent_id?: string | null
+  /** That it takes no work until the user recalls it: `idle` (out of use for long) or `dismissed`; empty otherwise. */
+  shelved?: string
   name: string
   kind: string
   lanlan_name: string | null
@@ -270,6 +274,8 @@ export interface BoardCard {
   model: string | null
   /** Why the model set for its preset could not be used and its default was; absent when it could. */
   model_fallback?: string | null
+  /** The slot of the model panel the user set for this one, whatever its kind; null (or left out) when it goes by its kind. */
+  model_set?: string | null
   usage?: { requests: number; tokens: number }
   context_tokens?: number
   last_active_at?: number | null
@@ -422,6 +428,116 @@ export const writeCard = (sessionId: string, lines: { title?: string; duty?: str
 /** Make a familiar another kind (its preset); it holds from the next time the familiar starts work. */
 export const changeDuty = (sessionId: string, preset: string) =>
   send<DutyChange>('post', `/console/familiars/${encodeURIComponent(sessionId)}/duty`, { preset })
+/** A familiar that takes no work until it is recalled: dismissed by the user, or out of use for long (`idle`). */
+export interface ShelvedFamiliar {
+  /** What it is recalled by, and what its record is read by. */
+  session_id: string
+  agent_id: string
+  name: string
+  kind: string
+  /** The project it is a member of; null for one that belongs to none. */
+  project: string | null
+  lanlan_name: string | null
+  preset: string
+  avatar: string
+  label: string
+  title: string
+  duty: string
+  summary: string
+  shelved: 'dismissed' | 'idle' | (string & {})
+  /** Since when, in seconds: when it was dismissed, or when its last thing was over. */
+  since: number
+  /** How many things it has done. */
+  done: number
+  last_active_at: number
+}
+export interface Library { familiars: ShelvedFamiliar[]; total: number }
+/** What came of recalling a familiar: the session it works in from here on, and whether that is a new one. */
+export interface FamiliarRecall {
+  session_id: string
+  agent_id: string
+  was: string
+  project: string | null
+  changed: boolean
+  anew: boolean
+}
+export interface ResumeJob {
+  id: string
+  title: string
+  project: string | null
+  /** As the ledger has it, or `resting`. */
+  status: string
+  created_at: number
+  started_at: number | null
+  ended_at: number | null
+  /** The beginning of how it ended. */
+  result: string
+  session_id: string | null
+}
+/** Something on record of a familiar itself: `duty_changed`, `dismissed`, `recalled`, `model_set` or `merged`. */
+export interface ResumeEvent {
+  at: number
+  kind: string
+  session_id: string | null
+  detail: Record<string, unknown>
+}
+/** What a familiar has done so far, put together from what is on record of it. */
+export interface FamiliarResume {
+  agent: {
+    id: string; name: string; lanlan_name: string | null; created_at: number
+    dismissed_at: number | null; recalled_at: number | null
+    /** The session it works in, and what that one is. */
+    session_id: string; kind: string | null; project: string | null; preset: string
+    title: string; duty: string; summary: string
+    /** Empty while it takes work; `idle` or `dismissed`. */
+    shelved: string
+  }
+  sessions: { id: string; name: string; kind: string; project: string | null; created_at: number; last_active_at: number; current: boolean }[]
+  counts: { all: number; done: number; failed: number; cancelled: number; blocked: number; under_way: number }
+  usage: { requests: number; input: number; output: number; cache_read: number; cache_write: number; tokens: number }
+  projects: { project: string | null; first_at: number; last_at: number; done: number; commissions: number; archived: boolean }[]
+  /** The newest first; `next` is passed as `before` for the page of older ones while `more` says there are some. */
+  jobs: ResumeJob[]
+  next: number | null
+  more: boolean
+  events: ResumeEvent[]
+}
+export const dismissFamiliar = (sessionId: string) =>
+  send<{ session_id: string; agent_id: string; changed: boolean; dismissed_at: number | null }>(
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/dismiss`, {},
+  )
+/** What came of setting which model one familiar is sent to. */
+export interface FamiliarModel {
+  session_id: string
+  /** The slot it is set to; null when it goes by its kind. */
+  model_set: string | null
+  was: string | null
+  /** The model it is sent to from its next start, by name; null when none is known. */
+  model: string | null
+  changed: boolean
+  /** A run of it is under way, which goes on with the model it was opened with. */
+  at_work: boolean
+}
+/** Set the slot of the model panel one familiar is sent to, whatever its kind; null has it go by its kind again. */
+export const setFamiliarModel = (sessionId: string, slot: string | null) =>
+  send<FamiliarModel>('post', `/console/familiars/${encodeURIComponent(sessionId)}/model`, { slot })
+/** Merge a member of a project into another one of it, which takes over all it did and had. */
+export const mergeFamiliar = (sessionId: string, into: string) =>
+  send<{ session_id: string; merged: string; name: string; commissions: string[] }>(
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/merge`, { into },
+  )
+/** Recall a shelved familiar: where it was, or into `project`. */
+export const recallFamiliar = (sessionId: string, project?: string) =>
+  send<FamiliarRecall>('post', `/console/familiars/${encodeURIComponent(sessionId)}/recall`, project ? { project } : {})
+/** The shelved familiars of a project, or with `project` null those that belong to none. */
+export const getLibrary = (project: string | null, offset = 0, limit?: number) => {
+  const params: Record<string, string | number> = project === null ? { loose: 'true' } : { project }
+  if (offset) params.offset = offset
+  if (limit) params.limit = limit
+  return get<Library>('/console/library', params)
+}
+export const getResume = (sessionId: string, before?: number) =>
+  get<FamiliarResume>(`/console/familiars/${encodeURIComponent(sessionId)}/resume`, before ? { before } : undefined)
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
 export const tellCommission = (commissionId: string, text: string) =>

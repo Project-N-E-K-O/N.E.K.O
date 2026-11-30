@@ -28,6 +28,9 @@ const jiti = createJiti(import.meta.url, { interopDefault: true })
 const { configEditorMessages } = await jiti.import(
   resolve(__dirname, '../src/i18n/config-editor.ts')
 )
+const { pythonDependencyMessages } = await jiti.import(
+  resolve(__dirname, '../src/i18n/python-dependencies.ts')
+)
 // Loaded on demand rather than with the language packs (pluginConsentBundles.ts),
 // so merged in here to keep their keys and placeholders checked.
 const CONSENT_DIR = resolve(__dirname, '../src/i18n/plugin-consent')
@@ -82,6 +85,7 @@ async function loadLocale(name) {
       ...messages,
       pluginConsent: consent?.default ?? consent,
       plugins: { ...messages.plugins, configUi: configEditorMessages[name] },
+      pythonDependencies: { ...messages.pythonDependencies, ...pythonDependencyMessages[name] },
     }
   } catch (err) {
     throw new Error(`failed to import locale '${name}': ${err.message}`)

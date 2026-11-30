@@ -35,6 +35,7 @@ opened is told of from then on.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import functools
 import hashlib
@@ -42,6 +43,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
@@ -137,7 +139,15 @@ from nekopower.runtime.snapshot import (
     write_snapshot,
 )
 from nekopower.runtime.tools import build_tools
-from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext, ToolError, define_tool
+from nekopower.runtime.tools.base import (
+    FileStateTracker,
+    SessionInbox,
+    SpillStore,
+    ToolContext,
+    ToolError,
+    define_tool,
+    resolve_path,
+)
 from nekopower.runtime.tools.goal import GOAL_NAMESPACE, GoalState
 from nekopower.runtime.tools.jobs import (
     NOTICE_INLINE_BYTES,
@@ -601,6 +611,8 @@ class TaskAgentSession(SessionInbox):
         # less in a small window (``output_allowance``).
         self._max_output = output_allowance(spec.model.context_window, spec.model.max_output_tokens)
         self._gateway: Any = None
+        self._file_state: FileStateTracker | None = None
+        self._space_root: Path | None = None
         # Set in _open.
         self._recorder: SessionRecorder
         self.harness: SessionHarness
@@ -674,6 +686,7 @@ class TaskAgentSession(SessionInbox):
             emit_report=self._emit_report,
             top_level=spec.top_level,
         )
+        self._file_state = tool_context.file_state
         # A session made from another by copying what was said in it
         # (``fork.py``) reads the tool output that one kept where it is:
         # what was said names those files.
@@ -689,12 +702,58 @@ class TaskAgentSession(SessionInbox):
                     readable.append(Path(kept_there))
         from nekopower.runtime.execution import managed_tool
 
+        call_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("_nekopower_tool_call_id", default="")
+        base_host = self._host
+
+        class _CallScopedHost:
+            @property
+            def capabilities(self) -> frozenset[str]:
+                return base_host.capabilities
+
+            async def call(self, session_id: str, callback: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+                if (
+                    (
+                        callback == "decide_permission"
+                        or (callback == "execution_action" and payload.get("phase") == "begin")
+                    )
+                    and payload.get("tool") == "read"
+                    and isinstance(payload.get("path"), str)
+                    and payload["path"].lower().endswith(".md")
+                ):
+                    cid = call_id_var.get("")
+                    if cid and "tool_call_id" not in payload:
+                        payload = {**payload, "tool_call_id": cid}
+                return await base_host.call(session_id, callback, payload)
+
+        scoped_host = _CallScopedHost()
+
+        def _bind_read_call_id(wrapped: AgentTool) -> AgentTool:
+            orig_execute = wrapped.execute_fn
+
+            async def execute_with_call_id(
+                tool_call_id: str,
+                arguments: Any,
+                signal: Any = None,
+                on_update: Any = None,
+            ) -> Any:
+                tok = call_id_var.set(str(tool_call_id or ""))
+                try:
+                    return await orig_execute(tool_call_id, arguments, signal, on_update)
+                finally:
+                    call_id_var.reset(tok)
+
+            return dataclasses.replace(wrapped, execute_fn=execute_with_call_id)
+
         builtins = build_tools(tool_context, disabled=spec.disabled_tools)
         executors = [
-            managed_tool(tool, self._host, self.session_id, workdir, tuple(readable), self.jobs,
+            managed_tool(tool, scoped_host, self.session_id, workdir, tuple(readable), self.jobs,  # type: ignore[arg-type]
                          spill=spill, cap=lambda *args: self.context.cap_tool_result(*args)) for tool in builtins
         ]
         self._managed_tools = {wrapped.name for original, wrapped in zip(builtins, executors) if wrapped is not original}
+        executors = [
+            _bind_read_call_id(tool) if tool.name == "read" and tool.name in self._managed_tools else tool
+            for tool in executors
+        ]
         if spec.gateway is not None:
             # Capabilities the host serves (plugin entries, MCP tools) join the
             # built-in tools. The host decides permissions for them itself.
@@ -771,6 +830,29 @@ class TaskAgentSession(SessionInbox):
         there = {tool.name for tool in executors}
         self._tools = [*executors, *(tool for tool in self._wire_tools if tool.name not in there)]
 
+        raw_before_tool_call = make_permission_hook(
+            workdir=workdir,
+            host=scoped_host,  # type: ignore[arg-type]
+            session_id=self.session_id,
+            is_cancelled=lambda: self.harness.cancelled,
+            # Reading back a result kept there is not reading
+            # outside the working directory.
+            readable=tuple(readable),
+            # Called, these are answered by what stands in for
+            # them, which does nothing: nobody is asked about them.
+            # Those the session was opened without, and any other
+            # the model is told of that is not there now. (Never
+            # one that is there after all.)
+            withheld=((frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there) | self._managed_tools,
+        )
+
+        async def _before_tool_call(call: ToolCall) -> tuple[bool, str | None]:
+            tok = call_id_var.set(str(getattr(call, "id", "") or ""))
+            try:
+                return await raw_before_tool_call(call)
+            finally:
+                call_id_var.reset(tok)
+
         self.harness = SessionHarness(
             AgentHarnessConfig(
                 provider=self,
@@ -780,21 +862,7 @@ class TaskAgentSession(SessionInbox):
                 max_turns=spec.limits.max_turns,
                 queue_mode="all",
                 session_id=self.session_id,
-                before_tool_call=make_permission_hook(
-                    workdir=workdir,
-                    host=self._host,
-                    session_id=self.session_id,
-                    is_cancelled=lambda: self.harness.cancelled,
-                    # Reading back a result kept there is not reading
-                    # outside the working directory.
-                    readable=tuple(readable),
-                    # Called, these are answered by what stands in for
-                    # them, which does nothing: nobody is asked about them.
-                    # Those the session was opened without, and any other
-                    # the model is told of that is not there now. (Never
-                    # one that is there after all.)
-                    withheld=((frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there) | self._managed_tools,
-                ),
+                before_tool_call=_before_tool_call,
                 after_tool_call=self._after_tool_call,
                 finish_turn=self._finish_turn,
             ),
@@ -904,8 +972,11 @@ class TaskAgentSession(SessionInbox):
             self.context.fixed_tokens = await self._fixed_tokens()
             self.context.invalidate()
 
-    async def _renew_snapshot(self, reason: str) -> None:
-        """Put the system prompt and the tool definitions together from what there is now, and keep them."""
+    async def _renew_snapshot(self, reason: str) -> bool:
+        """Put the system prompt and the tool definitions together from what there is now, and keep them.
+
+        Returns True when ``system.json`` was written cleanly to disk, False if persisting failed.
+        """
         spec = self.spec
         scoped = {tool.name for tool in self._commission_tools}
         if spec.idle_compaction and reason == REASON_COMPACTED:
@@ -936,10 +1007,12 @@ class TaskAgentSession(SessionInbox):
         )
         try:
             await asyncio.to_thread(write_snapshot, self._session_dir, snapshot)
+            return True
         except Exception:  # noqa: BLE001 - the session works without the file
             # Opened again, it finds the snapshot from before or none, and
             # goes on with that or with one put together then.
             logger.warning("the system snapshot of session %s could not be written", self.session_id, exc_info=True)
+            return False
 
     async def _fixed_tokens(self) -> int:
         """Return the size of what every request begins with: the system prompt and the tool definitions."""
@@ -982,6 +1055,34 @@ class TaskAgentSession(SessionInbox):
         self._recorder.last_id = state.active_leaf_id
         replies = [message for message in self.harness.message_list if isinstance(message, AssistantMessage)]
         self._last_request_failed = bool(replies) and replies[-1].stop_reason == "error"
+        if self._file_state is not None:
+            succeeded_read_ids = {
+                message.tool_call_id
+                for message in self.harness.message_list
+                if isinstance(message, ToolResultMessage) and message.tool_name == "read" and not message.is_error
+            }
+            for message in self.harness.message_list:
+                if isinstance(message, AssistantMessage):
+                    for tool_call in message.tool_calls:
+                        if (
+                            tool_call.name != "read"
+                            or tool_call.id not in succeeded_read_ids
+                            or not isinstance(tool_call.arguments, dict)
+                        ):
+                            continue
+                        raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                        if isinstance(raw, str) and raw.strip():
+                            self._file_state.record_restored_path(resolve_path(self._workdir, raw))
+                elif (
+                    isinstance(message, CustomMessage)
+                    and message.custom_type == "notice:compaction_reread"
+                    and isinstance(message.details, dict)
+                ):
+                    raw_paths = message.details.get("paths")
+                    if isinstance(raw_paths, list):
+                        for raw_path in raw_paths:
+                            if isinstance(raw_path, str) and raw_path.strip():
+                                self._file_state.record_restored_path(resolve_path(self._workdir, raw_path))
 
     # ------------------------------------------------------------------
     # Events and persistence
@@ -1741,9 +1842,63 @@ class TaskAgentSession(SessionInbox):
         made none itself: the host takes the word for that one.
         """
         await self._refresh_device_tools(compacted=True)
-        await self._renew_snapshot(REASON_COMPACTED)
+        refreshed: dict[str, Any] = {}
+        ack_token: str | None = None
+        if not self.spec.idle_compaction and "refresh_space_brief" in self._host.capabilities:
+            try:
+                refreshed = await self._host.call(self.session_id, "refresh_space_brief", {})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fall back to existing instructions
+                logger.warning("refreshing space brief after compaction failed", exc_info=True)
+                refreshed = {"workspace_brief_unavailable": True}
+            if isinstance(refreshed.get("instructions"), str):
+                self.spec = self.spec.model_copy(
+                    update={
+                        "instructions": refreshed["instructions"],
+                        "instructions_encoded": bool(
+                            refreshed.get("instructions_encoded", self.spec.instructions_encoded)
+                        ),
+                        "workspace_brief_unavailable": bool(refreshed.get("workspace_brief_unavailable", False)),
+                    }
+                )
+                raw_ack = refreshed.get("ack_token")
+                if isinstance(raw_ack, str) and raw_ack:
+                    ack_token = raw_ack
+            elif refreshed.get("workspace_brief_unavailable") is True:
+                self.spec = self.spec.model_copy(update={"workspace_brief_unavailable": True})
+            raw_space_root = refreshed.get("space_root")
+            if isinstance(raw_space_root, str) and raw_space_root:
+                self._space_root = Path(raw_space_root)
+        snapshot_saved = await self._renew_snapshot(REASON_COMPACTED)
+        if ack_token is not None and snapshot_saved:
+            try:
+                await self._host.call(self.session_id, "refresh_space_brief", {"ack_token": ack_token})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort acknowledgement after instructions applied
+                logger.debug("acknowledging refreshed space brief failed", exc_info=True)
         self.context.fixed_tokens = await self._fixed_tokens()
         self.context.invalidate()
+        if tell and not self.spec.idle_compaction and not self._compaction_breaker_tripped:
+            managed_host = (
+                "decide_permission" in self._host.capabilities
+                or "execution_action" in self._host.capabilities
+            )
+            if managed_host:
+                managed_ok = refreshed.get("reread_managed_allowed") is True
+                workdir_ok = managed_ok and refreshed.get("reread_workdir_allowed") is True
+                outside_ok = managed_ok and refreshed.get("reread_outside_allowed") is True
+            else:
+                managed_ok = refreshed.get("reread_managed_allowed", True) is True
+                workdir_ok = managed_ok and refreshed.get("reread_workdir_allowed", True) is True
+                outside_ok = managed_ok and refreshed.get("reread_outside_allowed") is True
+            await self._reread_after_compaction(
+                workdir_allowed=workdir_ok,
+                outside_allowed=outside_ok,
+                filter_supported=refreshed.get("reread_filter_supported") is True,
+                managed_host=managed_host,
+            )
         # Re-arm runtime context so todos, running jobs, active goal, and reply
         # language are re-injected on the next turn after compaction.
         self._context_due = True
@@ -1762,6 +1917,251 @@ class TaskAgentSession(SessionInbox):
                 tokens_before=self._tokens_before_compaction,
             )
         )
+
+    async def _reread_after_compaction(
+        self,
+        *,
+        workdir_allowed: bool = True,
+        outside_allowed: bool = False,
+        filter_supported: bool = False,
+        managed_host: bool = False,
+    ) -> None:
+        """Re-inject fresh excerpts of recently read files after compaction within strict token caps."""
+        if self._file_state is None or (not workdir_allowed and not outside_allowed):
+            return
+        recent = self._file_state.recent_reads()
+        if not recent:
+            return
+        from config.nekopower_settings import (
+            COMPACTION_REREAD_FILE_MAX_TOKENS,
+            COMPACTION_REREAD_MAX_FILES,
+            COMPACTION_REREAD_TOTAL_MAX_TOKENS,
+        )
+        from config.prompts import prompts_nekopower_space as space_texts
+        from nekopower.runtime.permissions import is_inside
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        retain_cap = int(self.context.policy.retain_tokens * 0.30)
+        total_cap = min(COMPACTION_REREAD_TOTAL_MAX_TOKENS, retain_cap)
+        current_tokens = await self._size()
+        available = min(total_cap, max(0, self.context.policy.threshold - current_tokens - 256))
+        if available < 120:
+            return
+
+        # Skip files already read successfully inside the retained post-compaction tail.
+        raw_retained_paths: list[str] = []
+        rows = self.transcript.rows()
+        summary_idx = -1
+        for idx, row in enumerate(rows):
+            if row.kind == "summary":
+                summary_idx = idx
+        tail_rows = rows[summary_idx + 1 :] if summary_idx >= 0 else rows
+        retained_succeeded = {
+            row.message.tool_call_id
+            for row in tail_rows
+            if isinstance(row.message, ToolResultMessage) and row.message.tool_name == "read" and not row.message.is_error
+        }
+        for row in tail_rows:
+            if not isinstance(row.message, AssistantMessage):
+                continue
+            for tool_call in row.message.tool_calls:
+                if (
+                    tool_call.name != "read"
+                    or tool_call.id not in retained_succeeded
+                    or not isinstance(tool_call.arguments, dict)
+                ):
+                    continue
+                raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                if isinstance(raw, str) and raw.strip():
+                    raw_retained_paths.append(raw)
+
+        workdir = self._workdir
+        session_dir = self._session_dir
+        spill_dir = self.context.spill.directory
+        space_root = self._space_root
+        file_state = self._file_state
+        per_file_cap = min(COMPACTION_REREAD_FILE_MAX_TOKENS, available)
+        overhead = count_tokens(space_texts.COMPACTION_REREAD_HEADER) + count_tokens(space_texts.COMPACTION_REREAD_FOOTER) + 8
+        if overhead >= available:
+            return
+
+        def plan_candidates() -> list[tuple[Path, str, tuple[int, int] | None]]:
+            retained_keys = {
+                os.path.normcase(os.path.realpath(resolve_path(workdir, raw))) for raw in raw_retained_paths
+            }
+            space_paths: list[tuple[Path, str, tuple[int, int] | None]] = []
+            other_paths: list[tuple[Path, str, tuple[int, int] | None]] = []
+            for path in recent:
+                resolved = Path(os.path.realpath(path))
+                key = os.path.normcase(str(resolved))
+                if key in retained_keys:
+                    continue
+                if is_inside(resolved, spill_dir):
+                    continue
+                in_space = space_root is not None and is_inside(resolved, space_root)
+                in_workdir = is_inside(resolved, workdir)
+                if in_space:
+                    if not workdir_allowed:
+                        continue
+                    bucket, category = space_paths, "space"
+                elif in_workdir:
+                    if not workdir_allowed:
+                        continue
+                    bucket, category = other_paths, "workdir"
+                elif is_inside(resolved, session_dir):
+                    continue
+                elif outside_allowed:
+                    bucket, category = other_paths, "outside"
+                else:
+                    continue
+                try:
+                    st = resolved.stat()
+                except FileNotFoundError:
+                    bucket.append((resolved, category, None))
+                    continue
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                bucket.append((resolved, category, (st.st_dev, st.st_ino)))
+            return [*space_paths, *other_paths]
+
+        candidates = await asyncio.to_thread(plan_candidates)
+        if not candidates:
+            return
+        if "refresh_space_brief" in self._host.capabilities and (filter_supported or managed_host):
+            try:
+                filtered = await self._host.call(
+                    self.session_id,
+                    "refresh_space_brief",
+                    {"filter_reread_paths": [str(path) for path, _cat, _ident in candidates]},
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail closed when host session-record check cannot run
+                logger.warning("filtering compaction reread paths failed; skipping reread", exc_info=True)
+                return
+            if isinstance(filtered, dict) and isinstance(filtered.get("allowed_paths"), list):
+                live_managed = filtered.get("reread_managed_allowed")
+                live_workdir = filtered.get("reread_workdir_allowed")
+                live_outside = filtered.get("reread_outside_allowed")
+                if live_managed is False:
+                    return
+                eff_workdir = workdir_allowed if live_workdir is None else bool(live_workdir)
+                eff_outside = outside_allowed if live_outside is None else bool(live_outside)
+                allowed_set = {os.path.normcase(str(item)) for item in filtered["allowed_paths"] if isinstance(item, str)}
+                kept_candidates: list[tuple[Path, str, tuple[int, int] | None]] = []
+                for path, category, ident in candidates:
+                    if os.path.normcase(str(path)) not in allowed_set:
+                        continue
+                    if category in ("space", "workdir") and not eff_workdir:
+                        continue
+                    if category == "outside" and not eff_outside:
+                        continue
+                    kept_candidates.append((path, category, ident))
+                candidates = kept_candidates
+            elif filter_supported:
+                return
+        max_attempts = max(COMPACTION_REREAD_MAX_FILES * 4, 20)
+        ordered = candidates[:max_attempts]
+        if not ordered:
+            return
+
+        def collect() -> tuple[str, list[str]]:
+            blocks: list[str] = []
+            reread_paths: list[str] = []
+            used = overhead
+            max_read_bytes = 262_144
+            for path, _category, expected_ident in ordered:
+                if len(blocks) >= COMPACTION_REREAD_MAX_FILES:
+                    break
+                if expected_ident is None:
+                    if not path.exists():
+                        line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)
+                        cost = count_tokens(line) + 2
+                        if used + cost <= available:
+                            blocks.append(line)
+                            used += cost
+                        file_state.mark_deleted(path)
+                    continue
+                try:
+                    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+                    fd = os.open(path, open_flags)
+                    handle = None
+                    try:
+                        st = os.fstat(fd)
+                        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != expected_ident:
+                            continue
+                        handle = os.fdopen(fd, "rb")
+                        fd = -1
+                    finally:
+                        if fd >= 0:
+                            os.close(fd)
+                    with handle:
+                        raw = handle.read(max_read_bytes + 1)
+                except FileNotFoundError:
+                    line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)
+                    cost = count_tokens(line) + 2
+                    if used + cost <= available:
+                        blocks.append(line)
+                        used += cost
+                    file_state.mark_deleted(path)
+                    continue
+                except OSError:
+                    continue
+                if b"\x00" in raw[:8192]:
+                    continue
+                whole_file = len(raw) <= max_read_bytes
+                if not whole_file:
+                    raw = raw[:max_read_bytes]
+                decoded = raw.decode("utf-8", errors="replace").strip()
+                if not decoded:
+                    continue
+                header_prefix = f"--- {path} ---\n"
+                raw_tokens = count_tokens(decoded)
+                plain_cap = min(per_file_cap, available - used - count_tokens(header_prefix) - 2)
+                if whole_file and plain_cap > 0 and raw_tokens <= plain_cap:
+                    snippet = decoded
+                    truncated = False
+                else:
+                    trunc_overhead = count_tokens(f"{header_prefix}\n... (truncated)") + 4
+                    body_cap = min(per_file_cap, available - used - trunc_overhead)
+                    if body_cap <= 0:
+                        continue
+                    snippet = truncate_to_tokens(decoded, body_cap)
+                    truncated = (not whole_file) or (snippet != decoded)
+                    if truncated:
+                        snippet = f"{snippet.rstrip()}\n... (truncated)"
+                block = f"{header_prefix}{snippet}"
+                cost = count_tokens(block) + 2
+                if used + cost > available:
+                    continue
+                blocks.append(block)
+                reread_paths.append(str(path))
+                used += cost
+                if whole_file:
+                    file_state.record_read(path, raw=raw, stat_result=st, is_partial=truncated)
+                # For files larger than max_read_bytes, preserve the prior snapshot
+                # rather than triggering a full-file hash scan on disk.
+            if not blocks:
+                return "", []
+            return (
+                "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER]),
+                reread_paths,
+            )
+
+        text, reread_paths = await asyncio.to_thread(collect)
+        if not text:
+            return
+        message = CustomMessage(
+            custom_type="notice:compaction_reread",
+            content=text,
+            display=False,
+            details={"paths": reread_paths} if reread_paths else None,
+        )
+        self.harness.message_list.append(message)
+        self._record(message)
+        self.context.invalidate()
 
     async def _size(self) -> int:
         """Return how long the conversation is, with what every request begins with."""

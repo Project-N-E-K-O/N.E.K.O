@@ -99,7 +99,7 @@ UNASKED_TOOLS: tuple[str, ...] = (
 # asked first by default). dsh gives a call less than a minute, so the host
 # is asked before the call, as for the gateway's tools, though the rest of
 # the host's tools pass unasked.
-ASKED_HOST_TOOLS: tuple[str, ...] = ("web_search", "hand_over", "start_team")
+ASKED_HOST_TOOLS: tuple[str, ...] = ("web_search", "hand_over", "start_team", "more_tools")
 
 # What the guard goes by is a tool's name, nothing else: one of the names
 # above, or one that starts with the prefix dsh gives the tools of the host's

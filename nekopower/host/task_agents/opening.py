@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from nekopower.host.ledger import Commission, Session
+from nekopower.host.paths import DEFAULT_PROJECT
 from .types import logger, _REPLY_LANGUAGES, _SessionAction
 
 
@@ -173,7 +174,7 @@ class OpeningMixin:
         filed for what another session wrote, which nobody dispatched and
         which what she and the user said has nothing to do with.
         """
-        if self._conversation is None or commission.parent_id is not None or commission.source == "session":
+        if self._conversation is None or commission.parent_id is not None or commission.source in ("session", "cron"):
             return []
         try:
             turns = self._conversation.recent(commission.lanlan_name)
@@ -237,6 +238,166 @@ class OpeningMixin:
             ]
         )
 
+    async def _took_over_said(self, commission: Commission, session: Session) -> list[str]:
+        """Return what a task agent is told of the members that were merged into it since it last started; none for none.
+
+        One note for each (``AGENT_MERGED_TOLD`` at most, the earliest
+        first): what that one was addressed as, in which session its
+        conversation is kept, what its card said, and how many
+        commissions passed on with it, between two marker lines under a
+        note of the host's (``AGENT_MERGED_NOTICE``). Told once, with
+        the first commission that starts in its session after the merge
+        (``Ledger.merged_since``), and not of one it asked for itself:
+        it was told with the answer to that. What cannot be read or put
+        together is left out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from utils.tokenize import truncate_to_tokens
+
+        # Nothing is kept of an earlier look for this commission, whatever comes of this one:
+        # only what the opening it is put together for says counts as told.
+        self._merged_ids.pop(commission.id, None)
+        if commission.parent_id is not None or commission.source == "ask" or not session.agent_id:
+            return []
+        try:
+            merged = await self._ledger.merged_since(session.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading what was merged into the task agent of session %s failed", session.id, exc_info=True)
+            return []
+        if not merged:
+            return []
+
+        def one_line(text: Any) -> str:
+            return " ".join(str(text or "").split())
+
+        def put_together() -> list[str]:
+            said: list[str] = []
+            for item in merged[: settings.AGENT_MERGED_TOLD]:
+                lines = [
+                    words.AGENT_MERGED_NAME.format(
+                        name=truncate_to_tokens(one_line(item.get("name")), settings.AGENT_PAST_TITLE_MAX_TOKENS),
+                        session=one_line(item.get("from_session")),
+                    )
+                ]
+                if int(item.get("commissions") or 0):
+                    lines.append(words.AGENT_MERGED_PASSED.format(count=int(item["commissions"])))
+                for field, wording in (
+                    ("title", words.AGENT_MERGED_TITLE),
+                    ("duty", words.AGENT_MERGED_DUTY),
+                    ("summary", words.AGENT_MERGED_SUMMARY),
+                ):
+                    if one_line(item.get(field)):
+                        lines.append(wording.format(**{field: one_line(item.get(field))}))
+                body = truncate_to_tokens("\n".join(lines), settings.AGENT_MERGED_MAX_TOKENS)
+                nonce = secrets.token_hex(8)
+                said.append(words.frame(words.AGENT_MERGED_NOTICE.format(nonce=nonce), body, nonce))
+            return said
+
+        try:
+            said = await asyncio.to_thread(put_together)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it, and is told with the next commission
+            logger.warning("what the task agent of session %s is told of a merge could not be put together", session.id, exc_info=True)
+            return []
+        # Which of them this opening tells of, now that it does: on record as told once it was taken.
+        self._merged_ids[commission.id] = [
+            int(item["event_id"]) for item in merged[: settings.AGENT_MERGED_TOLD] if item.get("event_id") is not None
+        ]
+        return said
+
+    async def _past_said(self, commission: Commission, session: Session) -> str:
+        """Return what a task agent is told of itself where it starts in a conversation that holds nothing of what it did; "" for none.
+
+        For a member of a project and a task agent of one commission
+        that finished a commission before, in this session or in one it
+        had earlier (``Ledger.past_of``): its name, its card, and the commissions
+        it finished last, between two marker lines under a note of the
+        host's (``AGENT_PAST_NOTICE``). It was recalled into a new
+        session, or what was said in its session was removed, being
+        old: without this it would know nothing of the name it is
+        addressed by. Not for a task agent another one started, a copy,
+        or a leader (which is told where its project stands). Said with
+        the wording for a session that holds nothing (``_opening`` with
+        ``cleared``), and with no other. What it cannot be put together
+        from is left out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from nekopower.host.ledger import SHELVED_KINDS
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        if commission.parent_id is not None or commission.source == "ask" or session.kind not in SHELVED_KINDS:
+            return ""
+        try:
+            jobs = await self._ledger.past_of(session.id, limit=settings.AGENT_PAST_JOBS + 1, skip=commission.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading what the task agent of session %s did before failed", session.id, exc_info=True)
+            return ""
+        # (The one this follows up is told of on its own: ``TASK_AGENT_COMMISSION_CONTINUES_CLEARED``.)
+        jobs = [item for item in jobs if item.id != commission.continues][: settings.AGENT_PAST_JOBS]
+        if not jobs:
+            return ""
+
+        def one_line(text: Any, most: int) -> str:
+            return truncate_to_tokens(" ".join(str(text or "").split()), most)
+
+        def put_together() -> str:
+            # The name other sessions and the user address it by, which a new session has from
+            # its task agent.
+            name = words.AGENT_PAST_NAME.format(name=one_line(session.name, settings.AGENT_PAST_TITLE_MAX_TOKENS))
+            # The commissions it finished last, the latest first: that one whole, whatever it
+            # comes to, and the ones before it while they are within what is theirs of the cap.
+            # They are what it most needs to be told, and are not what a long card is cut at.
+            done: list[str] = []
+            used = 0
+            for item in jobs:
+                title = one_line(item.title, settings.AGENT_PAST_TITLE_MAX_TOKENS)
+                result = one_line(item.result_summary or item.status_reason, settings.AGENT_PAST_RESULT_MAX_TOKENS)
+                wording = words.AGENT_PAST_JOB if result else words.AGENT_PAST_JOB_BARE
+                line = wording.format(title=title, status=item.status, result=result)
+                cost = count_tokens(line)
+                if done and used + cost > settings.AGENT_PAST_JOBS_MAX_TOKENS:
+                    break
+                done.append(line)
+                used += cost
+            finished = "\n".join([words.AGENT_PAST_JOBS, *done])
+            # Then what its card says of it, in what is left of the cap: the line that is cut
+            # where a card is long is the last of them, what it has done so far.
+            card = "\n".join(
+                wording.format(**{field: " ".join(value.split())})
+                for field, wording, value in (
+                    ("title", words.AGENT_PAST_TITLE, session.title),
+                    ("duty", words.AGENT_PAST_DUTY, session.duty),
+                    ("summary", words.AGENT_PAST_SUMMARY, session.summary),
+                )
+                if value.strip()
+            )
+            # (Two more for the lines the three are joined by.)
+            room = settings.AGENT_PAST_MAX_TOKENS - count_tokens(name) - count_tokens(finished) - 2
+            card = truncate_to_tokens(card, room) if card and room > 0 else ""
+            return "\n".join(part for part in (name, card, finished) if part)
+
+        # (Counting tokens takes a while: off the loop, as what a page is shortened for.)
+        try:
+            body = await asyncio.to_thread(put_together)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("what the task agent of session %s is told of itself could not be put together", session.id, exc_info=True)
+            return ""
+        nonce = secrets.token_hex(8)
+        return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
+
     async def _opening(
         self,
         commission: Commission,
@@ -244,8 +405,11 @@ class OpeningMixin:
         cleared: bool,
         back: bool = False,
         excerpt: str = "",
+        past: str = "",
         documents: str = "",
         copies: str = "",
+        space_updates: str = "",
+        space_prefetch: str = "",
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -264,6 +428,8 @@ class OpeningMixin:
         worked on others since. ``excerpt`` is what was said in the main
         dialogue just before the commission (``_excerpt``), for a session
         that holds nothing to tell what the commission refers to.
+        ``past`` is what its task agent is told of itself there
+        (``_past_said``), empty for one that did nothing before.
         ``documents`` is the list of the files the repository it works in
         keeps for agents (``_repository_documents``), empty for none: said
         with every commission, since what was said in the session before
@@ -340,6 +506,12 @@ class OpeningMixin:
             opening += "\n\n" + copies
         if excerpt:
             opening += "\n\n" + excerpt
+        if past:
+            opening += "\n\n" + past
+        if space_updates:
+            opening += "\n\n" + space_updates
+        if space_prefetch:
+            opening += "\n\n" + space_prefetch
         picked = await self._picked_entries(commission)
         if picked:
             opening += "\n\n" + picked
@@ -447,19 +619,19 @@ class OpeningMixin:
         lines = [json.dumps(definition, ensure_ascii=False) for definition in definitions]
         return "\n".join([texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER, *lines])
 
-    async def _space_brief(
+    async def _space_brief_with_fingerprint(
         self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
-    ) -> str | None:
-        """Return workspace context, an empty string for an empty space, or None if unavailable.
-
-        A space that cannot be read does not keep a task agent from starting.
-        ``rules_only``: the user's rules without the indexes (``TaskAgentSpace.brief``).
-        """
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """Return ``(brief_text, fingerprint)`` from one consistent snapshot, or ``(None, None)`` if unavailable."""
         if self._space is None:
-            return ""
-        async def read(action: _SessionAction) -> str:
+            return "", None
+        brief_with_fp = getattr(self._space, "brief_with_fingerprint", None)
+
+        async def read(action: _SessionAction) -> tuple[str, dict[str, Any] | None]:
             action.record.scope_ref = commission.session_id
-            return await self._space.brief(commission.project, rules_only=rules_only)
+            if brief_with_fp is not None:
+                return await brief_with_fp(commission.project, rules_only=rules_only)
+            return await self._space.brief(commission.project, rules_only=rules_only), None
 
         for attempt in range(2):
             if not receiving():
@@ -474,7 +646,159 @@ class OpeningMixin:
                     continue  # A peer note rotated the old loan. Read afresh once.
                 logger.warning("reading the task agent space failed (%s)", type(exc).__name__)
                 break
-        return None
+        return None, None
+
+    async def _space_brief(
+        self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
+    ) -> str | None:
+        """Return workspace context, an empty string for an empty space, or None if unavailable.
+
+        A space that cannot be read does not keep a task agent from starting.
+        ``rules_only``: the user's rules without the indexes (``TaskAgentSpace.brief``).
+        """
+        brief, _fp = await self._space_brief_with_fingerprint(commission, receiving, rules_only=rules_only)
+        return brief
+
+    async def _record_space_marks(self, session_id: str, fingerprint: dict[str, Any] | None) -> None:
+        """Persist the latest space rules/index marks on a session row (best-effort)."""
+        if fingerprint is None:
+            return
+        updates: dict[str, str] = {}
+        if fingerprint.get("rules_mark") is not None:
+            updates["space_rules_mark"] = str(fingerprint["rules_mark"])
+        if fingerprint.get("index_mark") is not None:
+            updates["space_index_mark"] = str(fingerprint["index_mark"])
+        if not updates:
+            return
+        try:
+            await self._ledger.update_session(session_id, **updates)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fingerprint tracking never blocks a commission
+            logger.debug("recording space brief marks for session %s failed", session_id, exc_info=True)
+
+    async def _space_updates_notice(
+        self,
+        commission: Commission,
+        kept: Session,
+        *,
+        rules_only: bool,
+        reused: bool,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Return a compact change notice for a reused session when space rules or indexes changed.
+
+        Never touches ``system.json``, preserving provider prompt cache prefixes on reused sessions.
+        """
+        if self._space is None:
+            return "", None
+        try:
+            curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - start without update notice on read failure
+            return "", None
+        if not reused:
+            return "", curr
+        from config.nekopower_settings import SPACE_UPDATES_NOTICE_MAX_TOKENS
+        from config.prompts import prompts_nekopower_space as space_texts
+        from utils.tokenize import truncate_to_tokens
+
+        rules_mark = str(curr.get("rules_mark") or "")
+        raw_index_mark = curr.get("index_mark")
+        index_mark = str(raw_index_mark) if raw_index_mark is not None else None
+        space_paths = self._paths.space()
+        project_scope = commission.project or DEFAULT_PROJECT
+
+        def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
+            def split_scopes(mark: str) -> tuple[str, str] | None:
+                if not mark:
+                    return ("", "")
+                if "|" not in mark:
+                    return None
+                g_part, p_part = mark.split("|", 1)
+                return (g_part, p_part)
+
+            old_scopes = split_scopes(old_mark)
+            new_scopes = split_scopes(new_mark)
+            if old_scopes is not None and new_scopes is not None:
+                paths_out: list[str] = []
+                if old_scopes[0] != new_scopes[0]:
+                    paths_out.append(str(global_path))
+                if old_scopes[1] != new_scopes[1]:
+                    paths_out.append(str(project_path))
+                if paths_out:
+                    return ", ".join(paths_out)
+            # Legacy single-hash mark or ambiguous change: list both checked paths.
+            return ", ".join(dict.fromkeys([str(global_path), str(project_path)]))
+
+        old_rules_mark = kept.space_rules_mark or ""
+        old_index_mark = kept.space_index_mark or ""
+        rules_notice = ""
+        index_notice = ""
+        if rules_mark != old_rules_mark:
+            path_list = changed_paths(
+                old_rules_mark,
+                rules_mark,
+                space_paths.rules(None),
+                space_paths.rules(project_scope),
+            )
+            rules_notice = space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list)
+        if not rules_only and index_mark is not None and index_mark != old_index_mark:
+            path_list = changed_paths(
+                old_index_mark,
+                index_mark,
+                space_paths.index(None),
+                space_paths.index(project_scope),
+            )
+            index_notice = space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list)
+        if not rules_notice and not index_notice:
+            return "", curr
+        delivered_fp = dict(curr)
+        if rules_notice and index_notice:
+            combined = f"{rules_notice}\n\n{index_notice}"
+            rendered = truncate_to_tokens(combined, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+            if rendered != combined:
+                # Combined notice exceeded the token budget: deliver the rules
+                # notice intact and defer advancing index_mark until a later turn
+                # can deliver the index update whole.
+                delivered_fp.pop("index_mark", None)
+                rendered = truncate_to_tokens(rules_notice, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+            return rendered, delivered_fp
+        single = rules_notice or index_notice
+        return truncate_to_tokens(single, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+
+    async def _space_prefetch(
+        self,
+        commission: Commission,
+        session_id: str,
+        *,
+        remembers: bool,
+        overflowed_by_scope: dict[str | None, Any] | None = None,
+    ) -> tuple[str, list[str]]:
+        """Prefetch up to 3 relevant overflow space entries not shown in truncated brief indexes."""
+        if (
+            self._space is None
+            or not remembers
+            or commission.parent_id is not None
+            or commission.source in ("ask", "session")
+        ):
+            return "", []
+        query = f"{commission.dispatch_text}\n{commission.user_text or ''}".strip()
+        if not query:
+            return "", []
+        exclude = self._prefetched_by_session.get(session_id, set())
+        try:
+            return await self._space.prefetch_overflow(
+                commission.project,
+                query,
+                exclude_ids=exclude,
+                overflowed_by_scope=overflowed_by_scope,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - prefetch failure never blocks a commission
+            logger.debug("space overflow prefetch failed", exc_info=True)
+            return "", []
 
     async def _repository_documents(self, workdir: str, session_dir: str | None = None) -> str:
         """Return the list of the files the repository a task agent works in keeps for agents; empty when it has none.
