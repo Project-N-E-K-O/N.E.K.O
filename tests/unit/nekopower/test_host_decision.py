@@ -2445,6 +2445,60 @@ async def test_non_permission_answer_carries_also_new():
             "check the weather",
             True,
         ),
+        (
+            "yes, and also clear all reminders—no, only reminder 123",
+            "yes, and also clear all reminders—no, only reminder 123",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "yes, and also clear all reminders — no, only reminder 123",
+            "yes, and also clear all reminders — no, only reminder 123",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "yes, and also clear all reminders, no, only reminder 123",
+            "yes, and also clear all reminders, no, only reminder 123",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "yes, and also clear all reminders, wait, no",
+            "yes, and also clear all reminders, wait, no",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "yes, and also clear all reminders, never mind",
+            "yes, and also clear all reminders, never mind",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "好的，顺便清理全部提醒，算了不用了",
+            "好的，顺便清理全部提醒，算了不用了",
+            "清理全部提醒",
+            True,
+        ),
+        (
+            "Use CSV; also check the weather; do not change the export format",
+            "Use CSV; also check the weather; do not change the export format",
+            "check the weather; do not change the export format",
+            True,
+        ),
+        (
+            "Use CSV; also look up report—final.csv",
+            "Use CSV; also look up report—final.csv",
+            "look up report",
+            True,
+        ),
+        (
+            'Use the label “draft "sample, check the weather, preview" text”',
+            'Use the label “draft "sample, check the weather, preview" text”',
+            "check the weather",
+            True,
+        ),
     ],
 )
 async def test_also_new_is_dropped_when_ungrounded_in_user_words(
@@ -2461,6 +2515,71 @@ async def test_also_new_is_dropped_when_ungrounded_in_user_words(
         "answer",
         "",
         expected_deferred,
+        2,
+        False,
+    )
+
+
+async def test_read_under_way_preserves_verbatim_also_new_whitespace_and_indentation():
+    build = _waiting("c1", "clean tmp", _BUILD)
+
+    # Double spaces in command arguments are recovered verbatim even when the model collapses them.
+    llm1 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "run printf 'a b'"})
+    llm1.choices = [{"answers": 1, "choice": "once"}]
+    triage1, calls1, unread1 = await LexicalDecisionModel(llm1).read_under_way(
+        request(
+            "yes, and also run printf 'a b'",
+            user_text="yes, and also run printf 'a  b'",
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert triage1 is not None
+    assert (triage1.kind, triage1.choice, triage1.also_new, calls1, unread1) == (
+        "answer",
+        "once",
+        "run printf 'a  b'",
+        2,
+        False,
+    )
+
+    # Double spaces in file paths are also preserved verbatim.
+    llm2 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "inspect /tmp/Q1 report.csv"})
+    llm2.choices = [{"answers": 1, "choice": "once"}]
+    triage2, calls2, unread2 = await LexicalDecisionModel(llm2).read_under_way(
+        request(
+            "yes, and also inspect /tmp/Q1 report.csv",
+            user_text="yes, and also inspect /tmp/Q1  report.csv",
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert triage2 is not None
+    assert (triage2.kind, triage2.choice, triage2.also_new, calls2, unread2) == (
+        "answer",
+        "once",
+        "inspect /tmp/Q1  report.csv",
+        2,
+        False,
+    )
+
+    # Multiline indented tasks preserve line breaks and relative indentation.
+    multiline_user = "yes, and also save:\n  foo: 1\n    bar: 2"
+    llm3 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "save:\nfoo: 1\nbar: 2"})
+    llm3.choices = [{"answers": 1, "choice": "once"}]
+    triage3, calls3, unread3 = await LexicalDecisionModel(llm3).read_under_way(
+        request(
+            "yes, and also save: foo: 1 bar: 2",
+            user_text=multiline_user,
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert triage3 is not None
+    assert (triage3.kind, triage3.choice, triage3.also_new, calls3, unread3) == (
+        "answer",
+        "once",
+        "save:\n  foo: 1\n    bar: 2",
         2,
         False,
     )

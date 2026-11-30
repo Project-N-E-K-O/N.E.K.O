@@ -893,6 +893,17 @@ class TaskBrain:
                     model_calls=calls,
                     also_new_not_dispatched=also_new_rejected or bool(also_new),
                 )
+            if not is_permission and also_new_rejected:
+                # When a non-permission answer carried an ungrounded ``also_new``
+                # task that could not be reliably separated from the reply, never
+                # blindly deliver the potentially rewritten dispatch ``text`` to
+                # the waiting question.
+                return Receipt(
+                    kind="ambiguous",
+                    commissions=[target],
+                    model_calls=calls,
+                    also_new_not_dispatched=True,
+                )
             # Not when NekoPower was switched off, or everything stopped, while
             # the answer was read (two requests to a model): what it allows
             # would start the work again.
@@ -1108,24 +1119,34 @@ class TaskBrain:
         base_request: DecisionRequest,
     ) -> Receipt:
         """Dispatch an unrelated ``also_new`` task without re-running under-way triage."""
-        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS
+        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
+        from nekopower.host.task_agents.types import extract_verbatim_also_new_text
         from utils.tokenize import truncate_to_tokens
 
-        cleaned = truncate_to_tokens(" ".join(str(also_text).split()), DISPATCH_TEXT_MAX_TOKENS)
-        if not cleaned:
+        verbatim = extract_verbatim_also_new_text(base_request.user_text, str(also_text))
+        if not verbatim:
             return Receipt(kind="nothing_active")
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         if generation != self._dispatch_generation:
             return Receipt(kind="no_capability", reason="stopped")
+        # Preserve internal repeated spaces (e.g. ``/tmp/Q1  report.csv`` or
+        # ``printf 'a  b'``) while keeping ``dispatch_text`` / ``title`` on one line,
+        # and carry full verbatim formatting (including multiline indentation) in
+        # ``user_text`` for selection and task-agent opening prompts.
+        single_line = " ".join(line.strip() for line in verbatim.splitlines() if line.strip())
+        also_dispatch_text = truncate_to_tokens(single_line, DISPATCH_TEXT_MAX_TOKENS)
+        also_user_text = truncate_to_tokens(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS)
+        under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+        live_active = [item for item in under_way if item.parent_id is None]
         also_request = replace(
             base_request,
-            dispatch_text=cleaned,
-            user_text="",
-            active=list(base_request.active),
+            dispatch_text=also_dispatch_text,
+            user_text=also_user_text,
+            active=live_active,
             preferences="",
         )
-        duplicate = find_duplicate(cleaned, "", also_request.active)
+        duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
         if duplicate is not None:
             return Receipt(kind="duplicate", commissions=[duplicate])
         probed = await self._decision.probe(also_request)
@@ -1140,8 +1161,8 @@ class TaskBrain:
         if generation != self._dispatch_generation:
             return Receipt(kind="no_capability", reason="stopped", model_calls=probed.model_calls)
         return await self._file_new_commission(
-            cleaned,
-            "",
+            also_dispatch_text,
+            also_user_text,
             lanlan_name=lanlan_name,
             conversation_id=conversation_id,
             lang=lang,

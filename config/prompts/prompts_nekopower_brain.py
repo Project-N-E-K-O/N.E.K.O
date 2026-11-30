@@ -942,6 +942,23 @@ PERMISSION_REMINDER_ALLOW_PREFIXES = {
     'pt': ("não se esqueça", "nao se esqueca", "não esqueça", "nao esqueca", "não esquece"),
 }
 
+# Retraction and self-correction starters across all 8 languages. When the
+# first top-level clause immediately following a candidate ``also_new`` span
+# begins with one of these (or with a denial / negation / limit starter), the
+# candidate was retracted or narrowed in the same utterance (e.g. "yes, and
+# also clear all reminders, wait, no", "好的，顺便清理全部提醒，算了不用了")
+# and must be rejected.
+PERMISSION_RETRACTION_PREFIXES = {
+    'zh': ("算了不用了", "还是算了", "还是不要", "还是别", "先别", "先不要", "等等", "等一下", "等会儿", "不对", "不是", "算了", "不用了", "别管了", "忘了吧", "撤回", "取消吧", "其实", "更正一下", "说错了", "打错了"),
+    'zh-TW': ("算了不用了", "還是算了", "還是不要", "還是別", "先別", "先不要", "等等", "等一下", "等會兒", "不對", "不是", "算了", "不用了", "別管了", "忘了吧", "撤回", "取消吧", "其實", "更正一下", "說錯了", "打錯了"),
+    'en': ("on second thought", "never mind", "nevermind", "cancel that", "scratch that", "forget it", "forget that", "ignore that", "disregard that", "wait a second", "wait a sec", "hold on", "oh wait", "oh no", "actually", "wait", "sorry", "oops", "correction", "instead"),
+    'ja': ("ちょっと待って", "待って", "やっぱり", "やっぱ", "やめといて", "やめて", "取り消して", "キャンセルして", "忘れて", "違う", "ちがう", "いや", "いいや", "実は", "じゃなくて"),
+    'ko': ("잠깐만", "잠깐", "아니야", "아니요", "아니", "역시", "됐어요", "됐어", "그만둬줘", "그만둬", "취소해줘", "취소해", "잊어줘", "잊어", "사실", "말고"),
+    'ru': ("на самом деле", "не надо", "не нужно", "постой", "подожди", "отмени", "забудь", "неважно", "нет", "стоп", "вообще-то", "точнее", "вернее"),
+    'es': ("en realidad", "en vez de", "mejor no", "olvídalo", "olvidalo", "no importa", "cancela eso", "espera", "perdón", "perdon"),
+    'pt': ("deixa pra lá", "deixa pra la", "na verdade", "melhor não", "melhor nao", "cancela isso", "esquece", "esqueça", "esqueca", "espera", "desculpa"),
+}
+
 # Common trailing polite words and sentence-final modal particles across all 8
 # languages that may immediately follow an ``also_new`` span before a clause
 # separator or end of sentence (e.g. "check the weather please", "查一下天气吧").

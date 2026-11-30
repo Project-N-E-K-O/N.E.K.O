@@ -525,3 +525,48 @@ def test_loop_default_max_tool_calls_matches_nekopower_setting() -> None:
     from nekopower.runtime.loop import DEFAULT_MAX_TOOL_CALLS_PER_TURN
 
     assert DEFAULT_MAX_TOOL_CALLS_PER_TURN == TASK_AGENT_MAX_TOOL_CALLS_PER_TURN == 100
+
+
+async def test_stream_pre_dispatch_respects_max_tool_calls_per_turn() -> None:
+    executed: list[str] = []
+
+    async def read_tool(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        del arguments, signal, on_update
+        executed.append(tool_call_id)
+        return AgentToolResult(content=f"ok:{tool_call_id}")
+
+    tool = AgentTool(
+        name="read_only",
+        label="read_only",
+        description="Read-only pre-dispatchable tool.",
+        parameters={"type": "object"},
+        execute_fn=read_tool,
+        execution_mode="parallel",
+        stream_pre_dispatch=True,
+    )
+    calls = [ToolCall(id=f"p{i}", name="read_only", arguments={"i": i}) for i in range(5)]
+    messages: list = []
+    events = [
+        event
+        async for event in run_agent_loop(
+            provider=_provider(calls),
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[tool],
+            prompts=[UserMessage(content="go")],
+            max_tool_calls_per_turn=3,
+            can_pre_dispatch=lambda _call: True,
+        )
+    ]
+
+    assert executed == ["p0", "p1", "p2"]
+    results = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert [m.tool_call_id for m in results] == ["p0", "p1", "p2", "p3", "p4"]
+    assert [m.is_error for m in results] == [False, False, False, True, True]
+    assert "per-turn tool call limit (3)" in results[3].text
+    assert "per-turn tool call limit (3)" in results[4].text
+    start_ids = [e.tool_call_id for e in events if isinstance(e, ToolExecutionStartEvent)]
+    end_ids = [e.tool_call_id for e in events if isinstance(e, ToolExecutionEndEvent)]
+    assert start_ids == ["p0", "p1", "p2", "p3", "p4"]
+    assert end_ids == ["p0", "p1", "p2", "p3", "p4"]

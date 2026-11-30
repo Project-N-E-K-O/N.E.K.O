@@ -1307,7 +1307,7 @@ class LexicalDecisionModel:
         her work under way, and, where the list was cut, a stop whose words
         share none with what it names (``_words_name``).
         """
-        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, UNDER_WAY_READ_SECONDS
+        from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS, UNDER_WAY_READ_SECONDS
         from config.prompts.prompts_nekopower_brain import TASK_BRAIN_UNDER_WAY_PROMPT, build_under_way_request
         from utils.tokenize import truncate_to_tokens
 
@@ -1364,19 +1364,22 @@ class LexicalDecisionModel:
         raw_also_new = reading.get("also_new")
         also_new = ""
         ungrounded_also_new = False
-        if isinstance(raw_also_new, str):
-            cleaned_also = " ".join(raw_also_new.split())
-            if cleaned_also:
-                from nekopower.host.task_agents.types import extract_permission_note, is_also_new_grounded
+        if isinstance(raw_also_new, str) and raw_also_new.strip():
+            from nekopower.host.task_agents.types import (
+                extract_permission_note,
+                extract_verbatim_also_new_text,
+                is_also_new_grounded,
+            )
 
-                anchor_text = request.user_text if request.user_text.strip() else request.dispatch_text
-                if is_also_new_grounded(cleaned_also, anchor_text):
-                    also_new = truncate_to_tokens(cleaned_also, DISPATCH_TEXT_MAX_TOKENS)
-                elif (
-                    bool(extract_permission_note(anchor_text, denied=False))
-                    and bool(extract_permission_note(anchor_text, denied=True))
-                ):
-                    ungrounded_also_new = True
+            anchor_text = request.user_text if request.user_text.strip() else request.dispatch_text
+            if is_also_new_grounded(raw_also_new, anchor_text):
+                verbatim_also = extract_verbatim_also_new_text(anchor_text, raw_also_new)
+                also_new = truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS)
+            elif (
+                bool(extract_permission_note(anchor_text, denied=False))
+                and bool(extract_permission_note(anchor_text, denied=True))
+            ):
+                ungrounded_also_new = True
         also_new_pending = bool(also_new) or ungrounded_also_new
 
         # One commission on two rows (it ended while the lists were read) is

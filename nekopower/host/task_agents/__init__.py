@@ -233,6 +233,7 @@ from .types import (  # noqa: F401
     answer_words,
     build_answers,
     extract_permission_note,
+    extract_verbatim_also_new_text,
     is_also_new_grounded,
     strip_also_new_clause,
     strip_also_new_clause_with_match,
