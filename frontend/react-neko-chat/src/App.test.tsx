@@ -2836,6 +2836,37 @@ describe('App', () => {
     }
   });
 
+  it('keeps the desktop tool row out of paint until the window can show it whole', async () => {
+    const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
+    const originalLayout = desktopWindow.__nekoDesktopCompactLayout;
+    const originalHeight = window.innerHeight;
+    try {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 });
+      const layout = {
+        surface: { top: 60, left: 20, width: 420, height: 58 },
+        windowBounds: { y: 600, height: 150 },
+        workArea: { y: 0, height: 750 },
+      };
+      desktopWindow.__nekoDesktopCompactLayout = layout;
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const shell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
+      const row = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+      mockCompactStackRect(shell, 20, 84, 420, 58);
+      mockCompactStackRect(row, 20, 147, 420, 43);
+      fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+
+      expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+      expect(shell).toHaveAttribute('data-compact-below-stack-height', '48');
+      mockCompactStackRect(shell, 20, 36, 420, 58);
+      mockCompactStackRect(row, 20, 99, 420, 43);
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+      expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+    } finally {
+      desktopWindow.__nekoDesktopCompactLayout = originalLayout;
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    }
+  });
+
   it('uses the desktop work area and relocated anchor before the BrowserWindow resizes', async () => {
     const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
     const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;

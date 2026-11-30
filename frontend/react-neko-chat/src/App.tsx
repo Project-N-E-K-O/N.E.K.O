@@ -2331,8 +2331,8 @@ function CompactChatApp({
         ? workAreaHeight
         : visualViewport?.height ?? window.innerHeight);
 
-      const row = compactInputToolFanOpen ? compactInputToolFanRef.current : null;
-      const rowRect = row?.getBoundingClientRect();
+      const row = compactInputToolFanRef.current;
+      const rowRect = compactInputToolFanOpen ? row?.getBoundingClientRect() : null;
       const rowHeight = rowRect?.height
         ? Math.max(0, rowRect.bottom - shellRect.bottom)
         : 0;
@@ -2344,6 +2344,12 @@ function CompactChatApp({
       // the original anchor so measuring again never compounds the offset.
       const anchoredTop = shellRect.top - offset;
       const height = shellRect.height || Number(surface?.height) || 0;
+      // Keep measuring the row while the desktop host moves it clear of the work-area edge.
+      row?.toggleAttribute('data-compact-tool-row-awaiting-layout', !!(
+        desktopViewport && rowRect && rowHeight > 0
+        && height + rowHeight + 2 * viewportInset <= workAreaHeight
+        && rowRect.bottom > Math.min(viewportBottom, window.innerHeight) + 1
+      ));
       const minTop = viewportTop + viewportInset;
       const maxTop = Math.max(minTop, viewportBottom - viewportInset - height - reserve);
       const nextOffset = reserve && !desktopViewport && height > 0
@@ -2422,6 +2428,7 @@ function CompactChatApp({
       shellNode.style.removeProperty('--compact-below-stack-offset');
       visitNode?.style.removeProperty('--compact-below-stack-offset');
       delete shellNode.dataset.compactBelowStackHeight;
+      rowNode?.removeAttribute('data-compact-tool-row-awaiting-layout');
     };
   }, [compactChoiceLayerOpen, compactInputToolFanOpen, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, visitBarVisible]);
 

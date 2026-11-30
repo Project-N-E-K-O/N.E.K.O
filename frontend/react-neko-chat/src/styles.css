@@ -11566,6 +11566,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   display: none;
 }
 
+.compact-input-tool-fan[data-compact-tool-layout="row"][data-compact-tool-row-awaiting-layout] {
+  opacity: 0;
+}
+
 .compact-input-tool-row-scroll {
   overflow: hidden;
   overflow-x: auto;
