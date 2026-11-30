@@ -329,6 +329,7 @@ function createStudioHarness(initialMaterials, options = {}) {
 
   return {
     window: windowObj,
+    revertMode: context.revertMode,
     document,
     materialsRoot,
     themeNameInput,
@@ -1939,4 +1940,51 @@ test('discarding edits via Reload, Undo, or Revert clears rowValidCacheByMode so
   fontInput.dispatchEvent({ type: 'change' });
   assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-font-size'), false);
   assert.equal(fontInput.value, '14px');
+});
+
+test('reverting the current mode discards its rollback value and preserves the other mode', () => {
+  const harness = createStudioHarness(makeBaseMaterials(22, {}));
+  mountPanelDomStubs(harness);
+  const panel = harness.window.__ntsPanel;
+  const key = '--nts-radius';
+  panel.state.palette = { vars: { [key]: '12px' }, dark_vars: { [key]: '14px' } };
+  panel.buildRow({ key, type: 'length', label: 'Radius' }, harness.createNode('span'));
+  const input = panel.rowsByKey[key].textInput;
+  function change(value) {
+    input.value = value;
+    input.dispatchEvent({ type: 'change' });
+  }
+
+  panel.state.mode = 'dark';
+  change('24px');
+  panel.state.mode = 'light';
+  change('20px');
+  harness.revertMode();
+  change('bad');
+  assert.equal(input.value, '12px');
+  assert.deepEqual(Object.keys(panel.state.edited.light), []);
+
+  panel.state.mode = 'dark';
+  change('bad');
+  assert.equal(input.value, '24px');
+  assert.equal(panel.state.edited.dark[key], '24px');
+});
+
+test('schedule preview only promises a switch when the selected theme is available', () => {
+  const harness = createStudioHarness(makeBaseMaterials(22, {}));
+  const panel = harness.window.__ntsPanel;
+  const now = harness.createNode('div');
+  now.id = 'schedule-now';
+  panel.scheduleState.schedule.enabled = true;
+  panel.scheduleState.now = { day_kind: 'weekend', hour: 13, zone: 'day', theme_id: 'deleted' };
+  // An empty weekend table can select a missing weekday theme.
+  panel.scheduleState.stale = [{ day_kind: 'weekday', zone: 'day', theme_id: 'deleted' }];
+  panel.renderSchedule();
+  assert.match(now.textContent, /不在仓库里/);
+  assert.doesNotMatch(now.textContent, /到点会切到/);
+
+  panel.libraryState.items = [{ id: 'available', name: 'Amber' }];
+  panel.scheduleState.now.theme_id = 'available';
+  panel.renderSchedule();
+  assert.match(now.textContent, /到点会切到「Amber」/);
 });

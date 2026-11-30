@@ -92,6 +92,21 @@ def test_motion_switches_stop_both_drift_animations(animation):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("section,key", [("global", "dyeStrength"), ("global", "dyeAlpha"), ("lighting", "dynamicRange")])
+def test_invisible_or_stationary_window_dye_releases_its_layer(section, key):
+    raw = ts_materials.default_materials()
+    raw["enabled"] = True
+    raw["dark"] = {section: {key: 0}}
+    clean, _warnings = ts_materials.normalize_materials(raw)
+    light, dark = ts_materials.compile_materials(clean)
+    assert light["--nts-mt-anim-x"].startswith("nts-mt-drift-x ")
+    assert dark["--nts-mt-anim-x"] == "none"
+    assert dark["--nts-mt-will-change"] == "auto"
+    # The capsule's separate animation can still move the rim highlight.
+    assert dark["--nts-mt-anim"].startswith("nts-mt-drift ")
+
+
+@pytest.mark.unit
 def test_static_drift_when_liquid_and_dynamic_both_off():
     raw = ts_materials.default_materials()
     raw["enabled"] = True
@@ -178,13 +193,13 @@ def test_loader_css_guards_the_compositor_drift_layer():
     css = _loader_material_css()
     # Compact chat: both web shell and standalone compact-class hosts kill the overlay.
     assert '#react-chat-window-shell[data-chat-surface-mode="compact"] .chat-window::after,' in css
-    assert ".chat-window.chat-surface-mode-compact::after {" in css
-    assert css.count("content: none !important;") >= 2
-    # No backdrop blur fallback suppresses the ::after overlay and drops will-change.
+    assert ".chat-window.chat-surface-mode-compact::after {\n  content: none !important;" in css
+    # No backdrop blur keeps the regular window's dye visible as a static overlay.
+    fallback = css.split("@supports not ((-webkit-backdrop-filter:", 1)[1].split("@media (prefers-reduced-motion", 1)[0]
     assert (
-        "body .chat-window::after {\n    content: none !important;\n"
-        "    animation: none !important;\n    will-change: auto !important;\n  }"
-    ) in css
+        "body .chat-window::after {\n    animation: none !important;\n    will-change: auto !important;\n  }"
+    ) in fallback
+    assert "content: none" not in fallback
     # System reduced motion stops the transform animation and resets will-change (mirrored head).
     assert (
         ":root[data-nts-mt]:root:root:root:root:root body .chat-window::after "

@@ -6424,34 +6424,20 @@ function renderSchedule() {
       var current = scheduleZoneLabel(detail.zone);
       var dayLabel = scheduleDayLabel(detail.day_kind);
       var picked = String(detail.theme_id || '');
-      var theme = tsT('library.schedule.notPicked', '未选（保持原样）');
-      if (picked) {
-        var name = picked;
-        var known = false;
-        (libraryState.items || []).forEach(function (item) {
-          if (item && item.id === picked) {
-            name = String(item.name || picked);
-            known = true;
-          }
-        });
-        // The schedule still records this id but the library no longer has it (deleted /
-        // not restored from backup): say so honestly, rather than implying it will switch
-        // to a theme that does not exist.
-        theme = known ? name : tsT('library.schedule.missing', '{{name}}（已不存在）', { name: name });
-      }
+      var missing = scheduleState.stale.some(function (slot) { return slot && slot.theme_id === picked; });
       var head = tsT('library.schedule.nowHead', '现在是{{day}}的{{zone}}（{{hour}} 点）',
         { day: dayLabel, zone: current, hour: schedulePad2(detail.hour) });
       if (!scheduleState.schedule.enabled) {
         now.textContent = head + tsT('library.schedule.nowDisabled', '；自动换主题已关闭。');
-      } else if (picked) {
+      } else if (picked && !missing) {
+        var item = (libraryState.items || []).find(function (entry) { return entry && entry.id === picked; });
+        var theme = (item && item.name) || picked;
         var fromWeekend = detail.day_kind === 'weekend' && scheduleState.weekendEnabled;
         now.textContent = head + (fromWeekend
           ? tsT('library.schedule.nowWillSwitchWeekend', '，到点会切到「{{theme}}」（周末表）。', { theme: theme })
           : tsT('library.schedule.nowWillSwitch', '，到点会切到「{{theme}}」。', { theme: theme }));
       } else if (scheduleState.stale.length) {
-        // The backend dropped stale slots (the schedule file still holds the id); without
-        // an explanation the user would only see "no theme picked for this slot" and not
-        // know why their setting vanished.
+        // A deleted theme stays in the saved schedule so that restoring it can resume switching.
         now.textContent = head + tsT('library.schedule.nowStale',
           '；有 {{count}} 个时段引用的主题已不在仓库里（重新导入那套主题或重新选一个就会恢复）。',
           { count: scheduleState.stale.length });
@@ -6763,6 +6749,8 @@ function revertMode() {
   }
   state.edited[mode] = {};
   state.cleared[mode] = {};
+  rowValidCacheByMode[mode] = {};
+  markAllRowsValid();
   syncAll();
   showToast(mode === 'dark'
     ? tsT('misc.revertedDark', '已还原暗色组改动')

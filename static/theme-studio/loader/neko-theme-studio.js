@@ -201,7 +201,9 @@
   //          non-compact .chat-window explicit position:relative + isolation:isolate,
   //          guard .chat-window.chat-surface-mode-compact::after, and gate ::after
   //          will-change via --nts-mt-will-change.
-  var SCRIPT_VERSION = '1.6.58';
+  //   1.6.59 Keep window dye in the static no-blur fallback and disable discrete
+  //          capsule drift in engines without typed custom properties.
+  var SCRIPT_VERSION = '1.6.59';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -1904,9 +1906,8 @@
     '    background-size: auto, auto, auto, auto, auto, auto, auto, var(--nts-mt-drift-size) !important;',
     '    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;',
     '  }',
-    // No blur means no glass anyway; suppress the window-level ::after overlay in this fallback.
+    // Keep the dye visible when the engine lacks backdrop blur, with a static overlay.
     '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after {',
-    '    content: none !important;',
     '    animation: none !important;',
     '    will-change: auto !important;',
     '  }',
@@ -2750,6 +2751,9 @@
       if (!mtValueOk(v)) continue;
       out[k] = v;
     }
+    // Unregistered percentages animate as discrete tokens. Only the capsule
+    // uses these keyframes; the window's transform can still interpolate.
+    if (out['--nts-mt-anim'] && typeof window.CSSPropertyRule === 'undefined') out['--nts-mt-anim'] = 'none';
     return out;
   }
 

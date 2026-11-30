@@ -1102,6 +1102,9 @@ def test_weekend_schedule_keeps_missing_theme_instead_of_falling_back_to_weekday
     # get_schedule() still exposes the deleted weekend entry in stale after _schedule_tick().
     got = asyncio.run(studio.get_schedule())
     assert got.ok
+    assert got.value["now"]["theme_id"] == res["theme_id"]
+    assert got.value["schedule"]["weekend_zones"]["day"] == ""
+    assert "last_theme" not in json.loads(schedule_path.read_text(encoding="utf-8"))
     assert any(
         item["day_kind"] == "weekend" and item["zone"] == "day" and item["theme_id"] == "deleted-weekend-theme"
         for item in got.value["stale"]
@@ -1151,4 +1154,44 @@ def test_weekend_schedule_keeps_missing_theme_instead_of_falling_back_to_weekday
     assert fallback["action"] == "applied"
     assert fallback["day_kind"] == "weekend"
     assert fallback["theme_id"] == "amber-dusk"
+
+
+@pytest.mark.unit
+async def test_missing_schedule_writes_once_and_applies_after_restore(tmp_path, monkeypatch):
+    from datetime import datetime
+    from unittest.mock import Mock
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path)
+    studio._now = lambda: datetime(2026, 11, 28, 13)
+    theme = studio._save_library_item(name="Restore me", vars_map={"--nts-accent": "#123456"}, dark_map={})
+    theme_id = theme["id"]
+    saved = await studio.save_schedule(enabled=True, zones={"day": theme_id})
+    assert saved.ok and saved.value["applied"]["action"] == "applied"
+    assert (await studio.delete_theme(id=theme_id)).ok
+
+    write = Mock(wraps=studio._save_schedule_unlocked)
+    log = Mock()
+    monkeypatch.setattr(studio, "_save_schedule_unlocked", write)
+    monkeypatch.setattr(studio, "_log", log)
+    assert studio._schedule_tick()["action"] == "missing"
+    assert (await studio.get_schedule()).ok
+    assert studio._schedule_tick()["action"] == "missing"
+    assert (await studio.get_schedule()).ok
+    assert write.call_count == 1
+    warning_messages = [args[1] for args, _ in log.call_args_list if args[0] == "warning"]
+    assert len(warning_messages) == len(set(warning_messages))
+
+    # Older builds stamped a missing theme as already applied to this occurrence.
+    # Restore must also recover when upgrading with that snapshot on disk.
+    schedule_path = studio._schedule_path()
+    legacy = json.loads(schedule_path.read_text(encoding="utf-8"))
+    legacy.update(
+        last_zone="day", last_day_kind="weekend", last_theme=theme_id,
+        last_date="2026-11-28", last_missing=f"weekend|day|{theme_id}",
+    )
+    schedule_path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert (await studio.restore_theme(id=theme_id)).ok
+    assert studio._schedule_tick()["action"] == "applied"
+    assert studio._schedule_tick()["action"] == "unchanged"
+    assert write.call_count == 2
 

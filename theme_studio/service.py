@@ -3119,9 +3119,6 @@ class ThemeStudioService(NekoPluginBase):
                     # user config, and _schedule_tick must see deleted weekend references so it enters the
                     # missing-theme branch instead of treating the weekend table as empty and falling back
                     # to weekdays.
-                    if not drop_missing and not strict:
-                        target[zone] = value
-                        continue
                     errors.append(
                         _msg("theme.schedule.zoneMissingTheme", day=label, zone=zone, theme_id=value)
                     )
@@ -3129,6 +3126,8 @@ class ThemeStudioService(NekoPluginBase):
                     # the panel uses it to tell the user "this theme is no longer in the library".
                     if dropped is not None:
                         dropped.append({"field": field, "zone": zone, "theme_id": value})
+                    if not drop_missing and not strict:
+                        target[zone] = value
                     continue
                 target[zone] = value
 
@@ -3159,7 +3158,9 @@ class ThemeStudioService(NekoPluginBase):
             schedule["last_missing"] = last_missing
         return schedule, errors
 
-    def _read_schedule(self, *, drop_missing: bool = True, strict: bool = False) -> dict[str, Any]:
+    def _read_schedule(
+        self, *, drop_missing: bool = True, strict: bool = False, dropped: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         """Read schedule.json; missing / unreadable / bad JSON are all treated as "disabled".
 
         :param drop_missing: whether to drop zones referencing themes that no
@@ -3189,12 +3190,9 @@ class ThemeStudioService(NekoPluginBase):
                 raise
             self._log("warning", f"schedule.json 不是合法 JSON（{exc}），按未启用处理")
             return self._schedule_defaults()
-        dropped: list[dict[str, Any]] = []
         schedule, errors = self._normalize_schedule(
             raw, strict=False, dropped=dropped, drop_missing=drop_missing
         )
-        if drop_missing:
-            self._schedule_stale = dropped
         # Debounce: the background thread reads this file every 30 seconds, and stale zones are not rewritten by a
         # "read", so the same set of errors keeps being read. This used to log a warning every 30 seconds (2880 a
         # day), drowning useful logs when something really went wrong. Log each set of errors once; once the errors
@@ -3267,6 +3265,8 @@ class ThemeStudioService(NekoPluginBase):
             and schedule.get("last_theme") == theme_id
             and schedule.get("last_day_kind", "weekday") == day_kind
             and schedule.get("last_date", occurrence) == occurrence
+            # Older files also stamped last_theme when a missing theme could not be applied.
+            and schedule.get("last_missing") != f"{day_kind}|{zone}|{theme_id}"
         )
 
     def _schedule_tick(self, *, force: bool = False) -> dict[str, Any]:
@@ -3307,24 +3307,8 @@ class ThemeStudioService(NekoPluginBase):
                 # schedule with a single zone would never advance its stamp and would be judged unchanged every day.
                 self._update_schedule_stamp(last_date=occurrence)
             return {"action": "unchanged", "zone": zone, "day_kind": day_kind, "theme_id": theme_id}
-        if not self._theme_exists(theme_id):
-            fingerprint = f"{day_kind}|{zone}|{theme_id}"
-            if schedule.get("last_missing") != fingerprint:
-                self._log(
-                    "warning",
-                    f"自动换主题：{day_kind}时段「{zone}」指定的主题 {theme_id} 已被删除，"
-                    "先保持当前主题不动（重新导入或改选主题后会自动恢复）",
-                )
-            # Advance last_* together: on the next round the same_stamp branch sees theme_exists false and lands here
-            # again (but the warning is debounced by last_missing); once the theme is restored, same_stamp true +
-            # theme_exists true -> it applies before reaching unchanged.
-            self._update_schedule_stamp(
-                last_zone=zone,
-                last_day_kind=day_kind,
-                last_theme=theme_id,
-                last_date=occurrence,
-                last_missing=fingerprint,
-            )
+        fingerprint = f"{day_kind}|{zone}|{theme_id}"
+        if schedule.get("last_missing") == fingerprint and not self._theme_exists(theme_id):
             return {"action": "missing", "zone": zone, "day_kind": day_kind, "theme_id": theme_id}
         try:
             # The schedule above was read without the lock; the user may have disabled it since.
@@ -3342,6 +3326,15 @@ class ThemeStudioService(NekoPluginBase):
                 fresh_theme = str(self._schedule_zone_map(fresh, day_kind).get(zone) or "")
                 if fresh_theme != theme_id:
                     return {"action": "superseded", "zone": zone, "day_kind": day_kind}
+                if not self._theme_exists(theme_id):
+                    if fresh.get("last_missing") != fingerprint:
+                        self._log(
+                            "warning",
+                            f"自动换主题：{day_kind}时段「{zone}」指定的主题 {theme_id} 已被删除，"
+                            "先保持当前主题不动（重新导入或改选主题后会自动恢复）",
+                        )
+                        self._update_schedule_stamp(last_missing=fingerprint)
+                    return {"action": "missing", "zone": zone, "day_kind": day_kind, "theme_id": theme_id}
                 if not force and self._schedule_same_stamp(fresh, zone, theme_id, day_kind, occurrence):
                     if "last_date" not in fresh:
                         self._update_schedule_stamp(last_date=occurrence)
@@ -4400,22 +4393,25 @@ class ThemeStudioService(NekoPluginBase):
         input_schema={"type": "object", "properties": {}},
     )
     async def get_schedule(self, **_):
+        dropped: list[dict[str, Any]] = []
         try:
-            schedule = self._read_schedule()
+            schedule = self._read_schedule(drop_missing=False, dropped=dropped)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("library.schedule.readFailed", error=exc)))
-        stamp = datetime.now()
+        stamp = self._now()
         day_kind = _day_kind_for(stamp.weekday())
         zone = _zone_for_hour(stamp.hour)
-        zone_map = self._schedule_zone_map(schedule, day_kind)
-        # Zones "still in the schedule but no longer in the library": do not silently go empty, let the panel explain.
+        # Select from the same saved slots as the worker before clearing stale options for the editor.
+        theme_id = self._schedule_zone_map(schedule, day_kind).get(zone, "")
+        for item in dropped:
+            schedule[item["field"]][item["zone"]] = ""
         stale = [
             {
                 "day_kind": "weekend" if item.get("field") == "weekend_zones" else "weekday",
                 "zone": item.get("zone"),
                 "theme_id": item.get("theme_id"),
             }
-            for item in getattr(self, "_schedule_stale", [])
+            for item in dropped
         ]
         return Ok(
             {
@@ -4433,7 +4429,7 @@ class ThemeStudioService(NekoPluginBase):
                     "hour": stamp.hour,
                     "day_kind": day_kind,
                     "weekend": day_kind == "weekend",
-                    "theme_id": str(zone_map.get(zone) or ""),
+                    "theme_id": theme_id,
                 },
                 "last": getattr(self, "_schedule_last_result", None) or None,
             }

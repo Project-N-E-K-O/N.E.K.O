@@ -37,7 +37,8 @@ QUALITY_MODES = ("saver", "balanced", "high", "ultra")
 # with an unchanged loader would never recompute the mirror (hit in 0.15.12).
 # 1.6.22: added --nts-mt-drift-x / -h / -shift / --nts-mt-anim-x (compositor-side window drift).
 # 1.6.23: added --nts-mt-will-change so static / saver / reduced-motion surfaces avoid pinning a compositor layer.
-COMPILE_VERSION = "1.6.23"
+# 1.6.24: skip the window compositor animation when the dye gradient is absent.
+COMPILE_VERSION = "1.6.24"
 QUALITY_LABELS = {
     "saver": "省电",
     "balanced": "均衡",
@@ -1083,6 +1084,8 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
         # which is where the old background-position 0% 50% -> 100% 50% travel ended.
         drift_shift = round(-(drift_w - 100.0) / drift_w * 100.0, 6) + 0.0
         target["--nts-mt-drift-shift"] = f"{drift_shift:.6f}%"
+        target["--nts-mt-anim-x"] = "none"
+        target["--nts-mt-will-change"] = "auto"
         if liquid_on or dynamic_on:
             # Duration of one drift cycle: 120 / speed. The old 30 / speed gave 5s cycles and the glass
             # surface looked wind-blown; Apple's "almost still flow" needs 20s or more.
@@ -1099,14 +1102,11 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             # Same duration/easing, but the keyframes translate the ::after layer (compositor)
             # instead of repainting the window. The tiny compact capsule keeps --nts-mt-anim;
             # the big .chat-window consumes --nts-mt-anim-x.
-            target["--nts-mt-anim-x"] = f"nts-mt-drift-x {round(dur, 2):g}s {ease} infinite"
-            target["--nts-mt-will-change"] = "transform"
+            if target["--nts-mt-dye"] != "none" and drift_w > 100.0:
+                target["--nts-mt-anim-x"] = f"nts-mt-drift-x {round(dur, 2):g}s {ease} infinite"
+                target["--nts-mt-will-change"] = "transform"
         else:
             target["--nts-mt-anim"] = "none"
-            # Geometry vars above still ship (the ::after renders a static dye), only the
-            # transform animation stops.
-            target["--nts-mt-anim-x"] = "none"
-            target["--nts-mt-will-change"] = "auto"
 
         surf = resolve_section(materials, "surface", dark_mode)
         if surf.get("noise"):
