@@ -3823,7 +3823,12 @@ for(const mode of ['different','same','set-index','delayed','failed','newer-emot
  else if(mode==='newer-emotion')assert.equal(m.pendingEmotion.name,'angry');
  else assert.equal(m.pendingEmotion,null);
  m.prepareReviewedEntry=prepare;m.setSpeaking(false);f.advance(300);await flushReviewed();
- if(mode==='failed'||mode==='newer-emotion')assert.equal(m.currentEmotion,mode==='failed'?'happy':'angry');
+ if(mode==='failed'){
+  assert.equal(m.currentEmotion,null);assert.equal(m.pendingEmotion,pending);
+  const at=m._reviewedRetry.at;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
+  assert.equal(m.layeredStateIndex,5);assert.equal(m.pendingEmotion,null);
+ }
+ else if(mode==='newer-emotion')assert.equal(m.currentEmotion,'angry');
  else assert.equal(m.layeredStateIndex,['same','set-index'].includes(mode)?4:5);
 });
 
@@ -3846,6 +3851,61 @@ test('review nine: independent action still owns handoff after same-track speech
  let finish;m.prepareReviewedEntry=()=>new Promise(resolve=>finish=resolve);m.playLayeredAnimation(6);m.setSpeaking(false);await flushReviewed();
  finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,5);assert.equal(m._reviewedSlotNeedsSync,null);
  f.advance(900);m.reviewedPlaybackTick(900);await flushReviewed();assert.equal(m.layeredStateIndex,5);
+});
+
+for(const phase of ['preparing','queued','retry'])test(`speech handoff: deferred emotion waits for a newer independent ${phase} action`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ m.layeredMetadata.tracked_animations[4].playback=phase==='queued'?'once':'loop';
+ m.layeredMetadata.tracked_animations[5].playback='loop';
+ m.setSpeaking(true);await flushReviewed();f.advance(150);m.setEmotion('happy',{durationMs:0});
+ const pending=m.pendingEmotion,prepare=m.prepareReviewedEntry;let finish,reject;
+ m.prepareReviewedEntry=index=>index===5?new Promise((resolve,fail)=>{finish=resolve;reject=fail;}):prepare.call(m,index);
+ f.advance(200);assert.equal(m.playLayeredAnimation(6),true);
+ if(phase==='retry'){reject(Error('temporary entry failure'));await flushReviewed();assert.ok(m._reviewedRetry);}
+ if(phase==='queued')assert.ok(m._reviewedQueued);else if(phase==='preparing')assert.ok(m._reviewedPreparing);
+ f.advance(250);m.setSpeaking(false);f.advance(450);await flushReviewed();
+ assert.equal(m.pendingEmotion,pending,'voice cleanup must retain the older emotion without replaying it');
+ assert.equal(m.currentEmotion,null);
+ if(phase==='queued'){f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);}
+ if(phase==='retry')m.reviewedPlaybackTick(450);
+ assert.equal(m._reviewedPreparingRequest.index,5);
+ finish([{image:{}}]);await flushReviewed();
+ assert.equal(m.layeredStateIndex,5);assert.equal(m.pendingEmotion,null);
+ m.reviewedPlaybackTick(3100);await flushReviewed();assert.equal(m.layeredStateIndex,5);
+});
+
+test('speech handoff: terminal independent failure releases the deferred emotion',async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setSpeaking(true);await flushReviewed();m.setEmotion('happy',{durationMs:0});const pending=m.pendingEmotion;
+ const prepare=m.prepareReviewedEntry;let reject;
+ m.prepareReviewedEntry=index=>index===5?new Promise((_,fail)=>reject=fail):prepare.call(m,index);
+ m.playLayeredAnimation(6);m.setSpeaking(false);f.advance(300);await flushReviewed();
+ assert.equal(m.pendingEmotion,pending);
+ for(let attempt=0;attempt<3;attempt++){
+  reject(Error('entry unavailable'));await flushReviewed();
+  if(attempt<2){const at=m._reviewedRetry.at;f.advance(at);m.reviewedPlaybackTick(at);}
+ }
+ m.reviewedPlaybackTick(1000);await flushReviewed();
+ assert.equal(m.currentEmotion,'happy');assert.equal(m.layeredStateIndex,2);assert.equal(m.pendingEmotion,null);
+});
+
+for(const scenario of ['api-ready-first','no-older-emotion','newer-emotion'])test(`speech handoff: acceptance ordering remains intact (${scenario})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.reviewed_actions.groups.angry=[3];
+ m.layeredMetadata.tracked_animations[4].playback=m.layeredMetadata.tracked_animations[5].playback='loop';
+ m.setSpeaking(true);await flushReviewed();
+ if(scenario!=='no-older-emotion')m.setEmotion('happy',{durationMs:0});
+ const prepare=m.prepareReviewedEntry;let finish;
+ m.prepareReviewedEntry=index=>index===5?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.playLayeredAnimation(6);
+ if(scenario==='newer-emotion')m.setEmotion('angry',{durationMs:0});
+ if(scenario==='api-ready-first'){finish([{image:{}}]);await flushReviewed();}
+ m.setSpeaking(false);f.advance(300);await flushReviewed();
+ if(scenario!=='api-ready-first'){finish([{image:{}}]);await flushReviewed();}
+ assert.equal(m.layeredStateIndex,scenario==='newer-emotion'?3:5);
+ assert.equal(m.currentEmotion,scenario==='newer-emotion'?'angry':null);
 });
 
 for(const [name,start,end,crossfade,bad,commit,expected] of [

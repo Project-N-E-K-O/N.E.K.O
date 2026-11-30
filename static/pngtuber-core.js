@@ -1813,6 +1813,7 @@
                         this._reviewedIdleEntryFailures.set(index, { metadata, expires: performance.now() + 30000 });
                         this._reviewedRecovery = { at: performance.now() + (this.reviewedIdleChoices(true).length ? 250 : 5000) };
                     }
+                    if (!this.isSpeaking) this.flushPendingEmotion();
                 }
                 console.warn('[PNGTuber] reviewed entry unavailable; retaining current pose', error);
             });
@@ -5446,6 +5447,10 @@
             const pending = this.pendingEmotion;
             if (!pending) return false;
             if (pending.metadata === this.layeredMetadata && (this._renderingPaused || this._reviewedHidden || this.isSpeaking)) return false;
+            // An accepted independent action owns the handoff until commit or terminal failure.
+            const request = this.hasReviewedActions() ? this.reviewedPendingRequest() : null;
+            if (request?.options?.reviewedSupersededEmotion === pending && !request.options.emotion
+                && !/^slot(:|-)/.test(String(request.options.source || ''))) return false;
             this.pendingEmotion = null;
             if (pending.metadata ? pending.metadata !== this.layeredMetadata : pending.name !== this.currentEmotion) return false;
             // 从 setEmotion 走回去：平铺/分层各自的落地与定时器只有一份实现
