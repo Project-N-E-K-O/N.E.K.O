@@ -206,7 +206,7 @@ _FORBIDDEN_PATTERNS = re.compile(r"\b403\b|permissiondeniederror", re.IGNORECASE
 # What it says when the account behind the key has no quota or balance left:
 # words that only an account with nothing left is answered with.
 _ACCOUNT_EMPTY_PATTERNS = re.compile(
-    r"insufficient[_ ](?:quota|balance|credits?|funds)|exceeded_current_quota|"
+    r"insufficient_quota|insufficient[_ ](?:balance|credits?|funds)|exceeded_current_quota|"
     r"out of credits?|credit balance is too low|"
     r"\barrearage\b|\boverdue\b|余额不足|欠费",
     re.IGNORECASE,
@@ -217,7 +217,7 @@ _ACCOUNT_EMPTY_PATTERNS = re.compile(
 # ``insufficient_quota`` when the account is empty, Gemini with a wait when
 # a per-minute limit was reached.)
 _QUOTA_WORDS_PATTERNS = re.compile(
-    r"quota (?:has been )?exceeded|exceeded (?:your |the )?(?:current )?quota|out of quota|额度(?:已)?(?:用尽|用完|不足)",
+    r"insufficient\s+quota|quota (?:has been )?exceeded|exceeded (?:your |the )?(?:current )?quota|out of quota|额度(?:已)?(?:用尽|用完|不足)",
     re.IGNORECASE,
 )
 # A limit that waiting lifts: per second, minute or hour, a rate limit, a
@@ -920,7 +920,7 @@ _RATE_LIMIT_ERROR_CODES = frozenset(
     }
 )
 _BILLING_ERROR_RE = re.compile(
-    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|"
+    r"\b(?:insufficient_quota|insufficient[_\s-]?(?:balance|credit|funds)|"
     r"payment[_\s-]+(?:required|declined|failed|method[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|failed|expired|invalid|required))|"
     r"card[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|expired)|"
     r"billing[_\s-]+(?:hard[_\s-]+limit|limit[_\s-]+(?:reached|exceeded)|not[_\s-]+active|disabled|suspended|error|failed|issue|required|quota)|"
@@ -930,7 +930,7 @@ _BILLING_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _GENERIC_QUOTA_EXHAUSTED_RE = re.compile(
-    r"\bquota[_\s-]+(?:exhausted|depleted)\b",
+    r"\b(?:insufficient[\s-]+quota|quota[_\s-]+(?:exhausted|depleted))\b",
     re.IGNORECASE,
 )
 
@@ -2213,8 +2213,6 @@ class LLMClientProvider:
                         active_config.model,
                     )
                     origin_exc = pending_fallback_origin_exc
-                    pending_fallback_info = None
-                    pending_fallback_origin_exc = None
                     if origin_exc is not None:
                         used_fallback = False
                         active_config = config

@@ -4455,6 +4455,15 @@ async def test_failed_and_aborted_streams_strip_early_emitted_tool_calls_and_ima
             signal=cancel,
         )
     ]
+    abort_tool_idx = next(
+        (i for i, ev in enumerate(abort_events) if isinstance(ev, ToolCallEndEvent) and ev.tool_call.id == "call_abort_0"),
+        None,
+    )
+    abort_err_idx = next(
+        (i for i, ev in enumerate(abort_events) if isinstance(ev, AssistantErrorEvent)),
+        None,
+    )
+    assert abort_tool_idx is not None and abort_err_idx is not None and abort_tool_idx < abort_err_idx
     abort_errs = [ev for ev in abort_events if isinstance(ev, AssistantErrorEvent)]
     assert len(abort_errs) == 1
     assert abort_errs[0].reason == "aborted"
@@ -4499,6 +4508,16 @@ async def test_failed_and_aborted_streams_strip_early_emitted_tool_calls_and_ima
     )
     assert vision_msg.text == "saw image ok"
     assert len(fb_vision.requests) == 1
+    # Verify the fallback request still carried the original base64 image payload (not stripped/replaced).
+    expected_data_url = f"data:image/png;base64,{big_png_b64}"
+    sent_image_urls = [
+        part["image_url"]["url"]
+        for msg in fb_vision.requests[0]
+        if isinstance(msg.get("content"), list)
+        for part in msg["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    ]
+    assert sent_image_urls == [expected_data_url]
     assert len(vision_infos) == 1
     assert vision_infos[0].estimated_tokens is not None
     assert vision_infos[0].estimated_tokens < 5_000
@@ -4539,11 +4558,14 @@ async def test_failed_and_aborted_streams_strip_early_emitted_tool_calls_and_ima
     assert _is_overloaded_529(_HttpError(503, "overloaded_error: upstream busy"))
     assert not _is_overloaded_529(_HttpError(400, "overloaded_error in prompt"))
 
+    from nekopower.runtime.model import MODEL_QUOTA_USED_UP, model_failure_kind
+
     class _Typed429(Exception):
-        def __init__(self, msg: str, *, error_type: str | None = None) -> None:
+        def __init__(self, msg: str, *, error_type: str | None = None, code: str | None = None) -> None:
             super().__init__(msg)
             self.status_code = 429
             self.type = error_type
+            self.code = code
 
     assert classify_model_error(_Typed429("Out of credits", error_type="rate_limit_error")) == "billing"
     assert (
@@ -4556,6 +4578,15 @@ async def test_failed_and_aborted_streams_strip_early_emitted_tool_calls_and_ima
         classify_model_error(_Typed429("Your credit balance is too low", error_type="rate_limit_error"))
         == "billing"
     )
+    # Short-term "insufficient quota for this minute" stays rate_limit (and not MODEL_QUOTA_USED_UP),
+    # while unqualified "Insufficient quota" and structured insufficient_quota remain billing.
+    short_quota_msg = "Per-minute rate limit exceeded: insufficient quota for this minute; retry after 2s"
+    assert classify_model_error(_Typed429(short_quota_msg, error_type="rate_limit_error")) == "rate_limit"
+    assert classify_model_error(_Typed429(short_quota_msg)) == "rate_limit"
+    assert model_failure_kind(short_quota_msg) is None
+    assert classify_model_error(_Typed429("Insufficient quota")) == "billing"
+    assert model_failure_kind("Insufficient quota") == MODEL_QUOTA_USED_UP
+    assert classify_model_error(_Typed429(short_quota_msg, code="insufficient_quota")) == "billing"
 
     # 6. BillingUsageMixin._on_usage meters free daily quota using fallback_free on fallback turns.
     metered: list[str] = []

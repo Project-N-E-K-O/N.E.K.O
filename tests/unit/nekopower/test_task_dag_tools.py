@@ -1485,9 +1485,10 @@ async def test_reconcile_failures_hide_stale_tasks_concurrent_clear_and_leader_t
     assert store_rf._pending_disk_clear is False
     assert store_rf._reconcile_pending is True
 
-    # Recover lock without touching file mtime/size: refresh_if_changed() MUST still reconcile
-    # and clear the stale epoch=1 disk file to epoch=2.
+    # Recover lock while forcing _file_stamp() to equal cached _stamp so normal stamp-based reload
+    # would skip: only the dedicated _reconcile_pending retry path clears the stale epoch=1 disk file.
     monkeypatch.setattr(store_rf, "_read_disk_unlocked", orig_read_rf)
+    monkeypatch.setattr(store_rf, "_file_stamp", lambda: store_rf._stamp)
     store_rf.refresh_if_changed()
     assert store_rf.open_tasks() == []
     assert store_rf._reconcile_pending is False
@@ -1495,7 +1496,8 @@ async def test_reconcile_failures_hide_stale_tasks_concurrent_clear_and_leader_t
     assert disk_rf["board_epoch"] == 2
     assert disk_rf["tasks"] == []
 
-    # Also verify valid epoch=2 tasks on disk are restored after transient read failure recovers.
+    # Also verify valid epoch=2 tasks on disk are restored after transient read failure recovers,
+    # even when _file_stamp() matches cached _stamp.
     p_read_ok = tmp_path / "reconcile_read_recover" / "tasks.json"
     seed_ok = TaskDagStore(p_read_ok, shared=False)
     e2 = seed_ok.clear_in_memory(board_epoch=2)
@@ -1512,9 +1514,29 @@ async def test_reconcile_failures_hide_stale_tasks_concurrent_clear_and_leader_t
     assert store_ok.reconcile_board_epoch(2) == 2
     assert store_ok._reconcile_pending is True
     monkeypatch.setattr(store_ok, "_read_disk_unlocked", orig_read_ok)
+    monkeypatch.setattr(store_ok, "_file_stamp", lambda: store_ok._stamp)
     assert store_ok.refresh_if_changed() is True
     assert [t.subject for t in store_ok.open_tasks()] == ["Valid commission 2 task"]
     assert store_ok._reconcile_pending is False
+
+    # 2b. If _min_board_epoch rises concurrently above disk epoch during reconcile_board_epoch(2),
+    #     accept branch keeps _reconcile_pending=True, hides lower-epoch cache, and does not wipe disk.
+    store_floor = TaskDagStore(p_read_ok, shared=False)
+    orig_read_floor = store_floor._read_disk_unlocked
+
+    def _read_then_bump_min_epoch() -> tuple[Any, Any]:
+        result = orig_read_floor()
+        with store_floor._mem_lock:
+            store_floor._min_board_epoch = 3
+        return result
+
+    monkeypatch.setattr(store_floor, "_read_disk_unlocked", _read_then_bump_min_epoch)
+    assert store_floor.reconcile_board_epoch(2) == 3
+    assert store_floor._reconcile_pending is True
+    assert store_floor.open_tasks() == []
+    # Disk still holds valid epoch=2 task (accept branch did not blindly wipe disk).
+    disk_floor = json.loads(p_read_ok.read_text(encoding="utf-8"))
+    assert [t["subject"] for t in disk_floor["tasks"]] == ["Valid commission 2 task"]
 
     # 3. Concurrent clear_in_memory() during reconcile_board_epoch accept branch keeps _pending_disk_clear intact.
     p_race = tmp_path / "reconcile_race" / "tasks.json"
@@ -1591,7 +1613,58 @@ async def test_reconcile_failures_hide_stale_tasks_concurrent_clear_and_leader_t
     finally:
         await leader_sess.close()
 
-    # 5. Host _leader_has_active_team detects live child commissions sharing <leader_dir>/tasks.json.
+    # 4b. If pending clear cannot persist to disk, start_team MUST fail with ToolError BEFORE
+    #     calling host or promoting shared=True, keeping _pending_disk_clear armed.
+    fail_dir = tmp_path / "leader_start_team_fail_clear"
+    fail_dir.mkdir()
+    fail_spec = make_spec(fail_dir, top_level=True)
+    fail_board = Path(fail_spec.session_dir) / TASKS_FILENAME
+    TaskDagStore(fail_board, shared=False).create(subject="Stale prior commission task")
+    host_called = [0]
+
+    async def _cb_start_team_should_not_run(_sid: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        host_called[0] += 1
+        return {"message": "started", "started": ["worker-1"]}
+
+    fail_llm = ScriptedLLM([
+        [say("c1 done"), finish()],
+        [
+            call(
+                "start_team",
+                {"parts": [{"name": "worker-1", "description": "work", "brief": "do task"}]},
+                "st_fail",
+            ),
+            finish("tool_calls"),
+        ],
+        [say("could not start team"), finish()],
+    ])
+    fail_sess, fail_ev = await open_session(
+        fail_spec,
+        fail_llm,
+        HostCallbacks(start_team=_cb_start_team_should_not_run),
+    )
+    try:
+        assert fail_sess.tasks is not None
+        fail_sess.prompt("c1", opening=True, human=True)
+        await fail_ev.wait_ended()
+        monkeypatch.setattr(
+            fail_sess.tasks,
+            "_write_disk_unlocked",
+            lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")),
+        )
+        mark_f2 = len(fail_ev.events)
+        fail_sess.prompt("c2", opening=True, human=True)
+        await fail_ev.wait_ended(start=mark_f2)
+        assert host_called[0] == 0
+        assert fail_sess.tasks.shared is False
+        assert fail_sess.tasks._pending_disk_clear is True
+        st_ends = _tool_ends(fail_ev)
+        assert st_ends["st_fail"]["is_error"] is True
+        assert "cannot share task board" in st_ends["st_fail"]["text"]
+    finally:
+        await fail_sess.close()
+
+    # 5. Host _leader_has_active_team detects active child commissions (including resumable blocked) sharing <leader_dir>/tasks.json.
     from nekopower.host.task_agents.manager import TaskAgentManager
 
     class _FakeTeamMgr:

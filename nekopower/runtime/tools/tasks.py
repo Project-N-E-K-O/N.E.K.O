@@ -572,18 +572,35 @@ class TaskDagStore:
                 self._pending_disk_clear = False
                 self._reconcile_pending = False
 
-    def flush_pending_clear(self) -> None:
-        """Flush any deferred private-board clear to disk immediately (best-effort). Blocking."""
+    def ensure_ready_for_shared(self) -> None:
+        """Ensure any pending private-board clear or epoch reconciliation completes before sharing. Blocking.
+
+        Raises ``ToolError`` if the board still has an unpersisted clear or pending
+        reconciliation so callers never expose stale tasks to newly spawned teammates.
+        """
         if self.path is None or self.shared:
             return
         with self._mem_lock:
-            if not self._pending_disk_clear or self.shared:
+            if self.shared:
                 return
-        try:
-            with self._locked(exclusive=True):
-                self._flush_pending_clear_unlocked()
-        except (OSError, ToolError) as exc:
-            logger.warning("flushing pending task board clear for %s failed (%s)", self.path, exc)
+            needs_clear = self._pending_disk_clear
+            reconcile_pending = self._reconcile_pending
+            min_epoch = self._min_board_epoch
+        if needs_clear:
+            try:
+                with self._locked(exclusive=True):
+                    self._flush_pending_clear_unlocked()
+            except (OSError, ToolError) as exc:
+                raise ToolError(
+                    f"cannot share task board until pending commission reset persists: {exc}"
+                ) from exc
+        elif reconcile_pending:
+            self.reconcile_board_epoch(min_epoch)
+        with self._mem_lock:
+            if not self.shared and (self._pending_disk_clear or self._reconcile_pending):
+                raise ToolError(
+                    "cannot share task board until pending commission reset/reconciliation completes; retry shortly"
+                )
 
     @contextmanager
     def _locked(self, *, exclusive: bool) -> Iterator[None]:
@@ -875,8 +892,18 @@ class TaskDagStore:
                 except TaskStoreCorruptError:
                     existing, stamp = TaskDagState(), None
                 if target_epoch == 0 or existing.board_epoch >= target_epoch:
-                    resolved = max(existing.board_epoch, target_epoch)
                     with self._mem_lock:
+                        if existing.board_epoch < self._min_board_epoch:
+                            # Another reconciliation advanced the floor above this disk epoch:
+                            # keep deferred reconciliation armed and stale cache hidden without
+                            # publishing lower-epoch disk state or blindly wiping disk.
+                            self._reconcile_pending = True
+                            if self._state.board_epoch < self._min_board_epoch:
+                                highest = max(existing.highest_id, self._state.highest_id)
+                                self._state = TaskDagState(highest_id=highest, board_epoch=self._min_board_epoch)
+                                self._stamp = None
+                            return self._min_board_epoch
+                        resolved = max(existing.board_epoch, target_epoch)
                         if resolved > self._min_board_epoch:
                             self._min_board_epoch = resolved
                         if self._clear_epoch == observed_clear_epoch and not self._pending_disk_clear:

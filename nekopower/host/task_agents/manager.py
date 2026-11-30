@@ -2841,11 +2841,14 @@ class TaskAgentManager(
         )
 
     async def _leader_has_active_team(self, commission_id: str, leader_board_path: str) -> bool:
-        """Return whether any still-working child task agent shares ``leader_board_path``."""
+        """Return whether any active child task agent (including resumable ``blocked`` children) shares ``leader_board_path``."""
         target = os.path.normcase(os.path.abspath(leader_board_path))
         try:
-            working = await self._ledger.select(statuses=_STILL_WORKING)
-            for item in working:
+            # ACTIVE_STATUSES includes queued/working/waiting_user plus resumable blocked
+            # teammates (e.g. awaiting worktree resolution), while excluding terminal
+            # done/failed/cancelled children so historical ended teams never block future resets.
+            active = await self._ledger.select(statuses=ACTIVE_STATUSES)
+            for item in active:
                 if item.parent_id is None:
                     continue
                 chosen = await self._chosen(item.id)
