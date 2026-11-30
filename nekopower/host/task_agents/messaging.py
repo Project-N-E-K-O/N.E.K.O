@@ -70,14 +70,20 @@ from .types import (
 from nekopower.host import task_agents as _task_agents_facade
 
 
+# What ends a line besides the ASCII control characters, to ``str.splitlines`` and to a reader: DEL, NEL,
+# the line separator and the paragraph separator.
+_LINE_ENDS = frozenset((0x7F, 0x85, 0x2028, 0x2029))
+
+
 def _said_in_one_line(path: str) -> bool:
-    """Whether a path can be said to a task agent in the host's own words: it has no control character in it.
+    """Whether a path can be said to a task agent in the host's own words: nothing in it ends a line.
 
     A directory's name is whatever made it, and may hold a line break
-    (not on Windows): said outside a frame, what follows the break
-    would read as a line of the host's own.
+    (a control character where the file system takes one, a Unicode
+    line separator anywhere): said outside a frame, what follows the
+    break would read as a line of the host's own.
     """
-    return not any(ord(char) < 32 or ord(char) == 127 for char in path)
+    return not any(ord(char) < 32 or ord(char) in _LINE_ENDS for char in path)
 
 
 class MessagingMixin:
