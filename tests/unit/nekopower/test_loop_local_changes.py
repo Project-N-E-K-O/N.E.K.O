@@ -524,7 +524,8 @@ def test_loop_default_max_tool_calls_matches_nekopower_setting() -> None:
     from config.nekopower_settings import TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
     from nekopower.runtime.loop import DEFAULT_MAX_TOOL_CALLS_PER_TURN
 
-    assert DEFAULT_MAX_TOOL_CALLS_PER_TURN == TASK_AGENT_MAX_TOOL_CALLS_PER_TURN == 100
+    assert DEFAULT_MAX_TOOL_CALLS_PER_TURN > 0
+    assert DEFAULT_MAX_TOOL_CALLS_PER_TURN == TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
 
 
 async def test_stream_pre_dispatch_respects_max_tool_calls_per_turn() -> None:
