@@ -687,11 +687,47 @@ class BillingUsageMixin:
             logger.warning("checking shared free quota before next turn failed", exc_info=True)
             still_ok = True
         if still_ok and int(getattr(self, "_quota_deny_epoch", 0)) != deny_epoch:
-            return True
+            after = self._ledger._clock()
+            asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+            return bool(getattr(self, "_quota_out", False)) and after < asked_again_at
         self._note_quota(still_ok, asked_again=bool(getattr(self, "_quota_out", False)), now=checked_at)
         after = self._ledger._clock()
         asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
         return not still_ok or (bool(getattr(self, "_quota_out", False)) and after < asked_again_at)
+
+    async def _stop_session_for_shared_free_quota(self, session: _Session, commission_id: str) -> dict[str, Any]:
+        """Fail, stop children of, and close a free-primary session on shared quota exhaustion."""
+        try:
+            await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - still run remaining cleanup and stop the turn
+            logger.warning(
+                "marking quota-exhausted commission %s failed",
+                commission_id,
+                exc_info=True,
+            )
+        try:
+            await self._end_what_it_started(commission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - still close session and stop the turn
+            logger.warning(
+                "stopping children of quota-exhausted commission %s failed",
+                commission_id,
+                exc_info=True,
+            )
+        try:
+            await self._close_session(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - still stop the turn if closing fails
+            logger.warning(
+                "closing quota-exhausted session %s failed",
+                session.session_id,
+                exc_info=True,
+            )
+        return {"stop": True}
 
     async def _note_usage(self, session_id: str, commission_id: str | None, event: dict[str, Any]) -> None:
         """Add what one model request used to its session and to the commission it was made for, if for one.
@@ -1037,6 +1073,7 @@ class BillingUsageMixin:
             return
         commission_id = session.commission_id
         meter_failed = False
+        deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
         try:
             allowed = bool(await meter(commission_id))
         except asyncio.CancelledError:
@@ -1048,7 +1085,7 @@ class BillingUsageMixin:
         tokens_ok = await self._record_free_tokens(True, usage_key, event)
         if not allowed or not tokens_ok:
             self._note_quota(False)
-        elif not meter_failed:
+        elif not meter_failed and int(getattr(self, "_quota_deny_epoch", 0)) == deny_epoch:
             self._note_quota(True)
         if allowed or not session.free:
             return
@@ -1216,37 +1253,7 @@ class BillingUsageMixin:
                                 and session.free
                                 and session.prepaid_requests == 0
                             ):
-                                try:
-                                    await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
-                                except asyncio.CancelledError:
-                                    raise
-                                except Exception:  # noqa: BLE001 - still run remaining cleanup and stop the turn
-                                    logger.warning(
-                                        "marking quota-exhausted commission %s failed",
-                                        commission_id,
-                                        exc_info=True,
-                                    )
-                                try:
-                                    await self._end_what_it_started(commission_id)
-                                except asyncio.CancelledError:
-                                    raise
-                                except Exception:  # noqa: BLE001 - still close session and stop the turn
-                                    logger.warning(
-                                        "stopping children of quota-exhausted commission %s failed",
-                                        commission_id,
-                                        exc_info=True,
-                                    )
-                                try:
-                                    await self._close_session(session)
-                                except asyncio.CancelledError:
-                                    raise
-                                except Exception:  # noqa: BLE001 - still stop the turn if closing fails
-                                    logger.warning(
-                                        "closing quota-exhausted session %s failed",
-                                        session.session_id,
-                                        exc_info=True,
-                                    )
-                                return {"stop": True}
+                                return await self._stop_session_for_shared_free_quota(session, commission_id)
                     elif uses_free_fallback and not session.free and bool(getattr(session, "fallback_free", False)):
                         if await self._check_shared_free_quota_blocked(commission_id):
                             deny_fallback = True
@@ -1387,6 +1394,25 @@ class BillingUsageMixin:
                         # What the ledger did not take before is tried
                         # once more (the user may have taken a while).
                         await self._write_owed_usage()
+                        if self._sessions.get(commission_id) is not session or session.closing:
+                            return {"stop": True}
+                        has_free_quota_now = (
+                            getattr(self, "_token_meter", None) is not None
+                            or getattr(self, "_quota_check", None) is not None
+                            or bool(getattr(self, "_quota_out", False))
+                        )
+                        if has_free_quota_now:
+                            if session.free and session.prepaid_requests == 0:
+                                if await self._check_shared_free_quota_blocked(commission_id):
+                                    if (
+                                        self._sessions.get(commission_id) is session
+                                        and not session.closing
+                                        and session.free
+                                        and session.prepaid_requests == 0
+                                    ):
+                                        return await self._stop_session_for_shared_free_quota(session, commission_id)
+                            elif not session.free and bool(getattr(session, "fallback_free", False)):
+                                deny_fallback = await self._check_shared_free_quota_blocked(commission_id)
                         return _with_fallback_policy(None)
                     self._refused_more.add(standing.root)
         if self._sessions.get(commission_id) is not session or session.closing:

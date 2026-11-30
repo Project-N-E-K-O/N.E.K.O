@@ -1686,7 +1686,8 @@ async def test_on_usage_free_fallback_exhaustion_notes_quota_without_killing_byo
 
 @pytest.mark.asyncio
 async def test_check_shared_free_quota_blocked_ignores_stale_true_after_concurrent_denial(tmp_path):
-    """A concurrent _note_quota(False) during await quota_check must not be overwritten by a stale True result."""
+    """A concurrent _note_quota(False) during await quota_check must not be overwritten by a stale True result,
+    and if the denial already cleared/expired before the probe returns, it reflects the live unblocked state."""
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
     entered = asyncio.Event()
@@ -1703,11 +1704,12 @@ async def test_check_shared_free_quota_blocked_ignores_stale_true_after_concurre
         decision_llm=FakeDecisionLLM(),
         task_agent_quota_check=slow_stale_probe,
     )
+    probe_task: asyncio.Task[bool] | None = None
     try:
+        # 1) Active concurrent denial stays blocked when stale probe resolves True.
         probe_task = asyncio.create_task(host.task_agents._check_shared_free_quota_blocked("comm-race"))
         await asyncio.wait_for(entered.wait(), timeout=2.0)
 
-        # While the quota probe is in flight, another turn hits quota exhaustion.
         host.task_agents._note_quota(False)
         assert host.task_agents._quota_out is True
 
@@ -1715,5 +1717,159 @@ async def test_check_shared_free_quota_blocked_ignores_stale_true_after_concurre
         blocked = await asyncio.wait_for(probe_task, timeout=2.0)
         assert blocked is True
         assert host.task_agents._quota_out is True
+
+        # 2) Denial that occurred and then cleared/recovered while the probe was in flight yields False.
+        host.task_agents._note_quota(True)
+        entered.clear()
+        release.clear()
+        probe_task = asyncio.create_task(host.task_agents._check_shared_free_quota_blocked("comm-race-clear"))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        host.task_agents._note_quota(False)
+        host.task_agents._note_quota(True)
+        assert host.task_agents._quota_out is False
+
+        release.set()
+        blocked_after_recovery = await asyncio.wait_for(probe_task, timeout=2.0)
+        assert blocked_after_recovery is False
+        assert host.task_agents._quota_out is False
+    finally:
+        if probe_task is not None and not probe_task.done():
+            probe_task.cancel()
+            await asyncio.gather(probe_task, return_exceptions=True)
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_on_usage_stale_meter_success_does_not_clear_concurrent_denial(tmp_path):
+    """A concurrent _note_quota(False) while _on_usage awaits meter must not be wiped by a stale allowed=True."""
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_meter(_cid: str) -> bool:
+        entered.set()
+        await release.wait()
+        return True
+
+    async def ok_tok_meter(_cid: str, _in_tok: int, _out_tok: int) -> bool:
+        return True
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_meter=slow_meter,
+        task_agent_token_meter=ok_tok_meter,
+    )
+    usage_task: asyncio.Task[None] | None = None
+    try:
+        sess = _Session(commission_id="comm-stale-ok", session_id="sess-stale-ok", free=True)
+        usage_task = asyncio.create_task(
+            host.task_agents._on_usage(sess, {"type": "usage", "input": 100, "output": 20})
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        # Sibling turn hits quota exhaustion while this turn's meter call is still awaiting.
+        host.task_agents._note_quota(False)
+        assert host.task_agents._quota_out is True
+
+        release.set()
+        await asyncio.wait_for(usage_task, timeout=2.0)
+        assert host.task_agents._quota_out is True
+    finally:
+        if usage_task is not None and not usage_task.done():
+            usage_task.cancel()
+            await asyncio.gather(usage_task, return_exceptions=True)
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cb_budget_rechecks_shared_free_quota_after_usage_limit_approval(tmp_path):
+    """If shared free quota runs out while waiting for user approval of extra per-commission usage,
+    free primary must stop and BYOK+free fallback must deny_fallback after decision.allow."""
+    from types import SimpleNamespace
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    quota_ok = {"value": True}
+
+    async def quota_check(_cid: str) -> bool:
+        return quota_ok["value"]
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=quota_check,
+    )
+    stopped: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        stopped.append(f"fail:{cid}")
+
+    async def spy_end_children(cid: str) -> None:
+        stopped.append(f"end:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        stopped.append(f"close:{sess.session_id}")
+
+    async def fake_usage_limit() -> int:
+        return 100
+
+    async def fake_ask_each_time(_cid: str, _kind: Any, **_kw: Any) -> Any:
+        # Shared free quota becomes exhausted while waiting for the user to approve extra usage.
+        quota_ok["value"] = False
+        return SimpleNamespace(allow=True)
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._end_what_it_started = spy_end_children
+    host.task_agents._close_session = spy_close
+    host.task_agents._usage_limit = fake_usage_limit
+    host.task_agents._permissions.ask_each_time = fake_ask_each_time
+
+    async def fake_allow_usage(_cid: str, _amount: int) -> None:
+        return None
+
+    host.ledger.allow_usage = fake_allow_usage
+    try:
+        # 1) Free primary session: quota runs out during approval -> stops instead of returning None.
+        sess_free = _Session(commission_id="comm-ap-free", session_id="sess-ap-free", free=True)
+        host.task_agents._sessions["comm-ap-free"] = sess_free
+        host.task_agents._held_by["sess-ap-free"] = "comm-ap-free"
+
+        async def fake_get_free(cid: str) -> Any:
+            return SimpleNamespace(id=cid, status="working")
+
+        async def fake_standing_free(cid: str) -> Any:
+            return SimpleNamespace(root=cid, used=150, allowed=100)
+
+        host.ledger.get = fake_get_free
+        host.ledger.usage_standing = fake_standing_free
+
+        verdict_free = await host.task_agents._cb_budget("sess-ap-free", {})
+        assert verdict_free == {"stop": True}
+        assert stopped == ["fail:comm-ap-free", "end:comm-ap-free", "close:sess-ap-free"]
+
+        # 2) BYOK primary + free fallback: quota runs out during approval -> returns deny_fallback=True without killing.
+        quota_ok["value"] = True
+        host.task_agents._quota_out = False
+        host.task_agents._quota_asked_again_at = 0.0
+        stopped.clear()
+
+        sess_byok = _Session(
+            commission_id="comm-ap-byok",
+            session_id="sess-ap-byok",
+            free=False,
+            fallback_free=True,
+        )
+        host.task_agents._sessions["comm-ap-byok"] = sess_byok
+        host.task_agents._held_by["sess-ap-byok"] = "comm-ap-byok"
+
+        verdict_byok = await host.task_agents._cb_budget("sess-ap-byok", {})
+        assert verdict_byok == {"deny_fallback": True}
+        assert stopped == []
     finally:
         await host.shutdown()
