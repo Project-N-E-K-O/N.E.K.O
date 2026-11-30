@@ -105,15 +105,19 @@ def extract_billable_tokens(usage: Any) -> tuple[int, int]:
     if not data:
         return 0, 0
 
-    has_input_tokens = "input_tokens" in data
-    has_prompt_tokens = "prompt_tokens" in data
+    has_input_tokens = data.get("input_tokens") is not None
+    has_prompt_tokens = data.get("prompt_tokens") is not None
     has_anthropic_cache_keys = any(
-        k in data for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
+        data.get(k) is not None
+        for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
     )
     has_openai_cache_keys = (
-        isinstance(data.get("input_tokens_details"), dict)
-        or isinstance(data.get("prompt_tokens_details"), dict)
-        or any(k in data for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count"))
+        _usage_mapping(data.get("input_tokens_details")) is not None
+        or _usage_mapping(data.get("prompt_tokens_details")) is not None
+        or any(
+            data.get(k) is not None
+            for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+        )
     )
 
     if has_input_tokens and (has_anthropic_cache_keys or not has_openai_cache_keys):

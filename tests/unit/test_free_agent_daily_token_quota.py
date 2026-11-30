@@ -127,6 +127,27 @@ def test_quota_module_never_imports_or_calls_local_tokenizers():
             },
             (250, 90),
         ),
+        # OpenAI Responses SDK / SimpleNamespace with nested non-dict input_tokens_details.
+        (
+            SimpleNamespace(
+                input_tokens=1000,
+                output_tokens=200,
+                input_tokens_details=SimpleNamespace(cached_tokens=800),
+            ),
+            (200, 200),
+        ),
+        # OpenAI Responses dict carrying None-valued optional Anthropic cache keys.
+        (
+            {
+                "input_tokens": 1000,
+                "output_tokens": 200,
+                "input_tokens_details": {"cached_tokens": 800},
+                "cache_read_input_tokens": None,
+                "cache_creation_input_tokens": None,
+                "cache_creation": None,
+            },
+            (200, 200),
+        ),
         # ChatGPT Responses wrapper (carries both input_tokens and prompt_tokens + details).
         (
             {
@@ -247,6 +268,34 @@ def test_usage_from_metadata_handles_stepfun_and_openai_responses_cached_tokens(
         {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 850}, "output_tokens": 30}
     )
     assert (responses.input, responses.cache_read, responses.output) == (150, 850, 30)
+
+    responses_with_none_anthropic_keys = usage_from_metadata(
+        {
+            "input_tokens": 1000,
+            "input_tokens_details": {"cached_tokens": 800},
+            "cache_read_input_tokens": None,
+            "cache_creation_input_tokens": None,
+            "output_tokens": 200,
+        }
+    )
+    assert (
+        responses_with_none_anthropic_keys.input,
+        responses_with_none_anthropic_keys.cache_read,
+        responses_with_none_anthropic_keys.output,
+    ) == (200, 800, 200)
+
+    responses_nested_obj = usage_from_metadata(
+        {
+            "input_tokens": 1000,
+            "input_tokens_details": SimpleNamespace(cached_tokens=800),
+            "output_tokens": 200,
+        }
+    )
+    assert (responses_nested_obj.input, responses_nested_obj.cache_read, responses_nested_obj.output) == (
+        200,
+        800,
+        200,
+    )
 
 
 def test_unlimited_cache_reads_never_exhaust_input_token_quota(tmp_path, monkeypatch):

@@ -826,17 +826,38 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
             return int(value)
         return None
 
+    def details_dict(value: Any) -> dict[str, Any] | None:
+        if isinstance(value, dict):
+            return value
+        if value is not None and hasattr(value, "model_dump"):
+            try:
+                dumped = value.model_dump()
+                if isinstance(dumped, dict):
+                    return dumped
+            except Exception:
+                pass
+        if value is not None and hasattr(value, "__dict__"):
+            dumped = {k: v for k, v in vars(value).items() if not k.startswith("_")}
+            return dumped or None
+        return None
+
     output = number("completion_tokens", "output_tokens")
     cache_write_1h: int | None = None
+    prompt_details = details_dict(metadata.get("prompt_tokens_details"))
+    input_details = details_dict(metadata.get("input_tokens_details"))
     has_anthropic_cache = any(
-        k in metadata for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
+        metadata.get(k) is not None
+        for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
     )
     has_openai_cache = (
-        isinstance(metadata.get("prompt_tokens_details"), dict)
-        or isinstance(metadata.get("input_tokens_details"), dict)
-        or any(k in metadata for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count"))
+        prompt_details is not None
+        or input_details is not None
+        or any(
+            metadata.get(k) is not None
+            for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+        )
     )
-    if "input_tokens" in metadata and (has_anthropic_cache or not has_openai_cache):
+    if metadata.get("input_tokens") is not None and (has_anthropic_cache or not has_openai_cache):
         # Anthropic shape: input excludes the cached portions.
         fresh = number("input_tokens")
         cache_read = number("cache_read_input_tokens")
@@ -849,9 +870,7 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
         if cache_write <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
             cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
-        details = metadata.get("prompt_tokens_details")
-        if not isinstance(details, dict):
-            details = metadata.get("input_tokens_details")
+        details = prompt_details if prompt_details is not None else input_details
         cache_read = 0
         if isinstance(details, dict):
             raw_cached = details.get("cached_tokens")
