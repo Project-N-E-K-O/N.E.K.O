@@ -188,7 +188,7 @@ _ENGLISH_RE = re.compile(
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|pretend\s+that\b"
-    r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were)\s+(?:a|an|the)?\s*(?:cat|dog|wolf|fox|rabbit|knight|princess|prince|robot|monster|vampire|wizard|elf)(?=$|[.,;:!?])"
+    r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*(?:cat|dog|wolf|fox|rabbit|knight|princess|prince|robot|monster|vampire|wizard|elf)(?=$|[.,;:!?])"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
