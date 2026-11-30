@@ -26,6 +26,22 @@ def _write(path: Path, content: str = "runtime\n") -> None:
     path.write_text(content, encoding="utf-8")
 
 
+_GIT_REPO_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+)
+
+
+def _clear_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in _GIT_REPO_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
 def test_prepare_and_install_plugins_apply_neko_build_rules(tmp_path: Path) -> None:
     project_root = tmp_path / "repo"
     plugin_dir = project_root / "plugin" / "plugins" / "demo_plugin"
@@ -124,7 +140,10 @@ def test_prepare_skips_plugin_directory_missing_plugin_toml(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
-def test_prepare_skips_entries_absent_from_the_git_index(tmp_path: Path) -> None:
+def test_prepare_skips_entries_absent_from_the_git_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
     project_root = tmp_path / "repo"
     plugins_root = project_root / "plugin" / "plugins"
     _write(project_root / "launcher.py")
@@ -574,7 +593,10 @@ def test_dist_check_warns_when_pypi_cannot_answer(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
-def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(tmp_path: Path) -> None:
+def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
     project_root = tmp_path / "repo"
     plugins_root = project_root / "plugin" / "plugins"
     _write(project_root / "launcher.py", "print('launcher')\n")
@@ -641,8 +663,12 @@ def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(tmp_path: 
 
 def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Path) -> None:
     project_root = tmp_path / "repo"
-    plugin_dir = project_root / "plugin" / "plugins" / "demo"
+    plugins_root = project_root / "plugin" / "plugins"
+    plugin_dir = plugins_root / "demo"
     _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py", "")
+    _write(plugins_root / ".env", "ROOT_SECRET=1\n")
+    _write(plugins_root / "root.local.json", "{}\n")
     _write(plugin_dir / "plugin.toml", '[plugin]\nid = "demo"\n')
     _write(plugin_dir / "runtime.py", "VALUE = 1\n")
     _write(plugin_dir / ".env", "SECRET=1\n")
@@ -662,6 +688,12 @@ def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Pat
         generated_launcher=Path("build_nuitka_launcher.py"),
     )
 
+    assert (result.stage_dir / "__init__.py").is_file()
+    assert not (result.stage_dir / ".env").exists()
+    assert not (result.stage_dir / "root.local.json").exists()
+    assert ".env (sensitive non-git file)" in result.skipped_entries
+    assert "root.local.json (sensitive non-git file)" in result.skipped_entries
+
     staged_demo = result.stage_dir / "demo"
     assert (staged_demo / "runtime.py").is_file()
     for secret_rel in (
@@ -678,7 +710,10 @@ def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Pat
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
-def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(tmp_path: Path) -> None:
+def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
     project_root = tmp_path / "repo"
     plugins_root = project_root / "plugin" / "plugins"
     _write(project_root / "launcher.py", "print('launcher')\n")
@@ -749,8 +784,9 @@ def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(tmp_path:
     ["__init__.py", "pkg/__init__.py", "pkg.py", "cache/tmp.py"],
 )
 def test_prepare_rejects_untracked_python_colliding_with_tracked_module(
-    tmp_path: Path, colliding_rel: str
+    tmp_path: Path, colliding_rel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _clear_git_env(monkeypatch)
     project_root = tmp_path / "repo"
     plugins_root = project_root / "plugin" / "plugins"
     _write(project_root / "launcher.py", "print('launcher')\n")

@@ -397,6 +397,9 @@ def prepare_plugins(
         if reason is not None:
             skipped_entries.append(f"{source_file.name} ({reason})")
             continue
+        if tracked_names is None and _is_sensitive_non_git_file(Path(source_file.name)):
+            skipped_entries.append(f"{source_file.name} (sensitive non-git file)")
+            continue
         shutil.copy2(source_file, stage_dir / source_file.name)
 
     for source_dir in sorted(path for path in plugins_root.iterdir() if path.is_dir()):
