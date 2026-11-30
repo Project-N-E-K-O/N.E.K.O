@@ -164,7 +164,7 @@ const messages: PluginConsentMessages = {
       notStart: "No iniciar",
     },
     inferred: {
-      intro: "Este plugin no declara qué permisos usa. El análisis indica que usa los permisos de alto riesgo de abajo. Decide cada uno. Puedes cambiarlos en cualquier momento en la pestaña Permisos.",
+      intro: "Este plugin no tiene una declaración de permisos utilizable. El análisis indica que usa los permisos de alto riesgo de abajo. Decide cada uno. Puedes cambiarlos en cualquier momento en la pestaña Permisos.",
     },
     upgrade: {
       title: "«{name}» tiene permisos sin decidir",

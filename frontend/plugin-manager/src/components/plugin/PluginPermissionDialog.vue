@@ -16,7 +16,7 @@
         <p class="perm-dialog__intro" data-test="dialog-intro">
           {{ t(introKey) }}
         </p>
-        <p v-if="request.kind === 'first' && current.grants_reset" class="perm-dialog__note" data-test="dialog-reset">
+        <p v-if="(request.kind === 'first' || request.kind === 'inferred') && current.grants_reset" class="perm-dialog__note" data-test="dialog-reset">
           {{
             current.grants_reset.at
               ? t('pluginConsent.tab.notices.grantsReset', { date: formatUseDate(current.grants_reset.at) })

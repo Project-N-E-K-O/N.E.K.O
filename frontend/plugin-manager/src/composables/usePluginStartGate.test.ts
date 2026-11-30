@@ -58,6 +58,15 @@ describe('readStartReview', () => {
     expect(api.getPermissionPanel).not.toHaveBeenCalled()
   })
 
+  it('asks nothing when the panel has none of the inferred items (the scan is being redone)', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET] }] }))
+    api.getPermissionPanel.mockResolvedValue(panel({ rows: [] }))
+    expect(await readStartReview('demo')).toBeNull()
+    // ① and ③ are shown as before.
+    api.getPendingPermissions.mockResolvedValue(pending({ to_confirm: [{ plugin_id: 'demo', items: [NET] }] }))
+    expect((await readStartReview('demo'))?.request).toEqual({ kind: 'first', items: [NET] })
+  })
+
   it('asks nothing for a plugin not listed, or only used while undecided', async () => {
     api.getPendingPermissions.mockResolvedValue(pending({
       to_confirm: [{ plugin_id: 'other', items: [NET] }],

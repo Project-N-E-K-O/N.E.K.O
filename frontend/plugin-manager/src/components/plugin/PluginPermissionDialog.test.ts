@@ -401,6 +401,12 @@ describe('before a start, for a plugin that declares nothing', () => {
     expect(q(root, 'dialog-unchanged')).toBeNull()
   })
 
+  it('says why earlier decisions are gone after a source change', async () => {
+    const p = { ...scannedPanel(), grants_reset: { at: '2026-11-20T10:00:00Z', reason: 'source_changed' } }
+    const { root } = await mount({ panel: p, request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'dialog-reset')!.textContent).toContain('pluginConsent.tab.notices.grantsReset')
+  })
+
   it('always lets the user start, or not, and saves each answer', async () => {
     const { root, closed } = await mount({ panel: scannedPanel(), request: { kind: 'inferred', items: [ENV] }, start: true })
     expect(q(root, 'dialog-skip')!.textContent).toContain('pluginConsent.dialogs.first.notStart')

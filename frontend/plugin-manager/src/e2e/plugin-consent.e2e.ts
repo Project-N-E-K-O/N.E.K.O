@@ -313,7 +313,7 @@ test('a plugin that declares nothing is asked about the high-risk items the scan
   await startButton(page).click()
   const dialog = page.getByRole('dialog', { name: 'Before starting “Conversation reminder”' })
   await expect(dialog).toBeVisible()
-  await expect(dialog).toContainText('This plugin does not declare which permissions it uses.')
+  await expect(dialog).toContainText('This plugin has no usable permission declaration.')
   await expect(dialog.locator(`[data-test="dialog-item-${SPAWN}"]`)).toContainText('Not declared, found by the scan')
   await expect(dialog.locator(`[data-test="dialog-item-${FS_WRITE}"]`)).toContainText('Not declared, found by the scan')
   await expect(dialog.locator(`[data-test="dialog-item-${FS_READ}"]`)).toHaveCount(0)
