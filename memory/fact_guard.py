@@ -35,7 +35,7 @@ __all__ = ["is_hypothetical_statement"]
 # "用户说如果……".  A bare subject is deliberately not accepted: "用户如果对
 # 花生过敏" / "用户梦到……" / "用户假装……" describe real facts, not hypotheses.
 _CJK_SUBJECT = r"(?:用户|主人|玩家|对方|发言人|master|user|他|她)"
-_CJK_REPORTING = r"(?:说|表示|提到|称|问|认为|觉得)"
+_CJK_REPORTING = r"(?:说|表示|提到|称|问)"
 _CJK_PREFIX = (
     rf"^(?:(?:{_CJK_SUBJECT})?\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
 )
@@ -77,10 +77,11 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
 # English framing.  "roleplay as" / "in character" are role-play cues;
 # bare "roleplay" is not rejected because it can be a genuine genre preference.
 _ENGLISH_RE = re.compile(
-    r"^(?:(?:the|a)\s+)?(?:user|master|speaker|i|he|she|they)?\s*"
-    r"(?:(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
+    r"^(?:(?:(?:the|a)\s+)?(?:user|master|speaker|i|he|she|they)\s*"
+    r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
     r"(?:"
-    r"if|suppose|supposing|pretend|pretending"
+    r"i\s+suppose\b"
+    r"|if|suppose|supposing|pretend|pretending"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
     r"|imagining\b"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
@@ -99,11 +100,11 @@ _OTHER_LOCALE_RE = re.compile(
     r"^(?:"
     r"もし|仮に|仮定(?!法)|想像(?!力|小説|作品|文学)|妄想"
     r"|ロールプレイ(?:[：:]|で|の中|として|中)"
-    r"|만약|가정(?!법|적)|만일|상상(?!력|소설|작품)"
+    r"|만약|가정(?:[：:]|하(?:면|자|고|여|여서|는|ㄴ|ㄹ)|이라면|일\s*때)|만일|상상(?!력|소설|작품)"
     r"|역할극(?:[：:]|에서|중|으로)"
     r"|если\b|предположим\b|допустим\b|представь\b|вообрази\b"
-    r"|supongamos\b|imagina\b|hipotétic"
-    r"|juego\s+de\s+rol(?:[：:]|en\s+el\s+que|donde)"
+    r"|supongamos\b|imagina\b"
+    r"|juego\s+de\s+rol(?:[：:]|\s+en\s+el\s+que|\s+donde)"
     r"|suponha\b|hipotétic"
     r")",
     re.IGNORECASE,
