@@ -5231,17 +5231,15 @@ class TaskAgentManager(
                 from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
 
                 try:
-                    media_artifacts, output_hint = await asyncio.wait_for(
-                        self._collect_report_media_artifacts(
+                    async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
+                        media_artifacts, output_hint = await self._collect_report_media_artifacts(
                             commission,
                             text=text,
                             explicit_paths=report_artifacts,
                             extra_allowed_roots=report_allowed_roots,
                             ephemeral_roots=ephemeral_roots,
-                        ),
-                        timeout=TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
-                    )
-                except asyncio.TimeoutError:
+                        )
+                except TimeoutError:
                     logger.warning(
                         "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
                         commission_id,

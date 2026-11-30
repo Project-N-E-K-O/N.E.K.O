@@ -1235,6 +1235,9 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         kept_only_img = sess_actual_dir / "outputs" / "fresh.png"
         kept_only_bytes = _make_image_bytes("PNG", (22, 14), (15, 190, 95))
         kept_only_img.write_bytes(kept_only_bytes)
+        kept_work_img = sess_actual_work / "work_fresh.png"
+        kept_work_bytes = _make_image_bytes("PNG", (18, 20), (80, 90, 210))
+        kept_work_img.write_bytes(kept_work_bytes)
 
         sess_row = await ledger.create_session(
             lanlan_name="Neko",
@@ -1261,11 +1264,13 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         so_artifacts, so_hint = await manager._collect_report_media_artifacts(
             comm_session_only,
             text="Done.",
-            explicit_paths=["outputs/fresh.png", "outputs/stale_only.png", "stale_only.png"],
+            explicit_paths=["outputs/fresh.png", "work_fresh.png", "outputs/stale_only.png", "stale_only.png"],
         )
-        assert len(so_artifacts) == 1
-        assert so_artifacts[0]["filename"] == "fresh.png"
-        assert so_artifacts[0]["sha256"] == hashlib.sha256(kept_only_bytes).hexdigest()
+        assert [a["filename"] for a in so_artifacts] == ["fresh.png", "work_fresh.png"]
+        assert [a["sha256"] for a in so_artifacts] == [
+            hashlib.sha256(kept_only_bytes).hexdigest(),
+            hashlib.sha256(kept_work_bytes).hexdigest(),
+        ]
         assert so_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
 
         # When ledger lacks session_dir and workdir, derived fallback dirs ARE still consulted.
@@ -1354,6 +1359,47 @@ async def test_end_bounds_hung_media_collector_with_timeout(
         assert len(outbox) == 1
         assert outbox[0].payload["summary"] == "Text report delivered promptly."
         assert "media_artifacts" not in outbox[0].payload
+
+        # Simultaneous completion + external cancellation must propagate CancelledError
+        # (Python 3.11 asyncio.wait_for could swallow cancel here; asyncio.timeout preserves it).
+        comm_cancel, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Shutdown race",
+            dispatch_text="render chart",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(work_dir),
+            session_dir=str(session_dir),
+        )
+        await ledger.transition(comm_cancel.id, "working", reason="started")
+        gate: asyncio.Future[tuple[list[dict[str, Any]], str]] = asyncio.get_running_loop().create_future()
+        entered = asyncio.Event()
+
+        async def _gated_collect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
+            entered.set()
+            return await gate
+
+        monkeypatch.setattr(np_settings, "TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS", 5.0)
+        monkeypatch.setattr(manager, "_collect_report_media_artifacts", _gated_collect)
+
+        end_task = asyncio.create_task(
+            manager._end(
+                comm_cancel.id,
+                "done",
+                reason="completed",
+                text="Should not commit after cancel.",
+                report_artifacts=["outputs/slow.png"],
+                result_summary="Should not commit after cancel.",
+            )
+        )
+        await entered.wait()
+        # Resolve inner awaitable and cancel outer task in the same loop turn.
+        gate.set_result(([], ""))
+        end_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await end_task
+        still_working = await ledger.get(comm_cancel.id)
+        assert still_working is not None and still_working.status == "working"
     finally:
         await ledger.close()
 

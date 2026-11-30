@@ -613,59 +613,54 @@ async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
     blocks: list[dict[str, Any]] = []
     validated_digests: list[str] = []
     timeout_s = max(0.0, float(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS))
-    deadline = time.monotonic() + timeout_s
-    for entry in raw_items[:TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT]:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            logger.warning(
-                "[EventBus] task-agent media re-validation budget (%.1fs) exhausted; "
-                "continuing delivery with %d validated image(s): task_id=%s",
-                timeout_s,
-                len(blocks),
-                event.get("task_id") or "",
-            )
-            break
-        try:
-            loaded = await asyncio.wait_for(
-                aread_validated_media_artifact(entry),
-                timeout=remaining,
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "[EventBus] task-agent media re-validation timed out after %.1fs; "
-                "continuing delivery with %d validated image(s): task_id=%s filename=%s",
-                timeout_s,
-                len(blocks),
-                event.get("task_id") or "",
-                entry.get("filename") if isinstance(entry, dict) else "",
-            )
-            break
-        except Exception as exc:
-            logger.warning("[EventBus] task-agent media re-validation failed: %s", exc)
-            continue
-        if loaded is None:
-            logger.warning(
-                "[EventBus] task-agent media skipped during re-validation "
-                "(missing file, invalid image, or sha256 mismatch): task_id=%s filename=%s",
-                event.get("task_id") or "",
-                entry.get("filename") if isinstance(entry, dict) else "",
-            )
-            continue
-        data, artifact = loaded
-        try:
-            artifact_id = store.put(data, mime=artifact.mime, filename=artifact.filename)
-        except ValueError as exc:
-            logger.warning("[EventBus] task-agent media registration rejected: %s", exc)
-            continue
-        validated_digests.append(artifact.sha256)
-        blocks.append(
-            {
-                "type": "image",
-                "url": f"/api/agent/media/{artifact_id}",
-                "alt": artifact.alt,
-                "width": artifact.width,
-                "height": artifact.height,
-            }
+    if timeout_s <= 0:
+        logger.warning(
+            "[EventBus] task-agent media re-validation budget (%.1fs) exhausted; "
+            "continuing delivery with 0 validated image(s): task_id=%s",
+            timeout_s,
+            event.get("task_id") or "",
+        )
+        return False
+
+    try:
+        async with asyncio.timeout(timeout_s):
+            for entry in raw_items[:TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT]:
+                try:
+                    loaded = await aread_validated_media_artifact(entry)
+                except Exception as exc:
+                    logger.warning("[EventBus] task-agent media re-validation failed: %s", exc)
+                    continue
+                if loaded is None:
+                    logger.warning(
+                        "[EventBus] task-agent media skipped during re-validation "
+                        "(missing file, invalid image, or sha256 mismatch): task_id=%s filename=%s",
+                        event.get("task_id") or "",
+                        entry.get("filename") if isinstance(entry, dict) else "",
+                    )
+                    continue
+                data, artifact = loaded
+                try:
+                    artifact_id = store.put(data, mime=artifact.mime, filename=artifact.filename)
+                except ValueError as exc:
+                    logger.warning("[EventBus] task-agent media registration rejected: %s", exc)
+                    continue
+                validated_digests.append(artifact.sha256)
+                blocks.append(
+                    {
+                        "type": "image",
+                        "url": f"/api/agent/media/{artifact_id}",
+                        "alt": artifact.alt,
+                        "width": artifact.width,
+                        "height": artifact.height,
+                    }
+                )
+    except TimeoutError:
+        logger.warning(
+            "[EventBus] task-agent media re-validation timed out after %.1fs; "
+            "continuing delivery with %d validated image(s): task_id=%s",
+            timeout_s,
+            len(blocks),
+            event.get("task_id") or "",
         )
 
     if not blocks:
