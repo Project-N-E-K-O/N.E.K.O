@@ -374,27 +374,50 @@ async def test_a_task_agent_another_one_started_has_no_goal_and_without_a_host_n
     assert "\n- sessions: " in told and "\n- goal: " not in told
 
 
-@pytest.mark.parametrize("tool", ["subagent", "more_tools", "web_search"])
-async def test_a_turn_that_ends_with_nothing_said_once_only_waiting_remains_is_not_pushed_on(tmp_path: Path, tool: str) -> None:
+_WAITS = ("subagent", "wake", "note that asks to hear back", "question", "subagent beside a search")
+_COMES_TO_NOTHING = ("search", "group read", "session read", "note", "subagent that was not started", "wake that was not set")
+
+
+@pytest.mark.parametrize("last", [*_WAITS, *_COMES_TO_NOTHING])
+async def test_a_turn_that_ends_with_nothing_said_once_only_waiting_remains_is_not_pushed_on(tmp_path: Path, last: str) -> None:
     from config.prompts.prompts_nekopower import EMPTY_COMPLETION_NUDGE
-    from nekopower.runtime.session import _ENDS_TURN_SILENTLY
+    from nekopower.runtime.session import _ENDS_TURN_SILENTLY, _WAITS_THROUGH_MORE_TOOLS
+
+    async def refuses(session_id: str, payload: dict) -> dict:
+        raise RuntimeError("no place is free")
 
     host = HostCallbacks(
-        subagent_start=_recording({"name": "agent-1"}),
+        subagent_start=refuses if last == "subagent that was not started" else _recording({"name": "agent-1"}),
         subagent_list=_recording({"agents": []}),
         subagent_send=_recording(None),
         subagent_interrupt=_recording(None),
         wake_schedule=_recording({"message": "A wake is set."}),
+        session_read=_recording({"text": "its record"}),
+        session_send=_recording({"message": "Queued."}),
+        session_ask=_recording({"message": "Asked."}),
         web_search=_recording({"results": []}),
     )
+    start = call("subagent", {"description": "look", "prompt": "Look through src/ for dead code."})
     first = {
-        "subagent": call("subagent", {"description": "look", "prompt": "Look through src/ for dead code."}),
-        "more_tools": more("schedule_wake", {"delay_seconds": 900, "note": "is the build up"}),
-        "web_search": call("web_search", {"queries": ["x"]}),
-    }[tool]
+        "subagent": [start],
+        "wake": [more("schedule_wake", {"delay_seconds": 900, "note": "is the build up"})],
+        "note that asks to hear back": [more("message_session", {"to": "site", "message": "rebuild", "notify_when_done": True})],
+        "question": [more("ask_session", {"session": "site", "question": "which port?"})],
+        # One batch of calls: what was started is waited for, whatever else was called beside it.
+        "subagent beside a search": [start, call("web_search", {"queries": ["x"]}, "c2", index=1)],
+        "search": [call("web_search", {"queries": ["x"]})],
+        # Reached through more_tools as well, and nothing to wait for: a group that is only
+        # read, a session that is read, a note that asks for no word back.
+        "group read": [call("more_tools", {"group": "sessions"})],
+        "session read": [more("read_session", {"session": "site"})],
+        "note": [more("message_session", {"to": "site", "message": "rebuild"})],
+        # A call that failed set nothing going.
+        "subagent that was not started": [start],
+        "wake that was not set": [more("schedule_wake", {"delay_seconds": 0, "note": "x"})],
+    }[last]
     llm = ScriptedLLM(
         [
-            [first, finish("tool_calls")],
+            [*first, finish("tool_calls")],
             [think("Only waiting remains: the turn ends here."), finish("stop")],
             [say("pushed on"), finish()],
         ]
@@ -406,13 +429,15 @@ async def test_a_turn_that_ends_with_nothing_said_once_only_waiting_remains_is_n
     finally:
         await session.close()
 
-    # Each of these tells the model to end its turn once only waiting remains, and what it
+    # Each of the first tells the model to end its turn once only waiting remains, and what it
     # waits for starts the next one. Pushed on, it would go for a report, with its task agents
-    # still at work. After any other tool an empty turn is one that came to nothing, as before.
-    assert _ENDS_TURN_SILENTLY == {"subagent", "start_team", "hand_over", "more_tools"}
+    # still at work. After anything else an empty turn is one that came to nothing, as before:
+    # by the tool that was reached, where it was reached through more_tools.
+    assert _ENDS_TURN_SILENTLY == {"subagent", "start_team", "hand_over"}
+    assert _WAITS_THROUGH_MORE_TOOLS == {"schedule_wake", "ask_session", "hand", "open"}
     assert ended["reason"] == "completed"
     pushed = EMPTY_COMPLETION_NUDGE in json.dumps(llm.requests)
-    assert pushed is (tool == "web_search") and len(llm.requests) == (3 if pushed else 2)
+    assert pushed is (last in _COMES_TO_NOTHING) and len(llm.requests) == (3 if pushed else 2)
 
 
 # ---------------------------------------------------------------------------

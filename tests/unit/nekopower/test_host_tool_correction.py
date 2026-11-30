@@ -190,6 +190,13 @@ async def test_a_session_is_reminded_once_when_what_it_started_is_over_and_nothi
         what="the session having ended its turn, to wait for what it started",
     )
     (started,) = await host.ledger.select(parent_id=receipt.commission_id)
+    # A copy of another session is answering a question it asked: none of what it started, so
+    # it neither holds the reminder back nor is named in it.
+    parent_commission = await host.ledger.get(receipt.commission_id)
+    await host.ledger.create(
+        lanlan_name="Lan", title="which port?", dispatch_text="which port?", user_text="", source="ask",
+        route="task_agent", parent_id=receipt.commission_id, name="asked", project=parent_commission.project,
+    )
     # Stopped by the user: no report of its own tells the session, which has no tool to look with.
     assert await host.abort(started.id)
 
@@ -197,6 +204,7 @@ async def test_a_session_is_reminded_once_when_what_it_started_is_over_and_nothi
     assert done.result_summary == "nothing came of it: the count was stopped"
     told = _said_to(parent)
     assert "Every task agent you started for this commission is over" in told and "agent-1 (cancelled)" in told
+    assert "asked (" not in told
     assert await _event_payloads(host, receipt.commission_id, "stall_reminded") == [{"members": 1}]
     hold.set()
 

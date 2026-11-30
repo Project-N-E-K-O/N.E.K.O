@@ -1737,8 +1737,10 @@ def _stops_without_waiting(host: Any) -> None:
 
 
 async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_what_they_changed_is_merged(hosts, tmp_path):
-    hold = asyncio.Event()
-    helper = ScriptedLLM([[_slow_to_stop(hold), *_write("styles.css", "half")]])
+    hold, gone = asyncio.Event(), asyncio.Event()
+    # Its run is over once ``gone`` is set, not after a time: it is still on its way out when
+    # the one that stopped it says it is done, however long that one takes to say so.
+    helper = ScriptedLLM([[_slow_to_stop(hold, gone), *_write("styles.css", "half")]])
     still_at_it: list[bool] = []
 
     async def until_it_works() -> None:
@@ -1747,6 +1749,7 @@ async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_w
     async def as_it_says_it_is_done() -> None:
         (child,) = await host.ledger.select(parent_id=two.commission_id)
         still_at_it.append(host.task_agents._at_it(child.id))
+        gone.set()
 
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,

@@ -4058,14 +4058,23 @@ class TreeWork:
             commission = await self._ledger.get(commission_id)
             if commission is None or commission.status != "working" or commission.resting:
                 return
-            if await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING):
+            # Those it started itself, as what keeps it from reporting (``_agents_still_at_work``)
+            # and what sets this watch: a copy that answers a question it asked is none of them,
+            # and neither holds the reminder back while it answers nor is named in it. (Its
+            # answer wakes the session by itself, and its end would set no watch anew.)
+            started = [
+                item
+                for item in await self._ledger.select(parent_id=commission_id, oldest_first=True)
+                if self._started_by_its_parent(item)
+            ]
+            if any(item.status in _STILL_WORKING for item in started):
                 return
             live = self._sessions.get(commission_id)
             if live is not None and (not live.ready or not live.idle or live.settling or live.awaiting_prompt or live.closing):
                 return
             if commission_id in self._queue or commission_id in self._requeueing or commission_id in self._taking_up:
                 return
-            members = await self._ledger.select(parent_id=commission_id, oldest_first=True)
+            members = started
             listed = ", ".join(
                 texts.TEAM_STALLED_MEMBER.format(name=member.name or member.id[:8], outcome=member.status)
                 for member in members

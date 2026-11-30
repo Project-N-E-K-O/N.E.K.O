@@ -46,7 +46,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
@@ -211,10 +211,49 @@ def _is_pure_timer_wake_text(text: str) -> bool:
 # The tools a turn may end after with nothing said: each tells the model to end
 # its turn once only waiting remains, and what it waits for starts the next one.
 # ``subagent`` and ``start_team`` start task agents whose results are brought to
-# the session; ``hand_over`` gives the commission away; ``more_tools`` reaches
-# ``schedule_wake``, a note with ``notify_when_done``, and a member opened or
-# handed to. A turn that ends so is not taken for one that came to nothing.
-_ENDS_TURN_SILENTLY = frozenset({"subagent", "start_team", "hand_over", "more_tools"})
+# the session; ``hand_over`` gives the commission away. A turn that ends so is
+# not taken for one that came to nothing.
+_ENDS_TURN_SILENTLY = frozenset({"subagent", "start_team", "hand_over"})
+# The same of what is reached through ``more_tools``, by the tool that was
+# reached: a wake that was set, a question another session answers later, a
+# commission handed to a member, a member opened for a piece of work; and a
+# note, where it asks to be told when the turn it begins is over. Not a group
+# that was read, nor a tool that leaves nothing to wait for (a session found
+# or read, a goal looked at).
+_WAITS_THROUGH_MORE_TOOLS = frozenset({"schedule_wake", "ask_session", "hand", "open"})
+
+
+def _only_waiting_remains(messages: Sequence[Any]) -> bool:
+    """Whether what a turn did last, before a reply with nothing in it, was a call after which only waiting remains.
+
+    Of the tool results right in front of that reply (one batch of
+    calls), any that went through: a call that failed set nothing going.
+    """
+    results: list[ToolResultMessage] = []
+    at = len(messages) - 2
+    while at >= 0 and isinstance(messages[at], ToolResultMessage):
+        results.append(messages[at])
+        at -= 1
+    calls = {
+        block.id: block
+        for block in (getattr(messages[at], "content", None) or [] if at >= 0 else [])
+        if isinstance(block, ToolCall)
+    }
+    for result in results:
+        if result.is_error:
+            continue
+        if result.tool_name in _ENDS_TURN_SILENTLY:
+            return True
+        made = calls.get(result.tool_call_id)
+        if result.tool_name != "more_tools" or made is None:
+            continue
+        reached = str(made.arguments.get("tool") or "").strip()
+        given = made.arguments.get("arguments")
+        if reached in _WAITS_THROUGH_MORE_TOOLS:
+            return True
+        if reached == "message_session" and isinstance(given, dict) and given.get("notify_when_done") is True:
+            return True
+    return False
 
 
 class SessionError(Exception):
@@ -2434,14 +2473,12 @@ class TaskAgentSession(SessionInbox):
                     )
                 return None
             if not message.text.strip():
-                prev = turn.messages[-2] if len(turn.messages) >= 2 else None
-                after_tool = isinstance(prev, ToolResultMessage)
                 # Timer wakes explicitly ask the model to end its turn silently
                 # when nothing changed, and so do the tools after which only
-                # waiting remains (``_ENDS_TURN_SILENTLY``); inter-session
+                # waiting remains (``_only_waiting_remains``); inter-session
                 # questions and notes (also human=False) still require an answer.
-                silent_wake_end = (self._timer_wake_run and not self._human_in_run) or (
-                    after_tool and prev.tool_name in _ENDS_TURN_SILENTLY
+                silent_wake_end = (self._timer_wake_run and not self._human_in_run) or _only_waiting_remains(
+                    turn.messages
                 )
                 has_hidden_reasoning = (
                     bool(message.thinking_text.strip()) or (message.usage.reasoning or 0) > 0
