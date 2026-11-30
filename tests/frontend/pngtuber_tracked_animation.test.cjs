@@ -3610,6 +3610,55 @@ for(const first of ['loop','once'])for(const durationMs of [undefined,0,350])tes
  }
 });
 
+async function acceptedEmotionPhase(t,phase,options={}){
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback='loop';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ if(phase==='queued'){m.playLayeredAnimation(6,{force:true});await flushReviewed();}
+ const prepare=m.prepareReviewedEntry;let finish,first=true;
+ m.prepareReviewedEntry=index=>{
+  if(index===2&&first){first=false;if(phase==='preparing')return new Promise(resolve=>finish=resolve);if(phase==='retry')return Promise.reject(Error('transient emotion decode failure'));}
+  return prepare.call(m,index);
+ };
+ m.setEmotion('happy',options);await flushReviewed();
+ assert.ok(phase==='preparing'?m._reviewedPreparing:phase==='queued'?m._reviewedQueued?.options.emotion:m._reviewedRetry?.options.emotion);
+ return {...f,m,finish:async()=>{if(finish){finish([{image:{}}]);await flushReviewed();}}};
+}
+for(const phase of ['preparing','queued','retry'])for(const durationMs of [undefined,0,350])for(const cancel of ['none','clear','replace','model','clear-after'])test(`accepted emotion handoff (${phase}, ${durationMs}, ${cancel})`,async t=>{
+ const f=await acceptedEmotionPhase(t,phase,durationMs===undefined?{}:{durationMs}),m=f.m;
+ if(cancel==='clear')m.clearEmotion({render:false});
+ if(cancel==='replace'){m.playLayeredAnimation(6,{force:true});await flushReviewed();}
+ if(cancel==='model'){m.layeredMetadata=JSON.parse(JSON.stringify(m.layeredMetadata));m.initializeTrackedPlayback(m.layeredMetadata,'/replacement.json');}
+ m.setSpeaking(true);await flushReviewed();await f.finish();
+ if(cancel==='none'||cancel==='clear-after'){
+  assert.equal(m.pendingEmotion?.name,'happy');assert.equal(m.pendingEmotion.metadata,m.layeredMetadata);assert.equal(m.pendingEmotion.options.durationMs,durationMs);
+ }
+ if(cancel==='clear-after')m.clearEmotion({render:false});
+ m.setSpeaking(false);f.advance(1000);await flushReviewed();
+ if(m._reviewedQueued?.options.emotion==='happy'){
+  const end=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();
+ }
+ if(cancel==='none'){
+  assert.equal(m.currentEmotion,'happy');assert.equal(m.layeredStateIndex,2);
+  assert.equal(m._reviewedReturnDeadline,durationMs>0?m.layeredAnimationStart+durationMs:null);assert.equal(m._reviewedHoldLast,durationMs===0);
+ }else assert.notEqual(m.currentEmotion,'happy');
+});
+for(const order of ['queued-new-emotion','queued-new-action','preparing-new-emotion'])test(`accepted emotion handoff respects request replacement (${order})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.reviewed_actions.groups.angry=[3];
+ m.playLayeredAnimation(6,{force:true});await flushReviewed();
+ if(order==='preparing-new-emotion')m.setEmotion('angry',{durationMs:350});
+ const prepare=m.prepareReviewedEntry;let finish;m.prepareReviewedEntry=index=>index===2?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.requestReviewedState(2,{force:true,emotion:'happy',emotionOptions:{durationMs:350},returnToDefaultAfterMs:350});
+ if(order==='queued-new-emotion')m.setEmotion('angry',{durationMs:350});
+ if(order==='queued-new-action')m.playLayeredAnimation(4);
+ m.setSpeaking(true);await flushReviewed();finish([{image:{}}]);await flushReviewed();m.prepareReviewedEntry=prepare;
+ assert.equal(m.pendingEmotion?.name,order==='queued-new-action'?undefined:order==='queued-new-emotion'?'angry':'happy');
+ m.setSpeaking(false);f.advance(1000);await flushReviewed();
+ if(m._reviewedQueued?.options.emotion){
+  const end=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();
+ }
+ if(order==='queued-new-action')assert.notEqual(m.currentEmotion,'happy');else assert.equal(m.currentEmotion,order==='queued-new-emotion'?'angry':'happy');
+});
+
 for(const cancel of ['none','clear-before','replace-before','model-before','clear-after','model-after'])test(`different-track speech preserves only current pending emotion (${cancel})`,async t=>{
  const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback='loop';m.layeredMetadata.reviewed_actions.groups.happy=[2];
  const prepare=m.prepareReviewedEntry;let finish,delayed=true;

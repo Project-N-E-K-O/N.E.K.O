@@ -157,6 +157,12 @@
         let models=[],details={error:'',operationErrors:new Map(),pending:new Set()},customHeader=false,modelListConfirmed=false;
         const size=model=>(model.download_size/1048576).toFixed(1);
         const selected=()=>select.options[select.selectedIndex];
+        function clearAssociation(option) {
+            option.textContent=option.dataset.builtinVariantName
+                ?tr('builtinVariant','{{name}}（内置版）',{name:option.dataset.builtinVariantName})
+                :option.dataset.optionalLocalName??option.dataset.optionalName??option.textContent;
+            delete option.dataset.optionalId;delete option.dataset.optionalReady;delete option.dataset.optionalUnavailable;delete option.dataset.optionalName;delete option.dataset.optionalLocalName;
+        }
         function state(model,option) {
             if(details.pending.has(model.id)&&!working(model))return 'downloading';
             if(working(model))return model.state;
@@ -200,7 +206,7 @@
         function syncOptions({notifyChange=true,acknowledgeLoaded=false}={}) {
             if(type?.value!=='pngtuber'){paintSelection();return;}
             if(acknowledgeLoaded)modelListConfirmed=true;
-            const old=selected(),oldId=old?.dataset.optionalId,oldValue=select.value;
+            const old=selected(),oldValue=select.value;
             const ids = new Set(models.map(model=>model.id));
             for (const option of Array.from(select.options)) {
                 if(option.dataset.builtinVariantName)option.textContent=tr('builtinVariant','{{name}}（内置版）',{name:option.dataset.builtinVariantName});
@@ -208,7 +214,7 @@
                 if (!id || ids.has(id)) continue;
                 if (option.value === `optional:${id}`) option.remove();
                 else {
-                    delete option.dataset.optionalId;delete option.dataset.optionalReady;delete option.dataset.optionalUnavailable;delete option.dataset.optionalName;
+                    clearAssociation(option);
                 }
             }
             if (old && !Array.from(select.options).includes(old)) {
@@ -220,10 +226,12 @@
                 const sameFolder=option=>option.getAttribute('data-folder')===model.installed_folder;
                 const real=verified?(options.find(option=>sameFolder(option)&&(!model.installed_location||option.getAttribute('data-location')===model.installed_location))
                     || options.find(option=>sameFolder(option)&&!option.getAttribute('data-location'))):null;
+                for(const previous of options)if(previous!==real&&previous.value!==`optional:${model.id}`&&previous.dataset.optionalId===model.id)clearAssociation(previous);
                 // Local packages remain independent; only a synthetic entry is unavailable.
                 let option=real||options.find(option=>option.value===`optional:${model.id}`);
                 if(!option){option=document.createElement('option');option.value=`optional:${model.id}`;option.setAttribute('data-model-type','pngtuber');option.setAttribute('data-pngtuber','{}');select.appendChild(option);}
                 const ready=Boolean(model.installed&&real);
+                if(real&&option.dataset.optionalLocalName===undefined)option.dataset.optionalLocalName=option.textContent;
                 const name=option.dataset.builtinVariantName?tr('builtinVariant','{{name}}（内置版）',{name:option.dataset.builtinVariantName}):model.name;
                 option.dataset.optionalName=name;
                 option.dataset.optionalId=model.id;option.dataset.optionalReady=String(ready);option.dataset.optionalUnavailable=String(!ready);
@@ -233,7 +241,7 @@
                     if(duplicate===option)continue;
                     if(duplicate.value===`optional:${model.id}`)duplicate.remove();
                 }
-                if(oldId===model.id || oldValue===`optional:${model.id}`)select.value=option.value;
+                if(ready&&oldValue===`optional:${model.id}`)select.value=option.value;
             }
             if(modelListConfirmed)onReady(Array.from(select.options).filter(option=>option.dataset.optionalReady==='true'
                 && (acknowledgeLoaded || !details.refreshFailed?.has(option.dataset.optionalId))).map(option=>option.dataset.optionalId));

@@ -638,6 +638,33 @@ test('source identity: upload selects the same-folder user package',async()=>{
  assert.equal(f.select.options[f.select.selectedIndex].getAttribute('data-url'),f.models[1].url);
 });
 
+for(const state of ['idle','downloading','failed'])test(`invalidated optional installation leaves local selection independent (${state})`,()=>{
+ const ready=[],f=selectorFixture(['installed'],ids=>ready.push(Array.from(ids))),local=f.select.options[0];local.textContent='Custom local name';
+ const model={id:'yui',name:'YUI',installed:true,installed_folder:'installed',installed_location:'user',state:'idle'};
+ f.controller.setModels([model]);f.controller.syncOptions({acknowledgeLoaded:true});ready.length=0;
+ f.controller.setModels([{...model,installed:false,installed_folder:null,installed_location:null,state}]);
+ for(let i=0;i<2;i++){
+  f.select.value=local.value;f.controller.syncOptions();assert.equal(f.select.value,local.value);
+  for(const key of ['optionalId','optionalReady','optionalUnavailable','optionalName'])assert.equal(local.dataset[key],undefined);
+ }
+ assert.equal(local.textContent,'Custom local name');assert.ok(ready.every(ids=>!ids.includes('yui')));
+ assert.equal(f.nodes['pngtuber-resource-action'].hidden,true);assert.ok(f.select.options.some(o=>o.value==='optional:yui'));
+ f.controller.setModels([model]);assert.equal(f.select.value,local.value);assert.equal(local.dataset.optionalReady,'true');
+});
+test('optional association moves only a selected placeholder to a verified resource',()=>{
+ const f=selectorFixture(['old','new']),[old,next]=f.select.options;
+ const model={id:'yui',name:'YUI',installed:true,installed_folder:'old',installed_location:'user',state:'idle'};
+ f.controller.setModels([model]);f.select.value=old.value;
+ f.controller.setModels([{...model,installed_folder:'new'}]);assert.equal(f.select.value,old.value);assert.equal(old.dataset.optionalId,undefined);assert.equal(next.dataset.optionalId,'yui');
+ f.controller.setModels([{...model,installed:false,installed_folder:null}]);f.select.value='optional:yui';
+ f.controller.setModels([{...model,installed_folder:'new'}]);assert.equal(f.select.value,next.value);
+});
+test('removing a catalog association restores the local option name',()=>{
+ const f=selectorFixture(['local']),option=f.select.options[0];option.textContent='Independent local';
+ f.controller.setModels([{id:'yui',name:'Catalog name',installed:true,installed_folder:'local',state:'idle'}]);
+ f.controller.setModels([]);assert.equal(option.textContent,'Independent local');assert.equal(option.dataset.optionalId,undefined);
+});
+
 test('download i18n: changing language repaints an installed-list error without a request or replacing focus targets',async()=>{
  const f=fixture({onInstalled:()=>false});f.root.t=localeTranslator('en');await flush();f.setData({state:'complete',installed:true});await f.controller.refresh();
  const row=f.panel.children[0],button=row.children[1],count=f.calls.length;assert.equal(row.children[2].textContent,localeTranslator('en')('live2d.pngtuberDownload.listRefreshFailed'));
