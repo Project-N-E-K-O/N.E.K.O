@@ -315,7 +315,19 @@ async def _send_updates() -> None:
             if task.get("type") == "task_agent":
                 # Which familiar works on it and what level that has: counted from the
                 # ledger. Said as None where none does, the page merging what it is sent.
-                task["familiar"] = await _familiar_of(str(task["id"]))
+                found = await _familiar_of(str(task["id"]))
+                if str(task["id"]) in _familiar_unread:
+                    # The reading failed: who was read to work on it before stands, and a card
+                    # that named its familiar goes on naming it. What the view holds now, not
+                    # what this task carried when it was queued: a reading that came in since
+                    # is the later one.
+                    current = hud._tasks.get(task["id"])
+                    if current is not None:
+                        task["familiar"] = current.get("familiar")
+                    else:
+                        task.setdefault("familiar", None)
+                else:
+                    task["familiar"] = found
                 kept = hud._tasks.get(task["id"])
                 if kept is not None:
                     kept["familiar"] = task["familiar"]

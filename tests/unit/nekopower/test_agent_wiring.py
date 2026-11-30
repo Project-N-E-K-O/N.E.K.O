@@ -3238,13 +3238,29 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     await wiring.mount_module.restore_hud()
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
     assert wiring.mount_module._familiar_unread == set() and wiring.updates(rows[0].id) == []
-    # A reading that fails as the task changes is tried again the same way.
+    # A reading that fails as the task changes is tried again the same way; meanwhile the card
+    # goes on naming the familiar that was read to work on it, and is not told there is none.
     failing.append(rows[0].id)
     await host.ledger.transition(rows[0].id, "queued")
     await wait_until(lambda: bool(wiring.updates(rows[0].id)), what="the change")
     assert wiring.mount_module._familiar_unread == {rows[0].id}
-    # It is read anew with the next change of the task.
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+    # A task queued before a later reading came in carries who was read then: when its own
+    # reading fails, what the view holds now stands, and not what the task carried.
+    sent = len(wiring.updates(rows[0].id))
+    stale = wiring.mount_module.hud.get(rows[0].id)
+    stale["familiar"] = {**stale["familiar"], "title": "an earlier reading"}
+    wiring.mount_module._queue_update(stale)
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the queued task")
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["title"] == ""
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["title"] == ""
+    # It is read anew with the next change of the task: a change that comes after this, and a
+    # reading that goes through.
     failing.clear()
+    sent = len(wiring.updates(rows[0].id))
     await host.ledger.transition(rows[0].id, "working")
-    await wait_until(lambda: any(task.get("familiar") for task in wiring.updates(rows[0].id)), what="the reading")
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the reading")
+    assert wiring.mount_module._familiar_unread == set()
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"

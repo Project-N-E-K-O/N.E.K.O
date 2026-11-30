@@ -605,6 +605,23 @@ async def test_she_is_told_with_the_report_of_the_commission_that_brought_the_le
     assert [item["summary"] for item in stored] == ["Done.", "Done.", f"Done.\n{said.format(3)}"]
     assert [item["detail"] for item in stored] == [item["summary"] for item in stored]
     assert [item["level"] for item in await _level_ups(ledger, member)] == [2, 3]
+    # Should the sentence fail to be made, the move and its report stand as they were given.
+    def breaks(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("no words")
+
+    for number in range(3, 6):
+        commission = await _file(ledger, member, f"job {number}", lang="en")
+        await ledger.transition(commission.id, "working")
+        moved = await ledger.transition(
+            commission.id, "done", outbox=[(KIND_TASK_RESULT, {"summary": "Done."})], leveled=breaks
+        )
+    # (The sixth done is level 4.)
+    assert moved.applied and moved.level_up["level"] == 4 and (await ledger.get(commission.id)).status == "done"
+    row = await ledger.run(
+        lambda conn: conn.execute("SELECT payload FROM outbox WHERE id = ?", (moved.outbox_ids[0],)).fetchone()
+    )
+    assert json.loads(row["payload"]) == {"summary": "Done."}
+    assert [item["level"] for item in await _level_ups(ledger, member)] == [2, 3, 4]
     # A move that is refused stores nothing and reaches nothing.
     refused = await reporter.transition(commission.id, "done", report=report)
     assert not refused.applied and refused.level_up is None and refused.outbox_ids == ()
