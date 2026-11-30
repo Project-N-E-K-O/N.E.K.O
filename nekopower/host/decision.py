@@ -1363,8 +1363,10 @@ class LexicalDecisionModel:
 
         raw_also_new = reading.get("also_new")
         also_new = ""
+        has_raw_also_new = False
         ungrounded_also_new = False
         if isinstance(raw_also_new, str) and raw_also_new.strip():
+            has_raw_also_new = True
             from nekopower.host.task_agents.types import (
                 extract_permission_note,
                 extract_verbatim_also_new_text,
@@ -1503,7 +1505,12 @@ class LexicalDecisionModel:
                         also_new=also_new if choice is not None else "",
                         also_new_deferred=(bool(also_new) and choice is None) or ungrounded_also_new,
                     )
-                return answered(target, None, also_new=also_new, also_new_deferred=ungrounded_also_new)
+                return answered(
+                    target,
+                    None,
+                    also_new=also_new,
+                    also_new_deferred=ungrounded_also_new or (has_raw_also_new and not also_new),
+                )
         if does == "stop" and picked:
             stopped = [item.id for place, item in picked if place == _UNDER_WAY]
             hidden = [item for item in request.active if item.id not in under_way]

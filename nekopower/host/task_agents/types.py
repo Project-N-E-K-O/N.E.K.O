@@ -1104,7 +1104,7 @@ _PERMISSION_EDGE_PUNCT = " \t\r\n.,;:!?，。；：！？、~～…·—–"
 _ALSO_NEW_CONNECTING_PUNCT = " \t\r\n,;，、；。！？!?"
 
 
-_MATCH_QUOTE_TRANSLATION = str.maketrans({"’": "'", "‘": "'"})
+_APOSTROPHE_TRANSLATION = str.maketrans({"’": "'", "‘": "'"})
 
 
 def _normalize_line_endings(text: str) -> str:
@@ -1113,10 +1113,11 @@ def _normalize_line_endings(text: str) -> str:
 
 
 def _normalize_for_match_with_map(raw: str) -> tuple[str, list[int], list[int]]:
-    """Collapse horizontal whitespace/blank lines and normalize curly single quotes for matching.
+    """Collapse horizontal whitespace and blank lines for matching while preserving quotes verbatim.
 
-    Curly double quotes (``“”``) are kept distinct from ASCII ``"`` so nested
-    double-quoted spans keep accurate enclosure depth.
+    Curly quotes (``“”``, ``‘’``) stay intact so ``_enclosure_depths`` pairs them
+    accurately across ASCII and CJK text without misreading an opening curly single
+    quote after a CJK character as an English apostrophe.
 
     Returns ``(normalized, raw_starts, raw_ends)`` where every index ``i`` in
     ``normalized`` corresponds to ``raw[raw_starts[i]:raw_ends[i]]`` without
@@ -1146,7 +1147,7 @@ def _normalize_for_match_with_map(raw: str) -> tuple[str, list[int], list[int]]:
             starts.append(ws_start)
             ends.append(idx)
             continue
-        out_chars.append(ch.translate(_MATCH_QUOTE_TRANSLATION))
+        out_chars.append(ch)
         starts.append(idx)
         ends.append(idx + 1)
         idx += 1
@@ -1287,17 +1288,20 @@ def _is_cjk_text(text: str) -> bool:
 
 
 def _casefold_with_map(text: str) -> tuple[str, list[int], list[int]]:
-    """Casefold ``text`` and map every folded index to original start/end positions.
+    """Casefold ``text`` (normalizing curly apostrophes for matching) and map indices back to ``text``.
 
     Characters whose casefold expands (such as ``ß`` -> ``ss`` or ``İ`` -> ``i\\u0307``)
     shift string offsets between ``text`` and ``text.casefold()``; mapping every
-    folded offset back to ``text`` indices prevents slicing bugs.
+    folded offset back to ``text`` indices prevents slicing bugs. Curly single
+    quotes/apostrophes (``’`` / ``‘``) are normalized to ``'`` only here (never
+    before ``_enclosure_depths``) so phrase matching recognizes contractions like
+    ``don’t`` while keeping paired ``‘…’`` quotes enclosed.
     """
     folded_parts: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
     for raw_idx, ch in enumerate(text):
-        piece = ch.casefold()
+        piece = ch.translate(_APOSTROPHE_TRANSLATION).casefold()
         folded_parts.append(piece)
         for _ in piece:
             starts.append(raw_idx)
@@ -1428,6 +1432,18 @@ def _enclosure_depths(text: str) -> list[int]:
             idx += 1
             continue
         if ch in close_chars:
+            if (
+                ch == "’"
+                and idx > 0
+                and idx + 1 < length
+                and text[idx - 1].isascii()
+                and text[idx - 1].isalpha()
+                and text[idx + 1].isascii()
+                and text[idx + 1].isalpha()
+            ):
+                # Contraction or possessive apostrophe inside curly single quotes, not a closing quote.
+                idx += 1
+                continue
             if stack and stack[-1] == ch:
                 stack.pop()
             idx += 1
@@ -1522,7 +1538,9 @@ def _ends_with_clause_sep(text: str) -> bool:
     followed_by_space = len(trimmed) < len(text)
     if _trailing_separator_dash_len(trimmed, followed_by_space=followed_by_space) > 0:
         return True
-    return trimmed[-1] in ",;.!?，、；。！？\n"
+    if trimmed[-1] == ",":
+        return followed_by_space
+    return trimmed[-1] in ";.!?，、；。！？\n"
 
 
 def _same_clause_tail(text: str) -> str:
@@ -1747,7 +1765,7 @@ def _strip_approval_prefix_offset(clause: str) -> int | None:
         normalized = remaining.strip(_PERMISSION_EDGE_PUNCT)
         if not normalized:
             return None
-        norm_lower = normalized.casefold()
+        norm_lower = normalized.translate(_APOSTROPHE_TRANSLATION).casefold()
         if norm_lower in whole_clause_set:
             return None
         if _is_cjk_text(normalized) and norm_lower.rstrip(PERMISSION_TRAILING_PARTICLES) in whole_clause_set:
@@ -1820,7 +1838,7 @@ def _strip_denial_words(clause: str) -> str:
     ) | frozenset(
         names["deny"].casefold() for names in PERMISSION_OPTION_NAMES.values() if "deny" in names
     )
-    lowered = current.casefold()
+    lowered = current.translate(_APOSTROPHE_TRANSLATION).casefold()
     if lowered in denial_set:
         return ""
     if _is_cjk_text(current) and lowered.rstrip(PERMISSION_TRAILING_PARTICLES) in denial_set:
@@ -2028,20 +2046,26 @@ def _validate_also_new_span(
     if not _is_valid_also_new_right_boundary(after, preceded_by_space=after_preceded_by_space):
         return None
 
-    # Reject candidates immediately retracted, denied, or narrowed by the next
-    # top-level clause (e.g. "clear all reminders, no, only reminder 123",
-    # "clear all reminders, wait, no", "clear all reminders, also never mind",
-    # "clear all reminders, also don't delete work ones").
+    # Reject candidates retracted, denied, or narrowed by any following top-level
+    # clause (including clauses separated by inline bridges such as "and by the
+    # way"), e.g. "clear all reminders, if possible, no wait, only reminder 123",
+    # "clear all reminders, also never mind", "clear all reminders, also don't
+    # delete work ones".
     if after:
         after_body = _trim_splice_left(tail_after)
-        after_spans = _top_level_clause_spans(after_body) if after_body else []
-        if after_spans:
-            next_clause = after_body[after_spans[0][0] : after_spans[0][1]]
+        for after_s, after_e in _expanded_top_level_clauses(after_body) if after_body else ():
+            next_clause = after_body[after_s:after_e]
             if not _strip_denial_words(next_clause) or _has_retraction_prefix(next_clause):
                 return None
             pre_stripped = _strip_non_additive_and_approval_prefixes(next_clause)
             if pre_stripped:
                 next_unbridged, _next_bridged, next_has_additive = _strip_bridge_prefix_detailed(pre_stripped)
+                if not next_unbridged:
+                    if _has_negation_or_limit_prefix(pre_stripped):
+                        return None
+                    continue
+                if not _strip_denial_words(next_unbridged):
+                    return None
                 next_check = _strip_non_additive_and_approval_prefixes(next_unbridged)
                 if next_check:
                     if not _strip_denial_words(next_check) or _has_retraction_prefix(next_check):
@@ -2054,6 +2078,9 @@ def _validate_also_new_span(
 
     # Left boundary: start of sentence, clause separator (including newline), leading bare approval,
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
+    # Symmetrically reject unspaced in-arg ASCII commas (e.g. ``name,email``).
+    if start > 0 and text[start - 1] == ",":
+        return None
     raw_before_span = text[:start]
     before = raw_before_span.rstrip(" \t")
     stripped_any_bridge = span_has_bridge
@@ -2109,12 +2136,14 @@ def _validate_also_new_span(
             return None
 
     clause_body = text[start:end]
-    # Reject spans where any top-level clause is a bare approval/denial, a
-    # retraction/self-correction, or a negated/restrictive constraint ("do not
-    # delete backups", "only delete tmp", "check the weather; do not change the
-    # export format"). Only an explicit reminder starter ("don't forget ...")
-    # introduced by an additive bridge on that clause is whitelisted.
-    body_clauses = _top_level_clause_spans(clause_body)
+    # Reject spans where any top-level clause (including clauses separated by
+    # unambiguous inline bridges such as "and by the way") is a bare
+    # approval/denial, a retraction/self-correction, or a negated/restrictive
+    # constraint ("do not delete backups", "only delete tmp", "also deny",
+    # "check the weather; do not change the export format"). Only an explicit
+    # reminder starter ("don't forget ...") introduced by an additive bridge on
+    # that clause is whitelisted.
+    body_clauses = _expanded_top_level_clauses(clause_body)
     if not body_clauses:
         return None
     for idx, (part_s, part_e) in enumerate(body_clauses):
@@ -2126,8 +2155,10 @@ def _validate_also_new_span(
             clause_has_additive = has_additive_bridge
         else:
             part_unbridged, _part_bridged, clause_has_additive = _strip_bridge_prefix_detailed(part)
+        if not part_unbridged or not _strip_denial_words(part_unbridged):
+            return None
         check_part = _strip_non_additive_and_approval_prefixes(part_unbridged)
-        if not check_part:
+        if not check_part or not _strip_denial_words(check_part):
             return None
         if _has_retraction_prefix(check_part):
             return None
@@ -2147,12 +2178,19 @@ def _find_grounded_also_new_span(text: str, also_clean: str) -> tuple[int, int] 
 
     also_unbridged, had_own_bridge, had_own_additive = _strip_bridge_prefix_detailed(also_clean)
     candidates: list[tuple[str, bool, bool]] = [(also_clean, had_own_bridge, had_own_additive)]
-    if also_unbridged and also_unbridged.casefold() != also_clean.casefold():
+    if also_unbridged and (
+        also_unbridged.translate(_APOSTROPHE_TRANSLATION).casefold()
+        != also_clean.translate(_APOSTROPHE_TRANSLATION).casefold()
+    ):
         candidates.append((also_unbridged, False, False))
 
     for needle, span_has_bridge, span_has_additive in candidates:
         raw_spans = _find_word_bounded_spans(
-            text, needle.casefold(), folded_text=folded_text, starts=starts, ends=ends
+            text,
+            needle.translate(_APOSTROPHE_TRANSLATION).casefold(),
+            folded_text=folded_text,
+            starts=starts,
+            ends=ends,
         )
         valid: list[tuple[tuple[int, int], bool]] = []
         for span in raw_spans:
@@ -2273,40 +2311,51 @@ def _strip_exact_also_new_text(raw: str, also_new: str) -> tuple[str, bool]:
 
 
 def _split_embedded_bridge_in_span(text: str, start: int, end: int) -> list[tuple[int, int]]:
-    """Split a top-level clause span on an unambiguous inline transition phrase, keeping original offsets."""
-    segment = text[start:end]
-    depths = _enclosure_depths(segment)
-    folded_seg, starts, ends = _casefold_with_map(segment)
-
-    best: tuple[int, int] | None = None
-    for bridge in _permission_embedded_bridges():
-        for raw_idx, raw_end in _find_word_bounded_spans(
-            segment, bridge, folded_text=folded_seg, starts=starts, ends=ends
-        ):
-            if depths[raw_idx] != 0 or depths[raw_end] != 0:
-                continue
-            left = _trim_splice_right(segment[:raw_idx])
-            right = _trim_splice_left(segment[raw_end:])
-            if left and right:
-                best = (raw_idx, raw_end)
-                break
-        if best is not None:
-            break
-    if best is None:
-        return [(start, end)]
-    raw_idx, _raw_end = best
-    left_end = start + raw_idx
-    while left_end > start and text[left_end - 1].isspace():
-        left_end -= 1
-    right_start = start + raw_idx
-    while right_start < end and text[right_start].isspace():
-        right_start += 1
+    """Split a top-level clause span on every unambiguous inline transition phrase, keeping original offsets."""
     out: list[tuple[int, int]] = []
-    if left_end > start:
-        out.append((start, left_end))
-    if end > right_start:
-        out.append((right_start, end))
+    cur_start = start
+    while cur_start < end:
+        segment = text[cur_start:end]
+        depths = _enclosure_depths(segment)
+        folded_seg, starts, ends = _casefold_with_map(segment)
+
+        best_idx: int | None = None
+        for bridge in _permission_embedded_bridges():
+            for raw_idx, raw_end in _find_word_bounded_spans(
+                segment, bridge, folded_text=folded_seg, starts=starts, ends=ends
+            ):
+                if depths[raw_idx] != 0 or depths[raw_end] != 0:
+                    continue
+                left = _trim_splice_right(segment[:raw_idx])
+                right = _trim_splice_left(segment[raw_end:])
+                if left and right:
+                    if best_idx is None or raw_idx < best_idx:
+                        best_idx = raw_idx
+                    break
+        if best_idx is None:
+            out.append((cur_start, end))
+            break
+        left_end = cur_start + best_idx
+        while left_end > cur_start and text[left_end - 1].isspace():
+            left_end -= 1
+        right_start = cur_start + best_idx
+        while right_start < end and text[right_start].isspace():
+            right_start += 1
+        if left_end > cur_start:
+            out.append((cur_start, left_end))
+        if right_start <= cur_start:
+            out.append((cur_start, end))
+            break
+        cur_start = right_start
     return out or [(start, end)]
+
+
+def _expanded_top_level_clauses(text: str) -> list[tuple[int, int]]:
+    """Return top-level clause spans in ``text`` further split on unambiguous inline bridges."""
+    expanded: list[tuple[int, int]] = []
+    for s, e in _top_level_clause_spans(text):
+        expanded.extend(_split_embedded_bridge_in_span(text, s, e))
+    return expanded
 
 
 def _strip_enclosed_text(text: str) -> str:
@@ -2323,9 +2372,7 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
     if not norm:
         return "", False
 
-    spans: list[tuple[int, int]] = []
-    for s, e in _top_level_clause_spans(norm):
-        spans.extend(_split_embedded_bridge_in_span(norm, s, e))
+    spans = _expanded_top_level_clauses(norm)
 
     analyzed: list[tuple[int, int, float, bool]] = []
     for s, e in spans:

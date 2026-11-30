@@ -881,7 +881,7 @@ class TaskBrain:
                 anchor_text = request.user_text if request.user_text.strip() else text
                 if is_also_new_grounded(triage.also_new, anchor_text):
                     also_new = triage.also_new
-                elif (
+                elif not is_permission or (
                     bool(extract_permission_note(anchor_text, denied=False))
                     and bool(extract_permission_note(anchor_text, denied=True))
                 ):

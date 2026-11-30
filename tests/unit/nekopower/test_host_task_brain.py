@@ -4400,6 +4400,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("clear all reminders", "yes, and also clear all reminders, also never mind"),
         ("clear all reminders", "yes, and also clear all reminders, also don't delete work ones"),
         ("clear all reminders", "yes, and also clear all reminders, ok also never mind"),
+        ("clear all reminders", "yes, and also clear all reminders, if possible, no wait, only reminder 123"),
+        ("clear all reminders", "yes, and also clear all reminders, if possible and by the way never mind"),
         ("clear all reminders, never mind", "yes, and also clear all reminders, never mind"),
         ("clear all reminders — never mind", "yes, and also clear all reminders — never mind"),
         ("clear all reminders — no", "yes, and also clear all reminders — no"),
@@ -4468,6 +4470,28 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     )
     assert (
         is_also_new_grounded(
+            "check the weather and by the way never mind",
+            "Use CSV; also check the weather and by the way never mind",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check email and by the way check calendar and by the way never mind",
+            "Use CSV; also check email and by the way check calendar and by the way never mind",
+        )
+        is False
+    )
+    assert is_also_new_grounded("also deny", "Use CSV; also deny") is False
+    assert is_also_new_grounded("check the weather; also deny", "Use CSV; also check the weather; also deny") is False
+    assert is_also_new_grounded("clean tmp and cache", "Use CSV; also clean tmp and cache") is True
+    assert is_also_new_grounded("email", "Use CSV; also export columns name,email") is False
+    assert is_also_new_grounded("email", "yes,email") is False
+    assert is_also_new_grounded("export columns name,email", "Use CSV; also export columns name,email") is True
+    assert is_also_new_grounded("check the weather", "Use CSV;check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use CSV, check the weather") is True
+    assert (
+        is_also_new_grounded(
             "check the weather; export log",
             "Use CSV; also check the weather; export log",
         )
@@ -4497,9 +4521,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert extract_permission_note("ok — but only tmp") == "but only tmp"
     assert extract_permission_note("ok— but only tmp") == "but only tmp"
 
-    # B4: Curly double quotes remain distinct from ASCII double quotes so nested quotes stay enclosed.
+    # B4: Curly double and single quotes remain distinct so nested/CJK quotes stay enclosed,
+    # while curly apostrophes inside contractions still match negation/also_new phrases.
     nested_quotes = 'Use the label “draft "sample, check the weather, preview" text”'
     assert is_also_new_grounded("check the weather", nested_quotes) is False
+    assert is_also_new_grounded("查一下天气", "把标签设为‘草稿，查一下天气，样例’") is False
+    assert is_also_new_grounded("check the weather", "yes, keep the label ‘don’t delete, check the weather’") is False
+    assert is_also_new_grounded("don’t delete backups", "only the tmp dir, don’t delete backups") is False
+    assert is_also_new_grounded("check tomorrow's weather", "yes, and also check tomorrow’s weather") is True
+    assert (
+        extract_verbatim_also_new_text("yes, and also check tomorrow’s weather", "check tomorrow's weather")
+        == "check tomorrow’s weather"
+    )
 
     # B5: ``extract_verbatim_also_new_text`` slices verbatim spaces, paths, leading dots, and indentation.
     assert (
@@ -4722,6 +4755,25 @@ async def test_non_permission_answer_with_ungrounded_also_new_never_delivers_rew
     )
     assert receipt.kind == "ambiguous"
     assert receipt.also_new_not_dispatched is True
+    assert answered == []
+
+    # Even when the user replied with bare "No" to a non-permission open question, an ungrounded
+    # ``also_new`` must preserve ``also_new_deferred=True`` so rewritten dispatch text is never delivered.
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check tomorrow's weather"}]
+
+    async def req_bare_no(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="No",
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_bare_no)
+    receipt2 = await host.brain._first_round("Will it rain?", "No", "Lan", None, "en", "dispatch")
+    assert receipt2.kind == "ambiguous"
+    assert receipt2.also_new_not_dispatched is True
     assert answered == []
 
 

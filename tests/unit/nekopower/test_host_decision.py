@@ -2499,6 +2499,36 @@ async def test_non_permission_answer_carries_also_new():
             "check the weather",
             True,
         ),
+        (
+            "yes, and also clear all reminders, if possible, no wait, only reminder 123",
+            "yes, and also clear all reminders, if possible, no wait, only reminder 123",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "把标签设为‘草稿，查一下天气，样例’",
+            "把标签设为‘草稿，查一下天气，样例’",
+            "查一下天气",
+            True,
+        ),
+        (
+            "Use CSV; also export columns name,email",
+            "Use CSV; also export columns name,email",
+            "email",
+            True,
+        ),
+        (
+            "Use CSV; also check the weather and by the way never mind",
+            "Use CSV; also check the weather and by the way never mind",
+            "check the weather and by the way never mind",
+            True,
+        ),
+        (
+            "Use CSV; also deny",
+            "Use CSV; also deny",
+            "also deny",
+            True,
+        ),
     ],
 )
 async def test_also_new_is_dropped_when_ungrounded_in_user_words(
@@ -2583,3 +2613,28 @@ async def test_read_under_way_preserves_verbatim_also_new_whitespace_and_indenta
         2,
         False,
     )
+
+
+async def test_non_permission_bare_yes_or_no_preserves_also_new_deferred_when_ungrounded():
+    question = {"kind": "question", "question": "Include the appendix?", "id": "q1"}
+    waiting = _waiting("c1", "write report", question)
+    for bare_reply in ("No", "Yes"):
+        llm = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check tomorrow's weather"})
+        triage, calls, unread = await LexicalDecisionModel(llm).read_under_way(
+            request(
+                "Will it rain?",
+                user_text=bare_reply,
+                active=[waiting],
+                task_agent_available=True,
+            )
+        )
+        assert triage is not None
+        assert (triage.kind, triage.targets, triage.choice, triage.also_new, triage.also_new_deferred, calls, unread) == (
+            "answer",
+            ["c1"],
+            None,
+            "",
+            True,
+            1,
+            False,
+        )
