@@ -4816,7 +4816,16 @@
             "typeComputerUse": "キーボード/マウス操作",
             "typeBrowserUse": "ブラウザ制御",
             "typeTaskAgent": "使い魔",
-            "typeTask": "依頼"
+            "typeTask": "依頼",
+            "levelUp": "レベルアップ",
+            "roles": {
+                "boss": "ボス猫",
+                "worker": "子分猫",
+                "scout": "偵察猫",
+                "inspector": "監督猫",
+                "planner": "軍師猫",
+                "general": "はたらき猫"
+            }
         }
     },
     "vrm": {

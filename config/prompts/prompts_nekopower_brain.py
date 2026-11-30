@@ -1709,6 +1709,20 @@ ROLE_NAMES = {
            "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
 }
 
+# Told to her at the end of the result of a commission that brought its task agent to a level
+# (``reports.with_level_up``): once for each level, with that report only. ``{who}`` is what the
+# user calls the task agent (``ROLE_NAMES``, with the title on its card where it has one).
+LEVEL_UP_TEXT = {
+    'zh': "顺带一提：办这件事的{who}刚升到 {level} 级。",
+    'zh-TW': "順帶一提：辦這件事的{who}剛升到 {level} 級。",
+    'en': "By the way: {who}, who did this, just reached level {level}.",
+    'ja': "ちなみに、これを担当した{who}がレベル{level}に上がりました。",
+    'ko': "참고로, 이 일을 맡은 {who}의 레벨이 {level}로 올랐습니다.",
+    'ru': "Кстати: {who}, выполнивший это, достиг уровня {level}.",
+    'es': "Por cierto: {who}, que se encargó de esto, acaba de subir al nivel {level}.",
+    'pt': "A propósito: {who}, que cuidou disto, acabou de subir para o nível {level}.",
+}
+
 
 def build_under_way_request(*, sections: list[tuple[str, list[str]]], task: str, user_said: str) -> str:
     """Return the user message of that question: the items by section (numbered already), the request, the user's own words when they differ."""

@@ -4816,7 +4816,16 @@
             "typeComputerUse": "Computer Use",
             "typeBrowserUse": "Browser Control",
             "typeTaskAgent": "Familiar",
-            "typeTask": "Task"
+            "typeTask": "Task",
+            "levelUp": "Level up",
+            "roles": {
+                "boss": "Boss cat",
+                "worker": "Helper cat",
+                "scout": "Scout cat",
+                "inspector": "Inspector cat",
+                "planner": "Planner cat",
+                "general": "Working cat"
+            }
         }
     },
     "vrm": {

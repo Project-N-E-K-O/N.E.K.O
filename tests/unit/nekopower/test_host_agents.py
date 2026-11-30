@@ -342,7 +342,8 @@ async def test_recalled_into_another_project_it_works_in_a_new_session_and_the_o
         assert record["agent"].id == agent.id and record["session"].id == made.id
         assert [item.id for item in record["sessions"]] == [made.id, past.id]
         assert record["counts"] == {"done": 1}
-        assert [event["kind"] for event in record["events"]] == ["recalled", "dismissed"]
+        # (The one it did brought it to a level before it was dismissed.)
+        assert [event["kind"] for event in record["events"]] == ["recalled", "dismissed", "level_up"]
     recalled = record["events"][0]
     assert recalled["session_id"] == made.id
     assert recalled["detail"] == {
@@ -743,7 +744,8 @@ async def test_the_routes_say_why_a_task_agent_is_not_dismissed_or_recalled(host
         assert status == 200 and (body["changed"], body["anew"]) == (True, False)
 
         record = (await client.get(f"/console/familiars/{host.member}/resume", headers=HEADERS)).json()
-        assert record["counts"]["done"] == 1 and [event["kind"] for event in record["events"]] == ["recalled", "dismissed"]
+        assert record["counts"]["done"] == 1
+        assert [event["kind"] for event in record["events"]] == ["recalled", "dismissed", "level_up"]
         assert (await client.get("/console/familiars/nobody/resume", headers=HEADERS)).status_code == 404
         bad = await client.get(f"/console/familiars/{host.member}/resume", headers=HEADERS, params={"limit": 0})
         assert (bad.status_code, bad.json()["detail"]["code"]) == (400, "bad_page")

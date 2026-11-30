@@ -244,10 +244,32 @@ export interface BoardCommission {
 export type FamiliarState = 'working' | 'waiting_user' | 'idle' | 'asleep' | 'compacting' | (string & {})
 
 /** One familiar: a session of a task agent, as the board shows it. */
+/** How far a familiar has come: its level, and how many things done that level begins and ends with. */
+export interface FamiliarLevel { level: number; done: number; since: number; next: number }
+/** A share of the things a familiar did: `part` of `of`, in whole percent; null of too few to say anything. */
+export interface GrowthShare { part: number; of: number; value: number | null }
+/** How far a familiar has come and how it works, counted by the host from what is on record. */
+export interface FamiliarGrowth {
+  level: FamiliarLevel
+  stats: { reliable: GrowthShare; clean: GrowthShare; independent: GrowthShare; social: GrowthShare }
+  /** How long it usually is at work on one it gets done, in seconds; null with none done. */
+  pace_seconds: number | null
+  streak: number
+  best_streak: number
+  projects: number
+  days: number
+  /** How many it did as which kind of familiar, the most first. */
+  mastery: { preset: string; done: number }[]
+  /** What it has earned, the one that stands highest first; `title` is the first of them. */
+  badges: string[]
+  title: string | null
+}
 export interface BoardCard {
   id: string
   /** The familiar it is a session of; null for one another familiar started, and for a copy. */
   agent_id?: string | null
+  /** How far that familiar has come; null for a session that is no familiar's own. */
+  level?: FamiliarLevel | null
   /** That it takes no work until the user recalls it: `idle` (out of use for long) or `dismissed`; empty otherwise. */
   shelved?: string
   name: string
@@ -449,6 +471,8 @@ export interface ShelvedFamiliar {
   since: number
   /** How many things it has done. */
   done: number
+  /** How far it has come. */
+  level?: FamiliarLevel
   last_active_at: number
 }
 export interface Library { familiars: ShelvedFamiliar[]; total: number }
@@ -501,6 +525,7 @@ export interface FamiliarResume {
   next: number | null
   more: boolean
   events: ResumeEvent[]
+  growth?: FamiliarGrowth
 }
 export const dismissFamiliar = (sessionId: string) =>
   send<{ session_id: string; agent_id: string; changed: boolean; dismissed_at: number | null }>(

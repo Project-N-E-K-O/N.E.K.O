@@ -4816,7 +4816,16 @@
             "typeComputerUse": "键鼠控制",
             "typeBrowserUse": "浏览器控制",
             "typeTaskAgent": "使魔",
-            "typeTask": "委托"
+            "typeTask": "委托",
+            "levelUp": "升级",
+            "roles": {
+                "boss": "猫老大",
+                "worker": "猫小弟",
+                "scout": "侦察猫",
+                "inspector": "监工猫",
+                "planner": "军师猫",
+                "general": "打工猫"
+            }
         }
     },
     "vrm": {

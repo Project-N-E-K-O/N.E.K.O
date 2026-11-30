@@ -335,7 +335,7 @@ async def test_a_ledger_of_the_build_before_is_given_the_column_for_the_model_th
         after = Ledger(path)
         kept = await after.get_session(member.id)
         assert kept.model_set == "" and kept.agent_id == member.id
-        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 13
+        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 14
         await after.close()
     again = Ledger(path)
     assert (await again.set_model(member.id, "slot_x"))[0].model_set == "slot_x"
@@ -1035,7 +1035,8 @@ async def test_merged_a_member_is_no_task_agent_of_its_own_and_all_it_did_is_the
     assert record["usage"]["requests"] == 3
     assert {item.id for item in record["sessions"]} == {stays.id, gone.id}
     kinds = [event["kind"] for event in record["events"]]
-    assert kinds == ["merged", "duty_changed"]
+    # (The level the one that stays had reached with what it did itself; two done between them reach no other.)
+    assert kinds == ["merged", "duty_changed", "level_up"]
     merged = record["events"][0]["detail"]
     assert (merged["name"], merged["duty"], merged["commissions"], merged["by"], merged["told"]) == (
         "Shop/worker 2", "Fixes the pages", 0, "session", False,
@@ -1150,7 +1151,8 @@ async def test_every_session_a_merged_task_agent_worked_in_is_the_others(ledger)
     assert {item.id for item in record["sessions"]} == {stays.id, gone.id, here.id}
     assert record["counts"] == {"done": 2}
     assert {item["project"] for item in record["projects"]} == {"Shop", "Blog"}
-    assert [event["kind"] for event in record["events"]] == ["merged", "recalled", "dismissed"]
+    # (It had done nothing itself: the two the other did bring it to a level as they become its own.)
+    assert [event["kind"] for event in record["events"]] == ["level_up", "merged", "recalled", "dismissed"]
 
 
 async def test_the_summary_the_user_wrote_is_not_added_to_and_a_long_one_keeps_room_for_what_was_taken(ledger):
@@ -1256,7 +1258,7 @@ async def test_what_waited_for_a_merged_member_is_done_by_the_other_which_is_tol
     assert words.AGENT_MERGED_NOTICE.split("{nonce}")[0] not in str(last["content"])
     # What the one that went had done is the other's record.
     record = await host.resume(stays)
-    assert [event["kind"] for event in record["events"]][0] == "merged"
+    assert [event["kind"] for event in record["events"] if event["kind"] != "level_up"][0] == "merged"
 
 
 async def test_what_passes_to_the_one_that_stays_waits_behind_what_waits_for_it_already(hosts, tmp_path):
@@ -1763,7 +1765,7 @@ async def test_a_member_proposes_a_merge_and_the_user_is_asked_each_time(hosts, 
     assert entries["merged"]["detail"] == {"from": gone, "by": "session"}
     # It asked for it and was told with the answer: not told again with its next commission.
     assert await host.ledger.merged_since(stays) == []
-    assert (await host.resume(stays))["events"][0]["detail"]["by"] == "session"
+    assert [e for e in (await host.resume(stays))["events"] if e["kind"] == "merged"][0]["detail"]["by"] == "session"
 
 
 async def test_declined_nothing_is_changed_and_the_same_is_not_put_to_the_user_again_that_day(hosts, tmp_path):
@@ -1800,7 +1802,7 @@ async def test_a_member_retires_another_once_the_user_allowed_it_and_not_one_tha
     assert agent.dismissed_at is not None
     assert "takes no more work from here on" in _tool_results(llm.requests[-1])
     assert [item["session_id"] for item in (await host.library(project="Shop site"))["familiars"]] == [gone]
-    assert (await host.resume(gone))["events"][0]["detail"]["by"] == "session"
+    assert [e for e in (await host.resume(gone))["events"] if e["kind"] == "dismissed"][0]["detail"]["by"] == "session"
 
 
 async def test_what_cannot_be_done_is_said_without_the_user_being_asked(hosts, tmp_path):
