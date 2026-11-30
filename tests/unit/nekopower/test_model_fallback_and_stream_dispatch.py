@@ -2483,21 +2483,36 @@ def test_quota_exhaustion_429_and_response_503_context_overflow_classification()
 
     from nekopower.runtime.model import _fallback_eligibility, is_context_overflow
 
-    # Billing-cycle quota exhaustion on 429 must classify as billing and NOT trigger fallback.
+    # Billing-cycle quota exhaustion on 429 must classify as billing and NOT trigger fallback,
+    # even if the provider also suggests retrying later.
     eligible_q, reason_q, code_q = _fallback_eligibility(_HttpError(429, "Monthly quota exhausted"))
     assert (eligible_q, reason_q, code_q) == (False, "billing", 429)
+    eligible_qr, reason_qr, code_qr = _fallback_eligibility(
+        _HttpError(429, "Monthly quota exhausted; retry after 2s")
+    )
+    assert (eligible_qr, reason_qr, code_qr) == (False, "billing", 429)
 
-    # Structured provider error code on 429 must classify as billing even with generic message.
+    # Generic quota exhaustion without short-term throttle cues still classifies as billing.
+    eligible_gq, reason_gq, code_gq = _fallback_eligibility(_HttpError(429, "Quota exhausted"))
+    assert (eligible_gq, reason_gq, code_gq) == (False, "billing", 429)
+
+    # Structured provider error code on 429 must classify as billing even with short-term throttle text.
     class _StructuredQuota429(RuntimeError):
         status_code = 429
-        body = {"error": {"code": "insufficient_quota", "message": "limit hit"}}
+        body = {"error": {"code": "insufficient_quota", "message": "per minute quota exhausted; retry after 2s"}}
 
-    eligible_sq, reason_sq, code_sq = _fallback_eligibility(_StructuredQuota429("limit hit"))
+    eligible_sq, reason_sq, code_sq = _fallback_eligibility(
+        _StructuredQuota429("Rate limit exceeded: per minute quota exhausted; retry after 2s")
+    )
     assert (eligible_sq, reason_sq, code_sq) == (False, "billing", 429)
 
-    # Plain short-term 429 rate limit still qualifies for fallback.
+    # Short-term 429 rate limits (including generic "per minute quota exhausted") MUST qualify for fallback.
     eligible_rl, reason_rl, code_rl = _fallback_eligibility(_HttpError(429, "Rate limit exceeded, retry after 2s"))
     assert (eligible_rl, reason_rl, code_rl) == (True, "rate_limit", 429)
+    eligible_pm, reason_pm, code_pm = _fallback_eligibility(
+        _HttpError(429, "Rate limit exceeded: per minute quota exhausted; retry after 2s")
+    )
+    assert (eligible_pm, reason_pm, code_pm) == (True, "rate_limit", 429)
 
     # Response-wrapped 503 mentioning "context window" must NOT be misclassified as context overflow.
     class _Resp503ContextText(RuntimeError):

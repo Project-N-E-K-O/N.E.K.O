@@ -908,8 +908,11 @@ _BILLING_ERROR_CODES = frozenset(
 )
 _BILLING_ERROR_RE = re.compile(
     r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|payment[_\s-]?required|"
-    r"credit[_\s-]?balance|(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached)|"
-    r"quota[_\s-]+(?:exhausted|depleted))\b",
+    r"credit[_\s-]?balance|(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached))\b",
+    re.IGNORECASE,
+)
+_GENERIC_QUOTA_EXHAUSTED_RE = re.compile(
+    r"\bquota[_\s-]+(?:exhausted|depleted)\b",
     re.IGNORECASE,
 )
 
@@ -941,6 +944,8 @@ def _is_billing_or_quota_exhaustion(exc: BaseException | str, text: str) -> bool
         return True
     if _BILLING_ERROR_RE.search(text):
         return True
+    if _GENERIC_QUOTA_EXHAUSTED_RE.search(text):
+        return not (_SHORT_TERM_LIMIT_PATTERNS.search(text) or _RATE_LIMIT_ERROR_RE.search(text))
     return model_failure_kind(text) == MODEL_QUOTA_USED_UP
 _RATE_LIMIT_ERROR_RE = re.compile(
     r"\b(?:rate[_\s-]?limit|too\s+many\s+requests|requests\s+per\s+(?:minute|second|day)|tpm|rpm)\b",
