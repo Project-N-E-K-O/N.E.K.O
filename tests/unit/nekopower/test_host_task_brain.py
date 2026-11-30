@@ -3258,6 +3258,85 @@ async def test_query_by_id_enforces_visibility_window_and_min_prefix_length(serv
     assert "汇总完成" in hit.text
 
 
+async def test_query_by_id_resolves_within_window_beyond_list_row_limit(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_LEDGER_ROWS, QUERY_RECENT_SECONDS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    base_time = host.ledger._clock()
+    now_box = [base_time]
+    host.ledger._clock = lambda: now_box[0]
+
+    # Expired (>24h) commission must remain invisible.
+    expired, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="超时旧任务",
+        dispatch_text="超时旧任务",
+        source="dispatch",
+        id="e90001000000",
+    )
+    await host.ledger.transition(expired.id, "working")
+    await host.ledger.transition(expired.id, "done", result_summary="已过期结果")
+
+    now_box[0] = base_time + QUERY_RECENT_SECONDS + 120.0
+
+    # Target top-level commission completed early inside the 24h visibility window.
+    target, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="早些时候的报告",
+        dispatch_text="早些时候的报告",
+        source="dispatch",
+        id="c77777000001",
+    )
+    await host.ledger.transition(target.id, "working")
+    await host.ledger.transition(target.id, "done", result_summary="目标详细结论")
+
+    # Add > QUERY_LEDGER_ROWS * 4 newer finished commissions (mix of top-level & child rows).
+    parent_for_children, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="父任务",
+        dispatch_text="父任务",
+        source="dispatch",
+        id="c88888000001",
+    )
+    await host.ledger.transition(parent_for_children.id, "working")
+    await host.ledger.transition(parent_for_children.id, "done", result_summary="父完成")
+
+    last_child_id = ""
+    total_newer = QUERY_LEDGER_ROWS * 4 + 10
+    for idx in range(total_newer):
+        now_box[0] += 1.0
+        is_child = idx % 2 == 0
+        cid = f"d{idx:05x}000001"
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title=f"后续任务{idx}",
+            dispatch_text=f"后续任务{idx}",
+            source="task_agent" if is_child else "dispatch",
+            parent_id=parent_for_children.id if is_child else None,
+            id=cid,
+        )
+        await host.ledger.transition(row.id, "working")
+        await host.ledger.transition(row.id, "done", result_summary=f"完成{idx}")
+        if is_child:
+            last_child_id = row.id
+
+    # Both exact ID and 6-char short ID still resolve the in-window commission despite >32 newer rows.
+    by_exact = await host.query("", lanlan_name="Lan", lang="zh", commission_id=target.id)
+    assert [item.id for item in by_exact.commissions] == [target.id]
+    assert "目标详细结论" in by_exact.text
+
+    by_short = await host.query("", lanlan_name="Lan", lang="zh", commission_id=target.id[:6])
+    assert [item.id for item in by_short.commissions] == [target.id]
+    assert "目标详细结论" in by_short.text
+
+    # Security boundaries stay intact: expired (>24h), child commissions, and <6-char prefixes are rejected.
+    for blocked_id in (expired.id, expired.id[:6], last_child_id, target.id[:5]):
+        blocked = await host.query("", lanlan_name="Lan", lang="zh", commission_id=blocked_id)
+        assert blocked.commissions == []
+        assert "已过期结果" not in blocked.text
+        assert "目标详细结论" not in blocked.text
+
+
 def test_short_ids_and_short_id_for_scale_without_quadratic_blowup():
     import time
     from types import SimpleNamespace

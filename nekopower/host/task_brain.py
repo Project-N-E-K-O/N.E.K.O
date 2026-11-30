@@ -1783,7 +1783,11 @@ class TaskBrain:
                 text=truncate_to_tokens(answer, QUERY_RESULT_MAX_TOKENS), can_do=can_do, reason=reason, model_calls=calls
             )
 
-        active, recent = await self._visible_query_commissions(lanlan_name=lanlan_name, now=now)
+        active, recent = await self._visible_query_commissions(
+            lanlan_name=lanlan_name,
+            now=now,
+            recent_limit=QUERY_LEDGER_ROWS * 4,
+        )
         if text:
             # Which one is meant: the commissions sharing most words with the question first.
             def relevance(commission: Commission) -> float:
@@ -1895,16 +1899,22 @@ class TaskBrain:
         *,
         lanlan_name: str,
         now: float,
+        recent_limit: int | None = None,
     ) -> tuple[list[Commission], list[Commission]]:
-        """Return ``(active, recent)`` top-level commissions within the query visibility window."""
-        from config.nekopower_settings import QUERY_LEDGER_ROWS, QUERY_RECENT_SECONDS
+        """Return ``(active, recent)`` top-level commissions within the query visibility window.
+
+        ``recent_limit`` bounds the SQLite fetch for list mode; ID lookup leaves
+        it ``None`` so IDs within the visibility window are resolved before any
+        list row cap is applied.
+        """
+        from config.nekopower_settings import QUERY_RECENT_SECONDS
 
         active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
         recent = await self._ledger.select(
             lanlan_name=lanlan_name,
             statuses=ENDED_STATUSES - {"blocked"},
             updated_since=now - QUERY_RECENT_SECONDS,
-            limit=QUERY_LEDGER_ROWS * 4,
+            limit=recent_limit,
         )
         # Task agents started by task agents are their parents' business.
         active = [item for item in active if item.parent_id is None]
