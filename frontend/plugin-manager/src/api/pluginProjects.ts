@@ -68,6 +68,19 @@ export interface AuthoringProject {
     | 'reload_failed'
     | 'startup_degraded'
     | null
+  /** The familiar project the plugin is written for; set by the familiar space, kept after a person edits it. */
+  familiar_project: string | null
+  /** Whether the folder is `plugin_dev/<familiar project>/` or right below it; only reported, never fixed. */
+  familiar_binding: 'none' | 'valid' | 'invalid'
+  /** In development: not offered to the task brain or the main dialogue, not hot reloaded. */
+  in_development: boolean
+}
+
+/** What turning the development state on or off did; a running plugin is reloaded once. */
+export interface PluginProjectDevelopmentChange {
+  project: AuthoringProject
+  reload: 'unchanged' | 'not_running' | 'reloaded' | 'failed'
+  reload_error: string | null
 }
 
 const config = {
@@ -87,6 +100,15 @@ export const updatePluginProjectMetadata = (
   metadata: PluginProjectMetadata
 ): Promise<AuthoringProject> =>
   put(`/plugin-projects/${encodeURIComponent(projectId)}/metadata`, metadata, config)
+export const setPluginProjectDevelopment = (
+  projectId: string,
+  inDevelopment: boolean
+): Promise<PluginProjectDevelopmentChange> =>
+  put(
+    `/plugin-projects/${encodeURIComponent(projectId)}/development`,
+    { in_development: inDevelopment },
+    config
+  )
 /** Stops and unloads the project plugin, then forgets the project; its files are kept. */
 export const removePluginProject = (projectId: string): Promise<unknown> =>
   del(`/plugin-projects/${encodeURIComponent(projectId)}`, config)

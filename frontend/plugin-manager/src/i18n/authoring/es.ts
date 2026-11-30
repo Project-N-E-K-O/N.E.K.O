@@ -378,6 +378,16 @@ const messages: AuthoringMessages = {
   submissionRevisionFailed: 'No se pudo enviar la nueva revisión.',
   submissionRevisionStale: 'La solicitud cambió en el Market y se recargó. Revísala y vuelve a enviar la revisión.',
   submissionWorkspaceLoadFailed: 'No se pudieron leer los comentarios de revisión del Market.',
+  familiarAuthored: 'Escrito por un familiar',
+  familiarAuthoredTitle: 'Abrir el proyecto del familiar «{project}»',
+  familiarProject: 'Proyecto del familiar',
+  inDevelopment: 'En desarrollo',
+  inDevelopmentHint: 'Mientras está activado, las tareas pedidas en el chat no eligen este plugin por sí solas, el diálogo principal no registra sus herramientas y los cambios en el código no lo recargan; los familiares aún pueden llamarlo.',
+  inDevelopmentReloaded: 'Cambiado; el plugin se recargó.',
+  inDevelopmentReloadFailed: 'Cambiado, pero no se pudo recargar el plugin.',
+  bindingInvalid: 'Vínculo no válido',
+  bindingInvalidHint: 'La carpeta del proyecto no está dentro de la carpeta del proyecto del familiar «{project}», así que el vínculo no es válido. El taller no lo cambia ni lo quita por su cuenta.',
+  invalidFamiliarProject: 'Este nombre de proyecto del familiar no se puede usar como nombre de carpeta.',
 }
 
 export default messages

@@ -379,6 +379,16 @@ const messages: AuthoringMessages = {
   submissionRevisionFailed: 'Не удалось отправить новую редакцию.',
   submissionRevisionStale: 'Заявка изменилась в Market и была перезагружена. Проверьте её и отправьте редакцию снова.',
   submissionWorkspaceLoadFailed: 'Не удалось прочитать отзывы проверки Market.',
+  familiarAuthored: 'Написан фамильяром',
+  familiarAuthoredTitle: 'Открыть проект фамильяра «{project}»',
+  familiarProject: 'Проект фамильяра',
+  inDevelopment: 'В разработке',
+  inDevelopmentHint: 'Пока включено, задачи из чата не выбирают этот плагин сами, основной диалог не регистрирует его инструменты, а изменения исходников не перезагружают его; фамильяры по-прежнему могут его вызывать.',
+  inDevelopmentReloaded: 'Переключено; плагин перезагружен.',
+  inDevelopmentReloadFailed: 'Переключено, но плагин не удалось перезагрузить.',
+  bindingInvalid: 'Привязка недействительна',
+  bindingInvalidHint: 'Папка проекта находится вне папки проекта фамильяра «{project}», поэтому привязка недействительна. Мастерская не меняет и не удаляет её сама.',
+  invalidFamiliarProject: 'Это имя проекта фамильяра нельзя использовать как имя папки.',
 }
 
 export default messages

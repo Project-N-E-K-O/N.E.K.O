@@ -56,6 +56,17 @@ logger = get_logger("server.application.plugin_projects")
 
 PluginType = Literal["plugin", "adapter"]
 ProjectStatus = Literal["ok", "missing", "invalid"]
+# Whether the project sits where its familiar project writes plugins:
+# ``<data root>/plugin_dev/<familiar project>/`` or a directory right below it.
+# ``none`` when no familiar project is set. An ``invalid`` binding is only
+# reported; the record is never changed or removed because of it.
+FamiliarBinding = Literal["none", "valid", "invalid"]
+# What setting the development state did to the plugin: ``unchanged`` (it
+# already had that state), ``not_running`` (nothing to reload; the state
+# applies from the next start), ``reloaded``, or ``failed`` (the state is
+# saved, the reload is not; ``reload_error`` says why).
+DevelopmentReload = Literal["unchanged", "not_running", "reloaded", "failed"]
+_FAMILIAR_PROJECT_MAX_LENGTH = 128
 # What keeps a readable project from working. Not loaded: its plugin ID belongs
 # to another plugin, the directory fails the project-source rules, the runtime
 # refuses its manifest, the plugin system is not running (an embedded server
@@ -131,6 +142,18 @@ class AuthoringProject:
     running: bool
     # Set only for a readable (``ok``) project.
     problem: ProjectProblem | None
+    # Workbench-only settings (``authoring_project_store``), never written
+    # into the plugin itself.
+    familiar_project: str | None
+    familiar_binding: FamiliarBinding
+    in_development: bool
+
+
+@dataclass(frozen=True)
+class DevelopmentChange:
+    project: AuthoringProject
+    reload: DevelopmentReload
+    reload_error: str | None
 
 
 def source_repo_root() -> Path | None:
@@ -139,6 +162,63 @@ def source_repo_root() -> Path | None:
         return None
     root = Path(__file__).resolve().parents[3]
     return root if (root / "pyproject.toml").is_file() else None
+
+
+def validate_familiar_project(name: str | None) -> str | None:
+    """Return ``name`` when it can be one directory below ``plugin_dev``; None stays None.
+
+    Names are the familiar space's own; this only refuses what could not name
+    a single directory there (separators, ``.``/``..``, control characters,
+    surrounding spaces or dots).
+    """
+    if name is None:
+        return None
+    if (
+        not isinstance(name, str)
+        or not name
+        or len(name) > _FAMILIAR_PROJECT_MAX_LENGTH
+        or name in (".", "..")
+        or name != name.strip(" .")
+        or any(char in '/\\:' for char in name)
+        or any(ord(char) < 0x20 for char in name)
+    ):
+        raise project_error(
+            Code.INVALID_FAMILIAR_PROJECT,
+            f"Familiar project {name!r} cannot name a directory below plugin_dev",
+            400,
+        )
+    return name
+
+
+def _initial_development(familiar_project: str | None, in_development: bool | None) -> bool:
+    # A project a familiar writes starts in development, one a person adds does not.
+    return familiar_project is not None if in_development is None else in_development
+
+
+def familiar_binding(record: store.ProjectRecord) -> FamiliarBinding:
+    """Whether the project directory is its familiar project's directory or one right below it."""
+    if record.familiar_project is None:
+        return "none"
+    try:
+        # A hand-edited store may hold a name that is not one directory.
+        validate_familiar_project(record.familiar_project)
+    except ServerDomainError:
+        return "invalid"
+    try:
+        expected = settings.get_plugin_dev_root().resolve() / record.familiar_project
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("plugin_dev root is unavailable: {}", exc)
+        return "invalid"
+    # Directory identity as the workbench compares it elsewhere: resolved paths.
+    # The recorded directory was resolved when it was added; resolving it again
+    # catches a directory replaced by a link to somewhere else since.
+    try:
+        current = record.source_dir.resolve()
+    except (OSError, RuntimeError):
+        return "invalid"
+    if all(path == expected or path.parent == expected for path in (record.source_dir, current)):
+        return "valid"
+    return "invalid"
 
 
 def _creation_error(exc: ProjectCreationError) -> ServerDomainError:
@@ -235,11 +315,20 @@ def _create_files(parent_dir: str, identity: ProjectIdentity) -> ProjectPreview:
 
 
 async def create_and_register_project(
-    parent_dir: str, identity: ProjectIdentity
+    parent_dir: str,
+    identity: ProjectIdentity,
+    *,
+    familiar_project: str | None = None,
+    in_development: bool | None = None,
 ) -> CreatedProject:
+    familiar_project = validate_familiar_project(familiar_project)
     created = await asyncio.to_thread(_create_files, parent_dir, identity)
     try:
-        project = await _register_locked(created.project_dir)
+        project = await _register_locked(
+            created.project_dir,
+            familiar_project=familiar_project,
+            in_development=_initial_development(familiar_project, in_development),
+        )
     except (ServerDomainError, PluginOperationBusy) as exc:
         # The project stays on disk; the user decides how to proceed.
         raise project_error(
@@ -383,6 +472,9 @@ def _view(record: store.ProjectRecord) -> AuthoringProject:
         "project_id": record.project_id,
         "source_dir": str(record.source_dir),
         "added_at": record.added_at,
+        "familiar_project": record.familiar_project,
+        "familiar_binding": familiar_binding(record),
+        "in_development": record.in_development,
     }
     empty = {
         **dict.fromkeys(
@@ -540,7 +632,9 @@ def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
         )
 
 
-def _add_sync(source_dir: str) -> tuple[store.ProjectRecord, str]:
+def _add_sync(
+    source_dir: str, familiar_project: str | None = None, in_development: bool = False
+) -> tuple[store.ProjectRecord, str]:
     directory = _existing_directory(
         source_dir, Code.INVALID_PROJECT_DIRECTORY, "project directory"
     )
@@ -549,14 +643,21 @@ def _add_sync(source_dir: str) -> tuple[store.ProjectRecord, str]:
     except ValueError as exc:
         raise project_error(Code.INVALID_PROJECT_DIRECTORY, str(exc), 400) from exc
     _require_available_plugin_id(metadata.plugin_id, directory)
-    return store.add_record(directory), metadata.plugin_id
+    record = store.add_record(
+        directory, familiar_project=familiar_project, in_development=in_development
+    )
+    return record, metadata.plugin_id
 
 
 @serialized_plugin_operation
-async def _register_locked(source_dir: str) -> AuthoringProject:
+async def _register_locked(
+    source_dir: str, *, familiar_project: str | None, in_development: bool
+) -> AuthoringProject:
     from plugin.server.application.plugins.registry_service import PluginRegistryService
 
-    record, plugin_id = await asyncio.to_thread(_add_sync, source_dir)
+    record, plugin_id = await asyncio.to_thread(
+        _add_sync, source_dir, familiar_project, in_development
+    )
     try:
         await PluginRegistryService().refresh_plugin(plugin_id)
     except ServerDomainError as exc:
@@ -624,9 +725,84 @@ async def _remove_locked(project_id: str) -> None:
         revoke_hot_reload_recovery(forgotten)
 
 
-async def register_project(source_dir: str) -> AuthoringProject:
+async def register_project(
+    source_dir: str,
+    *,
+    familiar_project: str | None = None,
+    in_development: bool | None = None,
+) -> AuthoringProject:
+    familiar_project = validate_familiar_project(familiar_project)
     try:
-        return await _register_locked(source_dir)
+        return await _register_locked(
+            source_dir,
+            familiar_project=familiar_project,
+            in_development=_initial_development(familiar_project, in_development),
+        )
+    except PluginOperationBusy as exc:
+        raise _busy_error(exc) from exc
+
+
+@serialized_plugin_operation
+async def _set_development_locked(project_id: str, in_development: bool) -> DevelopmentChange:
+    from plugin.server.application.plugins.lifecycle_service import (
+        PluginLifecycleService,
+        plugin_is_running_sync,
+    )
+
+    before, after = await asyncio.to_thread(
+        store.update_record, project_id, in_development=in_development
+    )
+    reload: DevelopmentReload = "unchanged"
+    reload_error = None
+    if before.in_development != after.in_development:
+        reload = "not_running"
+        plugin_id = await asyncio.to_thread(_project_plugin_id_sync, project_id)
+        if plugin_id is not None and await asyncio.to_thread(plugin_is_running_sync, plugin_id):
+            # The main dialogue's tools are registered at start and the task
+            # brain reads the plugin list again on lifecycle events: a reload
+            # applies the new state to a running plugin at once.
+            try:
+                result = await PluginLifecycleService().reload_plugin(
+                    plugin_id, only_if_running=True
+                )
+            except ServerDomainError as exc:
+                logger.warning(
+                    "development state saved but reload failed: plugin_id={}, error={}",
+                    plugin_id,
+                    exc.message,
+                )
+                reload, reload_error = "failed", exc.message
+            else:
+                reload = "not_running" if result.get("skipped") else "reloaded"
+    project = await asyncio.to_thread(_view, after)
+    return DevelopmentChange(project=project, reload=reload, reload_error=reload_error)
+
+
+async def set_project_development(project_id: str, in_development: bool) -> DevelopmentChange:
+    """Turn the development state on or off; a running plugin is reloaded once."""
+    try:
+        return await _set_development_locked(project_id, in_development)
+    except PluginOperationBusy as exc:
+        raise _busy_error(exc) from exc
+
+
+@serialized_plugin_operation
+async def _set_familiar_project_locked(
+    project_id: str, familiar_project: str | None
+) -> AuthoringProject:
+    _before, after = await asyncio.to_thread(
+        store.update_record, project_id, familiar_project=familiar_project
+    )
+    return await asyncio.to_thread(_view, after)
+
+
+async def set_project_familiar_project(
+    project_id: str, familiar_project: str | None
+) -> AuthoringProject:
+    """Set or clear the familiar project; the development state is left as it is."""
+    familiar_project = validate_familiar_project(familiar_project)
+    try:
+        return await _set_familiar_project_locked(project_id, familiar_project)
     except PluginOperationBusy as exc:
         raise _busy_error(exc) from exc
 

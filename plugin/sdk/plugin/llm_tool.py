@@ -327,7 +327,10 @@ def collect_llm_tool_methods(instance: Any) -> list[tuple[LlmToolMeta, Callable[
 #   host side  -- "invalid_request", "main_server_unavailable" (the
 #                 request could not reach main_server: connect failure or
 #                 no pooled connection), "main_server_error" (HTTP status >= 400),
-#                 "rejected" (register: no role accepted the tool),
+#                 "rejected" (register: no role accepted the tool; also
+#                 a plugin of a workbench project in development, whose
+#                 tools are not offered to the main dialogue: nothing was
+#                 sent then),
 #                 "plugin_stopped" (register: the plugin was stopped while
 #                 the register was in flight; what main_server may have
 #                 stored is withdrawn by its registration id on a best-effort

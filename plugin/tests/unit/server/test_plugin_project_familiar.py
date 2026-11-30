@@ -1,0 +1,537 @@
+"""Workbench projects written by familiars: the familiar project and the development state.
+
+Covers the two optional record fields (old records keep reading), the binding
+to ``<data root>/plugin_dev/<familiar project>/``, the HTTP settings, and what
+the development state keeps a plugin out of: the plugin list says so, the
+hot reload watcher skips it, and the main dialogue gets none of its tools.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from plugin import settings
+from plugin.core.state import state as runtime_state
+from plugin.neko_plugin_cli.core import project as creator
+from plugin.server.application import plugin_projects as service
+from plugin.server.application.plugins import (
+    lifecycle_service,
+    operation_lock,
+    project_sources,
+    query_service,
+)
+from plugin.server.application.plugins import hot_reload_service
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure import authoring_project_store as store
+from plugin.server.infrastructure import autostart_approvals, runtime_overrides
+from plugin.server.infrastructure.mutation_auth import csrf_token, require_plugin_mutation_access
+from plugin.server.routes.plugin_projects import router
+
+ORIGIN = "http://127.0.0.1:48916"
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path_factory):
+    state_dir = tmp_path_factory.mktemp("state")
+    data_root = tmp_path_factory.mktemp("data")
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: state_dir / "plugins")
+    monkeypatch.setattr(settings, "get_plugin_dev_root", lambda: data_root / "plugin_dev")
+    monkeypatch.setattr(
+        operation_lock, "_operation_file_lock_path", lambda: state_dir / "operation.lock"
+    )
+    monkeypatch.setattr(runtime_state, "plugins", {})
+    monkeypatch.setattr(autostart_approvals, "_cache", set())
+    monkeypatch.setattr(autostart_approvals, "_load_failed", False)
+    monkeypatch.setattr(autostart_approvals, "_save_locked", lambda _value: True)
+    monkeypatch.setattr(runtime_overrides, "_cache", None)
+    monkeypatch.setattr(runtime_overrides, "_load_from_disk", lambda: {})
+    monkeypatch.setattr(runtime_overrides, "_save_to_disk", lambda _value: None)
+    return data_root / "plugin_dev"
+
+
+@pytest.fixture
+def plugin_dev(isolated) -> Path:
+    isolated.mkdir(parents=True, exist_ok=True)
+    return isolated.resolve()
+
+
+def make_client() -> httpx.AsyncClient:
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_plugin_mutation_access] = lambda: None
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)),
+        base_url=ORIGIN,
+        headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token()},
+    )
+
+
+def scaffold(parent: Path, plugin_id: str) -> Path:
+    from plugin.neko_plugin_cli.templates.generator import PluginSpec
+
+    target = parent / plugin_id
+    creator.create_project(PluginSpec(plugin_id, quick_start=True), target, repo_root=None)
+    return target.resolve()
+
+
+def write_store(projects: list[dict]) -> None:
+    path = store.store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "projects": projects}), encoding="utf-8")
+
+
+def saved_projects() -> list[dict]:
+    return json.loads(store.store_path().read_text(encoding="utf-8"))["projects"]
+
+
+def old_record(project_id: str, source: Path) -> dict:
+    return {"project_id": project_id, "source_dir": str(source), "added_at": "2026-11-01T00:00:00+00:00"}
+
+
+# ---------------------------------------------------------------------------
+# The record
+# ---------------------------------------------------------------------------
+
+
+def test_an_old_record_reads_as_no_familiar_project_and_not_in_development(tmp_path):
+    write_store([old_record("p1", tmp_path / "a")])
+
+    [record] = store.list_records()
+
+    assert (record.familiar_project, record.in_development) == (None, False)
+
+
+def test_a_write_keeps_old_records_in_their_original_shape(tmp_path):
+    original = old_record("p1", tmp_path / "a")
+    write_store([original])
+
+    store.add_record(tmp_path / "b")
+    store.add_record(tmp_path / "c", familiar_project="weather", in_development=True)
+
+    first, second, third = saved_projects()
+    # Default values are not written: a store that never used the settings
+    # keeps the key set builds before them require.
+    assert first == original
+    assert second.keys() == {"project_id", "source_dir", "added_at"}
+    assert (third["familiar_project"], third["in_development"]) == ("weather", True)
+    assert [
+        (item.familiar_project, item.in_development) for item in store.list_records()
+    ] == [(None, False), (None, False), ("weather", True)]
+
+
+def test_settings_round_trip_and_return_to_the_old_shape(tmp_path):
+    record = store.add_record(tmp_path / "a")
+
+    before, after = store.update_record(
+        record.project_id, familiar_project="weather", in_development=True
+    )
+    assert (before.in_development, after.in_development) == (False, True)
+    assert saved_projects()[0]["familiar_project"] == "weather"
+
+    store.update_record(record.project_id, familiar_project=None, in_development=False)
+    assert saved_projects()[0].keys() == {"project_id", "source_dir", "added_at"}
+
+
+def test_an_unchanged_setting_writes_nothing(tmp_path):
+    record = store.add_record(tmp_path / "a", in_development=True)
+    stamp = store.store_path().stat().st_mtime_ns
+    content = store.store_path().read_bytes()
+
+    store.update_record(record.project_id, in_development=True)
+
+    assert store.store_path().read_bytes() == content
+    assert store.store_path().stat().st_mtime_ns == stamp
+
+
+def test_update_of_an_unknown_project_is_not_found():
+    with pytest.raises(ServerDomainError) as caught:
+        store.update_record("missing", in_development=True)
+    assert caught.value.code == "PROJECT_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"in_development": "yes"},
+        {"in_development": 1},
+        {"familiar_project": ""},
+        {"familiar_project": 3},
+        {"unknown": True},
+    ],
+)
+def test_malformed_settings_are_refused_not_dropped(tmp_path, extra):
+    write_store([{**old_record("p1", tmp_path / "a"), **extra}])
+
+    with pytest.raises(ServerDomainError) as caught:
+        store.list_records()
+    assert caught.value.code == "PROJECT_STORE_INVALID"
+
+
+def test_null_familiar_project_reads_as_none(tmp_path):
+    write_store([{**old_record("p1", tmp_path / "a"), "familiar_project": None}])
+
+    assert store.list_records()[0].familiar_project is None
+
+
+# ---------------------------------------------------------------------------
+# The binding
+# ---------------------------------------------------------------------------
+
+
+def _binding(source: Path, familiar_project: str | None = "weather") -> str:
+    record = store.ProjectRecord("p1", source, "t", familiar_project=familiar_project)
+    return service.familiar_binding(record)
+
+
+def test_no_familiar_project_has_no_binding(tmp_path):
+    assert _binding(tmp_path, None) == "none"
+
+
+def test_the_familiar_project_directory_and_one_right_below_it_are_bound(plugin_dev):
+    project_dir = plugin_dev / "weather"
+    (project_dir / "weather_tool").mkdir(parents=True)
+
+    assert _binding(project_dir) == "valid"
+    assert _binding(project_dir / "weather_tool") == "valid"
+
+
+def test_a_directory_elsewhere_is_not_bound(plugin_dev, tmp_path):
+    (plugin_dev / "other" / "weather_tool").mkdir(parents=True)
+    (tmp_path / "weather" / "weather_tool").mkdir(parents=True)
+
+    assert _binding(plugin_dev / "other" / "weather_tool") == "invalid"
+    assert _binding(tmp_path / "weather" / "weather_tool") == "invalid"
+    # The plugin_dev root itself belongs to no familiar project.
+    assert _binding(plugin_dev) == "invalid"
+
+
+def test_a_hand_edited_name_that_is_not_one_directory_is_not_bound(plugin_dev):
+    target = plugin_dev / "weather" / "weather_tool"
+    target.mkdir(parents=True)
+
+    assert _binding(target, str(plugin_dev / "weather")) == "invalid"
+    assert _binding(target, "weather/../weather") == "invalid"
+
+
+def test_two_levels_below_is_not_bound(plugin_dev):
+    nested = plugin_dev / "weather" / "group" / "weather_tool"
+    nested.mkdir(parents=True)
+
+    assert _binding(nested) == "invalid"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
+def test_a_link_into_the_familiar_project_does_not_bind_its_target(plugin_dev, tmp_path):
+    outside = tmp_path / "outside" / "weather_tool"
+    outside.mkdir(parents=True)
+    (plugin_dev / "weather").mkdir()
+    link = plugin_dev / "weather" / "weather_tool"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not permitted here")
+
+    # A registered directory is resolved, so the record holds the target.
+    assert _binding(link.resolve()) == "invalid"
+    # A record that still names the link: what it points to now decides.
+    assert _binding(link) == "invalid"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
+def test_a_linked_familiar_project_directory_does_not_bind(plugin_dev, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "weather_tool").mkdir(parents=True)
+    try:
+        (plugin_dev / "weather").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not permitted here")
+
+    assert _binding(plugin_dev / "weather" / "weather_tool") == "invalid"
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+
+
+def _create_body(parent: Path, plugin_id: str, **extra) -> dict:
+    return {"parent_dir": str(parent), "plugin_id": plugin_id, "name": plugin_id, **extra}
+
+
+@pytest.mark.asyncio
+async def test_a_person_creates_a_project_out_of_development(tmp_path):
+    async with make_client() as http:
+        created = await http.post("/plugin-projects/create", json=_create_body(tmp_path, "by_hand"))
+        assert created.status_code == 201, created.text
+        [listed] = (await http.get("/plugin-projects")).json()
+
+    assert (listed["familiar_project"], listed["familiar_binding"], listed["in_development"]) == (
+        None, "none", False,
+    )
+    assert saved_projects()[0].keys() == {"project_id", "source_dir", "added_at"}
+
+
+@pytest.mark.asyncio
+async def test_a_familiar_project_starts_in_development_and_bound(plugin_dev):
+    parent = plugin_dev / "weather"
+    parent.mkdir()
+    async with make_client() as http:
+        created = await http.post(
+            "/plugin-projects/create",
+            json=_create_body(parent, "weather_tool", familiar_project="weather"),
+        )
+        assert created.status_code == 201, created.text
+        [listed] = (await http.get("/plugin-projects")).json()
+
+    assert (listed["familiar_project"], listed["familiar_binding"], listed["in_development"]) == (
+        "weather", "valid", True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_register_takes_the_settings_and_an_explicit_state_wins(plugin_dev, tmp_path):
+    source = scaffold(plugin_dev / "weather", "weather_tool")
+    async with make_client() as http:
+        registered = await http.post(
+            "/plugin-projects/register",
+            json={"source_dir": str(source), "familiar_project": "weather", "in_development": False},
+        )
+    assert registered.status_code == 201, registered.text
+    body = registered.json()
+    assert (body["familiar_project"], body["familiar_binding"], body["in_development"]) == (
+        "weather", "valid", False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["", "..", ".", "a/b", "a\\b", " lead", "trail.", "c:d", "x\ny", "n" * 129])
+async def test_a_familiar_project_that_cannot_name_a_directory_is_refused(tmp_path, name):
+    record = store.add_record(tmp_path)
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/familiar-project",
+            json={"familiar_project": name},
+        )
+        # Creation strips surrounding spaces from every text field, this one too.
+        created = await http.post(
+            "/plugin-projects/create",
+            json=_create_body(tmp_path, "never_written", familiar_project=name.strip(" ") or name),
+        )
+    assert response.status_code == 400
+    if name.strip(" ") != name:
+        return
+    assert created.status_code == 400
+    assert response.json()["detail"]["code"] == "INVALID_FAMILIAR_PROJECT"
+    assert created.json()["detail"]["code"] == "INVALID_FAMILIAR_PROJECT"
+    assert not (tmp_path / "never_written").exists()
+
+
+@pytest.mark.asyncio
+async def test_familiar_project_can_be_set_and_cleared_without_touching_the_state(plugin_dev):
+    source = scaffold(plugin_dev / "weather", "weather_tool")
+    record = store.add_record(source, in_development=True)
+    async with make_client() as http:
+        url = f"/plugin-projects/{record.project_id}/familiar-project"
+        set_ = await http.put(url, json={"familiar_project": "weather"})
+        moved = await http.put(url, json={"familiar_project": "news"})
+        cleared = await http.put(url, json={"familiar_project": None})
+        missing = await http.put(url, json={})
+
+    assert (set_.json()["familiar_binding"], set_.json()["in_development"]) == ("valid", True)
+    # A mismatch is reported, never repaired.
+    assert moved.json()["familiar_binding"] == "invalid"
+    assert store.list_records()[0].source_dir == source
+    assert (cleared.json()["familiar_project"], cleared.json()["familiar_binding"]) == (None, "none")
+    assert cleared.json()["in_development"] is True
+    assert missing.status_code == 422
+
+
+class _FakeLifecycle:
+    def __init__(self, result=None, error: ServerDomainError | None = None) -> None:
+        self.calls: list[tuple[str, bool]] = []
+        self._result = result or {"success": True}
+        self._error = error
+
+    async def reload_plugin(self, plugin_id: str, *, only_if_running: bool = False):
+        self.calls.append((plugin_id, only_if_running))
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+def _loaded(record: store.ProjectRecord, plugin_id: str) -> None:
+    runtime_state.plugins[plugin_id] = {
+        "id": plugin_id,
+        "source": "project",
+        "project_id": record.project_id,
+        "source_dir": str(record.source_dir),
+    }
+
+
+@pytest.fixture
+def lifecycle(monkeypatch):
+    fake = _FakeLifecycle()
+    monkeypatch.setattr(lifecycle_service, "PluginLifecycleService", lambda: fake)
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_switching_a_running_plugin_reloads_it_once(tmp_path, monkeypatch, lifecycle):
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
+    async with make_client() as http:
+        url = f"/plugin-projects/{record.project_id}/development"
+        on = await http.put(url, json={"in_development": True})
+        again = await http.put(url, json={"in_development": True})
+        off = await http.put(url, json={"in_development": False})
+
+    assert on.status_code == 200, on.text
+    assert (on.json()["reload"], on.json()["project"]["in_development"]) == ("reloaded", True)
+    assert (again.json()["reload"], off.json()["reload"]) == ("unchanged", "reloaded")
+    assert lifecycle.calls == [("demo_tool", True), ("demo_tool", True)]
+    assert store.list_records()[0].in_development is False
+
+
+@pytest.mark.asyncio
+async def test_switching_a_stopped_plugin_does_not_start_it(tmp_path, monkeypatch, lifecycle):
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: False)
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/development", json={"in_development": True}
+        )
+
+    assert response.json()["reload"] == "not_running"
+    assert lifecycle.calls == []
+    assert store.list_records()[0].in_development is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reload_keeps_the_saved_state_and_says_why(tmp_path, monkeypatch):
+    fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=500))
+    monkeypatch.setattr(lifecycle_service, "PluginLifecycleService", lambda: fake)
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/development", json={"in_development": True}
+        )
+
+    assert response.status_code == 200
+    assert (response.json()["reload"], response.json()["reload_error"]) == ("failed", "boom")
+    assert store.list_records()[0].in_development is True
+
+
+@pytest.mark.asyncio
+async def test_development_of_an_unknown_project_is_not_found():
+    async with make_client() as http:
+        response = await http.put("/plugin-projects/nope/development", json={"in_development": True})
+        bad = await http.put("/plugin-projects/nope/development", json={"in_development": "on"})
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "PROJECT_NOT_FOUND"
+    assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_settings_routes_use_the_plugin_mutation_guard(tmp_path):
+    app = FastAPI()
+    app.include_router(router)
+    record = store.add_record(tmp_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)),
+        base_url=ORIGIN,
+        headers={"Origin": "https://evil.example"},
+    ) as http:
+        development = await http.put(
+            f"/plugin-projects/{record.project_id}/development", json={"in_development": True}
+        )
+        familiar = await http.put(
+            f"/plugin-projects/{record.project_id}/familiar-project",
+            json={"familiar_project": "weather"},
+        )
+    assert development.status_code == familiar.status_code == 403
+    assert store.list_records()[0] == record
+
+
+# ---------------------------------------------------------------------------
+# What the development state keeps a plugin out of
+# ---------------------------------------------------------------------------
+
+
+def _register_running(tmp_path: Path, plugin_id: str, *, in_development: bool) -> store.ProjectRecord:
+    record = store.add_record(scaffold(tmp_path, plugin_id), in_development=in_development)
+    _loaded(record, plugin_id)
+    runtime_state.plugins[plugin_id]["config_path"] = str(record.source_dir / "plugin.toml")
+    return record
+
+
+def test_plugin_in_development_follows_the_store(tmp_path):
+    record = _register_running(tmp_path, "dev_tool", in_development=True)
+    runtime_state.plugins["installed"] = {"id": "installed", "config_path": "x"}
+
+    assert project_sources.plugin_in_development("dev_tool") is True
+    assert project_sources.plugin_in_development("installed") is False
+    assert project_sources.plugin_in_development("unknown") is False
+    store.update_record(record.project_id, in_development=False)
+    assert project_sources.plugin_in_development("dev_tool") is False
+
+
+def test_an_unreadable_store_keeps_every_project_plugin_in_development(tmp_path):
+    _register_running(tmp_path, "dev_tool", in_development=False)
+    runtime_state.plugins["installed"] = {"id": "installed", "config_path": "x"}
+    store.store_path().write_text("{not json", encoding="utf-8")
+
+    assert project_sources.plugin_in_development("dev_tool") is True
+    assert project_sources.plugin_in_development("installed") is False
+
+
+def test_the_plugin_list_says_which_plugins_are_in_development(tmp_path, monkeypatch):
+    _register_running(tmp_path, "dev_tool", in_development=True)
+    _register_running(tmp_path, "done_tool", in_development=False)
+    runtime_state.plugins["installed"] = {"id": "installed", "name": "installed"}
+
+    for builder in (query_service._build_plugin_list_sync, query_service._build_plugin_summary_sync):
+        listed = {item["id"]: item.get("in_development") for item in builder()}
+        assert listed == {"dev_tool": True, "done_tool": False, "installed": False}
+
+
+def test_hot_reload_skips_plugins_in_development_and_resumes_after(tmp_path, monkeypatch):
+    dev = _register_running(tmp_path, "dev_tool", in_development=True)
+    _register_running(tmp_path, "done_tool", in_development=False)
+    monkeypatch.setattr(hot_reload_service, "plugin_is_running_sync", lambda _pid: True)
+    watcher = hot_reload_service.PluginHotReloadService(_FakeLifecycle())
+
+    assert [target.plugin_id for target in watcher._collect_targets_sync()] == ["done_tool"]
+
+    store.update_record(dev.project_id, in_development=False)
+    assert sorted(target.plugin_id for target in watcher._collect_targets_sync()) == [
+        "dev_tool", "done_tool",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_hot_reload_never_reloads_a_plugin_in_development(tmp_path, monkeypatch):
+    record = _register_running(tmp_path, "dev_tool", in_development=True)
+    monkeypatch.setattr(hot_reload_service, "plugin_is_running_sync", lambda _pid: True)
+    monkeypatch.setattr(hot_reload_service, "PLUGIN_HOT_RELOAD_DEBOUNCE", 0.0)
+    fake = _FakeLifecycle()
+    watcher = hot_reload_service.PluginHotReloadService(fake)
+    import asyncio
+
+    stop = asyncio.Event()
+    await watcher._tick(stop)
+    (record.source_dir / "extra.py").write_text("VALUE = 2\n", encoding="utf-8")
+    await watcher._tick(stop)
+    await watcher._tick(stop)
+
+    assert fake.calls == []
+    assert watcher._pending == {}

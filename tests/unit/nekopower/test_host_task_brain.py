@@ -2771,3 +2771,32 @@ async def test_deferred_work_is_bound_through_an_entry_hidden_from_selection(ser
     failed = await wait_status(host, second.commission_id, "failed", "done")
     assert failed.status == "failed"
     assert len(bound) == 1
+
+
+async def test_a_plugin_in_development_is_not_offered_but_the_gateway_keeps_it(server, hosts, tmp_path):
+    calls: list[str] = []
+    server.add_plugin(
+        plugin(
+            "draft_weather",
+            "Weather lookups for any city",
+            [entry("today", "Today's weather", llm_result_fields=[])],
+            keywords=["天气", "weather"],
+            in_development=True,
+        ),
+        today=_recording_tool(calls, "sunny"),
+    )
+    _weather(server)
+    llm = FakeDecisionLLM(coarse=[], fine=[pick_plugin("draft_weather", "today")])
+    host = _host(hosts, tmp_path, server, llm)
+
+    request = await host.brain._request("查一下天气", "天气怎么样", "Lan", "zh")
+    await _dispatch(host, "查一下上海明天的天气")
+    await host.brain.settle()
+
+    # The decision model never sees it, so it is never called directly ...
+    assert [item["id"] for item in request.plugins] == ["weather"]
+    assert calls == []
+    # ... while familiars still find it through the gateway.
+    assert {item["id"] for item in await host.registry.plugins()} == {"draft_weather", "weather"}
+    host.registry.invalidate()
+    assert [item["id"] for item in await host.registry.plugins(include_in_development=False)] == ["weather"]

@@ -503,3 +503,9 @@
     transform: none;
   }
 }
+
+.authoring-development {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

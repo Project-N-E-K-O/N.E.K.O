@@ -6,7 +6,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from plugin.neko_plugin_cli.core.project import PLUGIN_ID_PATTERN
 from plugin.server.application import plugin_projects as service
@@ -18,6 +18,7 @@ from plugin.server.application import plugin_toolchain as toolchain
 from plugin.server.application.plugin_projects import (
     AuthoringProject,
     CreatedProject,
+    DevelopmentChange,
     ProjectIdentity,
     ProjectMetadata,
     ProjectPreview,
@@ -50,12 +51,36 @@ class ProjectIdentityRequest(BaseModel):
         )
 
 
-class ProjectRequest(ProjectIdentityRequest):
+class FamiliarSettingsRequest(BaseModel):
+    """Workbench settings a project starts with; the familiar space sets them.
+
+    ``in_development`` left out means on for a project with a familiar
+    project and off for one without.
+    """
+
+    # Validated by the service (INVALID_FAMILIAR_PROJECT), like the setting below.
+    familiar_project: str | None = None
+    in_development: StrictBool | None = None
+
+
+class ProjectRequest(ProjectIdentityRequest, FamiliarSettingsRequest):
     parent_dir: str = Field(min_length=1, max_length=4096)
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(FamiliarSettingsRequest):
     source_dir: str = Field(min_length=1, max_length=4096)
+
+
+class DevelopmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    in_development: StrictBool
+
+
+class FamiliarProjectRequest(BaseModel):
+    """``null`` clears the familiar project."""
+
+    model_config = ConfigDict(extra="forbid")
+    familiar_project: str | None
 
 
 class ProjectMetadataRequest(BaseModel):
@@ -126,18 +151,42 @@ async def preview_project(body: ProjectRequest):
 @mutation_router.post("/create", status_code=201, response_model=CreatedProject)
 async def create_plugin_project(body: ProjectRequest):
     return await _call(
-        service.create_and_register_project(body.parent_dir, body.identity())
+        service.create_and_register_project(
+            body.parent_dir,
+            body.identity(),
+            familiar_project=body.familiar_project,
+            in_development=body.in_development,
+        )
     )
 
 
 @mutation_router.post("/register", status_code=201, response_model=AuthoringProject)
 async def register_plugin_project(body: RegisterRequest):
-    return await _call(service.register_project(body.source_dir))
+    return await _call(
+        service.register_project(
+            body.source_dir,
+            familiar_project=body.familiar_project,
+            in_development=body.in_development,
+        )
+    )
 
 
 @mutation_router.put("/{project_id}/metadata", response_model=AuthoringProject)
 async def update_project_metadata(project_id: str, body: ProjectMetadataRequest):
     return await _call(service.update_project_metadata(project_id, ProjectMetadata(**body.model_dump())))
+
+
+@mutation_router.put("/{project_id}/development", response_model=DevelopmentChange)
+async def set_project_development(project_id: str, body: DevelopmentRequest):
+    # A running plugin is reloaded once so the change applies at once.
+    return await _call(service.set_project_development(project_id, body.in_development))
+
+
+@mutation_router.put("/{project_id}/familiar-project", response_model=AuthoringProject)
+async def set_project_familiar_project(project_id: str, body: FamiliarProjectRequest):
+    return await _call(
+        service.set_project_familiar_project(project_id, body.familiar_project)
+    )
 
 
 @mutation_router.post("/pick-directory", response_model=PickDirectoryResponse)

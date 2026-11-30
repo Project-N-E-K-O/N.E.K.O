@@ -40,6 +40,7 @@
             >ID: {{ project.plugin_id }}</span
           >
           <AuthoringProjectStatus :project="project" />
+          <AuthoringFamiliarTags :project="project" />
         </header>
         <p class="authoring-card__description">
           {{ project.description || t('common.noData') }}
@@ -61,6 +62,7 @@ import { useI18n } from 'vue-i18n'
 import { FolderOpened, Search } from '@element-plus/icons-vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import AuthoringProjectStatus from '@/components/authoring/AuthoringProjectStatus.vue'
+import AuthoringFamiliarTags from '@/components/authoring/AuthoringFamiliarTags.vue'
 import type { AuthoringProject } from '@/api/pluginProjects'
 import { projectTitle } from '@/composables/useAuthoringProjects'
 

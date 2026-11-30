@@ -190,3 +190,45 @@ def project_source_dir(meta: object) -> Path | None:
         return None
     raw = meta.get("source_dir")
     return Path(raw) if isinstance(raw, str) and raw else None
+
+
+def development_project_ids() -> frozenset[str] | None:
+    """IDs of the workbench projects that are in development; None when unknown.
+
+    In development, a project's plugin is kept away from the task brain, the
+    main dialogue and automatic hot reload (familiars still call it through
+    the gateway). The state lives in the workbench store, read on every call
+    so a change applies without a registry refresh. None means the store
+    cannot be read: callers then treat every project plugin as in
+    development, the side that keeps an unfinished plugin out of reach.
+    """
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    try:
+        records = store.list_records()
+    except ServerDomainError:
+        return None
+    return frozenset(record.project_id for record in records if record.in_development)
+
+
+def meta_in_development(meta: object, development_ids: frozenset[str] | None) -> bool:
+    """Whether a registry entry is a workbench project plugin in development."""
+    if project_source_dir(meta) is None:
+        return False
+    if development_ids is None:
+        return True
+    project_id = meta.get("project_id")  # type: ignore[union-attr]
+    return isinstance(project_id, str) and project_id in development_ids
+
+
+def plugin_in_development(plugin_id: str) -> bool:
+    """Whether the registered plugin ``plugin_id`` comes from a project in development."""
+    from plugin.core.state import state
+
+    with state.acquire_plugins_read_lock():
+        meta = state.plugins.get(plugin_id)
+        meta = dict(meta) if isinstance(meta, dict) else None
+    if project_source_dir(meta) is None:
+        return False
+    return meta_in_development(meta, development_project_ids())
