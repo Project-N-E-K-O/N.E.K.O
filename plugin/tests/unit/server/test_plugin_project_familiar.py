@@ -55,8 +55,11 @@ def isolated(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture
-def plugin_dev(isolated) -> Path:
+def plugin_dev(isolated, monkeypatch) -> Path:
+    import utils.config_manager as config_manager
+
     isolated.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config_manager, "get_plugin_dev_directory", lambda: isolated)
     return isolated.resolve()
 
 
@@ -706,6 +709,73 @@ def test_an_unreadable_store_keeps_every_project_plugin_in_development(tmp_path)
 
     assert project_sources.plugin_in_development("dev_tool") is True
     assert project_sources.plugin_in_development("installed") is False
+
+
+def _register_without_record(parent: Path, plugin_id: str) -> None:
+    """A project plugin still registered after its record went away."""
+    record = store.add_record(scaffold(parent, plugin_id))
+    _loaded(record, plugin_id)
+    store.remove_record(record.project_id)
+
+
+def test_a_plugin_dev_plugin_without_a_store_file_is_in_development(plugin_dev, tmp_path):
+    _register_without_record(plugin_dev / "weather", "dev_tool")
+    _register_without_record(tmp_path, "elsewhere_tool")
+    store.store_path().unlink()
+
+    assert project_sources.plugin_in_development("dev_tool") is True
+    assert project_sources.plugin_in_development("elsewhere_tool") is False
+
+
+def test_a_plugin_dev_plugin_missing_from_the_store_is_in_development(plugin_dev, tmp_path):
+    _register_without_record(plugin_dev / "weather", "dev_tool")
+    _register_without_record(tmp_path, "elsewhere_tool")
+    _register_running(tmp_path, "done_tool", in_development=False)
+    runtime_state.plugins["installed"] = {"id": "installed", "name": "installed"}
+    assert store.store_path().is_file()
+
+    assert project_sources.plugin_in_development("dev_tool") is True
+    assert project_sources.plugin_in_development("elsewhere_tool") is False
+    assert project_sources.plugin_in_development("done_tool") is False
+    assert project_sources.plugin_in_development("installed") is False
+    for builder in (query_service._build_plugin_list_sync, query_service._build_plugin_summary_sync):
+        listed = {item["id"]: item.get("in_development") for item in builder()}
+        assert listed == {
+            "dev_tool": True, "elsewhere_tool": False, "done_tool": False, "installed": False,
+        }
+
+
+def test_an_undecidable_plugin_dev_location_counts_as_in_development(tmp_path, monkeypatch):
+    import utils.config_manager as config_manager
+
+    def broken():
+        raise RuntimeError("no data root")
+
+    monkeypatch.setattr(config_manager, "get_plugin_dev_directory", broken)
+    _register_without_record(tmp_path, "unknown_place")
+    _register_running(tmp_path, "done_tool", in_development=False)
+
+    assert project_sources.plugin_in_development("unknown_place") is True
+    assert project_sources.plugin_in_development("done_tool") is False
+
+
+def test_a_recorded_plugin_dev_plugin_follows_its_record(plugin_dev):
+    record = _register_running(plugin_dev / "weather", "dev_tool", in_development=False)
+
+    assert project_sources.plugin_in_development("dev_tool") is False
+    store.update_record(record.project_id, in_development=True)
+    assert project_sources.plugin_in_development("dev_tool") is True
+
+
+def test_hot_reload_skips_a_plugin_dev_plugin_without_a_record(plugin_dev, tmp_path, monkeypatch):
+    _register_without_record(plugin_dev / "weather", "dev_tool")
+    _register_without_record(tmp_path, "elsewhere_tool")
+    runtime_state.plugins["dev_tool"]["config_path"] = str(plugin_dev / "weather" / "dev_tool" / "plugin.toml")
+    runtime_state.plugins["elsewhere_tool"]["config_path"] = str(tmp_path / "elsewhere_tool" / "plugin.toml")
+    monkeypatch.setattr(hot_reload_service, "plugin_is_running_sync", lambda _pid: True)
+    watcher = hot_reload_service.PluginHotReloadService(_FakeLifecycle())
+
+    assert [target.plugin_id for target in watcher._collect_targets_sync()] == ["elsewhere_tool"]
 
 
 def test_the_plugin_list_says_which_plugins_are_in_development(tmp_path, monkeypatch):

@@ -4,6 +4,7 @@ import asyncio
 import json
 import dataclasses
 from collections.abc import Mapping
+from types import MappingProxyType
 
 from plugin._types.entry_metadata import ENTRY_PROJECTION_SHAPED_FIELDS, unhandled_entry_contract_fields
 from plugin.core.state import state
@@ -32,6 +33,9 @@ from plugin.utils.time_utils import now_iso
 logger = get_logger("server.application.plugins.query")
 
 _PLUGIN_CARD_I18N_KEYS = {"plugin.name", "plugin.description", "plugin.short_description"}
+
+# Development state when no workbench project is registered (the store is not read).
+_NO_PROJECTS: Mapping[str, bool] = MappingProxyType({})
 
 
 class _PluginRegistryUnavailableError(RuntimeError):
@@ -573,7 +577,7 @@ def _prepare_plugin_projection(
     install_source_by_directory_name: Mapping[str, LockEntry],
     fields: tuple[str, ...] | None = None,
     include_empty_i18n: bool = False,
-    development_ids: frozenset[str] | None = frozenset(),
+    development_ids: Mapping[str, bool] | None = _NO_PROJECTS,
 ) -> tuple[dict[str, object], object]:
     """Build shared card data before full or summary entry serialization."""
     plugin_info = (
@@ -611,13 +615,13 @@ def _prepare_plugin_projection(
     return plugin_info, plugin_i18n
 
 
-def _development_ids(plugins_snapshot: Mapping[object, object]) -> frozenset[str] | None:
+def _development_ids(plugins_snapshot: Mapping[object, object]) -> Mapping[str, bool] | None:
     """Workbench projects in development; the store is read only when a project is listed."""
     if not any(
         isinstance(meta, Mapping) and project_source_dir(dict(meta)) is not None
         for meta in plugins_snapshot.values()
     ):
-        return frozenset()
+        return _NO_PROJECTS
     return development_project_ids()
 
 
@@ -754,7 +758,7 @@ def _append_plugin_fallback(
     plugin_id: str,
     plugin_meta_obj: object,
     exc: Exception,
-    development_ids: frozenset[str] | None = frozenset(),
+    development_ids: Mapping[str, bool] | None = _NO_PROJECTS,
 ) -> None:
     fallback_name = plugin_id
     fallback_description = ""

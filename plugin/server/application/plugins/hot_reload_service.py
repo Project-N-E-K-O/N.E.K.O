@@ -447,7 +447,7 @@ class PluginHotReloadService:
         development_ids = (
             development_project_ids()
             if any(project_source_dir(meta) is not None for _pid, meta in registered_plugins)
-            else frozenset()
+            else {}
         )
         for plugin_id, meta in registered_plugins:
             if meta_in_development(meta, development_ids):
