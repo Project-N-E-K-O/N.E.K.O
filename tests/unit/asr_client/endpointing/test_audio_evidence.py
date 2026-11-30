@@ -2254,3 +2254,138 @@ async def test_audio_evidence_rolls_back_wav_when_index_append_fails(
         assert sum(p.stat().st_size for p in target_b.rglob("*") if p.is_file()) <= 1300
     finally:
         await recorder_b.close()
+
+
+async def test_audio_evidence_pauses_writes_when_quota_blocking_index_compaction_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    real_replace = evidence_mod.os.replace
+    block_replace = True
+    replace_failures = 0
+
+    def guarded_replace(src, dst):
+        nonlocal replace_failures
+        if block_replace:
+            replace_failures += 1
+            raise PermissionError("locked index")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(evidence_mod.os, "replace", guarded_replace)
+
+    # Phase A: persistent PermissionError on os.replace pauses further writes instead of growing index unboundedly.
+    target_a = tmp_path / "data" / "smart_turn" / "audio-evidence-replace-locked"
+    recorder_a = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target_a),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1500",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        for seq in range(1, 21):
+            recorder_a.accepted_audio(identity=(1, 0, seq), pcm16=b"\x01\x00" * 40)
+            recorder_a.complete(
+                identity=(1, 0, seq),
+                reason="candidate_pause",
+                probability=0.9,
+                threshold=0.5,
+            )
+        await recorder_a.close()
+        recorder_a._writer.join(timeout=5.0)
+        assert not recorder_a._writer.is_alive()
+
+        assert replace_failures >= 1
+        records_a = [
+            json.loads(line)
+            for line in (recorder_a._run_dir / "index.jsonl").read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(records_a) <= 4
+        total_a = sum(p.stat().st_size for p in target_a.rglob("*") if p.is_file())
+        assert total_a <= 1500
+    finally:
+        await recorder_a.close()
+
+    # Phase B: once PermissionError clears, close/follow-up compacts index, restores budget <= 1500, and admits new turns.
+    target_b = tmp_path / "data" / "smart_turn" / "audio-evidence-replace-recovers"
+    replace_failures = 0
+    first_replace_failed = threading.Event()
+    arm_blocked_turn = False
+    blocked_turn_done = threading.Event()
+    real_enforce_budget = evidence_mod._enforce_total_bytes_budget
+
+    def tracking_enforce_budget(*args, **kwargs):
+        armed_now = arm_blocked_turn
+        try:
+            return real_enforce_budget(*args, **kwargs)
+        finally:
+            if replace_failures >= 1:
+                first_replace_failed.set()
+            if armed_now:
+                blocked_turn_done.set()
+
+    monkeypatch.setattr(
+        evidence_mod,
+        "_enforce_total_bytes_budget",
+        tracking_enforce_budget,
+    )
+
+    recorder_b = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target_b),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1500",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        for seq in range(1, 4):
+            recorder_b.accepted_audio(identity=(2, 0, seq), pcm16=b"\x02\x00" * 40)
+            recorder_b.complete(
+                identity=(2, 0, seq),
+                reason="candidate_pause",
+                probability=0.9,
+                threshold=0.5,
+            )
+        assert await asyncio.to_thread(first_replace_failed.wait, 5.0)
+
+        arm_blocked_turn = True
+        recorder_b.accepted_audio(identity=(2, 0, 4), pcm16=b"\x02\x00" * 40)
+        recorder_b.complete(
+            identity=(2, 0, 4),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        assert await asyncio.to_thread(blocked_turn_done.wait, 5.0)
+        assert not (recorder_b._run_dir / "turn-0004.wav").exists()
+
+        block_replace = False
+        arm_blocked_turn = False
+        recorder_b.accepted_audio(identity=(2, 0, 5), pcm16=b"\x03\x00" * 40)
+        recorder_b.complete(
+            identity=(2, 0, 5),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        await recorder_b.close()
+        recorder_b._writer.join(timeout=5.0)
+        assert not recorder_b._writer.is_alive()
+
+        assert (recorder_b._run_dir / "turn-0005.wav").exists()
+        assert not (recorder_b._run_dir / "turn-0004.wav").exists()
+        records_b = [
+            json.loads(line)
+            for line in (recorder_b._run_dir / "index.jsonl").read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert records_b[-1].get("file") == "turn-0005.wav"
+        assert sum(p.stat().st_size for p in target_b.rglob("*") if p.is_file()) <= 1500
+    finally:
+        await recorder_b.close()

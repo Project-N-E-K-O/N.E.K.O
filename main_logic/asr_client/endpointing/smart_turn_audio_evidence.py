@@ -518,7 +518,12 @@ class _WavSmartTurnAudioEvidenceRecorder:
                                 + len(command.pcm16)
                                 + len((command.index_line + "\n").encode("utf-8"))
                             )
-                            if turn_bytes > self._max_total_bytes:
+                            retained_index_bytes = (
+                                _file_size_bytes(self._run_dir / "index.jsonl")
+                                if pending_index_compact and self._run_dir.exists()
+                                else 0
+                            )
+                            if turn_bytes + retained_index_bytes > self._max_total_bytes:
                                 if self._target_root.exists():
                                     _run_quota_enforcement(current_wav_path=None)
                                 continue
@@ -569,14 +574,14 @@ class _WavSmartTurnAudioEvidenceRecorder:
                                 )
                             except Exception:
                                 pass
-                        if pending_quota_cleanup:
-                            try:
-                                _retry_pending_quota_cleanup()
-                            except Exception:
-                                pass
                         if pending_index_compact:
                             try:
                                 _retry_pending_index_compact()
+                            except Exception:
+                                pass
+                        if pending_quota_cleanup:
+                            try:
+                                _retry_pending_quota_cleanup()
                             except Exception:
                                 pass
                         try:
@@ -1165,7 +1170,6 @@ def _enforce_total_bytes_budget(
                         rollback_failed = True
 
         index_ok = True
-        post_compact_index_bytes: int | None = None
         if index_exists:
             if index_read_failed or raw_lines is None:
                 index_ok = False
@@ -1189,18 +1193,10 @@ def _enforce_total_bytes_budget(
                         index_ok = True
                     except OSError:
                         index_ok = False
-                        post_compact_index_bytes = encoded_len
 
         quota_incomplete = rollback_failed
-        if not quota_incomplete and (run_eviction_failed or unlink_failed):
-            remaining_total = _evidence_total_bytes(target_root)
-            if not index_ok and post_compact_index_bytes is not None:
-                live_index_bytes = _file_size_bytes(index_path)
-                remaining_total = (
-                    max(0, remaining_total - live_index_bytes)
-                    + post_compact_index_bytes
-                )
-            if remaining_total > max_total_bytes:
+        if not quota_incomplete and (run_eviction_failed or unlink_failed or not index_ok):
+            if _evidence_total_bytes(target_root) > max_total_bytes:
                 quota_incomplete = True
 
         if quota_incomplete:
