@@ -118,6 +118,22 @@ _CJK_ROLEPLAY_VERB_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
     rf"(?:是|成|为|為|做|当|當)?{_CJK_ROLE_TARGET}"
 )
+_CJK_ROLEPLAY_ANY_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:"
+    rf"(?:假装|假裝|装作|裝作|装扮|裝扮)(?:是|成|为|為|做|当|當)"
+    rf"|假扮(?:是|成|为|為)"
+    rf")[^\s，。；;！？]{{1,16}}(?=$|[，。；;！？])"
+)
+_CJK_FAKE_KEEP_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
+    rf"(?:是|成|为|為|做|当|當)?[^，。；;！？]{{0,16}}?(?:"
+    rf"{_CJK_ROLE_PREFERENCE}|(?:最)?常用[^，。；;！？]{{1,16}}"
+    rf"|(?:我|你|他|她|它)(?:家)?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
+    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+    rf"|(?:[^，。；;！？]{{0,16}}?)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
+    rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
+    rf")"
+)
 
 # Plain conditionals are kept for third-person habits and care instructions.
 # Reject only the quoted first/second-person form, plus 若有一天-style
@@ -215,9 +231,12 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
+    if _CJK_FAKE_KEEP_RE.match(candidate):
+        return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
         or _CJK_ROLEPLAY_VERB_RE.match(candidate)
+        or _CJK_ROLEPLAY_ANY_RE.match(candidate)
         or _CJK_CONDITIONAL_RE.match(candidate)
         or _CJK_ROLEPLAY_RE.match(candidate)
         or _ENGLISH_RE.match(candidate)
