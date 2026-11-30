@@ -180,7 +180,7 @@ OVERFLOW_STATUSES = (400, 413, 422)
 
 def is_context_overflow(error: BaseException) -> bool:
     """Recognize a provider's "input too long" rejection from its message."""
-    status = getattr(error, "status_code", None)
+    status = _extract_status_code(error)
     if status is not None and status not in OVERFLOW_STATUSES:
         return False
     return says_context_overflow(str(error))
@@ -894,10 +894,54 @@ _AUTH_ERROR_RE = re.compile(
     r"\b(?:invalid[_\s-]?api[_\s-]?key|unauthorized|authentication|forbidden|permission[_\s-]?denied)\b",
     re.IGNORECASE,
 )
+_BILLING_ERROR_CODES = frozenset(
+    {
+        "insufficient_quota",
+        "exceeded_current_quota",
+        "billing_hard_limit_reached",
+        "billing_not_active",
+        "insufficient_balance",
+        "credit_balance_too_low",
+        "quota_exhausted",
+        "monthly_quota_exceeded",
+    }
+)
 _BILLING_ERROR_RE = re.compile(
-    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|payment[_\s-]?required|credit[_\s-]?balance)\b",
+    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|payment[_\s-]?required|"
+    r"credit[_\s-]?balance|(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached)|"
+    r"quota[_\s-]+(?:exhausted|depleted))\b",
     re.IGNORECASE,
 )
+
+
+def _has_structured_billing_code(exc: BaseException | str) -> bool:
+    """Check structured SDK error attributes/payloads for billing or quota exhaustion codes."""
+    if isinstance(exc, str):
+        return False
+    candidates: list[object] = [
+        getattr(exc, "code", None),
+        getattr(exc, "error_code", None),
+        getattr(exc, "type", None),
+    ]
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        candidates.extend([body.get("code"), body.get("type")])
+        nested = body.get("error")
+        if isinstance(nested, dict):
+            candidates.extend([nested.get("code"), nested.get("type")])
+    for raw in candidates:
+        if isinstance(raw, str) and raw.strip().lower() in _BILLING_ERROR_CODES:
+            return True
+    return False
+
+
+def _is_billing_or_quota_exhaustion(exc: BaseException | str, text: str) -> bool:
+    """Return True when a failure reflects account billing/quota exhaustion rather than short-term throttling."""
+    if _has_structured_billing_code(exc):
+        return True
+    if _BILLING_ERROR_RE.search(text):
+        return True
+    return model_failure_kind(text) == MODEL_QUOTA_USED_UP
 _RATE_LIMIT_ERROR_RE = re.compile(
     r"\b(?:rate[_\s-]?limit|too\s+many\s+requests|requests\s+per\s+(?:minute|second|day)|tpm|rpm)\b",
     re.IGNORECASE,
@@ -936,18 +980,18 @@ def classify_model_error(exc: BaseException | str, status_code: int | None = Non
     if code == 402:
         return "billing"
     if code == 429:
-        if _BILLING_ERROR_RE.search(text):
+        if _is_billing_or_quota_exhaustion(exc, text):
             return "billing"
         return "rate_limit"
     if code in (500, 502, 503, 504, 529):
         return "server_error"
     if code in (400, 404, 422):
-        if _BILLING_ERROR_RE.search(text):
+        if _is_billing_or_quota_exhaustion(exc, text):
             return "billing"
         if _AUTH_ERROR_RE.search(text):
             return "auth"
         return "invalid_request"
-    if _BILLING_ERROR_RE.search(text):
+    if _is_billing_or_quota_exhaustion(exc, text):
         return "billing"
     if _AUTH_ERROR_RE.search(text):
         return "auth"
@@ -1260,6 +1304,7 @@ class _ResponseBuilder:
         if not isinstance(parsed, dict):
             return []
         extra = slot["extra_content"]
+        events = self._close_open_block()
         position = self._next_tool_position
         self._next_tool_position += 1
         call = ToolCall(
@@ -1271,13 +1316,14 @@ class _ResponseBuilder:
         content_index = len(self.partial.content)
         self.partial.content.append(call)
         self._emitted_tool_indices[index] = content_index
-        return [
+        events.append(
             ToolCallEndEvent(
                 content_index=content_index,
                 tool_call=call,
                 partial=self.partial,
             )
-        ]
+        )
+        return events
 
     def discard_tool_calls(self) -> list[str]:
         """Drop all tracked tool slots and any early-emitted tool blocks on partial-text salvage."""

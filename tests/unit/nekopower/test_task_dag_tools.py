@@ -102,6 +102,7 @@ def test_bidirectional_blocks_and_blocked_by_sync(tmp_path: Path) -> None:
     t1 = store.create(subject="Step 1")
     t2 = store.create(subject="Step 2", blocked_by=[t1.id])
     t3 = store.create(subject="Step 0", blocks=[t1.id])
+    assert (t2.id, t3.id) == ("2", "3")
 
     snap = store.snapshot()
     assert snap.tasks["3"].blocks == ["1"]
@@ -1075,6 +1076,33 @@ def test_board_doing_of_handles_nested_metadata_newer_label_cleared_todo_and_uns
         {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Still coding"}}), "_settled": True, "_is_error": False},
     )
     assert doing_of(comm, calls_failed_complete) == "Ship DAG · Still coding"
+
+    # Explicit active_form="" clears an older active_form and falls back to subject.
+    calls_cleared_active_form = (
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "active_form": ""}})},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "subject": "Fix auth", "active_form": "Running checks"}})},
+    )
+    assert doing_of(comm, calls_cleared_active_form) == "Ship DAG · Fix auth"
+
+
+def test_failed_update_publishes_fresh_disk_state_and_stamp_together(tmp_path: Path) -> None:
+    board = tmp_path / TASKS_FILENAME
+    worker_a = TaskDagStore(board, shared=True)
+    worker_b = TaskDagStore(board, shared=True)
+
+    worker_a.create(subject="Initial task", owner="alice")
+    worker_b.load()
+    assert [t.subject for t in worker_b.open_tasks()] == ["Initial task"]
+
+    # Worker A adds task #2 on disk.
+    worker_a.create(subject="Fresh task from alice", owner="alice")
+
+    # Worker B tries to update alice's task #1 -> rejected by owner check,
+    # but cached state and _stamp MUST stay synchronized (reflecting task #2!).
+    with pytest.raises(ToolError, match="owned by"):
+        worker_b.update(task_id="1", status="completed", actor="bob")
+    assert [t.subject for t in worker_b.open_tasks()] == ["Initial task", "Fresh task from alice"]
+    assert worker_b.refresh_if_changed() is False
 
 
 async def test_session_full_refresh_announces_cleared_task_board_across_new_commission(

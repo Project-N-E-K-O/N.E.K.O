@@ -303,8 +303,12 @@ def _step(call: dict[str, Any]) -> str:
 def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
     """Return the active display phrase from the latest ``todo_write`` or task DAG update."""
     ended_tasks: set[str] = set()
-    latest_label: dict[str, str] = {}
+    # Track active_form and subject separately so an explicit ``active_form=""``
+    # clears any older active_form and falls back to subject.
+    latest_active_form: dict[str, str] = {}
+    latest_subject: dict[str, str] = {}
     pending_task_id: str | None = None
+    pending_needs_subject_only = False
     todos_seen = False
     for call in calls:
         name, args = _unwrap_call(call)
@@ -325,22 +329,47 @@ def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
                 continue
             tid = str(args.get("task_id") or "").strip()
             status = str(args.get("status") or "").strip()
-            label = str(args.get("active_form") or "").strip() or str(args.get("subject") or "").strip()
-            if tid and label and tid not in latest_label:
-                latest_label[tid] = label
+            has_active_form = "active_form" in args
+            raw_active = str(args.get("active_form") or "").strip() if has_active_form else ""
+            raw_subject = str(args.get("subject") or "").strip()
+            if tid:
+                if has_active_form and tid not in latest_active_form:
+                    latest_active_form[tid] = raw_active
+                if raw_subject and tid not in latest_subject:
+                    latest_subject[tid] = raw_subject
             if pending_task_id is not None:
-                if tid == pending_task_id and label:
-                    return label
+                if tid == pending_task_id:
+                    if pending_needs_subject_only:
+                        if raw_subject:
+                            return raw_subject
+                    else:
+                        if has_active_form:
+                            if raw_active:
+                                return raw_active
+                            if raw_subject:
+                                return raw_subject
+                            pending_needs_subject_only = True
+                        elif raw_subject:
+                            return raw_subject
                 continue
             if status in ("completed", "deleted", "pending") and tid:
                 ended_tasks.add(tid)
                 continue
             if status == "in_progress" and tid not in ended_tasks:
-                resolved = (latest_label.get(tid) if tid else "") or label
+                if tid and tid in latest_active_form:
+                    if latest_active_form[tid]:
+                        return latest_active_form[tid]
+                    if latest_subject.get(tid):
+                        return latest_subject[tid]
+                    pending_task_id = tid
+                    pending_needs_subject_only = True
+                    continue
+                resolved = raw_active or (latest_subject.get(tid) if tid else "") or raw_subject
                 if resolved:
                     return resolved
                 if tid:
                     pending_task_id = tid
+                    pending_needs_subject_only = has_active_form and not raw_active
                 continue
     if pending_task_id is not None:
         return f"task #{pending_task_id}"

@@ -30,7 +30,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 import subprocess
 import sys
@@ -651,4 +650,5 @@ def test_windows_job_close_does_not_kill_detached_child_process(tmp_path: Path) 
                 psutil.Process(child_pid).kill()
                 psutil.Process(child_pid).wait(timeout=10)
             except psutil.Error:
+                # Best-effort cleanup: child may have already exited.
                 pass

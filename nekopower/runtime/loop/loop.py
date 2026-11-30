@@ -755,7 +755,12 @@ async def _execute_tool_batch(
                 is_error = outcome.is_error
                 if not is_error:
                     commit = result.take_pre_dispatch_commit()
-                    if commit is not None:
+                    if signal is not None and signal.is_cancelled():
+                        # Cancellation arrived after ToolExecutionStartEvent: skip deferred
+                        # commit hooks and report interruption just like the standard path.
+                        result = _error_result(INTERRUPTED_TOOL_SKIPPED)
+                        is_error = True
+                    elif commit is not None:
                         try:
                             committed = commit()
                             if isawaitable(committed):

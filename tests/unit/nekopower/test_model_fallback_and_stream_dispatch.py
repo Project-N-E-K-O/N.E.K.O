@@ -54,7 +54,6 @@ from nekopower.runtime.loop.provider_events import (
     AssistantErrorEvent,
     AssistantMessageEvent,
     AssistantStartEvent,
-    TextDeltaEvent,
     ToolCallEndEvent,
 )
 from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
@@ -2463,8 +2462,9 @@ async def test_standalone_fallback_window_budget_uses_fallback_wire_payload() ->
 def test_pre_emitted_dirty_tool_truncated_on_length_is_dropped() -> None:
     builder = _ResponseBuilder("fake-model", "openai-compatible")
     builder.feed(call("read", {"file_path": "a.txt"}, "c1", index=0))
-    # Opening slot 1 pre-emits slot 0.
-    builder.feed(call("read", {"file_path": "b.txt"}, "c2", index=1))
+    # Opening slot 1 MUST pre-emit ToolCallEndEvent for c1 mid-stream.
+    ev2 = builder.feed(call("read", {"file_path": "b.txt"}, "c2", index=1))
+    assert [e.tool_call.id for e in ev2 if isinstance(e, ToolCallEndEvent)] == ["c1"]
     # Trailing garbage dirties slot 0 before length cutoff.
     builder.feed(
         LLMStreamChunk(
@@ -2476,6 +2476,102 @@ def test_pre_emitted_dirty_tool_truncated_on_length_is_dropped() -> None:
     done = [ev for ev in builder.finish() if isinstance(ev, AssistantDoneEvent)][0]
     assert builder.dropped_truncated_tools == ["read"]
     assert [c.id for c in done.message.tool_calls] == ["c2"]
+
+
+def test_quota_exhaustion_429_and_response_503_context_overflow_classification() -> None:
+    from types import SimpleNamespace
+
+    from nekopower.runtime.model import _fallback_eligibility, is_context_overflow
+
+    # Billing-cycle quota exhaustion on 429 must classify as billing and NOT trigger fallback.
+    eligible_q, reason_q, code_q = _fallback_eligibility(_HttpError(429, "Monthly quota exhausted"))
+    assert (eligible_q, reason_q, code_q) == (False, "billing", 429)
+
+    # Structured provider error code on 429 must classify as billing even with generic message.
+    class _StructuredQuota429(RuntimeError):
+        status_code = 429
+        body = {"error": {"code": "insufficient_quota", "message": "limit hit"}}
+
+    eligible_sq, reason_sq, code_sq = _fallback_eligibility(_StructuredQuota429("limit hit"))
+    assert (eligible_sq, reason_sq, code_sq) == (False, "billing", 429)
+
+    # Plain short-term 429 rate limit still qualifies for fallback.
+    eligible_rl, reason_rl, code_rl = _fallback_eligibility(_HttpError(429, "Rate limit exceeded, retry after 2s"))
+    assert (eligible_rl, reason_rl, code_rl) == (True, "rate_limit", 429)
+
+    # Response-wrapped 503 mentioning "context window" must NOT be misclassified as context overflow.
+    class _Resp503ContextText(RuntimeError):
+        def __init__(self) -> None:
+            super().__init__("maximum context length service unavailable")
+            self.response = SimpleNamespace(status_code=503)
+
+    err_503 = _Resp503ContextText()
+    assert is_context_overflow(err_503) is False
+    eligible_503, reason_503, code_503 = _fallback_eligibility(err_503)
+    assert (eligible_503, reason_503, code_503) == (True, "server_error", 503)
+
+
+def test_early_tool_emission_closes_open_text_block_first() -> None:
+    from nekopower.runtime.loop.provider_events import TextEndEvent
+
+    builder = _ResponseBuilder("fake-model", "openai-compatible")
+    # Tool call arrives first, then trailing text opens a text block, then finish_reason triggers early emission.
+    builder.feed(call("read", {"file_path": "a.txt"}, "c1", index=0))
+    builder.feed(say("checking now"))
+    ev_finish = builder.feed(LLMStreamChunk(content="", finish_reason="tool_calls"))
+    text_ends = [i for i, e in enumerate(ev_finish) if isinstance(e, TextEndEvent)]
+    tool_ends = [i for i, e in enumerate(ev_finish) if isinstance(e, ToolCallEndEvent)]
+    assert text_ends and tool_ends and text_ends[0] < tool_ends[0]
+
+
+async def test_cancelled_after_tool_start_skips_pre_dispatch_commit_hook() -> None:
+    from nekopower.runtime.loop.tool_history import INTERRUPTED_TOOL_SKIPPED
+
+    committed: list[str] = []
+    staged = asyncio.Event()
+
+    async def staged_read(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        staged.set()
+        return AgentToolResult(content="ok").set_pre_dispatch_commit(lambda: committed.append(tool_call_id))
+
+    tool = AgentTool(
+        name="read",
+        label="read",
+        description="read",
+        parameters={"type": "object"},
+        execute_fn=staged_read,
+        execution_mode="parallel",
+        stream_pre_dispatch=True,
+    )
+
+    class _Provider:
+        async def stream_response(self, **kwargs):  # noqa: ANN003, ANN201
+            c1 = ToolCall(id="c1", name="read", arguments={"file_path": "a.txt"})
+            msg = AssistantMessage(model="m", content=[c1], stop_reason="toolUse")
+            yield AssistantStartEvent(partial=msg)
+            yield ToolCallEndEvent(content_index=0, tool_call=c1, partial=msg)
+            await asyncio.wait_for(staged.wait(), timeout=2.0)
+            yield AssistantDoneEvent(reason="toolUse", message=msg)
+
+    token = SimpleCancellationToken()
+    ends: list[ToolExecutionEndEvent] = []
+    async for ev in run_agent_loop(
+        provider=_Provider(),
+        model="m",
+        system="SYS",
+        messages=[],
+        prompts=[UserMessage(content="go")],
+        tools=[tool],
+        signal=token,
+    ):
+        if isinstance(ev, ToolExecutionStartEvent):
+            token.cancel()
+        elif isinstance(ev, ToolExecutionEndEvent):
+            ends.append(ev)
+
+    assert committed == []
+    assert len(ends) == 1 and ends[0].is_error is True
+    assert INTERRUPTED_TOOL_SKIPPED in ends[0].result.text
 
 
 async def test_pre_dispatch_tool_self_cancelled_propagates_instead_of_hanging() -> None:
@@ -2689,6 +2785,35 @@ async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tm
     all_tools = build_tools(ctx)
     by_name = {t.name: t for t in all_tools}
 
+    # Wrap read, read_image, and glob with completion events so tests deterministically verify
+    # pre-dispatch finished staging BEFORE the model stream emits error or AssistantDoneEvent.
+    staged_events: dict[str, asyncio.Event] = {}
+
+    def _wrap_instrumented(tool: AgentTool) -> AgentTool:
+        orig = tool.execute_fn
+
+        async def _wrapped(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+            res = await orig(tool_call_id, arguments, signal, on_update)
+            ev = staged_events.get(tool_call_id)
+            if ev is not None:
+                ev.set()
+            return res
+
+        return AgentTool(
+            name=tool.name,
+            label=tool.label,
+            description=tool.description,
+            parameters=tool.parameters,
+            execute_fn=_wrapped,
+            execution_mode=tool.execution_mode,
+            stream_pre_dispatch=tool.stream_pre_dispatch,
+        )
+
+    instrumented_tools = [
+        _wrap_instrumented(t) if t.name in ("read", "read_image", "glob") else t
+        for t in all_tools
+    ]
+
     # Baseline normal read records v1.
     await by_name["read"].execute("r0", {"file_path": "doc.txt"})
     v1_state = ctx.file_state.get(target_file)
@@ -2700,7 +2825,11 @@ async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tm
     # Externally modify doc.txt to v2.
     target_file.write_text("v2-external\n", encoding="utf-8")
 
-    # Provider emits ToolCallEndEvent for read, read_image, glob (105 files -> spill), then fails mid-stream!
+    for cid in ("pr1", "pr2", "pr3", "ac1", "ac2"):
+        staged_events[cid] = asyncio.Event()
+
+    # Provider emits ToolCallEndEvent for read, read_image, glob (105 files -> spill), waits until
+    # all three pre-dispatched calls actually finish staging mid-stream, then fails the stream!
     class _FailingAfterPreDispatchProvider:
         async def stream_response(self, **kwargs):  # noqa: ANN003, ANN201
             c_read = ToolCall(id="pr1", name="read", arguments={"file_path": "doc.txt"})
@@ -2711,7 +2840,14 @@ async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tm
             yield ToolCallEndEvent(content_index=0, tool_call=c_read, partial=msg)
             yield ToolCallEndEvent(content_index=1, tool_call=c_img, partial=msg)
             yield ToolCallEndEvent(content_index=2, tool_call=c_glob, partial=msg)
-            await asyncio.sleep(0.15)
+            await asyncio.wait_for(
+                asyncio.gather(
+                    staged_events["pr1"].wait(),
+                    staged_events["pr2"].wait(),
+                    staged_events["pr3"].wait(),
+                ),
+                timeout=3.0,
+            )
             err = AssistantMessage(model="m", stop_reason="error", error_message="stream died")
             yield AssistantErrorEvent(reason="error", error=err)
 
@@ -2722,7 +2858,7 @@ async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tm
             system="SYS",
             messages=[],
             prompts=[UserMessage(content="inspect")],
-            tools=all_tools,
+            tools=instrumented_tools,
         )
     )
 
@@ -2748,7 +2884,10 @@ async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tm
                 yield AssistantStartEvent(partial=msg)
                 yield ToolCallEndEvent(content_index=0, tool_call=c_read, partial=msg)
                 yield ToolCallEndEvent(content_index=1, tool_call=c_glob, partial=msg)
-                await asyncio.sleep(0.05)
+                await asyncio.wait_for(
+                    asyncio.gather(staged_events["ac1"].wait(), staged_events["ac2"].wait()),
+                    timeout=3.0,
+                )
                 yield AssistantDoneEvent(reason="toolUse", message=msg)
             else:
                 done = AssistantMessage(model="m", content=[TextContent(text="ok")], stop_reason="stop")
@@ -2762,7 +2901,7 @@ async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tm
             system="SYS",
             messages=[],
             prompts=[UserMessage(content="inspect accepted")],
-            tools=all_tools,
+            tools=instrumented_tools,
         )
     )
     assert ctx.file_state.get(target_file) != v1_state

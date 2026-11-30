@@ -576,30 +576,36 @@ class TaskDagStore:
         if self.path is not None and os.path.islink(self.path):
             raise ToolError("task board file cannot be a symbolic link")
 
-    def _read_disk_unlocked(self) -> TaskDagState:
+    def _read_disk_unlocked(self) -> tuple[TaskDagState, tuple[int, int] | None]:
+        """Read and parse the task board on disk, returning ``(state, file_stamp)`` without publishing."""
         if self.path is None:
             with self._mem_lock:
-                return self._state.clone()
+                return self._state.clone(), None
         self._check_not_symlink()
         try:
             raw_text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            self._stamp = None
-            return TaskDagState()
+            return TaskDagState(), None
         except UnicodeDecodeError as exc:
             raise TaskStoreCorruptError(f"task board file is not valid UTF-8: {exc}") from exc
         except OSError as exc:
             raise ToolError(f"cannot read task board: {exc}") from exc
+        stamp = self._file_stamp()
         if not raw_text.strip():
-            self._stamp = self._file_stamp()
-            return TaskDagState()
+            return TaskDagState(), stamp
         try:
             payload = json.loads(raw_text)
             state = TaskDagState.from_json(payload)
         except (ValueError, TypeError) as exc:
             raise TaskStoreCorruptError(f"task board file is corrupt: {exc}") from exc
-        self._stamp = self._file_stamp()
-        return state
+        return state, stamp
+
+    def _publish_state_unlocked(self, state: TaskDagState, stamp: tuple[int, int] | None) -> None:
+        """Publish cached state and its matching disk stamp atomically when no clear is pending."""
+        with self._mem_lock:
+            if not self._pending_disk_clear:
+                self._state = state
+                self._stamp = stamp
 
     def _write_disk_unlocked(
         self,
@@ -607,20 +613,23 @@ class TaskDagStore:
         *,
         cleared_epoch: int | None = None,
     ) -> None:
+        stamp: tuple[int, int] | None = None
         if self.path is not None:
             from utils.file_utils import atomic_write_json
 
             self._check_not_symlink()
             self.path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(self.path, state.to_json(), ensure_ascii=False, indent=2)
-            self._stamp = self._file_stamp()
+            stamp = self._file_stamp()
         with self._mem_lock:
             if cleared_epoch is not None:
                 if self._clear_epoch == cleared_epoch:
                     self._pending_disk_clear = False
                     self._state = state
+                    self._stamp = stamp
             elif not self._pending_disk_clear:
                 self._state = state
+                self._stamp = stamp
 
     def _flush_pending_clear_unlocked(self, *, expected_epoch: int | None = None) -> TaskDagState | None:
         """Apply any pending private-board clear to disk before reading or mutating.
@@ -638,7 +647,7 @@ class TaskDagStore:
             cleared_epoch = self._clear_epoch
             mem_highest = self._state.highest_id
         try:
-            existing = self._read_disk_unlocked()
+            existing, _stamp = self._read_disk_unlocked()
             highest = max(existing.highest_id, mem_highest)
         except (TaskStoreCorruptError, ToolError):
             highest = mem_highest
@@ -660,11 +669,12 @@ class TaskDagStore:
                 with self._mem_lock:
                     if self._pending_disk_clear:
                         continue
-                state = self._read_disk_unlocked()
+                state, stamp = self._read_disk_unlocked()
                 with self._mem_lock:
                     if self._pending_disk_clear:
                         continue
                     self._state = state
+                    self._stamp = stamp
                 return state
 
     def load(self) -> None:
@@ -677,6 +687,7 @@ class TaskDagStore:
             logger.warning("task board %s could not be loaded (%s); starting empty", self.path, exc)
             with self._mem_lock:
                 self._state = TaskDagState()
+                self._stamp = None
 
     def reload(self) -> None:
         """Reload the latest task board state from disk (safe on missing or corrupt files)."""
@@ -688,6 +699,7 @@ class TaskDagStore:
             return False
         with self._mem_lock:
             needs_clear = self._pending_disk_clear
+            known_stamp = self._stamp
         if needs_clear:
             try:
                 with self._locked(exclusive=True):
@@ -703,7 +715,7 @@ class TaskDagStore:
                 )
             return False
         current_stamp = self._file_stamp()
-        if current_stamp == self._stamp:
+        if current_stamp == known_stamp:
             return False
         self.load()
         return True
@@ -738,7 +750,7 @@ class TaskDagStore:
                 cleared_epoch = self._clear_epoch
                 mem_highest = self._state.highest_id
             try:
-                existing = self._read_disk_unlocked()
+                existing, _stamp = self._read_disk_unlocked()
                 highest = max(existing.highest_id, mem_highest)
             except (TaskStoreCorruptError, ToolError):
                 highest = mem_highest
@@ -808,7 +820,11 @@ class TaskDagStore:
                     if self._clear_epoch != expected_clear_epoch:
                         raise ToolAborted()
             flushed = self._flush_pending_clear_unlocked()
-            state = flushed if flushed is not None else self._read_disk_unlocked()
+            if flushed is not None:
+                state = flushed
+            else:
+                state, read_stamp = self._read_disk_unlocked()
+                self._publish_state_unlocked(state, read_stamp)
             if len(state.tasks) >= TASK_DAG_MAX_TASKS:
                 raise ToolError(
                     f"task board already has {len(state.tasks)} tasks (limit {TASK_DAG_MAX_TASKS}); "
@@ -922,7 +938,11 @@ class TaskDagStore:
                     if self._clear_epoch != expected_clear_epoch:
                         raise ToolAborted()
             flushed = self._flush_pending_clear_unlocked()
-            state = flushed if flushed is not None else self._read_disk_unlocked()
+            if flushed is not None:
+                state = flushed
+            else:
+                state, read_stamp = self._read_disk_unlocked()
+                self._publish_state_unlocked(state, read_stamp)
             existing = state.tasks.get(tid)
             if existing is None:
                 raise ToolError(f"task #{tid} not found")
