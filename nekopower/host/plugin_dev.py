@@ -65,6 +65,8 @@ logger = logging.getLogger(__name__)
 
 PLUGIN_DEV_DIR = "plugin_dev"
 DEPENDENCIES_PENDING = "PLUGIN_PYTHON_DEPENDENCIES_PENDING"
+# A running plugin whose reload after a switch of its development mode failed, and that did not stop.
+STOP_FAILED = "PROJECT_STOP_FAILED"
 # The guides a scaffold carries (``agent_kit.py``), relative to the plugin's folder.
 KIT_GUIDES = ("AGENTS.md", ".agents/skills/neko-plugin/SKILL.md")
 # How long a call waits for the plugin server to plan or install the locked
@@ -531,8 +533,25 @@ class PluginDesk:
             decision = await self._clear_run(commission, record, project, tool="plugin_dev_mode", ahead=False)
             if not decision.allow:
                 raise RuntimeError(f"not switched (it would reload the running plugin): {decision.reason or 'declined'}")
-        await self.workbench.set_in_development(str(record.get("project_id")), on)
-        return f"Development mode of {record.get('plugin_id')} is {'on' if on else 'off'}."
+        plugin_id, mode = record.get("plugin_id"), "on" if on else "off"
+        try:
+            after = await self.workbench.set_in_development(str(record.get("project_id")), on)
+        except WorkbenchError as exc:
+            if exc.code != STOP_FAILED:
+                raise
+            # Neither reloaded nor stopped: the workbench put the record back to what runs.
+            raise RuntimeError(
+                f"development mode of {plugin_id} was not switched: reloading the running plugin failed and it "
+                "could not be stopped, so it runs as before with development mode as it was. Tell the user; fix "
+                "its code, plugin_check, then try the switch again."
+            ) from None
+        if record.get("running") and isinstance(after, dict) and after.get("running") is False:
+            # The switch reloaded it, the reload failed (its code does not load), and it was stopped.
+            return (
+                f"Development mode of {plugin_id} is {mode}, but reloading it failed (its code does not load) and "
+                "it was stopped. Fix its code, plugin_check, then plugin_run to start it."
+            )
+        return f"Development mode of {plugin_id} is {mode}."
 
     # -- running ------------------------------------------------------------
 

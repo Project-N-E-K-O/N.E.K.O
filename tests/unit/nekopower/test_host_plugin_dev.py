@@ -683,3 +683,36 @@ async def test_switching_to_the_mode_a_running_plugin_has_asks_nothing_ahead(set
         workdir=str(setup.mine), ahead=True,
     )
     assert setup.asker.asked == []
+
+
+async def test_a_switch_whose_reload_fails_says_the_plugin_was_stopped_and_one_that_cannot_stop_says_so(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    setup.asker.answer = "session"
+    record = setup.bench.records[0]
+
+    async def reload_fails(project_id: str, on: bool) -> dict[str, Any]:
+        # The workbench (#4289): the reload failed, the plugin was stopped, the state saved.
+        record.update(in_development=on, running=False)
+        return dict(record)
+
+    setup.bench.set_in_development = reload_fails  # type: ignore[method-assign]
+    said = await _do(setup, "plugin_dev_mode", plugin_id="weather_now", on=True)
+    assert "reloading it failed" in said and "plugin_run to start it" in said
+
+    record.update(running=True, in_development=True)
+
+    async def cannot_stop(project_id: str, on: bool) -> dict[str, Any]:
+        raise WorkbenchError("did not stop", code="PROJECT_STOP_FAILED", status=409)
+
+    setup.bench.set_in_development = cannot_stop  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="was not switched: reloading the running plugin failed and it could not be stopped"):
+        await _do(setup, "plugin_dev_mode", plugin_id="weather_now", on=False)
+    # A plugin that reloads fine is just switched.
+    record.update(running=True, in_development=False)
+
+    async def reloads(project_id: str, on: bool) -> dict[str, Any]:
+        record.update(in_development=on)
+        return dict(record)
+
+    setup.bench.set_in_development = reloads  # type: ignore[method-assign]
+    assert await _do(setup, "plugin_dev_mode", plugin_id="weather_now", on=True) == "Development mode of weather_now is on."
