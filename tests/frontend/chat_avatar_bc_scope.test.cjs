@@ -1648,3 +1648,59 @@ test('an old crop measurement cannot settle a newer popup capture', async () => 
     assert.equal(follower.dataUrl(),portraitA);
     assert.deepEqual(follower.writes,[]);
 });
+
+for (const route of ['/chat', '/chat_full']) {
+    for (const outcome of ['missing after rollback', 'retained after rollback', 'C commits', 'Pet moved']) {
+        test(route + ' requests only a missing exact portrait after rollback: ' + outcome, async () => {
+            windows.length = 0; queue.length = 0;
+            const rosterC = hold();
+            const owner = fixture('/', 'live2d');
+            const follower = fixture(route, 'live2d', {
+                onCharacterRead: async read => {
+                    if (read !== 2) return;
+                    await rosterC.promise;
+                    if (outcome !== 'C commits') throw new Error('C roster failed');
+                },
+            });
+            await switchFollower(follower, 'B', 'A', 11);
+            const scope = {name: 'B', revision: 11, modelKey: follower.modelKey};
+            assert.deepEqual(committedRevisions(follower), [11]);
+            assert.deepEqual(follower.pageConfigReads, ['B']);
+            assert.deepEqual(scopedRequests(route, 'B').map(item => ({...item.avatar_scope})), [scope]);
+            await flush(); // Pet hasn't committed B yet.
+            assert.equal(follower.dataUrl(), '');
+
+            ownerCompletes(owner, 'B', 11, 'live2d');
+            const delayed = queue.find(item => item.action === 'avatar_updated');
+            assert.ok(delayed, 'real owner relay generated a valid B response');
+            if (outcome === 'retained after rollback') await flush();
+            await queueSwitch(follower, 'C', 'B', 12);
+            await settleSwitch();
+            assert.equal(follower.window.lanlan_config.switch_revision, 12);
+            await flush(); // The exact B response now arrives with C/12 under way.
+            assert.equal(follower.dataUrl(), '', 'never show or retag B during the newer attempt');
+            if (outcome === 'Pet moved') {
+                ownerCompletes(owner, 'C', 12, 'live2d');
+                await flush();
+            }
+            rosterC.release();
+            await settleSwitch();
+
+            const reRequests = scopedRequests(route, 'B').map(item => ({...item.avatar_scope}));
+            assert.deepEqual(reRequests, ['missing after rollback', 'Pet moved'].includes(outcome) ? [scope] : []);
+            await flush();
+            assert.deepEqual(follower.pageConfigReads, outcome === 'C commits' ? ['B', 'C'] : ['B'],
+                'an already-resolved identity never needs another named lookup');
+            assert.equal(follower.window.lanlan_config.lanlan_name, outcome === 'C commits' ? 'C' : 'B');
+            assert.equal(follower.window.lanlan_config.switch_revision, outcome === 'C commits' ? 12 : 11);
+            assert.equal(follower.window.appState._latestCatgirlSwitchRevision, 12);
+            assert.deepEqual(follower.commits, outcome === 'C commits' ? ['B', 'C'] : ['B']);
+            assert.equal(follower.effects.reconnects, outcome === 'C commits' ? 2 : 1);
+            assert.equal(follower.dataUrl(), ['missing after rollback', 'retained after rollback'].includes(outcome) ? portraitA : '');
+            assert.deepEqual(committedRevisions(follower), outcome === 'C commits' ? [11, 12] : [11]);
+            assert.deepEqual(follower.writes, []);
+            assert.deepEqual(follower.requests, []);
+            assert.equal(owner.store.has('neko_avatar:B'), false);
+        });
+    }
+}

@@ -2094,16 +2094,25 @@
         window.dispatchEvent(new CustomEvent('neko:avatar-scope-committed', { detail: { ...scope } }));
     };
 
-    mod.resumeRestoredFollowerLookup = function () {
+    mod.resumeRestoredFollowerAvatar = function () {
         const model = followerCommittedModel;
         const {lanlan_name: name, switch_revision: restoredRevision} = window.lanlan_config || {};
         const pageRevision = restoredRevision ?? 0;
         const attempt = S._switchAttemptCounter || 0;
-        const needsLookup = () => model && model === followerCommittedModel && !model.key &&
+        const isRestoredModel = () => model && model === followerCommittedModel &&
             model.name === name && model.pageRevision === pageRevision && model.type === getCurrentModelType() &&
             name === window.lanlan_config?.lanlan_name && pageRevision === (window.lanlan_config.switch_revision ?? 0) &&
             (S._switchAttemptCounter || 0) === attempt;
-        if (!isCardDropIdentityFollowerWindow() || !needsLookup()) return;
+        if (!isCardDropIdentityFollowerWindow() || !isRestoredModel()) return;
+        if (model.key) {
+            // The key can already be ready while the newer attempt discarded Pet's portrait.
+            // Retry only an existing exact scope; never turn an unstamped model into a stamped one.
+            const scope = getCommittedBroadcastAvatarScope();
+            if (scope?.revision === model.revision) {
+                window.dispatchEvent(new CustomEvent('neko:avatar-scope-restored', { detail: { ...scope } }));
+            }
+            return;
+        }
         // Any prior full-recovery callback belongs to the switch attempt before this rollback.
         model.onTypeChange = undefined;
         const refreshTypeOnly = !!model.revision || (!pageRevision && model.typeOnlyAttempt === model.attempt);
@@ -2112,7 +2121,7 @@
         const pending = model.lookup;
         const lookup = refresh();
         // A response discarded just before the rollback can still be in its final microtask.
-        return pending ? lookup.then(() => { if (needsLookup()) return refresh(); }) : lookup;
+        return pending ? lookup.then(() => { if (isRestoredModel() && !model.key) return refresh(); }) : lookup;
     };
 
     mod.getScopedOwnerPreview = function (scope) {

@@ -37,22 +37,30 @@
         });
     }
 
+    function requestScopedOwnerAvatar(scope) {
+        if (window.appChatAvatar?.hasCurrentModelAvatar?.()) return;
+        I.postYuiGuideMessageToPet('request_avatar', {
+            lanlan_name: scope.name,
+            avatar_scope: scope,
+            avatar_source: 'chat'
+        });
+    }
+
     window.addEventListener('neko:avatar-scope-committed', function (event) {
         const scope = event.detail;
         if (!scope?.name) return;
         if (I.isStandaloneChatPage()) {
-            if (window.appChatAvatar?.hasCurrentModelAvatar?.()) return;
-            I.postYuiGuideMessageToPet('request_avatar', {
-                lanlan_name: scope.name,
-                avatar_scope: scope,
-                avatar_source: 'chat'
-            });
+            requestScopedOwnerAvatar(scope);
         } else {
             // Follower-first: the original request may have arrived while Pet
             // still had the previous character. A committed same-key owner
             // can supply its already-valid portrait without another capture.
             postScopedOwnerAvatar(scope);
         }
+    });
+
+    window.addEventListener('neko:avatar-scope-restored', function (event) {
+        if (I.isStandaloneChatPage() && event.detail?.name) requestScopedOwnerAvatar(event.detail);
     });
 
     try {
