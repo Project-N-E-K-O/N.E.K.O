@@ -4557,6 +4557,7 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
     test('r4726393607 cold non-IPC Live2D follows the accepted mounted asset: ' + scenario, {timeout: 5000}, async () => {
         const h = setupReviewWindow('/'), w = h.window, c = h.context;
         const requested = deferred(), release = deferred(), domReady = [], loads = [];
+        const replacementOptions = [];
         const preferencesStarted = deferred(), releasePreferences = deferred();
         const old = '/static/mao_pro/old.model3.json';
         const desired = scenario === 'same asset' ? old : '/static/mao_pro/new.model3.json';
@@ -4584,8 +4585,7 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
                 const url = typeof input === 'string' ? input : input.url;
                 loads.push(url);
                 if (url === desired && desired !== old) {
-                    assert.equal(options.preservePreviousUntilLoaded, true, 'reuse the manager’s guarded replacement');
-                    assert.equal(options.skipCloseWindows, true, 'replacing a stale asset must not close existing dialogs');
+                    replacementOptions.push([options?.preservePreviousUntilLoaded, options?.skipCloseWindows]);
                     if (scenario === 'replacement asset fails') throw new Error('fixture replacement asset 503');
                 }
                 this._lastLoadedModelPath = url;
@@ -4634,6 +4634,8 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
             }
         }
         for(let turn=0;turn<8;turn++) await new Promise(setImmediate);
+        assert.deepEqual(replacementOptions, loads.includes(desired) && desired !== old ? [[true, true]] : [],
+            'a replacement keeps the old model and dialogs until its asset loads, even on rejection');
         if (scenario === 'newer committed role' || scenario === 'newer role during preferences') {
             assert.equal(w.lanlan_config.lanlan_name,'B');
             assert.equal(w.live2dManager.currentModel.url,other,'stale A bootstrap cannot touch the newer mounted B');
@@ -5129,9 +5131,22 @@ for (const terminal of ['rollback', 'watchdog', 'commit', ...(stage === 'cold wa
         leave(false);
         assert.equal(listening('neko-character-switch-settled'), 0, 'teardown retires suspended work');
     }
+    let watchdogModel;
     if (terminal === 'watchdog') {
         clock += 42000;
         await advanceModelBootTimer(h, 45000);
+        for (let i = 0; i < 8; i++) await settlements();
+        assert.equal(w.appState.isSwitchingCatgirl, false, 'the watchdog settles while C still has no response');
+        assert.equal(w.lanlan_config.lanlan_name, 'A');
+        watchdogModel = w.mmdManager?.currentModel;
+        assert.equal(watchdogModel?.url, accepted, 'the watchdog alone restores the accepted A asset');
+        assert.deepEqual(started.loads, postLoad ? alreadyLoaded : [...alreadyLoaded, accepted]);
+        if (postLoad) {
+            assert.equal(watchdogModel, originalMesh);
+            assert.equal(canvas.style.visibility, 'visible');
+            assert.deepEqual(appearance, [0.8]);
+            assert.deepEqual(animations, [idle, 'play']);
+        }
     }
     cReply.resolve();
     for (let i = 0; i < 8; i++) await settlements();
@@ -5147,6 +5162,7 @@ for (const terminal of ['rollback', 'watchdog', 'commit', ...(stage === 'cold wa
     assert.deepEqual(started.loads, [...alreadyLoaded, ...remainingLoads],
         'resume accepted A after failed/expired C, but never reload an already mounted startup mesh');
     assert.equal(w.mmdManager?.currentModel?.url ?? null, tookOver ? newer : retiredBeforeManager ? null : accepted);
+    if (watchdogModel) assert.equal(w.mmdManager.currentModel, watchdogModel, 'the late C reply cannot replace the restored mesh');
     if (preManager) {
         assert.equal(moduleWaits, retiredBeforeManager || tookOver ? 1 : 2,
             'only a roll back may start the original boot again');
@@ -5276,8 +5292,17 @@ for (const terminal of ['rollback', 'commit', 'watchdog', 'pagehide']) {
         assert.deepEqual(started.loads, [], 'do not compete with C even past the deadline');
         if (terminal === 'pagehide') {
             const leave = persisted => w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), {persisted}));
+            const listening = () => h.listeners.get('neko-character-switch-settled') || [];
+            const [resume] = listening();
+            assert.equal(listening().length, 1, 'startup still owns a settlement wait while C is pending');
             leave(true);
+            await drain();
+            assert.deepEqual(listening(), [resume], 'entering BFCache retains the exact continuation');
+            assert.deepEqual(started.loads, []);
             leave(false);
+            await drain();
+            assert.equal(listening().length, 0, 'actual teardown cancels the continuation before C settles');
+            assert.deepEqual(started.loads, []);
         }
         let recoveredByWatchdog;
         if (terminal === 'watchdog') {
