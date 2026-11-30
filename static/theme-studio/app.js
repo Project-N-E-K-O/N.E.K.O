@@ -6081,6 +6081,8 @@ var scheduleState = {
   windows: [],
   now: null,
   loaded: false,
+  readGeneration: 0,
+  saving: false,
   /** Slots recorded in the schedule whose theme no longer exists in the library (backend get_schedule's stale). */
   stale: [],
   /** If any weekend slot has a theme, "use a different set on weekends" is on. */
@@ -6428,21 +6430,30 @@ function renderSchedule() {
   if (saveBtn) saveBtn.disabled = !!state.busy || !scheduleState.loaded;
 }
 
+function updateScheduleFromResult(result) {
+  if (result && result.schedule) scheduleState.schedule = result.schedule;
+  if (result && Array.isArray(result.zones) && result.zones.length) scheduleState.zones = result.zones;
+  if (result && Array.isArray(result.windows)) scheduleState.windows = result.windows;
+  scheduleState.now = (result && result.now) || null;
+  scheduleState.stale = result && Array.isArray(result.stale) ? result.stale : [];
+  scheduleState.weekendEnabled = scheduleWeekendHasValues(result && result.schedule);
+  scheduleState.loaded = true;
+}
+
 /** Load the schedule. If the theme list is empty, fetch the library too (the dropdowns need options). */
 async function refreshSchedule() {
+  if (scheduleState.saving) return null;
+  var generation = ++scheduleState.readGeneration;
   try {
     if (!libraryState.items.length) await refreshLibrary();
+    if (generation !== scheduleState.readGeneration) return null;
     var result = await callPlugin('get_schedule', {});
-    if (result && result.schedule) scheduleState.schedule = result.schedule;
-    if (result && result.zones instanceof Array && result.zones.length) scheduleState.zones = result.zones;
-    if (result && result.windows instanceof Array) scheduleState.windows = result.windows;
-    scheduleState.now = (result && result.now) || null;
-    scheduleState.stale = (result && result.stale instanceof Array) ? result.stale : [];
-    scheduleState.weekendEnabled = scheduleWeekendHasValues(result && result.schedule);
-    scheduleState.loaded = true;
+    if (generation !== scheduleState.readGeneration) return null;
+    updateScheduleFromResult(result);
     renderSchedule();
     return scheduleState.schedule;
   } catch (error) {
+    if (generation !== scheduleState.readGeneration) return null;
     scheduleState.loaded = false;
     // Not knowing what is stored, a save would overwrite it with the empty card: disable it.
     var failedSave = $('btn-schedule-save');
@@ -6472,6 +6483,9 @@ async function saveSchedule() {
   var enabledBox = $('schedule-enabled');
   var wanted = !!(enabledBox && enabledBox.checked);
   var sentSnapshot = scheduleControlSnapshot();
+  // Background reads issued before the save must not replace its response or clear the controls.
+  scheduleState.saving = true;
+  scheduleState.readGeneration += 1;
   setBusy(true, tsT('library.schedule.saving', '正在保存自动换主题…'));
   try {
     var result = await callPlugin('save_schedule', {
@@ -6479,9 +6493,7 @@ async function saveSchedule() {
       zones: zones,
       weekend_zones: weekend
     });
-    if (result && result.schedule) scheduleState.schedule = result.schedule;
-    if (result && result.now) scheduleState.now = result.now;
-    scheduleState.weekendEnabled = scheduleWeekendHasValues(result && result.schedule);
+    updateScheduleFromResult(result);
     // Saved = the sent choices are what is on disk; clear dirty for those only, so choices
     // made while the request was in flight survive (see clearScheduleDirty).
     clearScheduleDirty(sentSnapshot);
@@ -6502,14 +6514,17 @@ async function saveSchedule() {
       showToast(tsT('library.schedule.savedDisabled', '已保存（自动换主题已关闭）'), 'ok');
       setStatus(tsT('library.schedule.savedDisabledStatus', '自动换主题已关闭'), 'ok');
     } else {
-      showToast(tsT('library.schedule.savedNoTheme', '已保存；这个时段还没选主题'), 'ok');
-      setStatus(tsT('library.schedule.savedStatus', '自动换主题已保存'), 'ok');
+      var savedStatus = tsT('library.schedule.savedStatus', '自动换主题已保存');
+      var picked = scheduleState.now && scheduleState.now.theme_id;
+      showToast(picked ? savedStatus : tsT('library.schedule.savedNoTheme', '已保存；这个时段还没选主题'), 'ok');
+      setStatus(savedStatus, 'ok');
     }
   } catch (error) {
     showNotice('error', tsT('library.schedule.saveFailedNotice', '保存自动换主题失败：{{error}}', { error: pluginErrorMessage(error) }));
     showToast(tsT('library.save.failed', '保存失败'), 'error');
     setStatus(tsT('library.schedule.saveFailedStatus', '保存自动换主题失败'), 'error');
   } finally {
+    scheduleState.saving = false;
     setBusy(false);
   }
 }
@@ -6542,6 +6557,8 @@ var externalSyncState = {
   materialsDeferred: false, // last read-back skipped materials because of material drafts
   lastCheckAt: 0
 };
+var paletteReadGeneration = 0;
+var paletteReadPending = false;
 
 /** FNV-1a 32-bit: synchronous, no randomness, only used to tell whether content changed. */
 function hashText(text) {
@@ -6640,14 +6657,17 @@ function noteExternalSyncFailure() {
 
 /** Poll once: follow the disk and bring the panel in line. Failures accumulate; notify once after 3 in a row. */
 async function checkExternalChange() {
-  if (externalSyncState.inFlight) return false;
+  if (externalSyncState.inFlight || paletteReadPending) return false;
+  var generation = paletteReadGeneration;
   externalSyncState.inFlight = true;
   externalSyncState.lastCheckAt = Date.now();
   try {
     var response = await fetchWithTimeout(API_BASE + '/theme.json?_=' + Date.now(),
       { cache: 'no-store', credentials: 'same-origin' }, EXTERNAL_SYNC_TIMEOUT_MS);
+    if (generation !== paletteReadGeneration) return false;
     if (!response.ok) { noteExternalSyncFailure(); return false; }
     var raw = await response.json();
+    if (generation !== paletteReadGeneration) return false;
     externalSyncState.failures = 0;
     externalSyncState.warned = false;
     var signature = paletteSignature(raw);
@@ -6668,8 +6688,10 @@ async function checkExternalChange() {
       return false;
     }
     externalSyncState.pending = null;
-    var palette = await reloadPalette({ silent: true, keepMaterialDrafts: true });
-    if (!palette) return false;
+    var readback = reloadPalette({ silent: true, keepMaterialDrafts: true });
+    generation = paletteReadGeneration;
+    var palette = await readback;
+    if (!palette || generation !== paletteReadGeneration) return false;
     if (externalSyncState.materialsDeferred) {
       // Material drafts appeared during read-back: keep them, do not advance the baseline, notify once as "unapplied edits".
       if (externalSyncState.pending !== signature) {
@@ -6691,7 +6713,7 @@ async function checkExternalChange() {
     refreshHealth({});
     return true;
   } catch (error) {
-    noteExternalSyncFailure();
+    if (generation === paletteReadGeneration) noteExternalSyncFailure();
     return false;
   } finally {
     externalSyncState.inFlight = false;
@@ -6764,9 +6786,12 @@ async function reloadPalette(options) {
       materialsDirty: materialsDirtyCount() > 0
     };
   }
+  var generation = ++paletteReadGeneration;
+  paletteReadPending = true;
   setLoading(true);
   try {
     var palette = await callPlugin('get_theme', {});
+    if (generation !== paletteReadGeneration) return null;
     // External-sync path: the user may have edited materials while get_theme was pending
     // (the progress bar does not block editing). Do not overwrite the material drafts with
     // disk values or advance the signature baseline; retry on the next poll.
@@ -6896,6 +6921,7 @@ async function reloadPalette(options) {
     }
     return palette;
   } catch (error) {
+    if (generation !== paletteReadGeneration) return null;
     if (!silent) {
       showNotice('error', tsT('sync.loadFailedNotice',
         '读取失败：{{error}}\n（后端主题服务可能没响应；面板仍可编辑，点击「应用」会重试。）',
@@ -6907,7 +6933,10 @@ async function reloadPalette(options) {
     syncAll();
     return null;
   } finally {
-    setLoading(false);
+    if (generation === paletteReadGeneration) {
+      paletteReadPending = false;
+      setLoading(false);
+    }
   }
 }
 

@@ -1723,6 +1723,114 @@ test('loader refreshes cached material pointer-follow and delay on host light/da
   assert.equal(scheduledTimers.length, 0);
 });
 
+test('an older palette response cannot replace a theme switch readback or later drafts', async () => {
+  const original = {
+    name: 'Original',
+    enabled: true,
+    vars: { '--nts-accent': '#112233' },
+    dark_vars: {},
+    materials: makeBaseMaterials(22, {}),
+  };
+  const switched = {
+    ...original,
+    name: 'Switched',
+    vars: { '--nts-accent': '#334455' },
+    materials: makeBaseMaterials(37, {}),
+  };
+  const harness = createStudioHarness(original.materials);
+  mountPanelDomStubs(harness);
+  await harness.bootMaterials();
+  const { NekoMaterials, __ntsPanel: panel } = harness.window;
+  let finishOld;
+  const delayed = new Promise((resolve) => { finishOld = resolve; });
+  let reads = 0;
+  harness.setFetchHandler(async (url) => {
+    let result = {};
+    if (String(url).endsWith('/run/get_theme')) {
+      reads += 1;
+      if (reads === 1) {
+        await delayed;
+        result = original;
+      } else {
+        result = switched;
+      }
+    } else if (String(url).endsWith('/run/apply_saved_theme')) {
+      result = { theme: { name: switched.name }, material_applied: true };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, result: structuredClone(result) }; } };
+  });
+
+  const oldRead = panel.reloadPalette({});
+  try {
+    await panel.applyLibraryItem({ id: 'switched', name: switched.name });
+    assert.equal(reads, 2);
+    assert.equal(panel.state.palette.name, switched.name);
+    assert.equal(NekoMaterials.snapshot().global.blur, 37);
+    panel.markEdited('--nts-accent', '#abcdef');
+  } finally {
+    finishOld();
+  }
+
+  assert.equal(await oldRead, null);
+  assert.equal(panel.state.palette.name, switched.name);
+  assert.equal(harness.themeNameInput.value, switched.name);
+  assert.equal(NekoMaterials.snapshot().global.blur, 37);
+  assert.equal(panel.externalSyncState.lastSignature, panel.paletteSignature(switched));
+  assert.equal(panel.state.edited.light['--nts-accent'], '#abcdef');
+});
+
+test('a superseded read failure keeps the newer read loading and reports no error', async () => {
+  const harness = createStudioHarness(makeBaseMaterials(22, {}));
+  mountPanelDomStubs(harness);
+  const panel = harness.window.__ntsPanel;
+  const requests = [];
+  harness.setFetchHandler((url) => {
+    if (String(url).endsWith('/run/get_theme')) {
+      return new Promise((resolve, reject) => { requests.push({ resolve, reject }); });
+    }
+    return Promise.resolve({ ok: true, status: 200, async json() { return { ok: true, result: {} }; } });
+  });
+  const oldRead = panel.reloadPalette({});
+  const latestRead = panel.reloadPalette({});
+  requests[0].reject(new Error('Old response failed'));
+  assert.equal(await oldRead, null);
+  assert.equal(harness.document.body.classList.contains('is-loading'), true);
+  assert.doesNotMatch(harness.document.getElementById('notice-text').textContent, /Old response failed/);
+
+  const latest = { name: 'Latest', enabled: true, vars: {}, dark_vars: {} };
+  requests[1].resolve({ ok: true, status: 200, async json() { return { ok: true, result: latest }; } });
+  assert.equal((await latestRead).name, latest.name);
+  assert.equal(panel.state.palette.name, latest.name);
+  assert.equal(harness.document.body.classList.contains('is-loading'), false);
+});
+
+test('a late external probe cannot start a readback after a manual reload', async () => {
+  const harness = createStudioHarness(makeBaseMaterials(22, {}));
+  mountPanelDomStubs(harness);
+  const panel = harness.window.__ntsPanel;
+  let finishProbe;
+  const pendingProbe = new Promise((resolve) => { finishProbe = resolve; });
+  let reads = 0;
+  const latest = { name: 'Latest', enabled: true, vars: { '--nts-accent': '#334455' }, dark_vars: {} };
+  harness.setFetchHandler(async (url) => {
+    if (String(url).includes('/theme.json?')) {
+      await pendingProbe;
+      return { ok: true, status: 200, async json() { return { ...latest, name: 'Old' }; } };
+    }
+    if (String(url).endsWith('/run/get_theme')) reads += 1;
+    return { ok: true, status: 200, async json() { return { ok: true, result: latest }; } };
+  });
+  const probe = panel.checkExternalChange();
+  try {
+    assert.equal((await panel.reloadPalette({})).name, latest.name);
+  } finally {
+    finishProbe();
+  }
+  assert.equal(await probe, false);
+  assert.equal(reads, 1);
+  assert.equal(panel.externalSyncState.lastSignature, panel.paletteSignature(latest));
+});
+
 test('reloadPalette with preserveInFlight keeps only post-click edits, resets undo/invalid state, and wholesale discardEdits overwrites cleanly', async () => {
   const initialMaterials = makeBaseMaterials(22, {});
   initialMaterials.global.opacity = 0.8;
@@ -2063,6 +2171,71 @@ test('schedule preview only promises a switch when the selected theme is availab
   panel.libraryState.items = [{ id: 'available', name: 'Amber' }];
   panel.scheduleState.now.theme_id = 'available';
   panel.renderSchedule();
+  assert.match(now.textContent, /到点会切到「Amber」/);
+});
+
+test('saving a schedule uses the returned slot and stale list despite an older refresh', async () => {
+  const harness = createStudioHarness(makeBaseMaterials(22, {}));
+  mountPanelDomStubs(harness);
+  const panel = harness.window.__ntsPanel;
+  const now = harness.createNode('div');
+  now.id = 'schedule-now';
+  const enabled = harness.createNode('input');
+  enabled.id = 'schedule-enabled';
+  enabled.type = 'checkbox';
+  const rows = harness.createNode('div');
+  rows.id = 'schedule-rows';
+  rows.querySelectorAll = () => harness.findDescendants(rows, (node) => node.classList.contains('schedule-select'));
+  harness.document.querySelectorAll = rows.querySelectorAll;
+
+  const oldSchedule = { enabled: false, zones: {}, weekend_zones: {} };
+  const oldSlots = {
+    schedule: oldSchedule,
+    now: { day_kind: 'weekday', hour: 13, zone: 'day', theme_id: 'amber-dusk' },
+    stale: [{ day_kind: 'weekday', zone: 'day', theme_id: 'amber-dusk' }],
+  };
+  panel.scheduleState.schedule = oldSchedule;
+  panel.scheduleState.stale = oldSlots.stale;
+  panel.scheduleState.loaded = true;
+  panel.libraryState.items = [{ id: 'amber-dusk', name: 'Amber' }];
+  panel.renderSchedule();
+  enabled.checked = true;
+  rows.querySelectorAll().find((node) => node.getAttribute('data-zone') === 'day').value = 'amber-dusk';
+
+  let finishRefresh;
+  const oldRefresh = new Promise((resolve) => { finishRefresh = resolve; });
+  let sentSchedule;
+  harness.setFetchHandler(async (url, options) => {
+    let result = {};
+    if (String(url).endsWith('/run/get_schedule')) {
+      await oldRefresh;
+      result = oldSlots;
+    } else if (String(url).endsWith('/run/save_schedule')) {
+      sentSchedule = JSON.parse(options.body);
+      result = {
+        schedule: { enabled: true, zones: { day: 'amber-dusk' }, weekend_zones: {} },
+        now: oldSlots.now,
+        stale: [],
+        applied: { action: 'applied', theme_id: 'amber-dusk', theme: { name: 'Amber' } },
+      };
+    } else if (String(url).endsWith('/run/get_theme')) {
+      result = { name: 'Amber', enabled: true, vars: {}, dark_vars: {} };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, result }; } };
+  });
+
+  const refreshing = panel.refreshSchedule();
+  try {
+    await panel.saveSchedule();
+    assert.equal(sentSchedule.enabled, true);
+    assert.equal(sentSchedule.zones.day, 'amber-dusk');
+    assert.match(now.textContent, /到点会切到「Amber」/);
+  } finally {
+    finishRefresh();
+  }
+  assert.equal(await refreshing, null);
+  assert.equal(panel.scheduleState.schedule.enabled, true);
+  assert.equal(panel.scheduleState.stale.length, 0);
   assert.match(now.textContent, /到点会切到「Amber」/);
 });
 

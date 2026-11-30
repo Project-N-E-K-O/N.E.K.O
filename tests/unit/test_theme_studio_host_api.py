@@ -456,6 +456,50 @@ async def test_save_schedule_preserves_weekend_table_when_prior_config_cannot_be
     assert saved["zones"]["night"] == "amber-dusk"
     assert saved["weekend_zones"]["day"] == "amber-dusk-material"
     assert saved["weekend_zones"]["night"] == "deleted-weekend-theme"
+    assert result.value["stale"] == [{"day_kind": "weekend", "zone": "night", "theme_id": "deleted-weekend-theme"}]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("day", "enabled", "weekend_zones", "expected"),
+    [
+        (30, True, {"day": "amber-dusk-material"}, "amber-dusk"),
+        (28, True, {"day": "amber-dusk-material"}, "amber-dusk-material"),
+        (28, True, {}, "amber-dusk"),
+        (28, True, {"night": "amber-dusk-material"}, ""),
+        (28, False, {"day": "amber-dusk-material"}, "amber-dusk-material"),
+    ],
+)
+async def test_save_and_get_schedule_share_current_slot(tmp_path, day, enabled, weekend_zones, expected):
+    from datetime import datetime
+    from unittest.mock import Mock
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "data")
+    studio._ensure_dirs()
+    stamp = datetime(2026, 11, day, 13)
+    studio._now = Mock(return_value=stamp)
+    saved = await studio.save_schedule(enabled=enabled, zones={"day": "amber-dusk"}, weekend_zones=weekend_zones)
+
+    assert saved.ok, saved.error
+    studio._now.assert_called_once_with()
+    slot = saved.value["now"]
+    assert slot == {
+        "zone": "day",
+        "hour": 13,
+        "day_kind": "weekend" if day == 28 else "weekday",
+        "weekend": day == 28,
+        "theme_id": expected,
+    }
+    applied = saved.value["applied"]
+    if enabled and expected:
+        assert (applied["action"], applied["theme_id"]) == ("applied", expected)
+    elif enabled:
+        assert applied["action"] == "unset"
+    else:
+        assert applied is None
+    loaded = await studio.get_schedule()
+    assert loaded.ok, loaded.error
+    assert loaded.value["now"] == slot
 
 
 @pytest.mark.unit

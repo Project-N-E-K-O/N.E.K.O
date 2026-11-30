@@ -3352,6 +3352,29 @@ class ThemeStudioService(NekoPluginBase):
         table = schedule.get(self._schedule_zone_field(schedule, day_kind))
         return table if isinstance(table, dict) else {}
 
+    def _schedule_slot_context(self, schedule: dict[str, Any], stamp: datetime) -> dict[str, Any]:
+        """Select the current slot from the saved schedule, including missing theme IDs."""
+        day_kind = _day_kind_for(stamp.weekday())
+        zone = _zone_for_hour(stamp.hour)
+        return {
+            "zone": zone,
+            "hour": stamp.hour,
+            "day_kind": day_kind,
+            "weekend": day_kind == "weekend",
+            "theme_id": str(self._schedule_zone_map(schedule, day_kind).get(zone) or ""),
+        }
+
+    @staticmethod
+    def _schedule_stale_slots(dropped: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "day_kind": "weekend" if item["field"] == "weekend_zones" else "weekday",
+                "zone": item["zone"],
+                "theme_id": item["theme_id"],
+            }
+            for item in dropped
+        ]
+
     def _now(self) -> datetime:
         """Current time. Unit tests override this to pin the zone -- otherwise a
         test run crossing midnight or a zone boundary (weekday/weekend) would
@@ -3371,7 +3394,7 @@ class ThemeStudioService(NekoPluginBase):
             == self._schedule_zone_field(schedule, day_kind)
         )
 
-    def _schedule_tick(self, *, force: bool = False) -> dict[str, Any]:
+    def _schedule_tick(self, *, force: bool = False, stamp: datetime | None = None) -> dict[str, Any]:
         """Check once which theme the current zone should use and switch if needed. **Never raises.**
 
         Switching a theme = rewriting theme.json; the loader picks it up by
@@ -3388,10 +3411,9 @@ class ThemeStudioService(NekoPluginBase):
             return {"action": "error", "error": _msg("theme.schedule.readFailed", error=exc)}
         if not schedule.get("enabled"):
             return {"action": "disabled"}
-        stamp = self._now()
-        day_kind = _day_kind_for(stamp.weekday())
-        zone = _zone_for_hour(stamp.hour)
-        theme_id = str(self._schedule_zone_map(schedule, day_kind).get(zone) or "")
+        stamp = stamp if stamp is not None else self._now()
+        slot = self._schedule_slot_context(schedule, stamp)
+        day_kind, zone, theme_id = slot["day_kind"], slot["zone"], slot["theme_id"]
         if not theme_id:
             return {"action": "unset", "zone": zone, "day_kind": day_kind}
         occurrence = _zone_occurrence_date(stamp, zone)
@@ -4500,39 +4522,20 @@ class ThemeStudioService(NekoPluginBase):
             schedule = self._read_schedule(drop_missing=False, dropped=dropped)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("library.schedule.readFailed", error=exc)))
-        stamp = self._now()
-        day_kind = _day_kind_for(stamp.weekday())
-        zone = _zone_for_hour(stamp.hour)
         # Select from the same saved slots as the worker before clearing stale options for the editor.
-        theme_id = self._schedule_zone_map(schedule, day_kind).get(zone, "")
+        now = self._schedule_slot_context(schedule, self._now())
         for item in dropped:
             schedule[item["field"]][item["zone"]] = ""
-        stale = [
-            {
-                "day_kind": "weekend" if item.get("field") == "weekend_zones" else "weekday",
-                "zone": item.get("zone"),
-                "theme_id": item.get("theme_id"),
-            }
-            for item in dropped
-        ]
         return Ok(
             {
                 "schedule": schedule,
-                "stale": stale,
+                "stale": self._schedule_stale_slots(dropped),
                 "zones": list(SCHEDULE_ZONES),
                 "day_kinds": list(SCHEDULE_DAY_KINDS),
                 # The panel renders boundary text like "morning 06:00–10:00"; the backend holds the only copy of the
                 # boundaries, so hand them over rather than have the frontend rewrite them (a third copy, bound to drift).
                 "windows": _schedule_windows(),
-                # The panel shows "weekday or weekend now, which zone, which theme applies"; hand over the decision
-                # rather than have the frontend recompute the boundaries (a third implementation).
-                "now": {
-                    "zone": zone,
-                    "hour": stamp.hour,
-                    "day_kind": day_kind,
-                    "weekend": day_kind == "weekend",
-                    "theme_id": theme_id,
-                },
+                "now": now,
                 "last": getattr(self, "_schedule_last_result", None) or None,
             }
         )
@@ -4566,20 +4569,28 @@ class ThemeStudioService(NekoPluginBase):
         }
         if weekend_zones is not None:
             raw["weekend_zones"] = weekend_zones if isinstance(weekend_zones, dict) else {}
-        schedule, errors = self._normalize_schedule(raw, strict=True)
-        if errors:
-            return Err(
-                SdkError(_msg("library.schedule.notSaved", errors="；".join(errors)))
-            )
-        try:
-            with _WRITE_LOCK:
+        dropped: list[dict[str, Any]] = []
+        with _WRITE_LOCK:
+            try:
+                schedule, errors = self._normalize_schedule(raw, strict=True)
+                if errors:
+                    return Err(SdkError(_msg("library.schedule.notSaved", errors="；".join(errors))))
                 if weekend_zones is None:
                     # Older panels omit the weekend table. Preserve it under the same lock as
                     # the save, including references that can recover if a theme is restored.
-                    schedule["weekend_zones"] = self._read_schedule(drop_missing=False, strict=True)["weekend_zones"]
+                    previous = self._read_schedule(drop_missing=False, strict=True, dropped=dropped)
+                    schedule["weekend_zones"] = previous["weekend_zones"]
+                    dropped = [item for item in dropped if item["field"] == "weekend_zones"]
                 self._save_schedule_unlocked(schedule)
-        except Exception as exc:  # noqa: BLE001
-            return Err(SdkError(_msg("library.schedule.saveFailed", error=exc)))
+            except Exception as exc:  # noqa: BLE001
+                return Err(SdkError(_msg("library.schedule.saveFailed", error=exc)))
+
+            # Apply the slot from this save before another request can replace the schedule.
+            # Use one timestamp for the forced tick and the panel response at a slot boundary.
+            stamp = self._now()
+            applied = self._schedule_tick(force=True, stamp=stamp) if schedule["enabled"] else None
+            if applied and applied.get("action") == "applied":
+                self._schedule_last_result = applied
         self._log(
             "info",
             "自动换主题排程已保存：enabled="
@@ -4589,23 +4600,13 @@ class ThemeStudioService(NekoPluginBase):
             + " weekend_zones="
             + json.dumps(schedule.get("weekend_zones") or {}, ensure_ascii=False),
         )
-        # Apply once immediately after saving, otherwise after ticking "enable" the user would see no change until
-        # the next zone boundary and assume it did not work. force=True: not suppressed by the last_zone stamp.
-        applied = None
-        if schedule["enabled"]:
-            applied = self._schedule_tick(force=True)
-            if applied.get("action") == "applied":
-                self._schedule_last_result = applied
         return Ok(
             {
                 "saved": True,
                 "schedule": schedule,
+                "stale": self._schedule_stale_slots(dropped),
                 "windows": _schedule_windows(),
-                "now": {
-                    "zone": _zone_for_hour(datetime.now().hour),
-                    "hour": datetime.now().hour,
-                    "day_kind": _day_kind_for(datetime.now().weekday()),
-                },
+                "now": self._schedule_slot_context(schedule, stamp),
                 "applied": applied,
             }
         )
