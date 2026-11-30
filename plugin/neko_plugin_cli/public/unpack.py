@@ -97,15 +97,16 @@ class PackageUnpacker:
                 package_id=package_id,
                 on_conflict=on_conflict,
             )
-            created_dirs = [
-                target
-                for target in (
-                    *folder_mapping.values(),
-                    *((profile_dir,) if profile_dir is not None else ()),
-                )
-                if not target.exists()
+            candidate_targets = [
+                *folder_mapping.values(),
+                *((profile_dir,) if profile_dir is not None else ()),
             ]
+            owned_dirs: list[Path] = []
             try:
+                for target in candidate_targets:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.mkdir(parents=False, exist_ok=False)
+                    owned_dirs.append(target)
                 self.extract_plugins(archive, folder_mapping)
                 profile_dir = self.extract_profiles(
                     archive,
@@ -115,7 +116,7 @@ class PackageUnpacker:
                     preflighted_target=profile_dir,
                 )
             except BaseException:
-                for target in created_dirs:
+                for target in owned_dirs:
                     shutil.rmtree(target, ignore_errors=True)
                 raise
 

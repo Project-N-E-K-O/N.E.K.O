@@ -139,9 +139,9 @@ class MessagePlaneRpcServer:
         if lock is None or windows is None:
             return True
         limit = max(1, int(getattr(self, "_max_rps", MESSAGE_PLANE_RPC_MAX_RPS)))
-        now = time.monotonic()
-        cutoff = now - 1.0
         with lock:
+            now = time.monotonic()
+            cutoff = now - 1.0
             dq = windows.get(caller_id)
             if dq is None:
                 if len(windows) >= 2048:

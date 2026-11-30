@@ -19,15 +19,16 @@ plugin reads via ``await ctx.bus.conversations.get(since_ts=...)`` — so nothin
 has to be installed to check what a plugin gets and whether the timestamps hold::
 
     uv run python scripts/plugin_conversation_probe.py --token <TOKEN>  # live query
-    uv run python scripts/plugin_conversation_probe.py --follow         # live tail
+    uv run python scripts/plugin_conversation_probe.py --follow --token <TOKEN>  # live tail
     uv run python scripts/plugin_conversation_probe.py --self-test      # offline self-check
 
 Each line: local time | turn_type | role | channel | content.
 
 Live RPC requires an authenticated ``_auth`` token (``--token`` or
-``NEKO_MESSAGE_PLANE_RPC_TOKEN``); the host's in-memory HMAC secret is not
-exposed to external CLI processes, so use ``--self-test`` for unauthenticated
-offline verification.
+``NEKO_MESSAGE_PLANE_RPC_TOKEN``) issued for a trusted host/plugin context;
+the host's in-memory HMAC secret is not exposed to external CLI processes.
+For unauthenticated standalone verification without a host token, use
+``--self-test``.
 
 Endpoint resolution: ``--rpc`` > ``NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT`` >
 ``tcp://127.0.0.1:38865``; when that is dead it scans 38860-38890 and says so.
@@ -95,8 +96,8 @@ def _connect(endpoint: str) -> zmq.Socket:
     return sock
 
 
-def _scan_endpoints(ctx: zmq.Context, *, auth_token: str | None = None) -> str | None:
-    """Look for a live plugin server in the usual port range."""
+def _scan_endpoints(ctx: zmq.Context) -> str | None:
+    """Look for a candidate message-plane server in the usual port range without sending credentials."""
     for port in range(38860, 38891):
         endpoint = f"tcp://127.0.0.1:{port}"
         sock = ctx.socket(zmq.DEALER)
@@ -104,12 +105,17 @@ def _scan_endpoints(ctx: zmq.Context, *, auth_token: str | None = None) -> str |
         try:
             sock.connect(endpoint)
             req: dict = {"v": 1, "op": "ping", "req_id": "scan", "args": {}}
-            if auth_token:
-                req["_auth"] = auth_token
             sock.send_json(req)
             if sock.poll(150, zmq.POLLIN):
-                sock.recv()
-                return endpoint
+                raw = sock.recv()
+                msg = json.loads(raw.decode("utf-8"))
+                if (
+                    isinstance(msg, dict)
+                    and msg.get("v") == 1
+                    and msg.get("req_id") == "scan"
+                    and isinstance(msg.get("ok"), bool)
+                ):
+                    return endpoint
         except Exception:
             pass
         finally:
@@ -194,14 +200,16 @@ def main() -> int:
         except Exception as exc:
             print(f"[probe] {endpoint} 连不上（{exc}）")
             sock.close(linger=0)
-            found = _scan_endpoints(ctx, auth_token=auth_token)
+            found = _scan_endpoints(ctx)
             if not found:
                 print("[probe] 38860-38890 里也没有活的插件服务器 —— 先启动宿主。")
                 return 2
-            print(f"[probe] 换用扫描到的端点: {found}")
-            endpoint = found
-            sock = _connect(endpoint)
-            resp = _query(sock, "ping", {}, "ping-1", timeout_ms=1500, auth_token=auth_token)
+            print(
+                f"[probe] 扫描到候选端点: {found}。\n"
+                "[probe] 为防止向未确认端点的端口泄露凭据，不会自动发送 --token；"
+                f"确认可信后请显式使用 --rpc {found} 重新运行。"
+            )
+            return 2
 
         if not resp.get("ok"):
             err = resp.get("error")
@@ -209,9 +217,10 @@ def main() -> int:
             if code == "UNAUTHORIZED":
                 print(
                     f"[probe] {endpoint} 拒绝了未认证或无效的 RPC 请求（UNAUTHORIZED）。\n"
-                    "[probe] 宿主消息平面已启用按进程 HMAC 鉴权，外部脚本默认拿不到运行中宿主的密钥；\n"
-                    "[probe] 如需联机探针请通过 --token 或 NEKO_MESSAGE_PLANE_RPC_TOKEN 传入令牌，"
-                    "离线链路验证请运行 --self-test。"
+                    "[probe] 宿主消息平面已启用按进程内存 HMAC 鉴权且不向外部 CLI 导出密钥，"
+                    "独立 CLI 默认无法联机查询运行中的宿主。\n"
+                    "[probe] 仅在受信任宿主/插件/测试环境中已显式获得令牌时可用 --token 或 "
+                    "NEKO_MESSAGE_PLANE_RPC_TOKEN；离线自检请使用 --self-test。"
                 )
             else:
                 print(f"[probe] {endpoint} 有响应但不是插件服务器: {resp}")

@@ -1447,3 +1447,37 @@ def test_unpack_package_rolls_back_created_plugin_dir_on_mid_extract_failure(
         )
     assert not (plugins_root / "demo_plugin").exists()
     assert not (profiles_root / "demo_plugin").exists()
+
+
+def test_unpack_package_rollback_never_deletes_concurrently_created_target_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.public.unpack import PackageUnpacker
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "race.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    real_plan = PackageUnpacker.plan_plugin_targets
+    sentinel = plugins_root / "demo_plugin" / "concurrent_owner.txt"
+
+    def _plan_with_concurrent_race(self, plugin_folders, root, *, on_conflict):
+        mapping = real_plan(self, plugin_folders, root, on_conflict=on_conflict)
+        # Simulate another installer creating the directory after preflight and before mkdir claim.
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_text("do not delete", encoding="utf-8")
+        return mapping
+
+    monkeypatch.setattr(PackageUnpacker, "plan_plugin_targets", _plan_with_concurrent_race)
+
+    with pytest.raises(FileExistsError):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+        )
+    assert sentinel.exists()
+    assert sentinel.read_text(encoding="utf-8") == "do not delete"

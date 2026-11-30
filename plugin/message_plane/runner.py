@@ -252,11 +252,6 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         except Exception:
             pass
         try:
-            if rpc_srv is not None:
-                rpc_srv.close()
-        except Exception:
-            pass
-        try:
             if ingest_srv is not None:
                 ingest_srv.close()
         except Exception:
@@ -269,6 +264,11 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         try:
             if rpc_thread is not None and rpc_thread.is_alive():
                 rpc_thread.join(timeout=1.0)
+        except Exception:
+            pass
+        try:
+            if rpc_srv is not None:
+                rpc_srv.close()
         except Exception:
             pass
         try:

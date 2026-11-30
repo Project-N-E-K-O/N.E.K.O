@@ -78,6 +78,9 @@ _UPLINK_PACK_OPTIONS = (
     | ormsgpack.OPT_SERIALIZE_NUMPY
     | ormsgpack.OPT_SERIALIZE_PYDANTIC
 )
+# Downlink preserves legacy tuple-as-list ergonomics (e.g., TRIGGER args) without
+# changing the stricter uplink tuple rejection contract.
+_DOWNLINK_PACK_OPTIONS = _UPLINK_PACK_OPTIONS & ~ormsgpack.OPT_PASSTHROUGH_TUPLE
 
 # Unpacking must include OPT_NON_STR_KEYS for symmetry with packing.
 #
@@ -183,7 +186,11 @@ def _derive_downlink_curve_keys(token: str) -> tuple[bytes, bytes, bytes, bytes]
 def _encode_downlink(token: str, channel: str, payload: Any) -> bytes:
     if not token or channel not in _DOWNLINK_CHANNELS or not isinstance(payload, dict):
         raise TypeError("invalid downlink message")
-    return pack_rpc_payload([token, channel, payload])
+    return ormsgpack.packb(
+        [token, channel, payload],
+        default=_normalize_uplink_extension,
+        option=_DOWNLINK_PACK_OPTIONS,
+    )
 
 
 def _decode_downlink(raw: bytes, *, expected_token: str) -> Tuple[str, dict]:

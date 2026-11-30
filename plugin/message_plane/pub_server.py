@@ -27,13 +27,18 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+_PUB_QUEUE_MAXSIZE = 2048
+
+
 @dataclass
 class MessagePlanePubServer:
     endpoint: str
+    max_queue_size: int = _PUB_QUEUE_MAXSIZE
 
     def __post_init__(self) -> None:
         self._ctx = zmq.Context.instance()
-        self._queue: queue.Queue[Optional[tuple[bytes, bytes]]] = queue.Queue()
+        qsize = max(1, int(self.max_queue_size))
+        self._queue: queue.Queue[Optional[tuple[bytes, bytes]]] = queue.Queue(maxsize=qsize)
         self._state_lock = threading.Lock()
         self._closed = False
         self._sock: Optional[zmq.Socket] = None
@@ -79,16 +84,27 @@ class MessagePlanePubServer:
         if not ready.wait(timeout=5.0):
             with self._state_lock:
                 self._closed = True
-                self._queue.put(None)
+                self._enqueue_stop_sentinel_locked()
             self._thread.join(timeout=1.0)
             raise RuntimeError(f"Timed out binding pub server: {self.endpoint}")
         if bind_errors:
             with self._state_lock:
                 self._closed = True
-                self._queue.put(None)
+                self._enqueue_stop_sentinel_locked()
             self._thread.join(timeout=1.0)
             raise bind_errors[0]
         logger.info("pub server bound: {}", self.endpoint)
+
+    def _enqueue_stop_sentinel_locked(self) -> None:
+        while True:
+            try:
+                self._queue.put_nowait(None)
+                return
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    return
 
     def publish(self, topic: str, event: Dict[str, Any]) -> None:
         """Enqueue an encoded topic/payload pair for the dedicated PUB thread."""
@@ -104,7 +120,19 @@ class MessagePlanePubServer:
         with self._state_lock:
             if self._closed or self._sock is None:
                 raise RuntimeError("Socket is not bound")
-            self._queue.put((t, body))
+            dropped = False
+            while True:
+                try:
+                    self._queue.put_nowait((t, body))
+                    break
+                except queue.Full:
+                    try:
+                        self._queue.get_nowait()
+                        dropped = True
+                    except queue.Empty:
+                        break
+            if dropped:
+                logger.warning("pub server queue full; dropped oldest queued event")
 
     def close(self) -> None:
         """Stop the dedicated PUB thread and close the bound socket."""
@@ -112,7 +140,7 @@ class MessagePlanePubServer:
             if self._closed:
                 return
             self._closed = True
-            self._queue.put(None)
+            self._enqueue_stop_sentinel_locked()
         thread = self._thread
         if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
             thread.join(timeout=2.0)

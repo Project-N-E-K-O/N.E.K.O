@@ -1415,3 +1415,31 @@ def test_host_transport_init_failure_stops_zap_thread_and_cleans_up(
     assert failed_host._zap_thread is not None
     assert not failed_host._zap_thread.is_alive()
     assert failed_host._ctx.termed is True
+
+
+@pytest.mark.plugin_unit
+def test_downlink_encode_accepts_trigger_tuples_while_uplink_rejects_them() -> None:
+    tuple_cmd = {
+        "type": "TRIGGER",
+        "entry_id": "demo",
+        "args": {"position": (10, 20), "items": [(1, 2), [3, 4]]},
+    }
+    list_cmd = {
+        "type": "TRIGGER",
+        "entry_id": "demo",
+        "args": {"position": [10, 20], "items": [[1, 2], [3, 4]]},
+    }
+
+    raw_tuple = zmq_transport._encode_downlink("host-token", zmq_transport.CH_CMD, tuple_cmd)
+    raw_list = zmq_transport._encode_downlink("host-token", zmq_transport.CH_CMD, list_cmd)
+
+    assert raw_tuple == raw_list
+    chan, decoded = zmq_transport._decode_downlink(raw_tuple, expected_token="host-token")
+    assert chan == zmq_transport.CH_CMD
+    assert decoded["args"] == {"position": [10, 20], "items": [[1, 2], [3, 4]]}
+
+    # Uplink tuple rejection contract remains intact.
+    with pytest.raises(TypeError, match="tuple"):
+        zmq_transport.pack_rpc_payload({"position": (10, 20)})
+    with pytest.raises(TypeError, match="MessagePack-serializable"):
+        zmq_transport._encode_uplink("host-token", zmq_transport.CH_STS, {"position": (10, 20)})

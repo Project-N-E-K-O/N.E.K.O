@@ -110,7 +110,7 @@ def handle_uri(uri: str) -> int:
     params: dict[str, str] = {}
     for key, values in raw_query.items():
         if len(values) != 1 or _has_control_chars(key) or _has_control_chars(values[0]):
-            logger.error("Invalid or repeated query parameter in neko:// URI: {}", key)
+            logger.error("Invalid or repeated query parameter in neko:// URI: {!r}", key)
             return 1
         params[key] = values[0]
 

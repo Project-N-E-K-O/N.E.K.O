@@ -598,3 +598,24 @@ def test_confirm_install_linux_zenity_uses_no_markup_and_displays_mode(monkeypat
     assert "--no-markup" in cmd
     text_arg = next(arg for arg in cmd if arg.startswith("--text="))
     assert "override_builtin" in text_arg
+
+
+def test_invalid_query_key_with_encoded_newline_is_repr_escaped_in_logs(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    captured_errors: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "logger",
+        SimpleNamespace(
+            info=lambda *_a, **_kw: None,
+            warning=lambda *_a, **_kw: None,
+            error=lambda msg, *args: captured_errors.append((msg, args)),
+        ),
+    )
+
+    assert market_protocol_handler.handle_uri("neko://open?bad%0AFORGED=x") == 1
+    assert captured_errors
+    rendered = [msg.format(*args) if args else msg for msg, args in captured_errors]
+    assert all("\n" not in line and "\r" not in line for line in rendered)
+    assert any("bad\\nFORGED" in line for line in rendered)

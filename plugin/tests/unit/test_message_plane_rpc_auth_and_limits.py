@@ -156,6 +156,12 @@ def test_rpc_server_per_plugin_rate_limit_isolates_callers() -> None:
 
 
 def _close_rpc_client(client: MessagePlaneRpcClient) -> None:
+    close_fn = getattr(client, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
     for attr, closer in (("sock", "close"), ("ctx", "term")):
         target = getattr(getattr(client, "_tls", None), attr, None)
         if target is not None:
@@ -586,12 +592,32 @@ async def test_shared_async_rpc_client_demuxes_out_of_order_and_batch_responses(
         )
         assert len(batch_resps) == 2
         assert all(r is not None and r["ok"] is True for r in batch_resps)
+        assert isinstance(batch_resps[0]["result"].get("items"), list)
+        assert "topics" not in batch_resps[0]["result"]
+        assert isinstance(batch_resps[1]["result"].get("topics"), list)
+        assert "items" not in batch_resps[1]["result"]
 
         sdk_resps = await asyncio.gather(
             sdk_client.request(op="bus.list_topics", args={"store": "messages"}, timeout=2.0),
             sdk_client.request(op="bus.query", args={"store": "messages", "topic": "all", "limit": 5}, timeout=2.0),
         )
         assert all(r is not None and r["ok"] is True for r in sdk_resps)
+        assert isinstance(sdk_resps[0]["result"].get("topics"), list)
+        assert "items" not in sdk_resps[0]["result"]
+        assert isinstance(sdk_resps[1]["result"].get("items"), list)
+        assert "topics" not in sdk_resps[1]["result"]
+
+        sdk_batch = await sdk_client.batch_request(
+            [
+                {"op": "bus.query", "args": {"store": "messages", "topic": "all", "limit": 5}},
+                {"op": "bus.list_topics", "args": {"store": "messages"}},
+            ],
+            timeout=2.0,
+        )
+        assert len(sdk_batch) == 2
+        assert all(r is not None and r["ok"] is True for r in sdk_batch)
+        assert isinstance(sdk_batch[0]["result"].get("items"), list)
+        assert isinstance(sdk_batch[1]["result"].get("topics"), list)
     finally:
         release_slow.set()
         _close_rpc_client(client)
@@ -740,3 +766,256 @@ def test_verify_rpc_token_rejects_non_ascii_middle_without_raising() -> None:
     })
     assert resp["ok"] is False
     assert resp["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.asyncio
+async def test_shared_async_rpc_client_isolates_multiple_event_loops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from plugin.sdk.shared.transport.message_plane import MessagePlaneRpcClient as SdkRpcClient
+
+    ep = f"tcp://127.0.0.1:{_free_tcp_port()}"
+    registry = build_default_store_registry(maxlen=32, frames_maxlen=4)
+    msg_store = registry.get("messages")
+    assert msg_store is not None
+    msg_store.publish("all", {"message_id": "m1", "plugin_id": "alpha", "content": "hello"})
+
+    slow_entered = threading.Event()
+    release_slow = threading.Event()
+    real_query = msg_store.query
+
+    def _query_blocking(*args, **kwargs):
+        if kwargs.get("source") == "loop1-slow":
+            slow_entered.set()
+            assert release_slow.wait(timeout=4.0)
+        return real_query(*args, **kwargs)
+
+    monkeypatch.setattr(msg_store, "query", _query_blocking)
+    server = MessagePlaneRpcServer(
+        endpoint=ep,
+        stores=registry,
+        auth_secret="multi-loop-secret",
+        max_workers=4,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    tok = rpc_auth.mint_rpc_token("alpha", secret="multi-loop-secret")
+    core_client = MessagePlaneRpcClient(plugin_id="alpha", endpoint=ep, auth_token=tok)
+    sdk_client = SdkRpcClient(plugin_id="alpha", endpoint=ep, auth_token=tok)
+    try:
+        for label, cli, call_fn in (
+            ("core", core_client, core_client.request_async),
+            ("sdk", sdk_client, sdk_client.request),
+        ):
+            slow_entered.clear()
+            release_slow.clear()
+            slow_task = asyncio.create_task(
+                call_fn(
+                    op="bus.query",
+                    args={"store": "messages", "topic": "all", "source": "loop1-slow", "limit": 5},
+                    timeout=4.0,
+                )
+            )
+            deadline = asyncio.get_running_loop().time() + 3.0
+            while not slow_entered.is_set():
+                if slow_task.done():
+                    raise AssertionError(f"{label} slow_task exited early: {slow_task.result()!r}")
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise AssertionError(f"{label} timed out waiting for slow query")
+                await asyncio.sleep(0.01)
+
+            other_results: list[dict | None] = []
+            other_errors: list[BaseException] = []
+
+            def _run_on_second_loop() -> None:
+                try:
+                    other_results.append(
+                        asyncio.run(
+                            call_fn(op="bus.list_topics", args={"store": "messages"}, timeout=2.0)
+                        )
+                    )
+                except BaseException as exc:
+                    other_errors.append(exc)
+
+            t2 = threading.Thread(target=_run_on_second_loop)
+            t2.start()
+            t2.join(timeout=4.0)
+            assert other_errors == []
+            assert len(other_results) == 1 and other_results[0] is not None and other_results[0]["ok"] is True
+            assert not slow_task.done()
+
+            release_slow.set()
+            slow_resp = await slow_task
+            assert slow_resp is not None and slow_resp["ok"] is True
+            assert isinstance(slow_resp["result"].get("items"), list)
+    finally:
+        release_slow.set()
+        _close_rpc_client(core_client)
+        _close_rpc_client(sdk_client)  # type: ignore[arg-type]
+        server.stop()
+        thread.join(timeout=2.0)
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_async_rpc_client_and_sdk_bound_send_lock_and_send_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import ormsgpack
+    from plugin.message_plane.protocol import ok_response
+    from plugin.sdk.shared.transport.message_plane import MessagePlaneRpcClient as SdkRpcClient
+
+    class _BackpressuredSock:
+        def __init__(self) -> None:
+            self.replies: asyncio.Queue[bytes] = asyncio.Queue()
+
+        async def send(self, data: bytes, **_kwargs: object) -> None:
+            req = ormsgpack.unpackb(data)
+            if (req.get("args") or {}).get("stall"):
+                await asyncio.sleep(0.35)
+                return
+            await self.replies.put(ormsgpack.packb(ok_response(req["req_id"], {"items": []})))
+
+        async def recv(self, **_kwargs: object) -> bytes:
+            return await self.replies.get()
+
+    for cls, method_name, batch_name in (
+        (MessagePlaneRpcClient, "request_async", "batch_request_async"),
+        (SdkRpcClient, "request", "batch_request"),
+    ):
+        cli = cls(plugin_id="bp", endpoint="tcp://127.0.0.1:1")
+        sock = _BackpressuredSock()
+
+        async def _fake_get_sock(_sock=sock):
+            return _sock
+
+        monkeypatch.setattr(cli, "_get_async_sock", _fake_get_sock)
+        t0 = time.monotonic()
+        stalled = await getattr(cli, method_name)(op="bus.query", args={"stall": True}, timeout=0.05)
+        elapsed = time.monotonic() - t0
+        assert stalled is None
+        assert elapsed < 0.2
+
+        t1 = time.monotonic()
+        batch_res = await getattr(cli, batch_name)(
+            [
+                {"op": "bus.query", "args": {"stall": False}},
+                {"op": "bus.query", "args": {"stall": True}},
+            ],
+            timeout=0.06,
+        )
+        batch_elapsed = time.monotonic() - t1
+        assert batch_elapsed < 0.25
+        assert batch_res[0] is not None and batch_res[0]["ok"] is True
+        assert batch_res[1] is None
+
+
+def test_pub_server_bounded_queue_never_blocks_publish_or_close() -> None:
+    from plugin.message_plane.pub_server import MessagePlanePubServer
+
+    pub_ep = f"tcp://127.0.0.1:{_free_tcp_port()}"
+    pub_srv = MessagePlanePubServer(endpoint=pub_ep, max_queue_size=2)
+    t0 = time.monotonic()
+    try:
+        for idx in range(64):
+            pub_srv.publish("events.burst", {"seq": idx, "payload": {"n": idx}})
+    finally:
+        pub_srv.close()
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_runner_cleanup_embedded_joins_rpc_thread_before_closing_rpc_server() -> None:
+    from plugin.message_plane.runner import PythonMessagePlaneRunner
+
+    calls: list[str] = []
+
+    class _NamedStopClose:
+        def __init__(self, prefix: str) -> None:
+            self._prefix = prefix
+
+        def stop(self) -> None:
+            calls.append(f"{self._prefix}.stop")
+
+        def close(self) -> None:
+            calls.append(f"{self._prefix}.close")
+
+    class _NamedThread:
+        def __init__(self, prefix: str) -> None:
+            self._prefix = prefix
+
+        def is_alive(self) -> bool:
+            return True
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+            calls.append(f"{self._prefix}.join")
+
+    runner = PythonMessagePlaneRunner.__new__(PythonMessagePlaneRunner)
+    runner._cleanup_embedded(
+        rpc_srv=_NamedStopClose("rpc_srv"),
+        ingest_srv=_NamedStopClose("ingest_srv"),
+        pub_srv=_NamedStopClose("pub_srv"),
+        ingest_thread=_NamedThread("ingest_thread"),  # type: ignore[arg-type]
+        rpc_thread=_NamedThread("rpc_thread"),  # type: ignore[arg-type]
+    )
+    assert calls.index("rpc_srv.stop") < calls.index("rpc_thread.join")
+    assert calls.index("rpc_thread.join") < calls.index("rpc_srv.close")
+
+
+def test_conversation_probe_scan_never_transmits_auth_token(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import importlib
+    import sys
+
+    probe = importlib.import_module("scripts.plugin_conversation_probe")
+    sent_payloads: list[tuple[str, dict[str, object]]] = []
+
+    class _FakeSock:
+        def __init__(self) -> None:
+            self.endpoint = ""
+            self.linger = 0
+
+        def connect(self, endpoint: str) -> None:
+            self.endpoint = endpoint
+
+        def send_json(self, req: dict[str, object]) -> None:
+            sent_payloads.append((self.endpoint, dict(req)))
+
+        def poll(self, _timeout_ms: int, _flags: int = 0) -> int:
+            return 1 if self.endpoint.endswith(":38861") else 0
+
+        def recv(self) -> bytes:
+            return json.dumps({"v": 1, "req_id": "scan", "ok": False, "error": {"code": "UNAUTHORIZED"}}).encode()
+
+        def close(self, linger: int = 0) -> None:
+            del linger
+
+    class _FakeCtx:
+        def socket(self, _sock_type: int) -> _FakeSock:
+            return _FakeSock()
+
+    fake_ctx = _FakeCtx()
+    assert probe._scan_endpoints(fake_ctx) == "tcp://127.0.0.1:38861"
+    assert sent_payloads
+    assert all("_auth" not in req for _, req in sent_payloads)
+
+    sent_payloads.clear()
+    monkeypatch.setattr(probe.zmq.Context, "instance", staticmethod(lambda: fake_ctx))
+    monkeypatch.setattr(
+        probe,
+        "_query",
+        lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("explicit rpc unreachable")),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["plugin_conversation_probe.py", "--rpc", "tcp://127.0.0.1:39999", "--token", "secret-tok-123"],
+    )
+    assert probe.main() == 2
+    assert all(req.get("_auth") != "secret-tok-123" for _, req in sent_payloads)
+    out = capsys.readouterr().out
+    assert "38861" in out
