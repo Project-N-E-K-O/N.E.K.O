@@ -19,6 +19,7 @@ function probe(locale: keyof typeof allPluginConsentMessages) {
 
 test('the first screen carries no consent words', async ({ page }) => {
   await stubCorePluginManagerApis(page)
+  const locales = ['en-US', 'zh-CN'] as const
   const scripts: Response[] = []
   page.on('response', (response) => {
     if (response.url().startsWith(PREVIEW_ORIGIN) && response.request().resourceType() === 'script')
@@ -30,7 +31,7 @@ test('the first screen carries no consent words', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Privacy', exact: true })).toBeVisible()
   const bodies = await Promise.all(scripts.map((response) => response.text()))
   // The page shows English; zh-CN is the fallback that always ships.
-  for (const locale of ['en-US', 'zh-CN'] as const) {
+  for (const locale of locales) {
     const sentence = probe(locale)
     expect(sentence.length, locale).toBeGreaterThan(20)
     const carriers = scripts.filter((_, index) => bodies[index]!.includes(sentence))
@@ -47,9 +48,13 @@ test('the first screen carries no consent words', async ({ page }) => {
   await expect(
     page.getByRole('heading', { level: 1, name: allPluginConsentMessages['en-US'].privacy.title })
   ).toBeVisible()
-  const later = await Promise.all(scripts.slice(before).map((response) => response.text()))
-  for (const locale of ['en-US', 'zh-CN'] as const)
-    expect(later.filter((body) => body.includes(probe(locale))), locale).toHaveLength(1)
+  // The English heading can render while the fallback bundle is still in flight.
+  await expect.poll(async () => {
+    const later = await Promise.all(scripts.slice(before).map((response) => response.text()))
+    return Object.fromEntries(locales.map((locale) => [
+      locale, later.filter((body) => body.includes(probe(locale))).length,
+    ]))
+  }).toEqual({ 'en-US': 1, 'zh-CN': 1 })
 })
 
 async function openPrivacyPage(page: Page, locale: string) {
