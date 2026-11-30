@@ -503,3 +503,59 @@ def test_bus_unsubscribe_enforces_from_plugin_across_all_buses(
     removed = svc.unsubscribe(from_plugin="victim", bus=bus_name, sub_id=sub_id)
     assert removed["ok"] is True
     assert sub_id not in isolated_state.get_bus_subscriptions(bus_name)
+
+
+@pytest.mark.plugin_unit
+def test_state_bus_delete_checks_ownership_atomically_without_poisoning_tombstones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.state import GlobalState
+    from plugin.server.application.bus import mutation_service as mutation_module
+    from plugin.server.domain.errors import ServerDomainError
+
+    isolated_state = GlobalState()
+    monkeypatch.setattr(mutation_module, "state", isolated_state)
+    svc = mutation_module.BusMutationService()
+
+    # Mixed ownership records sharing the same ID must be rejected without
+    # modifying the store or poisoning tombstones for subsequent writes.
+    isolated_state.append_message_record({"message_id": "shared-m", "plugin_id": "caller", "content": "a"})
+    isolated_state.append_message_record({"message_id": "shared-m", "plugin_id": "victim", "content": "b"})
+    isolated_state.append_event_record({"event_id": "shared-e", "plugin_id": "caller", "type": "custom"})
+    isolated_state.append_event_record({"event_id": "shared-e", "plugin_id": "victim", "type": "custom"})
+    isolated_state.append_lifecycle_record({"lifecycle_id": "shared-l", "plugin_id": "caller", "type": "start"})
+    isolated_state.append_lifecycle_record({"lifecycle_id": "shared-l", "plugin_id": "victim", "type": "start"})
+
+    with pytest.raises(ServerDomainError) as msg_err:
+        svc.delete_message("shared-m", from_plugin="caller")
+    assert msg_err.value.code == "PERMISSION_DENIED"
+    assert len(isolated_state.list_message_records()) == 2
+    assert "shared-m" not in isolated_state._deleted_message_ids
+
+    with pytest.raises(ServerDomainError) as ev_err:
+        svc.delete_event("shared-e", from_plugin="caller")
+    assert ev_err.value.code == "PERMISSION_DENIED"
+    assert len(isolated_state.list_event_records()) == 2
+    assert "shared-e" not in isolated_state._deleted_event_ids
+
+    with pytest.raises(ServerDomainError) as lc_err:
+        svc.delete_lifecycle("shared-l", from_plugin="caller")
+    assert lc_err.value.code == "PERMISSION_DENIED"
+    assert len(isolated_state.list_lifecycle_records()) == 2
+    assert "shared-l" not in isolated_state._deleted_lifecycle_ids
+
+    # Subsequent legitimate appends with the same IDs must not be silently dropped.
+    isolated_state.append_message_record({"message_id": "shared-m", "plugin_id": "victim", "content": "c"})
+    isolated_state.append_event_record({"event_id": "shared-e", "plugin_id": "victim", "type": "custom2"})
+    isolated_state.append_lifecycle_record({"lifecycle_id": "shared-l", "plugin_id": "victim", "type": "stop"})
+    assert len(isolated_state.list_message_records()) == 3
+    assert len(isolated_state.list_event_records()) == 3
+    assert len(isolated_state.list_lifecycle_records()) == 3
+
+    # Non-existent ID with from_plugin must return False without recording a tombstone.
+    assert svc.delete_message("missing-m", from_plugin="caller") is False
+    assert "missing-m" not in isolated_state._deleted_message_ids
+    assert svc.delete_event("missing-e", from_plugin="caller") is False
+    assert "missing-e" not in isolated_state._deleted_event_ids
+    assert svc.delete_lifecycle("missing-l", from_plugin="caller") is False
+    assert "missing-l" not in isolated_state._deleted_lifecycle_ids

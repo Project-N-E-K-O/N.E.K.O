@@ -5,9 +5,11 @@ import base64
 import hashlib
 import hmac
 import json
+import multiprocessing
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -34,11 +36,6 @@ def _forge_token(run_id: str, secret: str, perm: str = "read") -> str:
 
 
 def test_run_token_secret_generates_strong_random_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    initial = settings_module.RUN_TOKEN_SECRET
-    assert isinstance(initial, str)
-    assert len(initial) >= 32
-    assert initial != "dev-insecure-run-token-secret"
-
     monkeypatch.delenv("NEKO_RUN_TOKEN_SECRET", raising=False)
     first = settings_module._resolve_run_token_secret()
     assert isinstance(first, str)
@@ -53,6 +50,11 @@ def test_run_token_secret_generates_strong_random_default(monkeypatch: pytest.Mo
 
     monkeypatch.setenv("NEKO_RUN_TOKEN_SECRET", "explicit-test-secret-value")
     assert settings_module._resolve_run_token_secret() == "explicit-test-secret-value"
+
+
+def test_verify_run_token_rejects_non_ascii_without_unicode_encode_error() -> None:
+    with pytest.raises(ValueError, match="invalid token"):
+        tokens_module.verify_run_token("中文.abc")
 
 
 def test_verify_run_token_rejects_legacy_hardcoded_secret(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,7 +84,13 @@ def test_tokens_module_reads_settings_dynamically_and_registers_fork_hook() -> N
 
 
 @pytest.mark.skipif(not _HAS_FORK, reason="POSIX fork required")
-def test_forked_child_cannot_forge_parent_run_token() -> None:
+def test_forked_child_cannot_forge_parent_run_token_from_env_or_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parent_env_secret = "parent-configured-run-token-secret-xyz"
+    monkeypatch.setenv("NEKO_RUN_TOKEN_SECRET", parent_env_secret)
+    monkeypatch.setattr(settings_module, "RUN_TOKEN_SECRET", parent_env_secret)
+
     parent_token, _ = tokens_module.issue_run_token(run_id="parent-run")
     parent_secret = settings_module.RUN_TOKEN_SECRET
 
@@ -92,9 +100,11 @@ def test_forked_child_cannot_forge_parent_run_token() -> None:
         os.close(r_fd)
         try:
             child_secret = settings_module.RUN_TOKEN_SECRET
+            env_secret = os.environ.get("NEKO_RUN_TOKEN_SECRET")
             child_token, _ = tokens_module.issue_run_token(run_id="forged-run")
             payload = json.dumps({
                 "same_secret": child_secret == parent_secret,
+                "env_secret": env_secret,
                 "child_token": child_token,
             }).encode("utf-8")
             os.write(w_fd, payload)
@@ -115,7 +125,55 @@ def test_forked_child_cannot_forge_parent_run_token() -> None:
 
     data = json.loads(b"".join(chunks).decode("utf-8"))
     assert data["same_secret"] is False
+    assert data["env_secret"] is None
+    assert os.environ.get("NEKO_RUN_TOKEN_SECRET") == parent_env_secret
     # Parent still validates its own token, and rejects the child's forged token.
     assert tokens_module.verify_run_token(parent_token)[0] == "parent-run"
+    with pytest.raises(ValueError, match="invalid token"):
+        tokens_module.verify_run_token(data["child_token"])
+
+
+def _spawned_child_probe(queue: Any) -> None:
+    import plugin.runs.tokens as child_tokens
+    import plugin.settings as child_settings
+
+    child_token, _ = child_tokens.issue_run_token(run_id="spawned-forged-run")
+    queue.put({
+        "env_secret": os.environ.get("NEKO_RUN_TOKEN_SECRET"),
+        "child_secret": child_settings.RUN_TOKEN_SECRET,
+        "child_token": child_token,
+    })
+
+
+def test_spawned_child_cannot_forge_parent_run_token_from_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.host import _CHILD_SCRUBBED_ENV_VARS, _EnvScrubbingStartable
+    from utils import process_creation
+
+    parent_env_secret = "parent-spawn-run-token-secret-xyz"
+    monkeypatch.setenv("NEKO_RUN_TOKEN_SECRET", parent_env_secret)
+    monkeypatch.setattr(settings_module, "RUN_TOKEN_SECRET", parent_env_secret)
+
+    parent_token, _ = tokens_module.issue_run_token(run_id="parent-spawn-run")
+    ctx = multiprocessing.get_context("spawn")
+    queue = ctx.Queue()
+    proc = ctx.Process(target=_spawned_child_probe, args=(queue,))
+    try:
+        process_creation.start(_EnvScrubbingStartable(proc, _CHILD_SCRUBBED_ENV_VARS))
+        data = queue.get(timeout=15.0)
+        proc.join(timeout=10.0)
+        assert proc.exitcode == 0
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=2.0)
+        queue.close()
+        queue.join_thread()
+
+    assert os.environ.get("NEKO_RUN_TOKEN_SECRET") == parent_env_secret
+    assert data["env_secret"] is None
+    assert data["child_secret"] != parent_env_secret
+    assert tokens_module.verify_run_token(parent_token)[0] == "parent-spawn-run"
     with pytest.raises(ValueError, match="invalid token"):
         tokens_module.verify_run_token(data["child_token"])

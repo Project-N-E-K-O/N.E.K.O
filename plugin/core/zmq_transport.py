@@ -489,67 +489,6 @@ class HostTransport:
         self._zap_ready = threading.Event()
         self._zap_err: list[BaseException] = []
         self._zap_thread: threading.Thread | None = None
-        if not zmq.has("curve"):
-            self._ctx.term()
-            raise RuntimeError("libzmq CurveZMQ support is required for plugin downlink")
-        self._start_downlink_zap_thread()
-
-        # Downlink: host → child (PUSH/PULL over CurveZMQ + ZAP)
-        self._dl_sock = self._ctx.socket(zmq.PUSH)
-        self._dl_sock.setsockopt(zmq.LINGER, _LINGER_MS)
-        # A small host-side pipe keeps unsent frames in the application queue,
-        # where credits, eviction and STOP-before-bulk apply. It bounds only
-        # this side: the child's PULL keeps the default RCVHWM (1000 frames),
-        # so up to that many accepted frames can still sit ahead of STOP.
-        self._dl_sock.setsockopt(zmq.SNDHWM, 8)
-        self._dl_sock.setsockopt(zmq.ZAP_DOMAIN, _DOWNLINK_ZAP_DOMAIN)
-        self._dl_sock.setsockopt(zmq.CURVE_SERVER, 1)
-        self._dl_sock.setsockopt(zmq.CURVE_SECRETKEY, self._downlink_server_secret)
-        self._dl_sock.bind("tcp://127.0.0.1:*")
-        self.downlink_endpoint: str = self._dl_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
-
-        # Uplink: child → host (PUSH/PULL)
-        self._ul_sock = self._ctx.socket(zmq.PULL)
-        self._ul_sock.setsockopt(zmq.LINGER, 0)
-        self._ul_sock.setsockopt(zmq.RCVHWM, 5000)
-        # RCVHWM above is a frame count; this is the frame size. recv() below
-        # refuses CH_MSG/CH_MSG_BATCH on this socket, but that refusal cannot
-        # bound memory on its own: libzmq has already allocated the frame by
-        # the time the channel tag can be read, so without a ceiling a plugin
-        # could aim an arbitrarily large batch at the control endpoint and the
-        # host would pay for it before rejecting it. See
-        # _control_uplink_max_bytes for where the number comes from, and the
-        # note above it for what libzmq does with a frame over it (drops the
-        # frame AND the peer, silently -- recv never raises).
-        self._ul_sock.setsockopt(zmq.MAXMSGSIZE, _control_uplink_max_bytes())
-        self._ul_sock.bind("tcp://127.0.0.1:*")
-        self.uplink_endpoint: str = self._ul_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
-
-        # Message uplink: physically separate plugin traffic from lifecycle,
-        # tool, and status responses so slow message routing cannot create
-        # head-of-line blocking on the control uplink.
-        self._msg_sock = self._ctx.socket(zmq.PULL)
-        self._msg_sock.setsockopt(zmq.LINGER, 0)
-        self._msg_sock.setsockopt(zmq.RCVHWM, 5000)
-        # RCVHWM above is a frame count; this is the frame size. See
-        # _message_uplink_max_bytes for how the bound is derived and what
-        # libzmq does with a frame that exceeds it (it drops the frame and
-        # drops the peer -- recv never raises).
-        self._msg_sock.setsockopt(zmq.MAXMSGSIZE, _message_uplink_max_bytes())
-        self._msg_sock.bind("tcp://127.0.0.1:*")
-        self.message_uplink_endpoint: str = self._msg_sock.getsockopt(
-            zmq.LAST_ENDPOINT
-        ).decode()
-
-        # Bulk image uplink: isolated from status/result/control traffic so a
-        # full media queue cannot head-of-line block the plugin control plane.
-        self._img_sock = self._ctx.socket(zmq.PULL)
-        self._img_sock.setsockopt(zmq.LINGER, 0)
-        self._img_sock.setsockopt(zmq.RCVHWM, _IMAGE_HWM)
-        self._img_sock.setsockopt(zmq.MAXMSGSIZE, _IMAGE_MAX_BYTES)
-        self._img_sock.bind("tcp://127.0.0.1:*")
-        self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
-
         self._closed = False
         self._downlink_priority = deque()
         self._downlink_bulk = deque()
@@ -557,6 +496,70 @@ class HostTransport:
         self._downlink_items = 0
         self._downlink_drain_task = None
         self._downlink_owner_loop = None
+        if not zmq.has("curve"):
+            self.close()
+            raise RuntimeError("libzmq CurveZMQ support is required for plugin downlink")
+        try:
+            self._start_downlink_zap_thread()
+
+            # Downlink: host → child (PUSH/PULL over CurveZMQ + ZAP)
+            self._dl_sock = self._ctx.socket(zmq.PUSH)
+            self._dl_sock.setsockopt(zmq.LINGER, _LINGER_MS)
+            # A small host-side pipe keeps unsent frames in the application queue,
+            # where credits, eviction and STOP-before-bulk apply. It bounds only
+            # this side: the child's PULL keeps the default RCVHWM (1000 frames),
+            # so up to that many accepted frames can still sit ahead of STOP.
+            self._dl_sock.setsockopt(zmq.SNDHWM, 8)
+            self._dl_sock.setsockopt(zmq.ZAP_DOMAIN, _DOWNLINK_ZAP_DOMAIN)
+            self._dl_sock.setsockopt(zmq.CURVE_SERVER, 1)
+            self._dl_sock.setsockopt(zmq.CURVE_SECRETKEY, self._downlink_server_secret)
+            self._dl_sock.bind("tcp://127.0.0.1:*")
+            self.downlink_endpoint: str = self._dl_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+
+            # Uplink: child → host (PUSH/PULL)
+            self._ul_sock = self._ctx.socket(zmq.PULL)
+            self._ul_sock.setsockopt(zmq.LINGER, 0)
+            self._ul_sock.setsockopt(zmq.RCVHWM, 5000)
+            # RCVHWM above is a frame count; this is the frame size. recv() below
+            # refuses CH_MSG/CH_MSG_BATCH on this socket, but that refusal cannot
+            # bound memory on its own: libzmq has already allocated the frame by
+            # the time the channel tag can be read, so without a ceiling a plugin
+            # could aim an arbitrarily large batch at the control endpoint and the
+            # host would pay for it before rejecting it. See
+            # _control_uplink_max_bytes for where the number comes from, and the
+            # note above it for what libzmq does with a frame over it (drops the
+            # frame AND the peer, silently -- recv never raises).
+            self._ul_sock.setsockopt(zmq.MAXMSGSIZE, _control_uplink_max_bytes())
+            self._ul_sock.bind("tcp://127.0.0.1:*")
+            self.uplink_endpoint: str = self._ul_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+
+            # Message uplink: physically separate plugin traffic from lifecycle,
+            # tool, and status responses so slow message routing cannot create
+            # head-of-line blocking on the control uplink.
+            self._msg_sock = self._ctx.socket(zmq.PULL)
+            self._msg_sock.setsockopt(zmq.LINGER, 0)
+            self._msg_sock.setsockopt(zmq.RCVHWM, 5000)
+            # RCVHWM above is a frame count; this is the frame size. See
+            # _message_uplink_max_bytes for how the bound is derived and what
+            # libzmq does with a frame that exceeds it (it drops the frame and
+            # drops the peer -- recv never raises).
+            self._msg_sock.setsockopt(zmq.MAXMSGSIZE, _message_uplink_max_bytes())
+            self._msg_sock.bind("tcp://127.0.0.1:*")
+            self.message_uplink_endpoint: str = self._msg_sock.getsockopt(
+                zmq.LAST_ENDPOINT
+            ).decode()
+
+            # Bulk image uplink: isolated from status/result/control traffic so a
+            # full media queue cannot head-of-line block the plugin control plane.
+            self._img_sock = self._ctx.socket(zmq.PULL)
+            self._img_sock.setsockopt(zmq.LINGER, 0)
+            self._img_sock.setsockopt(zmq.RCVHWM, _IMAGE_HWM)
+            self._img_sock.setsockopt(zmq.MAXMSGSIZE, _IMAGE_MAX_BYTES)
+            self._img_sock.bind("tcp://127.0.0.1:*")
+            self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+        except BaseException:
+            self.close()
+            raise
 
     def _start_downlink_zap_thread(self) -> None:
         stop_event = self._zap_stop

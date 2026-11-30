@@ -158,6 +158,9 @@ def inspect_rapidocr_installation(
             )
             if legacy_missing:
                 detail = "missing_model_files"
+        except _runtime.RapidOcrMissingModelFilesError as exc:
+            detail = "missing_model_files"
+            runtime_error = str(exc)
         except Exception as exc:
             detail = "broken_runtime"
             runtime_error = str(exc)

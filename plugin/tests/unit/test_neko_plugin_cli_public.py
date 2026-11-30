@@ -1388,3 +1388,62 @@ def test_unpack_package_rejects_symlink_archive_member(tmp_path: Path) -> None:
             plugins_root=tmp_path / "plugins",
             profiles_root=tmp_path / "profiles",
         )
+
+
+def test_unpack_package_rejects_symlink_before_writing_earlier_plugin_files(tmp_path: Path) -> None:
+    import stat
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "symlink-after-toml.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+    _rewrite_package_without_member(package_path, "metadata.toml")
+
+    # Ensure payload/plugins/demo_plugin/plugin.toml precedes the symlink entry.
+    info = zipfile.ZipInfo("payload/plugins/demo_plugin/zzz_escape_link")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(package_path, "a") as archive:
+        archive.writestr(info, b"/etc/passwd")
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    with pytest.raises(ValueError, match="symlink"):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+        )
+    assert not (plugins_root / "demo_plugin").exists()
+    assert not (profiles_root / "demo_plugin").exists()
+
+
+def test_unpack_package_rolls_back_created_plugin_dir_on_mid_extract_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    (plugin_dir / "extra.txt").write_text("second file", encoding="utf-8")
+    package_path = tmp_path / "mid-fail.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+
+    from plugin.neko_plugin_cli.public.unpack import PackageUnpacker
+
+    real_extract_member = PackageUnpacker.extract_member
+
+    def _fail_on_extra(self, archive, member_name, target_path, *, root=None):
+        if member_name.endswith("extra.txt"):
+            raise RuntimeError("simulated mid-extraction failure")
+        return real_extract_member(self, archive, member_name, target_path, root=root)
+
+    monkeypatch.setattr(PackageUnpacker, "extract_member", _fail_on_extra)
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+
+    with pytest.raises(RuntimeError, match="simulated mid-extraction failure"):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+        )
+    assert not (plugins_root / "demo_plugin").exists()
+    assert not (profiles_root / "demo_plugin").exists()

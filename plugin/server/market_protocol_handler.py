@@ -93,7 +93,7 @@ def handle_uri(uri: str) -> int:
     try:
         parsed = urlparse(uri)
     except ValueError as exc:
-        logger.error("Malformed protocol URI: {}", exc)
+        logger.error("Malformed protocol URI: error_type={}", type(exc).__name__)
         return 1
     safe_uri = _safe_uri_for_log(parsed)
     logger.info("Handling protocol URI: {}", safe_uri)
@@ -160,14 +160,17 @@ def _safe_uri_for_log(parsed, *, _redact_nested: bool = True) -> str:
         key_lower = key.lower()
         if key_lower in sensitive_keys:
             redacted[key] = ["<redacted>"]
-        elif _redact_nested and key_lower == "url":
-            safe_vals: list[str] = []
-            for item in value:
-                try:
-                    safe_vals.append(_safe_uri_for_log(urlparse(item), _redact_nested=False))
-                except ValueError:
-                    safe_vals.append("<redacted>")
-            redacted[key] = safe_vals
+        elif key_lower == "url":
+            if not _redact_nested:
+                redacted[key] = ["<redacted>"]
+            else:
+                safe_vals: list[str] = []
+                for item in value:
+                    try:
+                        safe_vals.append(_safe_uri_for_log(urlparse(item), _redact_nested=False))
+                    except ValueError:
+                        safe_vals.append("<redacted>")
+                redacted[key] = safe_vals
         else:
             redacted[key] = value
     return urlunparse(
@@ -192,13 +195,22 @@ def _optional_single_str(params: dict[str, Any], key: str) -> str | None:
     return cleaned or None
 
 
-def _confirm_install(*, plugin_id: str, version: str, package_url: str) -> bool:
+def _confirm_install(
+    *,
+    plugin_id: str,
+    version: str,
+    package_url: str,
+    mode: str = "install",
+) -> bool:
     """Ask the local user to confirm an external neko://install URI (fail-closed)."""
     try:
         parsed_url = urlparse(package_url)
         _ = parsed_url.port
     except ValueError as exc:
-        logger.warning("Install confirmation failed closed on malformed URL: {}", exc)
+        logger.warning(
+            "Install confirmation failed closed on malformed URL: error_type={}",
+            type(exc).__name__,
+        )
         return False
     if (
         parsed_url.scheme.lower() not in {"http", "https"}
@@ -215,6 +227,7 @@ def _confirm_install(*, plugin_id: str, version: str, package_url: str) -> bool:
         f"外部链接请求安装插件：\n\n"
         f"插件 ID: {plugin_id}\n"
         f"版本: {version}\n"
+        f"模式: {mode}\n"
         f"来源: {host}\n\n"
         f"是否确认下载并安装该插件？"
     )
@@ -253,7 +266,14 @@ def _confirm_install(*, plugin_id: str, version: str, package_url: str) -> bool:
                 zenity = shutil.which("zenity")
                 if zenity:
                     proc = subprocess.run(
-                        [zenity, "--question", f"--title={title}", f"--text={prompt}", "--default-cancel"],
+                        [
+                            zenity,
+                            "--question",
+                            f"--title={title}",
+                            f"--text={prompt}",
+                            "--no-markup",
+                            "--default-cancel",
+                        ],
                         capture_output=True,
                         text=True,
                         timeout=60,
@@ -309,7 +329,7 @@ def _handle_install(params: dict) -> int:
         parsed_url = urlparse(url)
         _ = parsed_url.port
     except ValueError as exc:
-        logger.error("install rejected malformed url: {}", exc)
+        logger.error("install rejected malformed url: error_type={}", type(exc).__name__)
         _show_notification("插件安装链接地址无效", "N.E.K.O")
         return 1
     if (
@@ -331,7 +351,7 @@ def _handle_install(params: dict) -> int:
         _show_notification("插件安装链接模式参数无效", "N.E.K.O")
         return 1
 
-    if not _confirm_install(plugin_id=plugin_id, version=version, package_url=url):
+    if not _confirm_install(plugin_id=plugin_id, version=version, package_url=url, mode=mode):
         logger.info("Protocol install canceled or unconfirmed by user: plugin={} version={}", plugin_id, version)
         return 1
 

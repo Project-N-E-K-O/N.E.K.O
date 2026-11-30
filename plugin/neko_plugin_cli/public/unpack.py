@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import shutil
 import stat
 import zipfile
 
@@ -72,6 +73,7 @@ class PackageUnpacker:
 
         with zipfile.ZipFile(package_path) as archive:
             validate_archive_structure(archive)
+            self._validate_no_symlink_members(archive)
             manifest = read_manifest(archive)
             package_type = self.require_string(manifest, "package_type")
             package_id = self.validate_package_id(self.require_string(manifest, "id"))
@@ -95,14 +97,27 @@ class PackageUnpacker:
                 package_id=package_id,
                 on_conflict=on_conflict,
             )
-            self.extract_plugins(archive, folder_mapping)
-            profile_dir = self.extract_profiles(
-                archive,
-                profiles_root=profiles_root_path,
-                package_id=package_id,
-                on_conflict=on_conflict,
-                preflighted_target=profile_dir,
-            )
+            created_dirs = [
+                target
+                for target in (
+                    *folder_mapping.values(),
+                    *((profile_dir,) if profile_dir is not None else ()),
+                )
+                if not target.exists()
+            ]
+            try:
+                self.extract_plugins(archive, folder_mapping)
+                profile_dir = self.extract_profiles(
+                    archive,
+                    profiles_root=profiles_root_path,
+                    package_id=package_id,
+                    on_conflict=on_conflict,
+                    preflighted_target=profile_dir,
+                )
+            except BaseException:
+                for target in created_dirs:
+                    shutil.rmtree(target, ignore_errors=True)
+                raise
 
         return UnpackResult(
             package_path=package_path,
@@ -125,6 +140,15 @@ class PackageUnpacker:
             payload_hash_verified=payload_hash_verified,
             conflict_strategy=on_conflict,
         )
+
+    @staticmethod
+    def _validate_no_symlink_members(archive: zipfile.ZipFile) -> None:
+        """Reject any symlink entry in the archive before writing any files."""
+        for info in archive.infolist():
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(
+                    f"refusing to extract symlink archive member: {info.filename}"
+                )
 
     def plan_plugin_targets(
         self,

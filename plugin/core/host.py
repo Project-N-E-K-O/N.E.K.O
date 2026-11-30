@@ -1468,6 +1468,10 @@ def _plugin_process_runner(
     if not uplink_token:
         raise ValueError("Plugin child process requires an uplink token")
 
+    from plugin.runs.tokens import scrub_run_token_secret_in_child
+
+    scrub_run_token_secret_in_child()
+
     # Store the process-level stop event.
     process_stop_event = stop_event
     startup_failure_policy = str((startup_options or {}).get("startup_failure") or "warn").strip().lower()
@@ -2448,6 +2452,28 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_scrub_inherited_host_credentials)
     _HOST_CREDENTIAL_FORK_HOOK_REGISTERED = True
 
+_CHILD_SCRUBBED_ENV_VARS: tuple[str, ...] = ("NEKO_RUN_TOKEN_SECRET",)
+
+
+class _EnvScrubbingStartable:
+    """Startable wrapper that hides host-only env vars during process creation."""
+
+    def __init__(self, process: Any, keys: tuple[str, ...]) -> None:
+        self._process = process
+        self._keys = keys
+
+    def start(self) -> None:
+        saved: dict[str, str] = {}
+        for key in self._keys:
+            value = os.environ.pop(key, None)
+            if value is not None:
+                saved[key] = value
+        try:
+            self._process.start()
+        finally:
+            for key, value in saved.items():
+                os.environ[key] = value
+
 
 class PluginHost:
     """
@@ -2541,7 +2567,11 @@ class PluginHost:
         # clearing credentials of every other host, including in-flight starts.
         _FORKING_HOST.host = self
         try:
-            process_creation.start(self.process, deadline=deadline, cancel_event=cancel_event)
+            process_creation.start(
+                _EnvScrubbingStartable(self.process, _CHILD_SCRUBBED_ENV_VARS),
+                deadline=deadline,
+                cancel_event=cancel_event,
+            )
         finally:
             del _FORKING_HOST.host
 

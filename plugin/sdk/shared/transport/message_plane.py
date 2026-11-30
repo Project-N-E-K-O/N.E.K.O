@@ -200,9 +200,10 @@ class MessagePlaneTransport:
 class MessagePlaneRpcClient:
     """Low-level async-first RPC helper client for message-plane integrations."""
 
-    def __init__(self, *, plugin_id: str, endpoint: str) -> None:
+    def __init__(self, *, plugin_id: str, endpoint: str, auth_token: str | None = None) -> None:
         self._plugin_id = str(plugin_id)
         self._endpoint = str(endpoint)
+        self._auth_token = str(auth_token) if auth_token else ""
         try:
             import threading
 
@@ -213,6 +214,11 @@ class MessagePlaneRpcClient:
             self._lock = None
         self._async_sock_cache: Any | None = None
         self._async_ctx_cache: Any | None = None
+        self._async_loop: asyncio.AbstractEventLoop | None = None
+        self._async_send_lock: asyncio.Lock | None = None
+        self._async_send_lock_loop: asyncio.AbstractEventLoop | None = None
+        self._async_pending: dict[str, asyncio.Future[JsonObject | None]] = {}
+        self._async_recv_task: asyncio.Task[None] | None = None
 
     def _get_sock(self) -> Any | None:
         if zmq is None:
@@ -249,7 +255,7 @@ class MessagePlaneRpcClient:
     def _configure_sock(self, sock: Any) -> None:
         if zmq is None:
             return
-        ident = f"mp:{self._plugin_id}:{int(time.time() * 1000)}".encode("utf-8")
+        ident = f"mp:{self._plugin_id}:{uuid.uuid4().hex}".encode("utf-8")
         for opt, val in (
             (getattr(zmq, "IDENTITY", None), ident),
             (getattr(zmq, "LINGER", None), 0),
@@ -280,21 +286,110 @@ class MessagePlaneRpcClient:
                 pass
         return str(uuid.uuid4())
 
+    def _get_async_send_lock(self, loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
+        if self._async_send_lock is None or self._async_send_lock_loop is not loop:
+            self._async_send_lock = asyncio.Lock()
+            self._async_send_lock_loop = loop
+        return self._async_send_lock
+
     async def _get_async_sock(self) -> Any | None:
-        if self._async_sock_cache is not None:
+        loop = asyncio.get_running_loop()
+        if self._async_sock_cache is not None and self._async_loop is loop:
+            self._get_async_send_lock(loop)
             return self._async_sock_cache
+        old_sock = self._async_sock_cache
+        old_ctx = self._async_ctx_cache
+        old_task = self._async_recv_task
+        self._async_sock_cache = None
+        self._async_ctx_cache = None
+        self._async_recv_task = None
+        self._async_loop = None
+        self._async_send_lock = None
+        self._async_send_lock_loop = None
+        for waiter in list(self._async_pending.values()):
+            if not waiter.done():
+                waiter.set_result(None)
+        self._async_pending.clear()
+        if old_task is not None and not old_task.done():
+            try:
+                old_task.cancel()
+            except Exception:
+                pass
+        if old_sock is not None:
+            try:
+                old_sock.close(linger=0)
+            except Exception:
+                pass
+        if old_ctx is not None:
+            try:
+                old_ctx.term()
+            except Exception:
+                pass
         if zmq is None:
             return None
         try:
             import zmq.asyncio as zmq_asyncio  # type: ignore
         except Exception:
             return None
-        if self._async_ctx_cache is None:
-            self._async_ctx_cache = zmq_asyncio.Context()
+        self._async_ctx_cache = zmq_asyncio.Context()
         sock = self._async_ctx_cache.socket(zmq.DEALER)
         self._configure_sock(sock)
         self._async_sock_cache = sock
+        self._async_loop = loop
+        self._get_async_send_lock(loop)
         return sock
+
+    def _ensure_async_recv_task(self, sock: Any, loop: asyncio.AbstractEventLoop) -> None:
+        task = self._async_recv_task
+        if task is None or task.done():
+            self._async_recv_task = loop.create_task(self._async_recv_loop(sock))
+
+    def _cancel_async_recv_task_if_idle(self) -> asyncio.Task[None] | None:
+        if self._async_pending:
+            return None
+        task = self._async_recv_task
+        if task is None or task.done():
+            self._async_recv_task = None
+            return None
+        self._async_recv_task = None
+        task.cancel()
+        return task
+
+    async def _async_recv_loop(self, sock: Any) -> None:
+        try:
+            while self._async_pending:
+                resp_frame = await sock.recv(flags=0, copy=False)
+                if ormsgpack is None:
+                    continue
+                try:
+                    resp = ormsgpack.unpackb(bytes(resp_frame))
+                except Exception:
+                    continue
+                if not isinstance(resp, dict):
+                    continue
+                resp_req_id = resp.get("req_id")
+                if isinstance(resp_req_id, str) and resp.get("v") == 1 and isinstance(resp.get("ok"), bool):
+                    waiter = self._async_pending.pop(resp_req_id, None)
+                    if waiter is not None and not waiter.done():
+                        waiter.set_result(cast(JsonObject, resp))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pending = list(self._async_pending.values())
+            self._async_pending.clear()
+            for waiter in pending:
+                if not waiter.done():
+                    waiter.set_result(None)
+        finally:
+            if self._async_recv_task is asyncio.current_task():
+                self._async_recv_task = None
+            if self._async_pending:
+                try:
+                    cur_loop = asyncio.get_running_loop()
+                    if self._async_sock_cache is sock and self._async_loop is cur_loop:
+                        self._async_recv_task = cur_loop.create_task(self._async_recv_loop(sock))
+                except Exception:
+                    pass
 
     async def request(self, *, op: str, args: JsonObject, timeout: float) -> JsonObject | None:
         if ormsgpack is None or zmq is None:
@@ -303,40 +398,49 @@ class MessagePlaneRpcClient:
         if sock is None:
             return None
         req_id = self._next_req_id()
-        req = {"v": 1, "op": op, "req_id": req_id, "args": args, "from_plugin": self._plugin_id}
+        req: dict[str, Any] = {"v": 1, "op": op, "req_id": req_id, "args": args, "from_plugin": self._plugin_id}
+        if self._auth_token:
+            req["_auth"] = self._auth_token
         try:
             raw = ormsgpack.packb(req)
-            await sock.send(raw, flags=0, copy=False, track=False)
         except Exception:
             return None
-        deadline = asyncio.get_running_loop().time() + timeout
-        while True:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                return None
-            try:
-                events = await asyncio.wait_for(sock.poll(timeout=int(remaining * 1000), flags=zmq.POLLIN), timeout=remaining)
-                if events == 0:
-                    continue
-                resp_frame = await sock.recv(flags=0, copy=False)
-                resp = ormsgpack.unpackb(bytes(resp_frame))
-            except asyncio.TimeoutError:
-                return None
-            except Exception:
-                return None
-            if isinstance(resp, dict) and resp.get("req_id") == req_id and resp.get("v") == 1 and isinstance(resp.get("ok"), bool):
-                return resp
+        loop = asyncio.get_running_loop()
+        send_lock = self._get_async_send_lock(loop)
+        waiter: asyncio.Future[JsonObject | None] = loop.create_future()
+        self._async_pending[req_id] = waiter
+        cancelled = False
+        try:
+            async with send_lock:
+                self._ensure_async_recv_task(sock, loop)
+                await sock.send(raw, flags=0, copy=False, track=False)
+            return await asyncio.wait_for(waiter, timeout=timeout)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except asyncio.TimeoutError:
+            return None
+        except Exception:
+            return None
+        finally:
+            self._async_pending.pop(req_id, None)
+            task = self._cancel_async_recv_task_if_idle()
+            if not cancelled and task is not None:
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     async def batch_request(self, requests: list[JsonObject], *, timeout: float = 5.0) -> list[JsonObject | None]:
         if not requests:
             return []
-        results: list[JsonObject | None] = []
+        tasks = []
         for item in requests:
             op = str(item.get("op", ""))
             args = item.get("args", {})
             args_obj = args if isinstance(args, dict) else {}
-            results.append(await self.request(op=op, args=args_obj, timeout=timeout))
-        return results
+            tasks.append(self.request(op=op, args=args_obj, timeout=timeout))
+        return list(await asyncio.gather(*tasks))
 
 
 def format_rpc_error(err: Any) -> str:

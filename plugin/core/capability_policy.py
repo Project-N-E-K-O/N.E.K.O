@@ -78,6 +78,15 @@ def is_enforced(permission: str) -> bool:
     return spec is not None and spec.enforced and not checks_disabled()
 
 
+def enforcement_snapshot(permission: str) -> tuple[str, bool]:
+    """Sample the master switch once and return ``(mode, enforced)``."""
+    disabled = checks_disabled()
+    mode = "observe" if disabled else "enforce"
+    spec = PERMISSIONS.get(permission)
+    enforced = spec is not None and spec.enforced and not disabled
+    return mode, enforced
+
+
 def startup_notices() -> list[str]:
     """Log lines describing the switch, for the host to print once at startup."""
     from plugin import settings

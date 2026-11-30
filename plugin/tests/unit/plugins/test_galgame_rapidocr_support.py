@@ -781,3 +781,68 @@ def test_build_runtime_kwargs_ppocrv4_ch_server_fails_closed_when_only_mobile_pr
             model_cache_dir=tmp_path / "RapidOCR" / "models",
             package_models_dir=package_models_dir,
         )
+
+
+def test_inspect_legacy_rapidocr_missing_server_models_reports_missing_model_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.plugins._shared.rapidocr import _runtime as rapidocr_runtime
+
+    install_target = tmp_path / "RapidOCR"
+    legacy_pkg = install_target / "runtime" / "site-packages" / "rapidocr_onnxruntime"
+    legacy_pkg.mkdir(parents=True, exist_ok=True)
+    (legacy_pkg / "__init__.py").write_text("class RapidOCR:\n    def __init__(self, **kwargs): pass\n", encoding="utf-8")
+
+    monkeypatch.setattr(rapidocr_support.importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(
+        rapidocr_runtime,
+        "importlib",
+        SimpleNamespace(
+            invalidate_caches=lambda: None,
+            import_module=lambda _name: SimpleNamespace(
+                __file__=str(legacy_pkg / "__init__.py"),
+                RapidOCR=_RapidOcrWithKwargs,
+            ),
+            util=rapidocr_support.importlib.util,
+        ),
+    )
+
+    status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(install_target),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv5",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert status["detail"] == "missing_model_files"
+    assert status["installed"] is False
+    assert status["can_download_models"] is False
+    assert {item["kind"] for item in status["missing_model_files"]} == {"det", "rec", "cls"}
+    assert "mobile" in status["runtime_error"]
+
+    # Real import/runtime errors in legacy mode still classify as broken_runtime.
+    def _broken_import(_name: str):
+        raise ImportError("missing onnxruntime dll")
+
+    monkeypatch.setattr(
+        rapidocr_runtime,
+        "importlib",
+        SimpleNamespace(
+            invalidate_caches=lambda: None,
+            import_module=_broken_import,
+            util=rapidocr_support.importlib.util,
+        ),
+    )
+    broken_status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(install_target),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv5",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert broken_status["detail"] == "broken_runtime"
+    assert broken_status["installed"] is False
+    assert "missing onnxruntime dll" in broken_status["runtime_error"]

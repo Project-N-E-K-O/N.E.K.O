@@ -498,3 +498,103 @@ def test_safe_uri_for_log_redacts_case_insensitive_sensitive_keys_and_nested_url
     )
     for leaked in ("pw", "u@", "t1", "s1", "c1"):
         assert leaked not in redacted
+
+
+def test_safe_uri_for_log_and_handle_uri_redact_double_nested_url_credentials(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from urllib.parse import quote, urlparse
+
+    double_nested = (
+        "neko://install?url="
+        + quote("https://a.test/redir?url=" + quote("https://u:deep_pw@b.test/y?token=deep_tok", safe=""), safe="")
+        + f"&sha256={'a' * 64}&id=demo&version=1.0.0"
+    )
+    redacted = market_protocol_handler._safe_uri_for_log(urlparse(double_nested))
+    assert "deep_pw" not in redacted
+    assert "deep_tok" not in redacted
+
+    logged_infos: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "logger",
+        SimpleNamespace(
+            info=lambda msg, *args: logged_infos.append((msg, args)),
+            warning=lambda *_a, **_kw: None,
+            error=lambda *_a, **_kw: None,
+        ),
+    )
+    monkeypatch.setattr(market_protocol_handler, "_confirm_install", lambda **_kw: False)
+    assert market_protocol_handler.handle_uri(double_nested) == 1
+    logged = " ".join(str(arg) for _, args in logged_infos for arg in args)
+    assert "deep_pw" not in logged
+    assert "deep_tok" not in logged
+
+
+def test_malformed_nfkc_url_error_logs_never_leak_userinfo_password(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from urllib.parse import quote
+
+    captured: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "logger",
+        SimpleNamespace(
+            info=lambda msg, *args: captured.append((msg, args)),
+            warning=lambda msg, *args: captured.append((msg, args)),
+            error=lambda msg, *args: captured.append((msg, args)),
+        ),
+    )
+    monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda *_args: None)
+
+    nfkc_bad_url = "https://user:NFKC_SECRET_PW@example.test\uff0fpkg.neko-plugin"
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url=nfkc_bad_url,
+        )
+        is False
+    )
+    assert (
+        market_protocol_handler.handle_uri(
+            f"neko://install?url={quote(nfkc_bad_url, safe='')}&sha256={'a' * 64}&id=demo&version=1.0.0"
+        )
+        == 1
+    )
+    assert market_protocol_handler.handle_uri(f"neko://user:NFKC_SECRET_PW@example.test\uff0fpkg") == 1
+
+    logged = " ".join(str(arg) for _, args in captured for arg in args)
+    assert "NFKC_SECRET_PW" not in logged
+
+
+def test_confirm_install_linux_zenity_uses_no_markup_and_displays_mode(monkeypatch) -> None:
+    import platform
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/zenity" if name == "zenity" else None)
+
+    captured_cmds: list[list[str]] = []
+
+    def _fake_run(cmd, **_kwargs):
+        captured_cmds.append(list(cmd))
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo<script>&1",
+            version="1.0.0&beta",
+            package_url="https://example.test/pkg.neko-plugin",
+            mode="override_builtin",
+        )
+        is False
+    )
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--no-markup" in cmd
+    text_arg = next(arg for arg in cmd if arg.startswith("--text="))
+    assert "override_builtin" in text_arg

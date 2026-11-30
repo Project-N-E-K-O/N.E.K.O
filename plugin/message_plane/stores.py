@@ -9,6 +9,10 @@ from typing import Any, Deque, Dict, Optional
 from plugin.logging_config import logger
 
 
+class TopicLimitExceededError(ValueError):
+    """Raised when publishing a new topic would exceed the store topic limit."""
+
+
 @dataclass
 class TopicStore:
     name: str
@@ -38,11 +42,20 @@ class TopicStore:
         out.sort(key=lambda x: float(x.get("last_ts") or 0.0), reverse=True)
         return out
 
-    def publish(self, topic: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def publish(
+        self,
+        topic: str,
+        payload: Dict[str, Any],
+        *,
+        max_topics: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Append a record to ``topic``, optionally enforcing ``max_topics`` atomically."""
         t = str(topic)
         now = time.time()
         idx = self._extract_index(payload, now)
         with self._lock:
+            if max_topics is not None and t not in self.meta and len(self.meta) >= max_topics:
+                raise TopicLimitExceededError("too many topics")
             seq = self._next_seq()
             event = {
                 "seq": seq,
@@ -54,21 +67,23 @@ class TopicStore:
             }
             if self.name == CONVERSATIONS_STORE_NAME and t == CONVERSATIONS_TOPIC:
                 records = self.items[t]
-                if records.maxlen and len(records) == records.maxlen:
-                    evicted_event = records[0]
-                    self._conversation_revisions.pop(evicted_event["seq"], None)
-                    evicted_id = evicted_event.get("index", {}).get("id")
-                    if (
-                        isinstance(evicted_id, str)
-                        and evicted_id
-                        and self._conversation_by_id.get(evicted_id) is evicted_event
-                    ):
-                        self._conversation_by_id.pop(evicted_id, None)
-                self._conversation_revision += 1
-                self._conversation_revisions[seq] = self._conversation_revision
-                msg_id = idx.get("id")
-                if isinstance(msg_id, str) and msg_id:
-                    self._conversation_by_id[msg_id] = event
+                retained = records.maxlen is None or records.maxlen > 0
+                if retained:
+                    if records.maxlen and len(records) == records.maxlen:
+                        evicted_event = records[0]
+                        self._conversation_revisions.pop(evicted_event["seq"], None)
+                        evicted_id = evicted_event.get("index", {}).get("id")
+                        if (
+                            isinstance(evicted_id, str)
+                            and evicted_id
+                            and self._conversation_by_id.get(evicted_id) is evicted_event
+                        ):
+                            self._conversation_by_id.pop(evicted_id, None)
+                    self._conversation_revision += 1
+                    self._conversation_revisions[seq] = self._conversation_revision
+                    msg_id = idx.get("id")
+                    if isinstance(msg_id, str) and msg_id:
+                        self._conversation_by_id[msg_id] = event
             self.items[t].append(event)
             m = self.meta.get(t)
             if m is None:

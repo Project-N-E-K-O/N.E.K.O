@@ -43,6 +43,7 @@ from .stores import (
     HOST_OWNED_STORE_NAMES,
     CONVERSATIONS_STORE_NAME,
     StoreRegistry,
+    TopicLimitExceededError,
     TopicStore,
     build_default_store_registry,
 )
@@ -268,13 +269,14 @@ class MessagePlaneRpcServer:
             st = self._resolve_store(args)
             if st is None:
                 return err_response(req_id, "invalid store")
+            topics = st.list_topics()
             return ok_response(
                 req_id,
                 {
                     "store": st.name,
                     "stores": self._stores.list_store_names(),
-                    "topics": st.list_topics(),
-                    "topic_count": len(st.meta),
+                    "topics": topics,
+                    "topic_count": len(topics),
                 },
             )
 
@@ -298,9 +300,6 @@ class MessagePlaneRpcServer:
             if len(topic) > MESSAGE_PLANE_TOPIC_NAME_MAX_LEN:
                 return err_response(req_id, "topic too long")
 
-            is_new_topic = topic not in st.meta
-            if is_new_topic and len(st.meta) >= MESSAGE_PLANE_TOPIC_MAX:
-                return err_response(req_id, "too many topics")
             if not isinstance(payload, dict):
                 payload = {"value": payload}
 
@@ -314,7 +313,10 @@ class MessagePlaneRpcServer:
             if len(payload_bytes) > MESSAGE_PLANE_PAYLOAD_MAX_BYTES:
                 return err_response(req_id, "payload too large")
 
-            event = st.publish(topic, payload)
+            try:
+                event = st.publish(topic, payload, max_topics=MESSAGE_PLANE_TOPIC_MAX)
+            except TopicLimitExceededError:
+                return err_response(req_id, "too many topics")
             if self._pub is not None:
                 self._pub.publish(f"{st.name}.{topic}", event)
             return ok_response(req_id, {"accepted": True, "event": event})
@@ -445,6 +447,8 @@ class MessagePlaneRpcServer:
         if resp_queue is None:
             return
         while True:
+            if getattr(self, "_closed", False) or getattr(self, "_sock", None) is None:
+                break
             try:
                 envelope, resp, enc = resp_queue.get_nowait()
             except queue.Empty:
@@ -527,10 +531,10 @@ class MessagePlaneRpcServer:
                         continue
                     fut = executor.submit(_dispatch, envelope, req, enc)
                     in_flight.add(fut)
-            self._drain_wakeup_and_send()
         finally:
             self._executor = None
             executor.shutdown(wait=True, cancel_futures=True)
+            self._drain_wakeup_and_send()
 
     def stop(self) -> None:
         self._running = False

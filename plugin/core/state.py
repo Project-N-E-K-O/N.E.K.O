@@ -1752,11 +1752,56 @@ class GlobalState:
                 == "flushed_delete"
             )
 
-    def delete_message(self, message_id: str) -> bool:
+    @staticmethod
+    def _extract_record_owner(rec: Dict[str, Any]) -> Optional[str]:
+        if "plugin_id" in rec:
+            owner = rec.get("plugin_id")
+            return owner if isinstance(owner, str) and owner else None
+        payload = rec.get("payload")
+        if isinstance(payload, dict) and "plugin_id" in payload:
+            owner = payload.get("plugin_id")
+            return owner if isinstance(owner, str) and owner else None
+        index = rec.get("index")
+        if isinstance(index, dict):
+            owner = index.get("plugin_id")
+            return owner if isinstance(owner, str) and owner else None
+        return None
+
+    @classmethod
+    def _check_bus_delete_ownership_locked(
+        cls,
+        store: deque[Dict[str, Any]],
+        *,
+        matches_fn: Callable[[Dict[str, Any]], bool],
+        from_plugin: str,
+        kind: str,
+    ) -> bool:
+        """Verify ownership of matching records under ``_bus_store_lock`` before mutating."""
+        matched_any = False
+        for rec in store:
+            if not isinstance(rec, dict) or not matches_fn(rec):
+                continue
+            matched_any = True
+            owner = cls._extract_record_owner(rec)
+            if not isinstance(owner, str) or owner != from_plugin:
+                raise PermissionError(
+                    f"Permission denied: cannot delete {kind} belonging to another plugin"
+                )
+        return matched_any
+
+    def delete_message(self, message_id: str, *, from_plugin: str | None = None) -> bool:
         if not isinstance(message_id, str) or not message_id:
             return False
         removed = False
         with self._bus_store_lock:
+            if from_plugin is not None:
+                if not self._check_bus_delete_ownership_locked(
+                    self._message_store,
+                    matches_fn=lambda rec: self._extract_message_id(rec) == message_id,
+                    from_plugin=from_plugin,
+                    kind="message",
+                ):
+                    return False
             if message_id not in self._deleted_message_ids:
                 self._deleted_message_ids.add(message_id)
                 self._deleted_message_ids_order.append(message_id)
@@ -1816,13 +1861,21 @@ class GlobalState:
         with self._bus_subscriptions_lock:
             return {k: dict(v) for k, v in self._bus_subscriptions[b].items()}
 
-    def delete_event(self, event_id: str) -> bool:
+    def delete_event(self, event_id: str, *, from_plugin: str | None = None) -> bool:
         if not isinstance(event_id, str) or not event_id:
             return False
         removed_count = 0
         plane_bridge = self._resolve_plane_bridge()
         self._ensure_plane_bridge_flush_hook_registered(plane_bridge_mod=plane_bridge)
         with self._bus_store_lock:
+            if from_plugin is not None:
+                if not self._check_bus_delete_ownership_locked(
+                    self._event_store,
+                    matches_fn=lambda rec: self._extract_bus_record_id(rec, "event_id") == event_id,
+                    from_plugin=from_plugin,
+                    kind="event",
+                ):
+                    return False
             if event_id not in self._deleted_event_ids:
                 self._deleted_event_ids.add(event_id)
                 self._deleted_event_ids_order.append(event_id)
@@ -1864,13 +1917,21 @@ class GlobalState:
                 pass
         return removed
 
-    def delete_lifecycle(self, lifecycle_id: str) -> bool:
+    def delete_lifecycle(self, lifecycle_id: str, *, from_plugin: str | None = None) -> bool:
         if not isinstance(lifecycle_id, str) or not lifecycle_id:
             return False
         removed_count = 0
         plane_bridge = self._resolve_plane_bridge()
         self._ensure_plane_bridge_flush_hook_registered(plane_bridge_mod=plane_bridge)
         with self._bus_store_lock:
+            if from_plugin is not None:
+                if not self._check_bus_delete_ownership_locked(
+                    self._lifecycle_store,
+                    matches_fn=lambda rec: self._extract_bus_record_id(rec, "lifecycle_id") == lifecycle_id,
+                    from_plugin=from_plugin,
+                    kind="lifecycle record",
+                ):
+                    return False
             if lifecycle_id not in self._deleted_lifecycle_ids:
                 self._deleted_lifecycle_ids.add(lifecycle_id)
                 self._deleted_lifecycle_ids_order.append(lifecycle_id)

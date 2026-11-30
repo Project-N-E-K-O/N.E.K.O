@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import json
+import queue
+import threading
 from dataclasses import dataclass
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import zmq
 from plugin.logging_config import logger
@@ -31,30 +33,86 @@ class MessagePlanePubServer:
 
     def __post_init__(self) -> None:
         self._ctx = zmq.Context.instance()
-        self._sock = self._ctx.socket(zmq.PUB)
-        self._sock.linger = 0
-        try:
-            self._sock.bind(self.endpoint)
-        except Exception as e:
-            self._sock.close(linger=0)
-            self._sock = None  # Clean up the socket
-            raise e
+        self._queue: queue.Queue[Optional[tuple[bytes, bytes]]] = queue.Queue()
+        self._state_lock = threading.Lock()
+        self._closed = False
+        self._sock: Optional[zmq.Socket] = None
+        self._thread: Optional[threading.Thread] = None
+
+        ready = threading.Event()
+        bind_errors: list[BaseException] = []
+
+        def _run_pub() -> None:
+            sock: Optional[zmq.Socket] = None
+            try:
+                sock = self._ctx.socket(zmq.PUB)
+                sock.linger = 0
+                sock.bind(self.endpoint)
+                self._sock = sock
+                ready.set()
+                while True:
+                    item = self._queue.get()
+                    if item is None:
+                        break
+                    topic_bytes, body_bytes = item
+                    try:
+                        sock.send_multipart([topic_bytes, body_bytes])
+                    except Exception as exc:
+                        logger.debug("pub server publish failed: {}", exc)
+            except BaseException as exc:
+                bind_errors.append(exc)
+                ready.set()
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close(linger=0)
+                    except Exception:
+                        pass
+                self._sock = None
+
+        self._thread = threading.Thread(
+            target=_run_pub,
+            name="message-plane-pub",
+            daemon=True,
+        )
+        self._thread.start()
+        if not ready.wait(timeout=5.0):
+            with self._state_lock:
+                self._closed = True
+                self._queue.put(None)
+            self._thread.join(timeout=1.0)
+            raise RuntimeError(f"Timed out binding pub server: {self.endpoint}")
+        if bind_errors:
+            with self._state_lock:
+                self._closed = True
+                self._queue.put(None)
+            self._thread.join(timeout=1.0)
+            raise bind_errors[0]
         logger.info("pub server bound: {}", self.endpoint)
 
     def publish(self, topic: str, event: Dict[str, Any]) -> None:
-        if self._sock is None:
-            raise RuntimeError("Socket is not bound")
+        """Enqueue an encoded topic/payload pair for the dedicated PUB thread."""
+        with self._state_lock:
+            if self._closed or self._sock is None:
+                raise RuntimeError("Socket is not bound")
         t = str(topic).encode("utf-8")
         try:
             body = json.dumps(event, ensure_ascii=False, default=_json_default).encode("utf-8")
-            self._sock.send_multipart([t, body])
         except Exception as exc:
             logger.debug("pub server publish failed (topic={}): {}", topic, exc)
+            return
+        with self._state_lock:
+            if self._closed or self._sock is None:
+                raise RuntimeError("Socket is not bound")
+            self._queue.put((t, body))
 
     def close(self) -> None:
-        if self._sock is not None:
-            try:
-                self._sock.close(linger=0)
-            except Exception:
-                pass
-            self._sock = None
+        """Stop the dedicated PUB thread and close the bound socket."""
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._queue.put(None)
+        thread = self._thread
+        if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
+            thread.join(timeout=2.0)

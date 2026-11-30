@@ -1280,7 +1280,8 @@ async def test_unauthenticated_pull_peer_cannot_divert_downlink_from_child() -> 
     plain_rogue.setsockopt(zmq.LINGER, 0)
     wrong_key_rogue = rogue_ctx.socket(zmq.PULL)
     wrong_key_rogue.setsockopt(zmq.LINGER, 0)
-    server_pub, _s_sec, wrong_pub, wrong_sec = zmq_transport._derive_downlink_curve_keys("wrong-token")
+    server_pub = host._downlink_server_public
+    _s_pub, _s_sec, wrong_pub, wrong_sec = zmq_transport._derive_downlink_curve_keys("wrong-token")
     wrong_key_rogue.setsockopt(zmq.CURVE_SERVERKEY, server_pub)
     wrong_key_rogue.setsockopt(zmq.CURVE_PUBLICKEY, wrong_pub)
     wrong_key_rogue.setsockopt(zmq.CURVE_SECRETKEY, wrong_sec)
@@ -1356,3 +1357,61 @@ def test_child_transport_close_tolerates_uninitialized_new_instance() -> None:
     with_sock.close()
     assert with_sock._closed is True
     assert closed_socks == [0]
+
+
+@pytest.mark.plugin_unit
+def test_host_transport_init_failure_stops_zap_thread_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[zmq_transport.HostTransport] = []
+    real_start_zap = zmq_transport.HostTransport._start_downlink_zap_thread
+    real_ctx_cls = zmq_transport.zmq.asyncio.Context
+
+    class _TrackingContext:
+        def __init__(self) -> None:
+            self._inner = real_ctx_cls()
+            self.termed = False
+            self.sockets_created = 0
+
+        @property
+        def underlying(self):
+            return self._inner.underlying
+
+        def socket(self, sock_type: int):
+            self.sockets_created += 1
+            real_sock = self._inner.socket(sock_type)
+            if self.sockets_created == 2:
+                class _FailingBindSock:
+                    def setsockopt(self, *args, **kwargs):
+                        return real_sock.setsockopt(*args, **kwargs)
+
+                    def bind(self, _addr: str):
+                        raise zmq.ZMQError(zmq.EADDRINUSE, "simulated bind failure")
+
+                    def close(self, linger: int = 0):
+                        return real_sock.close(linger=linger)
+
+                return _FailingBindSock()
+            return real_sock
+
+        def term(self) -> None:
+            self.termed = True
+            self._inner.term()
+
+    def _capture_start(self: zmq_transport.HostTransport) -> None:
+        created.append(self)
+        real_start_zap(self)
+
+    monkeypatch.setattr(zmq_transport.zmq.asyncio, "Context", _TrackingContext)
+    monkeypatch.setattr(zmq_transport.HostTransport, "_start_downlink_zap_thread", _capture_start)
+
+    with pytest.raises(zmq.ZMQError, match="simulated bind failure"):
+        zmq_transport.HostTransport()
+
+    assert len(created) == 1
+    failed_host = created[0]
+    assert failed_host._closed is True
+    assert failed_host._zap_stop.is_set()
+    assert failed_host._zap_thread is not None
+    assert not failed_host._zap_thread.is_alive()
+    assert failed_host._ctx.termed is True

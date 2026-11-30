@@ -14,9 +14,15 @@ from plugin.settings import RUN_TOKEN_TTL_SECONDS
 _FORK_HOOK_REGISTERED = False
 
 
+def scrub_run_token_secret_in_child() -> None:
+    """Remove inherited run-token env secret and mint a child-only replacement."""
+    os.environ.pop("NEKO_RUN_TOKEN_SECRET", None)
+    _plugin_settings.RUN_TOKEN_SECRET = secrets.token_urlsafe(32)
+
+
 def _remint_run_token_secret_in_child() -> None:
     """Re-mint the run token secret after fork so child processes cannot forge parent tokens."""
-    _plugin_settings.RUN_TOKEN_SECRET = secrets.token_urlsafe(32)
+    scrub_run_token_secret_in_child()
 
 
 if hasattr(os, "register_at_fork"):
@@ -72,7 +78,11 @@ def verify_run_token(token: str) -> tuple[str, str, int]:
         raise ValueError("invalid token")
 
     key = _get_run_token_key()
-    expected = hmac.new(key, p1.encode("ascii"), hashlib.sha256).digest()
+    try:
+        signing_input = p1.encode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("invalid token") from exc
+    expected = hmac.new(key, signing_input, hashlib.sha256).digest()
     got = _b64url_decode(p2)
     if not hmac.compare_digest(expected, got):
         raise ValueError("invalid token")

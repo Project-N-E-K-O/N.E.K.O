@@ -90,9 +90,13 @@ def verify_rpc_token(token: str, *, secret: str | None = None) -> str | None:
     resolved_secret = _RPC_AUTH_SECRET if secret is None else str(secret)
     if not resolved_secret:
         return None
+    try:
+        signing_input = f"{_TOKEN_PREFIX}.{parts[1]}".encode("ascii")
+    except UnicodeError:
+        return None
     expected = hmac.new(
         resolved_secret.encode("utf-8"),
-        f"{_TOKEN_PREFIX}.{parts[1]}".encode("ascii"),
+        signing_input,
         hashlib.sha256,
     ).digest()
     try:

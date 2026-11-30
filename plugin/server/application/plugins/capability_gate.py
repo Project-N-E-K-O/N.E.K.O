@@ -16,12 +16,14 @@ Permission ids come from ``plugin.sdk.shared.permissions``.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import functools
 import re
 import time
 
 from plugin.core.call_registry import CallLink, CallRecord, CallRegistry, Origin
-from plugin.core.capability_policy import Decision, current_mode, decide, is_enforced
+from plugin.core.capability_policy import Decision, current_mode, decide, enforcement_snapshot, is_enforced
 from plugin.sdk.shared.permissions import (
     PERMISSIONS,
     PLUGIN_PERMISSION_DENIED,
@@ -67,6 +69,49 @@ _consent_failed_at = -_CONSENT_RETRY_SECONDS
 
 # Whether the gate refuses the uses it judges denied when enforced.
 REFUSES_CALLS = True
+_ENFORCEMENT_SNAPSHOT: ContextVar[tuple[str, str, bool] | None] = ContextVar(
+    "capability_gate_enforcement_snapshot",
+    default=None,
+)
+
+
+@contextmanager
+def enforcement_scope(capability: str):
+    """Bind a single master-switch snapshot across audit and refusal checks."""
+    mode, cap_enforced = enforcement_snapshot(capability)
+    token = _ENFORCEMENT_SNAPSHOT.set((capability, mode, cap_enforced))
+    try:
+        yield cap_enforced
+    finally:
+        _ENFORCEMENT_SNAPSHOT.reset(token)
+
+
+def _mark_refused(plugin_id: str, parent_request_id: object) -> None:
+    """Best-effort mark on the active CallRecord; never overrides a 403 refusal."""
+    try:
+        record = registry.lookup(plugin_id, parent_request_id)
+        if record is not None:
+            record.refused = True
+    except Exception as exc:
+        logger.warning("call-chain refusal mark failed: error_type={}", type(exc).__name__)
+
+
+def evaluate_refusal(
+    plugin_id: str,
+    parent_request_id: object,
+    decision: Decision | None,
+    *,
+    enforced: bool,
+) -> tuple[bool, str, list[str]]:
+    """Decide whether to refuse a judged call and mark the CallRecord on refusal."""
+    if REFUSES_CALLS and enforced and (
+        decision is None or (decision.judged and not decision.allowed)
+    ):
+        _mark_refused(plugin_id, parent_request_id)
+        if decision is None:
+            return True, "check_failed", [plugin_id]
+        return True, str(decision.reason or ""), list(decision.blocked_by)
+    return False, "", []
 
 
 def _enforcing(refused: bool) -> bool:
@@ -234,6 +279,11 @@ def check(plugin_id: str, parent_request_id: object, capability: str, operation:
             if "consent_unavailable" not in flags and record is not None:
                 return decision
         verdict = "allow" if decision.allowed else "would_deny"
+        snap = _ENFORCEMENT_SNAPSHOT.get()
+        if snap is not None and snap[0] == capability:
+            mode, cap_enforced = snap[1], snap[2]
+        else:
+            mode, cap_enforced = enforcement_snapshot(capability)
         key = (plugin_id, capability, verdict, decision.reason, decision.blocked_by, tuple(sorted(flags)))
         now = time.monotonic()
         if now - _last_written.get(key, -_DEDUP_SECONDS) >= _DEDUP_SECONDS:
@@ -241,16 +291,14 @@ def check(plugin_id: str, parent_request_id: object, capability: str, operation:
                 _last_written.clear()
             _last_written[key] = now
             call_audit.record({
-                "kind": "decision", "mode": current_mode(),
-                "enforcing": _enforcing(not decision.allowed and is_enforced(capability)),
+                "kind": "decision", "mode": mode,
+                "enforcing": _enforcing(not decision.allowed and cap_enforced),
                 "plugin": plugin_id, "operation": operation,
                 "capability": capability, "chain": list(chain), "verdict": verdict,
                 "reason": decision.reason, "blocked_by": list(decision.blocked_by), "flags": sorted(flags),
                 "trace_id": record.trace_id if record else None, "call_id": record.call_id if record else None,
                 "origin_kind": record.origin.kind if record else "plugin_self",
             })
-        if record is not None and _enforcing(not decision.allowed and is_enforced(capability)):
-            record.refused = True
         return decision
     except Exception as exc:
         logger.warning("call-chain check failed: error_type={}", type(exc).__name__)
@@ -262,34 +310,30 @@ def capability_checked(capability: str, handler):
 
     @functools.wraps(handler)  # keeps the name and markers such as owns_deadline
     async def checked(ctx, request):
-        decision = check(
-            ctx.from_plugin,
-            ctx.parent_request_id,
-            capability,
-            str(request.get("type") or ""),
-        )
-        if REFUSES_CALLS and is_enforced(capability) and (
-            decision is None or (decision.judged and not decision.allowed)
-        ):
-            if decision is None:
-                record = registry.lookup(ctx.from_plugin, ctx.parent_request_id)
-                if record is not None:
-                    record.refused = True
-                reason = "check_failed"
-                blocked_by = [ctx.from_plugin]
-            else:
-                reason = decision.reason
-                blocked_by = list(decision.blocked_by)
-            raise ServerDomainError(
-                code=PLUGIN_PERMISSION_DENIED,
-                message=f"Permission denied: {capability} ({reason})",
-                status_code=403,
-                details={
-                    "permission": capability,
-                    "reason": reason,
-                    "blocked_by": blocked_by,
-                },
+        with enforcement_scope(capability) as cap_enforced:
+            decision = check(
+                ctx.from_plugin,
+                ctx.parent_request_id,
+                capability,
+                str(request.get("type") or ""),
             )
+            refused, reason, blocked_by = evaluate_refusal(
+                ctx.from_plugin,
+                ctx.parent_request_id,
+                decision,
+                enforced=cap_enforced,
+            )
+            if refused:
+                raise ServerDomainError(
+                    code=PLUGIN_PERMISSION_DENIED,
+                    message=f"Permission denied: {capability} ({reason})",
+                    status_code=403,
+                    details={
+                        "permission": capability,
+                        "reason": reason,
+                        "blocked_by": blocked_by,
+                    },
+                )
         return await handler(ctx, request)
 
     checked.__capability__ = capability
