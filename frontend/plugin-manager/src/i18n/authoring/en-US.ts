@@ -388,10 +388,10 @@ const messages = {
   inDevelopment: 'In development',
   inDevelopmentHint: 'While on, tasks given in the chat do not pick this plugin on their own, the main dialogue does not register its tools and source changes do not reload it; familiars can still call it.',
   inDevelopmentReloaded: 'Switched; the plugin was reloaded.',
-  inDevelopmentReloadFailed: 'Switched, but the plugin could not be reloaded.',
+  inDevelopmentReloadFailed: 'Switched, but the plugin could not be reloaded and is now stopped.',
   bindingInvalid: 'Binding invalid',
   bindingInvalidHint: 'The project folder is not in the folder of the familiar project "{project}", so the binding is invalid. The workbench does not change or remove it on its own.',
-  invalidFamiliarProject: 'This familiar project name cannot be used as a folder name.',
+  invalidFamiliarProject: 'The familiar project name or folder cannot be used.',
 }
 
 export type AuthoringMessageKey = keyof typeof messages

@@ -207,18 +207,16 @@ def familiar_binding(record: store.ProjectRecord) -> FamiliarBinding | None:
     if record.familiar_workdir is None:
         return None
     # Directory identity as the workbench compares it elsewhere: Path equality
-    # (case-insensitive on Windows). The recorded paths must match as written
-    # and once links are resolved, so a link that leads elsewhere never binds.
+    # (case-insensitive on Windows) of resolved paths. The project directory is
+    # stored resolved and the familiar's directory as given, so only resolved
+    # paths compare a data root reached through a link; a project directory
+    # that leads somewhere else resolves there and does not bind.
     try:
         source = record.source_dir.resolve()
         workdir = record.familiar_workdir.resolve()
     except (OSError, RuntimeError, ValueError):
         return "invalid"
-    if _is_same_or_child(record.source_dir, record.familiar_workdir) and _is_same_or_child(
-        source, workdir
-    ):
-        return "valid"
-    return "invalid"
+    return "valid" if _is_same_or_child(source, workdir) else "invalid"
 
 
 def _creation_error(exc: ProjectCreationError) -> ServerDomainError:
@@ -764,17 +762,36 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
             # The main dialogue's tools are registered at start and the task
             # brain reads the plugin list again on lifecycle events: a reload
             # applies the new state to a running plugin at once.
-            # A failed reload keeps the saved state; the listed project then
-            # shows the plugin's runtime state (stopped, or its problem).
+            lifecycle = PluginLifecycleService()
             try:
-                await PluginLifecycleService().reload_plugin(plugin_id, only_if_running=True)
+                await lifecycle.reload_plugin(plugin_id, only_if_running=True)
             except ServerDomainError as exc:
                 logger.warning(
-                    "development state saved but reload failed: plugin_id={}, error={}",
+                    "development state saved but reload failed, stopping the plugin: "
+                    "plugin_id={}, error={}",
                     plugin_id,
                     exc.message,
                 )
+                # A reload refused before stopping (a source that does not
+                # compile, the usual state of a plugin being written) keeps the
+                # old instance and the tools it registered with the main
+                # dialogue. Stop it instead: the state is saved either way, and
+                # the stopped plugin tells the caller the reload did not happen.
+                await _stop_after_failed_reload(lifecycle, plugin_id)
     return await asyncio.to_thread(_view, after)
+
+
+async def _stop_after_failed_reload(lifecycle, plugin_id: str) -> None:
+    from plugin.server.application.plugins.lifecycle_service import plugin_is_running_sync
+
+    if not await asyncio.to_thread(plugin_is_running_sync, plugin_id):
+        return
+    try:
+        result = await lifecycle.stop_plugin(plugin_id)
+    except ServerDomainError as exc:
+        raise project_error(Code.PROJECT_STOP_FAILED, exc.message, 409) from exc
+    if not result.get("success"):
+        raise project_error(Code.PROJECT_STOP_FAILED, f"Plugin '{plugin_id}' did not stop", 409)
 
 
 async def set_project_development(project_id: str, in_development: bool) -> AuthoringProject:

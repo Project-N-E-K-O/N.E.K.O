@@ -386,10 +386,10 @@ const messages: AuthoringMessages = {
   inDevelopment: '開発中',
   inDevelopmentHint: 'オンの間、チャットで頼んだ作業がこのプラグインを自動で選ぶことはなく、メイン対話もそのツールを登録せず、ソースを変更しても自動で再読み込みしません。使い魔からは呼び出せます。',
   inDevelopmentReloaded: '切り替えて、プラグインを再読み込みしました。',
-  inDevelopmentReloadFailed: '切り替えましたが、プラグインを再読み込みできませんでした。',
+  inDevelopmentReloadFailed: '切り替えましたが、プラグインを再読み込みできず、停止しています。',
   bindingInvalid: '紐付け無効',
   bindingInvalidHint: 'プロジェクトフォルダーが使い魔プロジェクト「{project}」のフォルダー内にないため、紐付けは無効です。ワークベンチが自動で変更・削除することはありません。',
-  invalidFamiliarProject: 'この使い魔プロジェクト名はフォルダー名に使えません。',
+  invalidFamiliarProject: '使い魔プロジェクトの名前またはフォルダーが使えません。',
 }
 
 export default messages

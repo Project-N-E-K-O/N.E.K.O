@@ -300,7 +300,7 @@ def test_a_link_into_the_familiar_project_does_not_bind_its_target(plugin_dev, t
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
-def test_a_linked_project_directory_binds_only_what_is_inside_it(plugin_dev, tmp_path):
+def test_a_linked_project_directory_binds_what_is_inside_it(plugin_dev, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     (elsewhere / "weather_tool").mkdir(parents=True)
     project_dir = plugin_dev / "weather"
@@ -309,10 +309,36 @@ def test_a_linked_project_directory_binds_only_what_is_inside_it(plugin_dev, tmp
     except OSError:
         pytest.skip("symbolic links are not permitted here")
 
-    # Written and resolved, the plugin is right below the project directory.
     assert _binding(project_dir / "weather_tool", project_dir) == "valid"
-    # The resolved target of the plugin alone does not match the written directory.
-    assert _binding(elsewhere / "weather_tool", project_dir) == "invalid"
+    # A registered project directory is stored resolved: this is the real record.
+    assert _binding(elsewhere / "weather_tool", project_dir) == "valid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
+async def test_a_project_created_through_a_linked_data_root_is_bound(tmp_path):
+    real_root = tmp_path / "real_data"
+    (real_root / "plugin_dev" / "weather").mkdir(parents=True)
+    linked_root = tmp_path / "linked_data"
+    try:
+        linked_root.symlink_to(real_root, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not permitted here")
+    workdir = linked_root / "plugin_dev" / "weather"
+    async with make_client() as http:
+        created = await http.post(
+            "/plugin-projects/create",
+            json=_create_body(
+                workdir, "weather_tool", familiar_project="weather", familiar_workdir=str(workdir)
+            ),
+        )
+        assert created.status_code == 201, created.text
+        [listed] = (await http.get("/plugin-projects")).json()
+
+    # The project directory is stored resolved, the familiar's as it was given.
+    assert listed["source_dir"] == str((real_root / "plugin_dev" / "weather" / "weather_tool").resolve())
+    assert listed["familiar_workdir"] == str(workdir)
+    assert listed["binding"] == "valid"
 
 
 # ---------------------------------------------------------------------------
@@ -503,8 +529,46 @@ async def test_switching_a_stopped_plugin_does_not_start_it(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_failed_reload_keeps_the_saved_state(tmp_path, monkeypatch):
-    fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=500))
+@pytest.mark.parametrize("turn_on", [True, False])
+async def test_a_source_that_cannot_reload_leaves_the_plugin_stopped(tmp_path, monkeypatch, turn_on):
+    """The real reload refuses a broken source before stopping; the switch stops it instead."""
+    source = scaffold(tmp_path, "demo_tool")
+    record = store.add_record(source, in_development=not turn_on)
+    _loaded(record, "demo_tool")
+    (source / "__init__.py").write_text("def broken(:\n", encoding="utf-8")
+    running = {"demo_tool"}
+    stopped: list[str] = []
+
+    async def stop(self, plugin_id, **_kwargs):
+        stopped.append(plugin_id)
+        running.discard(plugin_id)
+        return {"success": True}
+
+    monkeypatch.setattr(lifecycle_service.PluginLifecycleService, "stop_plugin", stop)
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda pid: pid in running)
+    monkeypatch.setattr(lifecycle_service, "_plugin_is_running_sync", lambda pid: pid in running)
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development",
+            json={"in_development": turn_on},
+        )
+
+    assert response.status_code == 200, response.text
+    # Stopping clears the tools the old instance registered with the main dialogue.
+    assert stopped == ["demo_tool"]
+    assert response.json()["in_development"] is turn_on
+    assert response.json()["running"] is False
+    assert store.list_records()[0].in_development is turn_on
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_that_does_not_stop_after_a_failed_reload_is_reported(tmp_path, monkeypatch):
+    fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=400))
+
+    async def refuse(plugin_id, **_kwargs):
+        return {"success": False}
+
+    fake.stop_plugin = refuse
     monkeypatch.setattr(lifecycle_service, "PluginLifecycleService", lambda: fake)
     monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
     record = store.add_record(scaffold(tmp_path, "demo_tool"))
@@ -514,9 +578,8 @@ async def test_a_failed_reload_keeps_the_saved_state(tmp_path, monkeypatch):
             f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
         )
 
-    assert response.status_code == 200
-    assert response.json()["in_development"] is True
-    assert fake.calls == [("demo_tool", True)]
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "PROJECT_STOP_FAILED"
     assert store.list_records()[0].in_development is True
 
 

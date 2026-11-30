@@ -385,10 +385,10 @@ const messages: AuthoringMessages = {
   inDevelopment: 'Em desenvolvimento',
   inDevelopmentHint: 'Enquanto ativado, as tarefas pedidas no chat não escolhem este plugin sozinhas, o diálogo principal não registra suas ferramentas e mudanças no código não o recarregam; os familiares ainda podem chamá-lo.',
   inDevelopmentReloaded: 'Alterado; o plugin foi recarregado.',
-  inDevelopmentReloadFailed: 'Alterado, mas não foi possível recarregar o plugin.',
+  inDevelopmentReloadFailed: 'Alterado, mas não foi possível recarregar o plugin e ele agora está parado.',
   bindingInvalid: 'Vínculo inválido',
   bindingInvalidHint: 'A pasta do projeto não está dentro da pasta do projeto do familiar "{project}", então o vínculo é inválido. A oficina não o altera nem o remove por conta própria.',
-  invalidFamiliarProject: 'Este nome de projeto do familiar não pode ser usado como nome de pasta.',
+  invalidFamiliarProject: 'O nome ou a pasta do projeto do familiar não pode ser usado.',
 }
 
 export default messages

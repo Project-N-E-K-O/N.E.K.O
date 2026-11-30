@@ -383,10 +383,10 @@ const messages: AuthoringMessages = {
   inDevelopment: '개발 중',
   inDevelopmentHint: '켜 두면 채팅에서 맡긴 일이 이 플러그인을 자동으로 고르지 않고, 메인 대화가 도구를 등록하지 않으며, 소스를 바꿔도 자동으로 다시 로드하지 않습니다. 사역마는 계속 호출할 수 있습니다.',
   inDevelopmentReloaded: '전환했고 플러그인을 다시 로드했습니다.',
-  inDevelopmentReloadFailed: '전환했지만 플러그인을 다시 로드하지 못했습니다.',
+  inDevelopmentReloadFailed: '전환했지만 플러그인을 다시 로드하지 못해 현재 중지되었습니다.',
   bindingInvalid: '연결 무효',
   bindingInvalidHint: '프로젝트 폴더가 사역마 프로젝트 "{project}"의 폴더 안에 없어 연결이 무효합니다. 워크벤치는 이를 자동으로 바꾸거나 제거하지 않습니다.',
-  invalidFamiliarProject: '이 사역마 프로젝트 이름은 폴더 이름으로 쓸 수 없습니다.',
+  invalidFamiliarProject: '사역마 프로젝트 이름 또는 폴더를 사용할 수 없습니다.',
 }
 
 export default messages

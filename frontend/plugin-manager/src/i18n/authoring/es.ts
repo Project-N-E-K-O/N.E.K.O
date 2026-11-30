@@ -384,10 +384,10 @@ const messages: AuthoringMessages = {
   inDevelopment: 'En desarrollo',
   inDevelopmentHint: 'Mientras está activado, las tareas pedidas en el chat no eligen este plugin por sí solas, el diálogo principal no registra sus herramientas y los cambios en el código no lo recargan; los familiares aún pueden llamarlo.',
   inDevelopmentReloaded: 'Cambiado; el plugin se recargó.',
-  inDevelopmentReloadFailed: 'Cambiado, pero no se pudo recargar el plugin.',
+  inDevelopmentReloadFailed: 'Cambiado, pero no se pudo recargar el plugin y ahora está detenido.',
   bindingInvalid: 'Vínculo no válido',
   bindingInvalidHint: 'La carpeta del proyecto no está dentro de la carpeta del proyecto del familiar «{project}», así que el vínculo no es válido. El taller no lo cambia ni lo quita por su cuenta.',
-  invalidFamiliarProject: 'Este nombre de proyecto del familiar no se puede usar como nombre de carpeta.',
+  invalidFamiliarProject: 'El nombre o la carpeta del proyecto del familiar no se puede usar.',
 }
 
 export default messages

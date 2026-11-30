@@ -377,10 +377,10 @@ const messages: AuthoringMessages = {
   inDevelopment: '开发中',
   inDevelopmentHint: '开着时，聊天里派的活不会自动选用这个插件，主对话也不注册它的工具，改源码不会自动重载；使魔仍能调用它。',
   inDevelopmentReloaded: '已切换，插件已重载。',
-  inDevelopmentReloadFailed: '已切换，但插件重载失败。',
+  inDevelopmentReloadFailed: '已切换，但插件没能重载，现已停止。',
   bindingInvalid: '绑定失效',
   bindingInvalidHint: '项目文件夹不在使魔项目「{project}」的目录下，绑定已失效。工作台不会自动修改或移除它。',
-  invalidFamiliarProject: '这个使魔项目名不能用作文件夹名。',
+  invalidFamiliarProject: '所属使魔项目的名字或目录不可用。',
 }
 
 export default messages

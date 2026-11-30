@@ -377,10 +377,10 @@ const messages: AuthoringMessages = {
   inDevelopment: '開發中',
   inDevelopmentHint: '開啟時，聊天裡交辦的工作不會自動選用這個外掛，主對話也不註冊它的工具，修改原始碼不會自動重新載入；使魔仍能呼叫它。',
   inDevelopmentReloaded: '已切換，外掛已重新載入。',
-  inDevelopmentReloadFailed: '已切換，但外掛重新載入失敗。',
+  inDevelopmentReloadFailed: '已切換，但外掛未能重新載入，目前已停止。',
   bindingInvalid: '綁定失效',
   bindingInvalidHint: '專案資料夾不在使魔專案「{project}」的目錄下，綁定已失效。工作台不會自動修改或移除它。',
-  invalidFamiliarProject: '這個使魔專案名稱不能用作資料夾名稱。',
+  invalidFamiliarProject: '所屬使魔專案的名稱或目錄不可用。',
 }
 
 export default messages
