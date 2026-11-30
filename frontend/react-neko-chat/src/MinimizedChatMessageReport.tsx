@@ -10,8 +10,9 @@ function getLatestReply(messages: ChatMessage[], isMessageHidden: (message: Chat
   const parts: string[] = [];
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (message.role === 'assistant' && message.id.startsWith('yui-guide-')) continue;
     if (key && (message.role === 'user' || (message.role === 'assistant' && message.turnId !== turnId))) break;
-    if (message.role !== 'assistant' || message.id.startsWith('yui-guide-') || isMessageHidden(message)) continue;
+    if (message.role !== 'assistant' || isMessageHidden(message)) continue;
     const text = message.blocks
       .flatMap(block => block.type === 'text' ? [block.text] : [])
       .join('\n')

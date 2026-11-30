@@ -24,6 +24,7 @@ it('reports the full latest turn from the minimized chat root', () => {
     messages: [
       reply('previous', 'previous-turn', 'Already read'),
       reply('first', 'current-turn', 'First paragraph'),
+      reply('yui-guide-between-replies', 'guide-turn', 'Interleaved tutorial'),
       reply('second', 'current-turn', 'Second paragraph\n\nAfter a blank line'),
       reply('yui-guide-test', 'guide-turn', 'Tutorial'),
     ],
