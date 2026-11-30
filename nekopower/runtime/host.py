@@ -254,6 +254,8 @@ HOST_CALLS: tuple[str, ...] = (
     "budget",
     "task_control_begin",
     "refresh_space_brief",
+    "plan_approval",
+    "goal_evaluate",
 )
 
 
@@ -298,6 +300,8 @@ class HostCallbacks:
     native_execution_action: HostCallback | None = None
     task_control_begin: HostCallback | None = None
     refresh_space_brief: HostCallback | None = None
+    plan_approval: HostCallback | None = None
+    goal_evaluate: HostCallback | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:

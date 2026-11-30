@@ -27,7 +27,7 @@ from typing import Any
 
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
-from .types import logger, _REPLY_LANGUAGES, _SessionAction
+from .types import logger, _REPLY_LANGUAGES, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
 
 
 class OpeningMixin:
@@ -148,9 +148,18 @@ class OpeningMixin:
         if commission.id not in self._excerpts:
             self._excerpts[commission.id] = self._said_before(commission, upto=commission.created_at)
 
+    def note_voice_dispatch(self, commission_id: str) -> None:
+        """Mark ``commission_id`` as originating from voice/ASR input."""
+        tracked = getattr(self, "_voice_dispatched", None)
+        if tracked is not None:
+            tracked.add(commission_id)
+
     def drop_excerpt(self, commission_id: str) -> None:
         """Drop what ``note_filed`` kept for a commission that no task agent takes."""
         self._excerpts.pop(commission_id, None)
+        tracked = getattr(self, "_voice_dispatched", None)
+        if tracked is not None:
+            tracked.discard(commission_id)
 
     def _keep_excerpt(self, commission: Commission, *, upto: float | None = None) -> None:
         """Keep what she and the user said just before a commission, until its session is opened.
@@ -517,6 +526,8 @@ class OpeningMixin:
             opening += "\n\n" + picked
         if documents:
             opening += "\n\n" + documents
+        if commission.id in (getattr(self, "_voice_dispatched", None) or ()):
+            opening += "\n\n" + _VOICE_ASR_TOLERANCE_NOTE
         language = _REPLY_LANGUAGES.get(commission.lang or "", None)
         if language:
             # Said here, with every commission, and nowhere else: a session's

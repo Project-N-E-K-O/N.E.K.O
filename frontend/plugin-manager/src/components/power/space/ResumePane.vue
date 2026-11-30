@@ -4,6 +4,7 @@
     <!-- One another familiar started, or a copy, that is off the board: it has no record of its own. -->
     <p v-if="none" class="muted" data-testid="resume-none">{{ t('power.space.resume.none') }}</p>
     <template v-if="resume">
+      <GrowthPane v-if="resume.growth" :growth="resume.growth" />
       <dl class="tiles" data-testid="resume-counts">
         <div v-for="name in COUNTS" :key="name" :data-count="name">
           <dt>{{ t(`power.space.resume.counts.${name}`) }}</dt><dd>{{ resume.counts[name].toLocaleString() }}</dd>
@@ -61,6 +62,7 @@ import { useI18n } from 'vue-i18n'
 import { consoleErrorCode, getResume } from '@/api/console'
 import type { FamiliarResume, ResumeEvent, ResumeJob } from '@/api/console'
 import { describeConsoleError, formatTokens } from '../powerFormat'
+import GrowthPane from './GrowthPane.vue'
 
 /**
  * What one familiar has done so far: how many things it was given and how they ended, the projects
@@ -104,6 +106,9 @@ function eventLine(event: ResumeEvent): string {
   if (event.kind === 'model_set') {
     // Set to a slot of the model panel, or taken away again: it goes by its kind then.
     return detail.to ? t('power.space.resume.kinds.model_set', { slot: String(detail.to) }) : t('power.space.resume.kinds.model_cleared')
+  }
+  if (event.kind === 'level_up') {
+    return t('power.space.resume.kinds.level_up', { level: Number(detail.level ?? 0) })
   }
   if (event.kind === 'merged') {
     // Another member of its project was merged into it: what that one did is among what is listed here.

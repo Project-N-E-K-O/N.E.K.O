@@ -326,7 +326,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     session = await host.ledger.get_session(sub.session_id)
     assert (session.kind, session.preset, session.parent_id) == ("child", "scout", receipt.commission_id)
     assert sorted(team.child_spec.disabled_tools) == sorted(
-        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "capability_call", "note_lesson"}
+        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson"}
     )
     # Its token for the gateway finds capabilities and calls none; its lead's calls.
     assert (sub.id, True) in issued and (receipt.commission_id, False) in issued
@@ -979,7 +979,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.

@@ -50,7 +50,7 @@ from tests.unit.nekopower.host_fakes import (
 
 pytestmark = pytest.mark.unit
 
-LEADER_TOOLS = ("write", "edit", "bash", "pwsh")
+LEADER_TOOLS = ("write", "edit", "bash", "pwsh", "monitor")
 
 
 @pytest.fixture(autouse=True)
@@ -1393,7 +1393,7 @@ async def test_what_a_template_of_the_leaders_name_withholds_its_members_are_wit
     templates = host.paths.space().root / "projects" / "Shop site" / "templates"
     templates.mkdir(parents=True)
     (templates / "boss.md").write_text(
-        "---\nname: boss\ndescription: The lead of the shop site.\nwithhold: [web_fetch]\nwithhold_own: [write, edit, bash, pwsh]\n---\n"
+        "---\nname: boss\ndescription: The lead of the shop site.\nwithhold: [web_fetch]\nwithhold_own: [write, edit, bash, pwsh, monitor]\n---\n"
         "Hand everything out.\n",
         encoding="utf-8",
     )
@@ -1406,7 +1406,7 @@ async def test_what_a_template_of_the_leaders_name_withholds_its_members_are_wit
     # What the leader's template takes from its task agents, a member it started is without; what
     # it takes from itself only, the member has.
     assert (await host.task_agents._template_of(member)).withheld() == frozenset({"web_fetch"})
-    assert (await host.task_agents._template_of(leader)).withheld() == frozenset({"web_fetch", "write", "edit", "bash", "pwsh"})
+    assert (await host.task_agents._template_of(leader)).withheld() == frozenset({"web_fetch", "write", "edit", "bash", "pwsh", "monitor"})
     # A member nobody started goes by its own preset alone.
     assert (await host.task_agents._template_of(alone)).withheld() == frozenset()
 
@@ -1619,7 +1619,7 @@ async def test_a_member_at_work_has_no_tool_of_the_leaders_to_hand_its_commissio
     # the leader's; a member hands over through ``more_tools``, ``test_host_staff.py``).
     spec_tools = [event.payload["tools"] for event in await host.ledger.events(receipt.commission_id) if event.type == "started"]
     assert "hand_over" not in spec_tools[-1] and "more_tools" in spec_tools[-1]
-    assert await host.ledger.members("Lan", "Budget app") == [member]
+    assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [member.id]
     release.set()
     await wait_status(host, receipt.commission_id, "done")
 
@@ -1748,7 +1748,7 @@ async def test_the_session_a_project_had_before_leaders_works_on_and_keeps_what_
     done = await wait_status(host, (await _dispatch(host, "draw a pie chart in the budget app")).commission_id, "done")
     assert done.session_id == old.id
     assert not set(LEADER_TOOLS) & set(specs[old.id].disabled_tools)
-    assert await host.ledger.members("Lan", "Budget app") == [await host.ledger.get_session(old.id)]
+    assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [old.id]
 
     # A template of the user's in the leader's place, which withholds tools: the session keeps it, and what it withholds.
     folder = tmp_path / "nekopower" / "task_agent_space" / "templates"
@@ -1803,7 +1803,7 @@ async def test_a_leader_made_between_the_decision_and_the_placing_gets_the_commi
     # The same for one that was to get a new member.
     placed, session = await families.place(second, replace(verdict, action=orch.SUMMON_IN_PROJECT, agent=None))
     assert placed.session_id == session.id == leader
-    assert await host.ledger.members("Lan", "Budget app") == [await host.ledger.get_session(member.id)]
+    assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [member.id]
 
     for commission, was in ((first, "continue"), (second, "summon_in_project")):
         (decided,) = await _events(host, commission.id, "orchestrated")

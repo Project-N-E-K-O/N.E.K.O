@@ -136,6 +136,7 @@ class MCPClient:
     """MCP Client - manages communication with MCP Server"""
 
     _MAX_TOOLS_LIST_PAGES = 100
+    _MAX_SERVER_INSTRUCTIONS_CHARS = 2000
     _IDEMPOTENT_HTTP_METHODS = frozenset({"tools/list", "resources/list", "prompts/list", "ping"})
     
     def __init__(self, config: MCPServerConfig, logger=None):
@@ -146,6 +147,7 @@ class MCPClient:
         self.writer: Optional[asyncio.StreamWriter] = None
         self.connected = False
         self.tools: List[MCPTool] = []
+        self.server_instructions: str = ""
         self._request_id = 0
         self._pending_requests: Dict[int, asyncio.Future] = {}
         self._read_task: Optional[asyncio.Task] = None
@@ -167,6 +169,17 @@ class MCPClient:
     def set_tools_changed_callback(self, callback: Callable) -> None:
         """Set callback invoked when the server notifies ``notifications/tools/list_changed``."""
         self._on_tools_changed_callback = callback
+
+    def _capture_initialize_instructions(self, init_payload: object) -> None:
+        """Store bounded server instructions returned by the MCP ``initialize`` handshake."""
+        if not isinstance(init_payload, dict):
+            return
+        body = init_payload.get("result") if isinstance(init_payload.get("result"), dict) else init_payload
+        raw = body.get("instructions") if isinstance(body, dict) else None
+        if isinstance(raw, str) and raw.strip():
+            self.server_instructions = raw.strip()[: self._MAX_SERVER_INSTRUCTIONS_CHARS]
+        else:
+            self.server_instructions = ""
 
     def _parse_tools_list(self, tools_raw: object) -> List[MCPTool]:
         parsed: List[MCPTool] = []
@@ -508,6 +521,7 @@ class MCPClient:
             
             if result.get("error"):
                 raise Exception(f"Initialize failed: {result['error']}")
+            self._capture_initialize_instructions(result)
             
             # Send the initialized notification.
             await self._send_notification("notifications/initialized", {})
@@ -590,6 +604,7 @@ class MCPClient:
             
             if "error" in init_result:
                 raise ValueError(f"Initialize failed: {init_result['error']}")
+            self._capture_initialize_instructions(init_result)
             
             # Send the initialized notification.
             notif_payload = {
@@ -681,6 +696,7 @@ class MCPClient:
 
             if result.get("error"):
                 raise ValueError(f"Initialize failed: {result['error']}")
+            self._capture_initialize_instructions(result)
 
             await self._send_notification("notifications/initialized", {})
 
@@ -943,6 +959,7 @@ class MCPClient:
                 headers["mcp-session-id"] = session_id
         if "error" in init_result:
             raise Exception(f"Re-initialize failed: {init_result['error']}")
+        self._capture_initialize_instructions(init_result)
         notif_payload = {
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
@@ -2780,6 +2797,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                     "tools_count": len(client.tools),
                     "tools": [t.name for t in client.tools],
                     "reconnect_attempts": 0,
+                    **({"instructions": client.server_instructions} if client.server_instructions else {}),
                 }
                 
                 self.ctx.logger.info(
@@ -2827,6 +2845,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                 "transport": client.config.transport,
                 "tools_count": len(client.tools),
                 "inject_to_chat": self._is_chat_injection_enabled(server_name),
+                **({"instructions": client.server_instructions} if getattr(client, "server_instructions", "") else {}),
                 "tools": [
                     {
                         "name": t.name,
@@ -3343,6 +3362,16 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                 "message": f"Removed {len(removed)} server(s)",
             })
     
+    async def _wait_if_connecting(self, server_name: str, max_wait: float = 5.0) -> None:
+        """Briefly wait for an in-flight connect/reconnect task before treating a server as disconnected."""
+        if server_name in self._clients:
+            return
+        task = self._connect_tasks.get(server_name) or self._reconnect_tasks.get(server_name)
+        if task is None or task.done():
+            return
+        bounded = max(0.1, min(float(max_wait), 10.0))
+        await asyncio.wait({task}, timeout=bounded)
+
     @plugin_entry(
         id="call_tool",
         name=tr("entries.callTool.name", default="Call MCP Tool"),
@@ -3376,6 +3405,8 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     ):
         """Invoke an MCP tool"""
         if server_name not in self._clients:
+            await self._wait_if_connecting(server_name)
+        if server_name not in self._clients:
             return Err(SdkError(f"Server '{server_name}' is not connected"))
         
         client = self._clients[server_name]
@@ -3407,10 +3438,13 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         """List all MCP tools"""
         tools = []
         
+        server_instructions: Dict[str, str] = {}
         for name, client in self._clients.items():
             if server_name and name != server_name:
                 continue
-            
+            instr = getattr(client, "server_instructions", "")
+            if instr:
+                server_instructions[name] = instr
             for tool in client.tools:
                 tools.append({
                     "server": name,
@@ -3420,7 +3454,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                     "entry_id": f"mcp_{name}_{tool.name}",
                 })
         
-        return Ok({"tools": tools, "total": len(tools)})
+        payload: Dict[str, object] = {"tools": tools, "total": len(tools)}
+        if server_instructions:
+            payload["server_instructions"] = server_instructions
+        return Ok(payload)
     
     @plugin_entry(
         id="gateway_invoke",

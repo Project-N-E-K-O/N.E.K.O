@@ -30,7 +30,7 @@ from nekopower.host.drafts import DRAFT_REASONS, DraftError, list_folder
 from tests.unit.nekopower.host_fakes import fake_model, make_host
 
 CARD_KEYS = {
-    "id", "agent_id", "shelved", "name", "kind", "lanlan_name", "runtime", "workdir",
+    "id", "agent_id", "shelved", "level", "name", "kind", "lanlan_name", "runtime", "workdir",
     "preset", "preset_was", "avatar", "label", "description",
     "title", "title_by", "duty", "duty_by", "summary", "summary_by",
     "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
@@ -141,7 +141,7 @@ async def test_sessions_are_grouped_by_project_with_every_field_of_a_card(host):
     assert set(card) == CARD_KEYS
     kept = await host.ledger.get_session(lead.id)
     assert card == {
-        "id": lead.id, "agent_id": lead.id, "shelved": "", "name": "Budget app", "kind": "project", "lanlan_name": "Lan", "runtime": "builtin",
+        "id": lead.id, "agent_id": lead.id, "shelved": "", "level": {"level": 1, "done": 0, "since": 0, "next": 1}, "name": "Budget app", "kind": "project", "lanlan_name": "Lan", "runtime": "builtin",
         "workdir": "D:/budget",
         "preset": "boss", "preset_was": None, "avatar": "boss", "label": "",
         "description": "The leader of a project: its commissions come to it, but for those that plainly go on with "

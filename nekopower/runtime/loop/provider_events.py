@@ -93,6 +93,7 @@ class AssistantErrorEvent(WireModel):
     type: Literal["error"] = "error"
     reason: ErrorReason
     error: AssistantMessage
+    error_kind: str | None = None
 
 
 AssistantMessageEvent = Annotated[
