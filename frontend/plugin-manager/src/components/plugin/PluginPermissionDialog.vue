@@ -240,6 +240,8 @@ watch(
     current.value = answered.size
       ? { ...next, rows: next.rows.map((row) => answered.get(row.permission) ?? row) }
       : next
+    // A language read sent before this panel would show an older state over it: read again.
+    if (reloadPending) void reloadForLocale()
   },
 )
 

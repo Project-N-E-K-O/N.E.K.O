@@ -2913,3 +2913,23 @@ async def test_decision_routes_return_the_panel_in_the_locale_parameter(env, mon
     )
 
     assert _route_reasons(response) == ("インポート", "毎日")
+
+
+@pytest.mark.asyncio
+async def test_a_save_does_not_fail_when_the_locale_parameter_cannot_be_read(env, monkeypatch):
+    # The parameter is read before the save: trouble with it must not lose the answer.
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "ja")
+
+    def broken(_code):
+        raise RuntimeError("language table unavailable")
+
+    monkeypatch.setattr(language_utils, "is_supported_language_code", broken)
+
+    response = await _call(
+        "PUT", f"/plugin-permissions/plugins/localized/permissions/{CONNECT}", {"state": "granted"}, params={"locale": "ja"}
+    )
+
+    assert response.status_code == 200
+    assert _route_reasons(response) == ("import", "daily")
+    assert next(r for r in response.json()["rows"] if r["permission"] == CONNECT)["state"] == "granted"

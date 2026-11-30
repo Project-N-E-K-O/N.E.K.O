@@ -114,6 +114,8 @@ const q = (root: HTMLElement, test: string) => root.querySelector(`[data-test="$
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // clearAllMocks keeps implementations: a never-answering read would leak into later tests.
+  api.getPermissionPanel.mockReset()
   if (uiLocale.ref) uiLocale.ref.value = 'zh-CN'
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: () => {} }) as never)
 })
@@ -163,6 +165,23 @@ describe('the UI language', () => {
     await flush()
     expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('tab, new source')
     expect(q(root, 'dialog-reset')).not.toBeNull()
+  })
+
+  it('drops a language read that a newer panel from the tab overtakes, and reads again', async () => {
+    const answers = deferred()
+    const { root, props } = await mount({ panel: said('default language'), request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    props.panel = said('tab, after the scan')
+    await flush()
+    // The read sent before the tab's panel answers last: it is older and dropped.
+    answers[0]!(said('ru reason, during the scan'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('tab, after the scan')
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    answers[1]!(said('ru reason, after the scan'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason, after the scan')
   })
 
   it('reads again at the next save when a language read failed', async () => {

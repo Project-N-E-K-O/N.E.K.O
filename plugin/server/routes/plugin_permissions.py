@@ -38,9 +38,14 @@ def _locale(locale: str | None) -> str | None:
     ``schinese`` -> ``zh-CN``) as ``language_context`` does."""
     if not locale:
         return None
-    from utils.language_utils import is_supported_language_code, normalize_language_code
+    try:
+        from utils.language_utils import is_supported_language_code, normalize_language_code
 
-    return normalize_language_code(locale, format="full") if is_supported_language_code(locale) else None
+        return normalize_language_code(locale, format="full") if is_supported_language_code(locale) else None
+    except Exception as exc:
+        # As with the app language: the panel (and a save before it) never fails over the language.
+        logger.warning("locale parameter unusable, showing reasons in en: error={}", type(exc).__name__)
+        return "en"
 
 
 class PermissionDecision(BaseModel):
