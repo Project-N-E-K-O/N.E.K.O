@@ -135,8 +135,10 @@ class ColonyLayoutStore:
             for key in deletions:
                 current.pop(key, None)
             for key, pos in cleaned_upserts.items():
-                if key not in current and len(current) >= _MAX_ENTRIES:
-                    continue
+                if key in current:
+                    del current[key]
+                while len(current) >= _MAX_ENTRIES:
+                    current.pop(next(iter(current)))
                 current[key] = pos
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             await atomic_write_json_async(target, {"version": _FILE_VERSION, "positions": current})

@@ -26,6 +26,7 @@ const messages: PowerMessages = {
     switch_failed: 'O interruptor não mudou. Tente mais tarde.',
     bad_browser_setting: 'Essa configuração do navegador não foi aceita.',
     no_switches: 'Não é possível ler o estado dos interruptores agora.',
+    no_browser_control: 'Não é possível controlar a janela do navegador agora.',
     bad_name: 'Esse nome não pode ser usado.',
     bad_text: 'Esse texto não pode ser salvo.',
     bad_kind: 'Tipo de entrada desconhecido.',

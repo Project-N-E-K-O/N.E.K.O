@@ -1394,6 +1394,7 @@ class MessagingMixin:
         from nekopower.host.cron import CronExpressionError, DELIVERIES, validate_schedule
         from nekopower.host.paths import DEFAULT_PROJECT
         from nekopower.host.permissions import CRON_SCHEDULE, DENIED_BY_USER
+        from nekopower.runtime.tools.host_tools import normalize_cron_tool_args
 
         caller = await self._caller(session_id)
         if action is not None:
@@ -1404,9 +1405,11 @@ class MessagingMixin:
         if self._cron is None:
             raise RuntimeError("scheduled cron tasks are not available in this host")
 
-        op = str(payload.get("action") or "").strip().lower()
-        if op not in ("list", "create", "update", "delete"):
-            raise RuntimeError("action must be one of: list, create, update, delete")
+        try:
+            payload = normalize_cron_tool_args(payload)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
+        op = payload["action"]
 
         if op == "list":
             jobs = await self._cron.list_jobs(lanlan_name=caller.lanlan_name or None)

@@ -225,7 +225,7 @@ def build_console_router(
     async def close_visible_browser() -> dict[str, Any]:
         """Close the N.E.K.O.-owned visible browser window, or detach cleanly from an attached browser."""
         if close_browser is None:
-            raise _refuse(404, "no_switches")
+            raise _refuse(404, "no_browser_control")
         result = await close_browser()
         return {"success": True, **{key: value for key, value in result.items() if key != "success"}}
 
@@ -1630,6 +1630,7 @@ def build_console_router(
         preset, value = payload.get("preset"), payload.get("value")
         project, _ = scope(payload.get("project"))
         host = await get_host()
+        await there(host, project)
         try:
             view = await (
                 host.set_role_model(preset, value, project=project)

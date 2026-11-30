@@ -489,7 +489,7 @@ export const makeFamiliar = (form: FamiliarForm & { workdir?: string }) =>
 export const writeCard = (sessionId: string, lines: { title?: string; duty?: string; summary?: string }) =>
   send<{ written: string[] }>('patch', `/console/familiars/${encodeURIComponent(sessionId)}/card`, lines)
 export const renameFamiliar = (sessionId: string, name: string) =>
-  send<{ session_id: string; agent_id: string | null; name: string; was: string; changed: boolean }>(
+  send<{ session_id: string; agent_id: string | null; name: string; changed: boolean }>(
     'post', `/console/familiars/${encodeURIComponent(sessionId)}/rename`, { name },
   )
 /** Make a familiar another kind (its preset); it holds from the next time the familiar starts work. */

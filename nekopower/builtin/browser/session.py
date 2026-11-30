@@ -1602,14 +1602,15 @@ class BrowserSession:
             mode = "attach"
         else:
             mode = "own_profile"
+        is_connected = bool(connected and browser is not None)
         return {
             "open": is_open,
-            "connected": bool(connected and browser is not None),
+            "connected": is_connected,
             "owned": owned,
             "attached": attached,
             "mode": mode,
             "pages": len(self._pages) if connected else 0,
-            "pending_close": self._fallback_unclosed,
+            "pending_close": bool(self._fallback_unclosed and not is_connected),
         }
 
     def reopen_agreed(self) -> int:

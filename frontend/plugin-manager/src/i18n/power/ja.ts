@@ -26,6 +26,7 @@ const messages: PowerMessages = {
     switch_failed: 'スイッチを切り替えられませんでした。しばらくしてからお試しください。',
     bad_browser_setting: 'このブラウザー設定は受け付けられませんでした。',
     no_switches: 'いまはスイッチの状態を読み取れません。',
+    no_browser_control: 'いまはブラウザーウィンドウを操作できません。',
     bad_name: 'この名前は使えません。',
     bad_text: 'このテキストは保存できません。',
     bad_kind: '不明な種類の項目です。',

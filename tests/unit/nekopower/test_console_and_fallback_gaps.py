@@ -987,3 +987,166 @@ async def test_colony_layout_merge_patch_preserves_concurrent_tabs_and_deletions
         assert r3.json()["positions"] == {"b": {"x": 75.0, "y": 60.25}}
     finally:
         await host.shutdown()
+
+
+async def test_manual_slot_default_timeout_inherits_task_agent_default_and_unknown_project_rejected(
+    tmp_path: Path,
+) -> None:
+    slot_default_manual = "slot_" + "4" * 32
+    cm = _FakeConfigManager(
+        tmp_path / "app",
+        {
+            "agent": {
+                "model": "agent-model",
+                "base_url": "http://agent.test/v1",
+                "api_key": "sk-agent",
+                "provider_type": "openai_compatible",
+            }
+        },
+    )
+    _write_slots(
+        cm,
+        {
+            slot_default_manual: ModelSlot(
+                name="Default timeout manual",
+                source="manual",
+                protocol="openai_chat",
+                base_url="http://manual.test/v1",
+                model="reasoning-model",
+                api_key="sk-manual",
+                capabilities=["text", "tool_calling"],
+            ),
+        },
+    )
+
+    async def _agent_model() -> dict[str, Any]:
+        return cm.get_model_api_config("agent")
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_model=_agent_model,
+        model_slots=PluginModelSlots(cm),
+    )
+    try:
+        # Manual slot at ModelSlot's default 60s omits request_timeout_seconds so runtime keeps 180s default.
+        choice = await host.task_agents.role_models.slot(slot_default_manual)
+        assert choice.config is not None
+        assert "request_timeout_seconds" not in choice.config
+
+        # POST /console/role-models rejects non-existent project with 404 no_project.
+        client = _console_client(host)
+        headers = {TOKEN_HEADER: TOKEN}
+        bad_proj = client.post(
+            "/console/role-models",
+            json={"preset": "general", "value": slot_default_manual, "project": "DoesNotExist"},
+            headers=headers,
+        )
+        assert bad_proj.status_code == 404
+        assert bad_proj.json()["detail"]["code"] == "no_project"
+
+        # POST /console/browser/close without callback returns 404 no_browser_control (not no_switches).
+        no_close = client.post("/console/browser/close", headers=headers)
+        assert no_close.status_code == 404
+        assert no_close.json()["detail"]["code"] == "no_browser_control"
+    finally:
+        await host.shutdown()
+
+
+async def test_cron_preclearance_with_explicit_null_args_reuses_ruling_without_reprompting(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from nekopower.runtime.tools.host_tools import normalize_cron_tool_args
+
+    host = make_host(tmp_path / "cron_null_preclear", None, decision_llm=FakeDecisionLLM())
+    caller = SimpleNamespace(
+        id="comm-cron-null",
+        session_id="sess-cron-null",
+        parent_id=None,
+        lanlan_name="Lan",
+        project="ProjectP",
+    )
+    try:
+        async def fake_caller(_session_id: str) -> Any:
+            return caller
+
+        host.task_agents._caller = fake_caller  # type: ignore[method-assign]
+        host.task_agents._sessions[caller.id] = object()  # type: ignore[assignment]
+
+        asked_details: list[dict[str, Any]] = []
+
+        async def fake_ask_each_time(_session_id: str, _category: str, *, detail: dict[str, Any]) -> Any:
+            asked_details.append(dict(detail))
+            return SimpleNamespace(allow=True, reason="")
+
+        host.task_agents._permissions.ask_each_time = fake_ask_each_time  # type: ignore[method-assign]
+
+        raw_model_args = {
+            "action": "create",
+            "name": "Check build",
+            "schedule": "0 10 * * *",
+            "prompt": "Check latest build",
+            "project": None,
+            "enabled": None,
+            "catch_up": None,
+            "no_expiry": None,
+        }
+        # Pre-clearance (dsh ahead=True) receives raw model args with explicit nulls.
+        await host.task_agents._cb_session_cron(caller.session_id, raw_model_args, ahead=True)
+        assert len(asked_details) == 1
+        spec = str(asked_details[0].get("command") or "")
+        assert "project: ProjectP" in spec
+        assert "enabled=True" in spec
+
+        # Real execution passes sanitized args through host_tools.cron -> must reuse ruling with 0 extra asks!
+        sanitized = normalize_cron_tool_args(raw_model_args)
+        created = await host.task_agents._cb_session_cron(caller.session_id, sanitized, ahead=False)
+        assert len(asked_details) == 1
+        assert "Created scheduled task" in created["message"]
+        jobs = await host.cron.list_jobs()
+        assert len(jobs) == 1
+        assert jobs[0].project == "ProjectP"
+        assert jobs[0].enabled is True
+    finally:
+        host.task_agents._sessions.pop(caller.id, None)
+        await host.shutdown()
+
+
+async def test_colony_layout_patch_evicts_oldest_entry_at_capacity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import nekopower.host.colony_layout as colony_layout
+
+    monkeypatch.setattr(colony_layout, "_MAX_ENTRIES", 2)
+    store = ColonyLayoutStore(tmp_path / "colony_lru.json")
+    await store.patch({"old_1": {"x": 10, "y": 10}, "old_2": {"x": 20, "y": 20}})
+    # Touch old_1 so old_2 becomes the oldest; adding new_3 evicts old_2 and keeps old_1 + new_3.
+    await store.patch({"old_1": {"x": 15, "y": 15}})
+    after = await store.patch({"new_3": {"x": 30, "y": 30}})
+    assert set(after.keys()) == {"old_1", "new_3"}
+    assert after["new_3"] == {"x": 30.0, "y": 30.0}
+
+
+def test_fallback_browser_status_pending_close_only_when_disconnected() -> None:
+    from types import SimpleNamespace
+
+    from nekopower.builtin.browser.session import BrowserSession
+
+    session = BrowserSession()
+    session._using_fallback = True
+    session._fallback_unclosed = True
+    session._browser = SimpleNamespace(owned=False, headless=False)  # type: ignore[assignment]
+    session._connection = SimpleNamespace(closed=False)  # type: ignore[assignment]
+    session._tabs = {"tab-1": {}}  # type: ignore[assignment]
+
+    # Active connected fallback browser should NOT report pending_close=True.
+    active = session.status()
+    assert active["connected"] is True
+    assert active["pending_close"] is False
+
+    # Once disconnected while _fallback_unclosed stays True, pending_close reports True so UI offers retry.
+    session._connection = None
+    disconnected = session.status()
+    assert disconnected["connected"] is False
+    assert disconnected["pending_close"] is True

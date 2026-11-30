@@ -26,6 +26,7 @@ const messages: PowerMessages = {
     switch_failed: '开关没有切换成功，稍后再试。',
     bad_browser_setting: '这项浏览器设置没有被接受。',
     no_switches: '现在读不到开关的状态。',
+    no_browser_control: '现在无法控制浏览器窗口。',
     bad_name: '这个名字用不了。',
     bad_text: '这段文字保存不了。',
     bad_kind: '不认识的条目类型。',

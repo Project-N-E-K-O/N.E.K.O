@@ -522,10 +522,9 @@ class RoleModels:
             and float(timeout_raw) > 0
         ):
             timeout_val = float(timeout_raw)
-            # Manual slots always honor their configured timeout; host-follow slots
-            # inherit ModelConfig's 180s task-agent default unless customized away
-            # from ModelSlot's 60s plugin-gateway default.
-            if resolved.source != "host_follow" or timeout_val != 60.0:
+            # Both manual and host-follow slots inherit ModelConfig's 180s task-agent
+            # default unless customized away from ModelSlot's 60s plugin-gateway default.
+            if timeout_val != 60.0:
                 config = {**config, "request_timeout_seconds": timeout_val}
         if IMAGE_INPUT not in tuple(resolved.capabilities):
             config = {**config, "supports_images": False}

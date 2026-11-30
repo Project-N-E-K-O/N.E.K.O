@@ -33,6 +33,7 @@ const messages = {
     switch_failed: 'The switch did not take. Try again in a moment.',
     bad_browser_setting: 'That browser setting was not accepted.',
     no_switches: 'The switches cannot be read right now.',
+    no_browser_control: 'The browser window cannot be controlled right now.',
     bad_name: 'That name cannot be used.',
     bad_text: 'That text cannot be saved.',
     bad_kind: 'Unknown kind of note.',

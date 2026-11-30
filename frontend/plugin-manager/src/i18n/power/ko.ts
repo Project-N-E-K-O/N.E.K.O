@@ -26,6 +26,7 @@ const messages: PowerMessages = {
     switch_failed: '스위치가 전환되지 않았어요. 잠시 후 다시 시도해 주세요.',
     bad_browser_setting: '이 브라우저 설정은 받아들여지지 않았어요.',
     no_switches: '지금은 스위치 상태를 읽을 수 없어요.',
+    no_browser_control: '지금은 브라우저 창을 제어할 수 없어요.',
     bad_name: '이 이름은 쓸 수 없어요.',
     bad_text: '이 글은 저장할 수 없어요.',
     bad_kind: '알 수 없는 항목 유형이에요.',
