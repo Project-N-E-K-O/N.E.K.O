@@ -37,10 +37,15 @@ __all__ = ["is_hypothetical_statement"]
 # Keeping it generic matters because facts use the real name, not "用户".
 _CJK_NAME = r"[^，。；;：:,\s]{1,16}?"
 _CJK_REPORTING = r"(?:说|表示|提到|称|问)"
+_CJK_TIMEWORD = r"(?:明天|今天|昨天|后天|後天|今晚|现在|現在|以后|以後|将来|將來|未来|未來|刚才|剛才|那天|某天|下次|这次|這次)"
+_CJK_MODAL = r"(?:能不能|能否|可不可以|可以|能|会|會)"
 _CJK_PREFIX = (
-    rf"^(?:(?:让|讓)?(?:我们|我們|咱们|咱們)(?:来|來)?|(?:让|讓)我)?\s*"
+    rf"^(?:(?:请(?:帮我|帮忙|你|您)?)\s*)?"
+    rf"(?:(?:{_CJK_MODAL})\s*)?"
+    rf"(?:(?:{_CJK_TIMEWORD})\s*[，,]?\s*)?"
+    rf"(?:(?:让|讓)?(?:我们|我們|咱们|咱們)(?:来|來)?|(?:让|讓)我)?\s*"
     rf"(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
-    r"(?:(?:我们|我們|你们|你們|他们|他們|她们|她們|我|你|您|他|她|它)\s*)?"
+    rf"(?:(?:我们|我們|你们|你們|他们|他們|她们|她們|我|你|您|他|她|它)\s*(?:{_CJK_TIMEWORD})?\s*(?:{_CJK_MODAL})?\s*)?"
 )
 _CJK_WORK_TYPES = (
     r"(?:电影|電影|歌曲|书|書|小说|小說|作品|剧|劇|动漫|動漫|游戏|遊戲|动画|動畫|歌)"
@@ -248,7 +253,9 @@ _ENGLISH_ROLE_NOUN = (
     r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
 )
 _ENGLISH_PREFIX = (
-    r"^(?:(?:let's|let\s+us)\s+)?"
+    r"^(?:(?:would\s+you\s+mind|can\s+you|could\s+you|would\s+you|will\s+you)\s+)?"
+    r"(?:(?:today|tomorrow|yesterday|tonight|now|back\s+then)\s*,?\s*)?"
+    r"(?:(?:let's|let\s+us)\s+)?"
     r"(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
     r"(?:(?:(?:i|you|he|she|they|we)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)?|let\s+me)\s+)?"
@@ -258,7 +265,7 @@ _ENGLISH_RE = re.compile(
     _ENGLISH_PREFIX + r"(?:"
     r"i\s+suppose\b"
     r"|suppose\b|supposing\b"
-    r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
+    r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being|today|tomorrow|yesterday|tonight)\b"
     r"|imagining\b"
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
@@ -266,6 +273,12 @@ _ENGLISH_RE = re.compile(
     r"|in\s+character|role[\s-]*play(?:s|ing)?\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
+    r"|if\s+only\s+(?:i|you|we)\s+(?:were|was|am|are)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    rf"{_ENGLISH_ROLE_END}"
+    r"|were\s+(?:i|you|he|she|they|we)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    rf"{_ENGLISH_ROLE_END}"
     r"|if\s+(?:everyone|everybody|all\s+of\s+us)\s+(?:is|are|was|were|becomes?|became)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"|cosplay(?:s|ing)?\s+as\s+(?:a|an|the)?\s*"
