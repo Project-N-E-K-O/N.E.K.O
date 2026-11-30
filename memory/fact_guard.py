@@ -85,7 +85,7 @@ _CJK_ROLE_PREFERENCE_FULL = (
 )
 _CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
 _CJK_ACTION_HINT = (
-    r"(?:去|来|保护|救|打|杀|追|帮|找|陪|带|骑|穿|戴|吃|喝|玩|看|听|唱|跳|飞|"
+    r"(?:去|保护|救|打|杀|追|帮|找|陪|带|骑|穿|戴|吃|喝|"
     r"成为|战斗|冒险|上班|上学)"
 )
 # A role target ends at a boundary, continues with an action, or takes a
