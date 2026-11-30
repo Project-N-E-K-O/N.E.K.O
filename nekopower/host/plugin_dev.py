@@ -215,6 +215,17 @@ def _row(record: dict[str, Any]) -> str:
     return " — ".join(parts)
 
 
+def _within(path: Path, folder: str | None) -> bool:
+    """Whether ``path`` is ``folder`` or below it (by the resolved paths); False without a folder."""
+    if not folder:
+        return False
+    try:
+        path.resolve().relative_to(Path(folder).resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _cut(text: str, max_tokens: int = _REPORT_MAX_TOKENS) -> str:
     from utils.tokenize import truncate_to_tokens
 
@@ -306,11 +317,14 @@ class PluginDesk:
         project: str,
         workdir: str | None,
         ahead: bool = False,
+        own_workdir: str | None = None,
     ) -> str:
         """Carry out one tool; returns what the model is told, raises ``RuntimeError`` with why it is refused.
 
         ``ahead`` (dsh, ``_rule_on_host_tool``): only what ``plugin_run``
         asks the user is asked, and kept for the call that follows.
+        ``own_workdir`` is where the caller itself works, which is told
+        apart from the project's folder.
         """
         if ahead:
             if tool == "plugin_run":
@@ -332,7 +346,7 @@ class PluginDesk:
             if tool == "plugin_list":
                 return await self._list(project)
             if tool == "plugin_create":
-                return await self._create(project, workdir, arguments)
+                return await self._create(project, workdir, arguments, own_workdir)
             if tool == "plugin_adopt":
                 return await self._adopt(project, workdir, arguments)
             if tool == "plugin_check":
@@ -353,7 +367,9 @@ class PluginDesk:
             return "This project has no plugin in the workbench yet (plugin_create makes one, plugin_adopt takes one)."
         return "\n".join(_row(item) for item in own)
 
-    async def _create(self, project: str, workdir: str | None, arguments: dict[str, Any]) -> str:
+    async def _create(
+        self, project: str, workdir: str | None, arguments: dict[str, Any], own_workdir: str | None = None
+    ) -> str:
         from nekopower.host.paths import HostPaths
 
         if not workdir:
@@ -383,11 +399,22 @@ class PluginDesk:
         )
         target = str(created.get("target_dir") or folder / plugin_id)
         guides = ", ".join(str(Path(target) / item) for item in KIT_GUIDES)
-        return (
+        made = (
             f"Made the plugin {plugin_id} in {target}, bound to this project, development mode on (the task brain "
-            f"and the main conversation do not use it meanwhile). Read {guides} before writing its code: they say "
-            "how a plugin is written and checked. Its folder is in the project's folder, where the project's "
-            "members work; hand the writing over unless you work there. Then plugin_check, plugin_run, plugin_try."
+            "and the main conversation do not use it meanwhile). "
+        )
+        if not _within(Path(target), own_workdir):
+            # A task agent that made a project of its work stays in its own folder (nothing it is at
+            # is moved): each file it wrote in the plugin's would be put to the user.
+            return made + (
+                "You work in another folder, so every file you wrote there would be asked of the user: hand "
+                "the commission over with the staff tool hand. A new member starts in the project's folder; "
+                f"tell it what the plugin is to do, to read {guides} first, and to plugin_check, plugin_run "
+                "and plugin_try it."
+            )
+        return made + (
+            f"Read {guides} before writing its code: they say how a plugin is written and checked. Then "
+            "plugin_check, plugin_run, plugin_try."
         )
 
     async def _adopt(self, project: str, workdir: str | None, arguments: dict[str, Any]) -> str:

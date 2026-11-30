@@ -539,3 +539,16 @@ async def test_an_entry_of_the_project_s_running_plugin_is_tried_as_the_gateway_
     with pytest.raises(RuntimeError, match="not running"):
         await _do(setup, "plugin_try", plugin_id="weather_now", entry="today")
     assert len(ran) == 1
+
+
+async def test_one_that_works_elsewhere_is_told_to_hand_the_writing_over_and_one_in_the_folder_is_not(setup, tmp_path):
+    elsewhere = await setup.desk.carry_out(
+        _commission(), "plugin_create", {"plugin_id": "a_one", "name": "a"}, project="Weather",
+        workdir=str(setup.mine), own_workdir=str(tmp_path / "work"),
+    )
+    assert "staff tool hand" in elsewhere
+    inside = await setup.desk.carry_out(
+        _commission(), "plugin_create", {"plugin_id": "b_two", "name": "b"}, project="Weather",
+        workdir=str(setup.mine), own_workdir=str(setup.mine),
+    )
+    assert "staff tool hand" not in inside and "AGENTS.md" in inside

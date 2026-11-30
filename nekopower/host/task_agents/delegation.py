@@ -280,6 +280,7 @@ class DelegationMixin:
             project=project,
             workdir=getattr(found, "workdir", None) or None,
             ahead=ahead,
+            own_workdir=commission.workdir or caller.workdir or None,
         )
         return {"message": message}
 
