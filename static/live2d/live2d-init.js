@@ -886,7 +886,7 @@ async function _initLive2DModelInner(replacement) {
                 if (!window.appState?.isSwitchingCatgirl || !await ownsInitialLive2DStartupAfterSwitchSettlement()) return;
             }
             // 加载模型（使用事件驱动方式，在常驻表情应用完成后应用参数）
-            await window.live2dManager.loadModel(targetModelPath, {
+            const loadOptions = {
                 preferences: modelPreferences,
                 isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768),
                 ...(stillOwnsMountedReplacement() ? { preservePreviousUntilLoaded: true, skipCloseWindows: true } : {}),
@@ -914,7 +914,24 @@ async function _initLive2DModelInner(replacement) {
                         }
                     }, 500);
                 }
-            });
+            };
+            const switchAttempt = window.appState?._switchAttemptCounter || 0;
+            const loading = startupManager.loadModel(targetModelPath, loadOptions);
+            const loadToken = startupManager._activeLoadToken;
+            try {
+                await loading;
+            } catch (error) {
+                if (!loadOptions.preservePreviousUntilLoaded || error?.name !== 'LoadSuperseded') throw error;
+                // A failed switch can retire the decoded candidate without
+                // replacing the mounted owner. Retry exactly once, never on
+                // top of a later model request or a different renderer.
+                if (loadToken == null || startupManager._activeLoadToken !== loadToken
+                    || (window.appState?._switchAttemptCounter || 0) === switchAttempt
+                    || !await ownsInitialLive2DStartupAfterSwitchSettlement()
+                    || !stillOwnsInitialLive2DStartup() || !stillOwnsMountedReplacement()
+                    || startupManager._activeLoadToken !== loadToken) return;
+                await startupManager.loadModel(targetModelPath, loadOptions);
+            }
 
         // 模型已成功加载：关闭路径缺失自愈，避免后续重试与正常态打架。
         _nekoLive2DModelLoadedOnce = true;

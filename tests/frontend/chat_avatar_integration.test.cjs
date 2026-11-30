@@ -1949,10 +1949,14 @@ test('initial Live2D startup rechecks ownership immediately before delayed model
     assert.match(source, /hasMountedLive2D\(\) && !recoveringSkippedTutorialBoot/, 'tutorial recovery may replace the still-mounted Yui model');
     assert.doesNotMatch(ownership, /lanlan_config\?\.switch_revision/, 'receipt high-water mark is not renderer-commit ownership');
     assert.match(source, /const ownsInitialLive2DStartupAfterSwitchSettlement = async \(\) => \{[\s\S]*?isSwitchingCatgirl[\s\S]*?setTimeout\(resolve, 50\)/);
+    const startup = source.slice(source.indexOf('async function _initLive2DModelInner('));
+    const preferences = startup.indexOf('const preferences = await window.live2dManager.loadUserPreferences();');
+    const firstLoad = startup.search(/(?:window\.live2dManager|startupManager)\.loadModel\(targetModelPath/);
+    assert.ok(preferences >= 0 && firstLoad > preferences);
     assert.match(
-        source,
-        /if \(!await ownsInitialLive2DStartupAfterSwitchSettlement\(\)\) \{[\s\S]{0,500}?return;[\s\S]{0,500}?live2dManager\.loadModel\(targetModelPath/,
-        'the settlement-aware ownership check must stay between delayed preference work and loadModel'
+        startup.slice(preferences, firstLoad),
+        /if \(!await ownsInitialLive2DStartupAfterSwitchSettlement\(\)\) \{[\s\S]*?return;/,
+        'the settlement-aware ownership check must stay between delayed preference work and the first load'
     );
     assert.match(source, /confirmRestoredRenderer\?\.\(startupName, 'live2d'/);
     const vrmSource = fs.readFileSync(path.join(root, 'static/vrm/vrm-init.js'), 'utf8');
@@ -4652,6 +4656,147 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
                 assert.deepEqual(loads,[old,desired],'a same-revision replay does not restore the superseded asset');
             }
         }
+    });
+}
+
+for (const outcome of ['rollback', 'download finishes before rollback', 'B commits', 'C commits', 'a newer load owns the token']) {
+    test('an accepted Live2D download follows its committed startup owner: ' + outcome, {timeout: 5000}, async () => {
+        const h = setupReviewWindow('/'), w = h.window, c = h.context;
+        const pageRequested = deferred(), pageReply = deferred(), modelRequested = deferred();
+        const modelReply = deferred(), bRequested = deferred(), bReply = deferred();
+        const old = '/static/mao_pro/old.model3.json', newPath = '/static/mao_pro/accepted.model3.json';
+        const requests = [], mounts = [], released = [], domReady = [];
+        w.__NEKO_MULTI_WINDOW__ = false;
+        w.requestAnimationFrame = () => 0;
+        c.document.body.classList.contains = () => false;
+        c.document.querySelector = () => null;
+        c.document.getElementById = id => id === 'live2d-canvas' ? {style:{}} : null;
+        c.document.addEventListener = (event, fn) => { if (event === 'DOMContentLoaded') domReady.push(fn); };
+        c.Live2DManager = class {
+            _activeLoadToken = 0;
+            currentModel = null;
+            pixi_app = {renderer:{}};
+            async ensurePIXIReady() {}
+            async loadUserPreferences() { return []; }
+            getEmotionMapping() { return {}; }
+            setupUnloadCleanup() {}
+        };
+        c.Live2DModel = {
+            async from(input) {
+                const url = typeof input === 'string' ? input : input.url;
+                requests.push(url);
+                if (url === newPath) {
+                    modelRequested.resolve();
+                    await modelReply.promise;
+                }
+                return {url, destroy() { this.destroyed = true; released.push(url); }};
+            }
+        };
+        w.PNGTuberManager = function PNGTuberManager() {};
+        w.loadPNGTuberAvatar = async () => {};
+        let holdB = false;
+        c.fetch = async url => {
+            const uri = new URL(String(url),w.location.href);
+            if (uri.pathname === '/api/config/page_config') {
+                assert.equal(uri.searchParams.get('lanlan_name'), null);
+                pageRequested.resolve();
+                await pageReply.promise;
+                return {ok:true,json:async()=>desktopAvatarConfig('A','live2d',83,newPath)};
+            }
+            if (uri.pathname === '/api/characters') {
+                if (holdB) {
+                    bRequested.resolve();
+                    await bReply.promise;
+                    if (outcome !== 'B commits') return {ok:false,status:503};
+                }
+                return {ok:true,json:async()=>({'猫娘': {
+                    A:{model_type:'live2d',_reserved:{character_uid:UID_A}},
+                    B:{model_type:'pngtuber',pngtuber:{idle_image:'/B.png'},_reserved:{character_uid:UID_B}},
+                    C:{model_type:'pngtuber',pngtuber:{idle_image:'/C.png'},_reserved:{character_uid:'c'.repeat(32)}},
+                }})};
+            }
+            if (uri.pathname === '/api/characters/current_live2d_model') {
+                return {ok:true,json:async()=>({success:true,model_info:{path:old}})};
+            }
+            return {ok:true,json:async()=>({})};
+        };
+        h.load('static/live2d/live2d-model.js');
+        // Only stub renderer cleanup/configuration. Use production loadModel, its
+        // real token and rejection path, plus the actual initializer and switches.
+        Object.assign(c.Live2DManager.prototype,{
+            async removeModel() {
+                this.currentModel?.destroy();
+                this.currentModel = null;
+                this._lastLoadedModelPath = null;
+            },
+            _invalidateParameterReloadTickets() {},
+            _resetDerivedModelMetadata() {},
+            async _configureLoadedModel(model,input) {
+                this._lastLoadedModelPath = typeof input === 'string' ? input : input.url;
+                this._modelLoadState = 'ready';
+                mounts.push(model.url);
+            },
+        });
+        h.load('static/live2d/live2d-init.js');
+        h.load('static/js/index.js');
+        h.load('static/app/app-character.js');
+        const ready = w.startPageConfigLoad();
+        for (const fn of domReady) fn();
+        await pageRequested.promise;
+        assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
+        const manager = w.live2dManager, original = manager.currentModel;
+        assert.equal(original?.url,old);
+        const owner = w.appCharacter.committedPageModelAttempt();
+        pageReply.resolve();
+        assert.equal(await ready,true);
+        await modelRequested.promise;
+        assert.equal(w.cubism4Model,newPath);
+        assert.equal(manager.currentModel,original,'old A is kept until the replacement is ready');
+        const loadToken = manager._activeLoadToken;
+
+        holdB = true;
+        const switching = w.handleCatgirlSwitch('B','A',{switchRevision:84});
+        try {
+            await bRequested.promise;
+            if (outcome === 'download finishes before rollback') {
+                modelReply.resolve();
+                await new Promise(setImmediate);
+                assert.equal(w.appState.isSwitchingCatgirl,true);
+                assert.equal(manager.currentModel,original,'the replacement must not mount while B is pending');
+                assert.deepEqual(mounts,[old]);
+            }
+            bReply.resolve();
+            assert.equal(await switching,outcome === 'B commits');
+            holdB = false;
+            if (outcome === 'C commits') {
+                assert.equal(await w.handleCatgirlSwitch('C','A',{switchRevision:85}),true);
+            }
+            if (!outcome.endsWith('commits')) {
+                assert.equal(w.appCharacter.committedPageModelAttempt(),owner);
+                assert.equal(manager._activeLoadToken,loadToken);
+                assert.equal(manager.currentModel,original);
+                if (outcome === 'a newer load owns the token') manager._activeLoadToken++;
+            }
+        } finally {
+            bReply.resolve(); modelReply.resolve();
+        }
+        for (let i=0;i<12;i++) {
+            for (const [id,timer] of [...h.timers.entries()]) {
+                if (timer.delay !== 50) continue;
+                h.timers.delete(id);
+                timer.callback();
+            }
+            await new Promise(setImmediate);
+        }
+        const commit = outcome.endsWith('commits');
+        assert.equal(w.lanlan_config.lanlan_name,commit ? outcome[0] : 'A');
+        const recover = !commit && outcome !== 'a newer load owns the token';
+        assert.deepEqual(mounts,recover ? [old,newPath] : [old]);
+        assert.deepEqual(requests,recover ? [old,newPath,newPath] : [old,newPath],
+            'retry the retired candidate once only while its original owner survives');
+        if (commit) assert.equal(manager.currentModel,null);
+        else assert.equal(w.live2dManager.currentModel?.url,recover ? newPath : old);
+        assert.equal(released.filter(value => value===newPath).length,1,'discard the stale decoded candidate');
     });
 }
 
