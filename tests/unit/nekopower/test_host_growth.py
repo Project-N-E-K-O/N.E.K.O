@@ -400,6 +400,17 @@ async def test_how_many_in_a_row_ends_with_one_not_done_and_not_with_one_the_use
     await ledger.transition(never.id, "failed")
     grown = await _growth(ledger, member)
     assert (grown["streak"], grown["best_streak"]) == (6, 6)
+    # Taken up after all, it does not end the run it failed in before it was begun.
+    await ledger.transition(never.id, "working")
+    grown = await _growth(ledger, member)
+    assert (grown["streak"], grown["best_streak"]) == (6, 6)
+    # Failing once it is begun does, like any other; and done on the next try, it starts one.
+    await ledger.transition(never.id, "failed")
+    assert ((await _growth(ledger, member))["streak"], (await _growth(ledger, member))["best_streak"]) == (0, 6)
+    await ledger.transition(never.id, "working")
+    await ledger.transition(never.id, "done")
+    grown = await _growth(ledger, member)
+    assert (grown["streak"], grown["best_streak"]) == (1, 6)
     ledger.clock.now += 10
     await _job(ledger, member, "stuck", status="blocked")
     ledger.clock.now += 10

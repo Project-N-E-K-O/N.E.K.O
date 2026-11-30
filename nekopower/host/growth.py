@@ -282,17 +282,23 @@ def read_growth(conn: sqlite3.Connection, agent_id: str, *, created_at: float, n
     did = [jobs[str(row["id"])] for row in done]
     # How many in a row, as it happened: by the order in which commissions came to be done,
     # failed or stuck, and not by how each stands now. One that failed and was done when it
-    # was taken up again ended the run it failed in.
+    # was taken up again ended the run it failed in. Whether one was begun is likewise a
+    # matter of when: one that failed before anybody began it ended no run then, and ends
+    # none later for being taken up after all.
     streak = best = 0
+    begun: set[str] = set()
     for outcome in conn.execute(
-        f"{SESSIONS_OF_AGENT}SELECT json_extract(e.payload, '$.to') AS became FROM events e "
-        f"JOIN commissions c ON c.id = e.commission_id WHERE {COUNTED} AND c.started_at IS NOT NULL "
+        f"{SESSIONS_OF_AGENT}SELECT e.commission_id AS id, json_extract(e.payload, '$.to') AS became FROM events e "
+        f"JOIN commissions c ON c.id = e.commission_id WHERE {COUNTED} "
         "AND e.type = 'status' AND json_valid(e.payload) "
-        "AND json_extract(e.payload, '$.to') IN ('done', 'failed', 'blocked') ORDER BY e.rowid",
+        "AND json_extract(e.payload, '$.to') IN ('working', 'done', 'failed', 'blocked') ORDER BY e.rowid",
         (agent_id,),
     ):
-        streak = streak + 1 if outcome["became"] == "done" else 0
-        best = max(best, streak)
+        if outcome["became"] == "working":
+            begun.add(str(outcome["id"]))
+        elif str(outcome["id"]) in begun:
+            streak = streak + 1 if outcome["became"] == "done" else 0
+            best = max(best, streak)
     by_preset: dict[str, int] = {}
     for row in done:
         name = str(row["preset"] or preset or "")
