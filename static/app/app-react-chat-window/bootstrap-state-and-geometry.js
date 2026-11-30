@@ -881,8 +881,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             var top = Number(parsed && parsed.top);
             if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
             var savedHeight = Number(parsed.height);
-            if (!Number.isFinite(savedHeight) || savedHeight <= 0) savedHeight = I.COMPACT_SURFACE_SINGLE_LINE_HEIGHT;
-            return I.clampCompactSurfacePosition(left, top + savedHeight - metrics.height, metrics);
+            // Legacy records store the top edge. The next save records the measured height.
+            if (Number.isFinite(savedHeight) && savedHeight > 0) top += savedHeight - metrics.height;
+            return I.clampCompactSurfacePosition(left, top, metrics);
         } catch (_) {
             return null;
         }

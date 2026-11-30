@@ -1032,6 +1032,32 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "overflow: visible;" in mobile_compact_overflow_block
 
 
+def test_compact_position_restores_legacy_top_and_current_bottom():
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    source = (APP_REACT_CHAT_WINDOW_PATH.directory / "bootstrap-state-and-geometry.js").read_text(encoding="utf-8")
+    start = source.index("I.loadCompactSurfacePosition = function")
+    end = source.index("function loadCompactSurfaceStoredWidth", start)
+    script = f"""
+const assert = require('node:assert/strict');
+let position = {{ left: 100, top: 250 }};
+const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }};
+const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
+const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
+{source[start:end]}
+assert.equal(I.loadCompactSurfacePosition({{ height: 110 }}).top, 250);
+position.height = 110;
+assert.equal(I.loadCompactSurfacePosition({{ height: 150 }}).top, 210);
+"""
+    result = run_node_script(
+        node_path, script, cwd=Path(__file__).resolve().parents[2],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_position():
     styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
