@@ -56,6 +56,10 @@ DROP_CASES = [
         "english_as_if_contrast_question",
         "Acting as if I were a cat, not a dog, can help Alex relax?",
     ),
+    (
+        "english_as_if_modal_inversion_request",
+        "Act as if I were a cat, not a dog, can you meow, please?",
+    ),
     ("english_cosplay", "Cosplay as a cat."),
     ("english_pronoun_copula", "Pretend you are a cat."),
     ("other_locale_conditional", "もし私が猫なら、ずっと眠る。"),

@@ -400,7 +400,7 @@ _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
     rf"sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|"
     rf"stays|stayed|turns|turned|helps|helped|means|meant|"
     rf"can|could|may|might|must|should|would|will)"
-    rf"\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s+(?!(?:you|i|we|he|she|they)\b)[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 
