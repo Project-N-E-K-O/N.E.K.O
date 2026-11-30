@@ -410,11 +410,8 @@ class MonitorRegistry:
 
                 if pending_lines:
                     if tokens >= 1.0:
-                        tokens -= 1.0
                         batch_lines = list(pending_lines)
                         batch_dropped = dropped_count
-                        pending_lines.clear()
-                        dropped_count = 0
                         text, omitted_for_cap = _format_batch(
                             handle,
                             batch_lines,
@@ -428,19 +425,26 @@ class MonitorRegistry:
                         if deadline is not None:
                             remaining = deadline - time.monotonic()
                             if remaining <= 0:
-                                timed_out = True
-                                handle.stop_reason = "timeout"
-                                handle.process.kill()
+                                if handle.process.running:
+                                    timed_out = True
+                                    handle.stop_reason = "timeout"
+                                    handle.process.kill()
                                 break
                             try:
                                 await asyncio.wait_for(self._deliver_framed(handle, text), timeout=remaining)
                             except asyncio.TimeoutError:
-                                timed_out = True
-                                handle.stop_reason = "timeout"
-                                handle.process.kill()
+                                # Keep pending_lines/dropped_count intact for the post-exit drain,
+                                # and only mark timed_out if the process is still running.
+                                if handle.process.running:
+                                    timed_out = True
+                                    handle.stop_reason = "timeout"
+                                    handle.process.kill()
                                 break
                         else:
                             await self._deliver_framed(handle, text)
+                        tokens -= 1.0
+                        pending_lines.clear()
+                        dropped_count = 0
                     elif dropped_count > 0 or len(pending_lines) >= 200:
                         cycle_overloaded = True
 

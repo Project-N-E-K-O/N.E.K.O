@@ -1098,6 +1098,15 @@ class BillingUsageMixin:
             await self._caught_up()
             if self._sessions.get(commission_id) is session and not session.closing and commission_id in self._graceful_wind_up:
                 remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
+                if session.wind_up_notice_num == -1:
+                    # The steered wind-up notice was withdrawn before being taken:
+                    # deliver it inline via the budget callback's native notice
+                    # channel so the model always sees it before wind-up budget runs.
+                    from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
+
+                    session.wind_up_notice_num = session.taken
+                    self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
+                    return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}
                 notice_num = (
                     session.wind_up_notice_num
                     if session.wind_up_notice_num is not None

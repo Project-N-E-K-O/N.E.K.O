@@ -650,7 +650,9 @@ def _withdraw(session: _Session, serial: Any) -> list[int]:
             session.numbered[key] = value - 1
     if session.wind_up_notice_num is not None:
         if session.wind_up_notice_num == number:
-            session.wind_up_notice_num = 0
+            # Sentinel: the steered wind-up notice itself was refused/withdrawn
+            # and must be re-delivered before consuming wind-up budget.
+            session.wind_up_notice_num = -1
         elif session.wind_up_notice_num > number:
             session.wind_up_notice_num -= 1
     session.sent -= 1

@@ -2804,7 +2804,18 @@ class TaskAgentSession(SessionInbox):
                 complete=True,
             )
         )
-        return await self._summary_on_record(before, due_before, as_it_was)
+        settling = asyncio.ensure_future(self._summary_on_record(before, due_before, as_it_was))
+        try:
+            return await asyncio.shield(settling)
+        except asyncio.CancelledError:
+            while not settling.done():
+                try:
+                    await asyncio.shield(settling)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:  # noqa: BLE001 - settlement failure already logged/rolled back
+                    break
+            raise
 
     def _has_managed_context(self) -> bool:
         """Whether this session may hold content from host-managed tools.

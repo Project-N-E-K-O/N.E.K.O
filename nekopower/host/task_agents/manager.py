@@ -4346,6 +4346,13 @@ class TaskAgentManager(
                 self._answering_closed.add(commission_id)
             await self._release(commission_id)
             if not claimed:
+                if (
+                    not self._closed
+                    and session.keep_notes
+                    and not session.unloaded_for_wait
+                    and self._notes.get(commission_id)
+                ):
+                    self._spawn(self._handoff_preserved_notes(commission_id))
                 return
             if kept is not None:
                 self._spawn(self._answer_closed(commission_id, kept, claimed=True))
@@ -4375,6 +4382,30 @@ class TaskAgentManager(
                 session.held_end = event
                 return
             session.held_end = None
+            if (
+                commission.status == "working"
+                and session.keep_notes
+                and self._notes.get(commission_id)
+                and not session.closing
+                and self._runtime_of(session) is not None
+            ):
+                # Pending post-answer notes are awaiting retry: drain them onto the
+                # live session before letting this run complete or close the session.
+                before_sent = session.sent
+                await self._drain_steered_notes(commission_id, session)
+                if session.sent > before_sent:
+                    session.held_end = event
+                    return
+                if self._notes.get(commission_id):
+                    try:
+                        await self._close_session(session)
+                    except Exception:  # noqa: BLE001 - retry task remains responsible for handoff
+                        logger.warning(
+                            "closing session %s with undelivered post-answer notes failed",
+                            commission_id,
+                            exc_info=True,
+                        )
+                    return
             if session.hand_back is not None and await self._hand_back_or_later(session, said=str(event.get("text") or "")):
                 # A copy that was told to write down what it found for the
                 # session itself did, and ended its run: handed back. So is
@@ -4740,6 +4771,13 @@ class TaskAgentManager(
                 self._answering_closed.add(commission_id)
             await self._release(commission_id)
             if not claimed:
+                if (
+                    not self._closed
+                    and session.keep_notes
+                    and not session.unloaded_for_wait
+                    and self._notes.get(commission_id)
+                ):
+                    self._spawn(self._handoff_preserved_notes(commission_id))
                 return
             if kept is not None:
                 self._spawn(self._answer_closed(commission_id, kept, claimed=True))
@@ -6149,6 +6187,21 @@ class TaskAgentManager(
         except BaseException:
             session.untaken_answer = None
             raise
+        if not await self._drain_steered_notes(commission_id, session):
+            self._spawn(self._retry_steered_notes(commission_id, session))
+        return True
+
+    async def _drain_steered_notes(self, commission_id: str, session: _Session) -> bool:
+        """Steer queued notes onto ``session`` without re-queuing earlier delivered notes.
+
+        Returns True when all queued notes were delivered or handed off to
+        ``_wake_working``. On transient transport error, preserves the failed
+        note and unattempted suffix in ``self._notes`` with ``session.keep_notes = True``
+        and returns False so the caller can retry or hand off on session close.
+        """
+        runtime = self._runtime_of(session)
+        if runtime is None:
+            return not self._notes.get(commission_id)
         notes = self._notes.pop(commission_id, [])
         for idx, note in enumerate(notes):
             note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
@@ -6156,23 +6209,61 @@ class TaskAgentManager(
                 sent = await self._send_text(runtime, session, "steer", note, human=note_human)
             except asyncio.CancelledError:
                 self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
+                session.keep_notes = True
                 raise
-            except Exception:  # noqa: BLE001 - preserve unsent suffix and retry without re-sending prompt
+            except Exception:  # noqa: BLE001 - preserve unsent suffix and keep_notes for retry/handoff
                 self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
-                logger.warning("steering queued note after answer for commission %s failed; retrying", commission_id, exc_info=True)
-                self._spawn(self._retry_steered_notes(commission_id, session))
-                break
+                session.keep_notes = True
+                logger.warning("steering queued note for commission %s failed; preserving suffix", commission_id, exc_info=True)
+                return False
             if not sent:
                 if notes[idx + 1 :]:
                     self._notes[commission_id] = [*notes[idx + 1 :], *self._notes.get(commission_id, [])]
+                    session.keep_notes = True
+                elif not session.unloaded_for_wait:
+                    session.keep_notes = False
                 await self._wake_working(
                     commission_id,
                     note,
                     reason="its idle session was closed; a queued note takes it up again",
                     human=note_human,
                 )
-                break
+                return True
+        if not self._notes.get(commission_id) and not session.unloaded_for_wait:
+            session.keep_notes = False
         return True
+
+    async def _handoff_preserved_notes(self, commission_id: str) -> None:
+        """Hand off notes preserved across a session close/failure without silent drop."""
+        if self._closed:
+            return
+        notes = self._notes.get(commission_id)
+        if not notes:
+            return
+        first = notes.pop(0)
+        if not notes:
+            self._notes.pop(commission_id, None)
+        note_human = not isinstance(first, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
+        try:
+            woken = await self._wake_working(
+                commission_id,
+                first,
+                reason="delivering queued note preserved after answer",
+                human=note_human,
+            )
+            if not woken:
+                told = await self.tell(commission_id, first, human=note_human)
+                if not told:
+                    logger.error(
+                        "could not hand off preserved note for commission %s after retries exhausted",
+                        commission_id,
+                    )
+        except asyncio.CancelledError:
+            self._notes[commission_id] = [first, *self._notes.get(commission_id, [])]
+            raise
+        except Exception:  # noqa: BLE001 - preserve note and log explicit delivery failure
+            self._notes[commission_id] = [first, *self._notes.get(commission_id, [])]
+            logger.error("handing off preserved note for commission %s failed", commission_id, exc_info=True)
 
     async def _retry_steered_notes(self, commission_id: str, session: _Session) -> None:
         """Retry steering queued notes whose delivery failed after an answer prompt succeeded."""
@@ -6181,36 +6272,28 @@ class TaskAgentManager(
         for delay in REST_LOOK_RETRY_DELAYS:
             await asyncio.sleep(delay)
             if self._closed or not self._notes.get(commission_id):
+                if not session.unloaded_for_wait:
+                    session.keep_notes = False
                 return
             if self._sessions.get(commission_id) is not session or session.closing:
+                if self._sessions.get(commission_id) is None:
+                    await self._handoff_preserved_notes(commission_id)
                 return
-            runtime = self._runtime_of(session)
-            if runtime is None:
+            if await self._drain_steered_notes(commission_id, session):
                 return
-            notes = self._notes.pop(commission_id, [])
-            for idx, note in enumerate(notes):
-                note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
-                try:
-                    sent = await self._send_text(runtime, session, "steer", note, human=note_human)
-                except asyncio.CancelledError:
-                    self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
-                    raise
-                except Exception:  # noqa: BLE001 - preserve unsent suffix for next retry
-                    self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
-                    logger.warning("retrying steered note for commission %s failed", commission_id, exc_info=True)
-                    break
-                if not sent:
-                    if notes[idx + 1 :]:
-                        self._notes[commission_id] = [*notes[idx + 1 :], *self._notes.get(commission_id, [])]
-                    await self._wake_working(
-                        commission_id,
-                        note,
-                        reason="its idle session was closed; a queued note takes it up again",
-                        human=note_human,
-                    )
-                    return
-            else:
+        if self._closed or not self._notes.get(commission_id):
+            return
+        if self._sessions.get(commission_id) is session and not session.closing:
+            try:
+                await self._close_session(session)
                 return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - release broken handle and hand off explicitly
+                logger.warning("closing session %s after note retry exhaustion failed", commission_id, exc_info=True)
+                await self._release(commission_id)
+        if self._sessions.get(commission_id) is None:
+            await self._handoff_preserved_notes(commission_id)
 
     async def _answer_untaken(self, commission_id: str, text: str) -> None:
         """Take a commission up again with an answer its session closed before taking.
