@@ -22,9 +22,11 @@ on the path changes no other import.
 Python imports one ``sitecustomize``, the first on the path, and this one
 being first would hide any other: one a test wrote for its child, or one the
 interpreter ships. So after arming the guard this file runs the next
-``sitecustomize.py`` found in a directory on the path, as a module of that
-name, the way Python would have. (Only a plain file in a directory; one
-inside a zip or present as bytecode alone is not found.)
+``sitecustomize.py`` found in a directory on the path, the way Python would
+have: as the module of that name, which from then on is what
+``sys.modules["sitecustomize"]`` and ``import sitecustomize`` give. (Only a
+plain file in a directory; one inside a zip or present as bytecode alone is
+not found.)
 
 A child started with a ``PYTHONPATH`` that drops this directory, with ``-I`` /
 ``-E`` / ``-S``, or with another ``sitecustomize`` ahead of this one never
@@ -63,9 +65,12 @@ def _run_the_next_sitecustomize():
         return
     with open(path, "rb") as handle:
         source = handle.read()
-    module = type(sys)("sitecustomize")
+    module = type(sys)(__name__)
     module.__file__ = path
-    # An error in it is the error Python would have reported for it: let it out.
+    # Registered before it runs, as an import would: its own code may look
+    # itself up. The import of this file then returns that module. An error in
+    # it is the error Python would have reported for it: let it out.
+    sys.modules[__name__] = module
     exec(compile(source, path, "exec"), module.__dict__)
 
 

@@ -554,7 +554,9 @@ def test_child_process_env_carries_the_guard_whatever_the_base_holds(stand_in_ro
 
 
 _CHILD_WRITE_AND_MARKER = _CHILD_WRITE + """
+import sitecustomize
 print("marker", os.environ.get("NEKO_TEST_OTHER_SITECUSTOMIZE"))
+print(os.path.basename(os.path.dirname(sitecustomize.__file__)))
 """
 
 
@@ -566,7 +568,9 @@ def test_a_sitecustomize_of_the_callers_runs_as_well_as_the_guards(stand_in_root
     theirs = tmp_path / "their-site"
     theirs.mkdir()
     (theirs / "sitecustomize.py").write_text(
-        "import os\nos.environ['NEKO_TEST_OTHER_SITECUSTOMIZE'] = __name__ + ':' + os.path.basename(os.path.dirname(__file__))\n",
+        "import os, sys\n"
+        "assert sys.modules[__name__].__file__ == __file__  # it is the module of that name while it runs\n"
+        "os.environ['NEKO_TEST_OTHER_SITECUSTOMIZE'] = __name__ + ':' + os.path.basename(os.path.dirname(__file__))\n",
         encoding="utf-8",
     )
     target = stand_in_root / "child.txt"
@@ -580,7 +584,8 @@ def test_a_sitecustomize_of_the_callers_runs_as_well_as_the_guards(stand_in_root
         printed = _child(_CHILD_WRITE_AND_MARKER, str(target), env=env, cwd=tmp_path)
 
         assert printed[0] == "refused", python_path
-        assert printed[2:] == ["marker", "sitecustomize:their-site"], python_path
+        # Theirs ran, and is what the name gives afterwards.
+        assert printed[2:] == ["marker", "sitecustomize:their-site", "their-site"], python_path
         assert not target.exists()
         assert _one_record()["path"] == core.normalize(target)
 
@@ -635,14 +640,17 @@ def test_the_hook_adds_only_itself_to_what_a_fresh_interpreter_imports(tmp_path)
     assert modules(dict(os.environ)) - before == {"neko_real_data_write_hook"} | ({"sitecustomize"} - before)
 
 
-def test_a_child_of_the_test_run_loads_the_sitecustomize_of_the_guard(tmp_path):
-    code = "import sitecustomize; print(sitecustomize.__file__)"
+def test_a_child_of_the_test_run_is_armed_from_the_directory_of_the_guard(tmp_path):
+    # Not by the name sitecustomize: where the interpreter ships one of its
+    # own, the guard's runs it and the name gives that one afterwards.
+    code = "import neko_real_data_write_hook as hook; print(hook._hook_added); print(hook.__file__)"
     site_dir = Path(real_data_write_guard.__file__).resolve().parent / "real_data_write_guard_site"
 
-    # The whole line: a checkout path may hold spaces.
-    loaded = _child_output(code, env=dict(os.environ), cwd=tmp_path).strip()
+    # Whole lines: a checkout path may hold spaces.
+    armed, loaded = _child_output(code, env=dict(os.environ), cwd=tmp_path).strip().splitlines()
 
-    assert os.path.samefile(loaded, site_dir / "sitecustomize.py")
+    assert armed == "True"
+    assert os.path.samefile(loaded, site_dir / "neko_real_data_write_hook.py")
 
 
 def test_a_root_whose_path_holds_the_list_separator_reaches_a_child_whole(tmp_path):
