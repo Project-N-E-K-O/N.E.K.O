@@ -344,6 +344,11 @@ async def aclose_internal_http_client_current_loop() -> None:
         await _close_client(client, context="loop-local")
 
 
+async def areset_internal_http_client() -> None:
+    """Close and discard the current loop's pooled internal AsyncClient so the next call opens fresh sockets."""
+    await aclose_internal_http_client_current_loop()
+
+
 async def aclose_internal_http_client() -> None:
     """Call from the FastAPI shutdown hook to release the connection pool."""
     global _fallback_client

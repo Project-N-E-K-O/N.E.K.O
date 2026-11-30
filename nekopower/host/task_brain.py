@@ -576,6 +576,7 @@ class TaskBrain:
         source: str = "dispatch",
         generation: int | None = None,
         source_message_ref: str | None = None,
+        input_mode: str = "",
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
 
@@ -610,7 +611,17 @@ class TaskBrain:
             return Receipt(kind="nothing_active")
 
         first = self._spawn(
-            self._first_round(text, user_text, lanlan_name, conversation_id, lang, source, generation, source_message_ref)
+            self._first_round(
+                text,
+                user_text,
+                lanlan_name,
+                conversation_id,
+                lang,
+                source,
+                generation,
+                source_message_ref,
+                input_mode=input_mode,
+            )
         )
         done, _pending = await asyncio.wait({first}, timeout=DISPATCH_FIRST_ROUND_SECONDS)
         if done:
@@ -686,6 +697,8 @@ class TaskBrain:
         source: str,
         generation: int | None = None,
         source_message_ref: str | None = None,
+        *,
+        input_mode: str = "",
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
@@ -886,6 +899,10 @@ class TaskBrain:
             # chosen who does it, more may have been said, and what the
             # sentence refers to may no longer be among what is kept.
             self._task_agents.note_filed(commission)
+            if str(input_mode or "").strip().lower() in ("audio", "voice"):
+                mark_voice = getattr(self._task_agents, "note_voice_dispatch", None)
+                if callable(mark_voice):
+                    mark_voice(commission.id)
         request.active = [item for item in request.active if item.id != commission.id]
         self._spawn(self._second_round(commission, request, triage, follows=follows), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)

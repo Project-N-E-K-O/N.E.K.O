@@ -1,0 +1,662 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for Batch 6A: desktop region crop, voice ASR/TTS mediation,
+sleep/resume & HTTP pool reset, download safety/MotW, model multi-image 413
+shedding, job guards, and build_answers word boundaries.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from main_logic.core.callback_render import (
+    _build_callback_instruction,
+    _format_voice_swap_item,
+    simplify_for_spoken_delivery,
+)
+from nekopower.builtin.desktop import Desktop, DesktopActionError
+from nekopower.host.cron import CronScheduler
+from nekopower.host.ledger import Ledger
+from nekopower.host.task_agents.types import build_answers
+from nekopower.host.wakes import SessionWakes
+from nekopower.runtime.loop.messages import ImageContent, TextContent, UserMessage
+from nekopower.runtime.model import LLMClientProvider, _ordered_image_keys
+from nekopower.runtime.protocol import ModelConfig
+from nekopower.runtime.tools.base import SpillStore, ToolError
+from nekopower.runtime.tools.jobs import JobRegistry, build_job_tools, detect_interactive_stall
+from nekopower.runtime.tools.procs import OutputBuffer
+from utils.download_safety import (
+    awrite_zone_identifier,
+    build_zone_identifier_payload,
+    is_external_download_url,
+    sanitize_download_filename,
+    write_zone_identifier,
+)
+
+
+# ---------------------------------------------------------------------------
+# CODEX-04: Desktop screenshot high-res region crop
+# ---------------------------------------------------------------------------
+
+
+class _FakeBackend:
+    KEYBOARD_KEYS = ("enter", "esc")
+    FAILSAFE = True
+
+    def size(self) -> tuple[int, int]:
+        return (3840, 2160)
+
+
+def _make_gradient_4k() -> Image.Image:
+    # Distinct quadrants so we can confirm the cropped region pixels match.
+    img = Image.new("RGB", (3840, 2160), (10, 10, 10))
+    # Fill bottom-right quadrant [500..999, 500..999] with bright red.
+    for y in range(1080, 2160):
+        for x in range(1920, 3840, 64):
+            img.putpixel((x, y), (240, 20, 20))
+    img.paste((240, 20, 20), (1920, 1080, 3840, 2160))
+    return img
+
+
+def test_desktop_screenshot_region_crops_native_frame_and_keeps_fullscreen_coord_note():
+    frame_4k = _make_gradient_4k()
+    desktop = Desktop(backend=_FakeBackend(), capture=lambda _c: frame_4k, uia=None)
+
+    result = desktop.act("screenshot", {"region": [500, 500, 999, 999], "include_ui_tree": False})
+
+    assert result.screenshot is not None
+    assert "Cropped region [500, 500, 999, 999]" in result.text
+    assert "full-screen 0 to 999" in result.text
+    with Image.open(BytesIO(result.screenshot)) as cropped:
+        # Native 4K bottom-right quadrant is 1920x1080 (kept sharp, not blurred from 1080p full-screen).
+        assert cropped.size == (1920, 1080)
+        r, g, b = cropped.getpixel((cropped.width // 2, cropped.height // 2))
+        assert r > 200 and g < 60 and b < 60
+
+
+@pytest.mark.parametrize(
+    "bad_region",
+    [
+        [0, 0, 500],
+        [0, 0, 500, 500, 1],
+        "0,0,500,500",
+        [500, 0, 500, 500],
+        [600, 0, 500, 500],
+        [0, 500, 500, 400],
+        [-1, 0, 500, 500],
+        [0, 0, 1000, 500],
+        [True, 0, 500, 500],
+        [0.5, 0, 500, 500],
+    ],
+)
+def test_desktop_screenshot_rejects_invalid_region(bad_region):
+    desktop = Desktop(backend=_FakeBackend(), capture=lambda _c: Image.new("RGB", (100, 100)), uia=None)
+    with pytest.raises(DesktopActionError, match="region"):
+        desktop.act("screenshot", {"region": bad_region})
+
+
+# ---------------------------------------------------------------------------
+# CODEX-06: Spoken TTS de-jargon & voice ASR tolerance
+# ---------------------------------------------------------------------------
+
+
+def test_simplify_for_spoken_delivery_cleans_paths_urls_fences_and_preserves_prose():
+    plain = "已经帮主人整理好明天的会议安排啦。"
+    assert simplify_for_spoken_delivery(plain) == plain
+
+    technical = (
+        "已更新 `C:\\Users\\alice\\Documents\\project\\report.pdf` 和 "
+        "`/Users/alice/workspace/app/main.py`，"
+        "详情见 https://docs.example.com/v2/really/long/reference/path?token=abcdef123456 。\n"
+        "```python\nprint('debug traceback')\n```\n"
+        "**全部测试通过**"
+    )
+    spoken = simplify_for_spoken_delivery(technical)
+    assert "report.pdf" in spoken
+    assert "main.py" in spoken
+    assert "C:\\Users\\alice" not in spoken
+    assert "/Users/alice/workspace" not in spoken
+    assert "docs.example.com" in spoken
+    assert "token=abcdef123456" not in spoken
+    assert "debug traceback" not in spoken
+    assert "`" not in spoken
+    assert "**" not in spoken
+    assert "全部测试通过" in spoken
+
+    code_only = "```bash\npytest -q\n```"
+    assert simplify_for_spoken_delivery(code_only) == "pytest -q"
+
+
+def test_callback_render_applies_spoken_dejargon_only_for_voice_task_results():
+    cb = {
+        "origin": "task_result",
+        "status": "completed",
+        "source_kind": "agent",
+        "source_name": "task_agent",
+        "summary": "Saved report to `C:\\Users\\alice\\work\\out\\summary.md`",
+        "detail": "Full log:\n```\nline1\nline2\nline3\n``` and extra technical traceback details here.",
+    }
+    text_rendered = _build_callback_instruction(
+        [cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=False
+    )
+    voice_rendered = _build_callback_instruction(
+        [cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+    )
+    assert "C:\\Users\\alice\\work\\out\\summary.md" in text_rendered
+    assert "Full log:" in text_rendered
+    assert "summary.md" in voice_rendered
+    assert "C:\\Users\\alice" not in voice_rendered
+    assert "Full log:" not in voice_rendered
+
+    swap_item = _format_voice_swap_item(cb, "en", lanlan_name="Lan", master_name="Master")
+    assert "summary.md" in swap_item
+    assert "C:\\Users\\alice" not in swap_item
+
+
+@pytest.mark.asyncio
+async def test_voice_dispatch_adds_asr_tolerance_note_only_for_voice_commissions(tmp_path: Path):
+    from nekopower.host.task_agents.opening import OpeningMixin
+    from nekopower.host.task_agents.types import _VOICE_ASR_TOLERANCE_NOTE
+
+    class _DummyOpening(OpeningMixin):
+        def __init__(self) -> None:
+            self._excerpts: dict[str, list[Any]] = {}
+            self._voice_dispatched: set[str] = set()
+            self._ledger = SimpleNamespace(get=self._get)
+            self._preferences = SimpleNamespace(render=self._render_pref)
+
+        async def _get(self, _cid: str) -> None:
+            return None
+
+        async def _render_pref(self, _text: str) -> str:
+            return ""
+
+        async def _picked_entries(self, _commission: Any) -> str:
+            return ""
+
+    opener = _DummyOpening()
+    voice_c = SimpleNamespace(
+        id="c-voice",
+        source="dispatch",
+        parent_id=None,
+        dispatch_text="open pie test",
+        user_text="open pie test",
+        continues=None,
+        session_id="s-1",
+        lang="zh",
+    )
+    text_c = SimpleNamespace(
+        id="c-text",
+        source="dispatch",
+        parent_id=None,
+        dispatch_text="run pytest",
+        user_text="run pytest",
+        continues=None,
+        session_id="s-1",
+        lang="zh",
+    )
+    opener.note_voice_dispatch("c-voice")
+    voice_msg = await opener._opening(voice_c, cleared=False)
+    text_msg = await opener._opening(text_c, cleared=False)
+    assert _VOICE_ASR_TOLERANCE_NOTE in voice_msg
+    assert _VOICE_ASR_TOLERANCE_NOTE not in text_msg
+
+    opener.drop_excerpt("c-voice")
+    assert "c-voice" not in opener._voice_dispatched
+
+
+# ---------------------------------------------------------------------------
+# CODEX-18 & CODEX-19: Sleep/resume settle, offline defer, catch-up latest, HTTP reset
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(tmp_path: Path):
+    wall = [1_000_000.0]
+    mono = [100.0]
+    online = [True]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    try:
+        handed_batches: list[list[Any]] = []
+
+        class _FakeTaskAgents:
+            async def hand_over(self, session_id: str, commission_id: str | None, batch: list[Any], *, still_wanted):
+                handed_batches.append(list(batch))
+                await ledger.wakes_void([w.id for w in batch], "handled-in-test")
+                return SimpleNamespace(outcome="handed", retry_in=0.0)
+
+        wakes = SessionWakes(
+            ledger,
+            _FakeTaskAgents(),
+            clock=lambda: wall[0],
+            monotonic=lambda: mono[0],
+            sleep_detect_seconds=30.0,
+            resume_buffer_seconds=60.0,
+            offline_retry_seconds=15.0,
+            is_online=lambda: online[0],
+        )
+
+        # Create a working commission so ledger.wake_add accepts timer rows for it.
+        commission, created = await ledger.create(
+            lanlan_name="Lan",
+            title="patrol",
+            dispatch_text="patrol",
+            source="dispatch",
+            route="task_agent",
+        )
+        assert created
+        await ledger.transition(commission.id, "working")
+
+        # Prime baseline clocks.
+        await wakes.flush()
+        assert not wakes.in_resume_buffer()
+
+        # Schedule an 8-day-old stale timer wake (both created_at and due_at 8 days ago)
+        # plus three recent timer wakes that stack during sleep.
+        stale_ts = wall[0] - 8 * 86400.0
+        import sqlite3
+
+        with sqlite3.connect(tmp_path / "ledger.db") as raw_conn:
+            raw_conn.execute(
+                "INSERT INTO wake_requests (session_id, commission_id, reason, note, due_at, created_at, status, depth) "
+                "VALUES (?, ?, 'timer', 'stale', ?, ?, 'pending', 0)",
+                ("sess-1", commission.id, stale_ts, stale_ts),
+            )
+            raw_conn.commit()
+        for due_at, note in (
+            (wall[0] + 60.0, "t1"),
+            (wall[0] + 300.0, "t2"),
+            (wall[0] + 600.0, "t3-latest"),
+        ):
+            req, refusal = await ledger.wake_add(
+                session_id="sess-1",
+                commission_id=commission.id,
+                due_at=due_at,
+                note=note,
+                pending_max=10,
+                daily_max=300,
+            )
+            assert req is not None and not refusal
+
+        # Also enqueue an external (non-timer) wake on the same group to verify non-timer wakes are never collapsed.
+        with sqlite3.connect(tmp_path / "ledger.db") as raw_conn:
+            raw_conn.execute(
+                "INSERT INTO wake_requests (session_id, commission_id, reason, note, due_at, created_at, status, depth) "
+                "VALUES (?, ?, 'external', 'peer-event', ?, ?, 'pending', 0)",
+                ("sess-1", commission.id, wall[0] + 120.0, wall[0]),
+            )
+            raw_conn.commit()
+
+        # Simulate OS sleep: wall clock advances 900s, unbiased monotonic advances only 2s.
+        wall[0] += 900.0
+        mono[0] += 2.0
+
+        again = await wakes.flush()
+        assert wakes.in_resume_buffer()
+        assert handed_batches == []
+        assert again == pytest.approx(wall[0] + 60.0)
+
+        # Advance past 60s settle buffer, but report offline: must still defer cleanly.
+        wall[0] += 65.0
+        mono[0] += 65.0
+        online[0] = False
+        again_offline = await wakes.flush()
+        assert handed_batches == []
+        assert again_offline == pytest.approx(wall[0] + 15.0)
+
+        # Network returns: only latest timer (t3-latest) + non-timer external wake are handed over; stale & older timers voided.
+        online[0] = True
+        await wakes.flush()
+        assert len(handed_batches) == 1
+        delivered_notes = {w.note for w in handed_batches[0]}
+        assert delivered_notes == {"t3-latest", "peer-event"}
+
+        # Explicit notify_system_resume activates settle buffer immediately.
+        rem = wakes.notify_system_resume(buffer_seconds=45.0)
+        assert rem == pytest.approx(45.0)
+        assert wakes.in_resume_buffer()
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
+    wall = [1_700_000_000.0]
+    mono = [50.0]
+    online = [False]
+    dispatched: list[str] = []
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    try:
+        async def _dispatch(job, missed, manual, still_wanted):
+            dispatched.append(job.id)
+            return "c-cron-1"
+
+        sched = CronScheduler(
+            ledger,
+            _dispatch,
+            clock=lambda: wall[0],
+            monotonic=lambda: mono[0],
+            resume_buffer_seconds=60.0,
+            offline_retry_seconds=20.0,
+            is_online=lambda: online[0],
+        )
+        job = await sched.create_job(
+            name="hourly check",
+            schedule="* * * * *",
+            prompt="check status",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
+        )
+        # Advance past first due time while offline.
+        wall[0] += 120.0
+        mono[0] += 120.0
+        wait = await sched.tick()
+        assert dispatched == []
+        assert wait == pytest.approx(20.0)
+
+        # Explicit system resume arms 60s settle buffer even after network comes back.
+        online[0] = True
+        rem = sched.notify_system_resume(buffer_seconds=60.0)
+        assert rem == pytest.approx(60.0)
+        assert sched.in_resume_buffer()
+        wait2 = await sched.tick()
+        assert dispatched == []
+        assert wait2 == pytest.approx(60.0)
+
+        # After settle buffer elapses, job dispatches normally.
+        wall[0] += 61.0
+        mono[0] += 61.0
+        await sched.tick()
+        assert dispatched == [job.id]
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_http_client_pool_resets_replace_pooled_clients():
+    from utils.http.external_client import areset_external_http_client, get_external_http_client
+    from utils.http.internal_client import areset_internal_http_client, get_internal_http_client
+
+    ext1 = get_external_http_client()
+    await areset_external_http_client()
+    assert ext1.is_closed
+    ext2 = get_external_http_client()
+    assert ext2 is not ext1
+    await areset_external_http_client()
+
+    int1 = get_internal_http_client()
+    await areset_internal_http_client()
+    assert int1.is_closed
+    int2 = get_internal_http_client()
+    assert int2 is not int1
+    await areset_internal_http_client()
+
+
+# ---------------------------------------------------------------------------
+# CODEX-20: Download safety & Windows NTFS :Zone.Identifier (MotW)
+# ---------------------------------------------------------------------------
+
+
+def test_sanitize_download_filename_blocks_traversal_and_windows_reserved_names():
+    assert sanitize_download_filename("../../etc/passwd") == "passwd"
+    assert sanitize_download_filename("..\\..\\evil.exe") == "evil.exe"
+    assert sanitize_download_filename("CON") == "_CON"
+    assert sanitize_download_filename("con.txt") == "_con.txt"
+    assert sanitize_download_filename("NUL.tar.gz") == "_NUL.tar.gz"
+    assert sanitize_download_filename("COM1.") == "_COM1"
+    assert sanitize_download_filename("lpt9.log  ") == "_lpt9.log"
+    assert sanitize_download_filename("...") == "download"
+    assert sanitize_download_filename('bad<>:"|?*name.pdf') == "bad_______name.pdf"
+
+
+def test_is_external_download_url_and_zone_payload():
+    assert is_external_download_url("https://example.com/archive.zip") is True
+    assert is_external_download_url("http://93.184.216.34/file.bin") is True
+    assert is_external_download_url("http://127.0.0.1:48911/local.txt") is False
+    assert is_external_download_url("http://localhost:8000/a") is False
+    assert is_external_download_url("http://192.168.1.10/a") is False
+    assert is_external_download_url("http://myhost.local/a") is False
+    assert is_external_download_url("file:///C:/temp/a.txt") is False
+
+    payload = build_zone_identifier_payload("https://example.com/a\r\nZoneId=0")
+    assert "ZoneId=3" in payload
+    assert "ZoneId=0" not in payload.splitlines()
+    assert "HostUrl=https://example.com/aZoneId=0" in payload
+
+
+@pytest.mark.asyncio
+async def test_write_zone_identifier_and_external_spill_motw(tmp_path: Path):
+    target = tmp_path / "downloaded.txt"
+    target.write_text("hello", encoding="utf-8")
+
+    # Local URL must never be tagged as Internet ZoneId=3.
+    assert write_zone_identifier(target, source_url="http://127.0.0.1:48911/a") is False
+
+    wrote = await awrite_zone_identifier(target, source_url="https://example.com/report.txt")
+    if sys.platform == "win32":
+        if wrote:
+            ads = Path(f"{target}:Zone.Identifier").read_text(encoding="utf-8")
+            assert "[ZoneTransfer]" in ads
+            assert "ZoneId=3" in ads
+            assert "HostUrl=https://example.com/report.txt" in ads
+    else:
+        assert wrote is False
+
+    spill_path = SpillStore(tmp_path / "outputs").save(
+        "web_fetch",
+        "URL: https://example.com/page\nStatus: 200\n\nBody text",
+    )
+    assert spill_path is not None
+    if sys.platform == "win32" and wrote:
+        ads = Path(f"{spill_path}:Zone.Identifier").read_text(encoding="utf-8")
+        assert "ZoneId=3" in ads
+        assert "HostUrl=https://example.com/page" in ads
+
+
+# ---------------------------------------------------------------------------
+# TOOL-07: Multi-image 413 tiered oldest-image strip + reset_client
+# ---------------------------------------------------------------------------
+
+
+class _Fake413Client:
+    """Rejects requests carrying >1 image with HTTP 413; succeeds with <=1 image."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.closed = False
+
+    async def astream(self, wire_messages: list[dict[str, Any]], **_overrides):
+        image_urls: list[str] = []
+        for msg in wire_messages:
+            content = msg.get("content")
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        image_urls.append(part["image_url"]["url"])
+        self.calls.append(image_urls)
+        if len(image_urls) > 1:
+            err = RuntimeError("413 Request Entity Too Large: image payload too large")
+            err.status_code = 413  # type: ignore[attr-defined]
+            raise err
+        yield SimpleNamespace(content="Saw latest image cleanly.", finish_reason="stop", usage=None, tool_calls=[])
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_model_provider_strips_oldest_images_on_multi_image_413_without_blinding_vision():
+    fake = _Fake413Client()
+    refused_events: list[tuple[str, bool]] = []
+    provider = LLMClientProvider(
+        ModelConfig(model="vision-test", base_url="http://example.test", api_key="k", supports_images=True),
+        client_factory=lambda: asyncio.sleep(0, result=fake),
+        on_images_refused=lambda msg, about: refused_events.append((msg, about)),
+    )
+    messages = [
+        UserMessage(content=[TextContent(text="step1"), ImageContent(data="IMG_OLD_1", mime_type="image/jpeg")]),
+        UserMessage(content=[TextContent(text="step2"), ImageContent(data="IMG_OLD_2", mime_type="image/jpeg")]),
+        UserMessage(content=[TextContent(text="step3"), ImageContent(data="IMG_LATEST", mime_type="image/jpeg")]),
+    ]
+    assert len(_ordered_image_keys(messages)) == 3
+
+    reply = await provider.complete(system="sys", messages=messages, tools=[], max_tokens=256)
+    assert reply.text == "Saw latest image cleanly."
+    # First call had 3 images -> shed oldest 1 (2 left) -> shed oldest 1 (1 left, IMG_LATEST) -> succeeded!
+    assert [len(c) for c in fake.calls] == [3, 2, 1]
+    assert fake.calls[-1][0].endswith("IMG_LATEST")
+    # Vision stays enabled and _picture_refusals was NOT incremented by multi-image shedding.
+    assert provider.supports_images is True
+    assert provider._picture_refusals == 0
+    assert refused_events == []
+
+    await provider.reset_client()
+    assert fake.closed is True
+    assert provider._client is None
+
+
+# ---------------------------------------------------------------------------
+# TOOL-13: Jobs duplicate background guard, 45s interactive stall, anti-spin poll
+# ---------------------------------------------------------------------------
+
+
+class _FakeProcess:
+    def __init__(self, *, stdout_bytes: bytes = b"") -> None:
+        self.stdout = OutputBuffer(4096, lambda: None)
+        self.stderr = OutputBuffer(4096, lambda: None)
+        if stdout_bytes:
+            self.stdout.feed(stdout_bytes)
+        self.kill_requested = False
+        self.signal_name = None
+        self.returncode = None
+        self._done = asyncio.Event()
+
+    async def wait(self) -> int:
+        await self._done.wait()
+        return self.returncode or 0
+
+    def kill(self) -> None:
+        self.kill_requested = True
+        self._done.set()
+
+
+@pytest.mark.asyncio
+async def test_jobs_duplicate_guard_interactive_stall_and_anti_spin():
+    registry = JobRegistry(lambda _j: None)
+    proc1 = _FakeProcess(stdout_bytes=b"Continue installation? [y/N] ")
+    job1 = registry.start("pwsh", "npm   install", proc1, foreground=False, workdir="C:\\repo")
+    try:
+        # Duplicate detection normalizes whitespace and respects workdir.
+        assert registry.find_duplicate_background("pwsh", "npm install", "C:\\repo") is job1
+        assert registry.find_duplicate_background("pwsh", "npm install", "C:\\other") is None
+
+        # Before 45s, no stall warning.
+        now = proc1.stdout.last_fed_at + 10.0
+        assert detect_interactive_stall(job1, now=now, stall_seconds=45.0) is None
+        # At >= 45s on interactive prompt, stall warning triggers.
+        warn = detect_interactive_stall(job1, now=proc1.stdout.last_fed_at + 50.0, stall_seconds=45.0)
+        assert warn is not None
+        assert "interactive prompt" in warn
+
+        # Anti-spin polling reminder after 3 consecutive empty non-waiting polls.
+        schemas = {
+            "job_list": {"name": "job_list", "description": "list", "parameters": {"type": "object", "properties": {}}},
+            "job_output": {
+                "name": "job_output",
+                "description": "out",
+                "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]},
+            },
+            "job_kill": {
+                "name": "job_kill",
+                "description": "kill",
+                "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]},
+            },
+        }
+        ctx = SimpleNamespace(jobs=registry, monitors=None, inbox=SimpleNamespace(has_pending_user_steer=lambda: False))
+        tools = {t.name: t for t in build_job_tools(ctx, schemas)}
+        # First poll reads the buffered prompt text -> counter stays 0.
+        r0 = await tools["job_output"].execute("c0", {"job_id": job1.id})
+        assert "Continue installation?" in r0.content[0].text
+        assert job1.consecutive_empty_polls == 0
+        # Next 3 empty polls trigger anti-spin reminder on the 3rd.
+        r1 = await tools["job_output"].execute("c1", {"job_id": job1.id})
+        r2 = await tools["job_output"].execute("c2", {"job_id": job1.id})
+        r3 = await tools["job_output"].execute("c3", {"job_id": job1.id})
+        assert "consecutive empty polls" not in r1.content[0].text
+        assert "consecutive empty polls" not in r2.content[0].text
+        assert "3 consecutive empty polls" in r3.content[0].text
+
+        # New output resets empty-poll counter.
+        proc1.stdout.feed(b"done step\n")
+        r4 = await tools["job_output"].execute("c4", {"job_id": job1.id})
+        assert "done step" in r4.content[0].text
+        assert job1.consecutive_empty_polls == 0
+    finally:
+        registry.close()
+        await registry.wait_closed(1.0)
+
+
+# ---------------------------------------------------------------------------
+# TOOL-23: build_answers word-boundary matching
+# ---------------------------------------------------------------------------
+
+
+def test_build_answers_uses_word_boundaries_for_ascii_and_substrings_for_cjk():
+    q_yn = [{"id": "q1", "options": [{"label": "yes"}, {"label": "no"}]}]
+    assert build_answers(q_yn, "Please use node.js")["answers"][0]["selected"] == []
+    assert build_answers(q_yn, "no, cancel that")["answers"][0]["selected"] == ["no"]
+    assert build_answers(q_yn, "我选no")["answers"][0]["selected"] == ["no"]
+
+    q_num = [{"id": "q2", "options": [{"label": "1"}, {"label": "2"}]}]
+    assert build_answers(q_num, "keep 10 items")["answers"][0]["selected"] == []
+    assert build_answers(q_num, "选1吧")["answers"][0]["selected"] == ["1"]
+
+    q_cjk = [{"id": "q3", "options": [{"label": "继续"}, {"label": "取消"}]}]
+    assert build_answers(q_cjk, "好的继续吧")["answers"][0]["selected"] == ["继续"]
+
+
+@pytest.mark.asyncio
+async def test_system_resume_route_does_not_lazily_build_host_and_notifies_active_host(monkeypatch):
+    from app.agent_server import api_runtime
+    from utils.http.external_client import get_external_http_client
+
+    ext1 = get_external_http_client()
+    monkeypatch.setattr(api_runtime, "peek_host", lambda: None)
+    resp_idle = await api_runtime.nekopower_system_resume({"buffer_seconds": 30})
+    assert resp_idle == {"success": True, "host_active": False}
+    assert ext1.is_closed
+
+    called: list[float | None] = []
+
+    class _FakeHost:
+        async def notify_system_resume(self, *, buffer_seconds: float | None = None):
+            called.append(buffer_seconds)
+            return {"ok": True, "wakes_buffer_seconds": buffer_seconds or 60.0, "cron_buffer_seconds": buffer_seconds or 60.0}
+
+    monkeypatch.setattr(api_runtime, "peek_host", lambda: _FakeHost())
+    resp_active = await api_runtime.nekopower_system_resume({"buffer_seconds": 45})
+    assert resp_active["success"] is True
+    assert resp_active["host_active"] is True
+    assert called == [45.0]
+

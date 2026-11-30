@@ -94,3 +94,8 @@ async def aclose_external_http_client() -> None:
         except Exception as e:
             logger.debug(f"[external_http_client] close failed: {e}")
     _client = None
+
+
+async def areset_external_http_client() -> None:
+    """Close and discard the shared external HTTPS AsyncClient so post-sleep calls open fresh sockets."""
+    await aclose_external_http_client()

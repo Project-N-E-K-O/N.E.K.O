@@ -567,6 +567,22 @@ def _image_keys(messages: Sequence[AgentMessage]) -> set[str]:
     return keys
 
 
+def _ordered_image_keys(messages: Sequence[AgentMessage]) -> list[str]:
+    """Return distinct image keys in chronological (oldest-first) message order."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for message in messages:
+        content = getattr(message, "content", None)
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, ImageContent):
+                    key = _image_key(block)
+                    if key not in seen:
+                        seen.add(key)
+                        ordered.append(key)
+    return ordered
+
+
 # ---------------------------------------------------------------------------
 # Loop messages -> OpenAI-format messages
 # ---------------------------------------------------------------------------
@@ -1440,6 +1456,17 @@ class LLMClientProvider:
             except Exception:  # noqa: BLE001 - closing a client must not fail a shutdown
                 logger.debug("closing the model client failed", exc_info=True)
 
+    async def reset_client(self) -> None:
+        """Close and discard the cached HTTP client so the next request opens fresh sockets."""
+        async with self._client_lock:
+            client, self._client = self._client, None
+        close = getattr(client, "aclose", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception:  # noqa: BLE001 - best-effort reset
+                logger.debug("resetting the model client failed", exc_info=True)
+
     def stream_response(
         self,
         *,
@@ -1564,12 +1591,17 @@ class LLMClientProvider:
             loop = asyncio.get_running_loop()
             while True:
                 effective_supports_images = self._supports_images and not strip_images
-                # The pictures this request carries, as far as they are sent at all.
-                carried = (
-                    await asyncio.to_thread(_image_keys, list(messages)) - self._withheld
+                # The pictures this request carries, oldest first, as far as they are sent at all.
+                carried_ordered = (
+                    [
+                        key
+                        for key in await asyncio.to_thread(_ordered_image_keys, list(messages))
+                        if key not in self._withheld
+                    ]
                     if effective_supports_images
-                    else set()
+                    else []
                 )
+                carried = set(carried_ordered)
                 with_images = bool(carried)
                 merge_users = (
                     not anthropic
@@ -1635,9 +1667,22 @@ class LLMClientProvider:
                             # them, and without them from here on.
                             logger.warning("the model takes no pictures; sending the request without them: %s", exc)
                             self._images_refused(str(exc), about_model=True)
+                        elif len(carried_ordered) > 1:
+                            # Multi-image refusal (often 413 / per-request image payload cap):
+                            # strip the oldest image(s) first while keeping the latest screenshot,
+                            # and do not count this tiered shedding toward disabling vision permanently.
+                            drop_count = max(1, len(carried_ordered) // 2)
+                            dropped = carried_ordered[:drop_count]
+                            logger.warning(
+                                "provider refused multi-image request (%d images); stripping %d oldest image(s) and retrying: %s",
+                                len(carried_ordered),
+                                drop_count,
+                                exc,
+                            )
+                            self._withheld.update(dropped)
                         else:
-                            # It would not take these. Sent once more without
-                            # them; they are not sent again, later ones are.
+                            # It would not take this single image. Sent once more without
+                            # it; it is not sent again, later ones are.
                             logger.warning("the provider refused the pictures of a request; sending it without them: %s", exc)
                             self._withheld |= carried
                             self._picture_refusals += 1
@@ -1698,6 +1743,11 @@ class LLMClientProvider:
                             delay,
                         )
                         await _close_stream()
+                        if self._client_factory is None and (
+                            isinstance(exc, _StreamIdleTimeoutError) or _is_transient_stream_drop(exc)
+                        ):
+                            await self.reset_client()
+                            client = await self._get_client()
                         builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
                         await _sleep_cancellable(delay, signal)
                         continue

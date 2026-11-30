@@ -38,10 +38,13 @@ from then on nothing read before it starts a commission.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
+from nekopower.host.cron import _default_monotonic
 from nekopower.host.ledger import Ledger, WakeRequest
 
 logger = logging.getLogger(__name__)
@@ -52,12 +55,41 @@ STOPPED_REASON = "everything was stopped"
 class SessionWakes:
     """Hands sessions what waits for them when it is due. See the module docstring."""
 
-    def __init__(self, ledger: Ledger, task_agents: Any, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        ledger: Ledger,
+        task_agents: Any,
+        *,
+        clock: Callable[[], float] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        sleep_detect_seconds: float | None = None,
+        resume_buffer_seconds: float | None = None,
+        offline_retry_seconds: float | None = None,
+        is_online: Callable[[], Any] | None = None,
+    ) -> None:
         self._ledger = ledger
         self._task_agents = task_agents
         # The ledger's clock unless told otherwise: when a row is due is
         # written by it.
         self._clock = clock if clock is not None else ledger._clock
+        # When a caller injects a fake wall clock without a matching monotonic
+        # clock (common in deterministic unit tests), derive monotonic from it
+        # so artificial wall-clock advances do not falsely look like OS sleep.
+        if monotonic is not None:
+            self._mono = monotonic
+        elif clock is not None:
+            self._mono = self._clock
+        else:
+            self._mono = _default_monotonic
+        self._sleep_detect = sleep_detect_seconds
+        self._resume_buffer = resume_buffer_seconds
+        self._offline_retry = offline_retry_seconds
+        self._is_online = is_online
+        self._last_wall: float | None = None
+        self._last_mono: float | None = None
+        self._resume_not_before: float = 0.0
+        self._sleep_jumps_detected = 0
+        self._clock_lock = threading.Lock()
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._closed = False
@@ -113,6 +145,81 @@ class SessionWakes:
         self._holds = max(0, self._holds - 1)
         if not self._holds:
             self.kick()
+
+    def _sleep_detect_threshold(self) -> float:
+        if self._sleep_detect is not None:
+            return self._sleep_detect
+        from config.nekopower_settings import WAKE_SLEEP_DETECT_SECONDS
+
+        return WAKE_SLEEP_DETECT_SECONDS
+
+    def _resume_buffer_duration(self) -> float:
+        if self._resume_buffer is not None:
+            return self._resume_buffer
+        from config.nekopower_settings import WAKE_SLEEP_RESUME_BUFFER_SECONDS
+
+        return WAKE_SLEEP_RESUME_BUFFER_SECONDS
+
+    def _offline_retry_duration(self) -> float:
+        if self._offline_retry is not None:
+            return self._offline_retry
+        from config.nekopower_settings import WAKE_OFFLINE_RETRY_SECONDS
+
+        return WAKE_OFFLINE_RETRY_SECONDS
+
+    def _observe_clocks(self) -> tuple[float, float, float]:
+        """Sample wall and unbiased monotonic clocks, activating a post-sleep settle buffer on jump."""
+        with self._clock_lock:
+            wall_now = float(self._clock())
+            mono_now = float(self._mono())
+            if self._last_wall is not None and self._last_mono is not None:
+                jump = (wall_now - self._last_wall) - (mono_now - self._last_mono)
+                if jump > self._sleep_detect_threshold():
+                    self._sleep_jumps_detected += 1
+                    buf = self._resume_buffer_duration()
+                    self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+                    logger.info(
+                        "session wakes detected system sleep/resume jump (%.1fs); deferring handover for %.0fs",
+                        jump,
+                        buf,
+                    )
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            remaining = max(0.0, self._resume_not_before - mono_now)
+            return wall_now, mono_now, remaining
+
+    def notify_system_resume(self, *, buffer_seconds: float | None = None) -> float:
+        """Explicitly activate the post-resume settling buffer (e.g. from OS powerMonitor resume)."""
+        buf = self._resume_buffer_duration() if buffer_seconds is None else max(0.0, float(buffer_seconds))
+        with self._clock_lock:
+            wall_now = float(self._clock())
+            mono_now = float(self._mono())
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            self._sleep_jumps_detected += 1
+            self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+            remaining = max(0.0, self._resume_not_before - mono_now)
+        if not self._closed and self._task is not None and not self._task.done():
+            self._wake.set()
+        return remaining
+
+    def in_resume_buffer(self) -> bool:
+        """Return whether wake handovers are currently deferred inside a post-sleep settling buffer."""
+        return self._observe_clocks()[2] > 0.0
+
+    async def _check_online(self) -> bool:
+        if self._is_online is None:
+            return True
+        try:
+            res = self._is_online()
+            if inspect.isawaitable(res):
+                res = await res
+            return bool(res)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - connectivity probe failure fails open to avoid stranding wakes
+            logger.debug("connectivity probe failed in SessionWakes; proceeding", exc_info=True)
+            return True
 
     def kick(self) -> None:
         """Note that something may be due, or that what was held may go now. Starts the loop on first use."""
@@ -202,10 +309,12 @@ class SessionWakes:
         from config.nekopower_settings import (
             OUTBOX_RETRY_BASE_SECONDS,
             SESSION_WAKE_BATCH_ROWS,
+            WAKE_CATCHUP_WINDOW_SECONDS,
             WAKE_COALESCE_MAX_SECONDS,
             WAKE_COALESCE_SECONDS,
             WAKE_DUE_PAGE_ROWS,
             WAKE_FAILED_RETRY_MAX_SECONDS,
+            WAKE_LATE_NOTICE_SECONDS,
         )
 
         while self._drop_upto is not None:
@@ -227,7 +336,9 @@ class SessionWakes:
             if self._drop_upto == upto:
                 self._drop_upto = None
                 await self._forget_owed(upto)
-        now = self._clock()
+        now, _mono_now, remaining_buffer = self._observe_clocks()
+        if remaining_buffer > 0.0:
+            return now + remaining_buffer
         generation = self._generation
         # All that is due, a page after the other: with the first page
         # alone, what it leaves out would wait behind rows that are kept
@@ -240,6 +351,8 @@ class SessionWakes:
             if len(page) < WAKE_DUE_PAGE_ROWS:
                 break
             last = (page[-1].due_at, page[-1].id)
+        if due and not await self._check_online():
+            return now + max(0.05, self._offline_retry_duration())
         groups: dict[tuple[str, str | None], list[WakeRequest]] = {}
         for wake in due:
             groups.setdefault((wake.session_id, wake.commission_id), []).append(wake)
@@ -256,6 +369,41 @@ class SessionWakes:
                 # (more) is handed over. What waits stays on record;
                 # ``release`` starts the next round.
                 return None
+            # Catch up at most the latest missed self-scheduled timer wake per
+            # session/commission after sleep or long downtime, and drop timers
+            # older than the catch-up lookback window. Non-timer wakes (messages
+            # from other sessions, external events) are never collapsed.
+            timers = [w for w in wakes if w.reason == "timer"]
+            if timers:
+                expired_ids = [
+                    w.id
+                    for w in timers
+                    if w.due_at > 0.0
+                    and (now - w.due_at) > WAKE_CATCHUP_WINDOW_SECONDS
+                    and (now - w.created_at) > WAKE_CATCHUP_WINDOW_SECONDS
+                ]
+                expired_set = set(expired_ids)
+                live_timers = [w for w in timers if w.id not in expired_set]
+                superseded_ids: list[int] = []
+                if len(live_timers) > 1:
+                    ordered_timers = sorted(live_timers, key=lambda w: (w.due_at, w.id))
+                    oldest_lag = now - ordered_timers[0].due_at
+                    collapse_threshold = (
+                        WAKE_COALESCE_MAX_SECONDS
+                        if self._sleep_jumps_detected > 0
+                        else WAKE_LATE_NOTICE_SECONDS
+                    )
+                    if oldest_lag > collapse_threshold:
+                        superseded_ids = [w.id for w in ordered_timers[:-1]]
+                if expired_ids:
+                    await self._ledger.wakes_void(expired_ids, "expired past catch-up window")
+                if superseded_ids:
+                    await self._ledger.wakes_void(superseded_ids, "superseded after sleep/downtime")
+                dropped = set(expired_ids) | set(superseded_ids)
+                if dropped:
+                    wakes = [w for w in wakes if w.id not in dropped]
+                    if not wakes:
+                        continue
             held = self._held_until.get(key)
             if held is not None and held > now:
                 later(held)

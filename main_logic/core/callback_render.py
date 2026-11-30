@@ -20,6 +20,8 @@ voice-mode ``pending_extra_replies`` into LLM prompt strings. The package
 ``main_logic.core.<name>`` imports keep working (plugins import
 ``apply_role_placeholders`` through that path).
 """
+import re
+
 from config.prompts.prompts_sys import (
     _loc,
     SYSTEM_NOTIFICATION_TASK_ACTIVE,
@@ -96,12 +98,54 @@ def apply_role_placeholders(
     return text
 
 
+_FENCED_CODE_RE = re.compile(r"```[^\n]*\n?[\s\S]*?```")
+_WIN_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/\\])[A-Za-z]:\\(?:[^\\\s\"'`,;()<>]+\\){2,}([^\\\s\"'`,;()<>]+)")
+_POSIX_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/])/(?:[^/\s\"'`,;()<>]+/){2,}([^/\s\"'`,;()<>]+)")
+_LONG_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)/[^\s)\"'>]+")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+
+
+def simplify_for_spoken_delivery(text: str) -> str:
+    """Reduce raw technical artifacts in task results for natural voice/TTS delivery.
+
+    Leaves ordinary conversational prose untouched while stripping fenced code
+    blocks (when prose already exists), shortening deep local filesystem paths
+    to their filename, shortening long URLs to their host, and removing inline
+    markdown formatting markers.
+    """
+    if not text:
+        return text
+    cleaned = text
+    if "```" in cleaned:
+        without_fences = _FENCED_CODE_RE.sub(" ", cleaned).strip()
+        if without_fences:
+            cleaned = without_fences
+        else:
+            # Code-only payload: keep the first non-empty line without fence markers.
+            lines = [
+                line.strip()
+                for line in cleaned.splitlines()
+                if line.strip() and not line.strip().startswith("```")
+            ]
+            cleaned = lines[0] if lines else cleaned
+    cleaned = _WIN_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _POSIX_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _LONG_URL_RE.sub(lambda m: m.group(1) if len(m.group(0)) > 48 else m.group(0), cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _BOLD_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned or text.strip()
+
+
 def _render_callback_inner_item(
     cb: dict,
     lang: str,
     *,
     lanlan_name: str = "",
     master_name: str = "",
+    spoken: bool = False,
 ) -> str:
     """Render one callback as a single inline string for the LLM prompt.
 
@@ -120,13 +164,24 @@ def _render_callback_inner_item(
         (cb.get("detail") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
+    if spoken and cb.get("origin") == "task_result":
+        if summary:
+            summary = simplify_for_spoken_delivery(summary)
+        if detail:
+            detail = simplify_for_spoken_delivery(detail)
     text = summary or detail
     if not text:
         return ""
     status = cb.get("status") or "completed"
     emoji = _STATUS_EMOJI.get(status, "•")
     line = f"{emoji} {text}"
-    if summary and detail and detail != summary and len(detail) > len(summary):
+    if (
+        not (spoken and cb.get("origin") == "task_result")
+        and summary
+        and detail
+        and detail != summary
+        and len(detail) > len(summary)
+    ):
         label = _loc(RESULT_PARSER_PHRASES["detail_result"], lang)
         line += f"\n{label}{detail}"
     return line
@@ -139,6 +194,7 @@ def _build_callback_instruction(
     lanlan_name: str,
     master_name: str,
     passive: bool = False,
+    spoken: bool = False,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
 
@@ -243,7 +299,7 @@ def _build_callback_instruction(
                 )
         items = [
             _render_callback_inner_item(
-                cb, lang, lanlan_name=lanlan_name, master_name=master_name,
+                cb, lang, lanlan_name=lanlan_name, master_name=master_name, spoken=spoken,
             )
             for cb in cbs
         ]
@@ -296,6 +352,8 @@ def _format_voice_swap_item(
         lanlan_name=lanlan_name, master_name=master_name,
     )
     text = summary or detail
+    if text and entry.get("origin") == "task_result":
+        text = simplify_for_spoken_delivery(text)
     status = entry.get("status") or "completed"
     emoji = _STATUS_EMOJI.get(status, "•")
 

@@ -969,6 +969,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         return _disabled_receipt(lang)
     user_text = (payload or {}).get("user_text")
     conversation_id = (payload or {}).get("conversation_id")
+    input_mode = (payload or {}).get("input_mode")
     host = await ready_host()
     receipt = await host.dispatch(
         text,
@@ -978,6 +979,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         source_message_ref=payload.get("source_message_ref"),
         lang=lang,
         source="dispatch",
+        input_mode=input_mode if isinstance(input_mode, str) else "",
     )
     logger.info(
         "[NekoPower] dispatch: lanlan=%s kind=%s reason=%s model_calls=%d",
@@ -1023,6 +1025,32 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
     host = await ready_host()
     lines = await host.brief(lanlan_name=lanlan_name, lang=_resolve_session_language(language))
     return {"success": True, "lines": lines}
+
+
+@app.post("/nekopower/system_resume")
+async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
+    """Notify schedulers and HTTP pools that the OS just resumed from sleep/lock.
+
+    Never builds the host lazily if it is not yet initialized; resets shared
+    HTTP pools unconditionally so subsequent calls avoid stale sockets.
+    """
+    from utils.http.external_client import areset_external_http_client
+    from utils.http.internal_client import areset_internal_http_client
+
+    raw_buf = (payload or {}).get("buffer_seconds") if isinstance(payload, dict) else None
+    buffer_seconds: Optional[float] = None
+    if raw_buf is not None:
+        if isinstance(raw_buf, bool) or not isinstance(raw_buf, (int, float)):
+            raise HTTPException(400, "buffer_seconds must be a number")
+        buffer_seconds = max(0.0, min(float(raw_buf), 600.0))
+
+    host = peek_host()
+    if host is not None:
+        info = await host.notify_system_resume(buffer_seconds=buffer_seconds)
+        return {"success": True, "host_active": True, **info}
+    await areset_external_http_client()
+    await areset_internal_http_client()
+    return {"success": True, "host_active": False}
 
 
 # ---------------------------------------------------------------------------

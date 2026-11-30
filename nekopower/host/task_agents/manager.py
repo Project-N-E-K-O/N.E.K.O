@@ -337,6 +337,10 @@ class TaskAgentManager(
         # opened: a commission may wait for its place, and what is said
         # meanwhile is not what it refers to.
         self._excerpts: dict[str, list[Any]] = {}
+        # Commissions dispatched from a voice/ASR turn so their opening prompt
+        # can include a short speech-recognition tolerance note without altering
+        # the HUD instruction or plugin user_text.
+        self._voice_dispatched: set[str] = set()
         # Sessions whose record a runtime is making from another's right
         # now (``fork_session``), each with what waits for the runtime's word.
         self._forks: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -3129,6 +3133,7 @@ class TaskAgentManager(
             self._close_answer_receipts(session)
         self._candidates.pop(commission_id, None)
         self._excerpts.pop(commission_id, None)
+        self._voice_dispatched.discard(commission_id)
         # What its opening message was to tell of copies: said with the next
         # one, should this one's not have been taken.
         self._forks_said.pop(commission_id, None)

@@ -218,6 +218,11 @@ def render_promoted(job: Job, output: str, timeout_ms: int) -> str:
     command_output = COMMAND_OUTPUT.get()
     if command_output is not None:
         command_output.status = marker
+    from nekopower.runtime.tools.jobs import detect_interactive_stall
+
+    stall_warning = detect_interactive_stall(job)
+    if stall_warning:
+        return f"{body}{marker}\n{stall_warning}"
     return body + marker
 
 
@@ -274,6 +279,13 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         )
         workdir = resolve_workdir(args.get("workdir"))
         background = args.get("run_in_background") is True
+        if background:
+            duplicate = registry.find_duplicate_background(kind, command, str(workdir))
+            if duplicate is not None:
+                raise ToolError(
+                    f"an identical background {kind} command is already running as {duplicate.id}; "
+                    "inspect it with job_output or stop it with job_kill before starting another"
+                )
         registry.ensure_capacity()
         if call.cancelled():
             raise ToolAborted
@@ -308,7 +320,7 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             await registry.wait(job, KILL_SETTLE_SECONDS, _detached(call))
             registry.remove(job)
 
-        job = registry.start(kind, command, process, foreground=not background)
+        job = registry.start(kind, command, process, foreground=not background, workdir=str(workdir))
         if call.cancelled():
             # The run was aborted while the process was being created. The abort
             # stopped the jobs it could see; this one did not exist yet.
