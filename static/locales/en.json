@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "Maybe later",
         "watchTogetherInviteOptionAccept": "Let's watch!",
         "watchTogetherInviteOptionDecline": "Not in the mood",
-        "watchTogetherInviteOptionLater": "Maybe later"
+        "watchTogetherInviteOptionLater": "Maybe later",
+        "cardPluginNotRunning": "The plugin is not running. Start it first before performing this action."
     },
     "voiceControl": {
         "startVoice": "Start Voice",
@@ -4855,7 +4856,8 @@
                 "branch": "Committed to branch {{branch}} ({{commit}}): {{files}}",
                 "pr": "Pushed branch {{branch}} and opened PR ({{pr_url}}): {{files}}",
                 "outside": "\nOf these, outside the project folder (elsewhere in its repository): {{files}}",
-                "skipped": "\nNot merged (too large, or a repository of their own): {{files}}. They are kept in: {{path}}"
+                "skipped": "\nNot merged (too large, or a repository of their own): {{files}}. They are kept in: {{path}}",
+                "pendingKept": "{{detail}}; the worktree was kept."
             },
             "treeNotLanded": {
                 "conflict": "The work is done, but its changes clash with what is in the project folder now. The familiar tried {{rounds}} times to merge them and could not, so they are not merged yet.",

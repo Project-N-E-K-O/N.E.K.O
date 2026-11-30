@@ -1962,7 +1962,27 @@
     applyPreset: function (id) { applyPreset(id); },
     refreshTexts: function () {
       var root = byId('materials-root');
-      if (MOUNTED && SPEC && root) mount(root, true);
+      if (!MOUNTED || !SPEC || !root) return;
+      var presetNameEl = byId('mt-preset-name');
+      var savedPresetName = presetNameEl ? presetNameEl.value : null;
+      var active = document.activeElement;
+      var activeId = (active && root.contains && root.contains(active) && active.id) ? active.id : null;
+      var selStart = (activeId && typeof active.selectionStart === 'number') ? active.selectionStart : null;
+      var selEnd = (activeId && typeof active.selectionEnd === 'number') ? active.selectionEnd : null;
+      mount(root, true);
+      if (savedPresetName !== null) {
+        var nextPresetNameEl = byId('mt-preset-name');
+        if (nextPresetNameEl) nextPresetNameEl.value = savedPresetName;
+      }
+      if (activeId) {
+        var nextActive = byId(activeId);
+        if (nextActive && typeof nextActive.focus === 'function') {
+          nextActive.focus();
+          if (selStart !== null && selEnd !== null && typeof nextActive.setSelectionRange === 'function') {
+            try { nextActive.setSelectionRange(selStart, selEnd); } catch (e) { /* non-selectable input */ }
+          }
+        }
+      }
     },
     isPresetOpPending: function () { return presetOpPending; },
     whenPresetOpIdle: function () { return presetOpPromise || Promise.resolve(); }

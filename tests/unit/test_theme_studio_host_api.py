@@ -75,6 +75,19 @@ def test_run_route_emits_structured_error_code_and_params(studio):
 
 
 @pytest.mark.unit
+def test_save_schedule_preserves_nested_localized_value_error_code(studio):
+    (studio.data_dir / "schedule.json").write_text("[]", encoding="utf-8")
+    result = theme_studio.run_entry_sync(
+        "save_schedule",
+        {"enabled": True, "zones": {"morning": "amber-dusk"}},
+    )
+    assert not result.ok
+    assert getattr(result.error, "error_code", None) == "library.schedule.saveFailed"
+    inner = (getattr(result.error, "error_params", None) or {}).get("error")
+    assert isinstance(inner, dict) and inner.get("code") == "theme.schedule.notObject"
+
+
+@pytest.mark.unit
 def test_frontend_locales_cover_all_theme_studio_backend_and_material_keys():
     import re
     from pathlib import Path

@@ -4989,19 +4989,27 @@ class TaskAgentManager(
                 + error
             )
             if said not in _QUIET_FAILURES:
+                from config import TASK_SUMMARY_MAX_TOKENS
+                from utils.tokenize import truncate_to_tokens
+
                 words = texts.TASK_AGENT_FAILED_FALLBACK_EN
-                shown = words[said] + (words["again"] if again else "") + (words["error"].format(detail=detail) if detail else "")
+                hud_detail = truncate_to_tokens(detail, TASK_SUMMARY_MAX_TOKENS) if detail else ""
+                shown = (
+                    words[said]
+                    + (words["again"] if again else "")
+                    + (words["error"].format(detail=hud_detail) if hud_detail else "")
+                )
                 parts: list[dict[str, Any]] = [
                     {"key": f"agent.hudNotice.taskFailed.{said}", "fallback": words[said]}
                 ]
                 if again:
                     parts.append({"key": "agent.hudNotice.taskFailed.again", "fallback": words["again"]})
-                if detail:
+                if hud_detail:
                     parts.append(
                         {
                             "key": "agent.hudNotice.taskFailed.error",
-                            "params": {"detail": detail},
-                            "fallback": words["error"].format(detail=detail),
+                            "params": {"detail": hud_detail},
+                            "fallback": words["error"].format(detail=hud_detail),
                         }
                     )
                 ui_notice = {"parts": parts}

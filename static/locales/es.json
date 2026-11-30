@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "Quizá luego",
         "watchTogetherInviteOptionAccept": "¡Vamos a verlo!",
         "watchTogetherInviteOptionDecline": "Ahora no me apetece",
-        "watchTogetherInviteOptionLater": "Quizá luego"
+        "watchTogetherInviteOptionLater": "Quizá luego",
+        "cardPluginNotRunning": "El plugin no está en ejecución. Inícialo primero antes de realizar esta acción."
     },
     "voiceControl": {
         "startVoice": "Iniciar voz",
@@ -4855,7 +4856,8 @@
                 "branch": "Confirmado en la rama {{branch}} ({{commit}}): {{files}}",
                 "pr": "Subido a la rama {{branch}} y abierto PR ({{pr_url}}): {{files}}",
                 "outside": "\nDe ellos, fuera de la carpeta del proyecto (en otra parte del repositorio): {{files}}",
-                "skipped": "\nSin aplicar (demasiado grandes, o son un repositorio propio): {{files}}. Quedan en: {{path}}"
+                "skipped": "\nSin aplicar (demasiado grandes, o son un repositorio propio): {{files}}. Quedan en: {{path}}",
+                "pendingKept": "{{detail}}; se ha conservado el árbol de trabajo."
             },
             "treeNotLanded": {
                 "conflict": "El trabajo está hecho, pero sus cambios chocan con lo que hay ahora en la carpeta del proyecto. El familiar intentó fusionarlos {{rounds}} veces sin lograrlo, así que aún no están aplicados.",

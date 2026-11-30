@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "等一会儿",
         "watchTogetherInviteOptionAccept": "一起看！",
         "watchTogetherInviteOptionDecline": "现在不想看",
-        "watchTogetherInviteOptionLater": "等一会儿"
+        "watchTogetherInviteOptionLater": "等一会儿",
+        "cardPluginNotRunning": "插件未运行。请先启动该插件，再执行这个操作。"
     },
     "voiceControl": {
         "startVoice": "开始语音",
@@ -4855,7 +4856,8 @@
                 "branch": "已提交到分支 {{branch}}（{{commit}}）：{{files}}",
                 "pr": "已推送到分支 {{branch}} 并创建 PR（{{pr_url}}）：{{files}}",
                 "outside": "\n其中在项目目录以外（仓库里别处）：{{files}}",
-                "skipped": "\n有文件没合回（太大，或者本身是一个仓库）：{{files}}。它们留在：{{path}}"
+                "skipped": "\n有文件没合回（太大，或者本身是一个仓库）：{{files}}。它们留在：{{path}}",
+                "pendingKept": "{{detail}}；工作树已保留。"
             },
             "treeNotLanded": {
                 "conflict": "这件事办完了，但改动和项目目录现在的内容撞了，使魔合了 {{rounds}} 轮没合上，还没有合回去。",
@@ -9289,13 +9291,13 @@
             },
             "preset": {
                 "customDesc": "自定义预设 · 点击整套套用",
-                "clear": "Clear Glass",
-                "frosted": "Frosted Glass",
-                "liquid": "Liquid Glass (Apple)",
-                "smoke": "Smoke Glass",
-                "soft": "Soft Glass",
-                "prism": "Prism Glass",
-                "custom": "Custom"
+                "clear": "清透玻璃",
+                "frosted": "磨砂玻璃",
+                "liquid": "液态玻璃 (Apple)",
+                "smoke": "烟熏玻璃",
+                "soft": "柔雾玻璃",
+                "prism": "棱镜玻璃",
+                "custom": "自定义"
             },
             "presetDesc": {
                 "clear": "清透玻璃，弱染色",
@@ -9366,7 +9368,7 @@
             },
             "param": {
                 "ambientAlpha": {
-                    "label": "环境反射透明度"
+                    "label": "环境反射不透明度"
                 },
                 "ambientBlur": {
                     "label": "环境反射模糊"
@@ -9393,7 +9395,7 @@
                     "label": "模糊层级"
                 },
                 "borderAlpha": {
-                    "label": "边框透明度"
+                    "label": "边框不透明度"
                 },
                 "borderWidth": {
                     "label": "边框宽度"
@@ -9402,7 +9404,7 @@
                     "label": "背景亮度"
                 },
                 "dispAlpha": {
-                    "label": "色散透明度"
+                    "label": "色散不透明度"
                 },
                 "dispRange": {
                     "label": "色散范围"
@@ -9417,7 +9419,7 @@
                     "label": "色散边缘宽度"
                 },
                 "dyeAlpha": {
-                    "label": "颜色透明度"
+                    "label": "颜色不透明度"
                 },
                 "dyeGradient": {
                     "label": "渐变染色强度"
@@ -9453,7 +9455,7 @@
                     "label": "缓动曲线"
                 },
                 "edgeAlpha": {
-                    "label": "边缘光透明度"
+                    "label": "边缘光不透明度"
                 },
                 "edgeBottom": {
                     "label": "下缘反光"
@@ -9495,7 +9497,7 @@
                     "label": "悬停动画时长"
                 },
                 "innerAlpha": {
-                    "label": "内部高光透明度"
+                    "label": "内部高光不透明度"
                 },
                 "innerDouble": {
                     "label": "双层内部高光"
@@ -9546,7 +9548,7 @@
                     "label": "噪点纹理"
                 },
                 "noiseAlpha": {
-                    "label": "噪点透明度"
+                    "label": "噪点不透明度"
                 },
                 "noiseDensity": {
                     "label": "噪点密度"
@@ -9558,7 +9560,7 @@
                     "label": "噪点强度"
                 },
                 "opacity": {
-                    "label": "玻璃透明度（越低越透）"
+                    "label": "玻璃不透明度（越低越透）"
                 },
                 "press": {
                     "label": "点击下沉"
@@ -9585,7 +9587,7 @@
                     "label": "减少动态效果"
                 },
                 "refractAlpha": {
-                    "label": "折射透明度"
+                    "label": "折射不透明度"
                 },
                 "refractBlur": {
                     "label": "折射模糊"

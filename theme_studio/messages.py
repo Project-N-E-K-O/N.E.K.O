@@ -237,6 +237,8 @@ def _serialize_value(value: Any) -> Any:
             if isinstance(params, dict) and params:
                 out["params"] = {k: _serialize_value(v) for k, v in params.items()}
             return out
+        if value.args and isinstance(value.args[0], LocalizedText):
+            return msg_payload(value.args[0])
         return str(value)
     if isinstance(value, Path):
         return str(value)

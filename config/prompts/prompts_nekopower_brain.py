@@ -2197,7 +2197,7 @@ TREE_TRY_AGAIN = "The user asked for the changes of this commission to be merged
 # files; files, path).
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.treeLanded.* and are selected via ui_notice.
-TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project folder: {files}', 'more': ' and {more} more', 'branch': 'Committed to branch {branch} ({commit}): {files}', 'pr': 'Pushed branch {branch} and opened PR ({pr_url}): {files}', 'outside': '\nOf these, outside the project folder (elsewhere in its repository): {files}', 'skipped': '\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}'}
+TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project folder: {files}', 'more': ' and {more} more', 'branch': 'Committed to branch {branch} ({commit}): {files}', 'pr': 'Pushed branch {branch} and opened PR ({pr_url}): {files}', 'outside': '\nOf these, outside the project folder (elsewhere in its repository): {files}', 'skipped': '\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}', 'pendingKept': '{detail}; the worktree was kept.'}
 
 # What the user is shown of changes that were not merged, by reason, in the
 # language of her dialogue: on the HUD, as the host wrote it.

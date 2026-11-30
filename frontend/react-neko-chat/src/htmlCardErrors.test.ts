@@ -25,6 +25,13 @@ describe('HTML card errors', () => {
         .toBe(translations.cardActionTimeout);
       expect(getCardErrorMessage({ detail: { code: 'plugin_card_server_unavailable' } }))
         .toBe(translations.cardServerUnavailable);
+      expect(translations.cardPluginNotRunning).toBeTruthy();
+      expect(getCardErrorMessage({ detail: 'The plugin is not running.' }, 'PLUGIN_NOT_RUNNING'))
+        .toBe(translations.cardPluginNotRunning);
+      expect(getCardErrorMessage({ detail: { code: 'PLUGIN_NOT_RUNNING', message: 'Plugin not running' } }))
+        .toBe(translations.cardPluginNotRunning);
+      expect(getCardErrorMessage({ detail: { details: { message_key: 'plugins.hostedUi.pluginNotRunning' }, message: 'Plugin not running' } }))
+        .toBe(translations.cardPluginNotRunning);
     },
   );
 

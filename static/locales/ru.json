@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "Чуть позже",
         "watchTogetherInviteOptionAccept": "Давай посмотрим!",
         "watchTogetherInviteOptionDecline": "Сейчас не хочется",
-        "watchTogetherInviteOptionLater": "Чуть позже"
+        "watchTogetherInviteOptionLater": "Чуть позже",
+        "cardPluginNotRunning": "Плагин не запущен. Сначала запустите его, прежде чем выполнять это действие."
     },
     "voiceControl": {
         "startVoice": "Начать голос",
@@ -4855,7 +4856,8 @@
                 "branch": "Закоммичено в ветку {{branch}} ({{commit}}): {{files}}",
                 "pr": "Отправлено в ветку {{branch}} и открыт PR ({{pr_url}}): {{files}}",
                 "outside": "\nИз них вне папки проекта (в другом месте репозитория): {{files}}",
-                "skipped": "\nНе внесено (слишком большие или сами являются репозиторием): {{files}}. Они лежат здесь: {{path}}"
+                "skipped": "\nНе внесено (слишком большие или сами являются репозиторием): {{files}}. Они лежат здесь: {{path}}",
+                "pendingKept": "{{detail}}; рабочий каталог (worktree) сохранён."
             },
             "treeNotLanded": {
                 "conflict": "Работа сделана, но изменения конфликтуют с тем, что сейчас лежит в папке проекта. Фамильяр {{rounds}} раза пытался их слить и не смог, поэтому они ещё не внесены.",

@@ -8609,6 +8609,7 @@ function refreshGeneratedTexts() {
     applyFilters();
     renderMeta();
     renderAudit(true);
+    libraryCardCache = Object.create(null);
     refreshLibrary();
     refreshSchedule();
     refreshHealth({});

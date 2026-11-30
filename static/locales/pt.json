@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "Talvez depois",
         "watchTogetherInviteOptionAccept": "Vamos assistir!",
         "watchTogetherInviteOptionDecline": "Agora não estou a fim",
-        "watchTogetherInviteOptionLater": "Talvez depois"
+        "watchTogetherInviteOptionLater": "Talvez depois",
+        "cardPluginNotRunning": "O plugin não está em execução. Inicie-o primeiro antes de realizar esta ação."
     },
     "voiceControl": {
         "startVoice": "Iniciar voz",
@@ -4855,7 +4856,8 @@
                 "branch": "Confirmado na branch {{branch}} ({{commit}}): {{files}}",
                 "pr": "Enviado para a branch {{branch}} e aberto PR ({{pr_url}}): {{files}}",
                 "outside": "\nDestes, fora da pasta do projeto (em outra parte do repositório): {{files}}",
-                "skipped": "\nNão aplicados (grandes demais, ou são um repositório próprio): {{files}}. Ficam em: {{path}}"
+                "skipped": "\nNão aplicados (grandes demais, ou são um repositório próprio): {{files}}. Ficam em: {{path}}",
+                "pendingKept": "{{detail}}; a árvore de trabalho foi mantida."
             },
             "treeNotLanded": {
                 "conflict": "O trabalho está feito, mas as alterações conflitam com o que há agora na pasta do projeto. O familiar tentou mesclá-las {{rounds}} vezes sem conseguir, então ainda não foram aplicadas.",

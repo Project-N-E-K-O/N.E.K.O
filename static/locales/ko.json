@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "좀 이따",
         "watchTogetherInviteOptionAccept": "같이 보자!",
         "watchTogetherInviteOptionDecline": "지금은 됐어",
-        "watchTogetherInviteOptionLater": "좀 이따"
+        "watchTogetherInviteOptionLater": "좀 이따",
+        "cardPluginNotRunning": "플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요."
     },
     "voiceControl": {
         "startVoice": "음성 시작",
@@ -4855,7 +4856,8 @@
                 "branch": "브랜치 {{branch}}({{commit}})에 커밋했습니다: {{files}}",
                 "pr": "브랜치 {{branch}}를 푸시하고 PR을 열었습니다({{pr_url}}): {{files}}",
                 "outside": "\n이 중 프로젝트 폴더 밖(저장소의 다른 곳): {{files}}",
-                "skipped": "\n반영하지 않은 파일(너무 크거나 그 자체가 저장소): {{files}}. 여기에 남아 있습니다: {{path}}"
+                "skipped": "\n반영하지 않은 파일(너무 크거나 그 자체가 저장소): {{files}}. 여기에 남아 있습니다: {{path}}",
+                "pendingKept": "{{detail}}; 워크트리를 그대로 유지했습니다."
             },
             "treeNotLanded": {
                 "conflict": "작업은 끝났지만 변경 내용이 프로젝트 폴더의 현재 내용과 충돌했습니다. 사역마가 {{rounds}}번 병합을 시도했지만 해결하지 못해 아직 반영되지 않았습니다.",

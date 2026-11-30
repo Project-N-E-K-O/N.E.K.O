@@ -1215,7 +1215,8 @@
         "theaterInviteOptionLater": "あとでね",
         "watchTogetherInviteOptionAccept": "見よう！",
         "watchTogetherInviteOptionDecline": "今はいいや",
-        "watchTogetherInviteOptionLater": "あとでね"
+        "watchTogetherInviteOptionLater": "あとでね",
+        "cardPluginNotRunning": "プラグインが起動していません。先にプラグインを起動してから操作してください。"
     },
     "voiceControl": {
         "startVoice": "音声開始",
@@ -4855,7 +4856,8 @@
                 "branch": "ブランチ {{branch}}（{{commit}}）にコミットしました：{{files}}",
                 "pr": "ブランチ {{branch}} をプッシュして PR を作成しました（{{pr_url}}）：{{files}}",
                 "outside": "\nこのうちプロジェクトフォルダーの外（リポジトリ内の別の場所）：{{files}}",
-                "skipped": "\n反映していないファイル（大きすぎるか、それ自体がリポジトリ）：{{files}}。ここに残してあります：{{path}}"
+                "skipped": "\n反映していないファイル（大きすぎるか、それ自体がリポジトリ）：{{files}}。ここに残してあります：{{path}}",
+                "pendingKept": "{{detail}}。ワークツリーはそのまま残しています。"
             },
             "treeNotLanded": {
                 "conflict": "作業は終わりましたが、変更がプロジェクトフォルダーの今の内容とぶつかりました。使い魔が {{rounds}} 回マージを試みても解決できず、まだ反映されていません。",

@@ -1979,11 +1979,18 @@ class TreeWork:
                 pending_note = f"{pending_detail}; the worktree was kept."
                 told = f"{told}\n\n{pending_note}" if told else pending_note
                 shown = f"{shown}\n\n{pending_note}" if shown else pending_note
+                pending_part = {
+                    "key": "agent.hudNotice.treeLanded.pendingKept",
+                    "params": {"detail": pending_detail},
+                    "fallback": pending_note,
+                }
                 if ui_notice is not None:
                     ui_notice = {
                         **ui_notice,
-                        "parts": [*ui_notice.get("parts", []), "\n\n" + pending_note],
+                        "parts": [*ui_notice.get("parts", []), "\n\n", pending_part],
                     }
+                else:
+                    ui_notice = {"parts": [pending_part]}
             if ui_notice is not None and done.text:
                 ui_notice = {**ui_notice, "prefix_text": done.text, "joiner": "\n\n"}
             text = "\n\n".join(part for part in (done.text, told) if part)
