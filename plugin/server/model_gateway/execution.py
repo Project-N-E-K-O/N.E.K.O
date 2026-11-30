@@ -426,6 +426,7 @@ class ModelExecutor:
                 # The lower service prepares the original request again against
                 # the fallback slot, including protocol-specific validation.
                 slot_id, slot = call.fallback_slot_id, fallback.model_copy(deep=True)
+        return None
 
     async def _attempt(
         self,

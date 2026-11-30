@@ -283,7 +283,8 @@ def _invoke_quota_notifier(notifier: Any, used: int, limit: int, reason: str) ->
         call_mode = "pos2"
 
     if call_mode == "kw":
-        notifier(used, limit, reason=reason)
+        kw: dict[str, Any] = {"reason": reason}
+        notifier(used, limit, **kw)
     elif call_mode == "pos3":
         notifier(used, limit, reason)
     else:

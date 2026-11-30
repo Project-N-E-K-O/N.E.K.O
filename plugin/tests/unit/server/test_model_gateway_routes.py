@@ -1577,7 +1577,6 @@ async def test_free_plugin_after_attempt_has_independent_bounded_timeout(
     http_client, setup_gateway, monkeypatch, tmp_path,
 ):
     """A wedged quota hook hits its own bounded timeout without failing or hanging the completed 200 response."""
-    import plugin.server.model_gateway.execution as execution_mod
     import utils.config_manager as config_manager
 
     host_cfg = {
@@ -1587,7 +1586,7 @@ async def test_free_plugin_after_attempt_has_independent_bounded_timeout(
     }
     cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
-    monkeypatch.setattr(execution_mod, "_AFTER_ATTEMPT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("plugin.server.model_gateway.execution._AFTER_ATTEMPT_TIMEOUT_SECONDS", 0.05)
 
     async def hung_arecord(*_args, **_kwargs):
         await asyncio.Event().wait()
