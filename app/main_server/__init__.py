@@ -1194,6 +1194,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             _runtime_startup_init_completed = True
             _disable_main_storage_limited_mode()
 
+            # Shared success point for both the direct startup and the deferred
+            # storage barrier: only here is the final storage root known.
+            try:
+                from utils.screenshot_store import start_screenshot_janitor
+
+                start_screenshot_janitor(_config_manager)
+            except Exception as _e:
+                logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
+
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before
             # first use. Avoid early on_startup placement, which competes for GIL with critical
@@ -1276,14 +1285,6 @@ async def release_storage_startup_barrier(
         raise
     _disable_main_storage_limited_mode()
     _start_neko_servers_integration_workers()
-    # Shared success point for both the direct startup and the deferred
-    # storage barrier: only here is the final storage root known.
-    try:
-        from utils.screenshot_store import start_screenshot_janitor
-
-        start_screenshot_janitor(_config_manager)
-    except Exception as _e:
-        logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
     # The final storage root is known only after this barrier succeeds. Sync
     # startup is optional and detached; it never delays the normal chat boot.
     from services.chat_sync.runtime import schedule_desktop_chat_sync_start
