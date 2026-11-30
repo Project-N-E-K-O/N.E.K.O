@@ -180,3 +180,45 @@ async def test_imported_card_binds_its_live2d_model_to_the_user_directory(tmp_pa
     assert avatar["live2d"]["model_path"] == _RELATIVE_PATH
     assert avatar["asset_source"] == "local_imported"
     assert avatar["asset_source_id"] == ""
+
+
+def _make_png_header(width: int, height: int) -> bytes:
+    import zlib
+
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IEND", b"")
+
+
+@pytest.mark.asyncio
+async def test_portrait_export_does_not_mutate_pil_max_image_pixels_and_rejects_oversize(tmp_path):
+    """Portrait validation enforces its pixel cap without mutating Pillow's global MAX_IMAGE_PIXELS."""
+    from types import SimpleNamespace
+    from PIL import Image
+    from main_routers.characters_router import cards
+
+    before = Image.MAX_IMAGE_PIXELS
+    config = _config(tmp_path, "builtin", _RELATIVE_PATH)
+    with patch.object(cards, "get_config_manager", return_value=config):
+        ok_response = await cards.export_catgirl_with_portrait(
+            "Exported", portrait=_portrait(), include_model=False,
+        )
+        assert ok_response.status_code == 200
+        assert Image.MAX_IMAGE_PIXELS == before
+
+        # A 10,001 x 10,001 header (~100.02M pixels) exceeds _MAX_PORTRAIT_IMAGE_PIXELS
+        # while staying below Pillow's default 2x DecompressionBombError threshold (~178.9M).
+        oversize = _FakeUpload("huge.png", _make_png_header(10_001, 10_001))
+        rejected = await cards.export_catgirl_with_portrait(
+            "Exported", portrait=oversize, include_model=False,
+        )
+        assert rejected.status_code == 400
+        assert Image.MAX_IMAGE_PIXELS == before
+
+    with pytest.raises(ValueError, match="dimensions exceed allowed limit"):
+        cards._check_portrait_image_dimensions(SimpleNamespace(size=(10_001, 10_001)))
+    with pytest.raises(ValueError, match="dimensions exceed allowed limit"):
+        cards._check_portrait_image_dimensions(SimpleNamespace(size=(0, 100)))
