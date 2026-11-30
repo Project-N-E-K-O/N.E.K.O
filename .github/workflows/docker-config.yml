@@ -31,6 +31,7 @@ jobs:
   host-scripts:
     name: Nginx 分层 + 宿主脚本
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -87,6 +88,7 @@ jobs:
   browser-seccomp:
     name: 浏览器的 seccomp 配置（真容器）
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
