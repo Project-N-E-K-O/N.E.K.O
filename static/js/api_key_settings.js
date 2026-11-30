@@ -3075,6 +3075,10 @@ async function loadCurrentApiKey() {
 
     syncProviderSelectDropdowns();
 
+    // Bind before the core-config GET: the loading overlay blocks the mouse
+    // but keyboard toggles still reach the checkbox.
+    bindScreenshotToggleListener();
+
     try {
         const response = await fetch('/api/config/core_api');
         if (response.ok) {
@@ -3384,12 +3388,6 @@ async function loadCurrentApiKey() {
 
             // 加载本地截图保存开关
             const screenshotSaveCheckbox = document.getElementById('screenshotSaveEnabled');
-            if (screenshotSaveCheckbox && !screenshotSaveCheckbox.dataset.dirtyBound) {
-                screenshotSaveCheckbox.addEventListener('change', () => {
-                    screenshotSettingsDirty = true;
-                });
-                screenshotSaveCheckbox.dataset.dirtyBound = '1';
-            }
             try {
                 const screenshotSettingsResp = await fetch('/api/screenshot/settings', { cache: 'no-store' });
                 const screenshotSettings = await screenshotSettingsResp.json();
@@ -3400,7 +3398,6 @@ async function loadCurrentApiKey() {
                     if (!screenshotSettingsDirty) {
                         screenshotSaveCheckbox.checked = screenshotSettings.enabled;
                     }
-                    screenshotSettingsLoaded = true;
                 }
             } catch (screenshotSettingsError) {
                 console.warn('load screenshot settings failed:', screenshotSettingsError);
@@ -3422,10 +3419,19 @@ async function loadCurrentApiKey() {
 // 全局变量存储待保存的API Key
 let pendingApiKey = null;
 
-// 截图保存开关：只有读取成功或用户主动改过，保存时才提交，
-// 避免读取失败时把模板默认值 false 写回服务器。
-let screenshotSettingsLoaded = false;
+// 截图保存开关：只有用户主动改过，保存时才提交，避免把本页的旧值
+// 或模板默认值写回服务器（另一个设置窗口可能刚改过）。
 let screenshotSettingsDirty = false;
+
+function bindScreenshotToggleListener() {
+    const checkbox = document.getElementById('screenshotSaveEnabled');
+    if (checkbox && !checkbox.dataset.dirtyBound) {
+        checkbox.addEventListener('change', () => {
+            screenshotSettingsDirty = true;
+        });
+        checkbox.dataset.dirtyBound = '1';
+    }
+}
 
 // ==================== GPT-SoVITS v3 配置相关函数 ====================
 
@@ -4476,21 +4482,29 @@ function refreshAutoResolvedModelUrlsForSave(params) {
 async function saveScreenshotSettingsAfterConfirmation() {
     const checkbox = document.getElementById('screenshotSaveEnabled');
     if (!checkbox) return true;
-    // The server value is unknown and the user never touched the switch:
-    // leave it untouched instead of writing the template's default.
-    if (!screenshotSettingsLoaded && !screenshotSettingsDirty) return true;
+    // Only an explicit user change is submitted: another settings window may
+    // have changed the stored value since this page loaded.
+    if (!screenshotSettingsDirty) return true;
     try {
-        const response = await fetch('/api/screenshot/settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: checkbox.checked })
-        });
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+        let response;
+        try {
+            response = await fetch('/api/screenshot/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: checkbox.checked }),
+                signal: controller ? controller.signal : undefined
+            });
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
         const result = await response.json().catch(() => null);
         if (!response.ok || !result || result.success !== true) {
+            // Keep the dirty flag so the next save retries this setting.
             showStatus(window.t ? window.t('api.screenshotSaveSettingFailed') : '核心设置已保存，但截图设置保存失败', 'error');
             return false;
         }
-        screenshotSettingsLoaded = true;
         screenshotSettingsDirty = false;
         return true;
     } catch (error) {
