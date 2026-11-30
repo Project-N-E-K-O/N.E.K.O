@@ -1099,7 +1099,9 @@
         var requestId = payload && payload.request_id ? String(payload.request_id).trim() : '';
         var messageId = '';
         if (sourceKind === 'task_agent' && requestId && !tailPlacement) {
-            messageId = 'task-media-' + requestId;
+            messageId = requestId.indexOf('task-media:') === 0
+                ? requestId
+                : 'task-media-' + requestId;
             var hostMessages = host && typeof host.getState === 'function'
                 ? ((host.getState() && host.getState().messages) || [])
                 : [];

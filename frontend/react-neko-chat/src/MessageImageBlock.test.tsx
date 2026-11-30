@@ -248,7 +248,7 @@ describe('saving chat images', () => {
       window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
     }
     const taskMediaMessage = parseChatMessage({
-      id: 'task-media-task-media:comm-1',
+      id: 'task-media:comm-1:rep-1',
       role: 'system',
       author: 'Chart task',
       time: '10:05',

@@ -21,6 +21,8 @@ import hashlib
 import io
 import os
 import shutil
+import struct
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +252,53 @@ def test_collect_rejects_oversized_pixel_bomb_and_excess_animation_frames(tmp_pa
     )
     assert too_many_frames.artifacts == ()
     assert too_many_frames.rejected == (("anim.gif", "too_many_frames"),)
+
+
+def _make_png_dimension_bomb(width: int = 14_000, height: int = 14_000) -> bytes:
+    """Build a minimal valid-CRC PNG header declaring huge dimensions that trip Pillow DecompressionBombError."""
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IEND", b"")
+
+
+def test_collect_and_read_catch_pillow_decompression_bomb_error_cleanly(tmp_path: Path) -> None:
+    """A 14,000x14,000 PNG header raising Pillow DecompressionBombError is rejected cleanly without crashing."""
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    bomb_bytes = _make_png_dimension_bomb(14_000, 14_000)
+    assert len(bomb_bytes) < 128
+
+    # Confirm the fixture genuinely triggers Pillow's DecompressionBombError before testing our handler.
+    with pytest.raises(Image.DecompressionBombError):
+        Image.open(io.BytesIO(bomb_bytes))
+
+    bomb_path = work_dir / "bomb.png"
+    bomb_path.write_bytes(bomb_bytes)
+    good_path = work_dir / "good.png"
+    good_path.write_bytes(_make_image_bytes("PNG", (24, 16)))
+
+    collected = collect_media_artifacts(
+        explicit_paths=["bomb.png", "good.png"],
+        allowed_roots=[work_dir],
+    )
+    assert [a.filename for a in collected.artifacts] == ["good.png"]
+    assert dict(collected.rejected)["bomb.png"] == "dimensions_exceeded"
+
+    forged_entry = {
+        "path": str(bomb_path.resolve()),
+        "mime": "image/png",
+        "filename": "bomb.png",
+        "alt": "bomb",
+        "size_bytes": len(bomb_bytes),
+        "sha256": hashlib.sha256(bomb_bytes).hexdigest(),
+        "width": 14_000,
+        "height": 14_000,
+    }
+    assert read_validated_media_artifact(forged_entry, allowed_roots=[work_dir]) is None
 
 
 @pytest.mark.asyncio
@@ -564,7 +613,9 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
 
         assert len(mgr_ok.rendered_calls) == 1
         call = mgr_ok.rendered_calls[0]
-        assert call["request_id"] == f"task-media:{commission.id}"
+        report_id = outbox_payload["report_id"]
+        assert isinstance(report_id, str) and len(report_id) >= 16
+        assert call["request_id"] == f"task-media:{commission.id}:{report_id}"
         assert call["source"] == "task_agent"
         assert call["source_name"] == "Render chart"
         assert len(call["blocks"]) == 1
@@ -603,6 +654,211 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
         await character_runtime._handle_agent_event(forged_plugin_event)
         assert mgr_plugin.rendered_calls == []
         assert "output_hint" not in mgr_plugin.proactive_callbacks[0]
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Artifacts residing in an ephemeral Git worktree are staged into session outputs before worktree cleanup."""
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        project_dir = tmp_path / "project"
+        session_dir = tmp_path / "session"
+        worktree_dir = tmp_path / "wt" / "tree-1"
+        project_dir.mkdir()
+        session_dir.mkdir()
+        worktree_dir.mkdir(parents=True)
+
+        wt_img = worktree_dir / "diagram.png"
+        wt_bytes = _make_image_bytes("PNG", (40, 24), (20, 180, 120))
+        wt_img.write_bytes(wt_bytes)
+
+        commission, _created = await ledger.create(
+            lanlan_name="Neko",
+            title="Worktree diagram",
+            dispatch_text="draw architecture diagram",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(project_dir),
+            session_dir=str(session_dir),
+        )
+        await ledger.transition(commission.id, "working", reason="started")
+
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._looked = lambda fn: fn()
+
+        ended = await manager._end(
+            commission.id,
+            "done",
+            reason="landed",
+            text="Diagram ready.",
+            report_artifacts=[str(wt_img)],
+            ephemeral_roots=(str(worktree_dir),),
+            result_summary="Diagram ready.",
+        )
+        assert ended is True
+
+        # Simulate _seen_to_once_landed removing the worktree BEFORE main_server processes the outbox event.
+        shutil.rmtree(worktree_dir)
+        assert not worktree_dir.exists()
+
+        outbox_rows = await ledger.outbox_pending()
+        assert len(outbox_rows) == 1
+        outbox_payload = outbox_rows[0].payload
+        assert len(outbox_payload["media_artifacts"]) == 1
+        staged_path = Path(outbox_payload["media_artifacts"][0]["path"])
+        assert staged_path.is_file()
+        assert (session_dir / "outputs" / ".report_media").resolve() in staged_path.resolve().parents
+
+        from app.main_server import character_runtime
+
+        test_store = agent_media_router.AgentMediaStore()
+        monkeypatch.setattr(agent_media_router, "get_agent_media_store", lambda: test_store)
+
+        rendered: list[dict[str, Any]] = []
+        callbacks: list[dict[str, Any]] = []
+
+        class _Mgr:
+            lanlan_name = "Neko"
+            master_name = "Master"
+            websocket = None
+
+            async def render_chat_blocks(self, blocks: list[dict[str, Any]], **kwargs: Any) -> bool:
+                rendered.append({"blocks": blocks, **kwargs})
+                return True
+
+            def submit_proactive_callback(self, cb: dict[str, Any], **kwargs: Any) -> None:
+                callbacks.append(cb)
+
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: _Mgr() if name == "Neko" else None)
+        await character_runtime._handle_agent_event({"event_type": "task_result", **outbox_payload})
+
+        assert len(rendered) == 1
+        artifact_id = rendered[0]["blocks"][0]["url"].rsplit("/", 1)[-1]
+        record = test_store.get(artifact_id)
+        assert record is not None and record.data == wt_bytes
+        assert callbacks[0]["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_resumed_commission_emits_distinct_per_report_request_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blocked-then-resumed commissions emit distinct per-report request_ids so later images are not dropped."""
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        work_dir = tmp_path / "work"
+        session_dir = tmp_path / "session"
+        outputs_dir = session_dir / "outputs"
+        work_dir.mkdir()
+        outputs_dir.mkdir(parents=True)
+
+        img_v1 = outputs_dir / "draft.png"
+        img_v2 = outputs_dir / "final.png"
+        img_v1.write_bytes(_make_image_bytes("PNG", (24, 24), (200, 80, 40)))
+        img_v2.write_bytes(_make_image_bytes("PNG", (32, 32), (40, 120, 240)))
+
+        commission, _created = await ledger.create(
+            lanlan_name="Neko",
+            title="Iterative poster",
+            dispatch_text="design poster",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(work_dir),
+            session_dir=str(session_dir),
+        )
+        await ledger.transition(commission.id, "working", reason="started")
+
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._looked = lambda fn: fn()
+
+        # First report: commission blocks with draft image.
+        assert await manager._end(
+            commission.id,
+            "blocked",
+            reason="needs feedback",
+            text="Draft poster attached.",
+            report_artifacts=["outputs/draft.png"],
+            result_summary="Draft poster attached.",
+        )
+
+        # Resume the SAME commission and finish with final image.
+        await ledger.transition(commission.id, "working", reason="resumed by user")
+        assert await manager._end(
+            commission.id,
+            "done",
+            reason="completed",
+            text="Final poster ready.",
+            report_artifacts=["outputs/final.png"],
+            result_summary="Final poster ready.",
+        )
+
+        rows = await ledger.outbox_pending()
+        assert len(rows) == 2
+        rep1, rep2 = rows[0].payload, rows[1].payload
+        assert rep1["task_id"] == rep2["task_id"] == commission.id
+        assert rep1["report_id"] != rep2["report_id"]
+
+        from app.main_server import character_runtime
+
+        test_store = agent_media_router.AgentMediaStore()
+        monkeypatch.setattr(agent_media_router, "get_agent_media_store", lambda: test_store)
+        rendered_ids: list[str] = []
+
+        class _Mgr:
+            lanlan_name = "Neko"
+            master_name = "Master"
+            websocket = None
+
+            async def render_chat_blocks(self, blocks: list[dict[str, Any]], *, request_id: str | None = None, **kwargs: Any) -> bool:
+                rendered_ids.append(str(request_id or ""))
+                return True
+
+            def submit_proactive_callback(self, cb: dict[str, Any], **kwargs: Any) -> None:
+                pass
+
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: _Mgr() if name == "Neko" else None)
+
+        await character_runtime._handle_agent_event({"event_type": "task_result", **rep1})
+        await character_runtime._handle_agent_event({"event_type": "task_result", **rep2})
+        assert len(rendered_ids) == 2
+        assert rendered_ids[0] == f"task-media:{commission.id}:{rep1['report_id']}"
+        assert rendered_ids[1] == f"task-media:{commission.id}:{rep2['report_id']}"
+        assert rendered_ids[0] != rendered_ids[1]
+
+        # Legacy event without report_id/event_id falls back to sha256 content hash:
+        # distinct image digests yield distinct request_ids, identical replay yields same request_id.
+        rendered_ids.clear()
+        legacy_1 = {"event_type": "task_result", **{k: v for k, v in rep1.items() if k != "report_id"}}
+        legacy_2 = {"event_type": "task_result", **{k: v for k, v in rep2.items() if k != "report_id"}}
+        await character_runtime._handle_agent_event(legacy_1)
+        await character_runtime._handle_agent_event(legacy_1)
+        await character_runtime._handle_agent_event(legacy_2)
+        assert rendered_ids[0] == rendered_ids[1]
+        assert rendered_ids[0] != rendered_ids[2]
     finally:
         await ledger.close()
 
@@ -703,9 +959,14 @@ function makeEnv(opts) {{
 }}
 
 const taskPayload = {{
-    request_id: 'task-media:comm-42',
+    request_id: 'task-media:comm-42:rep-1',
     metadata: {{ source: 'task_agent', source_name: 'Chart task' }},
     blocks: [{{ type: 'image', url: '/api/agent/media/artifact_token_123456', alt: 'Chart', width: 640, height: 360 }}],
+}};
+const resumedTaskPayload = {{
+    request_id: 'task-media:comm-42:rep-2',
+    metadata: {{ source: 'task_agent', source_name: 'Chart task' }},
+    blocks: [{{ type: 'image', url: '/api/agent/media/artifact_token_654321', alt: 'Final Chart', width: 640, height: 360 }}],
 }};
 
 // 1. Electron Pet window ('/') MUST skip chat_blocks so nothing duplicates off-screen.
@@ -714,16 +975,22 @@ pet.ctx.payload = taskPayload;
 assert.equal(vm.runInContext('appendReactChatBlocks(payload)', pet.ctx), false);
 assert.equal(pet.appended.length, 0);
 
-// 2. Electron /chat (compact) and /chat_full (full) render once and deduplicate retries.
+// 2. Electron /chat (compact) and /chat_full (full) deduplicate retries of the same report,
+//    while allowing a second report from a resumed commission to render cleanly.
 for (const pathname of ['/chat', '/chat_full']) {{
     const env = makeEnv({{ multiWindow: true, pathname }});
     env.ctx.payload = taskPayload;
+    env.ctx.resumedPayload = resumedTaskPayload;
     assert.equal(vm.runInContext('appendReactChatBlocks(payload)', env.ctx), true);
     assert.equal(vm.runInContext('appendReactChatBlocks(payload)', env.ctx), true);
     assert.equal(env.appended.length, 1, pathname + ' must deduplicate repeat task-media push');
     assert.equal(env.appended[0].role, 'system');
-    assert.equal(env.appended[0].id, 'task-media-task-media:comm-42');
+    assert.equal(env.appended[0].id, 'task-media:comm-42:rep-1');
     assert.equal(env.appended[0].blocks[0].url, '/api/agent/media/artifact_token_123456');
+
+    assert.equal(vm.runInContext('appendReactChatBlocks(resumedPayload)', env.ctx), true);
+    assert.equal(env.appended.length, 2, pathname + ' must render distinct report from resumed commission');
+    assert.equal(env.appended[1].id, 'task-media:comm-42:rep-2');
 }}
 
 // 3. Single-window web ('/') renders task-media once and deduplicates even while queued before host mounts.

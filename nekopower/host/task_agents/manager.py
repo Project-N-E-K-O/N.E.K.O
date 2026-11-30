@@ -4936,6 +4936,7 @@ class TaskAgentManager(
         *,
         text: str,
         explicit_paths: Sequence[str] = (),
+        ephemeral_roots: Sequence[str] = (),
     ) -> tuple[list[dict[str, Any]], str]:
         """Collect validated local image artifacts for a finished commission report."""
         explicit = [str(item).strip() for item in explicit_paths if isinstance(item, str) and item.strip()]
@@ -4946,32 +4947,57 @@ class TaskAgentManager(
         from nekopower.host.media_artifacts import acollect_media_artifacts
 
         roots: list[Path] = []
+        ephemeral: list[Path] = [Path(item) for item in ephemeral_roots if isinstance(item, str) and item.strip()]
+        durable_outputs: Path | None = None
         if commission.session_dir:
-            roots.append(Path(commission.session_dir) / "outputs")
+            durable_outputs = Path(commission.session_dir) / "outputs"
+            roots.append(durable_outputs)
         if commission.workdir:
             roots.append(Path(commission.workdir))
         if commission.session_id:
             kept_session = await self._ledger.get_session(commission.session_id)
             if kept_session is not None:
                 if kept_session.session_dir:
-                    roots.append(Path(kept_session.session_dir) / "outputs")
+                    sess_outputs = Path(kept_session.session_dir) / "outputs"
+                    if durable_outputs is None:
+                        durable_outputs = sess_outputs
+                    roots.append(sess_outputs)
                 if kept_session.workdir:
                     roots.append(Path(kept_session.workdir))
 
-        def _host_fallback_roots() -> list[Path]:
+        tree_of = getattr(self, "_tree_of", None)
+        if isinstance(tree_of, dict):
+            tree_id = tree_of.get(commission.id)
+            if tree_id:
+                row = await self._ledger.get_tree(tree_id)
+                if row is not None:
+                    if row.workdir:
+                        ephemeral.append(Path(row.workdir))
+                    if row.path:
+                        ephemeral.append(Path(row.path))
+
+        def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
             extra: list[Path] = []
+            fallback_outputs: Path | None = None
             try:
-                extra.append(self._paths.session_dir(commission.id, commission.project) / "outputs")
+                fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
+                extra.append(fallback_outputs)
                 extra.append(self._paths.work_dir(commission.id, commission.project))
             except ValueError:
                 pass
-            return extra
+            return fallback_outputs, extra
 
-        roots.extend(await asyncio.to_thread(_host_fallback_roots))
+        fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
+        if durable_outputs is None:
+            durable_outputs = fallback_outputs
+        roots.extend(fallback_extra)
+        stage_dir = (durable_outputs / ".report_media") if durable_outputs is not None else None
         collected = await acollect_media_artifacts(
             explicit_paths=explicit,
             text=text,
             allowed_roots=roots,
+            ephemeral_roots=ephemeral,
+            stage_dir=stage_dir,
         )
         return collected.to_payload_list(), collected.output_hint
 
@@ -4986,6 +5012,7 @@ class TaskAgentManager(
         quiet: bool = False,
         suggested_delivery: Any = None,
         report_artifacts: Sequence[str] = (),
+        ephemeral_roots: Sequence[str] = (),
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -5042,6 +5069,7 @@ class TaskAgentManager(
                     commission,
                     text=text,
                     explicit_paths=report_artifacts,
+                    ephemeral_roots=ephemeral_roots,
                 )
                 if unless is not None and unless():
                     return False

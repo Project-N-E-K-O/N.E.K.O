@@ -36,6 +36,7 @@ is not written at all when the change is refused.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -462,6 +463,7 @@ class Reporter:
             payload["visibility"] = list(visibility)
         if media_artifacts:
             payload["media_artifacts"] = list(media_artifacts)
+            payload["report_id"] = uuid.uuid4().hex
             if output_hint:
                 payload["output_hint"] = str(output_hint)
         return KIND_TASK_RESULT, payload

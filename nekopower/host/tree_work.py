@@ -1996,6 +1996,7 @@ class TreeWork:
                         shown="\n\n".join(part for part in (done.text, shown) if part) if shown else None,
                         suggested_delivery=done.delivery, result_summary=self._summary(text),
                         report_artifacts=done.artifacts,
+                        ephemeral_roots=(row.workdir, row.path),
                         unless=lambda: self._stale(commission_id, done),
                     )
                 except BaseException:
@@ -2303,6 +2304,7 @@ class TreeWork:
                 suggested_delivery=done.delivery,
                 result_summary=self._summary(said),
                 report_artifacts=done.artifacts,
+                ephemeral_roots=(row.workdir, row.path),
             )
         await self._wrap_up_in_tree(commission.id)
         return state

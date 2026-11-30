@@ -45,6 +45,8 @@ import io
 import os
 import re
 import stat
+import tempfile
+import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +75,12 @@ _MIME_TO_PIL_FORMAT: dict[str, str] = {
     "image/jpeg": "JPEG",
     "image/webp": "WEBP",
     "image/gif": "GIF",
+}
+_MIME_TO_EXT: dict[str, str] = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
 }
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
@@ -390,31 +398,103 @@ def _validate_image_bytes(
     from PIL import Image, UnidentifiedImageError
 
     try:
-        with Image.open(io.BytesIO(data)) as probe:
-            if probe.format != expected_format:
-                return None, "format_mismatch", None
-            width, height = probe.size
-            if (
-                width <= 0
-                or height <= 0
-                or width > _MAX_IMAGE_DIMENSION
-                or height > _MAX_IMAGE_DIMENSION
-                or width * height > max_pixels
-            ):
-                return None, "dimensions_exceeded", None
-            n_frames = int(getattr(probe, "n_frames", 1) or 1)
-            if n_frames > max_animation_frames:
-                return None, "too_many_frames", None
-            probe.verify()
-        # Re-open after verify() to decode raster data and catch truncated streams.
-        with Image.open(io.BytesIO(data)) as decoded:
-            if decoded.format != expected_format:
-                return None, "format_mismatch", None
-            decoded.load()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as probe:
+                if probe.format != expected_format:
+                    return None, "format_mismatch", None
+                width, height = probe.size
+                if (
+                    width <= 0
+                    or height <= 0
+                    or width > _MAX_IMAGE_DIMENSION
+                    or height > _MAX_IMAGE_DIMENSION
+                    or width * height > max_pixels
+                ):
+                    return None, "dimensions_exceeded", None
+                n_frames = int(getattr(probe, "n_frames", 1) or 1)
+                if n_frames > max_animation_frames:
+                    return None, "too_many_frames", None
+                probe.verify()
+            # Re-open after verify() to decode raster data and catch truncated streams.
+            with Image.open(io.BytesIO(data)) as decoded:
+                if decoded.format != expected_format:
+                    return None, "format_mismatch", None
+                decoded.load()
+    except Image.DecompressionBombError:
+        return None, "dimensions_exceeded", None
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
         return None, "corrupt_image", None
 
     return mime, int(width), int(height)
+
+
+def _stage_artifact_bytes(
+    data: bytes,
+    *,
+    digest: str,
+    mime: str,
+    stage_dir: str | os.PathLike[str],
+    forbidden_roots: Sequence[Path] = (),
+) -> Path | None:
+    """Persist validated bytes atomically inside durable ``stage_dir`` and return its realpath."""
+    raw_dir = str(stage_dir or "").strip()
+    ext = _MIME_TO_EXT.get(mime)
+    if not raw_dir or _has_forbidden_path_syntax(raw_dir) or not ext:
+        return None
+    try:
+        target_dir = Path(raw_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        resolved_dir = target_dir.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved_dir.is_dir() or _is_filesystem_root(resolved_dir):
+        return None
+    if any(_is_within_root(resolved_dir, root) or resolved_dir == root for root in forbidden_roots):
+        return None
+
+    dest = resolved_dir / f"{digest[:24]}{ext}"
+    # Reuse an existing staged copy only when it is a verified regular file with matching digest.
+    try:
+        if dest.exists() and not dest.is_symlink():
+            existing, err = _read_regular_file_bounded(dest, max_bytes=len(data))
+            if (
+                existing is not None
+                and not err
+                and hmac.compare_digest(hashlib.sha256(existing).hexdigest(), digest)
+            ):
+                resolved_existing = dest.resolve(strict=True)
+                if _is_within_root(resolved_existing, resolved_dir):
+                    return resolved_existing
+    except OSError:
+        pass
+
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(resolved_dir),
+            prefix=".stage_",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(data)
+            handle.flush()
+        os.replace(tmp_path, dest)
+        tmp_path = None
+        resolved_dest = dest.resolve(strict=True)
+        st = os.stat(resolved_dest)
+        if not stat.S_ISREG(st.st_mode) or not _is_within_root(resolved_dest, resolved_dir):
+            return None
+        return resolved_dest
+    except OSError:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        return None
 
 
 def _sanitize_alt(alt: str, filename: str) -> str:
@@ -430,18 +510,38 @@ def collect_media_artifacts(
     explicit_paths: Iterable[str | os.PathLike[str] | Mapping[str, Any]] = (),
     text: str = "",
     allowed_roots: Iterable[str | os.PathLike[str]] = (),
+    ephemeral_roots: Iterable[str | os.PathLike[str]] = (),
+    stage_dir: str | os.PathLike[str] | None = None,
     max_count: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT,
     max_bytes: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES,
     max_pixels: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS,
     max_animation_frames: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES,
 ) -> CollectedMediaArtifacts:
-    """Collect and validate local image artifacts strictly inside ``allowed_roots``.
+    """Collect and validate local image artifacts strictly inside approved roots.
 
     Explicit paths (from ``report.artifacts``) take priority over Markdown image
     links found in ``text``. Duplicates by resolved path or ``(sha256, mime)``
-    are skipped cleanly.
+    are skipped cleanly. When an artifact resides inside ``ephemeral_roots``
+    (for example a Git worktree about to be removed after landing), its
+    validated bytes are staged atomically into ``stage_dir`` before returning so
+    async outbox delivery never reads a deleted worktree path.
     """
-    roots = _normalize_approved_roots(allowed_roots)
+    ephemeral = _normalize_approved_roots(ephemeral_roots)
+    durable = _normalize_approved_roots(allowed_roots)
+    roots: list[Path] = []
+    seen_root_keys: set[str] = set()
+    # Keep outputs/ roots first, then active worktree roots (staged durably), then remaining durable roots.
+    ordered_roots = [
+        *[r for r in durable if r.name.lower() == "outputs"],
+        *ephemeral,
+        *[r for r in durable if r.name.lower() != "outputs"],
+    ]
+    for root in ordered_roots:
+        key = os.path.normcase(str(root))
+        if key not in seen_root_keys:
+            seen_root_keys.add(key)
+            roots.append(root)
+
     candidates: list[tuple[str, str]] = []
     for entry in explicit_paths or ():
         if isinstance(entry, Mapping):
@@ -501,12 +601,29 @@ def collect_media_artifacts(
         digest_key = (digest, mime)
         if digest_key in seen_digests:
             continue
-        seen_digests.add(digest_key)
 
+        artifact_path = resolved
+        if ephemeral and any(_is_within_root(resolved, eroot) for eroot in ephemeral):
+            if stage_dir is None:
+                rejected.append((raw, "stage_unavailable"))
+                continue
+            staged = _stage_artifact_bytes(
+                data,
+                digest=digest,
+                mime=mime,
+                stage_dir=stage_dir,
+                forbidden_roots=ephemeral,
+            )
+            if staged is None:
+                rejected.append((raw, "stage_failed"))
+                continue
+            artifact_path = staged
+
+        seen_digests.add(digest_key)
         filename = resolved.name or "image"
         accepted.append(
             MediaArtifact(
-                path=str(resolved),
+                path=str(artifact_path),
                 mime=mime,
                 alt=_sanitize_alt(alt, filename),
                 filename=filename,
@@ -530,6 +647,8 @@ async def acollect_media_artifacts(
     explicit_paths: Iterable[str | os.PathLike[str] | Mapping[str, Any]] = (),
     text: str = "",
     allowed_roots: Iterable[str | os.PathLike[str]] = (),
+    ephemeral_roots: Iterable[str | os.PathLike[str]] = (),
+    stage_dir: str | os.PathLike[str] | None = None,
     max_count: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT,
     max_bytes: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES,
     max_pixels: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS,
@@ -541,6 +660,8 @@ async def acollect_media_artifacts(
         explicit_paths=tuple(explicit_paths or ()),
         text=text,
         allowed_roots=tuple(allowed_roots or ()),
+        ephemeral_roots=tuple(ephemeral_roots or ()),
+        stage_dir=stage_dir,
         max_count=max_count,
         max_bytes=max_bytes,
         max_pixels=max_pixels,

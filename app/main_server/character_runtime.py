@@ -608,6 +608,7 @@ async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
 
     store = get_agent_media_store()
     blocks: list[dict[str, Any]] = []
+    validated_digests: list[str] = []
     for entry in raw_items[:TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT]:
         try:
             loaded = await aread_validated_media_artifact(entry)
@@ -622,6 +623,7 @@ async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
         except ValueError as exc:
             logger.warning("[EventBus] task-agent media registration rejected: %s", exc)
             continue
+        validated_digests.append(artifact.sha256)
         blocks.append(
             {
                 "type": "image",
@@ -637,7 +639,13 @@ async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
 
     visible_source, visible_source_name = _resolve_event_source(event)
     task_id = str(event.get("task_id") or "").strip()
-    request_id = f"task-media:{task_id}" if task_id else None
+    report_token = str(event.get("report_id") or event.get("event_id") or "").strip()
+    if not report_token:
+        import hashlib
+
+        digest_source = ",".join(validated_digests).encode("utf-8")
+        report_token = hashlib.sha256(digest_source).hexdigest()[:16]
+    request_id = f"task-media:{task_id}:{report_token}" if task_id else f"task-media:{report_token}"
     try:
         return bool(
             await mgr.render_chat_blocks(

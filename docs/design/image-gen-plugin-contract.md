@@ -12,12 +12,13 @@ Plugin / Tool writes image into commission workdir or session outputs/
   -> Task agent calls `report(status="ready", summary=..., artifacts=[...])`
      (or references safe local `![alt](path)` inside report text)
   -> `nekopower/host/media_artifacts.py` validates containment + magic bytes + Pillow decode + sha256
-  -> `nekopower/host/reports.py` attaches `media_artifacts` + `output_hint` to outbox `task_result`
+     (and stages worktree-resident artifacts into durable `<session_outputs>/.report_media/` before worktree cleanup)
+  -> `nekopower/host/reports.py` attaches `media_artifacts`, per-report `report_id`, and `output_hint` to outbox `task_result`
   -> `app/main_server/character_runtime.py` re-validates bytes + sha256 off the event loop,
      registers opaque ID in bounded LRU+TTL store (`main_routers/agent_media_router.py`)
   -> `mgr.render_chat_blocks(...)` sends `chat_blocks` with `/api/agent/media/{artifact_id}`
   -> `static/app/app-chat-adapter.js` renders once (full & compact, skipping Electron Pet window,
-     deduplicated by `task-media:<task_id>`) via `MessageImageBlock`
+     deduplicated per report by `task-media:<task_id>:<report_id>`) via `MessageImageBlock`
   -> Companion callback receives `output_hint` ONLY when inline rendering succeeded
 ```
 
