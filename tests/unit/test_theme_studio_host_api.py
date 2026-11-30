@@ -1307,3 +1307,125 @@ async def test_json_export_paths_reject_payloads_exceeding_import_limit(tmp_path
     assert not exp_share.ok
     assert "256" in str(exp_share.error)
 
+
+@pytest.mark.unit
+async def test_apply_theme_rejects_custom_preset_overflow_without_writing(tmp_path):
+    from theme_studio import materials as ts_materials
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "apply_cap")
+    base = ts_materials.default_materials()
+    base["enabled"] = True
+    sections = {sec: dict(base[sec]) for sec in ts_materials.SECTIONS}
+
+    # Seed 49 saved presets so disk is one slot below CUSTOM_PRESETS_MAX (50).
+    base["custom_presets"] = {f"saved-{i:02d}": sections for i in range(ts_materials.CUSTOM_PRESETS_MAX - 1)}
+    seeded = await studio.apply_theme(vars={"--nts-accent": "#112233"}, materials=base)
+    assert seeded.ok, seeded.error
+
+    # Panel A commits the 50th preset successfully.
+    panel_a = ts_materials.default_materials()
+    panel_a["enabled"] = True
+    panel_a["preset"] = "PanelA-50"
+    panel_a["custom_presets"] = {"PanelA-50": sections}
+    res_a = await studio.apply_theme(materials=panel_a)
+    assert res_a.ok, res_a.error
+    assert len(res_a.value["materials"]["custom_presets"]) == ts_materials.CUSTOM_PRESETS_MAX
+
+    # Panel B also added a 50th preset locally and now applies: must fail atomically without
+    # dropping the draft under an Ok response or partially applying accompanying palette edits.
+    panel_b = ts_materials.default_materials()
+    panel_b["enabled"] = True
+    panel_b["global"]["blur"] = 39
+    panel_b["preset"] = "PanelB-50"
+    panel_b["custom_presets"] = {"PanelB-50": sections}
+    res_b = await studio.apply_theme(vars={"--nts-accent": "#ff0000"}, materials=panel_b)
+    assert not res_b.ok
+    assert str(ts_materials.CUSTOM_PRESETS_MAX) in str(res_b.error)
+
+    on_disk = json.loads(studio.theme_path.read_text(encoding="utf-8"))
+    assert on_disk["vars"]["--nts-accent"] == "#112233"
+    assert "PanelA-50" in on_disk["materials"]["custom_presets"]
+    assert "PanelB-50" not in on_disk["materials"]["custom_presets"]
+    assert on_disk["materials"]["global"]["blur"] != 39
+
+    # A single call attempting to add more than CUSTOM_PRESETS_MAX presets is also rejected.
+    bulk = ts_materials.default_materials()
+    bulk["enabled"] = True
+    bulk["custom_presets"] = {f"bulk-{i:02d}": sections for i in range(ts_materials.CUSTOM_PRESETS_MAX + 5)}
+    res_bulk = await studio.apply_theme(materials=bulk)
+    assert not res_bulk.ok
+
+    # Updating an existing preset or tweaking blur while at the cap still succeeds.
+    update_existing = ts_materials.default_materials()
+    update_existing["enabled"] = True
+    update_existing["global"]["blur"] = 33
+    update_existing["custom_presets"] = {"PanelA-50": sections}
+    res_update = await studio.apply_theme(materials=update_existing)
+    assert res_update.ok, res_update.error
+    assert res_update.value["materials"]["global"]["blur"] == 33
+
+
+@pytest.mark.unit
+async def test_material_only_theme_roundtrips_through_file_export_import_apply_and_backup(tmp_path):
+    from theme_studio import materials as ts_materials
+
+    source = ts_service.ThemeStudioService(data_dir=tmp_path / "mat_only_src")
+    mat = ts_materials.default_materials()
+    mat["enabled"] = True
+    mat["global"]["blur"] = 37
+    applied = await source.apply_theme(name="GlassOnly", materials=mat)
+    assert applied.ok, applied.error
+    assert applied.value["vars"] == {}
+    assert applied.value["dark_vars"] == {}
+
+    json_export = await source.export_to_file(kind="json")
+    assert json_export.ok, json_export.error
+    zip_export = await source.export_to_file(kind="zip")
+    assert zip_export.ok, zip_export.error
+
+    # Both JSON and ZIP file exports must import cleanly via import_theme_archive, apply cleanly,
+    # share via theme_json, and survive library backup/restore.
+    dest = ts_service.ThemeStudioService(data_dir=tmp_path / "mat_only_dest")
+    for exported, expected_fmt in ((json_export, "json"), (zip_export, "zip")):
+        imported = await dest.import_theme_archive(
+            filename=exported.value["filename"],
+            data=exported.value["data"],
+        )
+        assert imported.ok, (expected_fmt, imported.error)
+        assert imported.value["source_format"] == expected_fmt
+        theme_id = imported.value["theme"]["id"]
+
+        applied_saved = await dest.apply_saved_theme(id=theme_id)
+        assert applied_saved.ok, (expected_fmt, applied_saved.error)
+        on_disk = json.loads(dest.theme_path.read_text(encoding="utf-8"))
+        assert on_disk["vars"] == {}
+        assert on_disk["dark_vars"] == {}
+        assert on_disk["materials"]["enabled"] is True
+        assert on_disk["materials"]["global"]["blur"] == 37
+
+        shared_json = await dest.theme_json(theme_id=theme_id)
+        assert shared_json.ok, (expected_fmt, shared_json.error)
+
+    backup = await dest.export_to_file(kind="library")
+    assert backup.ok, backup.error
+    restored = ts_service.ThemeStudioService(data_dir=tmp_path / "mat_only_restored")
+    restore_res = await restored.import_library(
+        filename=backup.value["filename"],
+        data=backup.value["data"],
+    )
+    assert restore_res.ok, restore_res.error
+    assert restore_res.value["imported"] == 2
+
+    # Negative guards: disabled-materials empty bundle and invalid-vars bundle with enabled materials are still rejected.
+    disabled_payload = base64.b64encode(
+        json.dumps({"schema": 1, "name": "Empty", "vars": {}, "dark_vars": {}, "materials": {"enabled": False}}).encode("utf-8")
+    ).decode("ascii")
+    assert not (await dest.import_theme_archive(filename="empty.json", data=disabled_payload)).ok
+
+    invalid_vars_payload = base64.b64encode(
+        json.dumps(
+            {"schema": 1, "name": "BadVars", "vars": {"--nts-accent": "not-a-color"}, "dark_vars": {}, "materials": {"enabled": True}}
+        ).encode("utf-8")
+    ).decode("ascii")
+    assert not (await dest.import_theme_archive(filename="bad.json", data=invalid_vars_payload)).ok
+

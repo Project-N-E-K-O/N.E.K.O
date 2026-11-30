@@ -2290,3 +2290,57 @@ test('materials panel blocks adding a new custom preset past custom_presets_max 
   assert.deepEqual(Object.keys(NekoMaterials.snapshot().custom_presets).sort(), ['PresetOne', 'PresetTwo']);
   assert.equal(NekoMaterials.snapshot().custom_presets.PresetOne.global.blur, 22);
 });
+
+test('applyTheme preserves local material preset draft and dirty state when backend rejects preset overflow', async () => {
+  const initial = makeBaseMaterials(22, { PresetOne: makePresetSpecParams(18) });
+  const harness = createStudioHarness(initial);
+  mountPanelDomStubs(harness);
+  await harness.bootMaterials();
+  const { NekoMaterials, __ntsPanel } = harness.window;
+  const basePalette = {
+    name: 'RaceCheck',
+    enabled: true,
+    vars: { '--nts-accent': '#112233' },
+    dark_vars: {},
+    materials: JSON.parse(JSON.stringify(initial)),
+    updated_at: '2026-11-30T07:45:00Z',
+  };
+  __ntsPanel.state.palette = JSON.parse(JSON.stringify(basePalette));
+  __ntsPanel.renderMeta({ discard: true });
+  NekoMaterials.sync(basePalette);
+
+  // Add a new local preset draft (simulating Panel B adding its 50th preset before Panel A commits).
+  const nav = harness.document.getElementById('mt-tabs');
+  nav.children.find((b) => b.textContent === '预设与画质').click();
+  const pane = harness.document.getElementById('mt-pane');
+  const nameInput = harness.document.getElementById('mt-preset-name');
+  const saveBtn = harness.findDescendants(
+    pane,
+    (n) => n.tagName === 'BUTTON' && n.textContent === '存为预设',
+  )[0];
+  nameInput.value = 'PanelB-50';
+  saveBtn.click();
+  assert.equal(NekoMaterials.isDirty(), true);
+  assert.ok(NekoMaterials.snapshot().custom_presets['PanelB-50']);
+
+  // Backend rejects apply_theme with preset limit error -> panel must NOT reload/wipe the draft.
+  let getThemeCalls = 0;
+  harness.setFetchHandler((url) => {
+    if (String(url).endsWith('/run/apply_theme')) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        async json() { return { ok: false, error: 'Custom preset limit reached (at most 50)' }; },
+      });
+    }
+    if (String(url).endsWith('/run/get_theme')) {
+      getThemeCalls += 1;
+    }
+    return Promise.resolve({ ok: true, status: 200, async json() { return { ok: true, result: {} }; } });
+  });
+
+  await __ntsPanel.applyTheme();
+  assert.equal(getThemeCalls, 0);
+  assert.equal(NekoMaterials.isDirty(), true);
+  assert.ok(NekoMaterials.snapshot().custom_presets['PanelB-50']);
+});

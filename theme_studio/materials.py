@@ -706,6 +706,19 @@ def normalize_materials(raw: Any) -> tuple[dict[str, Any], list[str]]:
     return clean, warnings
 
 
+def valid_custom_preset_names(raw_custom: Any) -> set[str]:
+    """Return all unique, valid, non-reserved custom preset titles in ``raw_custom``."""
+    names: set[str] = set()
+    if not isinstance(raw_custom, dict):
+        return names
+    for name, payload in raw_custom.items():
+        title = str(name).strip()[:40]
+        if not title or not isinstance(payload, dict) or title.lower() in PRESET_IDS:
+            continue
+        names.add(title)
+    return names
+
+
 def merge_custom_presets(
     base_presets: Any,
     incoming_presets: Any,

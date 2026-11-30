@@ -879,11 +879,32 @@ def _parse_theme_json(payload: bytes) -> dict:
         raise SdkError(_msg("theme.file.invalidJson", error=exc)) from exc
     if not isinstance(parsed, dict):
         raise SdkError(_msg("theme.file.notObject"))
-    if not isinstance(parsed.get("vars"), dict) and not isinstance(
-        parsed.get("dark_vars"), dict
+    if (
+        not isinstance(parsed.get("vars"), dict)
+        and not isinstance(parsed.get("dark_vars"), dict)
+        and not _has_material_only_content(
+            parsed.get("vars"), parsed.get("dark_vars"), parsed.get("materials")
+        )
     ):
         raise SdkError(_msg("theme.file.missingVars"))
     return parsed
+
+
+def _has_material_only_content(raw_vars: Any, raw_dark: Any, materials: Any) -> bool:
+    """True when a bundle carries no color variables at all and enables materials.
+
+    A bundle that carries color variables whose entries are all invalid or
+    missing images returns False so bad payloads are still rejected instead of
+    wiping the user's palette.
+    """
+    vars_empty = raw_vars is None or (isinstance(raw_vars, dict) and not raw_vars)
+    dark_empty = raw_dark is None or (isinstance(raw_dark, dict) and not raw_dark)
+    return (
+        vars_empty
+        and dark_empty
+        and isinstance(materials, dict)
+        and bool(_materials.normalize_materials(materials)[0].get("enabled"))
+    )
 
 
 def _ensure_export_json_size(text: str) -> str:
@@ -1928,8 +1949,20 @@ class ThemeStudioService(NekoPluginBase):
                 stored_materials = _materials.normalize_materials(
                     palette.get("materials")
                 )[0]
+                stored_custom = stored_materials.get("custom_presets") or {}
+                incoming_names = _materials.valid_custom_preset_names(
+                    materials_in.get("custom_presets")
+                )
+                new_names = incoming_names - set(stored_custom.keys())
+                if new_names and len(stored_custom) + len(new_names) > _materials.CUSTOM_PRESETS_MAX:
+                    raise SdkError(
+                        _msg(
+                            "theme.preset.limitReached",
+                            limit=_materials.CUSTOM_PRESETS_MAX,
+                        )
+                    )
                 merged_custom = _materials.merge_custom_presets(
-                    stored_materials.get("custom_presets"),
+                    stored_custom,
                     clean_materials.get("custom_presets"),
                     material_warnings,
                 )
@@ -2318,13 +2351,14 @@ class ThemeStudioService(NekoPluginBase):
                     )
                     or {}
                 )
-                merged_preview = _materials.merge_custom_presets(
-                    existing_custom,
-                    clean.get("custom_presets"),
+                incoming_names = _materials.valid_custom_preset_names(
+                    source.get("custom_presets") if isinstance(source, dict) else None
                 )
+                incoming_names.add(title)
+                new_names = incoming_names - set(existing_custom.keys())
                 if (
-                    title not in merged_preview
-                    and len(merged_preview) >= _materials.CUSTOM_PRESETS_MAX
+                    new_names
+                    and len(existing_custom) + len(new_names) > _materials.CUSTOM_PRESETS_MAX
                 ):
                     return Err(
                         SdkError(
@@ -2348,6 +2382,8 @@ class ThemeStudioService(NekoPluginBase):
                 "names": sorted((current.get("custom_presets") or {}).keys()),
                 "materials": current,
             })
+        except SdkError as exc:
+            return Err(exc)
         except _ThemeUnreadable as exc:
             return Err(SdkError(str(exc)))
         except Exception as exc:  # noqa: BLE001
@@ -2701,6 +2737,8 @@ class ThemeStudioService(NekoPluginBase):
                 enabled=enabled,
                 materials_in=materials,
             )
+        except SdkError as exc:
+            return Err(exc)
         except Exception as exc:  # noqa: BLE001
             if isinstance(exc, PermissionError):
                 return Err(SdkError(_permission_hint(exc)))
@@ -2866,7 +2904,10 @@ class ThemeStudioService(NekoPluginBase):
             for mapping in (clean_vars, clean_dark):
                 for key in [k for k in mapping if k in image_keys]:
                     mapping.pop(key, None)
-            if not clean_vars and not clean_dark:
+            has_material = _has_material_only_content(
+                raw_vars, raw_dark, record.get("materials")
+            )
+            if not clean_vars and not clean_dark and not has_material:
                 raise SdkError(_msg("theme.shareJson.noShareableVars"))
             payload = {
                 "schema": SCHEMA_VERSION,
@@ -2949,7 +2990,13 @@ class ThemeStudioService(NekoPluginBase):
 
         payload_vars = parsed.get("vars")
         payload_dark = parsed.get("dark_vars")
-        if not isinstance(payload_vars, dict) and not isinstance(payload_dark, dict):
+        if (
+            not isinstance(payload_vars, dict)
+            and not isinstance(payload_dark, dict)
+            and not _has_material_only_content(
+                payload_vars, payload_dark, parsed.get("materials")
+            )
+        ):
             return Err(SdkError(_msg("theme.import.missingVars")))
 
         # Import is "wholesale replace", not merge: clear first, then write the valid subset.
@@ -2972,16 +3019,8 @@ class ThemeStudioService(NekoPluginBase):
                 # so an "import succeeded" wiped the user's existing palette (all variables lost, name changed too).
                 # But a theme that "only tunes materials and changes no color" is valid: materials.enabled being true
                 # counts as content, otherwise such a theme could never be imported back after export (0.15.39).
-                incoming_materials = parsed.get("materials")
-                has_material = (
-                    isinstance(incoming_materials, dict)
-                    # Use the normalized flag: a raw "false" / "off" string is truthy but means off,
-                    # and an off-materials bundle with no colors must not wipe the palette.
-                    and bool(_materials.normalize_materials(incoming_materials)[0].get("enabled"))
-                    # Only allow it when "the bundle carries no colors at all": one that carries colors but has all of
-                    # them rejected is a bad bundle and must still be blocked, or one mistaken import wipes the user's palette.
-                    and not payload_vars
-                    and not payload_dark
+                has_material = _has_material_only_content(
+                    payload_vars, payload_dark, parsed.get("materials")
                 )
                 if not clean_vars and not clean_dark and not has_material:
                     raise SdkError(_msg("theme.import.noUsableVars"))
@@ -4684,7 +4723,10 @@ class ThemeStudioService(NekoPluginBase):
                     errors = list(errors) + [
                         _msg("library.apply.missingBackground", key=key)
                     ]
-            if not clean_vars and not clean_dark:
+            has_material = _has_material_only_content(
+                record.get("vars"), record.get("dark_vars"), record.get("materials")
+            )
+            if not clean_vars and not clean_dark and not has_material:
                 # Older versions allowed saving an empty palette, so such entries may already sit in the library. Applying
                 # one would wipe the user's current colors entirely (the panel just shows "applied"); block it before writing.
                 raise SdkError(
@@ -5279,7 +5321,10 @@ class ThemeStudioService(NekoPluginBase):
                     errors = list(errors) + [
                         _msg("library.import.missingBackground", key=key)
                     ]
-            if not clean_vars and not clean_dark:
+            has_material = _has_material_only_content(
+                theme.get("vars"), theme.get("dark_vars"), theme.get("materials")
+            )
+            if not clean_vars and not clean_dark and not has_material:
                 raise SdkError(_msg("library.import.noUsableVars"))
             record = self._save_library_item(
                 name=theme.get("name"),
@@ -5480,7 +5525,10 @@ class ThemeStudioService(NekoPluginBase):
                 clean_vars, clean_dark, _errors = _validate_palette(
                     local.get("vars"), local.get("dark_vars")
                 )
-                if not clean_vars and not clean_dark:
+                has_material = _has_material_only_content(
+                    local.get("vars"), local.get("dark_vars"), local.get("materials")
+                )
+                if not clean_vars and not clean_dark and not has_material:
                     raise SdkError(_msg("library.restore.noUsableVars"))
                 record = self._save_library_item(
                     name=label,
