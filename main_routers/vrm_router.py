@@ -37,11 +37,21 @@ from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
+from .mmd_router import _file_check
 from .shared_state import get_config_manager
+from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
 from utils.file_utils import atomic_write_json_async, read_json_async
+from utils.config_manager import get_steam_workshop_library_roots, get_steam_workshop_path
+from utils.frontend_utils import _resolve_workshop_search_dir
+from utils.url_utils import is_utf8_text
 from utils.logger_config import get_module_logger
+
+from services.model_workshop.runtime import filter_catalog as _filter_workshop_models
+from services.model_workshop.tasks import _drain_sync
+from services.model_workshop.paths import WorkshopError
 
 router = APIRouter(prefix="/api/model/vrm", tags=["vrm"])
 logger = get_module_logger(__name__, "Main")
@@ -50,6 +60,7 @@ logger = get_module_logger(__name__, "Main")
 VRM_USER_PATH = "/user_vrm"  
 VRM_STATIC_PATH = "/static/vrm"
 VRM_STATIC_ANIMATION_PATH = "/static/vrm/animation"
+VRM_WORKSHOP_PATH = "/workshop"
 
 # File-upload constants.
 MAX_FILE_SIZE = 200 * 1024 * 1024  # 200MB
@@ -122,8 +133,17 @@ async def _handle_vrm_file_upload(
                     "success": False,
                     "error": f"无效的模型名称: {model_name!r}"
                 })
-            builtin_dir = get_config_manager().project_root / 'static' / 'vrm'
+            config_mgr = get_config_manager()
+            builtin_dir = config_mgr.project_root / 'static' / 'vrm'
             if _vrm_model_stem_exists(model_name, (builtin_dir, target_dir)):
+                unreachable = _uncheckable_vrm_link_taking_name(model_name, (builtin_dir, target_dir), target_dir)
+                if unreachable is not None:
+                    # The model list skips this entry, so it is not in the delete dialog either.
+                    return JSONResponse(status_code=400, content={
+                        "success": False,
+                        "error": f"{file_type_name} {filename} 与用户 VRM 文件夹中无法访问的条目 {unreachable.name} 同名"
+                                 f"（可能是指向无权限位置或文件夹外的链接），请在该文件夹中手动删除这个条目后再上传"
+                    })
                 return JSONResponse(status_code=400, content={
                     "success": False,
                     "error": f"{file_type_name} {filename} 已存在，请先删除或重命名现有模型"
@@ -137,6 +157,13 @@ async def _handle_vrm_file_upload(
                 "success": False,
                 "error": path_error
             })
+        if allowed_extension == '.vrm':
+            from services.model_workshop.runtime import reject_managed_upload
+            try:
+                await _drain_sync(lambda: reject_managed_upload(config_mgr, target_file_path))
+            except WorkshopError as exc:
+                await file.close()
+                return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
         
         # Stream reads into writes without loading the entire file into memory.
         total_size = 0
@@ -187,7 +214,7 @@ async def _handle_vrm_file_upload(
             except Exception:
                 pass
         
-        logger.info(f"成功上传{file_type_name}: {filename} -> {target_file_path} (大小: {total_size / (1024*1024):.2f}MB)")
+        logger.info(f"成功上传{file_type_name}: {filename} (大小: {total_size / (1024*1024):.2f}MB)")
         
         if subdir == 'animation':
             return JSONResponse(content={
@@ -212,7 +239,29 @@ async def _handle_vrm_file_upload(
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
-@router.post('/upload')
+class _VrmUploadGuardedRoute(APIRoute):
+    """Reject unauthenticated or cross-site VRM uploads before multipart parsing."""
+
+    def get_route_handler(self):
+        downstream = super().get_route_handler()
+
+        async def guarded(request: Request):
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                rejected = _validate_local_mutation_request(
+                    request,
+                    error_defaults={"success": False},
+                )
+                if rejected is not None:
+                    return rejected
+            return await downstream(request)
+
+        return guarded
+
+
+upload_router = APIRouter(route_class=_VrmUploadGuardedRoute)
+
+
+@upload_router.post('/upload')
 async def upload_vrm_model(file: UploadFile = File(...)):
     """Upload a VRM model to the user documents directory (streamed read + async write, prevents path traversal)."""
     # Get VRM directory under user Documents.
@@ -224,7 +273,7 @@ async def upload_vrm_model(file: UploadFile = File(...)):
     return await _handle_vrm_file_upload(file, user_vrm_dir, '.vrm', 'VRM模型')
 
 
-@router.post('/upload_animation')
+@upload_router.post('/upload_animation')
 async def upload_vrm_animation(file: UploadFile = File(...)):
     """Upload a VRM animation file to the user documents directory."""
     # Get VRM directory under user Documents (ensure_vrm_directory also creates animation).
@@ -237,11 +286,17 @@ async def upload_vrm_animation(file: UploadFile = File(...)):
 
 
 def _iter_vrm_model_files(vrm_dir: Path):
-    """Yield model files using the upload endpoint's case-insensitive extension rule."""
+    """Yield model files using the upload endpoint's case-insensitive extension rule.
+
+    Like the MMD ``_iter_model_files``, a path whose type cannot be checked (e.g.
+    a link into an unreadable folder raises PermissionError on Python 3.11) is
+    still yielded, so the "a model with this name exists" checks keep its
+    mappings; callers that need a real file check it with ``_file_check``.
+    """
     if vrm_dir.exists():
         # Mapping identities are stems; keep the same representative as model lookup.
         for path in sorted(vrm_dir.iterdir(), key=lambda p: (p.stem, p.suffix != '.vrm', p.name)):
-            if path.suffix.lower() == '.vrm' and path.is_file():
+            if path.suffix.lower() == '.vrm' and _file_check(path) is not False:
                 yield path
 
 
@@ -254,12 +309,21 @@ async def get_vrm_models():
 
         models = []
         seen_urls = set()  # Use a set to deduplicate by URL.
+        skipped = 0  # Non-UTF-8 names cannot be quoted or serialized (#3230).
+        unchecked = 0  # Paths whose type cannot be checked (e.g. EACCES on Python 3.11).
 
         # 1. Find project VRM files (static/vrm/).
         project_root = config_mgr.project_root
         static_vrm_dir = project_root / "static" / "vrm"
         if static_vrm_dir.exists():
             for vrm_file in _iter_vrm_model_files(static_vrm_dir):
+                # Type cannot be checked: leave it out so the other models still list.
+                if not _file_check(vrm_file):
+                    unchecked += 1
+                    continue
+                if not is_utf8_text(vrm_file.name):
+                    skipped += 1
+                    continue
                 url = f"/static/vrm/{quote(vrm_file.name, safe='')}"
                 # Skip existing URLs to avoid duplicates.
                 if url in seen_urls:
@@ -281,6 +345,13 @@ async def get_vrm_models():
         vrm_dir = config_mgr.vrm_dir
         if vrm_dir.exists():
             for vrm_file in _iter_vrm_model_files(vrm_dir):
+                # Type cannot be checked: leave it out so the other models still list.
+                if not _file_check(vrm_file):
+                    unchecked += 1
+                    continue
+                if not is_utf8_text(vrm_file.name):
+                    skipped += 1
+                    continue
                 url = f"{VRM_USER_PATH}/{quote(vrm_file.name, safe='')}"
                 # Skip existing URLs to avoid duplicates.
                 if url in seen_urls:
@@ -310,6 +381,11 @@ async def get_vrm_models():
                         # Check installation directory for .vrm files.
                         for filename in os.listdir(installed_folder):
                             if filename.lower().endswith('.vrm'):
+                                if not os.path.isfile(os.path.join(installed_folder, filename)):
+                                    continue  # dangling or looping link
+                                if not is_utf8_text(filename):
+                                    skipped += 1
+                                    continue
                                 url = f"/workshop/{item_id}/{quote(filename, safe='')}"
                                 if url in seen_urls:
                                     continue
@@ -332,6 +408,11 @@ async def get_vrm_models():
                             if os.path.isdir(subdir_path):
                                 for filename in os.listdir(subdir_path):
                                     if filename.lower().endswith('.vrm'):
+                                        if not os.path.isfile(os.path.join(subdir_path, filename)):
+                                            continue  # dangling or looping link
+                                        if not (is_utf8_text(subdir) and is_utf8_text(filename)):
+                                            skipped += 1
+                                            continue
                                         url = f"/workshop/{item_id}/{quote(subdir, safe='')}/{quote(filename, safe='')}"
                                         if url in seen_urls:
                                             continue
@@ -351,9 +432,13 @@ async def get_vrm_models():
         except Exception as e:
             logger.error(f"获取创意工坊VRM模型时出错: {e}")
 
+        if skipped:
+            logger.warning(f"跳过 {skipped} 个文件名不是合法 UTF-8 的 VRM 模型")
+        if unchecked:
+            logger.warning(f"跳过 {unchecked} 个无法检查类型的 VRM 模型路径")
         return JSONResponse(content={
             "success": True,
-            "models": models
+            "models": await _drain_sync(lambda: _filter_workshop_models(config_mgr, models))
         })
     except Exception as e:
         logger.error(f"获取VRM模型列表失败: {e}")
@@ -368,7 +453,8 @@ def get_vrm_animations():
         try:
             config_mgr.ensure_vrm_directory()
         except Exception as ensure_error:
-            logger.warning(f"确保VRM目录失败（继续尝试）: {ensure_error}")
+            logger.warning(f"确保VRM目录失败（继续尝试）: {type(ensure_error).__name__}")
+            print(f"确保VRM目录失败（继续尝试）: {type(ensure_error).__name__}: {ensure_error}")
         
         # Check animations directory.
         animations_dirs = []
@@ -381,11 +467,12 @@ def get_vrm_animations():
             static_animation_dir = project_root / "static" / "vrm" / "animation"
             if static_animation_dir.exists() and static_animation_dir.is_dir():
                 animations_dirs.append(static_animation_dir)
-                logger.debug(f"找到静态动画目录: {static_animation_dir}")
+                logger.debug("找到静态动画目录")
             else:
-                logger.debug(f"静态动画目录不存在或不是目录: {static_animation_dir}")
+                logger.debug("静态动画目录不存在或不是目录")
         except Exception as static_error:
-            logger.warning(f"检查静态动画目录失败: {static_error}")
+            logger.warning(f"检查静态动画目录失败: {type(static_error).__name__}")
+            print(f"检查静态动画目录失败: {type(static_error).__name__}: {static_error}")
             static_animation_dir = None
 
         # 2. Check user vrm/animation (legacy compatibility).
@@ -393,15 +480,18 @@ def get_vrm_animations():
             user_animation_dir = config_mgr.vrm_animation_dir
             if user_animation_dir.exists() and user_animation_dir.is_dir():
                 animations_dirs.append(user_animation_dir)
-                logger.debug(f"找到用户动画目录: {user_animation_dir}")
+                logger.debug("找到用户动画目录")
             else:
-                logger.debug(f"用户动画目录不存在或不是目录: {user_animation_dir}")
+                logger.debug("用户动画目录不存在或不是目录")
         except Exception as user_error:
-            logger.warning(f"检查用户动画目录失败: {user_error}")
+            logger.warning(f"检查用户动画目录失败: {type(user_error).__name__}")
+            print(f"检查用户动画目录失败: {type(user_error).__name__}: {user_error}")
             user_animation_dir = None
         
         animations = []
         seen_urls = set()  # Store seen URLs in a set for O(1) lookup, avoiding O(n²) list checks.
+        skipped = 0  # Non-UTF-8 names cannot be serialized or requested.
+        failed = 0
         
         logger.info(f"找到 {len(animations_dirs)} 个动画目录")
         
@@ -434,7 +524,11 @@ def get_vrm_animations():
                 
                 # Imported user animations remain standard .vrma; builtins use .vrma.gz, decompressed uniformly
                 # by the frontend on first playback. Both transport formats must appear in the animation selector.
-                animation_files = list(anim_dir.glob('*.vrma')) + list(anim_dir.glob('*.vrma.gz'))
+                # Match extensions in any letter case like the upload check; glob('*.vrma')
+                # would miss 'Foo.VRMA' on case-sensitive file systems.
+                entries = list(anim_dir.iterdir())
+                animation_files = [p for p in entries if p.name.lower().endswith('.vrma')] \
+                    + [p for p in entries if p.name.lower().endswith('.vrma.gz')]
                 for anim_file in animation_files:
                     try:
                         # Internal guided-movement assets need movement playback options and are excluded from ordinary animation selectors.
@@ -443,6 +537,9 @@ def get_vrm_animations():
                         }:
                             continue
                         if not anim_file.exists() or not anim_file.is_file():
+                            continue
+                        if not is_utf8_text(anim_file.name):
+                            skipped += 1
                             continue
                         
                         url = f"{url_prefix}/{anim_file.name}"
@@ -453,7 +550,7 @@ def get_vrm_animations():
                         
                         # Remove absolute paths; return only public URLs and relative information.
                         display_name = anim_file.name[:-len('.vrma.gz')] \
-                            if anim_file.name.endswith('.vrma.gz') else anim_file.stem
+                            if anim_file.name.lower().endswith('.vrma.gz') else anim_file.stem
                         animations.append({
                             "name": display_name,
                             "filename": anim_file.name,
@@ -462,13 +559,17 @@ def get_vrm_animations():
                             "size": anim_file.stat().st_size
                         })
                     except Exception as file_error:
-                        logger.warning(f"处理动画文件失败 {anim_file}: {file_error}")
+                        failed += 1
+                        print(f"处理动画文件失败 {anim_file!r}: {type(file_error).__name__}: {file_error}")
                         continue
                 
                 # Also support .vrm files as animations in certain cases.
-                for anim_file in anim_dir.glob('*.vrm'):
+                for anim_file in (p for p in entries if p.suffix.lower() == '.vrm'):
                     try:
                         if not anim_file.exists() or not anim_file.is_file():
+                            continue
+                        if not is_utf8_text(anim_file.name):
+                            skipped += 1
                             continue
                         
                         url = f"{url_prefix}/{anim_file.name}"
@@ -486,12 +587,18 @@ def get_vrm_animations():
                             "size": anim_file.stat().st_size
                         })
                     except Exception as file_error:
-                        logger.warning(f"处理动画文件失败 {anim_file}: {file_error}")
+                        failed += 1
+                        print(f"处理动画文件失败 {anim_file!r}: {type(file_error).__name__}: {file_error}")
                         continue
             except Exception as dir_error:
-                logger.warning(f"处理动画目录失败 {anim_dir}: {dir_error}")
+                logger.warning(f"处理动画目录失败: {type(dir_error).__name__}")
+                print(f"处理动画目录失败 {anim_dir!r}: {type(dir_error).__name__}: {dir_error}")
                 continue
         
+        if skipped:
+            logger.warning(f"跳过 {skipped} 个文件名不是合法 UTF-8 的 VRM 动画")
+        if failed:
+            logger.warning(f"跳过 {failed} 个处理失败的 VRM 动画文件")
         logger.info(f"成功获取VRM动画列表，共 {len(animations)} 个动画文件")
         return JSONResponse(content={
             "success": True,
@@ -499,9 +606,9 @@ def get_vrm_animations():
         })
     except Exception as e:
         import traceback
-        error_detail = traceback.format_exc()
-        logger.exception("获取VRM动画列表失败")
-        logger.error(f"错误详情: {error_detail}")
+        # Exception text and tracebacks may carry absolute paths: details go to print only.
+        logger.error(f"获取VRM动画列表失败: {type(e).__name__}")
+        print(f"获取VRM动画列表失败: {traceback.format_exc()}")
         error_message = str(e)
         return JSONResponse(
             status_code=500, 
@@ -535,17 +642,29 @@ async def delete_vrm_model(request: Request):
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
         if not _is_vrm_basename(filename):
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
-        target = (vrm_dir / filename).resolve()
+        entry = vrm_dir / filename
+        target = entry.resolve()
         if not target.is_relative_to(vrm_dir.resolve()):
             return JSONResponse(status_code=400, content={"success": False, "error": "路径越界"})
-        if not target.is_file():
+        found = _file_check(target)
+        missing = not found
+        if entry.is_symlink() and (found or _is_unverifiable_vrm_link(entry)):
+            # Remove the link itself, never its target.
+            target = entry
+            missing = False
+        if missing and entry.is_symlink():
             return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
-
+        if await _delete_managed_vrm(config_mgr, target, missing=missing):
+            return {"success": True, "deleted": True}
+        if missing:
+            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
         target.unlink()
         await _cleanup_vrm_model_configs(target.stem)
         logger.info(f"已删除 VRM 模型: {target.name}")
 
         return JSONResponse(content={"success": True, "message": f"VRM 模型 {target.stem} 已删除"})
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"删除 VRM 模型失败: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
@@ -614,6 +733,38 @@ def _get_emotion_config_path(model_name: str) -> Path | None:
     return _get_vrm_config_path(model_name, "_emotion.json", create_dir=True)
 
 
+def _model_emotion_config_path(model_name, row, *, for_read=False):
+    """Use the canonical config name for aliases of a registered workshop VRM."""
+    if row is not None:
+        canonical_name = Path(row["local_entrypoint"]).stem
+        if canonical_name != model_name:
+            canonical = _get_emotion_config_path(canonical_name)
+            if not for_read or (canonical is not None and canonical.is_file()):
+                return canonical
+            # An older version may have saved a config under the alias alone.
+    return _get_emotion_config_path(model_name)
+
+
+def _read_emotion_config_path(model_name):
+    from services.model_workshop.runtime import snapshot
+
+    row = None
+    if _is_valid_vrm_model_name(model_name):
+        try:
+            config = get_config_manager()
+            vrm_dir = getattr(config, "vrm_dir", None)
+            local = _find_vrm_model_file(vrm_dir, model_name) if vrm_dir is not None else None
+            if local is not None and local.stem != model_name:
+                # Only local aliases need model lookup and the workshop registry.
+                selected, prefix = _get_model_path(model_name)
+                if prefix == VRM_USER_PATH and selected == local:
+                    row = snapshot(config).record_for(local)
+        except (OSError, ValueError, RuntimeError):
+            # Keep serving a readable legacy mapping if the alias cannot be resolved.
+            logger.debug("VRM alias lookup unavailable for %r", model_name, exc_info=True)
+    return _model_emotion_config_path(model_name, row, for_read=True)
+
+
 def _get_physics_config_path(model_name: str) -> Path | None:
     """Get the physics profile path for a model; read-only, never creates the directory."""
     return _get_vrm_config_path(model_name, "_physics.json", create_dir=False)
@@ -653,28 +804,158 @@ def _get_model_path(model_name: str) -> tuple[Path | None, str]:
             config_mgr.ensure_vrm_directory()
         try:
             model_path = _find_vrm_model_file(vrm_dir, model_name)
-        except ValueError:
-            return None, ""
+        except (OSError, RuntimeError, ValueError):
+            # An escaping candidate is refused, never returned; like a looping or
+            # unreadable entry it must not hide the same name in later directories.
+            continue
         if model_path is not None:
             return model_path, url_prefix
+
+    # /models lists Workshop VRMs too, so the emotion manager can pick them (#3379).
+    for item_dir in _iter_workshop_vrm_dirs():
+        try:
+            model_path = _find_vrm_model_file(item_dir, model_name)
+        except (OSError, RuntimeError, ValueError):
+            # An unreadable, looping or escaping entry must not hide models in later items.
+            continue
+        if model_path is not None:
+            return model_path, VRM_WORKSHOP_PATH
 
     return None, ""
 
 
-def _find_vrm_model_file(vrm_dir: Path, model_name: str) -> Path | None:
+def _workshop_roots() -> list[Path]:
+    """Workshop roots to search, the Steam root first.
+
+    Startup mounts /workshop at the Steam install root derived from the
+    subscribed items (the same folders /models lists); the configured root
+    (user_mod_folder, cached or default folder) is the fallback mount when
+    Steam is unavailable. Both are searched so a mapping can be saved in either
+    case without a Steam query. Items installed in other Steam libraries live
+    under those libraries' roots, which /workshop also serves; they come last.
+    """
+    candidates = []
+    for getter in (get_steam_workshop_path, _resolve_workshop_search_dir):
+        try:
+            candidates.append(getter())
+        except Exception as e:
+            logger.warning(f"获取创意工坊目录失败: {e}")
+    try:
+        candidates.extend(get_steam_workshop_library_roots())
+    except Exception as e:
+        logger.warning(f"获取Steam创意工坊库目录失败: {e}")
+    roots = []
+    for root in candidates:
+        if not root:
+            continue
+        try:
+            resolved = Path(root).resolve()
+        except (OSError, RuntimeError):  # Python 3.11 raises RuntimeError on symlink loops
+            continue
+        try:
+            is_dir = resolved.is_dir()
+        except OSError:  # e.g. a registered library that lost its access permission
+            continue
+        if is_dir and resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _iter_workshop_vrm_dirs():
+    """Yield installed Workshop item folders and their direct subfolders.
+
+    Mirrors the depth /models scans. Each yielded folder is resolved and must
+    stay inside its parent (item inside root, subfolder inside item), so a
+    symlinked folder cannot widen the boundary _find_vrm_model_file checks.
+    """
+    for root in _workshop_roots():
+        try:
+            item_dirs = sorted(p for p in root.iterdir() if p.name.isascii() and p.name.isdigit())
+        except OSError as e:
+            logger.warning(f"读取创意工坊目录失败: {e}")
+            continue
+        for item_dir in item_dirs:
+            item_dir = _resolved_child_dir(item_dir, root)
+            if item_dir is None:
+                continue
+            yield item_dir
+            try:
+                children = sorted(item_dir.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                child = _resolved_child_dir(child, item_dir)
+                if child is not None:
+                    yield child
+
+
+def _resolved_child_dir(path: Path, parent: Path) -> Path | None:
+    """Resolved directory path, or None if it is not a directory under ``parent``."""
+    try:
+        resolved = path.resolve()
+        if resolved != parent and resolved.is_relative_to(parent) and resolved.is_dir():
+            return resolved
+    except (OSError, RuntimeError):  # Python 3.11 raises RuntimeError on symlink loops
+        pass
+    return None
+
+
+def _find_vrm_model_file(vrm_dir: Path, model_name: str, *, keep_links: bool = False) -> Path | None:
+    """Resolved model file, or with ``keep_links`` the matching link itself.
+
+    Deletion passes ``keep_links``: ``Path.unlink`` on the link does not follow
+    it, so deleting never removes the file it points to (which may be another
+    listed model, or one reached through an unsearchable ``locked/..``).
+    """
     canonical_path = vrm_dir / f"{model_name}.vrm"
     def candidates():
         yield canonical_path
         yield from (path for path in _iter_vrm_model_files(vrm_dir)
                     if path.stem == model_name and path != canonical_path)
     for candidate in candidates():
-        resolved = candidate.resolve()
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            # A looping link (RuntimeError on 3.11) must not hide a valid case variant.
+            continue
         if not resolved.is_relative_to(vrm_dir.resolve()):
             logger.warning(f"路径穿越尝试被阻止: {model_name!r}")
             raise ValueError("路径越界")
-        if resolved.suffix.lower() == '.vrm' and resolved.is_file():
-            return resolved
+        # Type cannot be checked: try the next candidate instead of failing the lookup.
+        if resolved.suffix.lower() == '.vrm' and _file_check(resolved):
+            return candidate if keep_links and candidate.is_symlink() else resolved
     return None
+
+
+def _is_unverifiable_vrm_link(path: Path) -> bool:
+    """A link whose target type cannot be checked (e.g. it points into an unreadable folder).
+
+    The upload's "already exists" check counts such an entry while the model
+    lookup skips it, so deletion removes the link itself: ``Path.unlink`` does
+    not follow links, so nothing the link points to is touched.
+    """
+    try:
+        return path.is_symlink() and _file_check(path) is None
+    except OSError:
+        return False
+
+
+def _find_unverifiable_vrm_link(vrm_dir: Path, model_name: str) -> Path | None:
+    return next((path for path in _iter_vrm_model_files(vrm_dir)
+                 if path.stem == model_name and _is_unverifiable_vrm_link(path)), None)
+
+
+def _uncheckable_vrm_link_taking_name(model_name: str, directories, user_dir: Path) -> Path | None:
+    """The uncheckable link in ``user_dir`` that alone takes ``model_name`` for uploads.
+
+    None when a checkable model with this name exists: that one is listed and
+    can be deleted from the UI, so the usual "already exists" message applies.
+    """
+    matches = [path for directory in directories for path in _iter_vrm_model_files(directory)
+               if path.stem.casefold() == model_name.casefold()]
+    if any(_file_check(path) for path in matches):
+        return None
+    return next((path for path in matches if path.parent == user_dir and _is_unverifiable_vrm_link(path)), None)
 
 
 def _is_vrm_basename(filename: str) -> bool:
@@ -740,6 +1021,59 @@ async def _cleanup_vrm_model_configs(model_name: str):
         logger.warning(f"删除模型配置失败: {e}")
 
 
+async def _delete_managed_vrm(config_mgr, target, *, missing=False):
+    """Keep the original deletion entry points, but fence all managed cleanup together."""
+    from services.model_workshop import runtime
+    captured = await _drain_sync(
+        lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(target, missing=missing)
+    )
+    if captured is None:
+        return False
+    model_name = target.stem
+    def targets():
+        return [(path, suffix) for suffix in ('_emotion.json', '_physics.json')
+                if (path := _get_vrm_config_path(model_name, suffix, create_dir=False)) is not None and path.is_file()]
+    # Steam discovery can wait for the main loop/network. Never hold the local
+    # lifecycle or storage fence while awaiting that independent service.
+    workshop = None
+    if await _drain_sync(targets):
+        try:
+            workshop = await get_subscribed_workshop_items()
+        except Exception:
+            # Match ordinary deletion: unavailable Steam discovery cannot
+            # prevent model removal, and uncertain shared mappings stay intact.
+            logger.warning("Steam discovery unavailable; preserving VRM mappings")
+    def auxiliary():
+        current = targets()
+        if not current:
+            return True
+        if not isinstance(workshop, dict) or not workshop.get('success'):
+            logger.warning("Steam ownership unknown; preserving shared VRM mappings")
+            return True  # Best-effort config cleanup, as in the original route.
+        directories = [config_mgr.project_root / 'static' / 'vrm', config_mgr.vrm_dir]
+        for item in workshop.get('items', []):
+            if item.get('installedFolder') and item.get('publishedFileId'):
+                folder = Path(item['installedFolder'])
+                if folder.is_dir():
+                    directories.append(folder)
+                    directories.extend(child for child in folder.iterdir() if child.is_dir())
+        complete = True
+        for config_path, suffix in current:
+            try:
+                shared = any(model.stem == model_name or (
+                    (other := config_path.parent / f"{model.stem}{suffix}").is_file() and other.samefile(config_path)
+                ) for directory in directories for model in _iter_vrm_model_files(directory))
+                if not shared:
+                    config_path.unlink()
+            except OSError:
+                complete = False
+        return complete
+    # Capture above the network await: an old request must not delete a new
+    # reinstall, including its associated emotion/physics configuration.
+    await _drain_sync(lambda: runtime.remove_managed_model(config_mgr, captured, auxiliary))
+    return True
+
+
 @router.delete('/model/{model_name}')
 async def delete_vrm_model(model_name: str):
     """Delete the specified user-imported VRM model."""
@@ -754,16 +1088,25 @@ async def delete_vrm_model(model_name: str):
 
         # Allow deleting VRM models only under the user directory.
         try:
-            vrm_path = _find_vrm_model_file(vrm_dir, model_name)
+            vrm_path = _find_vrm_model_file(vrm_dir, model_name, keep_links=True)
         except ValueError as e:
             return JSONResponse(status_code=400, content={"success": False, "error": str(e)})
         if vrm_path is None:
+            # Only when no checkable model matches; this is the link, not its target.
+            vrm_path = _find_unverifiable_vrm_link(vrm_dir, model_name)
+        if vrm_path is None:
+            if await _delete_managed_vrm(config_mgr, vrm_dir / f"{model_name}.vrm", missing=True):
+                return {"success": True, "deleted": True}
             return JSONResponse(status_code=404, content={"success": False, "error": f"未在用户目录中找到模型 {model_name}，可能是内置模型，无法删除"})
 
+        if await _delete_managed_vrm(config_mgr, vrm_path):
+            return {"success": True, "deleted": True}
         vrm_path.unlink()
         await _cleanup_vrm_model_configs(model_name)
         logger.info(f"已删除VRM模型: {model_name}")
         return {"success": True, "message": f"模型 {model_name} 已成功删除"}
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"删除VRM模型失败: {e}")
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
@@ -773,7 +1116,7 @@ async def delete_vrm_model(model_name: str):
 async def get_emotion_mapping(model_name: str):
     """Get the emotion mapping configuration of a VRM model."""
     try:
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _read_emotion_config_path(model_name))
 
         # Check if model_name is invalid (returns None from _get_emotion_config_path)
         if config_path is None:
@@ -881,23 +1224,35 @@ async def update_emotion_mapping(model_name: str, request: Request):
                 content={"success": False, "error": "无效的数据：规范化后无有效情感映射"}
             )
 
-        # Check model existence.
-        model_path, _ = _get_model_path(model_name)
+        from services.model_workshop.runtime import snapshot_for_mutation, write_managed_json
+
+        config = get_config_manager()
+
+        def select_model():
+            model_path, _ = _get_model_path(model_name)
+            if model_path is None:
+                return None, None, None
+            captured = snapshot_for_mutation(config).mutation_record_for(model_path)
+            return model_path, captured, _model_emotion_config_path(model_name, captured)
+
+        model_path, captured, config_path = await _drain_sync(select_model)
         if not model_path:
             return JSONResponse(
                 status_code=404,
                 content={"success": False, "error": "模型不存在"}
             )
 
-        # Save configuration
-        config_path = _get_emotion_config_path(model_name)
         if not config_path:
             return JSONResponse(
                 status_code=500,
                 content={"success": False, "error": "无法创建配置目录"}
             )
 
-        await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
+        # Serialize this existing local edit with managed delete/reinstall.
+        if not await _drain_sync(lambda: write_managed_json(
+            config, config_path, normalized_data, kind='vrm', model_path=model_path, captured=captured,
+        )):
+            await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
 
         logger.info(f"已保存VRM模型 {model_name} 的情感映射配置")
 
@@ -908,6 +1263,8 @@ async def update_emotion_mapping(model_name: str, request: Request):
             status_code=400,
             content={"success": False, "error": "无效的JSON格式"}
         )
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"保存VRM情感映射配置失败: {e}")
         return JSONResponse(
@@ -937,7 +1294,7 @@ async def get_model_expressions(model_name: str):
     ]
 
     try:
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _read_emotion_config_path(model_name))
         if config_path and config_path.is_file():
             mapping = await read_json_async(config_path)
             expressions = common_expressions.copy()
@@ -982,3 +1339,6 @@ async def get_model_expressions(model_name: str):
             status_code=500,
             content={"success": False, "error": str(e)}
         )
+
+
+router.include_router(upload_router)

@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Merge chat sync with the latest main locales (habitual phrase panel, clear screen).
-    const LOCALE_VERSION = '2026-11-09-sync-recent-file-unreadable';
+    // 合并模型工坊与主分支的语言包后刷新缓存。
+    const LOCALE_VERSION = '2026-11-30-familiar-levels';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

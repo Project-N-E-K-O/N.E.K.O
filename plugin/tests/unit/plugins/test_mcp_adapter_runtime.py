@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import aiohttp
 
-from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig
+from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig, MCPTool
 from plugin.plugins.mcp_adapter.invoker import MCPPluginInvoker
 from plugin.plugins.mcp_adapter.normalizer import MCPRequestNormalizer
 from plugin.plugins.mcp_adapter.router import MCPRouteEngine
@@ -1155,3 +1155,333 @@ async def test_failed_enable_reports_error_and_rolls_back_partial_injection(monk
     assert isinstance(result, Err)
     assert plugin.ctx._effective_config["mcp_servers"]["example"]["inject_to_chat"] is cleanup_fails
     assert bool(plugin._chat_tools) is cleanup_fails
+
+
+@pytest.mark.asyncio
+async def test_set_chat_injection_skips_incompatible_schema_tools_and_keeps_compatible_ones(monkeypatch):
+    """F0284: incompatible tool schema returns False and is excluded from expected_tool_ids."""
+    from types import SimpleNamespace
+
+    plugin = MCPAdapterPlugin(_Ctx())
+    cfg = {"example": {"transport": "stdio", "command": "demo", "inject_to_chat": False}}
+    plugin.ctx._effective_config["mcp_servers"] = cfg
+    plugin._servers_config = cfg
+    plugin._clients["example"] = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="good_tool",
+                description="good",
+                input_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+            ),
+            SimpleNamespace(
+                name="bad_tool",
+                description="bad",
+                input_schema={"type": "object", "properties": {"x": {"type": ["string", "null"]}}},
+            ),
+        ]
+    )
+    plugin._route_engine = SimpleNamespace(get_tool_server=lambda _tid: "example")
+    monkeypatch.setattr(plugin, "register_llm_tool", lambda **_kw: None)
+    monkeypatch.setattr(plugin, "unregister_llm_tool", lambda _name: None)
+
+    async def no_foreign():
+        return set()
+
+    async def fake_confirm(server_name):
+        moved = 0
+        for tid, info in list(plugin._pending_chat_tools.items()):
+            if info.get("server_name") == server_name:
+                plugin._chat_tools[tid] = plugin._pending_chat_tools.pop(tid)
+                moved += 1
+        return moved
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "_confirm_pending_chat_tools_locked", fake_confirm)
+
+    result = await plugin.set_chat_injection("example", True)
+    assert isinstance(result, Ok)
+    assert result.value["applied"] == 1
+    assert "mcp_example_good_tool" in plugin._chat_tools
+    assert "mcp_example_bad_tool" not in plugin._chat_tools
+    assert plugin.ctx._effective_config["mcp_servers"]["example"]["inject_to_chat"] is True
+
+
+@pytest.mark.asyncio
+async def test_set_chat_injection_all_incompatible_tools_succeeds_with_zero_applied(monkeypatch):
+    """F0284: when every tool schema is rejected, enable does not fail with unconfirmed error."""
+    from types import SimpleNamespace
+
+    plugin = MCPAdapterPlugin(_Ctx())
+    cfg = {"example": {"transport": "stdio", "command": "demo", "inject_to_chat": False}}
+    plugin.ctx._effective_config["mcp_servers"] = cfg
+    plugin._servers_config = cfg
+    plugin._clients["example"] = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="bad_tool",
+                description="bad",
+                input_schema={"type": "object", "oneOf": [{"properties": {"a": {"type": "string"}}}]},
+            ),
+        ]
+    )
+    plugin._route_engine = SimpleNamespace(get_tool_server=lambda _tid: "example")
+    monkeypatch.setattr(plugin, "register_llm_tool", lambda **_kw: None)
+
+    async def no_foreign():
+        return set()
+
+    async def fake_confirm(_server_name):
+        return 0
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "_confirm_pending_chat_tools_locked", fake_confirm)
+
+    result = await plugin.set_chat_injection("example", True)
+    assert isinstance(result, Ok)
+    assert result.value["applied"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_enabled", ["false", "0", "off", "no", False, 0, 0.0, None])
+async def test_add_server_and_startup_coerce_disabled_string_booleans(
+    monkeypatch,
+    raw_enabled: object,
+) -> None:
+    """F0285: string 'false'/'0'/'off'/'no', 0, and None for enabled coerce to False and never auto-connect."""
+    plugin = MCPAdapterPlugin(_Ctx())
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        plugin,
+        "_schedule_connect_server",
+        lambda name, _cfg, _timeout: scheduled.append(name) or True,
+    )
+
+    result = await plugin.add_server(
+        name="disabled_srv",
+        transport="stdio",
+        command="echo",
+        enabled=raw_enabled,  # type: ignore[arg-type]
+        auto_connect="true",  # type: ignore[arg-type]
+    )
+    assert isinstance(result, Ok)
+    assert scheduled == []
+    assert plugin._servers_config["disabled_srv"]["enabled"] is False
+    assert plugin.ctx._effective_config["mcp_servers"]["disabled_srv"]["enabled"] is False
+
+    plugin._pending_auto_connect.clear()
+    plugin.ctx._effective_config["mcp_servers"]["disabled_srv"]["enabled"] = raw_enabled
+    await plugin.on_startup()
+    assert "disabled_srv" not in plugin._pending_auto_connect
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_truthy", [1, 1.0])
+async def test_add_server_and_startup_coerce_numeric_truthy_booleans(
+    monkeypatch,
+    raw_truthy: object,
+) -> None:
+    plugin = MCPAdapterPlugin(_Ctx())
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        plugin,
+        "_schedule_connect_server",
+        lambda name, _cfg, _timeout: scheduled.append(name) or True,
+    )
+
+    result = await plugin.add_server(
+        name="enabled_srv",
+        transport="stdio",
+        command="echo",
+        enabled=raw_truthy,  # type: ignore[arg-type]
+        inject_to_chat=raw_truthy,  # type: ignore[arg-type]
+        auto_connect=0,  # type: ignore[arg-type]
+    )
+    assert isinstance(result, Ok)
+    assert scheduled == []
+    assert plugin._servers_config["enabled_srv"]["enabled"] is True
+    assert plugin._servers_config["enabled_srv"]["inject_to_chat"] is True
+
+    plugin._pending_auto_connect.clear()
+    plugin.ctx._effective_config["mcp_servers"]["enabled_srv"]["enabled"] = raw_truthy
+    await plugin.on_startup()
+    assert "enabled_srv" in plugin._pending_auto_connect
+
+
+@pytest.mark.asyncio
+async def test_set_chat_injection_fails_and_rolls_back_when_register_llm_tool_raises(monkeypatch) -> None:
+    """SDK registration errors must stay expected and roll back partial enable state to Err."""
+    from types import SimpleNamespace
+
+    plugin = MCPAdapterPlugin(_Ctx())
+    cfg = {"example": {"transport": "stdio", "command": "demo", "inject_to_chat": False}}
+    plugin.ctx._effective_config["mcp_servers"] = cfg
+    plugin._servers_config = cfg
+    plugin._clients["example"] = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="good_tool",
+                description="good",
+                input_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+            ),
+            SimpleNamespace(
+                name="boom_tool",
+                description="boom",
+                input_schema={"type": "object", "properties": {"x": {"type": "string"}}},
+            ),
+        ]
+    )
+    plugin._route_engine = SimpleNamespace(get_tool_server=lambda _tid: "example")
+
+    def fake_register(**kwargs):
+        if "boom_tool" in kwargs["name"]:
+            raise RuntimeError("host rpc down")
+
+    unregistered: list[str] = []
+
+    async def no_foreign():
+        return set()
+
+    async def fake_confirm(server_name):
+        moved = 0
+        for tid, info in list(plugin._pending_chat_tools.items()):
+            if info.get("server_name") == server_name:
+                plugin._chat_tools[tid] = plugin._pending_chat_tools.pop(tid)
+                moved += 1
+        return moved
+
+    async def fake_remote_unregister(llm_name):
+        unregistered.append(llm_name)
+        return "removed"
+
+    monkeypatch.setattr(plugin, "register_llm_tool", fake_register)
+    monkeypatch.setattr(plugin, "unregister_llm_tool", lambda _name: None)
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "_confirm_pending_chat_tools_locked", fake_confirm)
+    monkeypatch.setattr(plugin, "_remote_unregister_llm_tool", fake_remote_unregister)
+
+    result = await plugin.set_chat_injection("example", True)
+    assert isinstance(result, Err)
+    assert plugin.ctx._effective_config["mcp_servers"]["example"]["inject_to_chat"] is False
+    assert plugin._chat_tools == {}
+    assert plugin._pending_chat_tools == {}
+    assert unregistered
+
+
+@pytest.mark.asyncio
+async def test_set_chat_injection_fails_and_rolls_back_when_no_free_llm_tool_name(monkeypatch) -> None:
+    """Name-allocation exhaustion must stay expected and return Err instead of silent Ok."""
+    from types import SimpleNamespace
+
+    plugin = MCPAdapterPlugin(_Ctx())
+    cfg = {"example": {"transport": "stdio", "command": "demo", "inject_to_chat": False}}
+    plugin.ctx._effective_config["mcp_servers"] = cfg
+    plugin._servers_config = cfg
+    plugin._clients["example"] = SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="good_tool",
+                description="good",
+                input_schema={"type": "object", "properties": {"q": {"type": "string"}}},
+            ),
+        ]
+    )
+    plugin._route_engine = SimpleNamespace(get_tool_server=lambda _tid: "example")
+
+    async def no_foreign():
+        return set()
+
+    async def fake_confirm(_server_name):
+        return 0
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "_alloc_llm_tool_name", lambda *_args, **_kw: None)
+    monkeypatch.setattr(plugin, "_confirm_pending_chat_tools_locked", fake_confirm)
+
+    result = await plugin.set_chat_injection("example", True)
+    assert isinstance(result, Err)
+    assert plugin.ctx._effective_config["mcp_servers"]["example"]["inject_to_chat"] is False
+    assert plugin._chat_tools == {}
+    assert plugin._pending_chat_tools == {}
+
+
+@pytest.mark.asyncio
+async def test_mcp_disconnect_server_blocks_queued_list_changed_reregistration() -> None:
+    """A queued ``list_changed`` refresh must not re-register tools after ``disconnect_server``."""
+    plugin = MCPAdapterPlugin(_Ctx())
+    tool = MCPTool(name="ping", description="v1", input_schema={"type": "object"}, server_name="srv")
+    unreg_started = asyncio.Event()
+    allow_unreg_finish = asyncio.Event()
+    registered: set[str] = {"mcp_srv_ping"}
+
+    class _FakeClient:
+        connected = True
+        tools = [tool]
+
+        async def disconnect(self) -> None:
+            self.connected = False
+
+    class _FakeRouteEngine:
+        async def unregister_server_tools(self, server_name: str) -> int:
+            unreg_started.set()
+            await allow_unreg_finish.wait()
+            registered.clear()
+            return 1
+
+        async def sync_server_tools(self, server_name: str, client) -> int:
+            for item in client.tools:
+                registered.add(f"mcp_{server_name}_{item.name}")
+            return len(client.tools)
+
+    client = _FakeClient()
+    plugin._clients["srv"] = client  # type: ignore[assignment]
+    plugin._route_engine = _FakeRouteEngine()  # type: ignore[assignment]
+
+    disconnect_task = asyncio.create_task(plugin.disconnect_server("srv"))
+    await unreg_started.wait()
+    refresh_task = asyncio.create_task(plugin._on_server_tools_changed("srv", client))  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    allow_unreg_finish.set()
+
+    result = await disconnect_task
+    await refresh_task
+
+    assert isinstance(result, Ok)
+    assert "srv" not in plugin._clients
+    assert registered == set()
+    assert plugin._server_states["srv"]["connected"] is False
+
+
+@pytest.mark.asyncio
+async def test_mcp_disconnect_server_closes_detached_client_when_cancelled() -> None:
+    """Cancelling ``disconnect_server`` during tool unregister must still disconnect the popped client."""
+    plugin = MCPAdapterPlugin(_Ctx())
+    unreg_started = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    class _FakeClient:
+        connected = True
+        tools = []
+
+        async def disconnect(self) -> None:
+            self.connected = False
+            disconnected.set()
+
+    class _HangingRouteEngine:
+        async def unregister_server_tools(self, server_name: str) -> int:
+            unreg_started.set()
+            await asyncio.sleep(3600)
+            return 0
+
+    client = _FakeClient()
+    plugin._clients["srv"] = client  # type: ignore[assignment]
+    plugin._route_engine = _HangingRouteEngine()  # type: ignore[assignment]
+
+    task = asyncio.create_task(plugin.disconnect_server("srv"))
+    await unreg_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert disconnected.is_set()
+    assert client.connected is False
+    assert "srv" not in plugin._clients

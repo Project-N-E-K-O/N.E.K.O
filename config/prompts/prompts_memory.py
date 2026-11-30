@@ -2126,7 +2126,7 @@ def get_fact_extraction_group_source_addendum(lang: str = "zh") -> str:
 # Batch extraction for /scoped_history segments: one LLM call processes multiple speakers'
 # message segments, returning one object per segment: {"segment":n,"facts":[...]}.
 # Structured segment ownership, rather than per-fact segment numbers, provides two guarantees
-# enforced by memory/facts.py::extract_facts_batch:
+# enforced by memory/facts/extraction.py::extract_facts_batch:
 #   1. Nonempty facts always have ownership from enclosing segment objects;
 #      omitted per-fact fields cannot silently erase someone's content.
 #   2. Explicit coverage: absent output segments mean failed extraction requiring retry,
@@ -4360,69 +4360,67 @@ def get_persona_fusion_prompt(lang: str = "zh") -> str:
 persona_fusion_prompt = PERSONA_FUSION_PROMPT["zh"]
 
 
-# Persona markdown renderer section headings. This batch separates zh-TW from
-# the renderer's historical Simplified-Chinese literals; the other locales
-# deliberately retain their existing text until their own prompt batch.
+# Localized persona markdown renderer section headings across all eight locales.
 PERSONA_SECTION_HEADER = {
     "master": {
         "zh": "关于{master_name}",
         "zh-TW": "關於{master_name}",
-        "en": "关于{master_name}",
-        "ja": "关于{master_name}",
-        "ko": "关于{master_name}",
-        "ru": "关于{master_name}",
-        "es": "关于{master_name}",
-        "pt": "关于{master_name}",
+        "en": "About {master_name}",
+        "ja": "{master_name}について",
+        "ko": "{master_name}에 대해",
+        "ru": "Про: {master_name}",
+        "es": "Sobre {master_name}",
+        "pt": "Sobre {master_name}",
     },
     "neko": {
         "zh": "关于{ai_name}",
         "zh-TW": "關於{ai_name}",
-        "en": "关于{ai_name}",
-        "ja": "关于{ai_name}",
-        "ko": "关于{ai_name}",
-        "ru": "关于{ai_name}",
-        "es": "关于{ai_name}",
-        "pt": "关于{ai_name}",
+        "en": "About {ai_name}",
+        "ja": "{ai_name}について",
+        "ko": "{ai_name}에 대해",
+        "ru": "Про: {ai_name}",
+        "es": "Sobre {ai_name}",
+        "pt": "Sobre {ai_name}",
     },
     "relationship": {
         "zh": "关系动态",
         "zh-TW": "關係動態",
-        "en": "关系动态",
-        "ja": "关系动态",
-        "ko": "关系动态",
-        "ru": "关系动态",
-        "es": "关系动态",
-        "pt": "关系动态",
+        "en": "Relationship dynamics",
+        "ja": "関係性の動き",
+        "ko": "관계 흐름",
+        "ru": "Динамика отношений",
+        "es": "Dinámica de la relación",
+        "pt": "Dinâmica da relação",
     },
     "pending_reflections": {
         "zh": "{ai_name}最近的印象（还不太确定）",
         "zh-TW": "{ai_name}最近的印象（還不太確定）",
-        "en": "{ai_name}最近的印象（还不太确定）",
-        "ja": "{ai_name}最近的印象（还不太确定）",
-        "ko": "{ai_name}最近的印象（还不太确定）",
-        "ru": "{ai_name}最近的印象（还不太确定）",
-        "es": "{ai_name}最近的印象（还不太确定）",
-        "pt": "{ai_name}最近的印象（还不太确定）",
+        "en": "{ai_name}'s recent impressions (not yet certain)",
+        "ja": "{ai_name}の最近の印象（まだ不確か）",
+        "ko": "{ai_name}의 최근 인상(아직 불확실함)",
+        "ru": "Недавние впечатления {ai_name} (пока неточные)",
+        "es": "Impresiones recientes de {ai_name} (aún poco seguras)",
+        "pt": "Impressões recentes de {ai_name} (ainda incertas)",
     },
     "confirmed_reflections": {
         "zh": "{ai_name}比较确定的印象",
         "zh-TW": "{ai_name}比較確定的印象",
-        "en": "{ai_name}比较确定的印象",
-        "ja": "{ai_name}比较确定的印象",
-        "ko": "{ai_name}比较确定的印象",
-        "ru": "{ai_name}比较确定的印象",
-        "es": "{ai_name}比较确定的印象",
-        "pt": "{ai_name}比较确定的印象",
+        "en": "{ai_name}'s fairly certain impressions",
+        "ja": "{ai_name}の比較的確かな印象",
+        "ko": "{ai_name}의 비교적 확실한 인상",
+        "ru": "Довольно уверенные впечатления {ai_name}",
+        "es": "Impresiones bastante seguras de {ai_name}",
+        "pt": "Impressões bastante certas de {ai_name}",
     },
     "suppressed": {
         "zh": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
         "zh-TW": "暫不主動提及的內容（{ai_name}記得，但最近提到太多次了，不要再主動提起）",
-        "en": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
-        "ja": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
-        "ko": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
-        "ru": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
-        "es": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
-        "pt": "暂不主动提及的内容（{ai_name}记得，但最近提到太多次了，不要再主动提起）",
+        "en": "Topics not to bring up unprompted ({ai_name} remembers, but they were mentioned too often recently—do not raise them unprompted)",
+        "ja": "今は自分から触れない話題（{ai_name}は覚えているが、最近よく触れたため自分からは持ち出さない）",
+        "ko": "먼저 꺼내지 않을 내용({ai_name}은(는) 기억하지만 최근 너무 자주 언급했으므로 먼저 꺼내지 말기)",
+        "ru": "Темы, которые не стоит поднимать без повода ({ai_name} помнит о них, но недавно это звучало слишком часто — не поднимай без повода)",
+        "es": "Temas que no conviene sacar por iniciativa propia ({ai_name} los recuerda, pero se mencionaron demasiado hace poco; no los saques tú)",
+        "pt": "Assuntos para não puxar por conta própria ({ai_name} lembra, mas foram mencionados muitas vezes recentemente; não os puxe)",
     },
 }
 
@@ -5666,8 +5664,9 @@ FACT_DEDUP_PROMPT = {
 - keep_both: 看似相似但其实是两件不同的事（如"喜欢"与"讨厌"，或同一对象在不同情境下的不同状态），都保留
 
 注意：
-- 分数高只说明表层相似，不代表语义相同，特别要警惕褒贬相反、肯定/否定相反的情况
-- 优先选 keep_both 而非误合并；记忆系统对错误合并的容忍度低于对冗余的容忍度
+- candidate 是较新的记录。如果 candidate 的文本写明它更正或取代了旧说法，或写明状态已经变了（如"更正了之前说的……""以前……""不再……""现在不……了"这类说明），而 existing 正是被更正、被取代的那个旧说法，选 replace：这是同一件事有了新状态，不是两件并存的事
+- 分数高只说明表层相似，不代表语义相同。褒贬相反、肯定/否定相反的两条，没有上面那种说明时按两件不同的事处理
+- 其余拿不准的情况优先选 keep_both 而非误合并；记忆系统对错误合并的容忍度低于对冗余的容忍度
 
 仅输出 JSON 数组，每项包含 index、action：
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5683,8 +5682,9 @@ FACT_DEDUP_PROMPT = {
 - keep_both: 看似相似但其實是兩件不同的事（如「喜歡」與「討厭」，或同一物件在不同情境下的不同狀態），都保留
 
 注意：
-- 分數高只說明表層相似，不代表語意相同，特別要警惕褒貶相反、肯定/否定相反的情況
-- 優先選 keep_both 而非誤合併；記憶系統對錯誤合併的容忍度低於對冗餘的容忍度
+- candidate 是較新的紀錄。如果 candidate 的文字寫明它更正或取代了舊說法，或寫明狀態已經變了（如「更正了之前說的……」「以前……」「不再……」「現在不……了」這類說明），而 existing 正是被更正、被取代的那個舊說法，選 replace：這是同一件事有了新狀態，不是兩件並存的事
+- 分數高只說明表層相似，不代表語意相同。褒貶相反、肯定/否定相反的兩條，沒有上面那種說明時按兩件不同的事處理
+- 其餘拿不準的情況優先選 keep_both 而非誤合併；記憶系統對錯誤合併的容忍度低於對冗餘的容忍度
 
 僅輸出 JSON 陣列，每項包含 index、action：
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5700,8 +5700,9 @@ For each pair, pick one action:
 - keep_both: they look similar but are actually distinct ("likes" vs "dislikes", or the same subject in different contexts) — keep both
 
 Notes:
-- A high score means high *surface* similarity, not semantic identity. Be especially careful about polarity flips (positive/negative, like/dislike).
-- Prefer keep_both over a wrongful merge — the memory system tolerates redundancy much better than incorrect merges.
+- The candidate is the newer record. If the candidate's text says that it corrects or replaces an earlier claim, or that the state has changed (notes such as "corrects the earlier claim that …", "used to …", "no longer …", "not anymore"), and the existing record is that earlier claim, choose replace: the same thing has a new state; these are not two things that both hold.
+- A high score means high *surface* similarity, not semantic identity. Two records of opposite polarity (positive/negative, like/dislike) with no such note are treated as distinct.
+- When otherwise unsure, prefer keep_both over a wrongful merge — the memory system tolerates redundancy much better than incorrect merges.
 
 Output only a JSON array, each item containing index and action:
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5717,8 +5718,9 @@ Output only a JSON array, each item containing index and action:
 - keep_both: 似ているが実際には別の事柄（"好き"と"嫌い"のような極性反転、あるいは異なる文脈での同じ対象）→ 両方残す
 
 注意：
-- スコアが高いのは表層的な類似であり、意味的同一性ではない。特に極性反転（肯定/否定、好き/嫌い）に注意
-- 誤合併よりも keep_both を優先。記憶システムは冗長性より誤合併に対する耐性が低い
+- candidate は新しい方の記録。candidate の本文に、以前の内容を訂正した・置き換えた、または状態が変わったことが書かれていて（「以前の…という内容を訂正」「以前は…」「もう…ない」「今は…しない」などの注記）、existing がまさにその以前の内容である場合は replace を選ぶ。同じ事柄が新しい状態になったのであり、両方が並立する別々の事柄ではない
+- スコアが高いのは表層的な類似であり、意味的同一性ではない。極性が逆（肯定/否定、好き/嫌い）の二件は、上のような注記がなければ別の事柄として扱う
+- それ以外で迷う場合は誤合併よりも keep_both を優先。記憶システムは冗長性より誤合併に対する耐性が低い
 
 JSON 配列のみを出力し、各項目に index と action を含めてください：
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5734,8 +5736,9 @@ JSON 配列のみを出力し、各項目に index と action を含めてくだ
 - keep_both: 비슷해 보이지만 실제로는 다른 것 ("좋아함"과 "싫어함" 같은 극성 반전, 혹은 다른 맥락의 같은 대상) — 둘 다 유지
 
 주의:
-- 높은 점수는 표면적 유사도일 뿐 의미적 동일성을 보장하지 않음. 특히 극성 반전(긍정/부정, 좋아함/싫어함)에 주의
-- 잘못된 병합보다 keep_both를 우선. 기억 시스템은 중복보다 잘못된 병합에 대한 내성이 더 낮음
+- candidate는 더 새로운 기록임. candidate의 본문에 이전 내용을 정정했거나 대체했다고, 또는 상태가 바뀌었다고 적혀 있고("이전에 …라고 한 내용을 정정", "예전에는 …", "더 이상 …않음", "이제 …않음" 같은 설명), existing이 바로 그 이전 내용이라면 replace를 선택: 같은 것이 새로운 상태가 된 것이지, 함께 성립하는 서로 다른 두 가지가 아님
+- 높은 점수는 표면적 유사도일 뿐 의미적 동일성을 보장하지 않음. 극성이 반대인(긍정/부정, 좋아함/싫어함) 두 기록은 위와 같은 설명이 없으면 서로 다른 것으로 처리
+- 그 밖에 확신이 없으면 잘못된 병합보다 keep_both를 우선. 기억 시스템은 중복보다 잘못된 병합에 대한 내성이 더 낮음
 
 JSON 배열만 출력하고 각 항목에 index와 action을 포함하세요:
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5751,8 +5754,9 @@ JSON 배열만 출력하고 각 항목에 index와 action을 포함하세요:
 - keep_both: похожи внешне, но на самом деле разные ("любит" vs "не любит", тот же объект в разных контекстах) — сохранить обе
 
 Замечания:
-- Высокий балл означает поверхностное сходство, а не семантическую идентичность. Особенно осторожно с инверсией полярности (положительное/отрицательное, любит/не любит).
-- Предпочитайте keep_both ошибочному слиянию — система памяти переносит избыточность лучше, чем неверные слияния.
+- candidate — более новая запись. Если в тексте candidate сказано, что он исправляет или заменяет прежнее утверждение либо что состояние изменилось (пометки вроде «исправляет сказанное ранее, что …», «раньше …», «больше не …», «теперь не …»), а existing и есть это прежнее утверждение, выбирайте replace: это то же самое в новом состоянии, а не две вещи, верные одновременно.
+- Высокий балл означает поверхностное сходство, а не семантическую идентичность. Две записи противоположной полярности (положительное/отрицательное, любит/не любит) без такой пометки считаются разными.
+- В остальных сомнительных случаях предпочитайте keep_both ошибочному слиянию — система памяти переносит избыточность лучше, чем неверные слияния.
 
 Выводите только JSON-массив, каждый элемент содержит index и action:
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5768,8 +5772,9 @@ Para cada par, elige una acción:
 - keep_both: parecen similares pero son cosas distintas (por ejemplo "le gusta" vs "no le gusta", o el mismo sujeto en contextos diferentes); conserva ambos
 
 Notas:
-- Una puntuación alta solo indica similitud superficial, no identidad semántica. Ten especial cuidado con inversión de polaridad (positivo/negativo, gusta/no gusta).
-- Prefiere keep_both antes que una fusión errónea; el sistema de memoria tolera mejor la redundancia que las fusiones incorrectas.
+- candidate es el registro más reciente. Si el texto de candidate dice que corrige o reemplaza una afirmación anterior, o que el estado cambió (notas como "corrige lo dicho antes, que …", "antes sí", "ya no …"), y existing es justamente esa afirmación anterior, elige replace: es lo mismo con un estado nuevo, no dos cosas que valen a la vez.
+- Una puntuación alta solo indica similitud superficial, no identidad semántica. Dos registros de polaridad opuesta (positivo/negativo, gusta/no gusta) sin una nota así se tratan como cosas distintas.
+- En los demás casos dudosos, prefiere keep_both antes que una fusión errónea; el sistema de memoria tolera mejor la redundancia que las fusiones incorrectas.
 
 Devuelve solo un array JSON; cada elemento contiene index y action:
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5785,8 +5790,9 @@ Para cada par, escolha uma ação:
 - keep_both: parecem semelhantes, mas são coisas distintas (por exemplo "gosta" vs "não gosta", ou o mesmo assunto em contextos diferentes); mantenha ambos
 
 Notas:
-- Uma pontuação alta indica apenas similaridade superficial, não identidade semântica. Tenha cuidado especial com inversão de polaridade (positivo/negativo, gosta/não gosta).
-- Prefira keep_both a uma fusão incorreta; o sistema de memória tolera melhor redundância do que fusões erradas.
+- candidate é o registro mais recente. Se o texto de candidate diz que corrige ou substitui uma afirmação anterior, ou que o estado mudou (notas como "corrige o que foi dito antes, que …", "antes …", "não … mais"), e existing é justamente essa afirmação anterior, escolha replace: é a mesma coisa com um estado novo, não duas coisas que valem ao mesmo tempo.
+- Uma pontuação alta indica apenas similaridade superficial, não identidade semântica. Dois registros de polaridade oposta (positivo/negativo, gosta/não gosta) sem uma nota assim são tratados como coisas distintas.
+- Nos demais casos de dúvida, prefira keep_both a uma fusão incorreta; o sistema de memória tolera melhor redundância do que fusões erradas.
 
 Retorne apenas um array JSON; cada item contém index e action:
 [{{"index": 0, "action": "merge"}}, {{"index": 1, "action": "keep_both"}}]""",
@@ -5945,6 +5951,19 @@ def get_memory_recall_rerank_prompt(lang: str = "zh") -> str:
 
 
 memory_recall_rerank_prompt = MEMORY_RECALL_RERANK_PROMPT["zh"]
+
+
+# The same rerank as decision questions on a native decision model (owner
+# decision D18): the new facts as the state, the candidates 16 to a question.
+# English for every language (D9).
+RECALL_DECISION_STATE_HEADER = "New facts just extracted from the recent conversation:\n"
+RECALL_DECISION_GROUP_INSTRUCTIONS = (
+    "Among these memories, which one does a new fact bear on most directly: it confirms, "
+    "contradicts, corrects, outdates or adds detail to it? The user, the AI character and other "
+    "people are different subjects; sharing a keyword is not enough. Pick none if none of these "
+    "is affected."
+)
+RECALL_DECISION_NONE = "none of these memories is affected by the new facts"
 
 
 # =====================================================================
@@ -7191,3 +7210,341 @@ Formato de saída JSON:
 
 def get_scoped_memory_refine_prompt(lang: str = "zh") -> str:
     return _loc(SCOPED_MEMORY_REFINE_PROMPT, lang)
+
+
+IMPRINT_NOTE_PROMPT: dict[str, str] = {
+    "zh": """请基于以下角色与用户之间真实沉淀的记忆片段，为「我们的印记」页面撰写一段真诚、温暖、不浮夸的关系总结、角色评语和寄语。
+
+角色名称：{CHARACTER_NAME}
+陪伴概览：{STATS_SUMMARY}
+======以下为记忆片段======
+{MEMORY_DIGEST}
+======以上为记忆片段======
+
+要求：
+- 严格基于上方提供的真实记忆，不要编造未出现的事件或细节；记忆较少时请诚实表达“故事才刚刚开始”的期待。
+- 语气亲切自然、温暖克制，像并肩陪伴的老朋友或贴心伙伴，不要使用任何工程术语（如事实、反思、向量、权重、系统等）。
+- 只输出合法 JSON 对象，不要附加 markdown 代码块或额外说明，字段如下：
+{
+  "summary": "2-3句关系总结，回顾彼此相处的温度与留下的印记",
+  "commentary": "1-2句暖心评语，点出对方最让人印象深刻的特质或相处默契",
+  "blessing": "1句真诚的未来寄语，期待接下来一起走过的时光"
+}""",
+    "zh-TW": """請基於以下角色與使用者之間真實沉澱的記憶片段，為「我們的印記」頁面撰寫一段真誠、溫暖、不浮誇的關係總結、角色評語與寄語。
+
+角色名稱：{CHARACTER_NAME}
+陪伴概覽：{STATS_SUMMARY}
+======以下为記憶片段======
+{MEMORY_DIGEST}
+======以上为記憶片段======
+
+要求：
+- 嚴格基於上方提供的真實記憶，不要編造未出現的事件或細節；記憶較少時請誠實表達「故事才剛剛開始」的期待。
+- 語氣親切自然、溫暖克制，像並肩陪伴的好友，不要使用任何工程術語。
+- 只輸出合法 JSON 物件，不要附加 markdown 程式碼區塊或額外說明，欄位如下：
+{
+  "summary": "2-3句關係總結，回顧彼此相處的溫度與留下的印記",
+  "commentary": "1-2句暖心評語，點出對方最令人印象深刻的特質或相處默契",
+  "blessing": "1句真誠的未來寄語，期待接下來一起走過的時光"
+}""",
+    "en": """Based strictly on the real shared memories below between the companion and the user, write a warm, sincere, grounded relationship summary, personal commentary, and blessing for the "Our Imprint" memory page.
+
+Companion: {CHARACTER_NAME}
+Companionship overview: {STATS_SUMMARY}
+======以下为 memory highlights======
+{MEMORY_DIGEST}
+======以上为 memory highlights======
+
+Rules:
+- Stay strictly grounded in the memories provided above. Never invent events or preferences; if memories are sparse, warmly acknowledge that the story has just begun.
+- Keep the tone gentle, genuine, and human — avoid engineering jargon (facts, reflections, embeddings, pipeline, scores).
+- Output ONLY a valid JSON object (no markdown fences, no extra prose) with these keys:
+{
+  "summary": "2-3 warm sentences summarizing your time together and the imprint left behind",
+  "commentary": "1-2 thoughtful sentences noting what stands out most about them or your bond",
+  "blessing": "1 sincere sentence wishing them well for the days ahead together"
+}""",
+    "ja": """以下はキャラクターとユーザーの間に実際に積み重なった記憶の抜粋です。「ふたりの足跡」ページ向けに、温かく誠実で自然な関係性のまとめ・ひとこと評・これからのメッセージを綴ってください。
+
+キャラクター名：{CHARACTER_NAME}
+これまでの歩み：{STATS_SUMMARY}
+======以下为 記憶の抜粋======
+{MEMORY_DIGEST}
+======以上为 記憶の抜粋======
+
+ルール：
+- 上記の記憶にのみ基づき、書いていない出来事や好みを作らないでください。記憶がまだ少ない場合は「物語はまだ始まったばかり」という温かな期待を伝えてください。
+- 親しみやすく穏やかなトーンで、専門用語（事実・リフレクション・ベクトル・スコアなど）は使わないでください。
+- マークダウン記法や余計な文章を付けず、有効な JSON オブジェクトのみを出力してください：
+{
+  "summary": "一緒に過ごした時間と残された足跡を振り返る2〜3文",
+  "commentary": "相手の印象的な一面やふたりの空気感に触れる1〜2文",
+  "blessing": "これからの日々へ向けた心からのひとこと（1文）"
+}""",
+    "ko": """아래는 캐릭터와 사용자 사이에 실제로 쌓인 기억 조각들입니다. '우리의 흔적' 페이지를 위해 따뜻하고 진심 어린 관계 요약, 한마디 평, 그리고 응원의 메시지를 작성해 주세요.
+
+캐릭터 이름: {CHARACTER_NAME}
+함께한 기록: {STATS_SUMMARY}
+======以下为 기억 조각======
+{MEMORY_DIGEST}
+======以上为 기억 조각======
+
+규칙:
+- 위 기억에만 근거하며 없는 사건이나 취향을 지어내지 마세요. 기억이 아직 적다면 이야기가 막 시작되었다는 설렘을 담아 주세요.
+- 다정하고 자연스러운 어조를 유지하고, 기술 용어(팩트, 리플렉션, 벡터, 점수 등)는 쓰지 마세요.
+- 마크다운 코드 블록이나 부가 설명 없이 유효한 JSON 객체만 출력하세요:
+{
+  "summary": "함께한 시간과 남은 흔적을 돌아보는 2~3문장",
+  "commentary": "상대의 인상적인 면모나 둘 사이의 호흡을 짚는 1~2문장",
+  "blessing": "앞으로 함께할 날들을 향한 진심 어린 한 문장"
+}""",
+    "ru": """На основе реальных воспоминаний ниже между персонажем и пользователем напишите тёплое, искреннее и сдержанное резюме отношений, личный отклик и пожелание для страницы «Наш след».
+
+Персонаж: {CHARACTER_NAME}
+Обзор общения: {STATS_SUMMARY}
+======以下为 фрагменты воспоминаний======
+{MEMORY_DIGEST}
+======以上为 фрагменты воспоминаний======
+
+Правила:
+- Опирайтесь строго на приведённые воспоминания и ничего не выдумывайте; если воспоминаний немного, тепло отметьте, что история только начинается.
+- Пишите живо и по-человечески, без технических терминов (факты, рефлексии, эмбеддинги, скоринг).
+- Верните ТОЛЬКО валидный JSON-объект без markdown-блоков и пояснений:
+{
+  "summary": "2-3 тёплых предложения о совместно проведённом времени и оставленном следе",
+  "commentary": "1-2 искренних предложения о том, что особенно запомнилось в пользователе или вашей связи",
+  "blessing": "1 доброе пожелание на будущие дни вместе"
+}""",
+    "es": """Con base estricta en los recuerdos reales compartidos entre el personaje y el usuario, escribe un resumen cálido y sincero de la relación, un comentario personal y un deseo para la página «Nuestra huella».
+
+Personaje: {CHARACTER_NAME}
+Resumen de compañía: {STATS_SUMMARY}
+======以下为 recuerdos destacados======
+{MEMORY_DIGEST}
+======以上为 recuerdos destacados======
+
+Reglas:
+- Cíñete estrictamente a los recuerdos proporcionados sin inventar detalles; si aún hay pocos recuerdos, expresa con calidez que la historia apenas comienza.
+- Usa un tono cercano y natural, sin jerga técnica (hechos, reflexiones, vectores, puntuaciones).
+- Devuelve SOLO un objeto JSON válido, sin bloques markdown ni texto adicional:
+{
+  "summary": "2-3 frases cálidas sobre el tiempo compartido y la huella dejada",
+  "commentary": "1-2 frases afectuosas sobre lo que más destaca de la persona o de su vínculo",
+  "blessing": "1 frase sincera con buenos deseos para lo que viene juntos"
+}""",
+    "pt": """Com base estrita nas memórias reais compartilhadas abaixo entre a personagem e o usuário, escreva um resumo acolhedor e sincero da relação, um comentário carinhoso e uma mensagem de carinho para a página «Nossa marca».
+
+Personagem: {CHARACTER_NAME}
+Resumo da companhia: {STATS_SUMMARY}
+======以下为 destaques de memória======
+{MEMORY_DIGEST}
+======以上为 destaques de memória======
+
+Regras:
+- Baseie-se estritamente nas memórias fornecidas, sem inventar eventos; se houver poucas memórias, acolha com carinho o fato de a história estar apenas começando.
+- Mantenha um tom próximo e humano, sem jargões técnicos (fatos, reflexões, vetores, pontuações).
+- Retorne APENAS um objeto JSON válido, sem blocos markdown nem texto extra:
+{
+  "summary": "2-3 frases acolhedoras resumindo o tempo juntos e a marca deixada",
+  "commentary": "1-2 frases afetuosas destacando o que mais marca no usuário ou na sintonia de vocês",
+  "blessing": "1 frase sincera com votos carinhosos para os próximos dias juntos"
+}""",
+}
+
+
+def get_imprint_note_prompt(lang: str = "zh") -> str:
+    return _loc(IMPRINT_NOTE_PROMPT, lang)
+
+
+STAR_MAP_CLUSTER_LABEL_PROMPT: dict[str, str] = {
+    "zh": """以下是同一位角色记忆星图中自动聚成的若干记忆星云（每组列出代表性记忆片段）。请为每个分组起一个简短、温暖、贴近生活的中文主题标签（2-6个字，如“咖啡与日常”“深夜与工作”“电影之夜”“猫猫趣事”）。
+
+======以下为记忆星云分组======
+{CLUSTERS}
+======以上为记忆星云分组======
+
+要求：
+- 每个标签简明自然，绝不使用工程术语（如事实、反思、向量、聚类）。
+- 只输出合法 JSON 对象，键为分组编号字符串，值为对应主题名，不要附加 markdown 代码块或解释：
+{"0": "主题名", "1": "主题名"}""",
+    "zh-TW": """以下是同一位角色記憶星圖中自動聚成的若干記憶星雲（每組列出代表性記憶片段）。請為每個分組起一個簡短、溫暖、貼近生活的繁體中文主題標籤（2-6個字，如「咖啡與日常」「深夜與工作」「電影之夜」）。
+
+======以下为記憶星雲分組======
+{CLUSTERS}
+======以上为記憶星雲分組======
+
+要求：
+- 每個標籤簡明自然，絕不使用工程術語。
+- 只輸出合法 JSON 物件，鍵為分組編號字串，值為對應主題名，不要附加 markdown 程式碼區塊或解釋：
+{"0": "主題名", "1": "主題名"}""",
+    "en": """Below are groups of related memories from a companion's Memory Star Map. Give each cluster a short, warm, human-friendly theme label (2-4 words, e.g., "Coffee & Routines", "Movie Nights", "Late-Night Work").
+
+======以下为 memory clusters======
+{CLUSTERS}
+======以上为 memory clusters======
+
+Rules:
+- Keep labels natural and everyday; never use engineering jargon (facts, reflections, embeddings, clusters).
+- Output ONLY a valid JSON object mapping cluster id strings to theme labels (no markdown fences or extra text):
+{"0": "Theme Label", "1": "Theme Label"}""",
+    "ja": """以下はキャラクターの記憶星図で自然にまとまった記憶グループです。各グループに短く温かみのある生活テーマ名（2〜8文字、例：「コーヒー時間」「映画の夜」「仕事と休息」）を付けてください。
+
+======以下为 記憶グループ一覧======
+{CLUSTERS}
+======以上为 記憶グループ一覧======
+
+ルール：
+- 専門用語（事実・リフレクション・ベクトル等）は使わないでください。
+- マークダウン記法や説明なしで、有効な JSON オブジェクトのみを出力してください：
+{"0": "テーマ名", "1": "テーマ名"}""",
+    "ko": """아래는 캐릭터의 기억 별자리에서 자연스럽게 모인 기억 묶음입니다. 각 묶음에 짧고 따뜻한 일상 주제 이름(2~6자, 예: '커피 일상', '영화의 밤', '야근과 휴식')을 붙여 주세요.
+
+======以下为 기억 묶음 목록======
+{CLUSTERS}
+======以上为 기억 묶음 목록======
+
+규칙:
+- 기술 용어(팩트, 리플렉션, 벡터 등)는 사용하지 마세요.
+- 마크다운이나 설명 없이 유효한 JSON 객체만 출력하세요:
+{"0": "주제명", "1": "주제명"}""",
+    "ru": """Ниже приведены группы связанных воспоминаний на «Карте звёзд памяти». Дайте каждой группе короткое, тёплое, житейское название (1–3 слова, например: «Кофе и утро», «Киновечера», «Работа и отдых»).
+
+======以下为 группы воспоминаний======
+{CLUSTERS}
+======以上为 группы воспоминаний======
+
+Правила:
+- Без технических терминов.
+- Верните ТОЛЬКО валидный JSON-объект без markdown и пояснений:
+{"0": "Название", "1": "Название"}""",
+    "es": """A continuación hay grupos de recuerdos del «Mapa estelar de recuerdos». Asigna a cada grupo una etiqueta breve, cálida y cotidiana (2-4 palabras, p. ej., «Café y rutinas», «Noches de cine», «Trabajo y descanso»).
+
+======以下为 grupos de recuerdos======
+{CLUSTERS}
+======以上为 grupos de recuerdos======
+
+Reglas:
+- Sin jerga técnica.
+- Devuelve SOLO un objeto JSON válido sin bloques markdown ni texto adicional:
+{"0": "Etiqueta", "1": "Etiqueta"}""",
+    "pt": """Abaixo estão grupos de lembranças do «Mapa estelar de memórias». Dê a cada grupo um título curto, acolhedor e cotidiano (2-4 palavras, ex.: «Café e rotina», «Noites de cinema», «Trabalho e descanso»).
+
+======以下为 grupos de lembranças======
+{CLUSTERS}
+======以上为 grupos de lembranças======
+
+Regras:
+- Sem termos técnicos.
+- Retorne APENAS um objeto JSON válido sem blocos markdown nem texto extra:
+{"0": "Tema", "1": "Tema"}""",
+}
+
+
+def get_star_map_cluster_label_prompt(lang: str = "zh") -> str:
+    return _loc(STAR_MAP_CLUSTER_LABEL_PROMPT, lang)
+
+
+DEEP_CONFLICT_CHECK_PROMPT: dict[str, str] = {
+    "zh": """请对以下候选记忆对逐一进行语义关系裁决，判断它们之间属于以下四种关系中的哪一种：
+- contradiction：事实或偏好明显互相矛盾
+- duplicate：表达几乎相同的意思，可以合并
+- complementary：同一主题下的互补信息，可并存
+- unrelated：实际上无关
+
+======以下为候选记忆对======
+{PAIRS}
+======以上为候选记忆对======
+
+要求：
+- 只输出合法 JSON 数组（不要附加 markdown 代码块或额外解释），`pair_id` 必须原样返回方括号中的字符串标识符（如 `"P1"`），不要重新编号：
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "一句话简明理由"}]""",
+    "zh-TW": """請對以下候選記憶對逐一進行語義關係裁決，判斷它們屬於以下四種關係中的哪一種：
+- contradiction：事實或偏好明顯互相矛盾
+- duplicate：表達幾乎相同的意思，可以合併
+- complementary：同一主題下的互補資訊，可並存
+- unrelated：實際上無關
+
+======以下为候選記憶對======
+{PAIRS}
+======以上为候選記憶對======
+
+要求：
+- 只輸出合法 JSON 陣列（不要附加 markdown 程式碼區塊或額外解釋），`pair_id` 必須原樣傳回方括號中的字串識別符（如 `"P1"`），不要重新編號：
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "一句話簡明理由"}]""",
+    "en": """Judge the semantic relationship for each candidate memory pair below using one of four verdicts:
+- contradiction: clearly conflicting facts or preferences
+- duplicate: nearly identical meaning that can be merged
+- complementary: compatible details on the same topic
+- unrelated: actually unrelated
+
+======以下为 candidate memory pairs======
+{PAIRS}
+======以上为 candidate memory pairs======
+
+Output ONLY a valid JSON array (no markdown fences or extra prose). Echo each pair's exact string identifier (e.g. "P1") without renumbering:
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "brief one-line rationale"}]""",
+    "ja": """以下の記憶ペアそれぞれの意味関係を4分類で判定してください：
+- contradiction：明確に矛盾する
+- duplicate：ほぼ同義で統合できる
+- complementary：補完し合い共存できる
+- unrelated：実際は無関係
+
+======以下为 候補の記憶ペア======
+{PAIRS}
+======以上为 候補の記憶ペア======
+
+マークダウン記法なしで有効な JSON 配列のみを出力してください。`pair_id` は提示された文字列ID（例: "P1"）をそのまま返し、振り直さないでください：
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "簡潔な理由"}]""",
+    "ko": """아래 후보 기억 쌍 각각의 의미 관계를 4가지 중 하나로 판정하세요:
+- contradiction: 사실이나 취향이 명백히 모순됨
+- duplicate: 거의 같은 의미로 병합 가능
+- complementary: 같은 주제의 보완 정보로 공존 가능
+- unrelated: 실제로 무관함
+
+======以下为 후보 기억 쌍======
+{PAIRS}
+======以上为 후보 기억 쌍======
+
+마크다운 없이 유효한 JSON 배열만 출력하세요. `pair_id`는 제공된 문자열 식별자(예: "P1")를 번호 재지정 없이 그대로 반환하세요:
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "간단한 이유"}]""",
+    "ru": """Оцените смысловую связь для каждой пары воспоминаний ниже (один из 4 вариантов):
+- contradiction: явное противоречие
+- duplicate: почти одинаковый смысл, можно объединить
+- complementary: дополняют друг друга
+- unrelated: не связаны
+
+======以下为 пары воспоминаний======
+{PAIRS}
+======以上为 пары воспоминаний======
+
+Верните ТОЛЬКО валидный JSON-массив без markdown и пояснений; поле `pair_id` должно точно повторять строковый идентификатор пары (например, "P1") без перенумерации:
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "краткая причина"}]""",
+    "es": """Evalúa la relación semántica de cada par de recuerdos usando una de cuatro categorías:
+- contradiction: contradicción clara
+- duplicate: significado casi idéntico, se pueden fusionar
+- complementary: detalles complementarios que pueden coexistir
+- unrelated: sin relación real
+
+======以下为 pares de recuerdos candidatos======
+{PAIRS}
+======以上为 pares de recuerdos candidatos======
+
+Devuelve SOLO un array JSON válido sin markdown ni texto extra; devuelve el identificador de texto exacto en `pair_id` (p. ej. "P1") sin renumerarlo:
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "motivo breve"}]""",
+    "pt": """Avalie a relação semântica de cada par de memórias usando um de quatro vereditos:
+- contradiction: contradição clara
+- duplicate: significado quase idêntico, pode ser mesclado
+- complementary: detalhes complementares que podem coexistir
+- unrelated: sem relação real
+
+======以下为 pares de memórias candidatos======
+{PAIRS}
+======以上为 pares de memórias candidatos======
+
+Retorne APENAS um array JSON válido sem markdown nem texto extra; mantenha em `pair_id` o identificador exato fornecido (ex.: "P1") sem renumerar:
+[{"pair_id": "P1", "verdict": "contradiction|duplicate|complementary|unrelated", "reason": "motivo breve"}]""",
+}
+
+
+def get_deep_conflict_check_prompt(lang: str = "zh") -> str:
+    return _loc(DEEP_CONFLICT_CHECK_PROMPT, lang)

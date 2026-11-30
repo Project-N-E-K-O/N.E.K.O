@@ -26,10 +26,17 @@ from plugin.neko_plugin_cli.core.project import (
     create_project,
     prepare_project,
 )
+from plugin.neko_plugin_cli.core.toml_utils import load_toml
+from plugin.neko_plugin_cli.templates.agent_kit import AgentKitUnavailableError
 from plugin import settings
+from plugin.core.entry_points import plugin_package_matches_directory
 from plugin.core.state import state
 from plugin.logging_config import get_logger
 from plugin.server.application.plugin_project_commands import project_operation, run_cli
+from plugin.server.application.plugin_tool_environment import (
+    ToolEnvironmentError,
+    tool_environment,
+)
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.application.plugins.operation_lock import (
     PluginOperationBusy,
@@ -139,6 +146,11 @@ def _creation_error(exc: ProjectCreationError) -> ServerDomainError:
     return project_error(Code(exc.code), str(exc), status)
 
 
+def _agent_kit_error(exc: AgentKitUnavailableError) -> ServerDomainError:
+    # Missing install data, not a user input problem; the message names the fix.
+    return project_error(Code.PROJECT_IO_FAILED, str(exc), 500)
+
+
 def _busy_error(exc: PluginOperationBusy) -> ServerDomainError:
     return project_error(
         Code.PLUGIN_OPERATION_BUSY, f"Another plugin operation is in progress: {exc}", 409
@@ -201,6 +213,8 @@ def preview_project(parent_dir: str, identity: ProjectIdentity) -> ProjectPrevie
         files = prepare_project(spec, target, repo_root=source_repo_root())
     except ProjectCreationError as exc:
         raise _creation_error(exc) from exc
+    except AgentKitUnavailableError as exc:
+        raise _agent_kit_error(exc) from exc
     return _preview(spec, target, files)
 
 
@@ -211,6 +225,8 @@ def _create_files(parent_dir: str, identity: ProjectIdentity) -> ProjectPreview:
         written = create_project(spec, target, repo_root=source_repo_root())
     except ProjectCreationError as exc:
         raise _creation_error(exc) from exc
+    except AgentKitUnavailableError as exc:
+        raise _agent_kit_error(exc) from exc
     except FileExistsError as exc:
         raise project_error(Code.PROJECT_EXISTS, str(exc), 409) from exc
     except OSError as exc:
@@ -452,10 +468,49 @@ async def update_project_metadata(project_id: str, metadata: ProjectMetadata) ->
         raise _busy_error(exc) from exc
 
 
+def _installed_directory_owns_id(candidate: Path, plugin_id: str) -> bool:
+    """Whether an installed plugin directory already belongs to ``plugin_id``.
+
+    The directory name is matched with the same rule the loader uses (a kebab-case
+    directory may stand for a snake-case package, and the spelling can mix both,
+    e.g. ``foo-bar_baz``). The manifest decides: a directory that merely shares the
+    spelling but declares another id belongs to that other plugin, so it does not
+    reserve this one. An unreadable manifest fails closed and counts as an owner.
+    """
+    if not plugin_package_matches_directory(plugin_id, candidate.name):
+        return False
+    manifest = candidate / "plugin.toml"
+    if not manifest.is_file():
+        return False
+    try:
+        data = load_toml(manifest)
+    except (OSError, ValueError):
+        return True
+    section = data.get("plugin")
+    declared = section.get("id") if isinstance(section, dict) else None
+    if not isinstance(declared, str) or not declared.strip():
+        return True
+    return declared.strip() == plugin_id
+
+
+def _installed_root_owns_id(root: Path, plugin_id: str) -> bool:
+    """Scan one installed-plugin root for a directory that already owns the id."""
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return False
+    return any(
+        child.is_dir() and _installed_directory_owns_id(child, plugin_id)
+        for child in children
+    )
+
+
 def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
     """A plugin ID has one owner: an installed/built-in plugin or one project."""
+    # Scan the physical directories instead of guessing spellings: a cloned plugin
+    # may sit in `foo-bar_baz/` while its id is `foo_bar_baz` (#3724).
     for root in settings.PLUGIN_CONFIG_ROOTS:
-        if (Path(root) / plugin_id / "plugin.toml").is_file():
+        if _installed_root_owns_id(Path(root), plugin_id):
             raise project_error(
                 Code.PROJECT_PLUGIN_ID_CONFLICT,
                 f"Plugin ID '{plugin_id}' is already used by an installed plugin",
@@ -469,9 +524,12 @@ def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
             f"Plugin ID '{plugin_id}' is already used by an installed plugin",
             409,
         )
+    # Directory names are compared through the same rule the loader uses, so the
+    # same ID cannot be registered twice via `foo-bar/` and `foo_bar/` (#3724).
     owner = next(
         (item for item in store.list_records()
-         if item.source_dir.name == plugin_id and item.source_dir != source_dir),
+         if item.source_dir != source_dir
+         and plugin_package_matches_directory(plugin_id, item.source_dir.name)),
         None,
     )
     if owner is not None:
@@ -608,29 +666,22 @@ async def precheck_project(project_id: str) -> dict[str, object]:
     the project, runs the CLI from the source checkout and returns its JSON
     report verbatim, so the workbench can never drift from CI.
     """
-    root = source_repo_root()
-    if root is None:
-        raise project_error(
-            Code.PRECHECK_UNAVAILABLE,
-            "Pre-release checks need a source checkout; they are unavailable in a packaged build.",
-            503,
-        )
     record = next((item for item in store.list_records() if item.project_id == project_id), None)
     if record is None:
         raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
     budget = env_seconds("NEKO_PLUGIN_PRECHECK_BUDGET", 600.0)
-    argv = [
-        sys.executable,
-        "-m",
-        "plugin.neko_plugin_cli.cli",
-        "precheck",
-        str(record.source_dir),
-        "--json",
-    ]
     # ``sync --clean`` rewrites vendor/; never alongside a publish or create-repo.
     with project_operation(project_id, "precheck"):
         try:
-            completed = await run_cli(argv, cwd=root, timeout=budget)
+            # Reads a few files: off the loop, as the publish gate does.
+            environment = await asyncio.to_thread(tool_environment)
+        except ToolEnvironmentError as exc:
+            raise project_error(Code.PRECHECK_UNAVAILABLE, str(exc), 503) from exc
+        argv = environment.command("precheck", str(record.source_dir), "--json")
+        try:
+            completed = await run_cli(
+                argv, cwd=environment.cwd, timeout=budget, env=environment.env, replace_env=True
+            )
         except subprocess.TimeoutExpired as exc:
             raise project_error(
                 Code.PRECHECK_FAILED_TO_RUN, f"precheck timed out after {budget:.0f} seconds", 504
@@ -654,3 +705,36 @@ async def precheck_project(project_id: str) -> dict[str, object]:
     if not isinstance(report, dict):
         raise project_error(Code.PRECHECK_FAILED_TO_RUN, "precheck report is not an object", 500)
     return report
+
+
+async def update_project_workflows(project_id: str, *, apply: bool) -> list[dict[str, str]]:
+    """Preview or apply the standard GitHub Actions files the CLI would write."""
+    from plugin.neko_plugin_cli.core.plugin_source import load_plugin_source
+    from plugin.neko_plugin_cli.repo_action_migration import migrate_github_actions
+    from plugin.neko_plugin_cli.templates.generator import PluginSpec
+
+    def update() -> list[dict[str, str]]:
+        record = next((item for item in store.list_records() if item.project_id == project_id), None)
+        if record is None:
+            raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
+        try:
+            # What `neko-plugin setup-repo --upgrade-github-actions` reads, so
+            # every project the precheck sends here can be updated.
+            source = load_plugin_source(record.source_dir)
+            changes = migrate_github_actions(
+                PluginSpec(plugin_id=source.plugin_id),
+                record.source_dir,
+                dry_run=not apply,
+            )
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise project_error(Code.PROJECT_IO_FAILED, str(exc), 400) from exc
+        return [
+            {"path": change.relative_path.as_posix(), "status": change.status.value}
+            for change in changes
+        ]
+
+    if not apply:
+        # A preview only reads .github/: no lease, so it works during a precheck.
+        return await asyncio.to_thread(update)
+    with project_operation(project_id, "update-workflows"):
+        return await asyncio.to_thread(update)

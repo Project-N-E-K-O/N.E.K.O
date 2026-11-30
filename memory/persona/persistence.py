@@ -32,6 +32,7 @@ import os
 
 
 
+from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import assert_cloudsave_writable
 
 
@@ -165,6 +166,9 @@ class PersistenceMixin:
                     if self._is_persona_empty(data):
                         self._migrate_from_settings(name, data)
                         migrated = True
+                    # After the layout is current and settings are folded in, so
+                    # every section is where the archived copies say it is.
+                    self._drop_cold_copies(name, data)
                     # Synchronize character card.
                     if self._sync_character_card(name, data):
                         migrated = True
@@ -179,10 +183,23 @@ class PersistenceMixin:
         # Auto-migrate from legacy settings
         persona = self._empty_persona()
         self._migrate_from_settings(name, persona)
+        # Settings may still hold an entry archived since; the archived copy wins.
+        self._drop_cold_copies(name, persona)
         self._sync_character_card(name, persona)
         self._personas[name] = persona
         self.save_persona(name, persona)
         return persona
+
+    def _drop_cold_copies(self, name: str, persona: dict) -> None:
+        """Drop private persona entries also held in the archive shards (cold storage wins)."""
+        from memory import cold_store
+        directory = os.path.join(self._config_manager.memory_dir, name)
+        for subject, section in persona.items():
+            if not isinstance(section, dict) or not isinstance(section.get('facts'), list):
+                continue
+            section['facts'] = cold_store.without_cold_copies(
+                directory, 'persona', section['facts'], lambda _row, subject=subject: subject,
+            )
 
     async def aensure_persona(self, name: str) -> dict:
         """Thread-safe wrapper. The two branches that `asave_persona()` to disk —
@@ -199,6 +216,27 @@ class PersistenceMixin:
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         async with self._get_alock(name):
             return await self._aensure_persona_locked(name)
+
+    async def apeek_persona(self, name: str) -> dict:
+        """Read-only persona lookup; never creates memory/{name}/ or persona.json."""
+        from memory.long_term_sync import require_consistent_views, consistent_view_read
+        require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
+        async with self._get_alock(name):
+            if name in self._personas:
+                return self._personas[name]
+            path = os.path.join(str(self._config_manager.memory_dir), name, 'persona.json')
+            if not await asyncio.to_thread(os.path.exists, path):
+                return self._empty_persona()
+            try:
+                with consistent_view_read(path):
+                    data = await read_json_async(path)
+                if isinstance(data, dict):
+                    self._migrate_v1_entity_keys(data)
+                    await asyncio.to_thread(self._drop_cold_copies, name, data)
+                    return data
+            except (json.JSONDecodeError, OSError) as e:
+                logger.warning(f"[Persona] 只读加载失败: {e}")
+            return self._empty_persona()
 
     @staticmethod
     def _validate_private_persona_sections(persona: dict) -> None:
@@ -250,6 +288,8 @@ class PersistenceMixin:
                     if self._is_persona_empty(data):
                         await self._async_migrate_from_settings(name, data)
                         migrated = True
+                    # Same order as the sync loader: after layout and settings migration.
+                    await asyncio.to_thread(self._drop_cold_copies, name, data)
                     if await self._async_sync_character_card(name, data):
                         migrated = True
                     if migrated:
@@ -266,6 +306,8 @@ class PersistenceMixin:
 
         persona = self._empty_persona()
         await self._async_migrate_from_settings(name, persona)
+        # Settings may still hold an entry archived since; the archived copy wins.
+        await asyncio.to_thread(self._drop_cold_copies, name, persona)
         await self._async_sync_character_card(name, persona)
         self._personas[name] = persona
         await self.asave_persona(name, persona)
@@ -685,10 +727,10 @@ class PersistenceMixin:
                 operation="save",
                 target=f"memory/{name}/persona.json",
             )
-            await atomic_write_json_async(
+            await await_retirement(atomic_write_json_async(
                 self._persona_path(name), persona, indent=2, ensure_ascii=False,
-            )
-        except Exception:
+            ))
+        except (Exception, asyncio.CancelledError):
             self._personas.pop(name, None)
             raise
 

@@ -25,6 +25,10 @@ vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
   ensureBridgeToken: vi.fn(),
   readErrorCode: vi.fn(),
+  MARKET_AUTH_CHANGED_EVENT: 'neko-market-auth-changed',
+}))
+vi.mock('@/api/marketFeedback', () => ({
+  fetchMarketFeedback: vi.fn(async () => ({ by_plugin: [] })),
 }))
 vi.mock('@/api/market', () => ({
   fetchMarketCatalog: vi.fn(),
@@ -35,6 +39,7 @@ vi.mock('@/api/market', () => ({
 vi.mock('@/composables/useGithubMirrorSource', () => ({
   useGithubMirrorSource: () => ({ ensureDownloadPreferences: vi.fn() }),
 }))
+vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 const workbench = vi.hoisted(() => ({ filterText: null as unknown as { value: string } }))
 vi.mock('@/composables/useMarketWorkbench', async () => {

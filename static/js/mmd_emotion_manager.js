@@ -577,6 +577,7 @@
                 },
                 body: JSON.stringify({
                     model: modelName,
+                    model_url: currentModelInfo.url,
                     mapping: mapping
                 })
             });

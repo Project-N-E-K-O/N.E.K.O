@@ -25,15 +25,17 @@ import logging
 from fastapi import HTTPException
 
 from utils.character_name import validate_character_name
-from utils.logger_config import setup_logging
+from utils.logger_config import install_httpx_filter, setup_logging
 
 logger, log_config = setup_logging(service_name="Memory", log_level=logging.INFO)
+# Same httpx log filter as Main and the plugin process (idempotent per process).
+install_httpx_filter()
 
 
 def validate_lanlan_name(name: str) -> str:
     result = validate_character_name(name, allow_dots=True, max_length=50)
     if result.code in {"empty", "too_long_length"}:
         raise HTTPException(status_code=400, detail="Invalid lanlan_name length")
-    if result.code is not None:
+    if result.code not in {None, "reserved_route_name"}:
         raise HTTPException(status_code=400, detail="Invalid characters in lanlan_name")
     return result.normalized

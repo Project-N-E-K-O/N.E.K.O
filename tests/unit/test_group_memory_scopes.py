@@ -827,7 +827,10 @@ async def test_scoped_synthesis_runs_when_legacy_synthesis_raises():
         if sleeps["n"] >= 2:
             raise asyncio.CancelledError()
 
-    with patch.object(refine_loops, "runtime", runtime, create=True),          patch.object(refine_loops.asyncio, "sleep", _sleep):
+    # The periodic-write gate re-reads the roster through review.runtime.
+    with patch.object(refine_loops, "runtime", runtime, create=True), \
+         patch.object(refine_loops.review, "runtime", runtime), \
+         patch.object(refine_loops.asyncio, "sleep", _sleep):
         with pytest.raises(asyncio.CancelledError):
             await refine_loops._periodic_reflection_synthesis_loop()
     scoped.assert_awaited_once()
@@ -2362,10 +2365,13 @@ def test_persisted_fact_fields_matches_what_persist_actually_reads():
     not yet read slightly relaxes the guard without false failures."""  # noqa: DOCSTRING_CJK
     import ast
     import inspect
+    import textwrap
 
     import memory.facts as facts_module
 
-    tree = ast.parse(inspect.getsource(facts_module))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(
+        facts_module.FactStore._apersist_new_facts_locked
+    )))
     target = next(
         node for node in ast.walk(tree)
         if isinstance(node, ast.AsyncFunctionDef)

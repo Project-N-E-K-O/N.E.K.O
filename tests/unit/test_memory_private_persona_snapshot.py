@@ -204,3 +204,26 @@ async def test_strict_cold_read_rejects_malformed_containers_before_migration(tm
     manager._async_sync_character_card.assert_not_awaited()
     manager.asave_persona.assert_not_awaited()
     assert path.read_text(encoding='utf-8') == contents
+
+
+@pytest.mark.parametrize("suffix", ["persona", "forget_epochs", "scoped_subjects"])
+def test_import_progress_route_takes_precedence_over_lanlan_suffix_routes(suffix):
+    """Ensure ``GET /internal/memory/import_progress/<suffix>`` resolves to
+    ``get_import_progress`` rather than ``/internal/memory/{lanlan_name}/<suffix>``."""
+    from starlette.routing import Match
+
+    from app.memory_server import routes
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": f"/internal/memory/import_progress/{suffix}",
+        "headers": [],
+    }
+    matched_endpoint = None
+    for route in routes.runtime.app.router.routes:
+        match, _ = route.matches(scope)
+        if match == Match.FULL:
+            matched_endpoint = getattr(route, "endpoint", None)
+            break
+    assert matched_endpoint is routes.get_import_progress

@@ -43,8 +43,13 @@ def test_import_targets_include_import_from_symbols(tmp_path: Path) -> None:
 
 
 def test_core_and_lifecycle_do_not_reverse_import_endpointing() -> None:
+    core_asr_paths = sorted(
+        str(path.relative_to(PROJECT_ROOT)).replace("\\", "/")
+        for path in (PROJECT_ROOT / "main_logic/core").glob("asr_*.py")
+    )
+    assert "main_logic/core/asr_runtime.py" in core_asr_paths
     for relative in (
-        "main_logic/core/asr_runtime.py",
+        *core_asr_paths,
         "main_logic/asr_client/lifecycle.py",
     ):
         targets = _import_targets(PROJECT_ROOT / relative)

@@ -1046,9 +1046,10 @@ def test_the_arbitration_prompt_never_claims_a_detector():
 
 
 @pytest.mark.asyncio
-async def test_restoring_an_arbitration_loser_needs_no_index_work(tmp_path):
-    """Archived rows — losers included — are all in the index, so a restore
-    has nothing to schedule.
+async def test_restoring_a_cold_loser_indexes_only_the_new_copy(tmp_path):
+    """Losers stay in the index under their old ids, so a restore only indexes
+    the copy it adds (cold restores use a new id) and never re-indexes or
+    invalidates the old one.
 
     The alternative (exclude losers, then re-index or invalidate on restore)
     was tried and reverted: every step of that compensation swallows its own
@@ -1084,8 +1085,12 @@ async def test_restoring_an_arbitration_loser_needs_no_index_work(tmp_path):
             "arbitration_archived_at": "2026-07-01T00:00:00",
         }], fh)
 
-    assert await store.arestore_arbitrated_fact("小天", 1) is True
-    assert touched == []
+    # The legacy loser moves to cold storage at the archive window first.
+    store.load_facts("小天")
+    with store._get_lock("小天"):
+        assert store._migrate_cold_rows_locked("小天") == 1
+    [back] = await store.arestore_cold_facts("小天", lambda row: row["id"] == 1)
+    assert touched == [("index", ("小天", back["id"], "旧的整数 id 行"))]
 
 
 def test_the_backfill_keeps_arbitration_losers_indexed(tmp_path):
@@ -2302,3 +2307,65 @@ async def test_retirement_model_review_releases_persistence_lock_and_rechecks_ev
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def test_get_original_source_evidence_ignores_non_string_and_empty_source_ids(tmp_path):
+    from datetime import datetime
+    from memory.timeindex import TimeIndexedMemory
+    from utils.llm_client import HumanMessage
+
+    with patch('memory.timeindex.get_config_manager', return_value=_cm(str(tmp_path))):
+        ti = TimeIndexedMemory(recent_history_manager=MagicMock())
+        uid = 'a' * 32
+        valid_id = 'sync:' + uid
+        msg = HumanMessage(
+            content='hello',
+            metadata={
+                'recent_memory_id': uid,
+                'recent_memory_time': '1700000000',
+            },
+        )
+        ti.store_conversation_strict('s1', [msg], '小天', datetime(2026, 10, 26))
+
+        assert ti.get_original_source_evidence('小天', []) == {}
+        assert ti.get_original_source_evidence('小天', None) == {}  # type: ignore[arg-type]
+        result = ti.get_original_source_evidence(
+            '小天',
+            [123, None, b'bytes', {'bad': 1}, ['list'], 'not-matching', valid_id],  # type: ignore[list-item]
+        )
+        assert result == {valid_id: ('human', 1700000000)}
+
+
+def test_get_original_source_evidence_skips_int_digit_limit_value_error_in_batch(tmp_path):
+    from datetime import datetime
+    from sqlalchemy import text as sql_text
+    from memory.timeindex import TimeIndexedMemory, TIME_ORIGINAL_TABLE_NAME
+    from utils.llm_client import HumanMessage
+
+    with patch('memory.timeindex.get_config_manager', return_value=_cm(str(tmp_path))):
+        ti = TimeIndexedMemory(recent_history_manager=MagicMock())
+        uid_valid = 'b' * 32
+        uid_bad = 'c' * 32
+        valid_id = 'sync:' + uid_valid
+        bad_id = 'sync:' + uid_bad
+        msg = HumanMessage(
+            content='hello',
+            metadata={
+                'recent_memory_id': uid_valid,
+                'recent_memory_time': '1700000100',
+            },
+        )
+        ti.store_conversation_strict('s1', [msg], '小天', datetime(2026, 10, 26))
+
+        oversized_json = '{"type": "human", "id": "' + uid_bad + '", "n": ' + ('9' * 5000) + '}'
+        with ti.engines['小天'].begin() as conn:
+            conn.execute(
+                sql_text(
+                    f'INSERT INTO {TIME_ORIGINAL_TABLE_NAME} (timestamp, session_id, message) '
+                    'VALUES (:ts, :sid, :msg)'
+                ),
+                {'ts': '2026-10-26 00:00:01', 'sid': 's1', 'msg': oversized_json},
+            )
+
+        result = ti.get_original_source_evidence('小天', [bad_id, valid_id])
+        assert result == {valid_id: ('human', 1700000100)}

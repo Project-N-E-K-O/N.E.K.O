@@ -10,6 +10,7 @@ import {
 } from '@/api/pluginCli'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) => `${key}${params ? JSON.stringify(params) : ''}`,
@@ -263,9 +264,7 @@ describe('usePluginPackageInstaller', () => {
     vi.mocked(installPluginPackage).mockResolvedValue(replaceResponse)
     const installer = usePluginPackageInstaller()
 
-    const response = await installer.installPackagePath('/packages/demo.neko-plugin', {
-      installSource: 'imported',
-    })
+    const response = await installer.installPackagePath('/packages/demo.neko-plugin')
 
     expect(planPluginInstall).toHaveBeenCalledWith({
       package: '/packages/demo.neko-plugin',

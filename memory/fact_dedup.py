@@ -50,7 +50,7 @@ Why an LLM is in the loop:
     *candidate*, from either of two detectors:
 
       - the embedding sweep above (cosine), and
-      - the FTS5 near-duplicate check in ``memory/facts.py`` (character
+      - the FTS5 near-duplicate check in ``memory/facts/write_pipeline.py`` (character
         n-gram overlap), which enqueues its hits instead of dropping the
         new fact — "养了一只猫" / "养了一只狗" ("got a cat" / "got a
         dog") is the highest textual overlap two facts can plausibly
@@ -102,6 +102,17 @@ def _created_at_instant(value: object) -> datetime | None:
         return parsed.astimezone(timezone.utc)
     except (OverflowError, TypeError, ValueError):
         return None
+
+
+def _recorded_before(first: dict, second: dict) -> bool:
+    """Whether ``first`` was recorded strictly before ``second``.
+
+    Unknown or equal times decide nothing: the pair then keeps the roles it
+    was queued with.
+    """
+    one = _created_at_instant(first.get('created_at'))
+    other = _created_at_instant(second.get('created_at'))
+    return one is not None and other is not None and one < other
 
 
 def _event_window_instant(value: object) -> datetime | None:
@@ -615,6 +626,19 @@ class FactDedupResolver:
                         and entry_matches_subject(row, memory_subject)
                     )
                 )
+            from memory import cold_store
+            try:
+                cold_stubs = await cold_store.astatus(
+                    self._fact_store._character_dir(name),
+                )
+            except cold_store.ColdStoreUnreadable as exc:
+                raise RuntimeError(
+                    f"cold facts unreadable during dedup forget: {exc}"
+                ) from exc
+            subject_fact_ids.update(
+                row.get('id') for row in cold_stubs
+                if row.get('id') and entry_matches_subject(row, memory_subject)
+            )
 
             def _matches(item: object) -> bool:
                 if not isinstance(item, dict):
@@ -931,6 +955,11 @@ class FactDedupResolver:
         # items: failure paths persist batch items with resolve_attempts,
         # and attached text would undo ids-only persistence.
         batch_texts: list[tuple[str, str]] = []
+        # The prompt calls its candidate the newer record. A queued candidate is
+        # usually the newer one, but not always: a fact synced from another device,
+        # or embedded late, is queued against rows written after it. Such a pair is
+        # shown, and then applied, with its two records exchanged.
+        shown_reversed: set[int] = set()
         stale_keys: set[tuple] = set()
         batch_domain: tuple | None = None
         for it in pending:
@@ -959,10 +988,12 @@ class FactDedupResolver:
                 batch_domain = domain
             elif domain != batch_domain:
                 continue
+            texts = (cand_row.get('text', '') or '', exist_row.get('text', '') or '')
+            if _recorded_before(cand_row, exist_row):
+                shown_reversed.add(len(batch))
+                texts = texts[::-1]
             batch.append(it)
-            batch_texts.append(
-                (cand_row.get('text', '') or '', exist_row.get('text', '') or '')
-            )
+            batch_texts.append(texts)
             if len(batch) >= FACT_DEDUP_BATCH_LIMIT:
                 break
         if stale_keys:
@@ -1025,6 +1056,9 @@ class FactDedupResolver:
                 except (TypeError, ValueError):
                     return None
 
+            if item.get('detector') == 'shared_source':
+                # Not a similarity score: the two were extracted from the same chat lines.
+                return "extracted_from_same_messages"
             overlap = _num(item.get('text_overlap'))
             if overlap is not None:
                 return f"text_overlap={overlap:.3f}"
@@ -1051,7 +1085,7 @@ class FactDedupResolver:
 
         try:
             set_call_type("memory_fact_dedup")
-            api_config = await self._config_manager.aget_model_api_config('summary')
+            api_config = await self._config_manager.aget_model_api_config('memory')
             # timeout=60 holds FactDedup locks but blocks only background embedding enqueue,
             # without affecting user paths.
             # max_retries=0 disables SDK retries; no business retries exist here, so one call is final.
@@ -1091,7 +1125,11 @@ class FactDedupResolver:
             return 0
 
         applied, processed_keys = await self._aapply_decisions(
-            name, batch, results,
+            name,
+            batch,
+            results,
+            shown_reversed=shown_reversed,
+            prompt_texts=batch_texts,
         )
 
         # CodeRabbit: LLM lists whose decisions consume no pairs, all actions rejected
@@ -1204,6 +1242,9 @@ class FactDedupResolver:
 
     async def _aapply_decisions(
         self, name: str, batch: list[dict], results: list[dict],
+        *,
+        shown_reversed: frozenset[int] | set[int] = frozenset(),
+        prompt_texts: list[tuple[str, str]] | None = None,
     ) -> tuple[int, set[tuple]]:
         """Translate LLM decisions into facts.json mutations.
 
@@ -1312,12 +1353,30 @@ class FactDedupResolver:
             exist_id = item.get('existing_id')
             cand = _find_queued_fact(rows_by_id, item, 'candidate')
             existing = _find_queued_fact(rows_by_id, item, 'existing')
+            if idx in shown_reversed:
+                # The model judged this pair with the two records exchanged (the
+                # newer one as its candidate). The rows are exchanged here too, so
+                # merge and replace keep their full meaning, provenance and
+                # importance included, instead of one being renamed into the other.
+                cand_id, exist_id = exist_id, cand_id
+                cand, existing = existing, cand
             if cand is None or existing is None:
                 # One side disappeared between enqueue and resolve —
                 # not an error, just stale; consume the queue entry
                 # so it doesn't keep blocking subsequent batches.
                 processed_pairs.add(pair_key)
                 continue
+            if prompt_texts is not None and 0 <= idx < len(prompt_texts):
+                shown_cand_text, shown_exist_text = prompt_texts[idx]
+                live_cand_text = cand.get('text', '') or ''
+                live_exist_text = existing.get('text', '') or ''
+                if live_cand_text != shown_cand_text or live_exist_text != shown_exist_text:
+                    logger.info(
+                        "[FactDedup] %s: 跳过陈旧决策 cand=%s exist=%s (推理期间事实文本已被修改)",
+                        name, cand_id, exist_id,
+                    )
+                    processed_pairs.add(pair_key)
+                    continue
             cand_identity = _fact_scoped_identity(cand)
             exist_identity = _fact_scoped_identity(existing)
             if cand_identity is None or exist_identity is None:

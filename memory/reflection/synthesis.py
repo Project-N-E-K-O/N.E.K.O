@@ -314,6 +314,11 @@ class SynthesisMixin:
             the same rid, and the post-LLM in-lock dedup append catches it. The
             losing side returns [] without polluting the caller's view.
         """
+        from memory import organizer
+        if not organizer.allowed(lanlan_name, subject):
+            # Every caller reaches synthesis through here, so one check covers the
+            # background loop and the reflect endpoint alike.
+            return []
         from config.prompts.prompts_memory import get_reflection_prompt
 
         from memory.scopes import coerce_subject
@@ -438,7 +443,7 @@ class SynthesisMixin:
 
         try:
             set_call_type("memory_reflection")
-            api_config = await self._config_manager.aget_model_api_config('summary')
+            api_config = await self._config_manager.aget_model_api_config('memory')
             # Timeout: see MEMORY_LLM_HARD_TIMEOUT_SECONDS. Upstream forwarding
             # caps at 120s, clients at ≤110s. Thinking-enabled multi-field
             # JSON ontology is longer than classification, justifying 110s. LLM runs unlocked,

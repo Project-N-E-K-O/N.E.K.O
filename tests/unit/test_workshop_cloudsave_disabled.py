@@ -1195,3 +1195,49 @@ def test_a_successful_read_resets_the_fallback_streak(tmp_path, monkeypatch):
     assert not recorder.errors, (
         "一次读成功没有把连续失败时长清零 —— 间歇性的 replace 竞态会被误判成持续故障"
     )
+
+
+@pytest.mark.unit
+def test_windows_crt_eacces_without_winerror_triggers_workshop_fallback_and_escalates(
+    tmp_path, monkeypatch
+):
+    """Windows CRT open() raises PermissionError(EACCES) with winerror=None during replace."""
+    import errno
+    from types import SimpleNamespace
+    from utils import file_utils
+    from utils.config_manager import workshop as workshop_mixin
+
+    config_path = tmp_path / "workshop_config.json"
+    config_path.write_text(
+        json.dumps({"user_mod_folder": "/user/mods", "auto_create_folder": True}),
+        encoding="utf-8",
+    )
+    cm = _make_workshop_cm(tmp_path, config_path)
+    assert cm.load_workshop_config()["user_mod_folder"] == "/user/mods"
+
+    clock = _FakeClock()
+    monkeypatch.setattr(workshop_mixin, "time", clock)
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(workshop_mixin, "logger", recorder)
+    denied = PermissionError(errno.EACCES, "Permission denied", str(config_path))
+    assert getattr(denied, "winerror", None) is None
+    monkeypatch.setattr(
+        workshop_mixin,
+        "read_json_tolerating_replace",
+        lambda *a, **kw: (_ for _ in ()).throw(denied),
+    )
+
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="nt"))
+    assert cm.load_workshop_config()["user_mod_folder"] == "/user/mods"
+    assert len(recorder.warnings) == 1
+    assert not recorder.errors
+
+    clock.now += workshop_mixin._WORKSHOP_CONFIG_FALLBACK_GRACE_S + 0.1
+    assert cm.load_workshop_config()["user_mod_folder"] == "/user/mods"
+    assert len(recorder.errors) == 1
+
+    # On POSIX, EACCES with winerror=None is a real permission failure, not a Windows replace race.
+    monkeypatch.setattr(file_utils, "os", SimpleNamespace(name="posix"))
+    fallback = cm.load_workshop_config()
+    assert "user_mod_folder" not in fallback
+    assert fallback["default_workshop_folder"] == str(cm.workshop_dir)

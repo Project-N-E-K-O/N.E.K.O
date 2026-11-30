@@ -35,6 +35,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from .local_access import is_direct_loopback_request
 from .shared_state import get_templates
 from .visit_router.local_guard import require_visit_enabled
 
@@ -177,8 +178,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     *_CAT_RESOURCE_ASSET_PATHS,
     _PROJECT_ROOT / "static/css/theater_selector.css",
     _PROJECT_ROOT / "static/js/theater_selector.js",
-    _PROJECT_ROOT / "static/css/theater_settings.css",
-    _PROJECT_ROOT / "static/js/theater_settings.js",
+    _PROJECT_ROOT / "static/js/theater_market.js",
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/vrm/motion/player.js",
     *_TUTORIAL_RUNTIME_ASSET_PATHS,
@@ -284,6 +284,10 @@ def _render_model_manager(request: Request):
     templates = get_templates()
     return templates.TemplateResponse(request, "templates/model_manager.html", {
         "request": request,
+        # Enable the manual importer only where its API's direct-local policy
+        # applies. Both manager URLs share this context; remote managers retain
+        # their existing controls without exposing an unusable local importer.
+        "model_workshop_enabled": is_direct_loopback_request(request),
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
     })
@@ -306,16 +310,6 @@ async def get_theater(request: Request):
     """Render the single Numeric v2 story-selection page."""  # noqa: DOCSTRING_CJK
     templates = get_templates()
     return templates.TemplateResponse(request, "templates/theater.html", {
-        "request": request,
-        **_static_assets_ctx(),
-    })
-
-
-@router.get("/theater/settings", response_class=HTMLResponse)
-async def get_theater_settings(request: Request):
-    """Render the standalone theater settings page."""  # noqa: DOCSTRING_CJK
-    templates = get_templates()
-    return templates.TemplateResponse(request, "templates/theater_settings.html", {
         "request": request,
         **_static_assets_ctx(),
     })
@@ -595,6 +589,16 @@ async def get_card_maker_page(request: Request):
     return templates.TemplateResponse(request, "templates/card_maker.html", {
         "request": request,
         **_vrm_defaults_ctx(),
+        **_static_assets_ctx(),
+    })
+
+
+@router.get("/emote_maker", response_class=HTMLResponse)
+async def get_emote_maker_page(request: Request):
+    """Preset-based emote maker page."""
+    templates = get_templates()
+    return templates.TemplateResponse(request, "templates/emote_maker.html", {
+        "request": request,
         **_static_assets_ctx(),
     })
 

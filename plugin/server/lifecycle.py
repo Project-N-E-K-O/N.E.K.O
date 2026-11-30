@@ -17,6 +17,9 @@ from plugin.logging_config import get_logger
 from plugin.utils.time_utils import now_iso
 from plugin.server.application.install_source import StartupReconciler, get_install_source_manager
 from plugin.server.application.plugins import PluginLifecycleService, PluginRegistryService
+from plugin.server.application.plugins.capability_analysis_service import (
+    schedule_analysis_many,
+)
 from plugin.server.application.plugins.hot_reload_service import hot_reload_service
 from plugin.server.application.plugins.layout_migration import migrate_legacy_plugin_layout
 from plugin.server.application.plugins.operation_lock import (
@@ -495,6 +498,12 @@ class ServerLifecycleService:
             )
             return
 
+        # Queue capability analysis for every registered plugin in one thread
+        # hop before autostart begins.
+        with state.acquire_plugins_read_lock():
+            analysis_ids = list(state.plugins)
+        await asyncio.to_thread(schedule_analysis_many, analysis_ids)
+
         if not independent_ids and not ordered_ids:
             logger.warning("no autostart plugins discovered at startup; plugins may need manual start")
             return
@@ -553,7 +562,9 @@ class ServerLifecycleService:
         try:
             install_source_manager = get_install_source_manager()
             if install_source_manager is not None:
-                await StartupReconciler(install_source_manager).run()
+                await StartupReconciler(
+                    install_source_manager, prune_uninstalled_grants=True
+                ).run()
         except Exception as exc:
             logger.error(
                 "install-source reconciliation after layout migration failed: "
@@ -576,6 +587,23 @@ class ServerLifecycleService:
         # so it must be released after restart or every plugin startup returns 409.
         from plugin.server.application.plugins import lifecycle_service as _lifecycle_module
         _lifecycle_module._operations_shutting_down = False
+        from plugin.server.application.plugins import call_audit
+        call_audit.reopen()
+        # From here on every use is audited (last use / unused for 30 days).
+        from plugin.server.application.plugins.permission_usage import record_coverage_start, start_summary_saver
+        record_coverage_start()
+        # Keeps last uses past audit rotation and lost entries (usage_summary.json).
+        start_summary_saver()
+        # Load the master switch's host setting before anything asks for it;
+        # checks only ever read the cached value.
+        from plugin.server.infrastructure.permission_switch import switch_store
+        switch_store.load()
+        from plugin.core.capability_policy import startup_notices
+        for notice in startup_notices():
+            logger.warning("{}", notice)
+        # Keeps running plugins' ctx.permissions in step with the store.
+        from plugin.server.application.plugins.permission_push import permission_push_service
+        permission_push_service.start()
 
         try:
             emit_lifecycle_event({"type": "server_startup_begin", "plugin_id": "server", "time": now_iso()})
@@ -990,6 +1018,11 @@ class ServerLifecycleService:
             await hosts_stopped.wait()
             await plugin_router.stop()
 
+        async def _stop_permission_push():
+            from plugin.server.application.plugins.permission_push import permission_push_service
+
+            await permission_push_service.stop()
+
         async def _stop_hosts():
             try:
                 return await self._shutdown_hosts()
@@ -1002,6 +1035,7 @@ class ServerLifecycleService:
             "hosts": asyncio.create_task(_stop_hosts()),
             "bus_subscriptions": asyncio.create_task(_stop_bus()),
             "router": asyncio.create_task(_stop_router()),
+            "permission_push": asyncio.create_task(_stop_permission_push()),
         }
 
         results = await asyncio.gather(*parallel_tasks.values(), return_exceptions=True)
@@ -1014,6 +1048,24 @@ class ServerLifecycleService:
 
         # Phase 3: resource cleanup
         self._close_conversation_service()
+        # Hosts are stopped. The audit writer is a daemon thread: give it a
+        # bounded flush and never let it hold up shutdown.
+        try:
+            from plugin.server.application.plugins import call_audit
+
+            # Tagged with this run, so if it is still waiting for the lock
+            # after a restart has reopened the audit, it does nothing.
+            if not await asyncio.to_thread(call_audit.close, 1.0, call_audit.generation()):
+                logger.warning("plugin call audit flush did not finish before shutdown")
+        except Exception as exc:
+            logger.warning("plugin call audit flush failed: error_type={}", type(exc).__name__)
+        try:
+            from plugin.server.application.plugins.permission_usage import stop_summary_saver
+
+            # After the audit is closed, so what it could not write counts as lost.
+            await asyncio.wait_for(asyncio.to_thread(stop_summary_saver), timeout=2.0)
+        except Exception as exc:
+            logger.warning("permission usage summary save failed: error_type={}", type(exc).__name__)
         try:
             await asyncio.wait_for(asyncio.to_thread(state.close_plugin_resources), timeout=0.5)
         except asyncio.TimeoutError:

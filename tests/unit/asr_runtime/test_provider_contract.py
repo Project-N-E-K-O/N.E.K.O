@@ -1,9 +1,9 @@
-import asyncio
 import json
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 import pytest
+from main_logic.asr_client import AsrConfigRead
 from main_logic.asr_client.runtime import AsrStartResult, AsrStartStatus
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
 from main_logic.voice_turn.contracts import SpeechActivityEvent
@@ -22,6 +22,7 @@ from tests.support.asr_fakes import (
 from tests.unit.asr_runtime._scenarios import (
     _start_runtime_with_callback_candidates,
 )
+from tests.support.task_sets import wait_task_set_empty
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.unit_fast]
 
@@ -118,7 +119,8 @@ async def test_runtime_builds_primary_candidate_from_its_single_selection(
 
     await runtime._start_independent_asr_if_enabled("audio")
 
-    resolver.assert_called_once_with("gemini")
+    # The resolver decides on the read the slot decision was made on.
+    resolver.assert_called_once_with("gemini", asr_config=AsrConfigRead(config={}))
     assert builder.call_args.kwargs["selection"] is selection
     asr.connect.assert_awaited_once_with()
     assert runtime._asr_session is asr
@@ -320,11 +322,7 @@ async def test_restart_default_attempts_follow_single_attempt_policy(
     assert runtime._asr_lifecycle.provider_policy.connect_max_attempts == 1
 
     await runtime._restart_transport()
-    while runtime._asr_runtime._asr_close_tasks:
-        await asyncio.gather(
-            *tuple(runtime._asr_runtime._asr_close_tasks),
-            return_exceptions=True,
-        )
+    await wait_task_set_empty(runtime._asr_runtime._asr_close_tasks, return_exceptions=True)
 
     assert len(candidates) == 1
     candidates[0].connect.assert_awaited_once_with()
@@ -355,11 +353,7 @@ async def test_restart_default_attempts_follow_soniox_policy_ladder(
     assert runtime._asr_lifecycle.provider_policy.connect_max_attempts == 3
 
     await runtime._restart_transport()
-    while runtime._asr_runtime._asr_close_tasks:
-        await asyncio.gather(
-            *tuple(runtime._asr_runtime._asr_close_tasks),
-            return_exceptions=True,
-        )
+    await wait_task_set_empty(runtime._asr_runtime._asr_close_tasks, return_exceptions=True)
 
     assert len(candidates) == 3
     for candidate in candidates:
@@ -385,11 +379,7 @@ async def test_restart_explicit_attempt_override_beats_policy(monkeypatch) -> No
     )
 
     await runtime._restart_transport(max_attempts=1)
-    while runtime._asr_runtime._asr_close_tasks:
-        await asyncio.gather(
-            *tuple(runtime._asr_runtime._asr_close_tasks),
-            return_exceptions=True,
-        )
+    await wait_task_set_empty(runtime._asr_runtime._asr_close_tasks, return_exceptions=True)
 
     assert len(candidates) == 1
     candidates[0].connect.assert_awaited_once_with()
