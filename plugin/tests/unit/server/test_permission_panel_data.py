@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from plugin.core import capability_analysis
+from utils import language_utils
+from utils.language_utils import language_context
 from plugin.sdk.shared.permissions import catalog
 from plugin.server.application.plugins import call_audit, permission_panel, permission_service
 from plugin.server.application.plugins.permission_usage import UsageIndex
@@ -425,6 +427,12 @@ class Env:
             self.reports[pid] = report
 
 
+@pytest.fixture(autouse=True)
+def _no_language_override(monkeypatch):
+    # NEKO_LANGUAGE wins over the request's language in language_context.
+    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path, store):
     return Env(monkeypatch, tmp_path, store)
@@ -450,7 +458,8 @@ def test_panel_reconciles_declaration_and_scan(env):
     env.store.decide("weather", FS_READ, "granted", source=MARKET)
     env.store.decide("weather", MEMORY, "granted", condition="anytime", source=MARKET)
 
-    panel = permission_panel.plugin_panel("weather", index=env.index)
+    with language_context("en"):
+        panel = permission_panel.plugin_panel("weather", index=env.index)
 
     rows = {row["permission"]: row for row in panel["rows"]}
     assert rows[CONNECT]["reconcile"] == "matched"
@@ -460,7 +469,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     assert rows[CONNECT]["scan"] == {"files": 2, "sites": 2, "basis": "resolved_call", "possible_only": False}
     assert rows[FS_WRITE]["scan"]["possible_only"] is True
     assert rows[CONNECT]["declared"]["hosts"] == ["api.example.com"]
-    assert rows[FS_READ]["declared"]["reason"] == {"en": "import", "zh-CN": "导入"}
+    assert rows[FS_READ]["declared"]["reason"] == "import"
     assert rows[MEMORY]["condition"] == "anytime" and rows[MEMORY]["condition_basis"] == "plugin_reported"
     assert rows[PUSH]["enforced"] is False
     # Ordered by tier, then by catalogue order.
@@ -2717,3 +2726,122 @@ def test_a_gap_is_saved_before_the_rotation_goes_on(env, monkeypatch):
     rows = {row["permission"]: row for row in permission_panel.plugin_panel("weather", index=index)["rows"]}
     assert rows[CONNECT]["unused_30d"] is None
     assert index.last_use_since() == first._created
+
+
+# ---------------------------------------------------------------------------
+# Declared reasons in the display language
+# ---------------------------------------------------------------------------
+
+
+LOCALIZED_MANIFEST = """
+[plugin]
+id = "{pid}"
+version = "1.0"
+
+[permissions.require]
+"system.network:connect" = {{ reason = "download", hosts = ["api.example.com"] }}
+"system.fs:read" = {{ reason = {{ zh-CN = "导入", en = "import", ja = "インポート" }} }}
+
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = {{ reason = {{ zh-CN = "城市", en = "city" }}, background = true, background_reason = {{ zh-CN = "每日", en = "daily", ja = "毎日" }} }}
+"plugin_sdk.main_agent.messages:push" = {{ reason = {{ ja = "送信", ru = "отправка" }} }}
+"""
+
+
+
+
+def _declared(env, pid="localized"):
+    return {
+        row["permission"]: row["declared"]
+        for row in permission_panel.plugin_panel(pid, index=env.index)["rows"]
+        if row["declared"] is not None
+    }
+
+
+@pytest.mark.parametrize(
+    ("locale", "fs_read", "memory", "memory_background", "push"),
+    [
+        # Exact language.
+        ("ja", "インポート", "city", "毎日", "送信"),
+        ("zh-CN", "导入", "城市", "每日", "送信"),
+        # Same base language: zh-TW falls to zh-CN.
+        ("zh-TW", "导入", "城市", "每日", "送信"),
+        # Missing language: English, then the alphabetically first one.
+        ("ko", "import", "city", "daily", "送信"),
+        ("ru", "import", "city", "daily", "отправка"),
+    ],
+)
+def test_localized_reasons_resolve_for_the_display_language(
+    env, locale, fs_read, memory, memory_background, push
+):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+
+    with language_context(locale):
+        declared = _declared(env)
+
+    assert declared[FS_READ]["reason"] == fs_read
+    assert declared[MEMORY]["reason"] == memory
+    assert declared[MEMORY]["background_reason"] == memory_background
+    assert declared[PUSH]["reason"] == push
+    # A plain string is passed on unchanged in every language.
+    assert declared[CONNECT]["reason"] == "download"
+    assert declared[CONNECT]["background_reason"] is None
+    assert declared[MEMORY]["background"] is True and declared[CONNECT]["hosts"] == ["api.example.com"]
+
+
+def test_plain_string_reasons_are_unchanged(env):
+    env.plugin("weather")
+
+    with language_context("ja"):
+        declared = _declared(env, "weather")
+
+    assert declared[FS_READ]["reason"] == "import"
+    assert declared[MEMORY]["reason"] == "city"
+    assert declared[MEMORY]["background_reason"] == "daily"
+    assert declared[CONNECT]["reason"] == "download"
+
+
+def test_without_a_request_language_the_app_language_is_used(env, monkeypatch):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "zh-CN")
+
+    declared = _declared(env)
+
+    assert declared[FS_READ]["reason"] == "导入"
+    assert declared[MEMORY]["background_reason"] == "每日"
+
+
+def _app_language(monkeypatch, language):
+    """Set the app language without touching the per-request override."""
+    monkeypatch.setattr(language_utils, "_global_language_initialized", True)
+    monkeypatch.setattr(language_utils, "_global_language", language.split("-")[0])
+    monkeypatch.setattr(language_utils, "_global_language_full", language)
+
+
+async def _route_get(path: str, **params):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from plugin.server.routes import plugin_permissions as routes
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+        return await client.get(path, params=params)
+
+
+@pytest.mark.asyncio
+async def test_panel_route_resolves_reasons_for_the_locale_parameter(env, monkeypatch):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "en")
+
+    def reasons(response):
+        assert response.status_code == 200
+        rows = {row["permission"]: row["declared"] for row in response.json()["rows"]}
+        return rows[FS_READ]["reason"], rows[MEMORY]["background_reason"]
+
+    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel", locale="ja")) == ("インポート", "毎日")
+    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel", locale="zh-TW")) == ("导入", "每日")
+    # No parameter, or one that is not a supported language: the app language.
+    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel")) == ("import", "daily")
+    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel", locale="xx")) == ("import", "daily")

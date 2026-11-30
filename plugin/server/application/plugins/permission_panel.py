@@ -8,7 +8,8 @@ Read-only views assembled from three sources, each the authority for its part:
 
 Last use comes from the call audit (``permission_usage``). No user-facing text
 is produced here: the plugin manager names permissions by id in its own
-translations. Declared reasons are passed on as written by the plugin.
+translations. Declared reasons are the plugin's own words: a reason written
+as a table of languages is resolved to the one string for the display language.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from plugin.sdk.shared.permissions.catalog import (
 from plugin.sdk.shared.permissions.declarations import (
     PermissionDeclarations,
     parse_permission_declarations,
+    resolve_text,
 )
 from plugin.server.application.plugins.capability_analysis_service import (
     read_report,
@@ -401,19 +403,32 @@ def _anytime_allowed(manifest_status: str, declarations, permission: str) -> boo
     return item is not None and (item.level == "require" or bool(item.background))
 
 
+def _display_locale() -> str:
+    """The language reasons are shown in: the request's language when the
+    route set one (``language_context``), else the app language."""
+    try:
+        from utils.language_utils import get_global_language_full
+
+        return str(get_global_language_full() or "en")
+    except Exception:
+        return "en"
+
+
 def _declaration(inputs: _PluginInputs, permission: str) -> dict | None:
-    """What the manifest declares, as written: ``background`` is the
-    manifest's own key, so it is false for a required permission, which
-    covers background use anyway (the row's ``anytime_allowed`` says what
-    may be chosen)."""
+    """What the manifest declares: ``background`` is the manifest's own key,
+    so it is false for a required permission, which covers background use
+    anyway (the row's ``anytime_allowed`` says what may be chosen). Reasons
+    are one string each; a per-language table is resolved for the display
+    language (``resolve_text`` picks the fallback when it is missing)."""
     item = inputs.declarations.items.get(permission)
     if item is None:
         return None
+    locale = _display_locale()
     return {
         "level": item.level,
-        "reason": item.reason,
+        "reason": resolve_text(item.reason, locale),
         "background": item.background,
-        "background_reason": item.background_reason,
+        "background_reason": resolve_text(item.background_reason, locale),
         "hosts": list(item.hosts),
     }
 
