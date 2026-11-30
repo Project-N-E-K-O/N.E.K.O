@@ -170,6 +170,10 @@ KEEP_CASES = [
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
     (
+        "english_activity_then_genre_preference",
+        "Roleplay as a cat is fun. Role-playing games are Alex's favorite genre.",
+    ),
+    (
         "english_activity_coordinated_possessive",
         "Roleplaying as a cat is Alex and Sam's favorite game.",
     ),
