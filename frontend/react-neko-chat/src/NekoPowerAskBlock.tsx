@@ -62,8 +62,14 @@ export interface AskQuestion {
   id: string;
   header?: string;
   text: string;
-  options: Array<{ label: string; description: string }>;
+  options: Array<{ label: string; description: string; role?: string }>;
   multi: boolean;
+}
+
+function isPlanReviseOption(option: { role?: string }, index: number, total: number): boolean {
+  if (option.role === 'revise') return true;
+  if (option.role === 'approve') return false;
+  return total > 1 && index === total - 1;
 }
 
 /** The language the page is shown in, by its code (`zh-CN`, `en`, ...); '' where it cannot be read. */
@@ -98,9 +104,14 @@ export function askView(question: Record<string, unknown>) {
     if (!item || typeof item !== 'object') return [];
     const asked = item as Record<string, unknown>;
     const offered = (Array.isArray(asked.options) ? asked.options : [])
-      .map(option => (option && typeof option === 'object'
-        ? { label: text((option as Record<string, unknown>).label), description: text((option as Record<string, unknown>).description) }
-        : { label: text(String(option ?? '')), description: '' }))
+      .map(option => {
+        if (option && typeof option === 'object') {
+          const obj = option as Record<string, unknown>;
+          const role = text(obj.role);
+          return { label: text(obj.label), description: text(obj.description), ...(role ? { role } : {}) };
+        }
+        return { label: text(String(option ?? '')), description: '' };
+      })
       .filter(option => option.label);
     const header = text(asked.header);
     return [{ id: String(index), ...(header ? { header } : {}), text: text(asked.question), options: offered, multi: asked.multi_select === true }];
@@ -143,6 +154,7 @@ export function askView(question: Record<string, unknown>) {
     // Whether all of what it would do has to be opened before a wider approval (or any approval for cron_schedule) is offered.
     needsWhole: shape === 'permission' && (requireWholeBeforeApprove || lineCut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.includes('\n')))),
     requireWholeBeforeApprove,
+    planApproval: question.plan_approval === true,
     planText: text(question.plan_text),
     planPath: text(question.plan_path),
     planSummary: text(question.plan_summary),
@@ -202,8 +214,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
     return () => clearTimeout(timer);
   }, [settle]);
 
-  const planBlocked = open && Boolean(view.planText) && !planOpen;
-  const held = !interactive || block.state !== 'pending' || settling || planBlocked;
+  const isPlanApproval = view.planApproval || Boolean(view.planText);
+  const planBlocked = open && isPlanApproval && (!view.planText || !planOpen);
+  const held = !interactive || block.state !== 'pending' || settling;
   const displayQuestionText = (item: AskQuestion) => {
     const trimmedPlan = view.planText.trim();
     if (trimmedPlan) {
@@ -217,17 +230,17 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
     return item.text;
   };
   const somePicked = Object.values(picked).some(labels => labels.length);
-  const give = (given: Record<string, unknown>) => {
-    if (held) return;
+  const give = (given: Record<string, unknown>, allowWhenPlanBlocked = false) => {
+    if (held || (planBlocked && !allowWhenPlanBlocked)) return;
     onAction?.(message, {
       id: 'answer', label: 'answer', action: 'nekopower_ask_answer',
       payload: { taskId: block.taskId, questionId: block.questionId, ...given },
     });
   };
-  const pick = (item: AskQuestion, label: string) => {
-    if (held) return;
+  const pick = (item: AskQuestion, label: string, allowWhenPlanBlocked = false) => {
+    if (held || (planBlocked && !allowWhenPlanBlocked)) return;
     if (view.quick) {
-      give({ selected: { [item.id]: [label] }, text: reply });
+      give({ selected: { [item.id]: [label] }, text: planBlocked ? '' : reply }, allowWhenPlanBlocked);
       return;
     }
     const had = picked[item.id] ?? [];
@@ -236,7 +249,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   };
   const sendWords = () => {
     // Words alone are no answer to a request for approval: they would be read as a refusal.
-    if (held || view.shape === 'permission' || (!reply.trim() && !somePicked)) return;
+    if (held || planBlocked || view.shape === 'permission' || (!reply.trim() && !somePicked)) return;
     give(somePicked ? { selected: picked, text: reply } : { text: reply });
   };
   const compact = presentation === 'bubble';
@@ -278,12 +291,14 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
             <p className="nekopower-ask-line">{view.questions.length > 1 ? `${index + 1}. ${shownText}` : shownText}</p>
             {item.options.length && open ? (
               <div className="nekopower-ask-options" role="group" aria-label={shownText}>
-                {item.options.map(option => {
+                {item.options.map((option, optionIndex) => {
                   const on = (picked[item.id] ?? []).includes(option.label);
+                  const isRevise = isPlanReviseOption(option, optionIndex, item.options.length);
+                  const optionDisabled = held || (planBlocked && !isRevise);
                   return (
                     <button key={option.label} type="button" className={`nekopower-ask-option${on ? ' is-on' : ''}`}
-                      aria-pressed={view.quick ? undefined : on} disabled={held} data-option={option.label}
-                      {...hit(`option:${item.id}:${option.label}`)} onClick={() => pick(item, option.label)}>
+                      aria-pressed={view.quick ? undefined : on} disabled={optionDisabled} data-option={option.label}
+                      {...hit(`option:${item.id}:${option.label}`)} onClick={() => pick(item, option.label, isRevise)}>
                       <b>{option.label}</b>
                       {option.description && !compact ? <span>{option.description}</span> : null}
                     </button>
@@ -362,7 +377,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
 
       {open && !(view.shape === 'permission' && block.noNote) ? (
         <form className="nekopower-ask-say" onSubmit={event => { event.preventDefault(); if (!composing.current) sendWords(); }}>
-          <input type="text" value={reply} placeholder={placeholder} aria-label={placeholder} disabled={!interactive || block.state !== 'pending'}
+          <input type="text" value={reply} placeholder={placeholder} aria-label={placeholder} disabled={!interactive || block.state !== 'pending' || planBlocked}
             data-ask-input="true" {...hit('input')}
             onChange={event => setReply(event.target.value)}
             onCompositionStart={() => { composing.current = true; }}
@@ -377,7 +392,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
               if (event.key === 'Enter' && (view.shape === 'permission' || picksWord)) event.preventDefault();
             }} />
           {view.shape !== 'permission' ? (
-            <button type="submit" className="nekopower-ask-button is-solid" disabled={held || (!reply.trim() && !somePicked)} data-ask-send="true" {...hit('send')}>
+            <button type="submit" className="nekopower-ask-button is-solid" disabled={held || planBlocked || (!reply.trim() && !somePicked)} data-ask-send="true" {...hit('send')}>
               {i18n('agent.ask.send', 'Send')}
             </button>
           ) : null}

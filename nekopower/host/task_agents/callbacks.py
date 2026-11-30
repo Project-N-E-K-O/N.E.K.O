@@ -851,14 +851,17 @@ class CallbacksMixin:
                     {
                         "label": texts["approve_keep_label"],
                         "description": texts["approve_keep_desc"],
+                        "role": "approve",
                     },
                     {
                         "label": texts["approve_clear_label"],
                         "description": texts["approve_clear_desc"],
+                        "role": "approve",
                     },
                     {
                         "label": texts["revise_label"],
                         "description": texts["revise_desc"],
+                        "role": "revise",
                     },
                 ],
             }

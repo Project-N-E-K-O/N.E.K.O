@@ -1539,7 +1539,18 @@ class MessagingMixin:
             spec_lines.append(f'job: {target_job_id} ("{existing.name}")')
 
         detail = {"tool": "cron", "title": summary, "command": "\n".join(spec_lines)}
-        ruling_key = (op, target_job_id, tuple(sorted(changes.items())))
+        existing_fp = (
+            (
+                existing.prompt,
+                existing.schedule,
+                existing.recurring,
+                existing.project,
+                existing.delivery,
+            )
+            if op == "update" and existing is not None
+            else None
+        )
+        ruling_key = (op, target_job_id, existing_fp, tuple(sorted(changes.items())))
         ruled = self._cron_rulings.pop(caller.id, None) if not ahead else None
         if ruled is not None and ruled[0] == ruling_key and asyncio.get_running_loop().time() <= ruled[2]:
             decision = ruled[1]

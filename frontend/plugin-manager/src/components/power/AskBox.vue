@@ -7,9 +7,10 @@
         <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item)}` : questionText(item) }}</p>
         <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item)">
           <button
-            v-for="option in item.options" :key="option.label" type="button" class="option"
+            v-for="(option, optionIndex) in item.options" :key="option.label" type="button" class="option"
             :class="{ on: isPicked(item, option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.label)"
-            :disabled="held" :data-option="option.label" @click="pick(item, option.label)"
+            :disabled="held || isPlanOptionBlocked(option, optionIndex, item.options.length)" :data-option="option.label"
+            @click="pick(item, option.label, isPlanReviseOption(option, optionIndex, item.options.length))"
           >
             <span class="label">{{ option.label }}</span>
             <span v-if="option.description" class="about">{{ option.description }}</span>
@@ -68,10 +69,10 @@
       </div>
       <div class="say">
         <el-input
-          v-model="reply" :placeholder="t(shape === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder')"
+          v-model="reply" :disabled="planBlocked" :placeholder="t(shape === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder')"
           data-testid="familiar-reply" @keydown="enterKey.down" @keyup.enter="enterKey.up(send)"
         />
-        <el-button type="primary" :loading="busy === 'answer'" :disabled="!ready || held" data-testid="familiar-answer" @click="send">
+        <el-button type="primary" :loading="busy === 'answer'" :disabled="!ready || held || planBlocked" data-testid="familiar-answer" @click="send">
           {{ t('power.space.familiars.answer') }}
         </el-button>
       </div>
@@ -121,8 +122,18 @@ const planOpen = ref(true)
 const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
 const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
 const planSummary = computed(() => (typeof props.ask.plan_summary === 'string' ? props.ask.plan_summary.trim() : ''))
-const planBlocked = computed(() => Boolean(planText.value) && !planOpen.value)
-const held = computed(() => props.busy !== '' || settling.value || planBlocked.value)
+const isPlanApproval = computed(() => props.ask.plan_approval === true || Boolean(planText.value))
+const planBlocked = computed(() => isPlanApproval.value && (!planText.value || !planOpen.value))
+const held = computed(() => props.busy !== '' || settling.value)
+
+function isPlanReviseOption(option: { role?: string }, index: number, total: number): boolean {
+  if (option.role === 'revise') return true
+  if (option.role === 'approve') return false
+  return total > 1 && index === total - 1
+}
+function isPlanOptionBlocked(option: { role?: string }, index: number, total: number): boolean {
+  return planBlocked.value && !isPlanReviseOption(option, index, total)
+}
 const copied = ref(false)
 const copiedPlan = ref(false)
 const wholeText = ref<HTMLElement | null>(null)
@@ -167,10 +178,10 @@ const somePicked = computed(() => Object.values(picked.value).some(labels => lab
 const ready = computed(() => Boolean(reply.value.trim()) || (shape.value === 'questions' && somePicked.value))
 
 const isPicked = (item: AskQuestion, label: string) => (picked.value[item.id] ?? []).includes(label)
-function pick(item: AskQuestion, label: string) {
-  if (held.value) return
+function pick(item: AskQuestion, label: string, allowWhenPlanBlocked = false) {
+  if (held.value || (planBlocked.value && !allowWhenPlanBlocked)) return
   if (quick.value) {
-    emit('answer', { selected: { [item.id]: [label] }, text: reply.value })
+    emit('answer', { selected: { [item.id]: [label] }, text: planBlocked.value ? '' : reply.value })
     return
   }
   const had = picked.value[item.id] ?? []
@@ -190,7 +201,7 @@ function confirm(yes: boolean) {
 const enterKey = useEnterKey()
 function send() {
   // Enter sends no more than the button would: nothing while an answer is on its way.
-  if (held.value || !ready.value) return
+  if (held.value || planBlocked.value || !ready.value) return
   if (shape.value === 'questions' && somePicked.value) emit('answer', { selected: picked.value, text: reply.value })
   else emit('answer', { text: reply.value })
 }

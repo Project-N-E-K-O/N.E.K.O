@@ -718,10 +718,15 @@ class Board:
         def _classify_tree_kinds() -> dict[str, str]:
             kinds: dict[str, str] = {}
             for tid, raw_path in tree_paths.items():
+                path = Path(raw_path)
                 try:
-                    kinds[tid] = "copy" if _copy_trees.read_copy_meta(Path(raw_path)) is not None else "git"
-                except OSError:
-                    kinds[tid] = "git"
+                    is_copy = (
+                        _copy_trees.copy_meta_dir(path).exists()
+                        or _copy_trees.read_copy_meta(path, strict=True) is not None
+                    )
+                    kinds[tid] = "copy" if is_copy else "git"
+                except (OSError, ValueError):
+                    kinds[tid] = "copy"
             return kinds
 
         tree_kinds = await asyncio.to_thread(_classify_tree_kinds) if tree_paths else {}

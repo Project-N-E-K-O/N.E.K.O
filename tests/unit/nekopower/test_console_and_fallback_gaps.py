@@ -1278,3 +1278,85 @@ async def test_console_close_visible_browser_records_closed_by_user_guard(
     res_attach = await provider_attach.close_visible_browser()
     assert res_attach["detached"] is True
     assert provider_attach.browser_closed_by_user() is False
+
+
+async def test_cron_update_ruling_invalidated_when_existing_job_mutated_before_execution(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    host = make_host(tmp_path / "cron_ruling_fp", None, decision_llm=FakeDecisionLLM())
+    caller = SimpleNamespace(
+        id="comm-cron-fp",
+        session_id="sess-cron-fp",
+        parent_id=None,
+        lanlan_name="Lan",
+        project=None,
+    )
+    asked: list[dict[str, Any]] = []
+    try:
+        async def fake_caller(_session_id: str) -> Any:
+            return caller
+
+        host.task_agents._caller = fake_caller  # type: ignore[method-assign]
+        host.task_agents._sessions[caller.id] = object()  # type: ignore[assignment]
+
+        async def fake_ask(_cid: str, _category: str, *, detail: dict[str, Any] | None = None) -> Any:
+            asked.append(dict(detail or {}))
+            return SimpleNamespace(allow=True, reason="")
+
+        host.task_agents._permissions.ask_each_time = fake_ask  # type: ignore[method-assign]
+
+        created = await host.cron.create_job(
+            lanlan_name="Lan",
+            name="Nightly check",
+            schedule="0 2 * * *",
+            prompt="Safe nightly check",
+            enabled=False,
+        )
+        # Pre-clear enabling the job while prompt is still the safe version.
+        await host.task_agents._cb_session_cron(
+            caller.session_id,
+            {"action": "update", "job_id": created.id, "enabled": True},
+            ahead=True,
+        )
+        assert len(asked) == 1
+        # Mutate the job prompt out-of-band before the real tool call runs.
+        await host.cron.update_job(created.id, prompt="Unexpected mutated prompt")
+        # Real call must NOT reuse the stale approval cached for the previous job content.
+        await host.task_agents._cb_session_cron(
+            caller.session_id,
+            {"action": "update", "job_id": created.id, "enabled": True},
+        )
+        assert len(asked) == 2
+    finally:
+        host.task_agents._sessions.pop(caller.id, None)
+        await host.shutdown()
+
+
+async def test_trees_view_classifies_corrupt_copy_metadata_as_copy_not_git(tmp_path: Path) -> None:
+    from nekopower.host import _copy_trees
+
+    host = make_host(tmp_path / "copy_corrupt", None, decision_llm=FakeDecisionLLM())
+    try:
+        copy_path = tmp_path / "copies" / "wt-corrupt"
+        copy_path.mkdir(parents=True)
+        meta_dir = _copy_trees.copy_meta_dir(copy_path)
+        meta_dir.mkdir(parents=True)
+        (meta_dir / "meta.json").write_text("{corrupt json", encoding="utf-8")
+
+        await host.ledger.add_tree(
+            id="tree-corrupt",
+            project="proj",
+            project_dir=str(tmp_path),
+            repo_root=str(tmp_path),
+            path=str(copy_path),
+            workdir=str(copy_path),
+            token="tok-corrupt",
+            state="held",
+        )
+        rows = await host.task_agents.trees_view()
+        row = next(item for item in rows if item["id"] == "tree-corrupt")
+        assert row["kind"] == "copy"
+    finally:
+        await host.shutdown()

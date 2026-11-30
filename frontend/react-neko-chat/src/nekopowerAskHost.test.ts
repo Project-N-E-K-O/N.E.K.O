@@ -1274,6 +1274,30 @@ describe('the cards of the chat window', () => {
     press(box.querySelector('[data-ask-plan="toggle"]'));
     expect(pre.style.display).toBe('block');
     expect(approveBtn.disabled).toBe(false);
+
+    // Missing plan_text on plan_approval disables approve and text input while keeping revise answerable.
+    const emptyBox = asks.render({
+      taskId: 'c-plan-empty',
+      question: {
+        kind: 'questions',
+        id: 'q-plan-empty-hud',
+        plan_approval: true,
+        plan_path: 'plans/empty.md',
+        plan_text: '',
+        questions: [{
+          id: '0',
+          question: 'Empty plan?',
+          options: [
+            { label: 'Approve', description: 'Proceed', role: 'approve' },
+            { label: 'Revise', description: 'Change plan', role: 'revise' },
+          ],
+        }],
+      },
+    });
+    document.body.append(emptyBox);
+    expect((emptyBox.querySelector('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((emptyBox.querySelector('.task-ask-input') as HTMLInputElement).disabled).toBe(true);
+    expect((emptyBox.querySelector('[data-option="Revise"]') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('requires full cron_schedule payload to stay open in HUD before offering once approval', () => {

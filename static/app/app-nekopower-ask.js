@@ -76,6 +76,12 @@
 
     function text(value) { return typeof value === 'string' ? value.trim() : ''; }
 
+    function isPlanReviseOption(option, index, total) {
+        if (option && option.role === 'revise') return true;
+        if (option && option.role === 'approve') return false;
+        return total > 1 && index === total - 1;
+    }
+
     /** The questions of an `ask_user_question` call, each named by where it stands among them. */
     function questionsOf(question) {
         var list = Array.isArray(question && question.questions) ? question.questions : [];
@@ -84,8 +90,8 @@
             if (!item || typeof item !== 'object') return;
             var options = (Array.isArray(item.options) ? item.options : []).map(function (option) {
                 return option && typeof option === 'object'
-                    ? { label: text(option.label), description: text(option.description) }
-                    : { label: text(String(option == null ? '' : option)), description: '' };
+                    ? { label: text(option.label), description: text(option.description), role: text(option.role) }
+                    : { label: text(String(option == null ? '' : option)), description: '', role: '' };
             }).filter(function (option) { return option.label; });
             made.push({ id: String(index), header: text(item.header), text: text(item.question), options: options, multi: item.multi_select === true });
         });
@@ -151,6 +157,7 @@
             needsWhole: shape === 'permission'
                 && (requireWholeBeforeApprove || cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
             requireWholeBeforeApprove: requireWholeBeforeApprove,
+            planApproval: asked.plan_approval === true,
             planText: text(asked.plan_text),
             planPath: text(asked.plan_path),
             planSummary: text(asked.plan_summary),
@@ -329,18 +336,23 @@
         var unknown = false;
         var settling = Boolean(options.settle);
         var wholeOpen = Boolean(shown.requireWholeBeforeApprove && shown.whole);
-        // Keep full plan text visible by default before approval; collapsing disables approval buttons.
+        // Keep full plan text visible by default before approval; missing or collapsed plan disables approval buttons.
+        var isPlanApproval = Boolean(shown.planApproval || shown.planText);
         var planOpen = true;
         var picked = {};
         var buttons = [];
         var wide = [];
 
+        function planBlockedNow() {
+            return Boolean(isPlanApproval && (!shown.planText || !planOpen));
+        }
+
         function refresh() {
-            var planBlocked = Boolean(shown.planText) && !planOpen;
+            var planBlocked = planBlockedNow();
             var wholeBlocked = Boolean(shown.requireWholeBeforeApprove && !shown.whole)
                 || Boolean(shown.needsWhole && !wholeOpen);
             buttons.forEach(function (button) {
-                button.disabled = busy || done || settling || unknown || planBlocked;
+                button.disabled = busy || done || settling || unknown || (planBlocked && button._planGated !== false);
                 button.style.opacity = button.disabled ? '0.55' : '1';
                 button.style.cursor = button.disabled ? 'default' : 'pointer';
             });
@@ -360,8 +372,8 @@
             buttons.push(node);
             return node;
         }
-        async function give(given) {
-            if (busy || done || settling || unknown) return;
+        async function give(given, allowWhenPlanBlocked) {
+            if (busy || done || settling || unknown || (planBlockedNow() && !allowWhenPlanBlocked)) return;
             busy = true;
             status.textContent = '';
             refresh();
@@ -415,12 +427,13 @@
                 box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + qText : qText));
                 if (!item.options.length) return;
                 var row = el('div', ROW);
-                item.options.forEach(function (option) {
+                item.options.forEach(function (option, optionIndex) {
+                    var isRevise = isPlanReviseOption(option, optionIndex, item.options.length);
                     var node = button(option.label, null, function () {
                         if (shown.quick) {
                             var selected = {};
                             selected[item.id] = [option.label];
-                            give({ selected: selected, text: input ? input.value : '' });
+                            give({ selected: selected, text: planBlockedNow() ? '' : (input ? input.value : '') }, isRevise);
                             return;
                         }
                         var had = picked[item.id] || [];
@@ -434,6 +447,7 @@
                             each.style.fontWeight = on ? '600' : '';
                         });
                     });
+                    node._planGated = !isRevise;
                     node.dataset.option = option.label;
                     if (option.description) node.title = option.label + ' — ' + option.description;
                     row.appendChild(node);

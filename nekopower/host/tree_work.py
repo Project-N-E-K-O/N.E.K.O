@@ -2558,10 +2558,17 @@ class TreeWork:
             def _classify() -> dict[str, str]:
                 found: dict[str, str] = {}
                 for tid, raw_path in unresolved.items():
+                    path = Path(raw_path)
                     try:
-                        found[tid] = "copy" if _copy_trees.read_copy_meta(Path(raw_path)) is not None else "git"
-                    except OSError:
-                        found[tid] = "git"
+                        is_copy = (
+                            _copy_trees.copy_meta_dir(path).exists()
+                            or _copy_trees.read_copy_meta(path, strict=True) is not None
+                        )
+                        found[tid] = "copy" if is_copy else "git"
+                    except (OSError, ValueError):
+                        # Fail closed to "copy" on unreadable/corrupt metadata so git-only
+                        # branch/PR delivery actions are never exposed for broken copy trees.
+                        found[tid] = "copy"
                 return found
 
             known_kinds.update(await asyncio.to_thread(_classify))

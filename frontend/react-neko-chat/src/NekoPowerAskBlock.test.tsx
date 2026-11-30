@@ -516,6 +516,35 @@ describe('the question above the composer of the compact chat', () => {
     fireEvent.click(answered.at('[data-ask-plan="toggle"]'));
     expect(answered.at('[data-ask-plan-text]').textContent).toContain('Split module');
     answered.unmount();
+
+    // Missing plan_text on plan_approval blocks approval & free-text send while keeping revise answerable.
+    const missingPlan = show(
+      ask({
+        kind: 'questions',
+        id: 'q-plan-empty',
+        plan_approval: true,
+        plan_path: 'plans/missing.md',
+        plan_summary: 'Approve missing plan?',
+        plan_text: '',
+        questions: [{
+          id: '0',
+          question: 'Approve missing plan?',
+          options: [
+            { label: 'Approve', description: 'Run plan', role: 'approve' },
+            { label: 'Revise', description: 'Ask for changes', role: 'revise' },
+          ],
+        }],
+      }),
+      'card',
+    );
+    expect((missingPlan.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((missingPlan.at('[data-ask-input]') as HTMLInputElement).disabled).toBe(true);
+    const reviseBtn = missingPlan.at('[data-option="Revise"]') as HTMLButtonElement;
+    expect(reviseBtn.disabled).toBe(false);
+    fireEvent.click(reviseBtn);
+    expect(missingPlan.given).toHaveLength(1);
+    expect(missingPlan.given[0]?.selected).toEqual({ '0': ['Revise'] });
+    missingPlan.unmount();
   });
 
   it('requires full cron_schedule payload to stay open before offering once approval in card and bubble modes', () => {
