@@ -1330,7 +1330,8 @@ class CapabilityGateway:
                     # Not known whose it is (its binding does not hold, or the workbench did not say).
                     return _text(
                         f"{name} belongs to the plugin {hidden.plugin_id}, which is in development, and it cannot be "
-                        "told now which project it belongs to: it is not used meanwhile.",
+                        "told now which project it belongs to (the workbench did not answer, or its binding no longer holds): "
+                        "it is not used meanwhile.",
                         error=True,
                     )
                 return _text(
@@ -2251,7 +2252,8 @@ class CapabilityGateway:
             )
             return _text(
                 f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development, and it "
-                "cannot be told now which project it belongs to; it was not called. Try again in a while.",
+                "cannot be told now which project it belongs to (the workbench did not answer, or its binding no longer "
+                "holds); it was not called.",
                 error=True,
             )
         await self._ledger.append_event(
