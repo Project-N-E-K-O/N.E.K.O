@@ -9,7 +9,9 @@ both init callbacks then miss the bundle and export the fallback ``t()``
 keys for the rest of the session.
 
 These tests run the whole bootstrap in a node vm with the vendored i18next,
-a fake HTTP backend and a fake clock.
+a fake HTTP backend and a fake clock.  Each checkpoint reports what
+``window.t('probe')`` returns, how many backend reads happened and how many
+``localechange`` events were dispatched so far.
 """
 
 import json
@@ -29,7 +31,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = __ROOT__;
-const backendDelay = __DELAY__;
+const scenario = __SCENARIO__;
 
 let now = 0;
 let seq = 0;
@@ -44,8 +46,7 @@ const clearTimeoutF = (id) => {
   if (i >= 0) timers.splice(i, 1);
 };
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
-async function advance(ms) {
-  const end = now + ms;
+async function advanceTo(end) {
   for (;;) {
     await flush();
     timers.sort((a, b) => a.at - b.at || a.id - b.id);
@@ -60,14 +61,15 @@ async function advance(ms) {
 }
 
 const errors = [];
-const warns = [];
 const backendReads = [];
+const localeChanges = [];
+const unhandled = [];
+process.on('unhandledRejection', (reason) => { unhandled.push(String(reason && reason.message || reason)); });
 const listeners = {};
 const elementStub = () => ({ setAttribute() {}, appendChild() {}, style: {}, classList: { add() {}, remove() {}, contains: () => false } });
 const sandbox = {
   console: {
-    log() {}, info() {}, debug() {},
-    warn: (...a) => warns.push(a.map(String).join(' ')),
+    log() {}, info() {}, debug() {}, warn() {},
     error: (...a) => errors.push(a.map(String).join(' ')),
   },
   setTimeout: setTimeoutF,
@@ -78,16 +80,21 @@ const sandbox = {
   AbortSignal: { timeout: () => new AbortController().signal },
   navigator: { language: 'zh-CN', languages: ['zh-CN'] },
   location: { search: '', pathname: '/', href: 'http://127.0.0.1/' },
-  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  localStorage: {
+    getItem: () => null,
+    setItem() { if (scenario.storageThrows) throw new Error('storage disabled'); },
+    removeItem() {},
+  },
   sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
-  fetch: async (url) => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ success: true, ui_language: 'zh-CN', i18n_language: 'zh-CN', steam_language: null }),
-    text: async () => '{}',
-    url: String(url),
-  }),
+  fetch: async (url) => {
+    const target = String(url);
+    const locale = /\/static\/locales\/([^.]+)\.json/.exec(target);
+    const body = locale
+      ? { probe: 'manual-' + locale[1] }
+      : { success: true, i18n_language: 'zh-CN' };
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body), url: target };
+  },
   document: {
     readyState: 'complete',
     documentElement: { lang: '' },
@@ -106,7 +113,11 @@ const sandbox = {
   Element: class {},
   Node: class {},
   MutationObserver: class { observe() {} disconnect() {} },
-  dispatchEvent: (event) => { (listeners[event.type] || []).forEach((fn) => fn(event)); return true; },
+  dispatchEvent: (event) => {
+    if (event.type === 'localechange') localeChanges.push(now);
+    (listeners[event.type] || []).forEach((fn) => fn(event));
+    return true;
+  },
 };
 sandbox.window = sandbox;
 sandbox.self = sandbox;
@@ -114,7 +125,7 @@ sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 
 vm.runInContext(fs.readFileSync(path.join(root, 'static/libs/i18next.min.js'), 'utf8'), sandbox);
-sandbox.__backend = { delay: backendDelay, reads: backendReads };
+sandbox.__backend = { delay: scenario.backendDelay || 0, reads: backendReads };
 vm.runInContext(`
   class FakeHttpBackend {
     constructor() { this.type = 'backend'; }
@@ -125,23 +136,36 @@ vm.runInContext(`
     }
   }
   FakeHttpBackend.type = 'backend';
-  var i18nextHttpBackend = FakeHttpBackend;
+  __backend.cls = FakeHttpBackend;
 `, sandbox);
+if (scenario.backendVanishes) {
+  // Present when the dependency check looks, gone by the time initI18next
+  // checks again: drives initI18next into its manual-loading branch.
+  let looks = 0;
+  Object.defineProperty(sandbox, 'i18nextHttpBackend', {
+    configurable: true,
+    get: () => (looks++ === 0 ? sandbox.__backend.cls : undefined),
+  });
+} else {
+  sandbox.i18nextHttpBackend = sandbox.__backend.cls;
+}
 vm.runInContext(fs.readFileSync(path.join(root, 'static/i18n-i18next.js'), 'utf8'), sandbox);
 
 (async () => {
-  const snapshot = () => ({
-    t: typeof sandbox.t === 'function' ? sandbox.t('probe') : typeof sandbox.t,
-    reads: backendReads.length,
-  });
-  const at10500 = (await advance(10_500), snapshot());
-  const end = (await advance(20_000), snapshot());
-  process.stdout.write(JSON.stringify({
-    at10500,
-    end,
-    hasBundle: sandbox.i18next.hasResourceBundle('zh-CN', 'translation'),
-    i18nErrors: errors.filter((e) => e.includes('[i18n]')),
-  }));
+  const report = { checkpoints: {} };
+  for (const at of scenario.checkpoints) {
+    await advanceTo(at);
+    report.checkpoints[at] = {
+      t: typeof sandbox.t === 'function' ? sandbox.t('probe') : typeof sandbox.t,
+      reads: backendReads.length,
+      localeChanges: localeChanges.length,
+    };
+  }
+  report.hasBundle = typeof sandbox.i18next.hasResourceBundle === 'function'
+    && sandbox.i18next.hasResourceBundle('zh-CN', 'translation');
+  report.i18nErrors = errors.filter((e) => e.includes('[i18n]')).map((e) => e.split(':')[0]);
+  report.unhandled = unhandled;
+  process.stdout.write(JSON.stringify(report));
 })().catch((error) => {
   console.error(error && error.stack ? error.stack : error);
   process.exitCode = 1;
@@ -157,9 +181,9 @@ def node_path():
     return executable
 
 
-def _run(node_path, backend_delay_ms):
+def _run(node_path, **scenario):
     script = HARNESS.replace("__ROOT__", json.dumps(str(PROJECT_ROOT)))
-    script = script.replace("__DELAY__", str(int(backend_delay_ms)))
+    script = script.replace("__SCENARIO__", json.dumps(scenario))
     result = run_node_script(
         node_path,
         script,
@@ -173,21 +197,49 @@ def _run(node_path, backend_delay_ms):
     return json.loads(result.stdout)
 
 
+def _at(report, ms):
+    return report["checkpoints"][str(ms)]
+
+
 @pytest.mark.unit
 def test_slow_first_init_is_not_initialized_twice(node_path):
-    report = _run(node_path, 12_000)
-    # At 10.5s the safety net only hands out a temporary fallback t().
-    assert report["at10500"] == {"t": "probe", "reads": 1}
-    # The first initialization then completes and replaces it.
-    assert report["end"] == {"t": "translated-zh-CN", "reads": 1}
+    report = _run(node_path, backendDelay=12_000, checkpoints=[10_500, 30_000])
+    # At 10.5s the safety net only hands out a temporary fallback t(), and
+    # does not announce it: waiters treat the first localechange as final.
+    assert _at(report, 10_500) == {"t": "probe", "reads": 1, "localeChanges": 0}
+    # The first initialization then completes, replaces it and announces once.
+    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1}
     assert report["hasBundle"] is True
     assert report["i18nErrors"] == []
+    assert report["unhandled"] == []
 
 
 @pytest.mark.unit
 def test_fast_init_is_untouched_by_the_safety_net(node_path):
-    report = _run(node_path, 300)
-    assert report["at10500"] == {"t": "translated-zh-CN", "reads": 1}
-    assert report["end"] == {"t": "translated-zh-CN", "reads": 1}
-    assert report["hasBundle"] is True
+    report = _run(node_path, backendDelay=300, checkpoints=[1_000, 30_000])
+    assert _at(report, 1_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1}
+    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1}
     assert report["i18nErrors"] == []
+
+
+@pytest.mark.unit
+def test_missing_backend_falls_through_to_manual_loading(node_path):
+    # The backend is there for the dependency check but gone when initI18next
+    # looks again, so initI18next has to run manual loading itself without
+    # being stopped by its own one-shot claim.
+    report = _run(node_path, backendVanishes=True, checkpoints=[1_000, 30_000])
+    assert _at(report, 1_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1}
+    assert _at(report, 30_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1}
+    assert report["i18nErrors"] == []
+
+
+@pytest.mark.unit
+def test_language_lookup_failure_ends_in_a_final_fallback(node_path):
+    # getInitialLanguage writes localStorage; with storage disabled it throws.
+    # The claimed initialization must end in the final fallback right away
+    # instead of dying as an unhandled rejection.
+    report = _run(node_path, storageThrows=True, backendDelay=300, checkpoints=[1_000, 30_000])
+    assert _at(report, 1_000) == {"t": "probe", "reads": 0, "localeChanges": 1}
+    assert _at(report, 30_000) == {"t": "probe", "reads": 0, "localeChanges": 1}
+    assert report["i18nErrors"] == ["[i18n] Fatal error during initialization"]
+    assert report["unhandled"] == []

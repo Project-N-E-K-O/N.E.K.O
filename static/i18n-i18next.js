@@ -562,9 +562,10 @@
             if (typeof window.t === 'undefined' && i18nInitStarted) {
                 // 初始化已经开始、只是还没完成（比如资源加载慢）：不能再 init 一次。
                 // 第二次 init 会换掉 i18next 的资源仓库，第一次加载到的资源写进旧仓库，
-                // 页面就一直停在回退状态。先给临时的回退函数，初始化完成后会被正常函数替换。
+                // 页面就一直停在回退状态。先给临时的回退函数（不派发 localechange），
+                // 初始化完成后会被正常函数替换。
                 console.warn('[i18n] ⚠️ 10秒后初始化仍未完成，先使用回退函数，继续等待');
-                exportFallbackFunctions();
+                exportFallbackFunctions({ temporary: true });
                 return;
             }
             if (typeof window.t === 'undefined') {
@@ -762,9 +763,19 @@
 
     /**
      * 导出降级函数（当初始化失败时使用）
+     *
+     * temporary: true 只给 10 秒安全网用——初始化还在进行，先让 window.t 有定义。
+     * 这时不派发 localechange：好几处等待方把第一次 localechange 当成「i18n 已到终态」，
+     * 收到就不再刷新（static/app/app.js 拉更新日志的语言、toast.html、theme-studio），
+     * 要等真正完成（finalizeInit）或真正失败（再调一次本函数）时的那一次。
      */
-    function exportFallbackFunctions() {
-        console.warn('[i18n] Using fallback functions due to initialization failure');
+    function exportFallbackFunctions(options = {}) {
+        const temporary = options.temporary === true;
+        if (temporary) {
+            console.warn('[i18n] Using temporary fallback functions while initialization is still running');
+        } else {
+            console.warn('[i18n] Using fallback functions due to initialization failure');
+        }
 
         window.t = function (key, params = {}) {
             console.warn('[i18n] Fallback t() called with key:', key);
@@ -784,6 +795,8 @@
         window.updateLive2DDynamicTexts = function () {
             console.warn('[i18n] Fallback updateLive2DDynamicTexts() called - no-op');
         };
+
+        if (temporary) return;
 
         // 通知所有 localechange 监听者（与正常初始化路径一致）
         window.dispatchEvent(new CustomEvent('localechange'));
@@ -808,14 +821,15 @@
             return;
         }
 
-        // 获取语言设置（优先 Steam API）
-        const language = await getInitialLanguage();
-        INITIAL_LANGUAGE = language;
-
-        // 初始化 i18next
-        console.log('[i18n] 开始初始化 i18next...');
-
         try {
+            // 获取语言设置（优先 Steam API）。放在 try 里：它会写 localStorage，存储被禁用时
+            // 会抛错，不能让已经占位的初始化悄悄中断。
+            const language = await getInitialLanguage();
+            INITIAL_LANGUAGE = language;
+
+            // 初始化 i18next
+            console.log('[i18n] 开始初始化 i18next...');
+
             i18next
                 .use(i18nextHttpBackend)
                 .init({
