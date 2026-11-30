@@ -1656,6 +1656,8 @@
                 if (idleIndices.includes(this.layeredStateIndex)) {
                     this.currentEmotion = null;
                     this.activeLayeredEmotionIndex = null;
+                    this.layeredSlotHomeIndex = this.layeredStateIndex;
+                    this._reviewedSlotHomePolicy = null;
                     this.cancelReviewedRequests();
                     this.applyReviewedPlaybackOptions(options, true);
                     if (this.isSpeaking && !this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) {
@@ -1770,8 +1772,21 @@
                 const homePolicy = options.reviewedHomePolicy;
                 const restoresEmotion = homePolicy?.metadata === metadata && homePolicy.index === index
                     && this.currentEmotion && this.activeLayeredEmotionIndex === index;
+                const slotHome = this.layeredSlotStack().includes(options.reviewedSlot) ? this._reviewedSlotHomePolicy : null;
+                const homeFinished = slotHome && !slotHome.holdLast && slotHome.deadline == null
+                    && this._trackedPlayback?.data === metadata.tracked_animations[slotHome.index]
+                    && this._trackedPlayback.data.playback === 'once'
+                    && this.reviewedActionComplete(this._trackedPlayback, performance.now() - this.layeredAnimationStart);
+                const homeEmotion = slotHome?.metadata === metadata && slotHome.index === this.activeLayeredEmotionIndex && this.currentEmotion;
+                const homeExpired = homeEmotion && (homeFinished || (slotHome.deadline != null && performance.now() >= slotHome.deadline));
+                if (homeExpired) {
+                    this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                    this._reviewedSlotHomePolicy = null;
+                }
+                const preservesHomeEmotion = homeEmotion && !homeExpired;
                 if (options.emotion) { this.currentEmotion = options.emotion; this.activeLayeredEmotionIndex = index; }
-                else if (idleIndices.includes(index) && !restoresEmotion) {
+                else if (idleIndices.includes(index) && !restoresEmotion && !preservesHomeEmotion) {
                     this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
                 }
                 this.setLayeredStateIndex(index, {
@@ -5759,6 +5774,7 @@
                         this._reviewedSlotNeedsSync = this.layeredMetadata;
                         return true;
                     }
+                    if (this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) return true;
                     if (this.isSpeaking) {
                         const idle = this.reviewedChooseIdle();
                         const speech = this.syncLayeredSpeechSlot();

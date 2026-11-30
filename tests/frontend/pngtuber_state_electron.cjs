@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 59 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 73 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -71,7 +71,21 @@ app.whenReady().then(async () => {
     await capture;
     const results = await win.webContents.executeJavaScript(`(async () => {
         const check=(value,message)=>{if(!value)throw Error(message)};
-        const wait=async predicate=>{const until=performance.now()+12000;while(!predicate()){if(performance.now()>until)throw Error('state wait timeout');await new Promise(r=>setTimeout(r,20));}};
+        const wait=async predicate=>{const until=Date.now()+12000;while(!predicate()){if(Date.now()>until)throw Error('state wait timeout');await new Promise(r=>setTimeout(r,20));}};
+        const withPlaybackClock=async run=>{
+            const descriptor=Object.getOwnPropertyDescriptor(performance,'now'),frame=window.requestAnimationFrame;
+            let time=performance.now();
+            Object.defineProperty(performance,'now',{configurable:true,value:()=>time});
+            window.requestAnimationFrame=callback=>frame.call(window,()=>callback(time));
+            const clock={now:()=>time,set:value=>{check(value>=time,'test clock moved backwards');time=value;},
+                complete:async manager=>{
+                    const body=manager._trackedPlayback,start=manager.layeredAnimationStart,last=body.data.frames.length-1;
+                    time=start+body.data.duration_ms-0.001;manager.drawLayeredState('idle',time);
+                    await wait(()=>body.cache.has(last));manager.drawLayeredState('idle',time);
+                    time=start+body.data.duration_ms+1;manager.reviewedPlaybackTick(time);
+                }};
+            try{return await run(clock);}finally{window.requestAnimationFrame=frame;if(descriptor)Object.defineProperty(performance,'now',descriptor);else delete performance.now;}
+        };
         const create=async(prefix,reviewed=true)=>{const m=new PNGTuberManager();window.pngtuberManager=m;check(await m.load({adapter:'layered_canvas_v1',idle_image:prefix+'/idle.png',layered_metadata:prefix+'/meta.json',state_priority:'emotion'}),'load failed');m.show();check(m.hasReviewedActions()===reviewed,'unexpected reviewed adapter');return m;};
         let m=await create('/assets');await wait(()=>m.canvasElement.getContext('2d').getImageData(0,0,m.canvasElement.width,m.canvasElement.height).data.some((v,i)=>i%4===3&&v>0));const preview=m.canvasElement.toDataURL();m.dispose();
         const results=[];
@@ -119,13 +133,13 @@ app.whenReady().then(async () => {
             m.handleClick({target:null,preventDefault(){},stopPropagation(){}});await wait(()=>m._trackedPlayback.reviewedSlot===m.layeredSlotStack().at(-1)&&m.layeredSlotStack().at(-1)?.kind==='click');m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;
             await wait(()=>!m.layeredSlotStack().some(slot=>slot.kind==='click'));results.push({firstClickOnCurrent:playback,ownedAndReleased:true});m.dispose();
         }
-        for(const repeat of [false,true]){
+        for(const repeat of [false,true])await withPlaybackClock(async clock=>{
             m=await create('/fixture');m.layeredMetadata.state_catalog.find(r=>r.state_index===${a}).name='click';m.layeredMetadata.tracked_animations[${a}].playback='once';m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
-            const click=()=>m.handleClick({target:null,preventDefault(){},stopPropagation(){}});click();await wait(()=>m.layeredStateIndex===${a});const start=m.layeredAnimationStart,slot=m.layeredSlotStack().at(-1);await new Promise(r=>setTimeout(r,30));
+            const click=()=>m.handleClick({target:null,preventDefault(){},stopPropagation(){}});click();await wait(()=>m.layeredStateIndex===${a});const start=m.layeredAnimationStart,slot=m.layeredSlotStack().at(-1);clock.set(start+30);
             if(repeat){click();await wait(()=>{const next=m.layeredSlotStack().at(-1);return next!==slot&&next?.kind==='click'&&next.index===${a}&&m._trackedPlayback.reviewedSlot===next;});check(m.layeredAnimationStart>start,'new click did not restart');}
             else{m.setSpeaking(false);check(m.layeredAnimationStart===start,'lower speech release restarted click');}
             results.push({explicitRepeat:repeat,clockPolicyCorrect:true});m.dispose();
-        }
+        });
 
         m=await create('/fixture');m.layeredMetadata.tracked_animations[${talking}].playback='once';m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
         const speakingSlot=m.layeredSlotStack().at(-1);m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;
@@ -270,26 +284,59 @@ app.whenReady().then(async () => {
             }
             results.push({emotionPriorityExpiry:expiry,speechReconciled:true,queuedActionRetained:true});m.dispose();
         }
-        for(const playback of ['once','loop'])for(const expiry of ['natural','deadline']){
+        for(const playback of ['once','loop'])for(const expiry of ['natural','deadline'])await withPlaybackClock(async clock=>{
             m=await create('/fixture');m.config.state_priority='emotion';
             const shared=m.layeredStateIndex;m.layeredMetadata.state_catalog.find(row=>row.state_index===shared).name='click';
             m.layeredMetadata.tracked_animations[${a}].playback='once';
             m.setEmotion('happy',expiry==='deadline'?{durationMs:150}:{});await wait(()=>m.layeredStateIndex===${a});
             m.layeredMetadata.tracked_animations[shared].playback=playback;m.setSpeaking(true);
             m.handleClick({target:null,preventDefault(){},stopPropagation(){}});
+            if(expiry==='deadline'){clock.set(m._reviewedReturnDeadline+1);m.reviewedPlaybackTick(clock.now());}else await clock.complete(m);
             await wait(()=>m.layeredStateIndex===shared&&m._trackedPlayback.reviewedSlot?.kind==='click');
-            const body=m._trackedPlayback,clock=m.layeredAnimationStart,slot=body.reviewedSlot;
-            await new Promise(resolve=>setTimeout(resolve,30));
-            check(m.isSpeaking&&m._trackedPlayback===body&&body.reviewedSlot===slot&&m.layeredAnimationStart===clock,'speech stole the shared click before completion');
-            m.layeredAnimationStart=performance.now()-body.data.duration_ms-10;
+            const body=m._trackedPlayback,start=m.layeredAnimationStart,slot=body.reviewedSlot;
+            // Wall-clock scheduling can stall while controlled playback remains unexpired.
+            await new Promise(resolve=>setTimeout(resolve,${Number(process.env.NEKO_TEST_SCHEDULING_DELAY_MS || 450)}));
+            clock.set(start+body.data.duration_ms/2);m.drawLayeredState('idle',clock.now());
+            check(m.isSpeaking&&m._trackedPlayback===body&&body.reviewedSlot===slot&&m.layeredAnimationStart===start,'speech stole the shared click before completion');
+            await clock.complete(m);
             await wait(()=>m.layeredStateIndex===${talking}&&m._trackedPlayback.reviewedSlot?.kind==='talking');
             check(!m.layeredSlotStack().some(item=>item.kind==='click'),'completed shared click still owns a slot');
             m.setSpeaking(false);await wait(()=>m.layeredStateIndex===shared&&!m.layeredSlotStack().length);
             results.push({sharedIdleClick:playback,emotionExpiry:expiry,clockPreserved:true,speechResumedAfterRelease:true});m.dispose();
-        }
+        });
+        for(const shared of [false,true])for(const policy of ['persistent','remaining','expired'])for(const ending of ['restore','clear'])await withPlaybackClock(async clock=>{
+            m=await create('/fixture');m.config.state_priority='emotion';
+            const idle=m.layeredStateIndex,click=shared?idle:${b};m.layeredMetadata.state_catalog.find(row=>row.state_index===click).name='click';
+            m.layeredMetadata.tracked_animations[${a}].playback=m.layeredMetadata.tracked_animations[click].playback='loop';
+            m.setEmotion('happy',{durationMs:policy==='persistent'?0:policy==='remaining'?5000:150});await wait(()=>m.currentEmotion==='happy'&&m.layeredStateIndex===${a});
+            const deadline=m._reviewedReturnDeadline;m.setSpeaking(true);m.handleClick({target:null,preventDefault(){},stopPropagation(){}});
+            await wait(()=>m.layeredStateIndex===click&&m._trackedPlayback.reviewedSlot?.kind==='click');const body=m._trackedPlayback,start=m.layeredAnimationStart;
+            check(m.currentEmotion==='happy'&&m.activeLayeredEmotionIndex===${a},'live home identity was cleared on click commit');
+            clock.set(start+100);if(ending==='clear')m.clearEmotion();
+            check(m._trackedPlayback===body&&m.layeredAnimationStart===start&&body.reviewedSlot?.kind==='click','emotion clear stole the transient playback');
+            await clock.complete(m);const retained=ending==='restore'&&policy!=='expired';
+            await wait(()=>m.layeredStateIndex===(retained?${a}:${talking}));
+            check(m.currentEmotion===(retained?'happy':null)&&m.activeLayeredEmotionIndex===(retained?${a}:null),'home restoration lost or revived emotion identity');
+            m.setSpeaking(false);await wait(()=>!m.returnIdleTimer&&!m.hasPendingReviewedAction());m.setSpeaking(true);
+            await wait(()=>!m.hasPendingReviewedAction()&&m.layeredStateIndex===(retained?${a}:${talking}));
+            check(m.layeredStateIndex===(retained?${a}:${talking}),'the next utterance used a stale home identity');
+            if(retained&&deadline){clock.set(deadline+1);m.reviewedPlaybackTick(clock.now());await wait(()=>m.layeredStateIndex===${talking});check(m.currentEmotion===null,'finite home survived its deadline');}
+            results.push({homeIdentityAudit:{shared,policy,ending},nextSpeechArbitrationCorrect:true});m.dispose();
+        });
+        for(const shared of [false,true])await withPlaybackClock(async clock=>{
+            m=await create('/fixture');m.config.state_priority='emotion';const click=shared?m.layeredStateIndex:${b};
+            m.layeredMetadata.state_catalog.find(row=>row.state_index===click).name='click';m.layeredMetadata.reviewed_actions.groups.angry=[${b}];
+            m.layeredMetadata.tracked_animations[${a}].playback=m.layeredMetadata.tracked_animations[click].playback=m.layeredMetadata.tracked_animations[${b}].playback='loop';
+            m.setEmotion('happy',{durationMs:0});await wait(()=>m.currentEmotion==='happy');m.setSpeaking(true);m.handleClick({target:null,preventDefault(){},stopPropagation(){}});
+            await wait(()=>m._trackedPlayback.reviewedSlot?.kind==='click');clock.set(m.layeredAnimationStart+100);m.setEmotion('angry',{durationMs:0});
+            await wait(()=>m.currentEmotion==='angry'&&m.layeredStateIndex===${b});check(!m.layeredSlotStack().length,'new emotion retained the old click');
+            m.setSpeaking(false);await wait(()=>!m.returnIdleTimer&&!m.hasPendingReviewedAction());m.setSpeaking(true);
+            check(m.currentEmotion==='angry'&&m.layeredStateIndex===${b},'old home displaced the replacement emotion');
+            results.push({replacementEmotionAudit:{shared},latestIdentityRetained:true});m.dispose();
+        });
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 59);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 73);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

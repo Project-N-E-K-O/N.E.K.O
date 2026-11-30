@@ -785,6 +785,57 @@ function reviewedFixture(options = {}) {
 }
 const flushReviewed=()=>new Promise(resolve=>setImmediate(resolve));
 
+for(const home of [0,2])for(const shared of [true,false])for(const policy of ['persistent','remaining','expired'])for(const ending of ['restore','clear','replace'])test(`lifecycle audit: home=${home} shared=${shared} ${policy} ${ending}`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';
+ const click=shared?0:3;m.layeredMetadata.state_catalog[click].name='click';
+ m.layeredMetadata.reviewed_actions.groups.happy=[home];m.layeredMetadata.reviewed_actions.groups.angry=[5];
+ for(const index of [0,2,3,4,5])m.layeredMetadata.tracked_animations[index].playback='loop';
+ const duration=policy==='persistent'?0:policy==='remaining'?5000:150;
+ m.setEmotion('happy',{durationMs:duration});await flushReviewed();assert.equal(m.currentEmotion,'happy');
+ const deadline=m._reviewedReturnDeadline;m.setSpeaking(true);m.handleClick(avatarClickEvent());await flushReviewed();
+ assert.equal(m.layeredStateIndex,click);const body=m._trackedPlayback,clock=m.layeredAnimationStart,slot=body.reviewedSlot;
+ assert.equal(slot.kind,'click');assert.equal(m.currentEmotion,'happy','a live home keeps its emotion identity during the transient');assert.equal(m.activeLayeredEmotionIndex,home);
+ f.advance(clock+100);
+ if(ending==='replace'){
+  m.setEmotion('angry',{durationMs:0});await flushReviewed();assert.equal(m.layeredStateIndex,5);assert.equal(m.currentEmotion,'angry');assert.equal(m.activeLayeredEmotionIndex,5);
+  m.setSpeaking(false);f.advance(8000);await flushReviewed();m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredStateIndex,5);assert.equal(m.currentEmotion,'angry');return;
+ }
+ if(ending==='clear'){
+  m.clearEmotion();await flushReviewed();assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
+  assert.equal(m._trackedPlayback,body,'clearing an emotion must not hand an active click to ongoing speech');assert.equal(body.reviewedSlot,slot);assert.equal(m.layeredAnimationStart,clock);
+ }
+ const at=clock+body.data.duration_ms+1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
+ const retained=ending==='restore'&&policy!=='expired';
+ assert.equal(m.currentEmotion,retained?'happy':null);assert.equal(m.activeLayeredEmotionIndex,retained?home:null);
+ assert.equal(m.layeredStateIndex,retained?home:4);assert.ok(!m.layeredSlotStack().some(item=>item.kind==='click'));
+ if(retained){assert.equal(m._reviewedReturnDeadline,deadline);assert.equal(m._reviewedHoldLast,policy==='persistent');}
+ m.setSpeaking(false);f.advance(at+300);await flushReviewed();m.setSpeaking(true);await flushReviewed();
+ assert.equal(m.layeredStateIndex,retained?home:4,'the next utterance must use the restored identity');
+ if(retained&&deadline){f.advance(deadline+1);m.reviewedPlaybackTick(deadline+1);await flushReviewed();assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);assert.equal(m.layeredStateIndex,4);}
+});
+
+for(const policy of ['persistent','expired','replaced'])test(`lifecycle audit: home validity is checked after delayed click decode (${policy})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.reviewed_actions.groups.angry=[5];
+ m.layeredMetadata.state_catalog[0].name='click';for(const index of [0,2,4,5])m.layeredMetadata.tracked_animations[index].playback='loop';
+ m.setEmotion('happy',{durationMs:policy==='expired'?150:0});await flushReviewed();m.setSpeaking(true);
+ const prepare=m.prepareReviewedEntry;let finish;m.prepareReviewedEntry=index=>index===0?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.handleClick(avatarClickEvent());f.advance(500);
+ if(policy==='replaced'){m.setEmotion('angry',{durationMs:0});await flushReviewed();}
+ finish([{image:{}}]);await flushReviewed();
+ assert.equal(m.currentEmotion,policy==='persistent'?'happy':policy==='replaced'?'angry':null);
+ assert.equal(m.activeLayeredEmotionIndex,policy==='persistent'?2:policy==='replaced'?5:null);
+ assert.equal(m.layeredStateIndex,policy==='replaced'?5:0);
+});
+
+test('lifecycle audit: explicit idle return retires the persistent home without stealing a shared click',async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.state_catalog[0].name='click';
+ for(const index of [0,2,4])m.layeredMetadata.tracked_animations[index].playback='loop';
+ m.setEmotion('happy',{durationMs:0});await flushReviewed();m.setSpeaking(true);m.handleClick(avatarClickEvent());await flushReviewed();const body=m._trackedPlayback,clock=m.layeredAnimationStart;
+ m.requestReviewedState(0,{force:true,returnToIdle:true});await flushReviewed();assert.equal(m._trackedPlayback,body);assert.equal(m.currentEmotion,null);assert.equal(m.layeredSlotHomeIndex,0);assert.equal(m._reviewedSlotHomePolicy,null);
+ const at=clock+body.data.duration_ms+1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ m.setSpeaking(false);f.advance(at+300);await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);
+});
+
 for(const shared of [true,false])for(const playback of ['once','loop'])for(const expiry of ['natural','deadline'])test(`shared click review: ${playback} click owns playback until completion (shared=${shared}, ${expiry})`,async t=>{
  const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];
  const click=shared?0:3;m.layeredMetadata.state_catalog[click].name='click';
@@ -799,10 +850,6 @@ for(const shared of [true,false])for(const playback of ['once','loop'])for(const
  assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,clock);assert.equal(m._reviewedRequest,token);
  body.lastIndex=body.data.frames.length-1;f.advance(clock+body.data.duration_ms+1);m.reviewedPlaybackTick(clock+body.data.duration_ms+1);await flushReviewed();
  assert.ok(!m.layeredSlotStack().some(slot=>slot.kind==='click'));
- if(expiry==='natural'){
-  const at=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;
-  m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
- }
  assert.equal(m.layeredStateIndex,4,'ongoing speech resumes once the click and finite home have finished');
  assert.equal(m._trackedPlayback.reviewedSlot.kind,'talking');
  m.setSpeaking(false);f.advance(m.layeredAnimationStart+500);await flushReviewed();assert.equal(m.layeredStateIndex,0);
