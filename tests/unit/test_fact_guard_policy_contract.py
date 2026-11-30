@@ -1,0 +1,57 @@
+"""Contract matrix for the documented write-side fact-guard policy.
+
+This file intentionally mirrors the keep/drop table in
+``docs/architecture/memory-system.md`` instead of extending the guard
+implementation.  The final two keep cases pin the documented boundary: a bare
+self-label or a wish is outside the guard's explicit-frame scope, so the guard
+must not overreach and reject ordinary text.
+"""
+
+import pytest
+
+from memory.fact_guard import is_hypothetical_statement
+
+
+DROP_CASES = [
+    ("cjk_roleplay_action", "假装是骑士去保护公主"),
+    ("cjk_first_person_conditional", "如果我是猫"),
+    ("cjk_subject_before_verb", "我假装是猫"),
+    ("cjk_third_person_conditional", "如果他是一只猫"),
+    ("cjk_invitation", "我们来假装是猫"),
+    ("cjk_quoted_continuation", "“假如塞尔达是用户最喜欢的游戏”，用户会购买Switch。"),
+    ("english_invitation", "Let's pretend to be a cat."),
+    ("english_third_person_roleplay", "He roleplays as a cat."),
+    ("english_cosplay", "Cosplay as a cat."),
+    ("english_pronoun_copula", "Pretend you are a cat."),
+    ("other_locale_conditional", "もし私が猫なら、ずっと眠る。"),
+]
+
+
+KEEP_CASES = [
+    ("cjk_work_assertion", "假装是哥哥最喜欢的歌"),
+    ("cjk_title_shaped_preference", "假如爱有天意是用户最喜欢的电影"),
+    ("cjk_care_instruction", "如果小明感到焦虑，提醒他深呼吸"),
+    ("cjk_ordinary_preference", "用户喜欢喝咖啡"),
+    ("english_activity_assertion", "Roleplay as a cat is fun."),
+    ("english_complete_assertion", "Pretend I am a cat is fun."),
+    ("english_conditional_fact", "If Alex eats peanuts, he gets hives."),
+    ("cjk_non_roleplay_preference", "用户假装喜欢猫"),
+    ("english_bare_self_label_out_of_scope", "I am a cat."),
+    ("english_wish_out_of_scope", "I wish I were a cat."),
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("case_id", "text"), DROP_CASES, ids=[c[0] for c in DROP_CASES]
+)
+def test_documented_drop_cases(case_id: str, text: str) -> None:
+    assert is_hypothetical_statement(text) is True, case_id
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("case_id", "text"), KEEP_CASES, ids=[c[0] for c in KEEP_CASES]
+)
+def test_documented_keep_cases(case_id: str, text: str) -> None:
+    assert is_hypothetical_statement(text) is False, case_id

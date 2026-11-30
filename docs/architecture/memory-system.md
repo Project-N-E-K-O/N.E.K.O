@@ -62,7 +62,7 @@ The guard is a deterministic write-side backstop, not a claim-type classifier. I
 | Conditional about a third party or a real care instruction (for example `如果小明感到焦虑，提醒他深呼吸`) | Persist |
 | Plain self-label or wish without an explicit frame (for example `I am a cat.`, `I wish I were a cat.`) | Outside this guard's scope |
 
-English, Chinese, and other-locale frames are covered by separate patterns; the table is a policy summary, not an exhaustive grammar. The acceptance tests live in `tests/unit/test_fact_hypothesis_guard.py`, and the guard has no dependency on extraction-side `claim_type` or import provenance.
+English, Chinese, and other-locale frames are covered by separate patterns; the table is a policy summary, not an exhaustive grammar. The acceptance tests live in `tests/unit/test_fact_hypothesis_guard.py`, and the compact table-driven contract is `tests/unit/test_fact_guard_policy_contract.py`. The guard has no dependency on extraction-side `claim_type` or import provenance.
 
 In private chat the extractor can also flag a fact as pinned and give it one of four lifetimes (3, 14, 90 or 365 days). A pinned fact skips the reflection and promotion pipeline and goes straight into the pinned-fact section; when that section already has entries, a summary-tier model (thinking on) decides whether the new fact adds an entry, replaces one (the old wording stays in the file's history), renews one, or removes one that no longer holds. Candidates that contradict the character card are rejected. Expiry only takes an entry out of the section: the fact itself still goes through the ordinary pipeline. Scoped (group and member) extraction never pins.
 
