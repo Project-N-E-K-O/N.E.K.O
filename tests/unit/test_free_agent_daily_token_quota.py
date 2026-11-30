@@ -1467,15 +1467,22 @@ async def test_cb_budget_returns_stop_even_when_close_session_raises_on_quota_ex
         decision_llm=FakeDecisionLLM(),
         task_agent_quota_check=quota_check,
     )
-    failed_ids: list[str] = []
+    steps: list[str] = []
 
-    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
-        failed_ids.append(cid)
+    async def failing_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        steps.append(f"fail:{cid}")
+        raise RuntimeError("ledger write error")
 
-    async def failing_close(_sess: Any) -> None:
+    async def failing_end_children(cid: str) -> None:
+        steps.append(f"end_children:{cid}")
+        raise RuntimeError("child cancel error")
+
+    async def failing_close(sess: Any) -> None:
+        steps.append(f"close:{sess.session_id}")
         raise RuntimeError("close session transport error")
 
-    host.task_agents._fail = spy_fail
+    host.task_agents._fail = failing_fail
+    host.task_agents._end_what_it_started = failing_end_children
     host.task_agents._close_session = failing_close
     try:
         sess = _Session(commission_id="comm-close-err", session_id="sess-close-err", free=True)
@@ -1484,7 +1491,11 @@ async def test_cb_budget_returns_stop_even_when_close_session_raises_on_quota_ex
 
         verdict = await host.task_agents._cb_budget("sess-close-err", {})
         assert verdict == {"stop": True}
-        assert failed_ids == ["comm-close-err"]
+        assert steps == [
+            "fail:comm-close-err",
+            "end_children:comm-close-err",
+            "close:sess-close-err",
+        ]
     finally:
         await host.shutdown()
 
@@ -1601,7 +1612,7 @@ async def test_cb_budget_midnight_crossing_quota_check_uses_pre_check_timestamp(
         assert host.task_agents._quota_out is True
         # Lockout deadline must be pinned to Day 2 retry (computed from pre-check timestamp),
         # NOT Day 3 (~24h later) from the post-midnight timestamp.
-        assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day2_retry)
+        assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day2_retry, rel=0, abs=1.0)
         assert host.task_agents._quota_asked_again_at < wrong_day3_retry - 43_200.0
 
         # Once past the brief Day 2 midnight grace window (still early on Day 2), _cb_budget
@@ -1611,5 +1622,98 @@ async def test_cb_budget_midnight_crossing_quota_check_uses_pre_check_timestamp(
         assert verdict2 is None
         assert probe_calls == ["comm-midnight", "comm-midnight"]
         assert host.task_agents._quota_out is False
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_on_usage_free_fallback_exhaustion_notes_quota_without_killing_byok_primary(tmp_path):
+    """When a free fallback request exhausts daily quota on a BYOK primary session,
+    _on_usage must record _quota_out=True (so _cb_budget denies future fallback) without killing the primary."""
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    async def req_meter(_cid: str) -> bool:
+        return False
+
+    async def tok_meter(_cid: str, _in_tok: int, _out_tok: int) -> bool:
+        return True
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_meter=req_meter,
+        task_agent_token_meter=tok_meter,
+    )
+    killed: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        killed.append(f"fail:{cid}")
+
+    async def spy_end_children(cid: str) -> None:
+        killed.append(f"end:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        killed.append(f"close:{sess.session_id}")
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._end_what_it_started = spy_end_children
+    host.task_agents._close_session = spy_close
+    try:
+        sess = _Session(
+            commission_id="comm-byok-fb-limit",
+            session_id="sess-byok-fb-limit",
+            free=False,
+            fallback_free=True,
+        )
+        host.task_agents._sessions["comm-byok-fb-limit"] = sess
+        host.task_agents._held_by["sess-byok-fb-limit"] = "comm-byok-fb-limit"
+
+        await host.task_agents._on_usage(
+            sess,
+            {"type": "usage", "fallback": True, "input": 400, "output": 80},
+        )
+        assert killed == []
+        assert host.task_agents._quota_out is True
+        # Subsequent _cb_budget denies fallback while keeping the BYOK primary alive.
+        verdict = await host.task_agents._cb_budget("sess-byok-fb-limit", {})
+        assert verdict == {"deny_fallback": True}
+        assert killed == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_check_shared_free_quota_blocked_ignores_stale_true_after_concurrent_denial(tmp_path):
+    """A concurrent _note_quota(False) during await quota_check must not be overwritten by a stale True result."""
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_stale_probe(_cid: str) -> bool:
+        entered.set()
+        await release.wait()
+        return True
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=slow_stale_probe,
+    )
+    try:
+        probe_task = asyncio.create_task(host.task_agents._check_shared_free_quota_blocked("comm-race"))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        # While the quota probe is in flight, another turn hits quota exhaustion.
+        host.task_agents._note_quota(False)
+        assert host.task_agents._quota_out is True
+
+        release.set()
+        blocked = await asyncio.wait_for(probe_task, timeout=2.0)
+        assert blocked is True
+        assert host.task_agents._quota_out is True
     finally:
         await host.shutdown()

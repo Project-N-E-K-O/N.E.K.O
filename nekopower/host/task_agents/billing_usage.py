@@ -653,18 +653,21 @@ class BillingUsageMixin:
             kick = getattr(self, "_kick_waker", None)
             if callable(kick):
                 kick()
-        elif not allowed and (asked_again or not quota_out):
-            self._quota_out = True
-            # The quota is for a day: asked again after the next midnight,
-            # and not on every occasion until then.
-            stamp = self._ledger._clock() if now is None else now
-            self._quota_asked_again_at = stamp + _until_tomorrow(stamp)
+        elif not allowed:
+            self._quota_deny_epoch = int(getattr(self, "_quota_deny_epoch", 0)) + 1
+            if asked_again or not quota_out:
+                self._quota_out = True
+                # The quota is for a day: asked again after the next midnight,
+                # and not on every occasion until then.
+                stamp = self._ledger._clock() if now is None else now
+                self._quota_asked_again_at = stamp + _until_tomorrow(stamp)
 
     async def _check_shared_free_quota_blocked(self, commission_id: str) -> bool:
         """Return whether today's shared free daily quota is currently exhausted.
 
-        Captures ``checked_at`` before invoking ``_quota_check`` so a check that
-        started before midnight cannot compute a lockout extending past the new day.
+        Captures ``checked_at`` and ``_quota_deny_epoch`` before invoking
+        ``_quota_check`` so a pre-midnight check cannot lock out the new day
+        and a stale ``True`` probe cannot overwrite a concurrent denial.
         """
         now = self._ledger._clock()
         quota_out = bool(getattr(self, "_quota_out", False))
@@ -675,6 +678,7 @@ class BillingUsageMixin:
         if quota_check is None:
             return False
         checked_at = now
+        deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
         try:
             still_ok = bool(await quota_check(commission_id))
         except asyncio.CancelledError:
@@ -682,6 +686,8 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - a quota refresh failure must not interrupt active work
             logger.warning("checking shared free quota before next turn failed", exc_info=True)
             still_ok = True
+        if still_ok and int(getattr(self, "_quota_deny_epoch", 0)) != deny_epoch:
+            return True
         self._note_quota(still_ok, asked_again=bool(getattr(self, "_quota_out", False)), now=checked_at)
         after = self._ledger._clock()
         asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
@@ -1044,7 +1050,7 @@ class BillingUsageMixin:
             self._note_quota(False)
         elif not meter_failed:
             self._note_quota(True)
-        if allowed:
+        if allowed or not session.free:
             return
         # After requests of its own: some of the work may be done.
         await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
@@ -1210,8 +1216,26 @@ class BillingUsageMixin:
                                 and session.free
                                 and session.prepaid_requests == 0
                             ):
-                                await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
-                                await self._end_what_it_started(commission_id)
+                                try:
+                                    await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:  # noqa: BLE001 - still run remaining cleanup and stop the turn
+                                    logger.warning(
+                                        "marking quota-exhausted commission %s failed",
+                                        commission_id,
+                                        exc_info=True,
+                                    )
+                                try:
+                                    await self._end_what_it_started(commission_id)
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:  # noqa: BLE001 - still close session and stop the turn
+                                    logger.warning(
+                                        "stopping children of quota-exhausted commission %s failed",
+                                        commission_id,
+                                        exc_info=True,
+                                    )
                                 try:
                                     await self._close_session(session)
                                 except asyncio.CancelledError:
