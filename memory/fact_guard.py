@@ -60,10 +60,11 @@ _CJK_ROLE_NOUN = (
     r"(?:哥哥|姐姐|弟弟|妹妹|爸爸|妈妈|父亲|母亲|主人|朋友|老师|学生|"
     r"猫|狗|狼|狐狸|兔子|骑士|公主|王子|机器人|怪物|吸血鬼|魔法师|精灵)"
 )
+_CJK_ROLE_TAIL = r"(?=$|[^\u4e00-\u9fff]|(?:的|和|与|、|,|，|或|或者|跟|及)(?:[^，。；;：:,\s]{1,16}?)(?:$|[^\u4e00-\u9fff]|[，。；;！？!?]))"
 _CJK_BARE_ROLE = (
     rf"是(?:一[只个名位条头]|"
-    rf"[我你他她它](?:(?:家)?(?:的)?{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?(?=$|[^\u4e00-\u9fff])|(?=$|[^\u4e00-\u9fff]))|"
-    rf"{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?(?=$|[^\u4e00-\u9fff]))"
+    rf"[我你他她它](?:(?:家)?(?:的)?{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?{_CJK_ROLE_TAIL}|{_CJK_ROLE_TAIL})|"
+    rf"{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?{_CJK_ROLE_TAIL})"
 )
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
