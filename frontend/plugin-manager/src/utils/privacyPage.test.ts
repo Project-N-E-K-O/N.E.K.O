@@ -243,6 +243,20 @@ describe('formatRunTime', () => {
     expect(formatRunTime({ earliest: local(28, 22, 34), latest: local(28, 22, 59), count: 26 }, t, now)).toBe('today 22:34–22:59')
   })
 
+  it('writes each end with its offset when the clock was turned back inside the run', () => {
+    const zone = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      // 05:50Z and 06:10Z on 2026-11-01 are 01:50 EDT and 01:10 EST.
+      const run = { earliest: '2026-11-01T05:50:00Z', latest: '2026-11-01T06:10:00Z', count: 3 }
+      const text = formatRunTime(run, t, new Date('2026-11-01T12:00:00Z'))
+      expect(text).toBe('today 01:50 (UTC-04:00)–today 01:10 (UTC-05:00)')
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
+  })
+
   it('writes both ends when the run crosses midnight', () => {
     expect(formatRunTime({ earliest: local(27, 23, 50), latest: local(28, 0, 10), count: 3 }, t, now)).toBe('yesterday 23:50–today 00:10')
   })

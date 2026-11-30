@@ -232,13 +232,18 @@ type Translate = (key: string, params?: Record<string, unknown>) => string
 
 /**
  * "Today 22:34" for one use; "Today 22:34–22:59" for a run within a day,
- * else both ends written out.
+ * else both ends written out. When the clock was turned back inside the run
+ * (the two ends have different UTC offsets), each end gets its offset, so
+ * "01:50–01:10" is not read as going backwards.
  */
 export function formatRunTime(run: Pick<UseRun, 'earliest' | 'latest' | 'count'>, t: Translate, now: Date = new Date()): string {
   const start = formatUseTime(run.earliest, t, now)
   if (run.count === 1 || run.earliest === run.latest) return start
   const from = dayjs(run.earliest)
   const to = dayjs(run.latest)
+  if (from.isValid() && to.isValid() && from.utcOffset() !== to.utcOffset()) {
+    return `${start} (UTC${from.format('Z')})–${formatUseTime(run.latest, t, now)} (UTC${to.format('Z')})`
+  }
   if (from.isValid() && to.isValid() && from.isSame(to, 'day')) return `${start}–${to.format('HH:mm')}`
   return `${start}–${formatUseTime(run.latest, t, now)}`
 }

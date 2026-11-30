@@ -1120,6 +1120,11 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     [...el.querySelectorAll('.perm-cell, .perm-cell > *, .perm-facts > *, .perm-cell__title > *, .perm-cell__buttons > *')].map(
       (node) => `${node.tagName}.${[...node.classList].filter((c) => !STATE_CLASSES.has(c)).join('.')}`,
     )
+  /** Every element under the row's facts, links counted as text: the same list means the same words take the same room. */
+  const deepShape = (el: HTMLElement) =>
+    [...el.querySelectorAll('.perm-facts > p, .perm-facts > p *')].map(
+      (node) => `${node.tagName === 'A' ? 'SPAN' : node.tagName}.${[...node.classList].filter((c) => !STATE_CLASSES.has(c)).join('.')}`,
+    )
   const ENV = 'system.env:read'
   const noneCounts = { total: 0, granted: 0, denied: 0, undecided: 0, undeclared_found: 0 }
 
@@ -1176,6 +1181,19 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, 'blind-spots')!.textContent).toContain('a.py')
   })
 
+  it('keeps "Stop plugin" for a running plugin that needs no permission', async () => {
+    serve(panel({ rows: [], counts: noneCounts, tiers: [] }))
+    const root = await mount()
+    expect(q(root, 'summary')).toBeNull()
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as never)
+    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: () => {} }) as never)
+    q(root, 'stop-plugin')!.click()
+    await flush()
+    expect(pluginStore.stop).toHaveBeenCalled()
+    pluginStore.status = 'stopped'
+    expect(q(await mount(), 'run-controls')).toBeNull()
+  })
+
   it('does not say "needs no permission" while the scan is still running', async () => {
     serve(panel({ rows: [], counts: noneCounts, analysis: { ...panel().analysis, status: 'running' } }))
     const root = await mount()
@@ -1208,6 +1226,7 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, `usage-${NET}`)).not.toBeNull()
     expect(q(root, `first-use-${NET}`)).not.toBeNull()
     const before = shape(q(root, `row-${NET}`)!)
+    const deepBefore = deepShape(q(root, `row-${NET}`)!)
     api.getPendingPermissions.mockResolvedValue({ first_use: [], incomplete: [] })
 
     api.decidePermission.mockResolvedValue(at('granted'))
@@ -1220,6 +1239,14 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, `first-use-slot-${NET}`)).not.toBeNull()
     expect(q(root, `condition-${NET}`)).not.toBeNull()
     expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
+    // The stand-ins are invisible copies of the lines they replace, so a line
+    // that ran over two lines keeps both; the copy cannot be clicked.
+    const slot = q(root, `first-use-slot-${NET}`)!
+    expect(slot.textContent).toContain('pluginConsent.tab.firstUse {"n":2}')
+    expect(slot.getAttribute('aria-hidden')).toBe('true')
+    expect(slot.querySelector('a')).toBeNull()
+    expect(q(root, `usage-slot-${NET}`)!.textContent).toContain('pluginConsent.tab.unused30d')
+    expect(deepShape(q(root, `row-${NET}`)!)).toEqual(deepBefore)
 
     api.decidePermission.mockResolvedValue(at('denied'))
     q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))

@@ -41,6 +41,17 @@
         </el-button>
       </header>
 
+      <!-- Nothing to decide: no summary, but a running plugin can still be stopped here. -->
+      <div v-else-if="running" class="perm-run" data-test="run-controls">
+        <el-button
+          :loading="stopAction.isStopping(pluginId)"
+          data-test="stop-plugin"
+          @click="stopAction.stop(pluginId)"
+        >
+          {{ t('pluginConsent.tab.stop') }}
+        </el-button>
+      </div>
+
       <p v-for="notice in notices" :key="notice.key" class="perm-notice" :data-test="notice.key">
         {{ notice.text }}
         <el-button
@@ -380,6 +391,7 @@ import {
   validPanel,
   validPending,
   withoutStartEntries,
+  type UsageLine,
 } from '@/utils/permissionTab'
 
 const props = defineProps<{ pluginId: string }>()
@@ -745,34 +757,80 @@ function toggle(row: PanelRow, on: boolean) {
   return decide(row, 'denied')
 }
 
+type FirstUse = NonNullable<ReturnType<typeof firstUse>>
+
 /**
- * Uses while undecided shown since the tab opened, by permission. Once
- * shown, the line keeps its place (empty) when a decision takes it away,
- * so the rows below never move.
+ * The last-use line and the "uses while undecided" line last shown on each
+ * row. When a decision takes a line away, an invisible copy of it keeps its
+ * place, as tall as it was (also when it ran over two lines), so the rows
+ * below never move.
  */
-const shownFirstUse = reactive(new Set<string>())
+const lastUsage = reactive(new Map<string, NonNullable<UsageLine>>())
+const lastFirstUse = reactive(new Map<string, FirstUse>())
 watch(
-  [panel, pending],
+  [panel, audit, pending],
   () => {
     const p = panel.value
     if (!p) return
     for (const row of p.rows) {
-      if (firstUse(pending.value, p.plugin_id, row)) shownFirstUse.add(row.permission)
+      const usage = usageLine(row, audit.value?.history ?? null, audit.value?.lost_at ?? null)
+      if (usage) lastUsage.set(row.permission, usage)
+      const uses = firstUse(pending.value, p.plugin_id, row)
+      if (uses) lastFirstUse.set(row.permission, uses)
     }
   },
   { immediate: true },
 )
-/**
- * Whether the row keeps a place for "uses while undecided": once shown, and
- * always on an item that can go back to undecided (its count may come back).
- */
-function keepsFirstUseLine(row: PanelRow) {
-  return shownFirstUse.has(row.permission) || !refusable(row)
+
+/** Stand-ins for lines never shown yet: the words they are most likely to show. */
+const USAGE_STAND_IN: NonNullable<UsageLine> = { kind: 'unused30d' }
+const FIRST_USE_STAND_IN: FirstUse = { count: 0, atLeast: false }
+
+/** Attributes of a line, or of its invisible stand-in. */
+function lineAttrs(testId: string, hidden: boolean) {
+  return hidden
+    ? { class: 'perm-cell__line perm-muted perm-hidden', 'aria-hidden': 'true', 'data-test': testId }
+    : { class: 'perm-cell__line perm-muted', 'data-test': testId }
 }
 
-/** An empty line that keeps the place of one that is not shown now. */
-function slotLine(testId: string) {
-  return h('p', { class: 'perm-cell__line perm-hidden', 'aria-hidden': 'true', 'data-test': testId }, '\u00a0')
+function usageNode(row: PanelRow, usage: NonNullable<UsageLine>, hidden: boolean) {
+  let text = ''
+  if (usage.kind === 'last') {
+    text = t('pluginConsent.tab.lastUse', { time: formatTime(usage.at) })
+  } else if (usage.kind === 'unusedSince') {
+    text = t('pluginConsent.tab.unusedSince', { date: formatDate(usage.since) })
+  }
+  const unused = usage.kind === 'unused30d' || (usage.kind === 'last' && usage.unused30d)
+  return h('p', lineAttrs(hidden ? `usage-slot-${row.permission}` : `usage-${row.permission}`, hidden), [
+    text,
+    usage.kind === 'last' && usage.blocked
+      ? h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t('pluginConsent.tab.wouldBlock'))
+      : null,
+    unused ? h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'unused30d' }, t('pluginConsent.tab.unused30d')) : null,
+  ])
+}
+
+function firstUseNode(row: PanelRow, uses: FirstUse, hidden: boolean) {
+  return h('p', lineAttrs(hidden ? `first-use-slot-${row.permission}` : `first-use-${row.permission}`, hidden), [
+    t(uses.atLeast ? 'pluginConsent.tab.firstUseAtLeast' : 'pluginConsent.tab.firstUse', { n: uses.count }),
+    h('span', { class: 'perm-tag', 'data-test': hidden ? undefined : 'would-block' }, t('pluginConsent.tab.wouldBlock')),
+    ' ',
+    hidden
+      ? h('span', { class: 'perm-link' }, `${t('pluginConsent.dialogs.decideItems')} ›`)
+      : h(
+          'a',
+          {
+            href: '#',
+            class: 'perm-link',
+            'data-test': `first-use-decide-${row.permission}`,
+            onClick: (event: Event) => {
+              event.preventDefault()
+              openDialog({ kind: 'firstUse', permission: row.permission })
+            },
+          },
+          `${t('pluginConsent.dialogs.decideItems')} ›`,
+        ),
+  ])
 }
 
 /** Condition, last use, uses while undecided and notes under a row. */
@@ -828,51 +886,18 @@ const RowFacts = defineComponent({
       }
       const usage = usageLine(row, audit.value?.history ?? null, audit.value?.lost_at ?? null)
       if (usage) {
-        let text = ''
-        if (usage.kind === 'last') {
-          text = t('pluginConsent.tab.lastUse', { time: formatTime(usage.at) })
-        } else if (usage.kind === 'unusedSince') {
-          text = t('pluginConsent.tab.unusedSince', { date: formatDate(usage.since) })
-        }
-        const unused = usage.kind === 'unused30d' || (usage.kind === 'last' && usage.unused30d)
-        children.push(
-          h('p', { class: 'perm-cell__line perm-muted', 'data-test': `usage-${row.permission}` }, [
-            text,
-            usage.kind === 'last' && usage.blocked
-              ? h('span', { class: 'perm-tag', 'data-test': 'would-block' }, t('pluginConsent.tab.wouldBlock'))
-              : null,
-            unused ? h('span', { class: 'perm-tag', 'data-test': 'unused30d' }, t('pluginConsent.tab.unused30d')) : null,
-          ]),
-        )
+        children.push(usageNode(row, usage, false))
       } else if (row.usage_tracked) {
         // A recorded item always has this line: what it says may change with the
         // decision (or while the history is read again), its place does not.
-        children.push(slotLine(`usage-slot-${row.permission}`))
+        children.push(usageNode(row, lastUsage.get(row.permission) ?? USAGE_STAND_IN, true))
       }
       const uses = firstUse(pending.value, p.plugin_id, row)
       if (uses) {
-        children.push(
-          h('p', { class: 'perm-cell__line perm-muted', 'data-test': `first-use-${row.permission}` }, [
-            t(uses.atLeast ? 'pluginConsent.tab.firstUseAtLeast' : 'pluginConsent.tab.firstUse', { n: uses.count }),
-            h('span', { class: 'perm-tag', 'data-test': 'would-block' }, t('pluginConsent.tab.wouldBlock')),
-            ' ',
-            h(
-              'a',
-              {
-                href: '#',
-                class: 'perm-link',
-                'data-test': `first-use-decide-${row.permission}`,
-                onClick: (event: Event) => {
-                  event.preventDefault()
-                  openDialog({ kind: 'firstUse', permission: row.permission })
-                },
-              },
-              `${t('pluginConsent.dialogs.decideItems')} ›`,
-            ),
-          ]),
-        )
-      } else if (keepsFirstUseLine(row)) {
-        children.push(slotLine(`first-use-slot-${row.permission}`))
+        children.push(firstUseNode(row, uses, false))
+      } else if (lastFirstUse.has(row.permission) || !refusable(row)) {
+        // Once shown, or on the item that can go back to undecided (its count may come back).
+        children.push(firstUseNode(row, lastFirstUse.get(row.permission) ?? FIRST_USE_STAND_IN, true))
       }
       if (partialBlock(catalog.value, row.permission)) {
         children.push(
@@ -922,6 +947,10 @@ const RowFacts = defineComponent({
 }
 .perm-summary__decide + .perm-summary__stop {
   margin-left: 0;
+}
+.perm-run {
+  display: flex;
+  justify-content: flex-end;
 }
 .perm-notice {
   margin: 0;
