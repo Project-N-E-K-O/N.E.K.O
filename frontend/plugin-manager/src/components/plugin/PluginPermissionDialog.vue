@@ -11,12 +11,12 @@
     @close="close(false)"
   >
     <div class="perm-dialog perm-palette" :data-kind="request.kind" data-test="permission-dialog">
-      <!-- ① and ③: the items to decide, by tier -->
+      <!-- ①, ③ and the inferred one: the items to decide, by tier -->
       <template v-if="request.kind !== 'firstUse'">
         <p class="perm-dialog__intro" data-test="dialog-intro">
-          {{ t(request.kind === 'first' ? 'pluginConsent.dialogs.first.intro' : 'pluginConsent.dialogs.upgrade.intro') }}
+          {{ t(introKey) }}
         </p>
-        <p v-if="request.kind === 'first' && current.grants_reset" class="perm-dialog__note" data-test="dialog-reset">
+        <p v-if="(request.kind === 'first' || request.kind === 'inferred') && current.grants_reset" class="perm-dialog__note" data-test="dialog-reset">
           {{
             current.grants_reset.at
               ? t('pluginConsent.tab.notices.grantsReset', { date: formatUseDate(current.grants_reset.at) })
@@ -125,7 +125,7 @@
       </template>
       <template v-else-if="start">
         <el-button :disabled="busy !== null" data-test="dialog-skip" @click="close(false)">
-          {{ t(request.kind === 'first' ? 'pluginConsent.dialogs.first.notStart' : 'pluginConsent.dialogs.upgrade.notStart') }}
+          {{ t(request.kind === 'upgrade' ? 'pluginConsent.dialogs.upgrade.notStart' : 'pluginConsent.dialogs.first.notStart') }}
         </el-button>
         <el-button type="primary" :disabled="busy !== null" data-test="dialog-start" @click="close(true)">
           {{ remaining ? t('pluginConsent.dialogs.startUndecided', { n: remaining }) : t('pluginConsent.dialogs.start') }}
@@ -270,10 +270,22 @@ watch(
   { immediate: true },
 )
 
+const introKey = computed(() => {
+  switch (props.request.kind) {
+    case 'first':
+      return 'pluginConsent.dialogs.first.intro'
+    case 'inferred':
+      return 'pluginConsent.dialogs.inferred.intro'
+    default:
+      return 'pluginConsent.dialogs.upgrade.intro'
+  }
+})
+
 const title = computed(() => {
   const name = props.pluginName
   switch (props.request.kind) {
     case 'first':
+    case 'inferred':
       return props.start
         ? t('pluginConsent.dialogs.first.title', { name })
         : t('pluginConsent.dialogs.first.reviewTitle', { name })

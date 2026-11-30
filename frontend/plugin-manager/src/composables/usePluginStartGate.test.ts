@@ -22,6 +22,7 @@ const pluginsApi = vi.hoisted(() => ({ getPythonDependencies: vi.fn() }))
 vi.mock('@/api/plugins', () => pluginsApi)
 
 const NET = 'system.network:connect'
+const ENV = 'system.env:read'
 const pending = (over = {}) => ({ first_use: [], incomplete: [], to_confirm: [], upgraded: [], ...over })
 const flush = async () => {
   for (let n = 0; n < 10; n++) await Promise.resolve()
@@ -46,6 +47,35 @@ describe('readStartReview', () => {
     api.getPendingPermissions.mockResolvedValue(pending({ upgraded: [{ plugin_id: 'demo', items: [NET] }] }))
     expect((await readStartReview('demo'))?.request).toEqual({ kind: 'upgrade', items: [NET] })
     expect(dialogModule.preload).toHaveBeenCalled()
+  })
+
+  it('asks about the high-risk inferred items of a plugin that declares nothing', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET] }] }))
+    expect((await readStartReview('demo'))?.request).toEqual({ kind: 'inferred', items: [NET] })
+    // Once decided (or with only medium and low items) the server lists none: nothing is asked.
+    api.getPermissionPanel.mockClear()
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [] }))
+    expect(await readStartReview('demo')).toBeNull()
+    expect(api.getPermissionPanel).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['inferred_high', 'the scan is being redone', () => panel({ rows: [] })],
+    ['upgraded', 'the scan is being redone', () => panel({ rows: [] })],
+    ['inferred_high', 'it was decided between the two reads', () => panel({ rows: [row({ state: 'granted' })] })],
+    ['upgraded', 'it was decided between the two reads', () => panel({ rows: [row({ state: 'denied', condition: null })] })],
+  ])('asks nothing when the panel has nothing left to decide (%s, %s)', async (list, _why, read) => {
+    api.getPendingPermissions.mockResolvedValue(pending({ [list]: [{ plugin_id: 'demo', items: [NET] }] }))
+    api.getPermissionPanel.mockResolvedValue(read())
+    expect(await readStartReview('demo')).toBeNull()
+  })
+
+  it('still asks when one listed item is left to decide', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET, ENV] }] }))
+    api.getPermissionPanel.mockResolvedValue(panel({
+      rows: [row({ state: 'granted' }), row({ permission: ENV, state: 'undecided', condition: null })],
+    }))
+    expect((await readStartReview('demo'))?.request).toEqual({ kind: 'inferred', items: [NET, ENV] })
   })
 
   it('asks nothing for a plugin not listed, or only used while undecided', async () => {
@@ -128,6 +158,18 @@ describe('usePluginStartGate', () => {
     const dialog = usePermissionStartDialog()
     expect(dialog.active?.request).toEqual({ kind: 'first', items: [NET] })
     expect(dialog.active?.pluginName).toBe('Plugin demo')
+    expect(pluginStore.start).not.toHaveBeenCalled()
+    dialog.answer(true)
+    expect(await started).toBe(true)
+    expect(pluginStore.start).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the dialog for the high-risk items of a plugin that declares nothing, and never blocks the start', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET] }] }))
+    const started = usePluginStartGate().startWithReview('demo')
+    await flush()
+    const dialog = usePermissionStartDialog()
+    expect(dialog.active?.request).toEqual({ kind: 'inferred', items: [NET] })
     expect(pluginStore.start).not.toHaveBeenCalled()
     dialog.answer(true)
     expect(await started).toBe(true)
