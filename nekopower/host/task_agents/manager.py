@@ -2680,13 +2680,17 @@ class TaskAgentManager(
             self._keep_unsent(session)
             return False
 
-    async def _model_of(self, config: dict[str, Any]) -> Any:
+    async def _model_of(self, config: dict[str, Any], *, resolve_fallback: bool = True) -> Any:
         """Return the ``ModelConfig`` a session is opened with, from the model as it is configured.
 
         With what is remembered of the model where the configuration does
         not say: whether it sees pictures, the window its sessions are
         managed for, and the length from which a conversation is summed up.
+        When ``TASK_AGENT_FALLBACK_MODEL_SLOT`` (or ``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``)
+        is explicitly enabled and resolves to a distinct model, attaches it as
+        ``fallback_model`` without ever blocking primary construction.
         """
+        from nekopower.host.role_models import configured_fallback_model_slot
         from nekopower.runtime import ModelConfig
 
         if "supports_images" not in config:
@@ -2695,6 +2699,22 @@ class TaskAgentManager(
             config = {**config, "context_window": await self._context_window(config)}
         if "compact_at" not in config:
             config = {**config, "compact_at": await self._compact_at(config)}
+        if isinstance(config.get("fallback_model"), dict):
+            nested = await self._model_of(config["fallback_model"], resolve_fallback=False)
+            config = {**config, "fallback_model": nested}
+        elif resolve_fallback and config.get("fallback_model") is None:
+            fallback_target = configured_fallback_model_slot()
+            if fallback_target:
+                role_models = getattr(self, "role_models", None)
+                if role_models is not None:
+                    fb_raw = await role_models.resolve_fallback(fallback_target, primary=config)
+                    if fb_raw is not None:
+                        try:
+                            fb_model = await self._model_of(fb_raw, resolve_fallback=False)
+                        except Exception:  # noqa: BLE001 - fallback config must never break primary model construction
+                            logger.debug("building fallback ModelConfig failed; continuing without fallback", exc_info=True)
+                        else:
+                            config = {**config, "fallback_model": fb_model}
         return ModelConfig(**config)
 
     async def _spec(
@@ -3863,6 +3883,8 @@ class TaskAgentManager(
                     self._spawn(self._wake_closed_parent(session.commission_id, envelope))
         elif kind == "model_capability":
             await self._on_model_capability(session, event)
+        elif kind == "model_fallback":
+            await self._on_model_fallback(session, event)
         elif kind == "compacted":
             # A summary made in the course of a commission ends the count
             # of failed ones while idle (``_idle_compact_failures``).
@@ -4239,6 +4261,19 @@ class TaskAgentManager(
             raise
         except Exception:  # noqa: BLE001 - learned again from the next refusal
             logger.warning("remembering that the task agent model takes no pictures failed", exc_info=True)
+
+    async def _on_model_fallback(self, session: _Session, event: dict[str, Any]) -> None:
+        """Log a runtime single-hop availability fallback without exposing credentials."""
+        logger.warning(
+            "task agent %s fell back from %s to %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s)",
+            session.session_id,
+            event.get("from_model"),
+            event.get("to_model"),
+            event.get("reason") or "unknown",
+            event.get("status_code"),
+            bool(event.get("window_shrunk")),
+            bool(event.get("compacted")),
+        )
 
     async def _on_ended(self, session: _Session, event: dict[str, Any]) -> None:
         """Act on the end of a run, or of the session; nothing is handed to the session while this looks.

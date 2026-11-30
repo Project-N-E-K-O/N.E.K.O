@@ -2106,6 +2106,13 @@ TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO = 0.80
 fraction of the new window, attempt one pre-compaction with the previous model
 first so the smaller window does not choke on the existing transcript."""
 
+TASK_AGENT_FALLBACK_MODEL_SLOT = ""
+"""Opt-in fallback model slot id or main-app model tier (for example
+``"slot_..."``, ``"agent_advanced"``, ``"agent_small"``, or ``"memory"``) used
+as a single-hop availability fallback after primary pre-output retries exhaust
+on HTTP 429, 529, or 5xx. Empty (default) keeps automatic fallback disabled;
+can also be enabled via ``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``."""
+
 MODEL_IMAGE_REFUSAL_REMEMBERED_SECONDS = 7 * 24 * 3600
 """How long "this model takes no pictures", learned from a provider's refusal,
 is believed. After that the model is sent pictures again: if it still takes

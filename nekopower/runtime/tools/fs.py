@@ -1007,7 +1007,7 @@ def build_fs_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list
         )
 
     return [
-        define_tool(schemas["read"], read, parallel=True),
+        define_tool(schemas["read"], read, parallel=True, stream_pre_dispatch=True),
         define_tool(schemas["write"], write),
         define_tool(schemas["edit"], edit),
     ]

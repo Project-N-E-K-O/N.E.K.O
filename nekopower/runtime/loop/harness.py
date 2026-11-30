@@ -19,7 +19,7 @@ from nekopower.runtime.loop.events import (
     MessageEndEvent,
     MessageStartEvent,
 )
-from nekopower.runtime.loop.loop import AfterToolCall, BeforeToolCall, run_agent_loop
+from nekopower.runtime.loop.loop import AfterToolCall, BeforeToolCall, CanPreDispatch, run_agent_loop
 from nekopower.runtime.loop.messages import (
     AgentMessage,
     AssistantMessage,
@@ -62,6 +62,8 @@ class AgentHarnessConfig:
     before_tool_call: BeforeToolCall | None = None
     after_tool_call: AfterToolCall | None = None
     finish_turn: FinishTurn | None = None
+    # Local change: pure zero-prompt gate for streaming read-only tool pre-dispatch.
+    can_pre_dispatch: CanPreDispatch | None = None
 
 
 class SimpleCancellationToken:
@@ -208,6 +210,7 @@ class AgentHarness:
                 after_tool_call=self._config.after_tool_call,
                 finish_turn=self._config.finish_turn,
                 started_tool_call_ids=started_call_ids,
+                can_pre_dispatch=self._config.can_pre_dispatch,
             ):
                 await self._notify(event)
                 yield event

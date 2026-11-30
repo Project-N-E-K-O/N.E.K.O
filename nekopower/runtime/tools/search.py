@@ -1184,6 +1184,6 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
         return kept.decode("utf-8", errors="ignore") + notice
 
     return [
-        define_tool(schemas["glob"], glob, parallel=True),
-        define_tool(schemas["grep"], grep, parallel=True),
+        define_tool(schemas["glob"], glob, parallel=True, stream_pre_dispatch=True),
+        define_tool(schemas["grep"], grep, parallel=True, stream_pre_dispatch=True),
     ]

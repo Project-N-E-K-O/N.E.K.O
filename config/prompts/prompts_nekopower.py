@@ -1031,3 +1031,20 @@ SUBAGENT_GRACEFUL_WIND_UP_NOTICE = (
     "or edits. Summarize what you have completed, any concrete findings or changed files, and any "
     "remaining gaps, then finish within your next 1-2 turns."
 )
+
+
+def model_fallback_window_notice(
+    from_model: str,
+    to_model: str,
+    from_window: int,
+    to_window: int,
+    *,
+    compacted: bool = False,
+) -> str:
+    """Return a concise notice when an availability fallback switches to a smaller context window."""
+    action = "Older context was compacted to fit." if compacted else "Output tokens were clamped to fit."
+    return (
+        f"This request fell back from {from_model} ({from_window:,} token window) "
+        f"to {to_model} ({to_window:,} token window) due to upstream unavailability. "
+        f"{action} Keep this response concise."
+    )

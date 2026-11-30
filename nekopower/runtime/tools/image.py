@@ -231,4 +231,4 @@ def build_image_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             ]
         )
 
-    return [define_tool(schemas["read_image"], read_image, parallel=True)]
+    return [define_tool(schemas["read_image"], read_image, parallel=True, stream_pre_dispatch=True)]

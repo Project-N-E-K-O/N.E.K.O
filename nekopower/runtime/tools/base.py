@@ -734,11 +734,14 @@ def define_tool(
     implementation: ToolImplementation,
     *,
     parallel: bool = False,
+    stream_pre_dispatch: bool = False,
 ) -> AgentTool:
     """Wrap an implementation as a loop tool using a definition from config.
 
     ``parallel`` marks a read-only tool: the loop may run adjacent calls to
-    such tools together.
+    such tools together. ``stream_pre_dispatch`` additionally opts strictly
+    pure read-only local tools into streaming pre-dispatch once their call
+    arguments finish arriving.
     """
     name = str(schema["name"])
     parameters: Mapping[str, Any] = schema["parameters"]
@@ -770,6 +773,7 @@ def define_tool(
         parameters=parameters,
         execute_fn=execute,
         execution_mode="parallel" if parallel else "sequential",
+        stream_pre_dispatch=stream_pre_dispatch,
     )
 
 
