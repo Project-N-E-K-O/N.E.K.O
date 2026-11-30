@@ -145,7 +145,7 @@ _CJK_ROLEPLAY_ANY_RE = re.compile(
     rf")[^\s，。；;！？]{{1,40}}(?=$|[，。；;！？])"
 )
 _CJK_POLITE_ROLEPLAY_RE = re.compile(
-    r"^(?:请|請|帮我|幫我|帮忙|幫忙|能不能|能否|可不可以|可以|能|会|會)\s*"
+    r"^(?:(?:请|請)(?:帮我|幫我|帮忙|幫忙)?|帮我|幫我|帮忙|幫忙|能不能|能否|可不可以|可以|能|会|會)\s*"
     r"(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
 )
 _CJK_FAKE_KEEP_RE = re.compile(
@@ -382,11 +382,22 @@ _ENGLISH_ACT_CONTRAST_KEEP_RE = re.compile(
 _ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
     rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
-    rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s+and\s+"
+    rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,?\s*and\s+"
     rf"(?:[A-Za-z][A-Za-z0-9_'-]*ly\s+)*[A-Za-z][A-Za-z0-9_'-]*ing\b[^.,;:!?]{{0,60}}?\s+"
     rf"(?:is|makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|"
     rf"appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|"
     rf"turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    re.IGNORECASE,
+)
+
+_ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
+    _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
+    rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
+    rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    rf"\s*,\s*(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
+    rf"sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|"
+    rf"stays|stayed|turns|turned|helps|helped|means|meant)"
+    rf"\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 
@@ -425,10 +436,11 @@ def is_hypothetical_statement(text: str) -> bool:
     candidate = text.strip().lstrip(" \t\r\n，。；;：:,!?！？…—-“”\"'「」『』")
     if not candidate:
         return False
-    if _CJK_POLITE_ROLEPLAY_RE.match(
-        candidate
-    ) and not _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
-        return True
+    if _CJK_POLITE_ROLEPLAY_RE.match(candidate):
+        if candidate.startswith(("请", "請")):
+            return True
+        if not _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
+            return True
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
     if _CJK_TITLE_QUOTE_CONTINUATION_RE.match(candidate):
@@ -450,6 +462,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _ENGLISH_ACT_CONTRAST_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_AS_IF_ACTIVITY_KEEP_RE.match(candidate):
+        return False
+    if _ENGLISH_AS_IF_CONTRAST_KEEP_RE.match(candidate):
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)

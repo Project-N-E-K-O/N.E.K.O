@@ -39,6 +39,10 @@ DROP_CASES = [
     ("cjk_polite_help_request", "请帮我假装成猫"),
     ("cjk_traditional_polite_request", "請假裝是貓"),
     ("cjk_polite_work_title_request", "请假装是哥哥最喜欢的歌"),
+    (
+        "cjk_traditional_polite_help_activity_request",
+        "請幫忙扮演公主是小明最喜歡的活動",
+    ),
     ("english_subjunctive_continuation", "Were I a cat I would sleep all day."),
     ("english_as_if_continuation", "Act as if I were a cat and you were a dog."),
     (
@@ -68,6 +72,14 @@ KEEP_CASES = [
     (
         "english_as_if_adverb_activity_assertion",
         "Acting as if I were a cat and quietly meowing is fun.",
+    ),
+    (
+        "english_as_if_commas_activity_assertion",
+        "Acting as if I were a cat, and meowing is fun.",
+    ),
+    (
+        "english_as_if_contrast_assertion",
+        "Acting as if I were a cat, not a dog, is fun.",
     ),
     ("english_complete_assertion", "Pretend I am a cat is fun."),
     ("english_as_if_assertion", "Act as if I were a cat is fun."),
