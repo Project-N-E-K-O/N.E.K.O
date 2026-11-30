@@ -642,7 +642,6 @@ class TaskAgentSession(SessionInbox):
         self._summarize_with_fallback = False
         self._persisted_managed_context = False
         self._managed_context_recorded = False
-        self._unmanaged_provenance_recorded = False
         self._readable_roots: tuple[Path, ...] = ()
         self._withheld_tools: frozenset[str] = frozenset()
         self._tool_by_name: dict[str, AgentTool] = {}
@@ -1243,7 +1242,7 @@ class TaskAgentSession(SessionInbox):
                 kind = "notice"
             self.transcript.register(message, entry_id, kind)
         self._recorder.last_id = state.active_leaf_id
-        seen_managed_provenance = False
+        unmanaged_compaction_ids: set[str] = set()
         for custom in state.custom_entries:
             if custom.namespace == TODO_NAMESPACE:
                 self.todos.restore(custom.data.get("items"))
@@ -1256,12 +1255,11 @@ class TaskAgentSession(SessionInbox):
                 entry_id = custom.data.get("entry_id")
                 self._opening_entry_id = entry_id if isinstance(entry_id, str) and entry_id else None
             elif custom.namespace == MANAGED_CONTEXT_NAMESPACE:
-                seen_managed_provenance = True
                 if custom.data.get("managed") is True:
                     self._persisted_managed_context = True
                     self._managed_context_recorded = True
-                elif custom.data.get("managed") is False and not self._persisted_managed_context:
-                    self._unmanaged_provenance_recorded = True
+                elif custom.data.get("managed") is False and isinstance(custom.data.get("compaction_id"), str):
+                    unmanaged_compaction_ids.add(custom.data["compaction_id"])
             elif custom.namespace == fork.FORK_NAMESPACE:
                 # Everything before this was said in another session, and
                 # copied: its to-do list, plan, and goal were that one's. (The
@@ -1269,17 +1267,28 @@ class TaskAgentSession(SessionInbox):
                 self.todos.restore(None)
                 self.goals.restore(None)
                 self.plan.clear()
-        if not seen_managed_provenance and not self._persisted_managed_context:
+        if not self._persisted_managed_context:
             from nekopower.runtime.execution import EXECUTION_TOOLS
 
-            if state.compaction_entries or any(
-                (isinstance(m, ToolResultMessage) and m.tool_name in EXECUTION_TOOLS)
-                or self._is_managed_notice(m)
+            if any(ce.id not in unmanaged_compaction_ids for ce in state.compaction_entries) or any(
+                self._is_managed_notice(m)
+                or (
+                    isinstance(m, ToolResultMessage)
+                    and (
+                        (isinstance(m.details, dict) and m.details.get("managed") is True)
+                        or (
+                            m.tool_name in EXECUTION_TOOLS
+                            and not (isinstance(m.details, dict) and m.details.get("managed") is False)
+                        )
+                    )
+                )
                 for m in self.harness.message_list
             ):
-                # Legacy transcript without provenance markers: conservatively treat
-                # pre-existing execution outputs / summaries / notices as managed.
+                # Entry-level or legacy transcript provenance: any managed tool result,
+                # managed/untagged notice, untagged execution output, or compaction
+                # lacking an explicit per-compaction unmanaged proof fails closed.
                 self._persisted_managed_context = True
+        self._last_emitted_tasks = self._restore_emitted_tasks_from_history()
         if self.goals.current is not None and self.goals.current.phase in ("complete", "blocked"):
             self._closed_goal_info = (self.goals.current.phase, self.goals.current.objective)
         self._compactions = len(state.compaction_entries)
@@ -1382,12 +1391,10 @@ class TaskAgentSession(SessionInbox):
                     "session holds managed content authorized only for the primary model recipient"
                 ),
             )
+        from nekopower.runtime.model import is_same_model_target
+
         primary = self.spec.model
-        same_recipient = (fallback.provider_type, fallback.base_url, fallback.model) == (
-            primary.provider_type,
-            primary.base_url,
-            primary.model,
-        )
+        same_recipient = is_same_model_target(primary, fallback)
         managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
         window_shrunk = fallback.context_window < primary.context_window
         precompact_limit = int(fallback.context_window * TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
@@ -1406,20 +1413,20 @@ class TaskAgentSession(SessionInbox):
             compactions_before = self._compactions
             fb_allowance = output_allowance(fallback.context_window, fallback.max_output_tokens)
             target_ratio = min(self.context.policy.threshold_ratio, TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
-            self._window = fallback.context_window
-            self._max_output = fb_allowance
-            self.context.policy = dataclasses.replace(
-                self.context.policy,
-                window=fallback.context_window,
-                max_output=fb_allowance,
-                threshold_ratio=target_ratio,
-            )
-            precompute_task = self._precompute_task
-            self._cancel_precompute()
-            if precompute_task is not None and not precompute_task.done():
-                await asyncio.gather(precompute_task, return_exceptions=True)
             self._summarize_with_fallback = True
             try:
+                precompute_task = self._precompute_task
+                self._cancel_precompute()
+                if precompute_task is not None and not precompute_task.done():
+                    await asyncio.gather(precompute_task, return_exceptions=True)
+                self._window = fallback.context_window
+                self._max_output = fb_allowance
+                self.context.policy = dataclasses.replace(
+                    self.context.policy,
+                    window=fallback.context_window,
+                    max_output=fb_allowance,
+                    threshold_ratio=target_ratio,
+                )
                 await self._fit(force=False, or_drop=True)
                 if self._compaction_due:
                     await self._after_compaction()
@@ -1575,8 +1582,14 @@ class TaskAgentSession(SessionInbox):
 
     def _record(self, message: AgentMessage, *, saved: Callable[[], None] | None = None) -> None:
         """Append one message to the transcript and register it; ``saved`` is called once it is in the file."""
+        from nekopower.runtime.execution import EXECUTION_TOOLS
+
+        has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
+        managed_tool_names = getattr(self, "_managed_tools", frozenset()) | EXECUTION_TOOLS
         entry: SessionEntry
         if isinstance(message, CustomMessage):
+            if message.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES and self._is_managed_notice(message):
+                self._note_managed_provenance(managed=True)
             entry = CustomMessageEntry(
                 custom_type=message.custom_type,
                 content=message.content,
@@ -1584,6 +1597,21 @@ class TaskAgentSession(SessionInbox):
                 details=message.details,
             )
             kind: RowKind = "notice"
+        elif isinstance(message, ToolResultMessage) and message.tool_name in managed_tool_names:
+            # Stamp provenance atomically onto the persisted tool result itself
+            # so a crash or dropped trailing entry cannot mask managed origin.
+            if isinstance(message.details, dict):
+                stamped_details: Any = {**message.details, "managed": has_managed_host}
+            elif message.details is None:
+                stamped_details = {"managed": has_managed_host}
+            else:
+                stamped_details = {"value": message.details, "managed": has_managed_host}
+            persisted_msg = message.model_copy(update={"details": stamped_details})
+            message.details = stamped_details
+            if has_managed_host:
+                self._note_managed_provenance(managed=True)
+            entry = MessageEntry(message=persisted_msg)
+            kind = kind_of(message)
         else:
             entry = MessageEntry(message=message)
             kind = kind_of(message)
@@ -1595,15 +1623,6 @@ class TaskAgentSession(SessionInbox):
             self._opening_message = None
             self._opening_entry_id = entry.id
             self._recorder.link(CustomEntry(namespace=COMMISSION_NAMESPACE, data={"entry_id": entry.id}))
-        from nekopower.runtime.execution import EXECUTION_TOOLS
-
-        has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
-        if isinstance(message, CustomMessage) and message.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES:
-            self._note_managed_provenance(managed=self._is_managed_notice(message))
-        elif isinstance(message, ToolResultMessage) and message.tool_name in (
-            getattr(self, "_managed_tools", frozenset()) | EXECUTION_TOOLS
-        ):
-            self._note_managed_provenance(managed=has_managed_host)
 
     def _note_managed_provenance(self, *, managed: bool) -> None:
         """Persist monotonic managed-context provenance so reopened sessions know historical origin."""
@@ -1612,9 +1631,41 @@ class TaskAgentSession(SessionInbox):
             if not self._managed_context_recorded:
                 self._managed_context_recorded = True
                 self._recorder.link(CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": True}))
-        elif not self._persisted_managed_context and not self._unmanaged_provenance_recorded:
-            self._unmanaged_provenance_recorded = True
-            self._recorder.link(CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": False}))
+
+    def _restore_emitted_tasks_from_history(self) -> tuple[str, ...]:
+        """Reconstruct the last task-board snapshot shown in restored transcript notices."""
+        restored: tuple[str, ...] = ()
+        for message in self.harness.message_list:
+            if not isinstance(message, CustomMessage):
+                continue
+            text = message.text
+            if not text:
+                continue
+            if message.custom_type == _RUNTIME_CONTEXT_NOTICE:
+                lines = text.splitlines()
+                for idx, raw_line in enumerate(lines):
+                    stripped = raw_line.strip()
+                    if stripped == "Task board: (none)":
+                        restored = ()
+                        break
+                    if stripped == "Task board:":
+                        items: list[str] = []
+                        for follow in lines[idx + 1 :]:
+                            f_strip = follow.strip()
+                            if f_strip.startswith("- "):
+                                items.append(f_strip[2:])
+                            else:
+                                break
+                        restored = tuple(items) if items else ("(restored)",)
+                        break
+            elif message.custom_type == "notice:tasks":
+                items = [
+                    line.strip()[2:]
+                    for line in text.splitlines()
+                    if line.strip().startswith("- ")
+                ]
+                restored = tuple(items) if items else ("(restored)",)
+        return restored
 
     def _on_harness_event(self, event: AgentEvent) -> None:
         sid = self.session_id
@@ -2543,6 +2594,12 @@ class TaskAgentSession(SessionInbox):
         return tuple(pinned)
 
     def _persist_compaction(self, compaction: Compaction) -> None:
+        has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
+        compaction_managed = bool(
+            self._persisted_managed_context or has_managed_host or self._has_managed_context()
+        )
+        if compaction_managed:
+            self._note_managed_provenance(managed=True)
         self._recorder.link(
             CompactionEntry(
                 id=compaction.summary_row.entry_id,
@@ -2553,8 +2610,13 @@ class TaskAgentSession(SessionInbox):
                 model=self.spec.model.model,
             )
         )
-        has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
-        self._note_managed_provenance(managed=has_managed_host)
+        if not compaction_managed:
+            self._recorder.link(
+                CustomEntry(
+                    namespace=MANAGED_CONTEXT_NAMESPACE,
+                    data={"managed": False, "compaction_id": compaction.summary_row.entry_id},
+                )
+            )
         self._compactions += 1
         if compaction.complete:
             self._device_fold_at = self._compactions
@@ -3367,11 +3429,21 @@ class TaskAgentSession(SessionInbox):
             # Fail closed if inspected before session initialization finishes on a managed host.
             return has_managed_host
 
-        # Persisted managed (or legacy untagged) notices must be detected even if a
-        # session is reopened without execution_action; explicitly unmanaged notices
-        # (details={"managed": False}) do not block NoHost fallback.
-        if any(self._is_managed_notice(m) for m in harness.message_list) or any(
-            row.kind == "message" and row.message is not None and self._is_managed_notice(row.message)
+        # Persisted managed (or legacy untagged) notices and explicitly managed
+        # tool results must be detected even if a session is reopened without
+        # execution_action; explicitly unmanaged items (details={"managed": False})
+        # do not block NoHost fallback.
+        def _is_persisted_managed_tool_result(msg: AgentMessage) -> bool:
+            return (
+                isinstance(msg, ToolResultMessage)
+                and isinstance(msg.details, dict)
+                and msg.details.get("managed") is True
+            )
+
+        if any(self._is_managed_notice(m) or _is_persisted_managed_tool_result(m) for m in harness.message_list) or any(
+            row.kind == "message"
+            and row.message is not None
+            and (self._is_managed_notice(row.message) or _is_persisted_managed_tool_result(row.message))
             for row in transcript.rows()
         ):
             return True
@@ -3383,7 +3455,11 @@ class TaskAgentSession(SessionInbox):
             return True
 
         def _is_managed_tool_result(msg: AgentMessage) -> bool:
-            return isinstance(msg, ToolResultMessage) and msg.tool_name in managed_names
+            return (
+                isinstance(msg, ToolResultMessage)
+                and msg.tool_name in managed_names
+                and not (isinstance(msg.details, dict) and msg.details.get("managed") is False)
+            )
 
         if any(_is_managed_tool_result(m) for m in harness.message_list):
             return True
@@ -3400,12 +3476,9 @@ class TaskAgentSession(SessionInbox):
         managed content is in context, switching to a different model recipient
         without re-authorization is refused.
         """
-        primary = self.spec.model
-        if (fallback.provider_type, fallback.base_url, fallback.model) == (
-            primary.provider_type,
-            primary.base_url,
-            primary.model,
-        ):
+        from nekopower.runtime.model import is_same_model_target
+
+        if is_same_model_target(self.spec.model, fallback):
             return True
         return not self._has_managed_context()
 
@@ -4025,6 +4098,10 @@ class TaskAgentSession(SessionInbox):
         # were shown in the transcript.
         self._tasks_anchored_after_compaction = False
         if self.tasks is not None and not self.tasks.shared:
+            if not self._last_emitted_tasks:
+                prior_open = self.tasks.open_summary(max_tokens=128)
+                if prior_open:
+                    self._last_emitted_tasks = tuple(prior_open)
             epoch = self.tasks.clear_in_memory()
             self._schedule_task_clear(epoch)
         self._last_sent_prefix_sig = None

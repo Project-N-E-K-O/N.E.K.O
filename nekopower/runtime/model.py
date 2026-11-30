@@ -1041,6 +1041,33 @@ FallbackPreparer = Callable[
     Awaitable[FallbackPreparation],
 ]
 
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+
+
+def _normalize_model_base_url(base_url: Any) -> str:
+    """Normalize a model endpoint URL matching ``model_capabilities.model_key``."""
+    address = str(base_url or "").strip().rstrip("/")
+    scheme, separator, rest = address.partition("://")
+    if not separator or not _URL_SCHEME_RE.fullmatch(scheme):
+        scheme, separator, rest = "", "", address
+    ends = [at for at in (rest.find(mark) for mark in "/?#") if at != -1]
+    end = min(ends) if ends else len(rest)
+    authority, after = rest[:end], rest[end:]
+    credentials, at, host = authority.rpartition("@")
+    return f"{scheme.lower()}{separator}{credentials}{at}{host.lower()}{after}"
+
+
+def is_same_model_target(primary: ModelConfig, fallback: ModelConfig) -> bool:
+    """Return True when ``fallback`` resolves to the same runtime target as ``primary``."""
+    primary_provider = (primary.provider_type or "openai-compatible").strip().lower()
+    fallback_provider = (fallback.provider_type or "openai-compatible").strip().lower()
+    return (
+        primary_provider == fallback_provider
+        and _normalize_model_base_url(primary.base_url) == _normalize_model_base_url(fallback.base_url)
+        and str(primary.model or "").strip() == str(fallback.model or "").strip()
+    )
+
+
 _FALLBACK_SERVER_STATUSES = frozenset({500, 502, 503, 504})
 _FALLBACK_SERVER_5XX_RE = re.compile(
     r"\b(?:500|502|503|504|529|overloaded(?:_error)?|service[_\s-]?unavailable|"
@@ -1974,6 +2001,11 @@ class LLMClientProvider:
         request_emitted_output = False
         try:
             client = await (self._get_fallback_client() if used_fallback else self._get_client())
+            if used_fallback and self.allow_fallback is not None and not self.allow_fallback(active_config):
+                raise ModelRequestError(
+                    f"fallback model {active_config.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                )
             stream_retries = 0
             max_stream_retries = max(0, int(TASK_AGENT_STREAM_MAX_RETRIES))
             idle_timeout = float(TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS)
@@ -2075,6 +2107,8 @@ class LLMClientProvider:
                 ]
                 | None
             ) = None
+            pending_fallback_info: ModelFallbackInfo | None = None
+            pending_fallback_origin_exc: Exception | None = None
             while True:
                 if prefetched_wire is not None:
                     (
@@ -2111,6 +2145,43 @@ class LLMClientProvider:
                     )
                 if signal is not None and signal.is_cancelled():
                     raise _Aborted
+                if used_fallback and self.allow_fallback is not None and not self.allow_fallback(active_config):
+                    logger.warning(
+                        "model availability fallback blocked before dispatch (%s -> %s): "
+                        "session holds managed content authorized only for the primary model recipient",
+                        model,
+                        active_config.model,
+                    )
+                    origin_exc = pending_fallback_origin_exc
+                    pending_fallback_info = None
+                    pending_fallback_origin_exc = None
+                    if origin_exc is not None:
+                        used_fallback = False
+                        active_config = config
+                        active_model = model
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
+                        raise origin_exc
+                    raise ModelRequestError(
+                        f"fallback model {active_config.model} blocked: "
+                        "session holds managed content authorized only for the primary model recipient"
+                    )
+                if pending_fallback_info is not None:
+                    info = pending_fallback_info
+                    pending_fallback_info = None
+                    pending_fallback_origin_exc = None
+                    if track_fallback_state:
+                        self.last_fallback_info = info
+                    logger.warning(
+                        "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
+                        info.from_model,
+                        info.to_model,
+                        info.reason,
+                        info.status_code,
+                        info.window_shrunk,
+                        info.compacted,
+                        info.adjusted_max_tokens,
+                    )
+                    self._notify_model_fallback(info)
                 iterator = client.astream(wire, **overrides).__aiter__()
                 try:
                     last_activity = loop.time()
@@ -2202,6 +2273,11 @@ class LLMClientProvider:
                         builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
+                        if used_fallback and self.allow_fallback is not None and not self.allow_fallback(active_config):
+                            raise ModelRequestError(
+                                f"fallback model {active_config.model} blocked: "
+                                "session holds managed content authorized only for the primary model recipient"
+                            )
                         pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
@@ -2265,7 +2341,12 @@ class LLMClientProvider:
                     # exhaust on HTTP 429 (rate_limit), 529 (overloaded), or 500/502/503/504.
                     fb_eligible, fb_reason, fb_status = (
                         _fallback_eligibility(exc)
-                        if (not used_fallback and not any_emitted and config.fallback_model is not None)
+                        if (
+                            not used_fallback
+                            and not any_emitted
+                            and config.fallback_model is not None
+                            and not is_same_model_target(config, config.fallback_model)
+                        )
                         else (False, "", None)
                     )
                     if fb_eligible and config.fallback_model is not None:
@@ -2306,21 +2387,6 @@ class LLMClientProvider:
                                 )
                                 fb_blocked_post_prepare = True
                             elif prepared.abort_reason:
-                                info = ModelFallbackInfo(
-                                    from_model=model,
-                                    to_model=fb.model,
-                                    reason=fb_reason,
-                                    status_code=fb_status,
-                                    from_context_window=config.context_window,
-                                    to_context_window=fb.context_window,
-                                    window_shrunk=window_shrunk,
-                                    estimated_tokens=prepared.estimated_tokens,
-                                    compacted=prepared.compacted,
-                                    adjusted_max_tokens=None,
-                                )
-                                if track_fallback_state:
-                                    self.last_fallback_info = info
-                                self._notify_model_fallback(info)
                                 raise ContextOverflowError(prepared.abort_reason, from_fallback=True) from exc
                             else:
                                 active_messages = prepared.messages
@@ -2333,51 +2399,56 @@ class LLMClientProvider:
                             fb_client = await self._get_fallback_client()
                             if signal is not None and signal.is_cancelled():
                                 raise _Aborted
-                            fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
-                            fb_max_tokens = (
-                                min(fb_max_tokens, fb_allowance)
-                                if fb_max_tokens is not None
-                                else fb_allowance
-                            )
-                            fb_payload = await _build_wire_payload(
-                                fb_client,
-                                fb,
-                                active_messages,
-                                active_system,
-                                active_tools,
-                                fb_max_tokens,
-                                True,
-                            )
-                            fb_estimated = await asyncio.to_thread(
-                                _estimate_wire_tokens, fb_payload[1], fb_payload[2]
-                            )
-                            if signal is not None and signal.is_cancelled():
-                                raise _Aborted
-                            room = fb.context_window - fb_estimated - 256
-                            if room < 256:
-                                info = ModelFallbackInfo(
-                                    from_model=model,
-                                    to_model=fb.model,
-                                    reason=fb_reason,
-                                    status_code=fb_status,
-                                    from_context_window=config.context_window,
-                                    to_context_window=fb.context_window,
-                                    window_shrunk=True,
-                                    estimated_tokens=fb_estimated,
-                                    compacted=False,
-                                    adjusted_max_tokens=None,
+                            if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                logger.warning(
+                                    "model availability fallback blocked after client ready (%s -> %s, reason=%s): "
+                                    "session holds managed content authorized only for the primary model recipient",
+                                    model,
+                                    fb.model,
+                                    fb_reason,
                                 )
-                                if track_fallback_state:
-                                    self.last_fallback_info = info
-                                self._notify_model_fallback(info)
-                                raise ContextOverflowError(
-                                    f"fallback model {fb.model} context window ({fb.context_window}) "
-                                    f"is too small for the current request (~{fb_estimated} tokens)",
-                                    from_fallback=True,
-                                ) from exc
-                            fb_max_tokens = min(fb_max_tokens, room)
-                            fb_payload[3]["max_completion_tokens"] = fb_max_tokens
-                            prefetched_wire = fb_payload
+                                fb_blocked_post_prepare = True
+                            else:
+                                fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
+                                fb_max_tokens = (
+                                    min(fb_max_tokens, fb_allowance)
+                                    if fb_max_tokens is not None
+                                    else fb_allowance
+                                )
+                                fb_payload = await _build_wire_payload(
+                                    fb_client,
+                                    fb,
+                                    active_messages,
+                                    active_system,
+                                    active_tools,
+                                    fb_max_tokens,
+                                    True,
+                                )
+                                fb_estimated = await asyncio.to_thread(
+                                    _estimate_wire_tokens, fb_payload[1], fb_payload[2]
+                                )
+                                if signal is not None and signal.is_cancelled():
+                                    raise _Aborted
+                                if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                    logger.warning(
+                                        "model availability fallback blocked after payload build (%s -> %s, reason=%s): "
+                                        "session holds managed content authorized only for the primary model recipient",
+                                        model,
+                                        fb.model,
+                                        fb_reason,
+                                    )
+                                    fb_blocked_post_prepare = True
+                                else:
+                                    room = fb.context_window - fb_estimated - 256
+                                    if room < 256:
+                                        raise ContextOverflowError(
+                                            f"fallback model {fb.model} context window ({fb.context_window}) "
+                                            f"is too small for the current request (~{fb_estimated} tokens)",
+                                            from_fallback=True,
+                                        ) from exc
+                                    fb_max_tokens = min(fb_max_tokens, room)
+                                    fb_payload[3]["max_completion_tokens"] = fb_max_tokens
+                                    prefetched_wire = fb_payload
                         elif fb_max_tokens is not None:
                             fb_max_tokens = min(fb_max_tokens, fb.max_output_tokens)
                         elif fb.max_output_tokens < config.max_output_tokens:
@@ -2387,39 +2458,38 @@ class LLMClientProvider:
                             next_client = fb_client if fb_client is not None else await self._get_fallback_client()
                             if signal is not None and signal.is_cancelled():
                                 raise _Aborted
-                            used_fallback = True
-                            active_config = fb
-                            active_model = fb.model
-                            active_max_tokens = fb_max_tokens
-                            stream_retries = 0
-                            client = next_client
-                            builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
-                            info = ModelFallbackInfo(
-                                from_model=model,
-                                to_model=fb.model,
-                                reason=fb_reason,
-                                status_code=fb_status,
-                                from_context_window=config.context_window,
-                                to_context_window=fb.context_window,
-                                window_shrunk=window_shrunk,
-                                estimated_tokens=fb_estimated,
-                                compacted=fb_compacted,
-                                adjusted_max_tokens=fb_max_tokens,
-                            )
-                            if track_fallback_state:
-                                self.last_fallback_info = info
-                            logger.warning(
-                                "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
-                                info.from_model,
-                                info.to_model,
-                                info.reason,
-                                info.status_code,
-                                info.window_shrunk,
-                                info.compacted,
-                                info.adjusted_max_tokens,
-                            )
-                            self._notify_model_fallback(info)
-                            continue
+                            if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                logger.warning(
+                                    "model availability fallback blocked after client ready (%s -> %s, reason=%s): "
+                                    "session holds managed content authorized only for the primary model recipient",
+                                    model,
+                                    fb.model,
+                                    fb_reason,
+                                )
+                            else:
+                                used_fallback = True
+                                active_config = fb
+                                active_model = fb.model
+                                active_max_tokens = fb_max_tokens
+                                stream_retries = 0
+                                client = next_client
+                                builder = _ResponseBuilder(
+                                    active_model, active_config.provider_type or "openai-compatible"
+                                )
+                                pending_fallback_info = ModelFallbackInfo(
+                                    from_model=model,
+                                    to_model=fb.model,
+                                    reason=fb_reason,
+                                    status_code=fb_status,
+                                    from_context_window=config.context_window,
+                                    to_context_window=fb.context_window,
+                                    window_shrunk=window_shrunk,
+                                    estimated_tokens=fb_estimated,
+                                    compacted=fb_compacted,
+                                    adjusted_max_tokens=fb_max_tokens,
+                                )
+                                pending_fallback_origin_exc = exc
+                                continue
 
                     if non_stream_failed:
                         raise exc
@@ -2483,6 +2553,12 @@ class LLMClientProvider:
         except ContextOverflowError:
             self.last_error_kind = "context_overflow"
             raise
+        except ModelRequestError as exc:
+            if use_fallback:
+                raise
+            self.last_error_kind = "unknown"
+            logger.warning("model request failed (fallback blocked): %s", exc)
+            yield builder.fail("error", f"{type(exc).__name__}: {exc}", error_kind="unknown")
         except Exception as exc:  # noqa: BLE001 - reported to the loop as a failed response
             kind = classify_model_error(exc)
             self.last_error_kind = kind

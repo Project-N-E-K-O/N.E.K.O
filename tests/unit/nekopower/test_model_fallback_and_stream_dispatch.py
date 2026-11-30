@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from collections.abc import AsyncIterator, Mapping
@@ -709,9 +710,8 @@ async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
             )
         ]
     assert len(fallback_huge.requests) == 0
-    assert len(infos_huge) == 1
-    assert infos_huge[0].window_shrunk is True
-    assert infos_huge[0].adjusted_max_tokens is None
+    assert len(infos_huge) == 0
+    assert provider_huge.last_fallback_info is None
 
 
 async def test_session_fallback_compacts_smaller_window_emits_event_and_protects_primary(
@@ -1427,13 +1427,17 @@ async def test_loop_pre_dispatch_cancels_inflight_tasks_on_stream_error_abort_an
         prompts=[UserMessage(content="go")],
         can_pre_dispatch=lambda _c: True,
     )
-    async for ev in stream:
-        if getattr(ev, "assistant_message_event", None) is not None and isinstance(
-            ev.assistant_message_event, ToolCallEndEvent
-        ):
-            await asyncio.wait_for(started_c.wait(), 5)
-            break
-    await stream.aclose()
+    saw_tool_call_end = False
+    async with contextlib.aclosing(stream):
+        async with asyncio.timeout(5):
+            async for ev in stream:
+                if getattr(ev, "assistant_message_event", None) is not None and isinstance(
+                    ev.assistant_message_event, ToolCallEndEvent
+                ):
+                    saw_tool_call_end = True
+                    await asyncio.wait_for(started_c.wait(), 5)
+                    break
+    assert saw_tool_call_end is True
     await asyncio.wait_for(cancelled_c.wait(), 5)
 
 
@@ -1482,9 +1486,11 @@ async def test_loop_pre_dispatch_respects_before_tool_call_blocking_fail_closed_
     # 2. If before_tool_call is present and can_pre_dispatch is None -> fail closed (no pre-dispatch).
     ran_before_done = False
     done_flag = False
+    done_states: list[bool] = []
 
     async def read_fn2(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
         nonlocal ran_before_done
+        done_states.append(done_flag)
         if not done_flag:
             ran_before_done = True
         return AgentToolResult(content="ok")
@@ -1517,6 +1523,7 @@ async def test_loop_pre_dispatch_respects_before_tool_call_blocking_fail_closed_
         )
     ]
     assert ran_before_done is False
+    assert done_states == [True]
 
     # 3. Failing before_tool_call in a pre-dispatched sibling propagates and cancels other tasks cleanly.
     sibling_cancelled = asyncio.Event()
@@ -3502,6 +3509,405 @@ async def test_reopened_managed_tool_history_and_unmanaged_job_notice_provenance
         assert len(fb_u.requests) == 1
     finally:
         await sess_u.close()
+
+
+async def test_runtime_rejects_same_target_fallback_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runtime refuses fallback when fallback_model resolves to the same target as primary."""
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    primary = ScriptedLLM([[_HttpError(503, "Service Unavailable")]])
+    fallback = ScriptedLLM([[say("must not be called"), finish()]])
+    notified: list[ModelFallbackInfo] = []
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="same-model",
+            base_url="https://API.Example.test/v1/",
+            provider_type=None,
+            fallback_model=ModelConfig(
+                model="same-model",
+                base_url="https://api.example.test/v1",
+                provider_type="openai-compatible",
+            ),
+        ),
+        client_factory=lambda: _async_return(primary),
+        fallback_client_factory=lambda: _async_return(fallback),
+        on_model_fallback=notified.append,
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="same-model",
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events)
+    assert len(primary.requests) == 1
+    assert len(fallback.requests) == 0
+    assert notified == []
+    assert provider.last_fallback_info is None
+
+
+async def test_fallback_dispatch_rechecks_allow_fallback_and_skips_preflight_notification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fallback re-checks allow_fallback across client creation/wire build and omits notifications on pre-flight abort."""
+    from nekopower.runtime.model import FallbackPreparation, ModelRequestError
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    cfg = ModelConfig(
+        model="primary-m",
+        base_url="http://primary.test/v1",
+        fallback_model=ModelConfig(model="fallback-m", base_url="http://fallback.test/v1"),
+    )
+
+    # 1. allow_fallback flips to False while awaiting fallback client creation in stream_response().
+    allowed_stream = [True]
+    fb_stream = ScriptedLLM([[say("must not run"), finish()]])
+    notified_stream: list[ModelFallbackInfo] = []
+
+    async def _fb_factory_flip_stream() -> ScriptedLLM:
+        await asyncio.sleep(0)
+        allowed_stream[0] = False
+        return fb_stream
+
+    prov_stream = LLMClientProvider(
+        cfg,
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+        fallback_client_factory=_fb_factory_flip_stream,
+        on_model_fallback=notified_stream.append,
+        allow_fallback=lambda _fb: allowed_stream[0],
+    )
+    events_stream = [
+        ev
+        async for ev in prov_stream.stream_response(
+            model="primary-m",
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert allowed_stream[0] is False
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events_stream)
+    assert len(fb_stream.requests) == 0
+    assert notified_stream == []
+    assert prov_stream.last_fallback_info is None
+
+    # 2. allow_fallback flips to False while awaiting fallback client creation in direct complete(use_fallback=True).
+    allowed_complete = [True]
+    fb_complete = ScriptedLLM([[say("must not run"), finish()]])
+
+    async def _fb_factory_flip_complete() -> ScriptedLLM:
+        await asyncio.sleep(0)
+        allowed_complete[0] = False
+        return fb_complete
+
+    prov_complete = LLMClientProvider(
+        cfg,
+        client_factory=lambda: _async_return(ScriptedLLM([])),
+        fallback_client_factory=_fb_factory_flip_complete,
+        allow_fallback=lambda _fb: allowed_complete[0],
+    )
+    with pytest.raises(ModelRequestError, match="blocked"):
+        await prov_complete.complete(
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+            max_tokens=256,
+            use_fallback=True,
+        )
+    assert allowed_complete[0] is False
+    assert len(fb_complete.requests) == 0
+
+    # 3. Pre-flight prepare_fallback abort raises ContextOverflowError without reporting a model switch.
+    fb_abort = ScriptedLLM([[say("must not run"), finish()]])
+    notified_abort: list[ModelFallbackInfo] = []
+
+    async def _abort_prepare(
+        _fb: ModelConfig, _reason: str, _status: int | None, _max_tokens: int | None
+    ) -> FallbackPreparation:
+        return FallbackPreparation(
+            messages=(),
+            system="sys",
+            tools=(),
+            max_tokens=None,
+            estimated_tokens=99_999,
+            compacted=False,
+            abort_reason="fallback window too small",
+        )
+
+    prov_abort = LLMClientProvider(
+        cfg,
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+        fallback_client_factory=lambda: _async_return(fb_abort),
+        prepare_fallback=_abort_prepare,
+        on_model_fallback=notified_abort.append,
+    )
+    with pytest.raises(ContextOverflowError, match="fallback window too small") as exc_info:
+        _ = [
+            ev
+            async for ev in prov_abort.stream_response(
+                model="primary-m",
+                system="sys",
+                messages=[UserMessage(content="hi")],
+                tools=[],
+                allow_session_compact=True,
+            )
+        ]
+    assert exc_info.value.from_fallback is True
+    assert len(fb_abort.requests) == 0
+    assert notified_abort == []
+    assert prov_abort.last_fallback_info is None
+
+
+async def test_prepare_model_fallback_cancel_during_precompute_drain_restores_primary_window(
+    tmp_path: Path,
+) -> None:
+    """Cancelling _prepare_model_fallback while draining _precompute_task restores primary window and policy."""
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-8k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=8_000,
+            max_output_tokens=1_024,
+        ),
+    )
+    spec = make_spec(tmp_path, model=primary_cfg)
+    sess = await TaskAgentSession.open(
+        spec,
+        NoHost(),
+        Recorder(),
+        model=LLMClientProvider(
+            spec.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        orig_window = sess._window
+        orig_max_output = sess._max_output
+        orig_policy = sess.context.policy
+        # Seed oversized context so _prepare_model_fallback enters the pre-compaction branch.
+        big = "x " * 4_500
+        msg = UserMessage(content=big)
+        sess.harness.message_list.append(msg)
+        sess._record(msg)
+
+        draining = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def _slow_cleanup_precompute() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                draining.set()
+                await release_cleanup.wait()
+                raise
+
+        sess._precompute_task = asyncio.create_task(_slow_cleanup_precompute())
+        await asyncio.sleep(0)
+
+        prep_task = asyncio.create_task(
+            sess._prepare_model_fallback(primary_cfg.fallback_model, "server_error", 503, 1_024)
+        )
+        await asyncio.wait_for(draining.wait(), 5)
+        prep_task.cancel()
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await prep_task
+
+        assert sess._summarize_with_fallback is False
+        assert sess._window == orig_window
+        assert sess._max_output == orig_max_output
+        assert sess.context.policy == orig_policy
+    finally:
+        await sess.close()
+
+
+async def test_managed_provenance_survives_prior_unmanaged_marker_and_dropped_trailing_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Entry-level managed provenance cannot be masked by an earlier managed=False marker or a dropped trailing write."""
+    from nekopower.runtime.loop.messages import TextContent, ToolResultMessage
+    from nekopower.runtime.loop.session.entries import CompactionEntry, CustomEntry, MessageEntry
+    from nekopower.runtime.loop.session.storage import JsonlSessionStorage
+    from nekopower.runtime.session import MANAGED_CONTEXT_NAMESPACE
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-32k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=32_000,
+            max_output_tokens=2_048,
+        ),
+    )
+
+    # 1. Old session-level managed=False followed by a managed read ToolResultMessage
+    #    (NO trailing CustomEntry(managed=True)): reopening under NoHost MUST still block fallback.
+    crash_dir = tmp_path / "crash_masked"
+    crash_dir.mkdir()
+    spec_c = make_spec(crash_dir, model=primary_cfg)
+    storage_c = JsonlSessionStorage(Path(spec_c.session_dir) / "transcript.jsonl")
+    e1 = CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": False})
+    await storage_c.append(e1)
+    e2 = MessageEntry(
+        parent_id=e1.id,
+        message=ToolResultMessage(
+            tool_call_id="m-read-1",
+            tool_name="read",
+            content=[TextContent(text="SECRET_FILE")],
+            details={"managed": True},
+        ),
+    )
+    await storage_c.append(e2)
+
+    fb_c = ScriptedLLM([[say("must not run"), finish()]])
+    rec_c = Recorder()
+    sess_c = await TaskAgentSession.open(
+        spec_c,
+        NoHost(),
+        rec_c,
+        model=LLMClientProvider(
+            spec_c.model,
+            client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+            fallback_client_factory=lambda: _async_return(fb_c),
+        ),
+    )
+    try:
+        assert sess_c._has_managed_context() is True
+        assert sess_c._allow_model_fallback(primary_cfg.fallback_model) is False
+        sess_c.prompt("continue")
+        ended_c = await rec_c.wait_ended()
+        assert ended_c["reason"] == "error"
+        assert len(fb_c.requests) == 0
+    finally:
+        await sess_c.close()
+
+    # 2. CompactionEntry without a matching per-compaction unmanaged proof fails closed even if
+    #    an earlier compaction had an unmanaged proof; a clean unmanaged compaction stays eligible.
+    comp_dir = tmp_path / "compaction_proof"
+    comp_dir.mkdir()
+    spec_comp = make_spec(comp_dir, model=primary_cfg)
+    storage_comp = JsonlSessionStorage(Path(spec_comp.session_dir) / "transcript.jsonl")
+    c1 = CompactionEntry(id="cmp-unmanaged", summary="unmanaged summary", model="primary-64k")
+    await storage_comp.append(c1)
+    p1 = CustomEntry(
+        parent_id=c1.id,
+        namespace=MANAGED_CONTEXT_NAMESPACE,
+        data={"managed": False, "compaction_id": "cmp-unmanaged"},
+    )
+    await storage_comp.append(p1)
+
+    sess_ok = await TaskAgentSession.open(
+        spec_comp,
+        NoHost(),
+        Recorder(),
+        model=LLMClientProvider(
+            spec_comp.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        assert sess_ok._has_managed_context() is False
+    finally:
+        await sess_ok.close()
+
+    # Append a second CompactionEntry with NO unmanaged proof (e.g. managed compaction or crashed write).
+    c2 = CompactionEntry(parent_id=p1.id, id="cmp-managed", summary="managed summary", model="primary-64k")
+    await storage_comp.append(c2)
+    sess_closed = await TaskAgentSession.open(
+        spec_comp,
+        NoHost(),
+        Recorder(),
+        model=LLMClientProvider(
+            spec_comp.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        assert sess_closed._has_managed_context() is True
+        assert sess_closed._allow_model_fallback(primary_cfg.fallback_model) is False
+    finally:
+        await sess_closed.close()
+
+
+async def test_reopened_session_new_commission_emits_empty_task_board_notice(tmp_path: Path) -> None:
+    """Reopening a session whose history had open tasks emits Task board: (none) on a new commission."""
+    spec = make_spec(tmp_path)
+    llm1 = ScriptedLLM(
+        [
+            [
+                call("more_tools", {"tool": "task_create", "arguments": {"subject": "Old task"}}, "tc-1"),
+                finish("tool_calls"),
+            ],
+            [say("old commission done"), finish()],
+            [say("second turn done"), finish()],
+        ]
+    )
+    rec1 = Recorder()
+    sess1 = await TaskAgentSession.open(
+        spec,
+        NoHost(),
+        rec1,
+        model=LLMClientProvider(spec.model, client_factory=lambda: _async_return(llm1)),
+    )
+    try:
+        sess1.prompt("start old commission", opening=True)
+        ended1 = await rec1.wait_ended()
+        assert ended1["reason"] == "completed"
+        assert sess1.tasks is not None and len(sess1.tasks.open_summary()) == 1
+        # Trigger a second turn so the open task is written into a runtime context notice in the transcript.
+        rec1b = Recorder()
+        sess1._emit_sink = rec1b
+        sess1._context_due = True
+        sess1.prompt("continue old commission")
+        ended1b = await rec1b.wait_ended()
+        assert ended1b["reason"] == "completed"
+    finally:
+        await sess1.close()
+
+    # Reopen even if tasks.json was already removed externally: restored transcript history
+    # alone must reconstruct _last_emitted_tasks so the new commission emits Task board: (none).
+    tasks_file = Path(spec.session_dir) / "tasks.json"
+    if tasks_file.exists():
+        tasks_file.unlink()
+    llm2 = ScriptedLLM([[say("new commission done"), finish()]])
+    rec2 = Recorder()
+    sess2 = await TaskAgentSession.open(
+        spec,
+        NoHost(),
+        rec2,
+        model=LLMClientProvider(spec.model, client_factory=lambda: _async_return(llm2)),
+    )
+    try:
+        assert sess2._last_emitted_tasks, "restored history should reconstruct previously shown tasks"
+        sess2.prompt("start brand new commission", opening=True)
+        ended2 = await rec2.wait_ended()
+        assert ended2["reason"] == "completed"
+        wire_texts = [
+            str(m.get("content", ""))
+            for req in llm2.requests
+            for m in req
+        ]
+        assert any("Task board: (none)" in text for text in wire_texts)
+    finally:
+        await sess2.close()
+
 
 
 
