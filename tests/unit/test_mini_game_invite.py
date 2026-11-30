@@ -1699,7 +1699,6 @@ async def test_direct_invite_delivery_preserves_options_websocket_compat(monkeyp
 
 def test_option_labels_cover_all_native_locales():
     """Every frontend locale bundle must define non-empty labels for every invite option set."""
-    import json
     from pathlib import Path
 
     locales_dir = Path(__file__).resolve().parents[2] / 'static' / 'locales'
