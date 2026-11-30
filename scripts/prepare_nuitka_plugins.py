@@ -38,6 +38,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 from plugin.core.python_dependencies import load_pyproject_toml
 from plugin.neko_plugin_cli.core.build_rules import BuildRuleSet, load_build_rules, should_skip_path
+from plugin.neko_plugin_cli.git_env import git_env
 from plugin.neko_plugin_cli.templates.agent_kit import SKILL_IGNORE_PATTERNS
 
 
@@ -110,6 +111,7 @@ def _git_tracked_paths(plugins_root: Path) -> tuple[set[str], dict[str, set[str]
         completed = subprocess.run(
             ["git", "ls-files", "-z"],
             cwd=str(plugins_root),
+            env=git_env(),
             capture_output=True,
             check=False,
         )
