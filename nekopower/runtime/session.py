@@ -1359,12 +1359,25 @@ class TaskAgentSession(SessionInbox):
                 ),
             )
         primary = self.spec.model
+        same_recipient = (fallback.provider_type, fallback.base_url, fallback.model) == (
+            primary.provider_type,
+            primary.base_url,
+            primary.model,
+        )
+        managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
         window_shrunk = fallback.context_window < primary.context_window
         precompact_limit = int(fallback.context_window * TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
         sent = await self._size()
         compacted = False
 
-        if fallback.context_window < max(self._window, primary.context_window) and sent > precompact_limit:
+        # On a managed host switching to a different model recipient, never
+        # mutate the session with fallback pre-compaction (which writes a
+        # summary / reread notice that transitions the session to managed).
+        if (
+            fallback.context_window < max(self._window, primary.context_window)
+            and sent > precompact_limit
+            and (same_recipient or not managed_host)
+        ):
             saved = (self._window, self._max_output, self.context.policy)
             compactions_before = self._compactions
             fb_allowance = output_allowance(fallback.context_window, fallback.max_output_tokens)
@@ -1735,8 +1748,15 @@ class TaskAgentSession(SessionInbox):
             usage = message.usage
             prompt_tokens = usage.input + usage.cache_read + usage.cache_write
             if prompt_tokens or usage.output:
-                # The loop appends the response right after this event.
-                self.context.note_usage(usage, len(self.harness.message_list) + 1)
+                answered_by_fallback = getattr(self._model, "last_fallback_info", None) is not None
+                if answered_by_fallback:
+                    # Fallback may use a different tokenizer or replace images
+                    # with text placeholders; invalidate rather than anchoring
+                    # the primary model's incremental token estimator to it.
+                    self.context.invalidate()
+                else:
+                    # The loop appends the response right after this event.
+                    self.context.note_usage(usage, len(self.harness.message_list) + 1)
                 self._emit(
                     protocol.UsageEvent(
                         session_id=self.session_id,
@@ -1753,7 +1773,8 @@ class TaskAgentSession(SessionInbox):
                         request_started_at=self._last_request_started_at,
                     )
                 )
-                self._maybe_schedule_active_precompute(prompt_tokens)
+                if not answered_by_fallback:
+                    self._maybe_schedule_active_precompute(prompt_tokens)
 
     # ------------------------------------------------------------------
     # Model provider (the harness calls this for every model request)
@@ -3277,26 +3298,36 @@ class TaskAgentSession(SessionInbox):
 
         managed_tools = getattr(self, "_managed_tools", frozenset())
         has_managed_host = bool(managed_tools) or "execution_action" in self._host.capabilities
-        if not has_managed_host:
-            return False
         harness = getattr(self, "harness", None)
         transcript = getattr(self, "transcript", None)
         if harness is None or transcript is None:
-            # Fail closed if inspected before session initialization finishes.
+            # Fail closed if inspected before session initialization finishes on a managed host.
+            return has_managed_host
+
+        def _is_managed_notice(msg: AgentMessage) -> bool:
+            return isinstance(msg, CustomMessage) and msg.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES
+
+        # Persisted managed notices (notice:job, notice:monitor, notice:compaction_reread)
+        # must be detected even if a session is reopened without execution_action.
+        if any(_is_managed_notice(m) for m in harness.message_list) or any(
+            row.kind == "message" and row.message is not None and _is_managed_notice(row.message)
+            for row in transcript.rows()
+        ):
             return True
+
+        if not has_managed_host:
+            return False
         managed_names = managed_tools | EXECUTION_TOOLS
         if self._compactions > 0 or any(row.kind == "summary" for row in transcript.rows()):
             return True
 
-        def _is_managed_message(msg: AgentMessage) -> bool:
-            if isinstance(msg, ToolResultMessage) and msg.tool_name in managed_names:
-                return True
-            return isinstance(msg, CustomMessage) and msg.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES
+        def _is_managed_tool_result(msg: AgentMessage) -> bool:
+            return isinstance(msg, ToolResultMessage) and msg.tool_name in managed_names
 
-        if any(_is_managed_message(m) for m in harness.message_list):
+        if any(_is_managed_tool_result(m) for m in harness.message_list):
             return True
         return any(
-            row.kind == "message" and row.message is not None and _is_managed_message(row.message)
+            row.kind == "message" and row.message is not None and _is_managed_tool_result(row.message)
             for row in transcript.rows()
         )
 

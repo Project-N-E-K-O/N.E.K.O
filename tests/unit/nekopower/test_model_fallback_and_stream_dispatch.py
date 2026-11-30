@@ -3062,6 +3062,7 @@ async def test_managed_session_blocks_fallback_after_managed_tool_and_allows_bef
         assert ended1["text"] == "turn 1 fallback ok"
         assert fallback_factory_calls == 1
         assert len(fallback_llm.requests) == 1
+        assert len([e for e in rec.events if e.get("type") == "model_fallback"]) == 1
 
         # Turn 2: primary reads secret.txt under execution_action, then primary 503s -> MUST fail closed.
         mark2 = len(rec.events)
@@ -3072,7 +3073,7 @@ async def test_managed_session_blocks_fallback_after_managed_tool_and_allows_bef
         assert session._allow_model_fallback(primary_cfg.fallback_model) is False
         # Fallback client received ZERO additional calls and no fallback event fired on turn 2.
         assert len(fallback_llm.requests) == 1
-        assert [e for e in rec.events[mark2:] if e.get("event") == "model_fallback"] == []
+        assert [e for e in rec.events[mark2:] if e.get("type") == "model_fallback"] == []
         # Secret never appeared in any fallback call payload.
         assert all("CONFIDENTIAL_MANAGED_TOKEN_12345" not in str(c) for c in fallback_llm.requests)
 
@@ -3125,6 +3126,167 @@ async def test_managed_session_blocks_fallback_after_managed_tool_and_allows_bef
             assert sess_n._allow_model_fallback(primary_cfg.fallback_model) is False
         finally:
             await sess_n.close()
+
+    # Reopened session WITHOUT execution_action still detects persisted notice:monitor and blocks fallback.
+    reopen_dir = tmp_path / "reopen_monitor"
+    reopen_dir.mkdir()
+    spec_r = make_spec(reopen_dir, model=primary_cfg)
+    sess_orig = await TaskAgentSession.open(
+        spec_r,
+        HostCallbacks(execution_action=_allow_execution),
+        Recorder(),
+        model=LLMClientProvider(
+            spec_r.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        mon_msg = CustomMessage(custom_type="notice:monitor", content="monitored stdout", display=False)
+        sess_orig.harness.message_list.append(mon_msg)
+        sess_orig._record(mon_msg)
+    finally:
+        await sess_orig.close()
+
+    fb_reopen = ScriptedLLM([[say("should not run"), finish()]])
+    prim_reopen = ScriptedLLM([[_HttpError(503, "Service Unavailable")]])
+    rec_reopen = Recorder()
+    sess_reopen = await TaskAgentSession.open(
+        spec_r,
+        NoHost(),
+        rec_reopen,
+        model=LLMClientProvider(
+            spec_r.model,
+            client_factory=lambda: _async_return(prim_reopen),
+            fallback_client_factory=lambda: _async_return(fb_reopen),
+        ),
+    )
+    try:
+        assert sess_reopen._has_managed_context() is True
+        assert sess_reopen._allow_model_fallback(primary_cfg.fallback_model) is False
+        sess_reopen.prompt("check monitor")
+        ended_r = await rec_reopen.wait_ended()
+        assert ended_r["reason"] == "error"
+        assert len(fb_reopen.requests) == 0
+        assert [e for e in rec_reopen.events if e.get("type") == "model_fallback"] == []
+    finally:
+        await sess_reopen.close()
+
+
+async def test_post_prepare_allow_fallback_recheck_and_fallback_usage_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Post-prepare allow_fallback recheck blocks switch; fallback usage invalidates primary anchor."""
+    from nekopower.runtime.loop.provider_events import AssistantErrorEvent
+    from nekopower.runtime.model import FallbackPreparation
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-32k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=32_000,
+            max_output_tokens=2_048,
+            supports_images=False,
+        ),
+    )
+
+    # 1. If session state becomes disallowed during prepare_fallback, model.py must abort switch.
+    allowed_flag = [True]
+    fb_opened = 0
+    fb_notified: list[Any] = []
+
+    async def _flip_during_prepare(
+        _fb: ModelConfig, _reason: str, _status: int | None, _max_tokens: int | None
+    ) -> FallbackPreparation:
+        allowed_flag[0] = False
+        return FallbackPreparation(messages=[UserMessage(content="hi")], system="sys", tools=[], max_tokens=512)
+
+    async def _fail_if_opened() -> ScriptedLLM:
+        nonlocal fb_opened
+        fb_opened += 1
+        return ScriptedLLM([[say("must never run"), finish()]])
+
+    provider = LLMClientProvider(
+        primary_cfg,
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+        fallback_client_factory=_fail_if_opened,
+        prepare_fallback=_flip_during_prepare,
+        allow_fallback=lambda _fb: allowed_flag[0],
+        on_model_fallback=fb_notified.append,
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model=primary_cfg.model,
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+            allow_session_compact=True,
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events)
+    assert fb_opened == 0
+    assert fb_notified == []
+
+    # 2. When fallback answers with usage, UsageEvent is emitted while context.note_usage is NOT
+    # anchored (context.invalidate is called instead so primary re-measures full context).
+    (tmp_path / "usage_anchor").mkdir(exist_ok=True)
+    spec = make_spec(tmp_path / "usage_anchor", model=primary_cfg)
+    fb_usage = LLMStreamChunk(
+        content="fallback ok",
+        finish_reason="stop",
+        usage_metadata={"prompt_tokens": 42, "completion_tokens": 11, "total_tokens": 53},
+    )
+    rec = Recorder()
+    sess = await TaskAgentSession.open(
+        spec,
+        NoHost(),
+        rec,
+        model=LLMClientProvider(
+            spec.model,
+            client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([[fb_usage]])),
+        ),
+    )
+    try:
+        note_calls: list[Any] = []
+        invalidate_calls = 0
+        ctx_cls = type(sess.context)
+        orig_note = ctx_cls.note_usage
+        orig_invalidate = ctx_cls.invalidate
+
+        def _track_note(self_ctx: Any, *args: Any, **kwargs: Any) -> Any:
+            if self_ctx is sess.context:
+                note_calls.append(args)
+            return orig_note(self_ctx, *args, **kwargs)
+
+        def _track_invalidate(self_ctx: Any) -> Any:
+            nonlocal invalidate_calls
+            if self_ctx is sess.context:
+                invalidate_calls += 1
+            return orig_invalidate(self_ctx)
+
+        monkeypatch.setattr(ctx_cls, "note_usage", _track_note)
+        monkeypatch.setattr(ctx_cls, "invalidate", _track_invalidate)
+
+        sess.prompt("hello with fallback usage")
+        ended = await rec.wait_ended()
+        assert ended["reason"] == "completed"
+        usage_events = [e for e in rec.events if e.get("type") == "usage"]
+        assert len(usage_events) == 1
+        assert usage_events[0]["input"] == 42 and usage_events[0]["output"] == 11
+        assert note_calls == []
+        assert invalidate_calls >= 1
+    finally:
+        await sess.close()
+
 
 
 

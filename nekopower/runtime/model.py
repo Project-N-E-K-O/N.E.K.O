@@ -2291,9 +2291,19 @@ class LLMClientProvider:
                         fb_estimated: int | None = None
                         fb_max_tokens: int | None = active_max_tokens
                         fb_client: Any = None
+                        fb_blocked_post_prepare = False
                         if allow_session_compact and self.prepare_fallback is not None:
                             prepared = await self.prepare_fallback(fb, fb_reason, fb_status, active_max_tokens)
-                            if prepared.abort_reason:
+                            if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                logger.warning(
+                                    "model availability fallback blocked after prepare (%s -> %s, reason=%s): "
+                                    "session holds managed content authorized only for the primary model recipient",
+                                    model,
+                                    fb.model,
+                                    fb_reason,
+                                )
+                                fb_blocked_post_prepare = True
+                            elif prepared.abort_reason:
                                 info = ModelFallbackInfo(
                                     from_model=model,
                                     to_model=fb.model,
@@ -2310,12 +2320,13 @@ class LLMClientProvider:
                                     self.last_fallback_info = info
                                 self._notify_model_fallback(info)
                                 raise ContextOverflowError(prepared.abort_reason, from_fallback=True) from exc
-                            active_messages = prepared.messages
-                            active_system = prepared.system
-                            active_tools = prepared.tools
-                            fb_max_tokens = prepared.max_tokens
-                            fb_estimated = prepared.estimated_tokens
-                            fb_compacted = prepared.compacted
+                            else:
+                                active_messages = prepared.messages
+                                active_system = prepared.system
+                                active_tools = prepared.tools
+                                fb_max_tokens = prepared.max_tokens
+                                fb_estimated = prepared.estimated_tokens
+                                fb_compacted = prepared.compacted
                         elif window_shrunk:
                             fb_client = await self._get_fallback_client()
                             fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
@@ -2366,39 +2377,40 @@ class LLMClientProvider:
                         elif fb.max_output_tokens < config.max_output_tokens:
                             fb_max_tokens = fb.max_output_tokens
 
-                        used_fallback = True
-                        active_config = fb
-                        active_model = fb.model
-                        active_max_tokens = fb_max_tokens
-                        stream_retries = 0
-                        client = fb_client if fb_client is not None else await self._get_fallback_client()
-                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
-                        info = ModelFallbackInfo(
-                            from_model=model,
-                            to_model=fb.model,
-                            reason=fb_reason,
-                            status_code=fb_status,
-                            from_context_window=config.context_window,
-                            to_context_window=fb.context_window,
-                            window_shrunk=window_shrunk,
-                            estimated_tokens=fb_estimated,
-                            compacted=fb_compacted,
-                            adjusted_max_tokens=fb_max_tokens,
-                        )
-                        if track_fallback_state:
-                            self.last_fallback_info = info
-                        logger.warning(
-                            "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
-                            info.from_model,
-                            info.to_model,
-                            info.reason,
-                            info.status_code,
-                            info.window_shrunk,
-                            info.compacted,
-                            info.adjusted_max_tokens,
-                        )
-                        self._notify_model_fallback(info)
-                        continue
+                        if not fb_blocked_post_prepare:
+                            used_fallback = True
+                            active_config = fb
+                            active_model = fb.model
+                            active_max_tokens = fb_max_tokens
+                            stream_retries = 0
+                            client = fb_client if fb_client is not None else await self._get_fallback_client()
+                            builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
+                            info = ModelFallbackInfo(
+                                from_model=model,
+                                to_model=fb.model,
+                                reason=fb_reason,
+                                status_code=fb_status,
+                                from_context_window=config.context_window,
+                                to_context_window=fb.context_window,
+                                window_shrunk=window_shrunk,
+                                estimated_tokens=fb_estimated,
+                                compacted=fb_compacted,
+                                adjusted_max_tokens=fb_max_tokens,
+                            )
+                            if track_fallback_state:
+                                self.last_fallback_info = info
+                            logger.warning(
+                                "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
+                                info.from_model,
+                                info.to_model,
+                                info.reason,
+                                info.status_code,
+                                info.window_shrunk,
+                                info.compacted,
+                                info.adjusted_max_tokens,
+                            )
+                            self._notify_model_fallback(info)
+                            continue
 
                     if non_stream_failed:
                         raise exc
