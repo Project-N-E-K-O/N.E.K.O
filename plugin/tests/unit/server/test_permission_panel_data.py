@@ -555,6 +555,69 @@ def test_pending_list(env):
     assert [(row["plugin_id"], row["permission"], row["count"]) for row in result["first_use"]] == [("legacy", SPAWN, 1)]
 
 
+def _undeclared(env, pid="legacy", manifest="[plugin]\nid='{pid}'\n", **found):
+    env.plugin(pid, manifest=manifest, report=_report(
+        **{key: {"declared": None, "findings": [_finding("a.py", 1)], "basis": "resolved_call"} for key in found}
+    ))
+
+
+def test_undeclared_high_tier_items_are_asked_before_a_start(env):
+    _undeclared(
+        env,
+        system_fs__write=True, system_process__spawn=True, system_fs__read=True,
+        plugin_sdk_main_agent_messages__push=True, plugin_sdk_models__invoke=True,
+    )
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == [{"plugin_id": "legacy", "items": [FS_WRITE, SPAWN]}]
+    # The privacy page lists every inferred item as before, and asks nothing more.
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_WRITE, SPAWN, FS_READ, PUSH, MODELS])
+    assert result["to_confirm"] == [] and result["upgraded"] == []
+
+    env.store.decide("legacy", SPAWN, "granted")
+    assert permission_panel.pending(index=env.index)["inferred_high"] == [{"plugin_id": "legacy", "items": [FS_WRITE]}]
+    env.store.decide("legacy", FS_WRITE, "denied")
+    result = permission_panel.pending(index=env.index)
+    assert result["inferred_high"] == []
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_READ, PUSH, MODELS])
+
+
+def test_undeclared_with_no_manifest_is_asked_too(env):
+    _undeclared(env, manifest=None, system_env__read=True)
+    assert permission_panel.pending(index=env.index)["inferred_high"] == [{"plugin_id": "legacy", "items": [ENV]}]
+
+
+def test_undeclared_medium_and_low_items_are_not_asked_before_a_start(env):
+    _undeclared(env, system_fs__read=True, plugin_sdk_main_agent_messages__push=True, system_network__listen=True)
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == []
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_READ, PUSH, LISTEN])
+
+
+def test_declared_plugins_are_not_in_the_inferred_start_list(env):
+    _weather(env)  # declared: its undeclared high items are asked in to_confirm
+    env.plugin("upgraded", report=_report())
+    env.store.decide("upgraded", MEMORY, "granted", source=MARKET)
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == []
+    assert result["to_confirm"] == [{"plugin_id": "weather", "items": [CONNECT, FS_WRITE, ENV, FS_READ]}]
+    assert result["upgraded"] == [{"plugin_id": "upgraded", "items": [CONNECT, FS_READ]}]
+    assert result["inferred"] == []
+
+
+def test_inferred_start_list_is_not_counted_on_the_privacy_page(env):
+    _undeclared(env, system_fs__write=True, system_fs__read=True)
+
+    overview = permission_panel.privacy_overview(index=env.index)
+
+    assert overview["pending"] == {"to_confirm": 0, "upgraded": 0, "inferred": 2, "first_use": 0}
+
+
 def test_first_use_is_dropped_once_decided(env):
     env.plugin("legacy", manifest=None, report=_report(
         system_process__spawn={"declared": None, "findings": [_finding("a.py", 1)], "basis": "resolved_call"},

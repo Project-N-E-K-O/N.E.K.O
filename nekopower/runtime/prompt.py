@@ -71,6 +71,10 @@ def frame_untrusted_notification(kind: str, preamble: str, body: str) -> str:
 
 def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:
     """Apply dsh's wording variants for tools that are not offered together."""
+    if name == "read_image" and "report" not in offered:
+        return text.replace(
+            ", and attach final output paths cleanly via report `artifacts`", ""
+        )
     if name == "write" and "edit" not in offered:
         return text.replace(" and prefer edit for targeted changes", "")
     if name == "grep" and "read" not in offered:

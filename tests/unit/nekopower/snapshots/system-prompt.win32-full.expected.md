@@ -70,6 +70,8 @@ Non-zero exits are reported as `[exit code: N]` markers; investigate failures be
 
 Use the read tool for text files and PDFs (with pages) instead of shell commands. Select lines with offset and limit, search oversized files with grep, and do not re-read a file you just edited or wrote just to verify — those calls track file state and report failures.
 
+When delivering a visual artifact (image, chart, poster, or rendered page), inspect it once with read_image before reporting, and attach final output paths cleanly via report `artifacts`.
+
 Read an existing file before overwriting it with write and prefer edit for targeted changes.
 
 Read a file before editing it unless you just created or edited it in this session.

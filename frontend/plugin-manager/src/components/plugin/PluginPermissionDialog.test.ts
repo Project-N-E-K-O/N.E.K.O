@@ -378,6 +378,55 @@ describe('dialog ③ for items still to decide', () => {
   })
 })
 
+describe('before a start, for a plugin that declares nothing', () => {
+  const scannedPanel = () =>
+    panel({
+      rows: [
+        row({ permission: ENV, tier: 'high', state: 'undecided', condition: null, declared: null, reconcile: 'undeclared' }),
+        row({ permission: 'system.fs:read', tier: 'medium', state: 'undecided', condition: null, declared: null, reconcile: 'undeclared' }),
+      ],
+    })
+
+  it('lists only the high-risk items it was asked about, each marked as found by the scan', async () => {
+    const { root } = await mount({ panel: scannedPanel(), request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'title')!.textContent).toContain('pluginConsent.dialogs.first.title')
+    expect(q(root, 'dialog-intro')!.textContent).toContain('pluginConsent.dialogs.inferred.intro')
+    expect([...root.querySelectorAll('[data-test^="dialog-tier-"]')].map((el) => el.getAttribute('data-test'))).toEqual([
+      'dialog-tier-high',
+    ])
+    expect(q(q(root, `dialog-item-${ENV}`)!, 'undeclared')!.textContent).toContain('pluginConsent.dialogs.undeclared')
+    expect(q(root, `dialog-item-${ENV}`)!.textContent).toContain('pluginConsent.tab.undeclaredWarning')
+    expect(q(root, 'dialog-item-system.fs:read')).toBeNull()
+    expect(q(root, 'dialog-later')).toBeNull()
+    expect(q(root, 'dialog-unchanged')).toBeNull()
+  })
+
+  it('says why earlier decisions are gone after a source change', async () => {
+    const p = { ...scannedPanel(), grants_reset: { at: '2026-11-20T10:00:00Z', reason: 'source_changed' } }
+    const { root } = await mount({ panel: p, request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'dialog-reset')!.textContent).toContain('pluginConsent.tab.notices.grantsReset')
+  })
+
+  it('always lets the user start, or not, and saves each answer', async () => {
+    const { root, closed } = await mount({ panel: scannedPanel(), request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'dialog-skip')!.textContent).toContain('pluginConsent.dialogs.first.notStart')
+    const start = q(root, 'dialog-start') as HTMLButtonElement
+    expect(start.disabled).toBe(false)
+    expect(start.textContent).toContain('pluginConsent.dialogs.startUndecided {"n":1}')
+    const decided = scannedPanel()
+    decided.rows[0] = { ...decided.rows[0], state: 'denied' }
+    api.decidePermission.mockResolvedValue(decided)
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    expect(api.decidePermission).toHaveBeenCalledWith('demo', ENV, 'denied', 'in_use')
+    expect(start.textContent).toContain('pluginConsent.dialogs.start')
+    expect(start.textContent).not.toContain('startUndecided')
+    start.click()
+    await flush()
+    expect(closed).toEqual([{ start: true, changed: true }])
+  })
+})
+
 describe('dialog ② for an item used before it was decided', () => {
   const usedPending = (): PendingPermissions => ({
     first_use: [{ plugin_id: 'demo', permission: MEMORY, at: '2026-11-20T10:00:00Z', count: 3, count_is_lower_bound: true }],
