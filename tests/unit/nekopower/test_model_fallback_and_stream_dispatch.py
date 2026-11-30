@@ -3231,9 +3231,69 @@ async def test_post_prepare_allow_fallback_recheck_and_fallback_usage_invalidati
             allow_session_compact=True,
         )
     ]
+    assert allowed_flag[0] is False
     assert any(isinstance(ev, AssistantErrorEvent) for ev in events)
     assert fb_opened == 0
     assert fb_notified == []
+
+    # 1b. Cancellation during prepare_fallback or fallback client creation must NOT record/notify fallback.
+    sig_prep = SimpleCancellationToken()
+    notified_cancel: list[Any] = []
+
+    async def _cancel_during_prepare(
+        _fb: ModelConfig, _reason: str, _status: int | None, _max_tokens: int | None
+    ) -> FallbackPreparation:
+        sig_prep.cancel()
+        return FallbackPreparation(messages=[UserMessage(content="hi")], system="sys", tools=[], max_tokens=512)
+
+    prov_cancel_prep = LLMClientProvider(
+        primary_cfg,
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+        fallback_client_factory=lambda: _async_return(ScriptedLLM([[say("never"), finish()]])),
+        prepare_fallback=_cancel_during_prepare,
+        on_model_fallback=notified_cancel.append,
+    )
+    evs_cp = [
+        ev
+        async for ev in prov_cancel_prep.stream_response(
+            model=primary_cfg.model,
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+            signal=sig_prep,
+            allow_session_compact=True,
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) and ev.reason == "aborted" for ev in evs_cp)
+    assert prov_cancel_prep.last_fallback_info is None
+    assert notified_cancel == []
+
+    sig_client = SimpleCancellationToken()
+    notified_client: list[Any] = []
+
+    async def _cancel_during_client() -> ScriptedLLM:
+        sig_client.cancel()
+        return ScriptedLLM([[say("never"), finish()]])
+
+    prov_cancel_client = LLMClientProvider(
+        primary_cfg,
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+        fallback_client_factory=_cancel_during_client,
+        on_model_fallback=notified_client.append,
+    )
+    evs_cc = [
+        ev
+        async for ev in prov_cancel_client.stream_response(
+            model=primary_cfg.model,
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+            signal=sig_client,
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) and ev.reason == "aborted" for ev in evs_cc)
+    assert prov_cancel_client.last_fallback_info is None
+    assert notified_client == []
 
     # 2. When fallback answers with usage, UsageEvent is emitted while context.note_usage is NOT
     # anchored (context.invalidate is called instead so primary re-measures full context).
@@ -3286,6 +3346,163 @@ async def test_post_prepare_allow_fallback_recheck_and_fallback_usage_invalidati
         assert invalidate_calls >= 1
     finally:
         await sess.close()
+
+
+async def test_reopened_managed_tool_history_and_unmanaged_job_notice_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Persisted provenance blocks reopened managed tool results under NoHost while keeping unmanaged job notices eligible."""
+    from nekopower.runtime.host import HostCallbacks
+    from nekopower.runtime.loop.messages import CustomMessage, TextContent, ToolResultMessage
+    from nekopower.runtime.loop.session.entries import MessageEntry
+    from nekopower.runtime.loop.session.storage import JsonlSessionStorage
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-32k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=32_000,
+            max_output_tokens=2_048,
+        ),
+    )
+
+    async def _allow_execution(_session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        phase = payload.get("phase")
+        if phase == "begin":
+            return {"allow": True, "receipt": "rcpt-1"}
+        if phase in {"check", "finish"}:
+            return {"allow": True}
+        return {"allow": False}
+
+    # 1. Managed session executes `read` (no notices), closes, and is reopened with NoHost:
+    #    persisted MANAGED_CONTEXT_NAMESPACE marker MUST still block cross-recipient fallback.
+    managed_dir = tmp_path / "reopen_managed_read"
+    managed_dir.mkdir()
+    spec_m = make_spec(managed_dir, model=primary_cfg)
+    secret = managed_dir / "work" / "secret.txt"
+    secret.write_text("MANAGED_READ_ONLY_SECRET\n", encoding="utf-8")
+
+    sess_m = await TaskAgentSession.open(
+        spec_m,
+        HostCallbacks(execution_action=_allow_execution),
+        Recorder(),
+        model=LLMClientProvider(
+            spec_m.model,
+            client_factory=lambda: _async_return(
+                ScriptedLLM(
+                    [
+                        [call("read", {"file_path": str(secret)}, "c-r1"), finish()],
+                        [say("read done"), finish()],
+                    ]
+                )
+            ),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        rec_m = Recorder()
+        sess_m._emit_sink = rec_m
+        sess_m.prompt("read secret")
+        ended_m = await rec_m.wait_ended()
+        assert ended_m["reason"] == "completed"
+    finally:
+        await sess_m.close()
+
+    fb_reopen_read = ScriptedLLM([[say("must not run"), finish()]])
+    rec_rr = Recorder()
+    sess_rr = await TaskAgentSession.open(
+        spec_m,
+        NoHost(),
+        rec_rr,
+        model=LLMClientProvider(
+            spec_m.model,
+            client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+            fallback_client_factory=lambda: _async_return(fb_reopen_read),
+        ),
+    )
+    try:
+        assert sess_rr._has_managed_context() is True
+        assert sess_rr._allow_model_fallback(primary_cfg.fallback_model) is False
+        sess_rr.prompt("follow up")
+        ended_rr = await rec_rr.wait_ended()
+        assert ended_rr["reason"] == "error"
+        assert len(fb_reopen_read.requests) == 0
+    finally:
+        await sess_rr.close()
+
+    # 2. Legacy transcript without provenance entry containing a `read` ToolResultMessage
+    #    reopened under NoHost is conservatively treated as managed.
+    legacy_dir = tmp_path / "legacy_read"
+    legacy_dir.mkdir()
+    spec_l = make_spec(legacy_dir, model=primary_cfg)
+    storage = JsonlSessionStorage(Path(spec_l.session_dir) / "transcript.jsonl")
+    await storage.append(
+        MessageEntry(
+            message=ToolResultMessage(
+                tool_call_id="legacy-1",
+                tool_name="read",
+                content=[TextContent(text="legacy file contents")],
+            )
+        )
+    )
+    sess_l = await TaskAgentSession.open(
+        spec_l,
+        NoHost(),
+        Recorder(),
+        model=LLMClientProvider(
+            spec_l.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        assert sess_l._has_managed_context() is True
+        assert sess_l._allow_model_fallback(primary_cfg.fallback_model) is False
+    finally:
+        await sess_l.close()
+
+    # 3. Unmanaged NoHost job notice (details={"managed": False}) does NOT block fallback.
+    unmanaged_dir = tmp_path / "unmanaged_job"
+    unmanaged_dir.mkdir()
+    spec_u = make_spec(unmanaged_dir, model=primary_cfg)
+    fb_u = ScriptedLLM([[say("unmanaged fallback ok"), finish()]])
+    rec_u = Recorder()
+    sess_u = await TaskAgentSession.open(
+        spec_u,
+        NoHost(),
+        rec_u,
+        model=LLMClientProvider(
+            spec_u.model,
+            client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+            fallback_client_factory=lambda: _async_return(fb_u),
+        ),
+    )
+    try:
+        job_msg = CustomMessage(
+            custom_type="notice:job",
+            content="Background job j1 finished.",
+            display=False,
+            details={"managed": False},
+        )
+        sess_u.harness.message_list.append(job_msg)
+        sess_u._record(job_msg)
+        assert sess_u._has_managed_context() is False
+        assert sess_u._allow_model_fallback(primary_cfg.fallback_model) is True
+        sess_u.prompt("continue after unmanaged job")
+        ended_u = await rec_u.wait_ended()
+        assert ended_u["reason"] == "completed"
+        assert ended_u["text"] == "unmanaged fallback ok"
+        assert len(fb_u.requests) == 1
+    finally:
+        await sess_u.close()
+
 
 
 

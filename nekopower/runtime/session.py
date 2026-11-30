@@ -184,6 +184,8 @@ OUTPUTS_DIRECTORY = fork.OUTPUTS_DIRECTORY
 TODO_NAMESPACE = "nekopower.todos"
 # Which entry holds the text that opened the commission under way (``prompt`` with ``opening``).
 COMMISSION_NAMESPACE = "nekopower.commission"
+# Persisted provenance marking whether historical tool results / summaries came from a managed host.
+MANAGED_CONTEXT_NAMESPACE = "nekopower.managed_context"
 # The smallest window a session is managed for; ``protocol.ModelConfig`` takes no less.
 MIN_CONTEXT_WINDOW = protocol.MIN_CONTEXT_WINDOW
 # After an abort the run is given this long to unwind before its task is cancelled.
@@ -638,6 +640,9 @@ class TaskAgentSession(SessionInbox):
             self._model.prepare_fallback = self._prepare_model_fallback
             self._model.allow_fallback = self._allow_model_fallback
         self._summarize_with_fallback = False
+        self._persisted_managed_context = False
+        self._managed_context_recorded = False
+        self._unmanaged_provenance_recorded = False
         self._readable_roots: tuple[Path, ...] = ()
         self._withheld_tools: frozenset[str] = frozenset()
         self._tool_by_name: dict[str, AgentTool] = {}
@@ -1238,6 +1243,7 @@ class TaskAgentSession(SessionInbox):
                 kind = "notice"
             self.transcript.register(message, entry_id, kind)
         self._recorder.last_id = state.active_leaf_id
+        seen_managed_provenance = False
         for custom in state.custom_entries:
             if custom.namespace == TODO_NAMESPACE:
                 self.todos.restore(custom.data.get("items"))
@@ -1249,6 +1255,13 @@ class TaskAgentSession(SessionInbox):
                 # The last one counts: the commission the session was on.
                 entry_id = custom.data.get("entry_id")
                 self._opening_entry_id = entry_id if isinstance(entry_id, str) and entry_id else None
+            elif custom.namespace == MANAGED_CONTEXT_NAMESPACE:
+                seen_managed_provenance = True
+                if custom.data.get("managed") is True:
+                    self._persisted_managed_context = True
+                    self._managed_context_recorded = True
+                elif custom.data.get("managed") is False and not self._persisted_managed_context:
+                    self._unmanaged_provenance_recorded = True
             elif custom.namespace == fork.FORK_NAMESPACE:
                 # Everything before this was said in another session, and
                 # copied: its to-do list, plan, and goal were that one's. (The
@@ -1256,6 +1269,17 @@ class TaskAgentSession(SessionInbox):
                 self.todos.restore(None)
                 self.goals.restore(None)
                 self.plan.clear()
+        if not seen_managed_provenance and not self._persisted_managed_context:
+            from nekopower.runtime.execution import EXECUTION_TOOLS
+
+            if state.compaction_entries or any(
+                (isinstance(m, ToolResultMessage) and m.tool_name in EXECUTION_TOOLS)
+                or self._is_managed_notice(m)
+                for m in self.harness.message_list
+            ):
+                # Legacy transcript without provenance markers: conservatively treat
+                # pre-existing execution outputs / summaries / notices as managed.
+                self._persisted_managed_context = True
         if self.goals.current is not None and self.goals.current.phase in ("complete", "blocked"):
             self._closed_goal_info = (self.goals.current.phase, self.goals.current.objective)
         self._compactions = len(state.compaction_entries)
@@ -1390,6 +1414,10 @@ class TaskAgentSession(SessionInbox):
                 max_output=fb_allowance,
                 threshold_ratio=target_ratio,
             )
+            precompute_task = self._precompute_task
+            self._cancel_precompute()
+            if precompute_task is not None and not precompute_task.done():
+                await asyncio.gather(precompute_task, return_exceptions=True)
             self._summarize_with_fallback = True
             try:
                 await self._fit(force=False, or_drop=True)
@@ -1567,6 +1595,26 @@ class TaskAgentSession(SessionInbox):
             self._opening_message = None
             self._opening_entry_id = entry.id
             self._recorder.link(CustomEntry(namespace=COMMISSION_NAMESPACE, data={"entry_id": entry.id}))
+        from nekopower.runtime.execution import EXECUTION_TOOLS
+
+        has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
+        if isinstance(message, CustomMessage) and message.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES:
+            self._note_managed_provenance(managed=self._is_managed_notice(message))
+        elif isinstance(message, ToolResultMessage) and message.tool_name in (
+            getattr(self, "_managed_tools", frozenset()) | EXECUTION_TOOLS
+        ):
+            self._note_managed_provenance(managed=has_managed_host)
+
+    def _note_managed_provenance(self, *, managed: bool) -> None:
+        """Persist monotonic managed-context provenance so reopened sessions know historical origin."""
+        if managed:
+            self._persisted_managed_context = True
+            if not self._managed_context_recorded:
+                self._managed_context_recorded = True
+                self._recorder.link(CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": True}))
+        elif not self._persisted_managed_context and not self._unmanaged_provenance_recorded:
+            self._unmanaged_provenance_recorded = True
+            self._recorder.link(CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": False}))
 
     def _on_harness_event(self, event: AgentEvent) -> None:
         sid = self.session_id
@@ -2251,6 +2299,7 @@ class TaskAgentSession(SessionInbox):
         if (
             self._closing
             or self._compacting
+            or self._summarize_with_fallback
             or self.spec.idle_compaction
             or self._compaction_breaker_tripped
             or self._precompute_task is not None
@@ -2290,7 +2339,7 @@ class TaskAgentSession(SessionInbox):
         tokens_before = await self._size()
         pinned = self._pinned()
         computed = await self.context.precompute(rows, tokens_before, pinned=pinned)
-        if computed is None or self._closing or self._abort_requested:
+        if computed is None or self._closing or self._abort_requested or self._summarize_with_fallback:
             return
         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
         sidecar = PrecompactSidecar(
@@ -2504,6 +2553,8 @@ class TaskAgentSession(SessionInbox):
                 model=self.spec.model.model,
             )
         )
+        has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
+        self._note_managed_provenance(managed=has_managed_host)
         self._compactions += 1
         if compaction.complete:
             self._device_fold_at = self._compactions
@@ -2918,11 +2969,14 @@ class TaskAgentSession(SessionInbox):
         text, reread_paths = await asyncio.to_thread(collect)
         if not text:
             return
+        reread_details: dict[str, Any] = {"managed": bool(managed_host)}
+        if reread_paths:
+            reread_details["paths"] = reread_paths
         message = CustomMessage(
             custom_type="notice:compaction_reread",
             content=text,
             display=False,
-            details={"paths": reread_paths} if reread_paths else None,
+            details=reread_details,
         )
         self.harness.message_list.append(message)
         self._record(message)
@@ -3284,6 +3338,13 @@ class TaskAgentSession(SessionInbox):
         {"notice:job", "notice:monitor", "notice:compaction_reread"}
     )
 
+    @classmethod
+    def _is_managed_notice(cls, msg: AgentMessage) -> bool:
+        """Return True for managed (or legacy untagged) job/monitor/reread notices."""
+        if not (isinstance(msg, CustomMessage) and msg.custom_type in cls._MANAGED_CONTEXT_NOTICE_TYPES):
+            return False
+        return not (isinstance(msg.details, dict) and msg.details.get("managed") is False)
+
     def _has_managed_context(self) -> bool:
         """Whether this session may hold content from host-managed tools.
 
@@ -3296,6 +3357,8 @@ class TaskAgentSession(SessionInbox):
         """
         from nekopower.runtime.execution import EXECUTION_TOOLS
 
+        if self._persisted_managed_context:
+            return True
         managed_tools = getattr(self, "_managed_tools", frozenset())
         has_managed_host = bool(managed_tools) or "execution_action" in self._host.capabilities
         harness = getattr(self, "harness", None)
@@ -3304,13 +3367,11 @@ class TaskAgentSession(SessionInbox):
             # Fail closed if inspected before session initialization finishes on a managed host.
             return has_managed_host
 
-        def _is_managed_notice(msg: AgentMessage) -> bool:
-            return isinstance(msg, CustomMessage) and msg.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES
-
-        # Persisted managed notices (notice:job, notice:monitor, notice:compaction_reread)
-        # must be detected even if a session is reopened without execution_action.
-        if any(_is_managed_notice(m) for m in harness.message_list) or any(
-            row.kind == "message" and row.message is not None and _is_managed_notice(row.message)
+        # Persisted managed (or legacy untagged) notices must be detected even if a
+        # session is reopened without execution_action; explicitly unmanaged notices
+        # (details={"managed": False}) do not block NoHost fallback.
+        if any(self._is_managed_notice(m) for m in harness.message_list) or any(
+            row.kind == "message" and row.message is not None and self._is_managed_notice(row.message)
             for row in transcript.rows()
         ):
             return True
@@ -3710,8 +3771,13 @@ class TaskAgentSession(SessionInbox):
     def in_goal_round(self, goal_id: str, revision: int, round_number: int) -> bool:
         return self._goal_round == GoalRound(goal_id, revision, round_number)
 
-    def deliver_notice(self, kind: str, text: str) -> object:
-        message = CustomMessage(custom_type=f"notice:{kind}", content=text, display=False)
+    def deliver_notice(self, kind: str, text: str, *, details: Any = None) -> object:
+        if kind == "monitor" and details is None:
+            details = {
+                "managed": bool(getattr(self, "_managed_tools", ()))
+                or "execution_action" in self._host.capabilities
+            }
+        message = CustomMessage(custom_type=f"notice:{kind}", content=text, display=False, details=details)
         if self._closing:
             return message
         if self.running:
@@ -3803,6 +3869,7 @@ class TaskAgentSession(SessionInbox):
                         saved = functools.partial(self.jobs.commit, job, cursors)
                         job.output_write = self._recorder.flush
                 notice.handle.custom_type = "notice:job"
+                notice.handle.details = {"managed": True}
                 self.harness.message_list.append(notice.handle)
                 self._record(notice.handle, saved=saved)
                 added_tokens += estimate_tokens(notice.handle)
@@ -3817,6 +3884,7 @@ class TaskAgentSession(SessionInbox):
                 assert isinstance(mnotice.handle, CustomMessage)
                 mnotice.handle.content = mnotice.text
                 mnotice.handle.custom_type = "notice:monitor"
+                mnotice.handle.details = {"managed": True}
                 self.harness.message_list.append(mnotice.handle)
                 self._record(mnotice.handle)
                 added_tokens += estimate_tokens(mnotice.handle)
@@ -3868,7 +3936,11 @@ class TaskAgentSession(SessionInbox):
             else:
                 raw_text, held = completion_notice(self.jobs, job)
                 text = self._frame_job_notice(raw_text)
-            handle = self.deliver_notice("pending_job" if job.origin else "job", text)
+            handle = self.deliver_notice(
+                "pending_job" if job.origin else "job",
+                text,
+                details={"managed": bool(job.origin)},
+            )
             self.jobs.pending_notices[job.id] = PendingNotice(handle, held)
 
     # ------------------------------------------------------------------

@@ -2294,6 +2294,8 @@ class LLMClientProvider:
                         fb_blocked_post_prepare = False
                         if allow_session_compact and self.prepare_fallback is not None:
                             prepared = await self.prepare_fallback(fb, fb_reason, fb_status, active_max_tokens)
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
                             if self.allow_fallback is not None and not self.allow_fallback(fb):
                                 logger.warning(
                                     "model availability fallback blocked after prepare (%s -> %s, reason=%s): "
@@ -2329,6 +2331,8 @@ class LLMClientProvider:
                                 fb_compacted = prepared.compacted
                         elif window_shrunk:
                             fb_client = await self._get_fallback_client()
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
                             fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
                             fb_max_tokens = (
                                 min(fb_max_tokens, fb_allowance)
@@ -2347,6 +2351,8 @@ class LLMClientProvider:
                             fb_estimated = await asyncio.to_thread(
                                 _estimate_wire_tokens, fb_payload[1], fb_payload[2]
                             )
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
                             room = fb.context_window - fb_estimated - 256
                             if room < 256:
                                 info = ModelFallbackInfo(
@@ -2378,12 +2384,15 @@ class LLMClientProvider:
                             fb_max_tokens = fb.max_output_tokens
 
                         if not fb_blocked_post_prepare:
+                            next_client = fb_client if fb_client is not None else await self._get_fallback_client()
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
                             used_fallback = True
                             active_config = fb
                             active_model = fb.model
                             active_max_tokens = fb_max_tokens
                             stream_retries = 0
-                            client = fb_client if fb_client is not None else await self._get_fallback_client()
+                            client = next_client
                             builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                             info = ModelFallbackInfo(
                                 from_model=model,
