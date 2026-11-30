@@ -801,7 +801,9 @@ describe('NekoPower console gaps UI', () => {
       // Tab A had an unsaved edit in localStorage when Tab B opened.
       writePendingHostEdits({ s1: { spot: { x: 0.25, y: 0.25 }, token: 'tok-from-tab-a' } })
       let resolveGet!: (v: unknown) => void
-      api.getColonyLayout.mockImplementationOnce(() => new Promise(resolve => { resolveGet = resolve }))
+      api.getColonyLayout
+        .mockImplementationOnce(() => new Promise(resolve => { resolveGet = resolve }))
+        .mockResolvedValueOnce({ positions: { s1: { x: 70, y: 70 } } })
 
       host = document.createElement('div')
       document.body.appendChild(host)
@@ -812,13 +814,78 @@ describe('NekoPower console gaps UI', () => {
 
       // Before Tab B's GET finishes, Tab A saves tok-from-tab-a (clearing storage) and saves newer position (70, 70).
       writePendingHostEdits({})
-      resolveGet({ positions: { s1: { x: 70, y: 70 } } })
+      resolveGet({ positions: { s1: { x: 10, y: 10 } } })
       await flush()
       await vi.advanceTimersByTimeAsync(500)
       await flush()
 
-      // Tab B must NOT replay the superseded edit onto the host.
+      // Tab B refreshes once for the confirmed server layout and must NOT replay the superseded edit.
+      expect(api.getColonyLayout).toHaveBeenCalledTimes(2)
       expect(api.saveColonyLayout).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('FamiliarColony skips already-confirmed edits from queued follow-up PUTs', async () => {
+    vi.useFakeTimers()
+    try {
+      const { createMemoryHistory, createRouter } = await import('vue-router')
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+      const board = {
+        projects: [{
+          name: 'Demo',
+          archived: false,
+          members: [
+            { id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' },
+            { id: 's2', name: 'Cat2', avatar: 'worker', leader: false, parent: null, state: 'idle' },
+          ],
+        }],
+        loose: [],
+        revision: 'r1',
+      }
+      api.getBoard.mockResolvedValue(board)
+      api.getWaits.mockResolvedValue({ waits: [] })
+      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
+      api.getColonyLayout.mockResolvedValue({ positions: { s1: { x: 40, y: 40 }, s2: { x: 60, y: 60 } } })
+
+      const pendingSaves: Array<{ payload: Record<string, unknown>; resolve: (v: unknown) => void }> = []
+      api.saveColonyLayout.mockImplementation((payload: Record<string, unknown>) => new Promise(resolve => {
+        pendingSaves.push({ payload, resolve })
+      }))
+
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      mounted = createApp(FamiliarColony)
+      mounted.use(ElementPlus).use(i18n).use(router)
+      mounted.mount(host)
+      await flush()
+
+      // Move s1 -> PUT1 starts and stays in flight.
+      const fig1 = host.querySelector('[data-cat="s1"]') as HTMLElement
+      fig1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await flush()
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+      expect(pendingSaves.length).toBe(1)
+      expect(Object.keys(pendingSaves[0].payload)).toEqual(['s1'])
+
+      // While PUT1 is still in flight, move s2 -> PUT2 queues behind PUT1.
+      const fig2 = host.querySelector('[data-cat="s2"]') as HTMLElement
+      fig2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      await flush()
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+      expect(pendingSaves.length).toBe(1)
+
+      // Complete PUT1 -> PUT2 must send ONLY s2 and NOT re-send already-confirmed s1.
+      pendingSaves[0].resolve({ success: true, positions: pendingSaves[0].payload })
+      await flush()
+      await flush()
+      expect(pendingSaves.length).toBe(2)
+      expect(Object.keys(pendingSaves[1].payload)).toEqual(['s2'])
+      pendingSaves[1].resolve({ success: true, positions: pendingSaves[1].payload })
+      await flush()
     } finally {
       vi.useRealTimers()
     }

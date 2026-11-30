@@ -1512,7 +1512,7 @@ class BrowserSession:
             browser is not None
             and (browser.owned or self._using_fallback)
             and browser.headless is not True
-        ) or self._fallback_unclosed:
+        ) or self._fallback_unclosed or bool(self._unclosed):
             self._closed_by_user_noted = True
 
     @property
@@ -1626,7 +1626,7 @@ class BrowserSession:
             "attached": attached,
             "mode": mode,
             "pages": len(self._pages) if connected else 0,
-            "pending_close": bool(self._fallback_unclosed and not is_connected),
+            "pending_close": bool((self._fallback_unclosed or self._unclosed) and not is_connected),
         }
 
     def reopen_agreed(self) -> int:

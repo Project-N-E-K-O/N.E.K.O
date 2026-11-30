@@ -365,40 +365,42 @@ async function part() {
   await load()
 }
 
+interface TrackedHostEdit extends PendingHostEdit {
+  local: boolean
+  persisted: boolean
+  confirmed?: boolean
+}
+
 let mounted = true
 let hostLayoutLoading = false
 const hostLayoutLoaded = ref(false)
 const hostLayoutDirty = ref(false)
 // Tracks uncommitted user edits (spot = moved, null = cleared by tidy) with per-edit tokens,
 // persisted across page leaves until a host PUT carrying that exact edit token succeeds.
-const initialPendingEdits = readPendingHostEdits()
-const pendingHostEdits = new Map<string, PendingHostEdit>(Object.entries(initialPendingEdits))
-// Tokens created by user interactions in this mount (vs. recovered from localStorage on mount).
-const localHostEditTokens = new Set<string>()
-// Tokens known to be mirrored in localStorage so stale recovered or unmounted writes can be skipped
-// if another mount/tab has since saved or replaced them.
-const persistedHostEditTokens = new Set<string>(Object.values(initialPendingEdits).map(edit => edit.token))
+const pendingHostEdits = new Map<string, TrackedHostEdit>(
+  Object.entries(readPendingHostEdits()).map(([id, edit]) => [id, { ...edit, local: false, persisted: true }]),
+)
 
-function mergePendingHostEditsToStorage(entries: Array<[string, PendingHostEdit]>): boolean {
-  if (!entries.length) return false
+function mergePendingHostEditsToStorage(entries: Array<[string, TrackedHostEdit]>) {
+  if (!entries.length) return
   const stored = readPendingHostEdits()
-  for (const [id, edit] of entries) stored[id] = edit
-  const saved = writePendingHostEdits(stored)
-  if (saved) {
-    for (const [, edit] of entries) persistedHostEditTokens.add(edit.token)
+  for (const [id, edit] of entries) stored[id] = { spot: edit.spot, token: edit.token }
+  if (writePendingHostEdits(stored)) {
+    for (const [, edit] of entries) edit.persisted = true
   }
-  return saved
 }
 
-function reconcileRecoveredPendingEdits() {
+function reconcileRecoveredPendingEdits(): boolean {
   const stored = readPendingHostEdits()
+  let dropped = false
   for (const [id, edit] of Array.from(pendingHostEdits.entries())) {
-    if (localHostEditTokens.has(edit.token)) continue
+    if (edit.local) continue
     if (stored[id]?.token !== edit.token) {
       pendingHostEdits.delete(id)
-      persistedHostEditTokens.delete(edit.token)
+      dropped = true
     }
   }
+  return dropped
 }
 
 function parseHostPositions(raw: Record<string, ColonyLayoutPosition> | undefined | null): Record<string, Spot> {
@@ -430,14 +432,15 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
     // newer drags from another mount, and revalidate tokens right before sending.
     void enqueueHostLayoutSave(async () => {
       const storedBefore = readPendingHostEdits()
-      const activeEdits = new Map<string, PendingHostEdit>()
+      const activeEdits = new Map<string, TrackedHostEdit>()
       for (const [id, edit] of savedEdits.entries()) {
-        if (persistedHostEditTokens.has(edit.token) && storedBefore[id]?.token !== edit.token) {
+        if (edit.confirmed || (mounted && pendingHostEdits.get(id)?.token !== edit.token)) {
+          continue
+        }
+        if (edit.persisted && storedBefore[id]?.token !== edit.token) {
           if (mounted && pendingHostEdits.get(id)?.token === edit.token) {
             pendingHostEdits.delete(id)
           }
-          localHostEditTokens.delete(edit.token)
-          persistedHostEditTokens.delete(edit.token)
           continue
         }
         activeEdits.set(id, edit)
@@ -457,11 +460,10 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
       const storedAfter = readPendingHostEdits()
       let storedChanged = false
       for (const [id, sent] of activeEdits.entries()) {
+        sent.confirmed = true
         if (mounted && pendingHostEdits.get(id)?.token === sent.token) {
           pendingHostEdits.delete(id)
         }
-        localHostEditTokens.delete(sent.token)
-        persistedHostEditTokens.delete(sent.token)
         if (storedAfter[id]?.token === sent.token) {
           delete storedAfter[id]
           storedChanged = true
@@ -513,10 +515,21 @@ async function loadHostLayout() {
   hostLayoutLoading = true
   try {
     if (typeof getColonyLayout !== 'function') return
-    const res = await getColonyLayout()
+    let res = await getColonyLayout()
     if (!mounted) return
+    if (reconcileRecoveredPendingEdits()) {
+      // Another tab confirmed or replaced a recovered edit while our GET was in flight;
+      // refresh once so the UI reflects the post-confirmation server layout.
+      try {
+        const fresh = await getColonyLayout()
+        if (!mounted) return
+        if (fresh?.positions) res = fresh
+      } catch {
+        // Keep the initial response if the follow-up refresh fails.
+      }
+      reconcileRecoveredPendingEdits()
+    }
     const parsed = parseHostPositions(res?.positions)
-    reconcileRecoveredPendingEdits()
     const hadPending = pendingHostEdits.size > 0
     for (const [id, edit] of pendingHostEdits.entries()) {
       if (edit.spot === null) delete parsed[id]
@@ -542,12 +555,11 @@ function onLayoutChanged(
 ) {
   const next: Record<string, Spot> = { ...hostPositions.value }
   const targetIds = changedIds ?? (cleared ? present : Object.keys(spots))
-  const editedEntries: Array<[string, PendingHostEdit]> = []
+  const editedEntries: Array<[string, TrackedHostEdit]> = []
   if (cleared) {
     for (const id of present) {
       delete next[id]
-      const edit: PendingHostEdit = { spot: null, token: createPendingEditToken() }
-      localHostEditTokens.add(edit.token)
+      const edit: TrackedHostEdit = { spot: null, token: createPendingEditToken(), local: true, persisted: false }
       pendingHostEdits.set(id, edit)
       editedEntries.push([id, edit])
     }
@@ -558,14 +570,12 @@ function onLayoutChanged(
     if (spot) {
       const copy = { x: spot.x, y: spot.y }
       next[id] = copy
-      const edit: PendingHostEdit = { spot: copy, token: createPendingEditToken() }
-      localHostEditTokens.add(edit.token)
+      const edit: TrackedHostEdit = { spot: copy, token: createPendingEditToken(), local: true, persisted: false }
       pendingHostEdits.set(id, edit)
       editedEntries.push([id, edit])
     } else if (cleared) {
       delete next[id]
-      const edit: PendingHostEdit = { spot: null, token: createPendingEditToken() }
-      localHostEditTokens.add(edit.token)
+      const edit: TrackedHostEdit = { spot: null, token: createPendingEditToken(), local: true, persisted: false }
       pendingHostEdits.set(id, edit)
       editedEntries.push([id, edit])
     }

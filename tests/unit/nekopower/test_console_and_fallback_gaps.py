@@ -1151,6 +1151,13 @@ def test_fallback_browser_status_pending_close_only_when_disconnected() -> None:
     assert disconnected["connected"] is False
     assert disconnected["pending_close"] is True
 
+    # Owned browser stuck in _unclosed also surfaces pending_close=True until cleared.
+    owned_pending = BrowserSession()
+    owned_pending._unclosed.append(SimpleNamespace(owned=True, headless=False))  # type: ignore[arg-type]
+    assert owned_pending.status()["pending_close"] is True
+    owned_pending._unclosed.clear()
+    assert owned_pending.status()["pending_close"] is False
+
 
 async def test_cron_tool_rejects_over_limit_prompt_before_approval_on_create_and_update(
     tmp_path: Path,
