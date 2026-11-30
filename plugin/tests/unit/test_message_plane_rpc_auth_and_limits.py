@@ -1417,18 +1417,20 @@ def test_rpc_server_stop_returns_stopping_error_for_cancelled_queued_rpc(
         assert server._executor is not None and server._executor._work_queue.qsize() >= 1
 
         server.stop()
-        time.sleep(0.05)
-        release_worker.set()
-
-        t_a.join(timeout=3.0)
+        # Queued B receives STOPPING immediately while worker A is still blocked inside query.
         t_b.join(timeout=3.0)
+        assert not t_b.is_alive()
+        assert t_a.is_alive()
+        assert len(res_b) == 1 and res_b[0] is not None
+        assert res_b[0]["ok"] is False
+        assert res_b[0]["error"]["code"] == "STOPPING"
+
+        release_worker.set()
+        t_a.join(timeout=3.0)
         thread.join(timeout=3.0)
 
         assert not thread.is_alive()
         assert len(res_a) == 1 and res_a[0] is not None and res_a[0]["ok"] is True
-        assert len(res_b) == 1 and res_b[0] is not None
-        assert res_b[0]["ok"] is False
-        assert res_b[0]["error"]["code"] == "STOPPING"
     finally:
         release_worker.set()
         _close_rpc_client(cli_a)
@@ -1436,6 +1438,109 @@ def test_rpc_server_stop_returns_stopping_error_for_cancelled_queued_rpc(
         server.stop()
         thread.join(timeout=2.0)
         server.close()
+
+
+def test_rpc_server_stop_after_recv_returns_stopping_before_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ep = f"tcp://127.0.0.1:{_free_tcp_port()}"
+    server = MessagePlaneRpcServer(endpoint=ep, auth_secret="recv-stop-secret")
+    real_recv = server._recv
+
+    def _recv_then_stop():
+        recvd = real_recv()
+        if recvd is not None:
+            server.stop()
+        return recvd
+
+    monkeypatch.setattr(server, "_recv", _recv_then_stop)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    tok = rpc_auth.mint_rpc_token("after-recv", secret="recv-stop-secret")
+    cli = MessagePlaneRpcClient(plugin_id="after-recv", endpoint=ep, auth_token=tok)
+    try:
+        resp = cli.request_sync(op="ping", args={}, timeout=2.0)
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+        assert resp is not None
+        assert resp["ok"] is False
+        assert resp["error"]["code"] == "STOPPING"
+    finally:
+        _close_rpc_client(cli)
+        server.stop()
+        thread.join(timeout=2.0)
+        server.close()
+
+
+def test_runner_remains_shutting_down_until_pub_socket_closes() -> None:
+    from plugin.message_plane.pub_server import MessagePlanePubServer
+    from plugin.message_plane.runner import MessagePlaneEndpoints, PythonMessagePlaneRunner, _RpcShutdownState
+
+    pub_srv = MessagePlanePubServer(endpoint=f"tcp://127.0.0.1:{_free_tcp_port()}")
+    try:
+        assert pub_srv.is_socket_closed() is False
+    finally:
+        pub_srv.close()
+    assert pub_srv.is_socket_closed() is True
+
+    class _PubGate:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            pass
+
+        def is_socket_closed(self) -> bool:
+            return self.closed
+
+    class _DummyThread:
+        def is_alive(self) -> bool:
+            return True
+
+        def join(self, timeout: float | None = None) -> None:
+            del timeout
+
+    endpoints = MessagePlaneEndpoints(
+        rpc=f"tcp://127.0.0.1:{_free_tcp_port()}",
+        pub=f"tcp://127.0.0.1:{_free_tcp_port()}",
+        ingest=f"tcp://127.0.0.1:{_free_tcp_port()}",
+    )
+    runner = PythonMessagePlaneRunner(
+        endpoints=endpoints,
+        auth_token="pub-gate-ingest",
+        rpc_auth_secret="pub-gate-rpc",
+    )
+    pub_gate = _PubGate()
+    done_ev = threading.Event()
+    done_ev.set()
+    state = _RpcShutdownState(pub_srv=pub_gate, exited=False, done_event=done_ev)
+    runner._cleanup_embedded(
+        pub_srv=pub_gate,
+        rpc_thread=_DummyThread(),  # type: ignore[arg-type]
+        rpc_shutdown_state=state,
+    )
+    # Even when rpc_thread already set done_event, runner must stay shutting down until PUB socket closes.
+    assert runner.is_shutting_down() is True
+    with pytest.raises(RuntimeError, match="still shutting down"):
+        runner.start()
+
+    pub_gate.closed = True
+    assert runner.is_shutting_down() is False
+
+    # Synchronous _cleanup_embedded path also stays shutting down if pub_srv socket close is still pending.
+    pub_gate2 = _PubGate()
+    runner._cleanup_embedded(pub_srv=pub_gate2)
+    assert runner.is_shutting_down() is True
+    pub_gate2.closed = True
+    assert runner.is_shutting_down() is False
+
+    runner.start()
+    try:
+        assert runner.health_check(timeout_s=2.0)
+    finally:
+        runner.stop()
+    assert runner.is_shutting_down() is False
 
 
 @pytest.mark.asyncio

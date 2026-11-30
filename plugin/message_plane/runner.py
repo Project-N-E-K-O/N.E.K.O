@@ -185,6 +185,15 @@ class _RpcShutdownState:
     done_event: threading.Event = field(default_factory=threading.Event)
 
 
+def _pub_socket_still_open(pub_srv: Any) -> bool:
+    if pub_srv is None:
+        return False
+    check = getattr(pub_srv, "is_socket_closed", None)
+    if callable(check):
+        return not bool(check())
+    return False
+
+
 class PythonMessagePlaneRunner(MessagePlaneRunner):
     def __init__(
         self,
@@ -216,21 +225,27 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._rpc_shutdown_state: _RpcShutdownState | None = None
         self._draining_rpc_thread: threading.Thread | None = None
         self._draining_shutdown_state: _RpcShutdownState | None = None
+        self._draining_pub_srv: Any = None
 
     def is_shutting_down(self) -> bool:
         state = getattr(self, "_draining_shutdown_state", None)
         if state is not None:
-            if not state.done_event.is_set():
+            if not state.done_event.is_set() or _pub_socket_still_open(state.pub_srv):
                 return True
             self._draining_shutdown_state = None
             self._draining_rpc_thread = None
+            self._draining_pub_srv = None
             return False
         thread = getattr(self, "_draining_rpc_thread", None)
         if thread is not None:
             if thread.is_alive():
                 return True
             self._draining_rpc_thread = None
-            return False
+        pub_srv = getattr(self, "_draining_pub_srv", None)
+        if pub_srv is not None:
+            if _pub_socket_still_open(pub_srv):
+                return True
+            self._draining_pub_srv = None
         return False
 
     def get_conversation_message(self, message_id: str) -> dict[str, Any] | None:
@@ -320,9 +335,13 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                     pub_srv.close()
             except Exception:
                 pass
+            if _pub_socket_still_open(pub_srv):
+                self._draining_pub_srv = pub_srv
         else:
             self._draining_rpc_thread = rpc_thread
             self._draining_shutdown_state = rpc_shutdown_state
+            if pub_srv is not None:
+                self._draining_pub_srv = pub_srv
 
         self._rpc = None
         self._ingest = None

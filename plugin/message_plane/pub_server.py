@@ -42,6 +42,7 @@ class MessagePlanePubServer:
         self._state_lock = threading.Lock()
         self._not_empty = threading.Condition(self._state_lock)
         self._closed = False
+        self._socket_closed = threading.Event()
         self._sock: Optional[zmq.Socket] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -72,12 +73,15 @@ class MessagePlanePubServer:
                 bind_errors.append(exc)
                 ready.set()
             finally:
-                if sock is not None:
-                    try:
-                        sock.close(linger=0)
-                    except Exception:
-                        pass
-                self._sock = None
+                try:
+                    if sock is not None:
+                        try:
+                            sock.close(linger=0)
+                        except Exception:
+                            pass
+                    self._sock = None
+                finally:
+                    self._socket_closed.set()
 
         self._thread = threading.Thread(
             target=_run_pub,
@@ -129,6 +133,13 @@ class MessagePlanePubServer:
             dropped = self._enqueue_locked((t, body))
         if dropped:
             logger.warning("pub server queue full; dropped oldest queued event")
+
+    def is_socket_closed(self) -> bool:
+        ev = getattr(self, "_socket_closed", None)
+        if ev is not None:
+            return ev.is_set()
+        thread = getattr(self, "_thread", None)
+        return thread is None or not thread.is_alive()
 
     def close(self) -> None:
         """Stop the dedicated PUB thread and close the bound socket."""

@@ -536,6 +536,16 @@ class MessagePlaneRpcServer:
                         continue
                     envelope, req, enc = recvd
                     if not self._running or getattr(self, "_stop_requested", False):
+                        if not getattr(self, "_closed", False) and getattr(self, "_sock", None) is not None:
+                            req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
+                            try:
+                                self._send(
+                                    envelope,
+                                    err_response(req_id, "server stopping", code="STOPPING"),
+                                    enc=enc,
+                                )
+                            except Exception:
+                                logger.warning("failed to send response")
                         break
                     # Authenticate and enforce per-plugin rate limits before allocating shared worker capacity.
                     try:
@@ -582,6 +592,18 @@ class MessagePlaneRpcServer:
                     in_flight[fut] = (envelope, req_id, enc)
         finally:
             self._executor = None
+            # Cancel unstarted queued RPCs and reply immediately before waiting on active workers.
+            for fut, (envelope, req_id, enc) in list(in_flight.items()):
+                if fut.cancel():
+                    self._resp_queue.put(
+                        (
+                            envelope,
+                            err_response(req_id, "server stopping", code="STOPPING"),
+                            enc,
+                        )
+                    )
+                    in_flight.pop(fut, None)
+            self._drain_wakeup_and_send()
             executor.shutdown(wait=True, cancel_futures=True)
             for fut, (envelope, req_id, enc) in in_flight.items():
                 if fut.cancelled():
