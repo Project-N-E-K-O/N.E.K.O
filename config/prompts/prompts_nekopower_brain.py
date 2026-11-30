@@ -2068,6 +2068,15 @@ STAFF_PROJECT_MADE = (
     "The project {project} is made, and you are its first member; the commission you are at is the "
     "project's. Go on with it."
 )
+# A project made for plugins (``plugin`` of the staff tool ``project``): the caller stays in its own
+# folder, so what is written in the project's is handed to a member that works there.
+STAFF_PROJECT_MADE_FOR_PLUGINS = (
+    "The project {project} is made, and you are its first member; the commission you are at is the "
+    "project's. Its folder {folder} is for plugins, and you do not work in it: every file you wrote "
+    "there would be asked of the user. Hand the commission over now with the staff tool hand, to a new "
+    "member: it starts in that folder and has the plugin tools. Tell it what the plugin is to do, and to "
+    "make it with plugin_create (or take the one named), then check, run and try it."
+)
 STAFF_PROJECT_NOT_MADE = "the project could not be made; go on as you were"
 # What a tool that would go on with a commission is refused with once the
 # commission was handed over.

@@ -801,6 +801,10 @@ class DelegationMixin:
         # It is one of a project's members from here on, at work: looked at as one that may change files there.
         await self._note_writer(caller.id)
         message = texts.STAFF_PROJECT_MADE.format(project=made.name)
+        if workdir is not None:
+            # You stay in your own folder (nothing you are at is moved); the plugin is written by a
+            # member, who starts in the project's folder and has the plugin tools as well.
+            message = texts.STAFF_PROJECT_MADE_FOR_PLUGINS.format(project=made.name, folder=made.workdir)
         if adopted is not None:
             from nekopower.host.plugin_dev import WorkbenchError
 
@@ -812,8 +816,6 @@ class DelegationMixin:
                 message += f" The plugin {plugin} could not be bound to it ({exc}): plugin_adopt binds it."
             else:
                 message += f" The plugin {plugin} is the project's; its folder is the project's folder."
-        elif workdir is not None:
-            message += f" Its folder {made.workdir} is for plugins: plugin_create makes one there (group plugins)."
         return {"message": message}
 
     async def _ask_for_leader(
