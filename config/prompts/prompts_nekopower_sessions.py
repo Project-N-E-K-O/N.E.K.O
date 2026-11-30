@@ -171,6 +171,16 @@ SESSION_RECORD_FRAME = (
 
 # The ``what`` of that frame.
 RECORD_WHAT_RESULTS = "what came of its latest commissions"
+# What follows a frame of results: where the files that session worked on are.
+# The results name files by what the session called them ("written to
+# palette.md"), which says nothing of where they lie; told nowhere, a task
+# agent goes looking with shell commands, each of which the user is asked
+# about, where a read by path is not asked about at all. Rendered with
+# str.format (workdir).
+RECORD_RESULTS_WHERE = (
+    "The files it worked on are in {workdir}. Open one by its path with read, or look through that "
+    "directory with glob or grep, rather than with a shell command."
+)
 # Rendered with str.format (query, shown, total).
 RECORD_WHAT_SEARCH = 'where "{query}" occurs in its record ({shown} of {total} places, the latest first)'
 # Rendered with str.format (first, last, entries).
