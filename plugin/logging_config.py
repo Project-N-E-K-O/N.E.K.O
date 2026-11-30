@@ -6,11 +6,15 @@ here, so plugins keep one public interface and one persistence implementation.
 """
 from __future__ import annotations
 
+import io
 import logging
+import logging.handlers
 from collections.abc import Mapping
 import os
 import re
+import sys
 import threading
+import traceback
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -112,6 +116,12 @@ _SENSITIVE_EXTRA_KEY_RE = re.compile(
     re.I,
 )
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_STANDARD_LOG_RECORD_ATTRS = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()
+) | {"message", "asctime", "taskName"}
+_HANDLER_WRAP_LOCK = threading.Lock()
+_THIS_FILE = os.path.abspath(__file__)
+_LOGGING_PACKAGE_DIRS = frozenset(os.path.abspath(p) for p in logging.__path__)
 
 
 def _is_sensitive_extra_key(key: str) -> bool:
@@ -125,79 +135,427 @@ def _redact_sensitive(message: str) -> str:
     return message
 
 
-def _redact_extra_mapping(extra: dict[str, Any]) -> dict[str, Any]:
-    redacted: dict[str, Any] = {}
+def _args_may_contain_sensitive(args: Any, _seen: set[int] | None = None) -> bool:
+    """Inspect percent-format args without calling str() on arbitrary objects."""
+    if isinstance(args, str):
+        return _redact_sensitive(args) != args
+    if _seen is None:
+        _seen = set()
+    if isinstance(args, Mapping):
+        obj_id = id(args)
+        if obj_id in _seen:
+            return False
+        _seen.add(obj_id)
+        for key, value in args.items():
+            if (
+                isinstance(key, str)
+                and _is_sensitive_extra_key(key)
+                and value is not None
+                and value != ""
+            ):
+                return True
+            if _args_may_contain_sensitive(value, _seen):
+                return True
+        return False
+    if isinstance(args, (tuple, list)):
+        obj_id = id(args)
+        if obj_id in _seen:
+            return False
+        _seen.add(obj_id)
+        return any(_args_may_contain_sensitive(item, _seen) for item in args)
+    if isinstance(args, BaseException):
+        obj_id = id(args)
+        if obj_id in _seen:
+            return False
+        _seen.add(obj_id)
+        if _args_may_contain_sensitive(args.args, _seen):
+            return True
+        notes = getattr(args, "__notes__", ())
+        if isinstance(notes, (tuple, list)) and _args_may_contain_sensitive(notes, _seen):
+            return True
+        sub_exceptions = getattr(args, "exceptions", ())
+        if isinstance(sub_exceptions, (tuple, list)) and _args_may_contain_sensitive(sub_exceptions, _seen):
+            return True
+        if args.__cause__ is not None and _args_may_contain_sensitive(args.__cause__, _seen):
+            return True
+        if args.__context__ is not None and _args_may_contain_sensitive(args.__context__, _seen):
+            return True
+        return False
+    return False
+
+
+def _redact_format_arg_value(value: Any, _memo: dict[int, Any] | None = None) -> Any:
+    if isinstance(value, str):
+        return _redact_sensitive(value)
+    if _memo is None:
+        _memo = {}
+    if isinstance(value, Mapping):
+        return _redact_extra_mapping(value, _memo)
+    if isinstance(value, list):
+        obj_id = id(value)
+        if obj_id in _memo:
+            return _memo[obj_id]
+        redacted_list: list[Any] = []
+        _memo[obj_id] = redacted_list
+        redacted_list.extend(_redact_format_arg_value(item, _memo) for item in value)
+        return redacted_list
+    if isinstance(value, tuple):
+        obj_id = id(value)
+        if obj_id in _memo:
+            return _memo[obj_id]
+        redacted_tuple = tuple(_redact_format_arg_value(item, _memo) for item in value)
+        _memo[obj_id] = redacted_tuple
+        return redacted_tuple
+    if isinstance(value, BaseException):
+        if _args_may_contain_sensitive(value):
+            try:
+                return _redact_sensitive(str(value))
+            except Exception:
+                return f"<{type(value).__name__}>"
+        return value
+    return value
+
+
+def _redact_extra_mapping(
+    extra: Mapping[Any, Any],
+    _memo: dict[int, Any] | None = None,
+) -> dict[Any, Any]:
+    if _memo is None:
+        _memo = {}
+    obj_id = id(extra)
+    if obj_id in _memo:
+        return _memo[obj_id]
+    redacted: dict[Any, Any] = {}
+    _memo[obj_id] = redacted
     for key, value in extra.items():
         if isinstance(key, str) and _is_sensitive_extra_key(key):
             if value is not None and value != "":
                 redacted[key] = "***REDACTED***"
             else:
                 redacted[key] = value
-        elif isinstance(value, str):
-            redacted[key] = _redact_sensitive(value)
         else:
-            redacted[key] = value
+            redacted[key] = _redact_format_arg_value(value, _memo)
     return redacted
 
 
-def _args_may_contain_sensitive(args: Any) -> bool:
-    """Inspect percent-format args without calling str() on arbitrary objects."""
+def _redact_format_args(args: Any) -> Any:
     if isinstance(args, Mapping):
-        for key, value in args.items():
-            if isinstance(key, str) and _is_sensitive_extra_key(key):
-                return True
-            if isinstance(value, str) and _redact_sensitive(value) != value:
-                return True
-        return False
-    if isinstance(args, (tuple, list)):
-        for item in args:
-            if isinstance(item, str) and _redact_sensitive(item) != item:
-                return True
-            if isinstance(item, Mapping) and _args_may_contain_sensitive(item):
-                return True
+        return _redact_extra_mapping(args)
+    if isinstance(args, tuple):
+        return tuple(_redact_format_arg_value(item) for item in args)
+    if isinstance(args, list):
+        return [_redact_format_arg_value(item) for item in args]
+    return _redact_format_arg_value(args)
+
+
+def _redact_record_extras(record: logging.LogRecord) -> None:
+    """Redact sensitive custom LogRecord extras regardless of caller entry point."""
+    for key, value in list(record.__dict__.items()):
+        if key in _STANDARD_LOG_RECORD_ATTRS or key.startswith("_neko_"):
+            continue
+        if isinstance(key, str) and _is_sensitive_extra_key(key):
+            if value is not None and value != "":
+                record.__dict__[key] = "***REDACTED***"
+        elif isinstance(value, str):
+            redacted = _redact_sensitive(value)
+            if redacted != value:
+                record.__dict__[key] = redacted
+        elif isinstance(value, (Mapping, tuple, list, BaseException)) and _args_may_contain_sensitive(value):
+            record.__dict__[key] = _redact_format_arg_value(value)
+
+
+def _redact_record_message(record: logging.LogRecord) -> None:
+    """Redact string and non-string messages and mask sensitive args before interpolation."""
+    sensitive_args = bool(record.args) and _args_may_contain_sensitive(record.args)
+    if isinstance(record.msg, str):
+        if record.args:
+            if sensitive_args:
+                safe_args = _redact_format_args(record.args)
+                try:
+                    rendered = record.msg % safe_args
+                except Exception:
+                    record.msg = _redact_sensitive(record.msg)
+                    record.args = ()
+                else:
+                    record.msg = _redact_sensitive(rendered)
+                    record.args = ()
+            else:
+                redacted_template = _redact_sensitive(record.msg)
+                try:
+                    rendered = record.getMessage()
+                except Exception:
+                    if redacted_template != record.msg:
+                        record.msg = redacted_template
+                        record.args = ()
+                else:
+                    redacted = _redact_sensitive(rendered)
+                    if redacted != rendered or redacted_template != record.msg:
+                        record.msg = redacted
+                        record.args = ()
+        else:
+            redacted_msg = _redact_sensitive(record.msg)
+            if redacted_msg != record.msg:
+                record.msg = redacted_msg
+        return
+
+    if isinstance(record.msg, Mapping) and _args_may_contain_sensitive(record.msg):
+        safe_msg_str = _redact_sensitive(str(_redact_extra_mapping(record.msg)))
+        if record.args:
+            safe_args = _redact_format_args(record.args) if sensitive_args else record.args
+            try:
+                rendered = safe_msg_str % safe_args
+            except Exception:
+                record.msg = safe_msg_str
+                record.args = ()
+            else:
+                record.msg = _redact_sensitive(rendered)
+                record.args = ()
+        else:
+            record.msg = safe_msg_str
+        return
+
+    if sensitive_args:
+        safe_args = _redact_format_args(record.args)
+        try:
+            raw_msg_text = str(record.msg)
+        except Exception:
+            record.msg = f"<{type(record.msg).__name__}>"
+            record.args = ()
+        else:
+            try:
+                rendered = raw_msg_text % safe_args
+            except Exception:
+                record.msg = _redact_sensitive(raw_msg_text)
+                record.args = ()
+            else:
+                record.msg = _redact_sensitive(rendered)
+                record.args = ()
+        return
+
+    try:
+        raw_msg_text = str(record.msg)
+    except Exception:
+        return
+
+    if record.args:
+        try:
+            rendered = raw_msg_text % record.args
+        except Exception:
+            redacted_msg = _redact_sensitive(raw_msg_text)
+            if redacted_msg != raw_msg_text:
+                record.msg = redacted_msg
+                record.args = ()
+        else:
+            redacted = _redact_sensitive(rendered)
+            if redacted != rendered or _redact_sensitive(raw_msg_text) != raw_msg_text:
+                record.msg = redacted
+                record.args = ()
+    else:
+        redacted = _redact_sensitive(raw_msg_text)
+        if redacted != raw_msg_text:
+            record.msg = redacted
+
+
+def _emit_redacted_handle_error(record: logging.LogRecord) -> None:
+    """Mirror Handler.handleError into a private buffer and redact exception chains."""
+    if not (logging.raiseExceptions and sys.stderr):
+        return
+    t, v, tb = sys.exc_info()
+    buf = io.StringIO()
+    try:
+        buf.write("--- Logging error ---\n")
+        if t is not None:
+            traceback.print_exception(t, v, tb, None, buf)
+        buf.write("Call stack:\n")
+        frame = tb.tb_frame if tb is not None else None
+        while frame and (
+            os.path.abspath(os.path.dirname(frame.f_code.co_filename)) in _LOGGING_PACKAGE_DIRS
+            or os.path.abspath(frame.f_code.co_filename) == _THIS_FILE
+        ):
+            frame = frame.f_back
+        if frame:
+            traceback.print_stack(frame, file=buf)
+        else:
+            buf.write("Logged from file %s, line %s\n" % (record.filename, record.lineno))
+        try:
+            buf.write("Message: %r\nArguments: %s\n" % (record.msg, record.args))
+        except RecursionError:
+            raise
+        except Exception:
+            buf.write(
+                "Unable to print the message and arguments"
+                " - possible formatting error.\nUse the"
+                " traceback above to help find the error.\n"
+            )
+        try:
+            sys.stderr.write(_redact_sensitive(buf.getvalue()))
+        except OSError:
+            pass
+    finally:
+        del t, v, tb
+
+
+def _handler_needs_wrapping(handler: logging.Handler) -> bool:
+    if (
+        not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter)
+        and not getattr(handler.format, "_neko_redacting_format", False)
+    ):
+        return True
+    if not getattr(handler.emit, "_neko_isolating_emit", False):
+        return True
+    h_dict = getattr(handler, "__dict__", None)
+    if isinstance(h_dict, dict) and "handleError" not in h_dict:
+        if type(handler).handleError is logging.Handler.handleError or (
+            isinstance(handler, logging.handlers.SocketHandler)
+            and type(handler).handleError is logging.handlers.SocketHandler.handleError
+        ):
+            return True
+    if (
+        isinstance(handler, logging.handlers.HTTPHandler)
+        and not getattr(handler.mapLogRecord, "_neko_redacting_map_record", False)
+    ):
+        return True
     return False
 
 
-def _ensure_handler_output_redaction(handler: logging.Handler) -> None:
-    """Wrap handler.format/emit idempotently to redact rendered output and isolate exc_text."""
-    if not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
-        orig_format = handler.format
-        if not getattr(orig_format, "_neko_redacting_format", False):
+def _ensure_handler_output_redaction(
+    handler: logging.Handler,
+    _seen: set[int] | None = None,
+) -> None:
+    """Wrap handler boundaries idempotently for format, emit, handleError, and HTTP serialization."""
+    if _seen is None:
+        _seen = set()
+    handler_id = id(handler)
+    if handler_id in _seen:
+        return
+    _seen.add(handler_id)
 
-            def _redacting_handler_format(record: logging.LogRecord) -> str:
-                if not getattr(record, "_neko_plugin_redact", False):
-                    return orig_format(record)
-                rendered = orig_format(record)
-                if isinstance(record.exc_text, str):
-                    redacted_exc_text = _redact_sensitive(record.exc_text)
-                    if redacted_exc_text != record.exc_text:
-                        record.exc_text = redacted_exc_text
-                return _redact_sensitive(rendered)
+    if _handler_needs_wrapping(handler):
+        with _HANDLER_WRAP_LOCK:
+            if not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
+                orig_format = handler.format
+                if not getattr(orig_format, "_neko_redacting_format", False):
 
-            _redacting_handler_format._neko_redacting_format = True  # type: ignore[attr-defined]
-            try:
-                handler.format = _redacting_handler_format  # type: ignore[method-assign]
-            except (AttributeError, TypeError):
-                pass
+                    def _redacting_handler_format(record: logging.LogRecord) -> str:
+                        if not getattr(record, "_neko_plugin_redact", False):
+                            return orig_format(record)
+                        rendered = orig_format(record)
+                        if isinstance(record.exc_text, str):
+                            redacted_exc_text = _redact_sensitive(record.exc_text)
+                            if redacted_exc_text != record.exc_text:
+                                record.exc_text = redacted_exc_text
+                        return _redact_sensitive(rendered)
 
-    orig_emit = handler.emit
-    if not getattr(orig_emit, "_neko_isolating_emit", False):
+                    _redacting_handler_format._neko_redacting_format = True  # type: ignore[attr-defined]
+                    try:
+                        handler.format = _redacting_handler_format  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
 
-        def _isolating_handler_emit(record: logging.LogRecord) -> None:
-            if not getattr(record, "_neko_plugin_redact", False):
-                return orig_emit(record)
-            orig_exc_text = record.exc_text
-            try:
-                return orig_emit(record)
-            finally:
-                if orig_exc_text is None and record.exc_info:
-                    record.exc_text = None
+            orig_emit = handler.emit
+            if not getattr(orig_emit, "_neko_isolating_emit", False):
 
-        _isolating_handler_emit._neko_isolating_emit = True  # type: ignore[attr-defined]
-        try:
-            handler.emit = _isolating_handler_emit  # type: ignore[method-assign]
-        except (AttributeError, TypeError):
-            pass
+                def _isolating_handler_emit(record: logging.LogRecord) -> None:
+                    if not getattr(record, "_neko_plugin_redact", False):
+                        return orig_emit(record)
+                    orig_exc_text = record.exc_text
+                    try:
+                        return orig_emit(record)
+                    finally:
+                        if orig_exc_text is None and record.exc_info:
+                            record.exc_text = None
+
+                _isolating_handler_emit._neko_isolating_emit = True  # type: ignore[attr-defined]
+                try:
+                    handler.emit = _isolating_handler_emit  # type: ignore[method-assign]
+                except (AttributeError, TypeError):
+                    pass
+
+            h_dict = getattr(handler, "__dict__", None)
+            if isinstance(h_dict, dict) and "handleError" not in h_dict:
+                handler_cls = type(handler)
+                if handler_cls.handleError is logging.Handler.handleError:
+                    orig_handle_error = handler.handleError
+
+                    def _redacting_handle_error(record: logging.LogRecord) -> None:
+                        if not getattr(record, "_neko_plugin_redact", False):
+                            return orig_handle_error(record)
+                        _emit_redacted_handle_error(record)
+
+                    _redacting_handle_error._neko_redacting_handle_error = True  # type: ignore[attr-defined]
+                    try:
+                        handler.handleError = _redacting_handle_error  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+                elif (
+                    isinstance(handler, logging.handlers.SocketHandler)
+                    and handler_cls.handleError is logging.handlers.SocketHandler.handleError
+                ):
+                    orig_handle_error = handler.handleError
+
+                    def _redacting_socket_handle_error(record: logging.LogRecord) -> None:
+                        if not getattr(record, "_neko_plugin_redact", False) or (
+                            handler.closeOnError and handler.sock
+                        ):
+                            return orig_handle_error(record)
+                        _emit_redacted_handle_error(record)
+
+                    _redacting_socket_handle_error._neko_redacting_handle_error = True  # type: ignore[attr-defined]
+                    try:
+                        handler.handleError = _redacting_socket_handle_error  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+            if isinstance(handler, logging.handlers.HTTPHandler):
+                orig_map_record = handler.mapLogRecord
+                if not getattr(orig_map_record, "_neko_redacting_map_record", False):
+
+                    def _redacting_map_log_record(record: logging.LogRecord) -> Any:
+                        if not getattr(record, "_neko_plugin_redact", False):
+                            return orig_map_record(record)
+                        if record.exc_info and not record.exc_text:
+                            try:
+                                handler.format(record)
+                            except Exception:
+                                pass
+                        mapped = orig_map_record(record)
+                        if not isinstance(mapped, Mapping):
+                            return mapped
+                        sanitized: dict[Any, Any] = {}
+                        for key, value in mapped.items():
+                            if key == "_neko_plugin_redact":
+                                continue
+                            if key == "exc_info":
+                                sanitized[key] = None
+                            elif record.exc_info is not None and value is record.exc_info:
+                                sanitized[key] = record.exc_text
+                            elif isinstance(key, str) and _is_sensitive_extra_key(key):
+                                sanitized[key] = (
+                                    "***REDACTED***"
+                                    if value is not None and value != ""
+                                    else value
+                                )
+                            elif isinstance(value, str):
+                                sanitized[key] = _redact_sensitive(value)
+                            elif (
+                                isinstance(value, (Mapping, tuple, list, BaseException))
+                                and _args_may_contain_sensitive(value)
+                            ):
+                                sanitized[key] = _redact_format_arg_value(value)
+                            else:
+                                sanitized[key] = value
+                        return sanitized
+
+                    _redacting_map_log_record._neko_redacting_map_record = True  # type: ignore[attr-defined]
+                    try:
+                        handler.mapLogRecord = _redacting_map_log_record  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+    if isinstance(handler, logging.handlers.MemoryHandler):
+        target = getattr(handler, "target", None)
+        if isinstance(target, logging.Handler):
+            _ensure_handler_output_redaction(target, _seen)
 
 
 def _ensure_logger_chain_format_redaction(logger_name: str) -> None:
@@ -211,31 +569,19 @@ def _ensure_logger_chain_format_redaction(logger_name: str) -> None:
 
 
 class _RedactingLogFilter(logging.Filter):
-    """Redact formatted messages, args, and cached exc_text before any handler emits."""
+    """Redact formatted messages, extras, args, and tracebacks before any handler emits."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            if record.args:
-                try:
-                    rendered = record.getMessage()
-                except Exception:
-                    redacted_msg = _redact_sensitive(record.msg)
-                    if redacted_msg != record.msg or _args_may_contain_sensitive(record.args):
-                        record.msg = redacted_msg
-                        record.args = ()
-                else:
-                    redacted = _redact_sensitive(rendered)
-                    if redacted != rendered or _args_may_contain_sensitive(record.args):
-                        record.msg = redacted
-                        record.args = ()
-            else:
-                redacted_msg = _redact_sensitive(record.msg)
-                if redacted_msg != record.msg:
-                    record.msg = redacted_msg
+        _redact_record_message(record)
+        _redact_record_extras(record)
         if isinstance(record.exc_text, str):
             redacted_exc_text = _redact_sensitive(record.exc_text)
             if redacted_exc_text != record.exc_text:
                 record.exc_text = redacted_exc_text
+        if isinstance(record.stack_info, str):
+            redacted_stack = _redact_sensitive(record.stack_info)
+            if redacted_stack != record.stack_info:
+                record.stack_info = redacted_stack
         record._neko_plugin_redact = True  # type: ignore[attr-defined]
         _ensure_logger_chain_format_redaction(record.name)
         return True
@@ -538,8 +884,9 @@ class PluginLoggerAdapter:
             if legacy_braces:
                 from utils.logger_config import format_log_message
 
+                brace_args = _redact_format_args(args) if _args_may_contain_sensitive(args) else args
                 try:
-                    msg, args = format_log_message(msg, args), ()
+                    msg, args = format_log_message(msg, brace_args), ()
                 except Exception:
                     pass  # Standard handlers own formatting failures.
 
@@ -561,7 +908,7 @@ class PluginLoggerAdapter:
         # Merge bound/call extras, supporting both extra={...} and logger.info("msg",k=v).
         merged_extra = dict(self._extra)
         user_extra = kwargs.pop("extra", None)
-        if isinstance(user_extra, dict):
+        if isinstance(user_extra, Mapping):
             merged_extra.update(user_extra)
         if kwargs:
             # Remaining kwargs become loguru-style extra fields.

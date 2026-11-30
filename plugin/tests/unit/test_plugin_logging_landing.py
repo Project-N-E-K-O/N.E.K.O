@@ -895,3 +895,294 @@ def test_plugin_logging_preserves_errno_hiding_socket_pickle_and_truncated_arg_h
         host_logger.handlers = old_handlers
         host_logger.setLevel(old_level)
         host_logger.propagate = old_propagate
+
+
+def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error_chains(
+    isolated_log_dir, monkeypatch
+):
+    import io
+    import logging.handlers
+    import pickle
+    import sys
+    from types import MappingProxyType
+    import urllib.parse
+
+    host_logger = logging.getLogger("N.E.K.O.Plugin.round7_redaction_contract")
+    old_handlers = list(host_logger.handlers)
+    old_level = host_logger.level
+    old_propagate = host_logger.propagate
+
+    class CapturingSocketHandler(logging.handlers.SocketHandler):
+        def __init__(self) -> None:
+            super().__init__("127.0.0.1", 0)
+            self.sent: list[bytes] = []
+
+        def send(self, s):
+            self.sent.append(s)
+
+    class ErrnoHostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            exc = ei[1]
+            if isinstance(exc, PermissionError) and exc.errno == 13:
+                return "HOST_ERRNO13_HIDDEN"
+            return super().formatException(ei)
+
+    sibling_text: list[str] = []
+
+    class SiblingCapture(logging.Handler):
+        def emit(self, record):
+            sibling_text.append(self.format(record))
+
+    socket_handler = CapturingSocketHandler()
+    socket_handler.setFormatter(logging.Formatter("%(message)s"))
+    sibling_handler = SiblingCapture()
+    sibling_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+
+    http_requests: list[tuple[str, str, bytes]] = []
+
+    class DummyHTTPConnection:
+        def __init__(self) -> None:
+            self._method = ""
+            self._url = ""
+
+        def putrequest(self, method, url):
+            self._method = method
+            self._url = url
+
+        def putheader(self, _k, _v):
+            pass
+
+        def endheaders(self):
+            pass
+
+        def send(self, data):
+            http_requests.append((self._method, self._url, data))
+
+        def getresponse(self):
+            return None
+
+    class CapturingHTTPHandler(logging.handlers.HTTPHandler):
+        def getConnection(self, _host, _secure):
+            return DummyHTTPConnection()
+
+    http_handler = CapturingHTTPHandler("127.0.0.1:0", "/log", method="POST")
+
+    host_logger.handlers = [socket_handler, sibling_handler]
+    host_logger.setLevel(logging.INFO)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("round7_redaction_contract")
+
+        # Finding 1: non-string msg objects serialized by SocketHandler.
+        adapter.info(RuntimeError("token=demo-value"))
+        pkt1 = pickle.loads(socket_handler.sent[-1][4:])
+        assert pkt1["msg"] == "token=***REDACTED***"
+        assert "demo-value" not in pkt1["msg"]
+
+        adapter.info({"x-api-key": "sk-direct-dict"})
+        pkt2 = pickle.loads(socket_handler.sent[-1][4:])
+        assert "***REDACTED***" in pkt2["msg"]
+        assert "sk-direct-dict" not in pkt2["msg"]
+
+        adapter.info(RuntimeError("plain socket message"))
+        pkt3 = pickle.loads(socket_handler.sent[-1][4:])
+        assert pkt3["msg"] == "plain socket message"
+
+        try:
+            raise PermissionError(13, "Authorization: Bearer combo-exc")
+        except PermissionError:
+            adapter.info(RuntimeError("token=combo-msg"), exc_info=True)
+        pkt4 = pickle.loads(socket_handler.sent[-1][4:])
+        assert pkt4["msg"] == "token=***REDACTED***"
+        assert "combo-msg" not in pkt4["msg"]
+        assert pkt4["exc_text"]
+        assert "combo-exc" not in pkt4["exc_text"]
+        assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
+        assert "combo-exc" not in sibling_text[-1]
+        assert "token=***REDACTED***" in sibling_text[-1]
+
+        # Finding 2A: handleError exception-chain redaction and SocketHandler recovery.
+        err_sink = io.StringIO()
+        monkeypatch.setattr(sys, "stderr", err_sink)
+        monkeypatch.setattr(logging, "raiseExceptions", True)
+
+        class BrokenStream:
+            def write(self, _s):
+                raise OSError("broken pipe")
+
+            def flush(self):
+                pass
+
+        broken_handler = logging.StreamHandler(BrokenStream())
+        host_logger.handlers = [broken_handler]
+
+        try:
+            raise RuntimeError("Authorization: Bearer chain-secret")
+        except RuntimeError:
+            adapter.exception("write fail")
+        chain_err = err_sink.getvalue()
+        assert "OSError: broken pipe" in chain_err
+        assert "Authorization=***REDACTED***" in chain_err
+        assert "chain-secret" not in chain_err
+
+        err_sink.seek(0)
+        err_sink.truncate(0)
+        try:
+            raise RuntimeError("plain context error")
+        except RuntimeError:
+            adapter.exception("plain fail")
+        plain_err = err_sink.getvalue()
+        assert "RuntimeError: plain context error" in plain_err
+        assert "OSError: broken pipe" in plain_err
+
+        class FailingSocketHandler(logging.handlers.SocketHandler):
+            def send(self, _s):
+                raise OSError("sock send failed")
+
+        class DummySock:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def close(self) -> None:
+                self.closed = True
+
+        err_sink.seek(0)
+        err_sink.truncate(0)
+        sock_recover = FailingSocketHandler("127.0.0.1", 0)
+        sock_recover.closeOnError = True
+        dummy_sock = DummySock()
+        sock_recover.sock = dummy_sock
+        host_logger.handlers = [sock_recover]
+        try:
+            raise RuntimeError("token=sock-ctx-secret")
+        except RuntimeError:
+            adapter.exception("sock fail close")
+        assert dummy_sock.closed is True
+        assert sock_recover.sock is None
+        assert err_sink.getvalue() == ""
+        sock_recover.close()
+
+        err_sink.seek(0)
+        err_sink.truncate(0)
+        sock_report = FailingSocketHandler("127.0.0.1", 0)
+        sock_report.closeOnError = False
+        host_logger.handlers = [sock_report]
+        try:
+            raise RuntimeError("token=sock-ctx-secret")
+        except RuntimeError:
+            adapter.exception("sock fail err")
+        sock_err = err_sink.getvalue()
+        assert "OSError: sock send failed" in sock_err
+        assert "token=***REDACTED***" in sock_err
+        assert "sock-ctx-secret" not in sock_err
+        sock_report.close()
+
+        # Finding 2B: HTTPHandler omits raw exc_info and preserves sibling formatException hiding.
+        host_logger.handlers = [http_handler, sibling_handler]
+        try:
+            raise PermissionError(13, "Authorization: Bearer http-secret")
+        except PermissionError:
+            adapter.error("http err", exc_info=True)
+        body1 = http_requests[-1][2].decode("utf-8")
+        form1 = dict(urllib.parse.parse_qsl(body1, keep_blank_values=True))
+        assert "http-secret" not in body1
+        assert form1["exc_info"] == "None"
+        assert "Authorization=***REDACTED***" in form1["exc_text"]
+        assert "_neko_plugin_redact" not in form1
+        assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
+        assert "http-secret" not in sibling_text[-1]
+
+        http_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+        try:
+            raise PermissionError(13, "Authorization: Bearer http-secret-2")
+        except PermissionError:
+            adapter.error("http err 2", exc_info=True)
+        body2 = http_requests[-1][2].decode("utf-8")
+        form2 = dict(urllib.parse.parse_qsl(body2, keep_blank_values=True))
+        assert "http-secret-2" not in body2
+        assert form2["exc_info"] == "None"
+        assert form2["exc_text"] == "HOST_ERRNO13_HIDDEN"
+        assert "_neko_plugin_redact" not in form2
+        assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
+        assert "http-secret-2" not in sibling_text[-1]
+
+        # Finding 3: stdlib logger calls with extra={} bypassing adapter.
+        stdlib_lines: list[str] = []
+
+        class StdlibCapture(logging.Handler):
+            def emit(self, record):
+                stdlib_lines.append(self.format(record))
+
+        stdlib_handler = StdlibCapture()
+        stdlib_handler.setFormatter(
+            logging.Formatter("%(accessToken)s | %(x-api-key)s | %(tokenCount)s | %(note)s | %(message)s")
+        )
+        host_logger.handlers = [stdlib_handler]
+        adapter.info("init-filter-only", extra={"accessToken": "init", "x-api-key": "init", "tokenCount": 0, "note": "ok"})
+        logging.getLogger("N.E.K.O.Plugin.round7_redaction_contract").info(
+            "stdlib msg",
+            extra={
+                "accessToken": "tok-stdlib-secret",
+                "x-api-key": "sk-stdlib-hdr",
+                "tokenCount": 7,
+                "note": "token=inline-stdlib",
+            },
+        )
+        assert "tok-stdlib-secret" not in stdlib_lines[-1]
+        assert "sk-stdlib-hdr" not in stdlib_lines[-1]
+        assert "inline-stdlib" not in stdlib_lines[-1]
+        assert "***REDACTED*** | ***REDACTED*** | 7 | token=***REDACTED*** | stdlib msg" in stdlib_lines[-1]
+
+        # Finding 4: pre-mask mapping args before %-interpolation & preserve clean MappingProxyType.
+        records_seen: list[logging.LogRecord] = []
+        formatted_seen: list[str] = []
+
+        class RecordAndTextCapture(logging.Handler):
+            def emit(self, record):
+                records_seen.append(record)
+                formatted_seen.append(self.format(record))
+
+        rec_handler = RecordAndTextCapture()
+        rec_handler.setFormatter(logging.Formatter("%(message)s"))
+        host_logger.handlers = [rec_handler]
+
+        adapter.info("key=%(api_key)s count=%(tokenCount)d", {"api_key": "sk-map-secret", "tokenCount": 42})
+        assert formatted_seen[-1] == "key=***REDACTED*** count=42"
+        assert "sk-map-secret" not in formatted_seen[-1]
+
+        adapter.info("key=%(api_key)s", MappingProxyType({"api_key": "sk-proxy-secret"}))
+        assert formatted_seen[-1] == "key=***REDACTED***"
+        assert "sk-proxy-secret" not in formatted_seen[-1]
+
+        err_sink.seek(0)
+        err_sink.truncate(0)
+        adapter.info("key=%(api_key)d", {"api_key": 987654})
+        assert "987654" not in formatted_seen[-1]
+        assert "987654" not in err_sink.getvalue()
+
+        host_logger.handlers = [broken_handler]
+        err_sink.seek(0)
+        err_sink.truncate(0)
+        zero_width_payload = "zero-width-" + "secret"
+        adapter.info("password=%.0s", zero_width_payload)
+        zero_err = err_sink.getvalue()
+        assert "Arguments: ()" in zero_err
+        assert zero_width_payload not in zero_err
+
+        host_logger.handlers = [rec_handler]
+        clean_mapping = MappingProxyType({"x": "ok"})
+        adapter.info("value=%(x)s {literal}", clean_mapping)
+        assert records_seen[-1].msg == "value=%(x)s {literal}"
+        assert records_seen[-1].args is clean_mapping
+
+        cyclic: dict[str, object] = {"api_key": "sk-cycle"}
+        cyclic["self"] = cyclic
+        masked_cyclic = plogging._redact_extra_mapping(cyclic)
+        assert masked_cyclic["api_key"] == "***REDACTED***"
+        assert masked_cyclic["self"] is masked_cyclic
+    finally:
+        socket_handler.close()
+        http_handler.close()
+        host_logger.handlers = old_handlers
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate
