@@ -121,7 +121,6 @@ _OBJECT_KEYS: tuple[str, ...] = (
     "file_path", "path", "command", "pattern", "url", "query", "name", "description", "session", "agent",
     "subject", "task_id",
 )
-_CUT_EXTRA_KEYS: tuple[str, ...] = ("tool", "group", "status", "active_form")
 _PATH_KEYS: frozenset[str] = frozenset({"file_path", "path"})
 _USAGE: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
 
@@ -158,6 +157,86 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
     return args if isinstance(args, dict) else {}
 
 
+_OUTER_CUT_KEYS: frozenset[str] = frozenset({"tool", "group"})
+_ARG_CUT_KEYS: frozenset[str] = frozenset((*_OBJECT_KEYS, "status", "active_form"))
+_ALL_CUT_KEYS: frozenset[str] = _OUTER_CUT_KEYS | _ARG_CUT_KEYS
+_WS_RE = re.compile(r"\s*")
+_WS_COMMA_RE = re.compile(r"[\s,]*")
+
+
+def _scan_shallow_object(
+    text: str,
+    start: int,
+    wanted_strings: frozenset[str],
+    *,
+    capture_todos: bool = False,
+    capture_arguments_start: bool = False,
+) -> tuple[dict[str, Any], int | None]:
+    """Scan direct depth-1 fields of a possibly-truncated JSON object starting at ``start``."""
+    decoder = json.JSONDecoder()
+    pos = _WS_RE.match(text, start).end()
+    if pos >= len(text) or text[pos] != "{":
+        return {}, None
+    pos += 1
+    found: dict[str, Any] = {}
+    arguments_start: int | None = None
+    while pos < len(text):
+        pos = _WS_COMMA_RE.match(text, pos).end()
+        if pos >= len(text) or text[pos] == "}":
+            break
+        if text[pos] != '"':
+            break
+        try:
+            key, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+        if not isinstance(key, str):
+            break
+        pos = _WS_RE.match(text, pos).end()
+        if pos >= len(text) or text[pos] != ":":
+            break
+        pos = _WS_RE.match(text, pos + 1).end()
+        if pos >= len(text):
+            break
+        if capture_arguments_start and key == "arguments" and text[pos] == "{":
+            arguments_start = pos
+            try:
+                _val, pos = decoder.raw_decode(text, pos)
+            except ValueError:
+                break
+            continue
+        if capture_todos and key == "todos" and text[pos] == "[":
+            items: list[Any] = []
+            arr_pos = pos + 1
+            while arr_pos < len(text):
+                arr_pos = _WS_COMMA_RE.match(text, arr_pos).end()
+                if arr_pos >= len(text) or text[arr_pos] == "]":
+                    break
+                try:
+                    item, arr_pos = decoder.raw_decode(text, arr_pos)
+                except ValueError:
+                    arr_pos = len(text)
+                    break
+                items.append(item)
+            found["todos"] = items
+            if arr_pos < len(text) and text[arr_pos] == "]":
+                pos = arr_pos + 1
+                continue
+            break
+        if key in wanted_strings and text[pos] == '"':
+            try:
+                value, pos = decoder.raw_decode(text, pos)
+            except ValueError:
+                break
+            found[key] = value
+            continue
+        try:
+            _ignored, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+    return found, arguments_start
+
+
 def _read_cut(text: str) -> dict[str, Any]:
     """Return what can still be read of tool arguments that were cut off where they were stored.
 
@@ -166,33 +245,29 @@ def _read_cut(text: str) -> dict[str, Any]:
     a long passage replaced, a long todo list. That is no JSON any more,
     and it is just then that the user wants to see which file it is. The
     short fields that say what a tool was called on usually stand at the
-    beginning, whole: each is read by its name. Of a todo list, the items
-    that are whole.
+    beginning, whole: each is read by its name at its own JSON nesting
+    level so nested objects (such as ``metadata.status``) cannot shadow
+    direct ``arguments`` fields. Of a todo list, the items that are whole.
     """
-    decoder = json.JSONDecoder()
-    found: dict[str, Any] = {}
-    for key in (*_CUT_EXTRA_KEYS, *_OBJECT_KEYS):
-        at = re.search(rf'"{key}"\s*:\s*(?=")', text)
-        if at is None:
-            continue
-        try:
-            value, _end = decoder.raw_decode(text, at.end())
-        except ValueError:
-            continue  # the value itself is where it was cut
-        found[key] = value
-    listed = re.search(r'"todos"\s*:\s*\[', text)
-    if listed is not None:
-        items: list[Any] = []
-        at = listed.end()
-        while True:
-            at = re.compile(r"[\s,]*").match(text, at).end()
-            try:
-                item, at = decoder.raw_decode(text, at)
-            except ValueError:
-                break
-            items.append(item)
-        found["todos"] = items
-    return found
+    outer, arguments_start = _scan_shallow_object(
+        text,
+        0,
+        _ALL_CUT_KEYS,
+        capture_todos=True,
+        capture_arguments_start=True,
+    )
+    if arguments_start is not None:
+        inner, _ = _scan_shallow_object(
+            text,
+            arguments_start,
+            _ARG_CUT_KEYS,
+            capture_todos=True,
+            capture_arguments_start=False,
+        )
+        result: dict[str, Any] = {k: outer[k] for k in _OUTER_CUT_KEYS if k in outer}
+        result["arguments"] = inner
+        return result
+    return outer
 
 
 def _unwrap_call(call: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -230,19 +305,24 @@ def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
     ended_tasks: set[str] = set()
     latest_label: dict[str, str] = {}
     pending_task_id: str | None = None
+    todos_seen = False
     for call in calls:
         name, args = _unwrap_call(call)
         if name == "todo_write":
-            if pending_task_id is None:
+            if call.get("_is_error"):
+                continue
+            if not todos_seen and pending_task_id is None:
+                todos_seen = True
                 listed = args.get("todos")
                 for item in listed if isinstance(listed, list) else []:
                     if isinstance(item, dict) and item.get("status") == "in_progress":
                         label = str(item.get("active_form") or "").strip() or str(item.get("content") or "").strip()
                         if label:
                             return label
-                return None
             continue
         if name == "task_update":
+            if call.get("_is_error") or call.get("_settled") is False:
+                continue
             tid = str(args.get("task_id") or "").strip()
             status = str(args.get("status") or "").strip()
             label = str(args.get("active_form") or "").strip() or str(args.get("subject") or "").strip()
@@ -256,7 +336,7 @@ def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
                 ended_tasks.add(tid)
                 continue
             if status == "in_progress" and tid not in ended_tasks:
-                resolved = label or (latest_label.get(tid) if tid else "")
+                resolved = (latest_label.get(tid) if tid else "") or label
                 if resolved:
                     return resolved
                 if tid:

@@ -666,8 +666,12 @@ class RoleModels:
         except SlotUnavailable as exc:
             logger.debug("fallback model slot %r is unavailable (%s); continuing without fallback", raw, exc.code)
             return None
-        except Exception:  # noqa: BLE001 - fallback resolution is strictly best effort
-            logger.debug("resolving fallback model slot %r failed; continuing without fallback", raw, exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - fallback resolution is strictly best effort
+            logger.debug(
+                "resolving fallback model slot %r failed (%s); continuing without fallback",
+                raw,
+                type(exc).__name__,
+            )
             return None
         if not config or not config.get("model") or not _http_address(config):
             return None

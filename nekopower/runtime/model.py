@@ -380,8 +380,9 @@ def _is_transient_stream_drop(exc: BaseException) -> bool:
 
 def _is_overloaded_529(exc: BaseException) -> bool:
     """Whether ``exc`` is an HTTP 529 overloaded refusal."""
-    if getattr(exc, "status_code", None) == 529:
-        return True
+    code = _extract_status_code(exc)
+    if code is not None:
+        return code == 529
     return bool(_OVERLOADED_529_PATTERNS.search(str(exc)))
 
 
@@ -1013,16 +1014,18 @@ def _extract_status_code(exc: BaseException) -> int | None:
 def _fallback_eligibility(exc: BaseException) -> tuple[bool, str, int | None]:
     """Return ``(eligible, reason, status_code)`` for single-hop availability fallback.
 
-    Only HTTP 429 (``rate_limit``, excluding billing/quota exhaustion),
-    529 (``overloaded``), and 500/502/503/504 (``server_error``) qualify.
+    Only non-billing/non-quota HTTP 429 (``rate_limit``), 529 (``overloaded``),
+    and 500/502/503/504 (``server_error``) qualify. When an HTTP status code is
+    present on the exception or its response, eligibility follows that code
+    rather than free-form message substrings.
     """
     code = _extract_status_code(exc)
     kind = classify_model_error(exc, status_code=code)
     if kind in ("auth", "billing", "invalid_request", "context_overflow"):
         return False, kind, code
-    if _is_overloaded_529(exc):
-        return True, "overloaded", code if code is not None else 529
-    if code == 429 or kind == "rate_limit":
+    if code == 529 or (code is None and _is_overloaded_529(exc)):
+        return True, "overloaded", 529
+    if code == 429 or (code is None and kind == "rate_limit"):
         return True, "rate_limit", code
     if code in _FALLBACK_SERVER_STATUSES:
         return True, "server_error", code
@@ -1481,28 +1484,45 @@ class _ResponseBuilder:
         events.extend(self._append("text", visible))
         events.extend(self._close_open_block())
         truncated = self.finish_reason == "length"
+        removed_content_indices: set[int] = set()
         for index in sorted(self._tool_slots):
-            slot = self._tool_slots[index]
-            if index in self._emitted_tool_indices:
-                if slot.get("dirty"):
-                    content_idx = self._emitted_tool_indices[index]
-                    raw = slot["arguments"]
-                    try:
-                        parsed = json.loads(raw) if raw.strip() else {}
-                    except ValueError:
-                        parsed = None
-                    if not isinstance(parsed, dict):
-                        parsed = {INVALID_ARGUMENTS_KEY: raw}
-                    extra = slot["extra_content"]
-                    prev = self.partial.content[content_idx]
-                    prev_id = prev.id if isinstance(prev, ToolCall) else f"call_{index}"
-                    self.partial.content[content_idx] = ToolCall(
-                        id=slot["id"] or prev_id,
-                        name=slot["name"],
-                        arguments=parsed,
-                        thought_signature=json.dumps(extra, ensure_ascii=False) if extra else None,
-                    )
+            if index not in self._emitted_tool_indices:
                 continue
+            slot = self._tool_slots[index]
+            if not slot.get("dirty"):
+                continue
+            content_idx = self._emitted_tool_indices[index]
+            raw = slot["arguments"]
+            try:
+                parsed = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                parsed = None
+            if not isinstance(parsed, dict):
+                if truncated:
+                    # Apply the same output-limit truncation rule as un-emitted tool calls.
+                    self.dropped_truncated_tools.append(slot["name"])
+                    removed_content_indices.add(content_idx)
+                    continue
+                parsed = {INVALID_ARGUMENTS_KEY: raw}
+            extra = slot["extra_content"]
+            prev = self.partial.content[content_idx]
+            prev_id = prev.id if isinstance(prev, ToolCall) else f"call_{index}"
+            self.partial.content[content_idx] = ToolCall(
+                id=slot["id"] or prev_id,
+                name=slot["name"],
+                arguments=parsed,
+                thought_signature=json.dumps(extra, ensure_ascii=False) if extra else None,
+            )
+        if removed_content_indices:
+            self.partial.content = [
+                block
+                for idx, block in enumerate(self.partial.content)
+                if idx not in removed_content_indices
+            ]
+        for index in sorted(self._tool_slots):
+            if index in self._emitted_tool_indices:
+                continue
+            slot = self._tool_slots[index]
             if not slot["name"]:
                 # A fragment without a name is a streaming glitch; sending it back
                 # would make the provider reject the whole history.
@@ -1892,63 +1912,144 @@ class LLMClientProvider:
                 except Exception:  # noqa: BLE001 - best effort; the request is over either way
                     logger.debug("closing the model stream failed", exc_info=True)
 
+        request_emitted_output = False
         try:
             client = await (self._get_fallback_client() if used_fallback else self._get_client())
             stream_retries = 0
             max_stream_retries = max(0, int(TASK_AGENT_STREAM_MAX_RETRIES))
             idle_timeout = float(TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS)
+            wire_text_part_cap = WIRE_TEXT_PART_MAX_TOKENS
             loop = asyncio.get_running_loop()
-            while True:
-                anthropic = (
-                    getattr(client, "wire_dialect", None) == "anthropic"
-                    or type(client).__name__ == "ChatAnthropic"
+
+            async def _build_wire_payload(
+                target_client: Any,
+                target_config: ModelConfig,
+                target_messages: Sequence[AgentMessage],
+                target_system: str,
+                target_tools: Sequence[AgentTool],
+                target_max_tokens: int | None,
+                target_used_fallback: bool,
+            ) -> tuple[
+                bool,
+                list[dict[str, Any]],
+                list[dict[str, Any]] | None,
+                dict[str, Any],
+                float,
+                list[str],
+                set[str],
+                bool,
+                set[str],
+            ]:
+                is_anthropic = (
+                    getattr(target_client, "wire_dialect", None) == "anthropic"
+                    or type(target_client).__name__ == "ChatAnthropic"
                 )
-                part_cap = min(WIRE_TEXT_PART_MAX_TOKENS, max(1_000, active_config.context_window // 2))
-                wire_tools = to_wire_tools(active_tools) or None
-                overrides: dict[str, Any] = {"tools": wire_tools}
-                if tool_choice and wire_tools:
-                    overrides["tool_choice"] = tool_choice
-                if active_max_tokens is not None:
-                    overrides["max_completion_tokens"] = active_max_tokens
+                part_cap = min(wire_text_part_cap, max(1_000, target_config.context_window // 2))
+                built_wire_tools = to_wire_tools(target_tools) or None
+                built_overrides: dict[str, Any] = {"tools": built_wire_tools}
+                if tool_choice and built_wire_tools:
+                    built_overrides["tool_choice"] = tool_choice
+                if target_max_tokens is not None:
+                    built_overrides["max_completion_tokens"] = target_max_tokens
                 if skip_cache_write:
-                    overrides["skip_cache_write"] = True
-                first_chunk_timeout = (
-                    max(idle_timeout, float(active_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
+                    built_overrides["skip_cache_write"] = True
+                built_first_timeout = (
+                    max(idle_timeout, float(target_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
                 )
-                effective_supports_images = (
-                    (self._fallback_supports_images if used_fallback else self._supports_images)
+                eff_supports_images = (
+                    (self._fallback_supports_images if target_used_fallback else self._supports_images)
                     and not strip_images
                 )
-                active_withheld = self._fallback_withheld if used_fallback else self._withheld
+                withheld_set = self._fallback_withheld if target_used_fallback else self._withheld
                 # The pictures this request carries, oldest first, as far as they are sent at all.
-                carried_ordered = (
+                ordered = (
                     [
                         key
-                        for key in await asyncio.to_thread(_ordered_image_keys, list(active_messages))
-                        if key not in active_withheld
+                        for key in await asyncio.to_thread(_ordered_image_keys, list(target_messages))
+                        if key not in withheld_set
                     ]
-                    if effective_supports_images
+                    if eff_supports_images
                     else []
                 )
-                carried = set(carried_ordered)
-                with_images = bool(carried)
-                merge_users = (
-                    not anthropic
+                carried_set = set(ordered)
+                has_images = bool(carried_set)
+                should_merge_users = (
+                    not is_anthropic
                     and (
-                        getattr(client, "wire_dialect", None) == "openai"
-                        or type(client).__name__ == "ChatOpenAI"
+                        getattr(target_client, "wire_dialect", None) == "openai"
+                        or type(target_client).__name__ == "ChatOpenAI"
                     )
                 )
-                wire = await asyncio.to_thread(
+                built_wire = await asyncio.to_thread(
                     to_wire_messages,
-                    active_system,
-                    list(active_messages),
-                    anthropic=anthropic,
-                    supports_images=effective_supports_images,
+                    target_system,
+                    list(target_messages),
+                    anthropic=is_anthropic,
+                    supports_images=eff_supports_images,
                     part_max_tokens=part_cap,
-                    withheld=frozenset(active_withheld),
-                    merge_consecutive_users=merge_users,
+                    withheld=frozenset(withheld_set),
+                    merge_consecutive_users=should_merge_users,
                 )
+                return (
+                    is_anthropic,
+                    built_wire,
+                    built_wire_tools,
+                    built_overrides,
+                    built_first_timeout,
+                    ordered,
+                    carried_set,
+                    has_images,
+                    withheld_set,
+                )
+
+            prefetched_wire: (
+                tuple[
+                    bool,
+                    list[dict[str, Any]],
+                    list[dict[str, Any]] | None,
+                    dict[str, Any],
+                    float,
+                    list[str],
+                    set[str],
+                    bool,
+                    set[str],
+                ]
+                | None
+            ) = None
+            while True:
+                if prefetched_wire is not None:
+                    (
+                        anthropic,
+                        wire,
+                        wire_tools,
+                        overrides,
+                        first_chunk_timeout,
+                        carried_ordered,
+                        carried,
+                        with_images,
+                        active_withheld,
+                    ) = prefetched_wire
+                    prefetched_wire = None
+                else:
+                    (
+                        anthropic,
+                        wire,
+                        wire_tools,
+                        overrides,
+                        first_chunk_timeout,
+                        carried_ordered,
+                        carried,
+                        with_images,
+                        active_withheld,
+                    ) = await _build_wire_payload(
+                        client,
+                        active_config,
+                        active_messages,
+                        active_system,
+                        active_tools,
+                        active_max_tokens,
+                        used_fallback,
+                    )
                 if signal is not None and signal.is_cancelled():
                     raise _Aborted
                 iterator = client.astream(wire, **overrides).__aiter__()
@@ -1981,6 +2082,8 @@ class LLMClientProvider:
                         last_activity = loop.time()
                         for event in builder.feed(chunk):
                             yield event
+                        if builder.emitted_output:
+                            request_emitted_output = True
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
                     break
@@ -1989,7 +2092,8 @@ class LLMClientProvider:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - classified below; re-raised unless handled
-                    kind = image_refusal(exc) if with_images and not builder.emitted_output else None
+                    any_emitted = request_emitted_output or builder.emitted_output
+                    kind = image_refusal(exc) if with_images and not any_emitted else None
                     if kind is not None:
                         if kind == REFUSAL_OF_THE_MODEL:
                             # The model takes no pictures. Sent once more without
@@ -2028,9 +2132,10 @@ class LLMClientProvider:
 
                     # Streaming endpoint returned HTTP 404 before any output: try
                     # one-shot non-streaming fallback if the client supports it.
+                    non_stream_failed = False
                     if (
-                        not builder.emitted_output
-                        and getattr(exc, "status_code", None) == 404
+                        not any_emitted
+                        and _extract_status_code(exc) == 404
                         and callable(getattr(client, "ainvoke_raw", None))
                     ):
                         logger.warning("streaming endpoint returned 404; falling back once to non-streaming call")
@@ -2047,19 +2152,29 @@ class LLMClientProvider:
                                 raise _Aborted
                         try:
                             raw_resp = pending.result()
+                        except (_Aborted, asyncio.CancelledError):
+                            raise
+                        except Exception as raw_exc:  # noqa: BLE001 - route terminal error into fallback eligibility
+                            exc = raw_exc
+                            non_stream_failed = True
                         finally:
                             pending = None
-                        if signal is not None and signal.is_cancelled():
-                            raise _Aborted
-                        for event in builder.feed_raw_response(raw_resp):
-                            yield event
-                        break
+                        if not non_stream_failed:
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
+                            for event in builder.feed_raw_response(raw_resp):
+                                yield event
+                            if builder.emitted_output:
+                                request_emitted_output = True
+                            break
+                        any_emitted = request_emitted_output or builder.emitted_output
 
                     # Pre-output HTTP 529 overloaded, idle stream timeout, or transient transport
                     # drop after stream activity (e.g. Anthropic thinking/ping keepalive chunks):
                     # retry with backoff since no visible text or tool calls were emitted yet.
                     if (
-                        not builder.emitted_output
+                        not non_stream_failed
+                        and not any_emitted
                         and (
                             _is_overloaded_529(exc)
                             or isinstance(exc, _StreamIdleTimeoutError)
@@ -2091,7 +2206,7 @@ class LLMClientProvider:
                     # exhaust on HTTP 429 (rate_limit), 529 (overloaded), or 500/502/503/504.
                     fb_eligible, fb_reason, fb_status = (
                         _fallback_eligibility(exc)
-                        if (not used_fallback and not builder.emitted_output and config.fallback_model is not None)
+                        if (not used_fallback and not any_emitted and config.fallback_model is not None)
                         else (False, "", None)
                     )
                     if fb_eligible and config.fallback_model is not None:
@@ -2105,6 +2220,7 @@ class LLMClientProvider:
                         fb_compacted = False
                         fb_estimated: int | None = None
                         fb_max_tokens: int | None = active_max_tokens
+                        fb_client: Any = None
                         if allow_session_compact and self.prepare_fallback is not None:
                             prepared = await self.prepare_fallback(fb, fb_reason, fb_status, active_max_tokens)
                             if prepared.abort_reason:
@@ -2131,12 +2247,24 @@ class LLMClientProvider:
                             fb_estimated = prepared.estimated_tokens
                             fb_compacted = prepared.compacted
                         elif window_shrunk:
-                            fb_estimated = await asyncio.to_thread(_estimate_wire_tokens, wire, wire_tools)
+                            fb_client = await self._get_fallback_client()
                             fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
                             fb_max_tokens = (
                                 min(fb_max_tokens, fb_allowance)
                                 if fb_max_tokens is not None
                                 else fb_allowance
+                            )
+                            fb_payload = await _build_wire_payload(
+                                fb_client,
+                                fb,
+                                active_messages,
+                                active_system,
+                                active_tools,
+                                fb_max_tokens,
+                                True,
+                            )
+                            fb_estimated = await asyncio.to_thread(
+                                _estimate_wire_tokens, fb_payload[1], fb_payload[2]
                             )
                             room = fb.context_window - fb_estimated - 256
                             if room < 256:
@@ -2161,6 +2289,8 @@ class LLMClientProvider:
                                     from_fallback=True,
                                 ) from exc
                             fb_max_tokens = min(fb_max_tokens, room)
+                            fb_payload[3]["max_completion_tokens"] = fb_max_tokens
+                            prefetched_wire = fb_payload
                         elif fb_max_tokens is not None:
                             fb_max_tokens = min(fb_max_tokens, fb.max_output_tokens)
                         elif fb.max_output_tokens < config.max_output_tokens:
@@ -2171,7 +2301,7 @@ class LLMClientProvider:
                         active_model = fb.model
                         active_max_tokens = fb_max_tokens
                         stream_retries = 0
-                        client = await self._get_fallback_client()
+                        client = fb_client if fb_client is not None else await self._get_fallback_client()
                         builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         info = ModelFallbackInfo(
                             from_model=model,
@@ -2199,6 +2329,9 @@ class LLMClientProvider:
                         )
                         self._notify_model_fallback(info)
                         continue
+
+                    if non_stream_failed:
+                        raise exc
 
                     # 5-state mid-stream recovery on transient drop or stall.
                     if builder.emitted_output and _is_transient_stream_drop(exc):
@@ -2262,10 +2395,11 @@ class LLMClientProvider:
         except Exception as exc:  # noqa: BLE001 - reported to the loop as a failed response
             kind = classify_model_error(exc)
             self.last_error_kind = kind
-            if not builder.emitted_output and is_context_overflow(exc):
+            any_emitted = request_emitted_output or builder.emitted_output
+            if not any_emitted and is_context_overflow(exc):
                 self.last_error_kind = "context_overflow"
                 raise ContextOverflowError(str(exc), from_fallback=used_fallback) from exc
-            if not builder.emitted_output and getattr(exc, "status_code", None) in OVERFLOW_STATUSES:
+            if not any_emitted and _extract_status_code(exc) in OVERFLOW_STATUSES:
                 # Told as it would be reported, for whoever does report it.
                 raise RequestRefusedError(
                     f"{type(exc).__name__}: {exc}", error_kind=kind, from_fallback=used_fallback

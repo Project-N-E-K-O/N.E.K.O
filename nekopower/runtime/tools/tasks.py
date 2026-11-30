@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from nekopower.runtime.loop.tools import AgentTool
-from nekopower.runtime.tools.base import ToolCallInfo, ToolContext, ToolError, define_tool
+from nekopower.runtime.tools.base import ToolAborted, ToolCallInfo, ToolContext, ToolError, define_tool
 
 logger = logging.getLogger(__name__)
 
@@ -329,7 +329,12 @@ class TaskDagState:
                 raise ValueError("each task entry must be an object")
             item = TaskItem.from_json(entry)
             tasks[item.id] = item
-        return cls(highest_id=raw_highest, tasks=tasks)
+        state = cls(highest_id=raw_highest, tasks=tasks)
+        cycle = _find_cycle(state.tasks)
+        if cycle is not None:
+            chain = " -> ".join(f"#{node}" for node in cycle)
+            raise ValueError(f"dependency cycle detected: {chain}")
+        return state
 
     def clone(self) -> "TaskDagState":
         return TaskDagState(highest_id=self.highest_id, tasks=copy.deepcopy(self.tasks))
@@ -378,28 +383,77 @@ class TaskDagState:
         lines = [self.format_line(item) for item in items]
         if max_tokens is None or max_tokens <= 0:
             return lines
+
+        def _fit_footer(remaining: int, budget: int) -> str | None:
+            if budget <= 0 or remaining <= 0:
+                return None
+            full = (
+                f"... (+{remaining} more open task"
+                f"{'s' if remaining != 1 else ''}; use more_tools task_list to inspect)"
+            )
+            if count_tokens(full) <= budget:
+                return full
+            short = f"... (+{remaining} more)"
+            if count_tokens(short) <= budget:
+                return short
+            clipped_footer = truncate_to_tokens(short, budget).strip()
+            if clipped_footer and count_tokens(clipped_footer) <= budget:
+                return clipped_footer
+            return None
+
         kept: list[str] = []
-        used = 0
-        reserve_footer = 18
         for index, line in enumerate(lines):
             remaining_after = len(lines) - index - 1
-            budget_left = max_tokens - used - (reserve_footer if remaining_after > 0 else 0)
-            line_tokens = count_tokens(line)
-            if line_tokens <= budget_left:
-                kept.append(line)
-                used += line_tokens
-                continue
-            if not kept and max_tokens > reserve_footer:
-                clipped = truncate_to_tokens(line, max(16, max_tokens - reserve_footer))
-                kept.append(clipped)
-                remaining_after = len(lines) - 1
+            candidate = [*kept, line]
+            if remaining_after == 0:
+                if count_tokens("\n".join(candidate)) <= max_tokens:
+                    kept.append(line)
+                    continue
             else:
-                remaining_after = len(lines) - index
-            if remaining_after > 0:
-                kept.append(
-                    f"... (+{remaining_after} more open task"
-                    f"{'s' if remaining_after != 1 else ''}; use more_tools task_list to inspect)"
-                )
+                footer = _fit_footer(remaining_after, max_tokens)
+                with_footer = [*candidate, footer] if footer is not None else candidate
+                if count_tokens("\n".join(with_footer)) <= max_tokens:
+                    kept.append(line)
+                    continue
+
+            if not kept:
+                rem_after_first = len(lines) - 1
+                footer = _fit_footer(rem_after_first, max_tokens) if rem_after_first > 0 else None
+                footer_tokens = count_tokens("\n" + footer) if footer is not None else 0
+                line_budget = max_tokens - footer_tokens
+                if line_budget > 0:
+                    clipped = truncate_to_tokens(line, line_budget)
+                    while (
+                        clipped
+                        and count_tokens("\n".join([clipped, *([footer] if footer is not None else [])]))
+                        > max_tokens
+                    ):
+                        line_budget -= 1
+                        if line_budget <= 0:
+                            clipped = ""
+                            break
+                        clipped = truncate_to_tokens(line, line_budget)
+                    if clipped:
+                        kept.append(clipped)
+                        if footer is not None:
+                            kept.append(footer)
+                        break
+                fallback_footer = _fit_footer(len(lines), max_tokens)
+                if fallback_footer is not None:
+                    kept.append(fallback_footer)
+                break
+
+            remaining = len(lines) - index
+            footer = _fit_footer(remaining, max_tokens)
+            if footer is not None:
+                while kept and count_tokens("\n".join([*kept, footer])) > max_tokens:
+                    kept.pop()
+                    remaining += 1
+                    footer = _fit_footer(remaining, max_tokens)
+                    if footer is None:
+                        break
+                if footer is not None and count_tokens("\n".join([*kept, footer])) <= max_tokens:
+                    kept.append(footer)
             break
         return kept
 
@@ -532,6 +586,8 @@ class TaskDagStore:
         except FileNotFoundError:
             self._stamp = None
             return TaskDagState()
+        except UnicodeDecodeError as exc:
+            raise TaskStoreCorruptError(f"task board file is not valid UTF-8: {exc}") from exc
         except OSError as exc:
             raise ToolError(f"cannot read task board: {exc}") from exc
         if not raw_text.strip():
@@ -633,14 +689,29 @@ class TaskDagStore:
         with self._mem_lock:
             needs_clear = self._pending_disk_clear
         if needs_clear:
-            with self._locked(exclusive=True):
-                self._flush_pending_clear_unlocked()
+            try:
+                with self._locked(exclusive=True):
+                    self._flush_pending_clear_unlocked()
+            except (OSError, ToolError) as exc:
+                # Keep the cleared in-memory board and pending-clear guard so
+                # stale disk tasks are never reloaded and explicit writes still
+                # refuse to write over the stale file until clearing succeeds.
+                logger.warning(
+                    "flushing pending task board clear for %s failed (%s); keeping empty in-memory board",
+                    self.path,
+                    exc,
+                )
             return False
         current_stamp = self._file_stamp()
         if current_stamp == self._stamp:
             return False
         self.load()
         return True
+
+    def clear_epoch(self) -> int:
+        """Return the current private-board clear epoch."""
+        with self._mem_lock:
+            return self._clear_epoch
 
     def clear_in_memory(self) -> int:
         """Drop in-memory tasks immediately (for private commission reset) and return a clear epoch."""
@@ -711,6 +782,7 @@ class TaskDagStore:
         owner: str = "",
         metadata: Mapping[str, Any] | None = None,
         actor: str | None = None,
+        expected_clear_epoch: int | None = None,
     ) -> TaskItem:
         """Create a task with monotonic ID, bidirectional links, and cycle detection. Blocking."""
         from config.nekopower_settings import TASK_DAG_MAX_TASKS
@@ -731,6 +803,10 @@ class TaskDagStore:
         clean_meta = {k: v for k, v in raw_meta.items() if v is not None}
 
         with self._locked(exclusive=True):
+            if expected_clear_epoch is not None and not self.shared:
+                with self._mem_lock:
+                    if self._clear_epoch != expected_clear_epoch:
+                        raise ToolAborted()
             flushed = self._flush_pending_clear_unlocked()
             state = flushed if flushed is not None else self._read_disk_unlocked()
             if len(state.tasks) >= TASK_DAG_MAX_TASKS:
@@ -793,6 +869,7 @@ class TaskDagStore:
         remove_blocked_by: Sequence[object] = (),
         metadata: Mapping[str, Any] | None = None,
         actor: str | None = None,
+        expected_clear_epoch: int | None = None,
     ) -> tuple[TaskItem, list[str]]:
         """Partially update or delete one task with cycle checks and owner enforcement. Blocking.
 
@@ -840,6 +917,10 @@ class TaskDagStore:
         clean_meta = _validate_metadata(metadata) if metadata is not None else None
 
         with self._locked(exclusive=True):
+            if expected_clear_epoch is not None and not self.shared:
+                with self._mem_lock:
+                    if self._clear_epoch != expected_clear_epoch:
+                        raise ToolAborted()
             flushed = self._flush_pending_clear_unlocked()
             state = flushed if flushed is not None else self._read_disk_unlocked()
             existing = state.tasks.get(tid)
@@ -992,6 +1073,7 @@ def build_task_tools(ctx: ToolContext) -> list[AgentTool]:
 
     async def task_create(args: dict[str, Any], call: ToolCallInfo) -> str:
         del call
+        epoch = store.clear_epoch()
         created = await asyncio.to_thread(
             store.create,
             subject=str(args["subject"]),
@@ -1002,12 +1084,14 @@ def build_task_tools(ctx: ToolContext) -> list[AgentTool]:
             owner=str(args.get("owner") or ""),
             metadata=args.get("metadata"),
             actor=actor,
+            expected_clear_epoch=epoch,
         )
         line = store.snapshot().format_line(created)
         return f"Created task {line}"
 
     async def task_update(args: dict[str, Any], call: ToolCallInfo) -> str:
         del call
+        epoch = store.clear_epoch()
         updated, unblocked = await asyncio.to_thread(
             store.update,
             task_id=str(args["task_id"]),
@@ -1022,6 +1106,7 @@ def build_task_tools(ctx: ToolContext) -> list[AgentTool]:
             remove_blocked_by=args.get("remove_blocked_by") or (),
             metadata=args.get("metadata"),
             actor=actor,
+            expected_clear_epoch=epoch,
         )
         if updated.status == "deleted":
             if unblocked:

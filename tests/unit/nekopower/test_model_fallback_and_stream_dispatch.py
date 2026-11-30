@@ -44,6 +44,7 @@ from nekopower.runtime.loop.messages import (
     AgentMessage,
     AssistantMessage,
     ImageContent,
+    TextContent,
     ToolCall,
     ToolResultMessage,
     UserMessage,
@@ -627,8 +628,9 @@ async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
     async def f_tight() -> ScriptedLLM:
         return fallback_tight
 
-    # ~3200 tokens of text exceeds 4096 * 0.70 (2867) while leaving ~640 tokens of room.
-    medium_text = ("alpha beta gamma delta epsilon " * 520).strip()
+    # Two messages (~1600 tokens each, below the 4096 // 2 per-part cap) total ~3200 tokens,
+    # leaving ~640 tokens of output room in the 4096-token fallback window.
+    part_text = ("alpha beta gamma delta epsilon " * 260).strip()
     provider_tight = LLMClientProvider(
         ModelConfig(
             model="big-primary",
@@ -650,7 +652,10 @@ async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
         async for ev in provider_tight.stream_response(
             model="big-primary",
             system="SYSTEM",
-            messages=[UserMessage(content=medium_text)],
+            messages=[
+                UserMessage(content=part_text),
+                AssistantMessage(model="big-primary", content=[TextContent(text=part_text)], stop_reason="stop"),
+            ],
             tools=[],
         )
     ]
@@ -661,7 +666,7 @@ async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
     assert len(infos_tight) == 1 and infos_tight[0].window_shrunk is True
     assert infos_tight[0].adjusted_max_tokens == sent_max
 
-    # 2. Severely oversized prompt for smaller fallback window: refuses cleanly without calling fallback.
+    # 2. Severely oversized multi-turn prompt for smaller fallback window: refuses cleanly without calling fallback.
     primary_huge = ScriptedLLM([[_HttpError(503, "unavailable")]])
     fallback_huge = ScriptedLLM([[say("must not be called"), finish()]])
     infos_huge: list[ModelFallbackInfo] = []
@@ -672,7 +677,13 @@ async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
     async def f_huge() -> ScriptedLLM:
         return fallback_huge
 
-    huge_text = ("lorem ipsum dolor sit amet consectetur adipiscing elit " * 1_500).strip()
+    chunk_text = ("lorem ipsum dolor sit amet consectetur adipiscing elit " * 190).strip()
+    oversized_history = [
+        UserMessage(content=chunk_text),
+        AssistantMessage(model="big-primary", content=[TextContent(text=chunk_text)], stop_reason="stop"),
+        UserMessage(content=chunk_text),
+        AssistantMessage(model="big-primary", content=[TextContent(text=chunk_text)], stop_reason="stop"),
+    ]
     provider_huge = LLMClientProvider(
         ModelConfig(
             model="big-primary",
@@ -694,7 +705,7 @@ async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
             async for ev in provider_huge.stream_response(
                 model="big-primary",
                 system="SYSTEM",
-                messages=[UserMessage(content=huge_text)],
+                messages=oversized_history,
                 tools=[],
             )
         ]
@@ -2277,4 +2288,546 @@ async def test_anthropic_nonzero_tool_block_indices_pre_dispatch_and_preserve_or
     assert [ev.tool_call.id for ev in ev_end if isinstance(ev, ToolCallEndEvent)] == ["w1", "r2", "r3"]
     done2 = [ev for ev in interleaved.finish() if isinstance(ev, AssistantDoneEvent)][0]
     assert [c.id for c in done2.message.tool_calls] == ["w1", "r2", "r3"]
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for CodeRabbit round-1 findings (PR #4293)
+# ---------------------------------------------------------------------------
+
+
+def test_fallback_eligibility_uses_structured_status_code() -> None:
+    from types import SimpleNamespace
+
+    from nekopower.runtime.model import _fallback_eligibility
+
+    # HTTP 418 carrying "rate limit exceeded" text must NOT trigger fallback.
+    eligible_418, _reason_418, code_418 = _fallback_eligibility(_HttpError(418, "rate limit exceeded"))
+    assert eligible_418 is False
+    assert code_418 == 418
+
+    # HTTP 529 only on exc.response.status_code with generic body MUST trigger overloaded fallback.
+    class _Resp529Error(RuntimeError):
+        def __init__(self) -> None:
+            super().__init__("temporary failure")
+            self.response = SimpleNamespace(status_code=529)
+
+    eligible_529, reason_529, code_529 = _fallback_eligibility(_Resp529Error())
+    assert (eligible_529, reason_529, code_529) == (True, "overloaded", 529)
+
+
+async def test_non_streaming_404_failure_503_triggers_fallback() -> None:
+    class _Primary404ThenRaw503:
+        wire_dialect = "openai"
+
+        def __init__(self) -> None:
+            self.stream_calls = 0
+            self.raw_calls = 0
+
+        async def astream(self, messages, **overrides):  # noqa: ANN001, ANN201
+            self.stream_calls += 1
+            raise _HttpError(404, "streaming endpoint not found")
+            yield  # pragma: no cover
+
+        async def ainvoke_raw(self, messages, **overrides):  # noqa: ANN001, ANN201
+            self.raw_calls += 1
+            raise _HttpError(503, "Service Unavailable")
+
+        async def aclose(self) -> None:
+            return None
+
+    primary = _Primary404ThenRaw503()
+    fallback = ScriptedLLM([[say("fallback saved 404->503"), finish()]])
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="primary-404",
+            fallback_model=ModelConfig(model="fb-ok", base_url="http://fb.test/v1"),
+        ),
+        client_factory=lambda: _async_return(primary),
+        fallback_client_factory=lambda: _async_return(fallback),
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="primary-404",
+            system="SYS",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert primary.stream_calls == 1
+    assert primary.raw_calls == 1
+    assert len(fallback.requests) == 1
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "fallback saved 404->503" for ev in events)
+
+
+async def _async_return(value: Any) -> Any:
+    return value
+
+
+async def test_mid_stream_retry_after_tool_output_never_falls_back_on_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import config.nekopower_settings as settings
+    import nekopower.runtime.model as model_mod
+
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_MAX_RETRIES", 1)
+    monkeypatch.setattr(model_mod, "_retry_delay", lambda _n, _e=None: 0.0)
+
+    class _DropThen503Primary:
+        wire_dialect = "openai"
+
+        def __init__(self) -> None:
+            self.attempt = 0
+
+        async def astream(self, messages, **overrides):  # noqa: ANN001, ANN201
+            self.attempt += 1
+            if self.attempt == 1:
+                # Complete tool 0 + incomplete tool 1 (triggers ToolCallEndEvent for tool 0, then drops).
+                yield call("read", {"file_path": "a.txt"}, "c1", index=0)
+                yield LLMStreamChunk(
+                    content="",
+                    tool_call_deltas=[
+                        {"index": 1, "id": "c2", "type": "function", "function": {"name": "read", "arguments": '{"file_path":'}}
+                    ],
+                )
+                raise ConnectionError("connection reset by peer")
+            # Retry attempt fails pre-output with 503; must NOT switch to fallback because attempt 1 already emitted output!
+            raise _HttpError(503, "Service Unavailable")
+
+        async def aclose(self) -> None:
+            return None
+
+    primary = _DropThen503Primary()
+    fallback = ScriptedLLM([[say("must not be called"), finish()]])
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="primary-mid-drop",
+            fallback_model=ModelConfig(model="fb-unused", base_url="http://fb.test/v1"),
+        ),
+        client_factory=lambda: _async_return(primary),
+        fallback_client_factory=lambda: _async_return(fallback),
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="primary-mid-drop",
+            system="SYS",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert primary.attempt == 2
+    assert len(fallback.requests) == 0
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events)
+
+
+async def test_standalone_fallback_window_budget_uses_fallback_wire_payload() -> None:
+    # Primary supports images (64k window); message carries a huge base64 image (~40k tokens if serialized).
+    # Fallback is text-only with a small 2048-token window: its actual wire replaces the image with a short placeholder,
+    # so budget estimation against the fallback wire MUST allow fallback to succeed!
+    huge_b64 = "A" * 120_000
+    primary = ScriptedLLM([[_HttpError(503, "Service Unavailable")]])
+    fallback = ScriptedLLM([[say("text-only fallback succeeded"), finish()]])
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="vision-primary",
+            context_window=64_000,
+            supports_images=True,
+            fallback_model=ModelConfig(
+                model="small-text-fallback",
+                base_url="http://fb.test/v1",
+                context_window=4_096,
+                max_output_tokens=512,
+                supports_images=False,
+            ),
+        ),
+        client_factory=lambda: _async_return(primary),
+        fallback_client_factory=lambda: _async_return(fallback),
+    )
+    msg = UserMessage(content=[TextContent(text="describe"), ImageContent(data=huge_b64, mime_type="image/png")])
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="vision-primary",
+            system="SYS",
+            messages=[msg],
+            tools=[],
+        )
+    ]
+    assert len(fallback.requests) == 1
+    # Confirm the fallback wire did NOT include the huge base64 blob.
+    assert huge_b64 not in json.dumps(fallback.requests[0])
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "text-only fallback succeeded" for ev in events)
+
+
+def test_pre_emitted_dirty_tool_truncated_on_length_is_dropped() -> None:
+    builder = _ResponseBuilder("fake-model", "openai-compatible")
+    builder.feed(call("read", {"file_path": "a.txt"}, "c1", index=0))
+    # Opening slot 1 pre-emits slot 0.
+    builder.feed(call("read", {"file_path": "b.txt"}, "c2", index=1))
+    # Trailing garbage dirties slot 0 before length cutoff.
+    builder.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 0, "function": {"arguments": "corrupt"}}],
+            finish_reason="length",
+        )
+    )
+    done = [ev for ev in builder.finish() if isinstance(ev, AssistantDoneEvent)][0]
+    assert builder.dropped_truncated_tools == ["read"]
+    assert [c.id for c in done.message.tool_calls] == ["c2"]
+
+
+async def test_pre_dispatch_tool_self_cancelled_propagates_instead_of_hanging() -> None:
+    async def self_cancel_exec(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        await asyncio.sleep(0.01)
+        raise asyncio.CancelledError()
+
+    tool = AgentTool(
+        name="read",
+        label="read",
+        description="read",
+        parameters={"type": "object", "properties": {"file_path": {"type": "string"}}},
+        execute_fn=self_cancel_exec,
+        execution_mode="parallel",
+        stream_pre_dispatch=True,
+    )
+
+    class _Provider:
+        async def stream_response(self, **kwargs):  # noqa: ANN003, ANN201
+            c1 = ToolCall(id="c1", name="read", arguments={"file_path": "a.txt"})
+            msg = AssistantMessage(model="m", content=[c1], stop_reason="toolUse")
+            yield AssistantStartEvent(partial=msg)
+            yield ToolCallEndEvent(content_index=0, tool_call=c1, partial=msg)
+            await asyncio.sleep(0.02)
+            yield AssistantDoneEvent(reason="toolUse", message=msg)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(
+            _collect_loop(
+                run_agent_loop(
+                    provider=_Provider(),
+                    model="m",
+                    system="SYS",
+                    messages=[],
+                    prompts=[UserMessage(content="go")],
+                    tools=[tool],
+                )
+            ),
+            timeout=2.0,
+        )
+
+
+async def _collect_loop(aiter: Any) -> list[Any]:
+    return [ev async for ev in aiter]
+
+
+async def test_reconcile_prefix_only_and_keeps_matched_owned_on_cleanup_cancel() -> None:
+    from nekopower.runtime.loop.loop import _StreamPreDispatcher
+
+    cancelled_ids: list[str] = []
+    started_a = asyncio.Event()
+    started_b = asyncio.Event()
+    in_b_cleanup = asyncio.Event()
+
+    async def slow_read(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        if tool_call_id == "c1":
+            started_a.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled_ids.append("c1")
+                raise
+        if tool_call_id == "c2":
+            started_b.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                in_b_cleanup.set()
+                try:
+                    await asyncio.sleep(10)
+                finally:
+                    cancelled_ids.append("c2")
+                raise
+        return AgentToolResult(content="ok")
+
+    tool = AgentTool(
+        name="read",
+        label="read",
+        description="read",
+        parameters={"type": "object"},
+        execute_fn=slow_read,
+        execution_mode="parallel",
+        stream_pre_dispatch=True,
+    )
+    # Part 1: Prefix-only matching — mismatch on first call stops matching later calls too.
+    disp1 = _StreamPreDispatcher(
+        tools={"read": tool},
+        signal=None,
+        before_tool_call=None,
+        can_pre_dispatch=None,
+        started_tool_call_ids=set(),
+    )
+    disp1.on_tool_call_end(ToolCall(id="x1", name="read", arguments={"file_path": "a.txt"}))
+    disp1.on_tool_call_end(ToolCall(id="x2", name="read", arguments={"file_path": "b.txt"}))
+    matched1 = await disp1.reconcile(
+        [
+            ToolCall(id="x1", name="read", arguments={"file_path": "DIFFERENT.txt"}),
+            ToolCall(id="x2", name="read", arguments={"file_path": "b.txt"}),
+        ]
+    )
+    assert matched1 == {}
+
+    # Part 2: Cancelling reconcile() while awaiting unmatched B keeps matched A owned by cancel_all().
+    disp2 = _StreamPreDispatcher(
+        tools={"read": tool},
+        signal=None,
+        before_tool_call=None,
+        can_pre_dispatch=None,
+        started_tool_call_ids=set(),
+    )
+    c1 = ToolCall(id="c1", name="read", arguments={"file_path": "a.txt"})
+    c2 = ToolCall(id="c2", name="read", arguments={"file_path": "b.txt"})
+    disp2.on_tool_call_end(c1)
+    disp2.on_tool_call_end(c2)
+    await asyncio.wait_for(asyncio.gather(started_a.wait(), started_b.wait()), timeout=2.0)
+
+    rec_task = asyncio.create_task(disp2.reconcile([c1]))
+    await asyncio.wait_for(in_b_cleanup.wait(), timeout=2.0)
+    rec_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await rec_task
+    # c1 MUST still be owned by disp2 so outer finally cancel_all() cancels and awaits it!
+    await disp2.cancel_all()
+    assert "c1" in cancelled_ids
+
+
+async def test_harness_aclose_waits_for_inner_loop_cleanup_before_clearing_running() -> None:
+    from nekopower.runtime.loop.harness import AgentHarness, AgentHarnessConfig
+
+    tool_started = asyncio.Event()
+    tool_cancelled = asyncio.Event()
+    running_when_tool_cancelled: list[bool] = []
+    harness_ref: list[AgentHarness] = []
+
+    async def slow_read(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        tool_started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            running_when_tool_cancelled.append(harness_ref[0].is_running)
+            tool_cancelled.set()
+            raise
+        return AgentToolResult(content="ok")
+
+    tool = AgentTool(
+        name="read",
+        label="read",
+        description="read",
+        parameters={"type": "object"},
+        execute_fn=slow_read,
+        execution_mode="parallel",
+        stream_pre_dispatch=True,
+    )
+
+    class _SlowProvider:
+        async def stream_response(self, **kwargs):  # noqa: ANN003, ANN201
+            c1 = ToolCall(id="c1", name="read", arguments={"file_path": "a.txt"})
+            msg = AssistantMessage(model="m", content=[c1], stop_reason="toolUse")
+            yield AssistantStartEvent(partial=msg)
+            yield ToolCallEndEvent(content_index=0, tool_call=c1, partial=msg)
+            await asyncio.sleep(10)
+            yield AssistantDoneEvent(reason="toolUse", message=msg)
+
+    harness = AgentHarness(
+        AgentHarnessConfig(provider=_SlowProvider(), model="m", system="SYS", tools=[tool])
+    )
+    harness_ref.append(harness)
+    gen = harness.prompt("go")
+    async for ev in gen:
+        if getattr(ev, "type", None) == "message_update" and isinstance(
+            getattr(ev, "assistant_message_event", None), ToolCallEndEvent
+        ):
+            await asyncio.wait_for(tool_started.wait(), timeout=2.0)
+            break
+    await gen.aclose()
+    assert tool_cancelled.is_set()
+    assert running_when_tool_cancelled == [True]
+    assert harness.is_running is False
+
+
+async def test_discarded_pre_dispatch_defers_fs_image_and_search_side_effects(tmp_path: Path) -> None:
+    from PIL import Image as PilImage
+
+    target_file = tmp_path / "doc.txt"
+    target_file.write_text("v1\n", encoding="utf-8")
+    img_path = tmp_path / "pic.png"
+    PilImage.new("RGB", (8, 8), (10, 20, 30)).save(img_path, format="PNG")
+    many_dir = tmp_path / "many"
+    many_dir.mkdir()
+    for i in range(105):
+        (many_dir / f"f{i:03d}.txt").write_text("match_token\n", encoding="utf-8")
+
+    spill_dir = tmp_path / "outputs"
+    ctx = ToolContext(
+        session_id="s-defer",
+        workdir=tmp_path,
+        spill=SpillStore(spill_dir),
+        host=NoHost(),
+        limits=protocol.RuntimeLimits(),
+        supports_images=True,
+        platform="linux",
+        inbox=None,  # type: ignore[arg-type]
+        jobs=JobRegistry(lambda _j: None),
+        todos=TodoState(),
+        goals=None,  # type: ignore[arg-type]
+        emit_report=lambda _p: None,
+        top_level=False,
+        session_dir=tmp_path / "sess",
+        plan=PlanState(tmp_path / "sess" / "plan.md"),
+    )
+    all_tools = build_tools(ctx)
+    by_name = {t.name: t for t in all_tools}
+
+    # Baseline normal read records v1.
+    await by_name["read"].execute("r0", {"file_path": "doc.txt"})
+    v1_state = ctx.file_state.get(target_file)
+    assert v1_state is not None
+    # Two baseline normal image reads (count=2; a 3rd accepted read triggers repeated note).
+    await by_name["read_image"].execute("i1", {"file_path": "pic.png"})
+    await by_name["read_image"].execute("i2", {"file_path": "pic.png"})
+
+    # Externally modify doc.txt to v2.
+    target_file.write_text("v2-external\n", encoding="utf-8")
+
+    # Provider emits ToolCallEndEvent for read, read_image, glob (105 files -> spill), then fails mid-stream!
+    class _FailingAfterPreDispatchProvider:
+        async def stream_response(self, **kwargs):  # noqa: ANN003, ANN201
+            c_read = ToolCall(id="pr1", name="read", arguments={"file_path": "doc.txt"})
+            c_img = ToolCall(id="pr2", name="read_image", arguments={"file_path": "pic.png"})
+            c_glob = ToolCall(id="pr3", name="glob", arguments={"pattern": "*.txt", "path": "many"})
+            msg = AssistantMessage(model="m", content=[c_read, c_img, c_glob], stop_reason="toolUse")
+            yield AssistantStartEvent(partial=msg)
+            yield ToolCallEndEvent(content_index=0, tool_call=c_read, partial=msg)
+            yield ToolCallEndEvent(content_index=1, tool_call=c_img, partial=msg)
+            yield ToolCallEndEvent(content_index=2, tool_call=c_glob, partial=msg)
+            await asyncio.sleep(0.15)
+            err = AssistantMessage(model="m", stop_reason="error", error_message="stream died")
+            yield AssistantErrorEvent(reason="error", error=err)
+
+    await _collect_loop(
+        run_agent_loop(
+            provider=_FailingAfterPreDispatchProvider(),
+            model="m",
+            system="SYS",
+            messages=[],
+            prompts=[UserMessage(content="inspect")],
+            tools=all_tools,
+        )
+    )
+
+    # 1. File state MUST still hold v1 (NOT v2), so stale-edit guard still catches external edit!
+    assert ctx.file_state.get(target_file) == v1_state
+    # 2. Discarded read_image MUST NOT have incremented repeat count (next accepted read is #3, not #4).
+    third = await by_name["read_image"].execute("i3", {"file_path": "pic.png"})
+    assert "read 3 times" in third.text
+    # 3. Discarded glob MUST NOT have written any orphaned spill files!
+    assert not spill_dir.exists() or list(spill_dir.iterdir()) == []
+
+    # Now verify an ACCEPTED pre-dispatched batch commits file_state AND writes the glob spill file!
+    class _AcceptingPreDispatchProvider:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        async def stream_response(self, **kwargs):  # noqa: ANN003, ANN201
+            self.turn += 1
+            if self.turn == 1:
+                c_read = ToolCall(id="ac1", name="read", arguments={"file_path": "doc.txt"})
+                c_glob = ToolCall(id="ac2", name="glob", arguments={"pattern": "*.txt", "path": "many"})
+                msg = AssistantMessage(model="m", content=[c_read, c_glob], stop_reason="toolUse")
+                yield AssistantStartEvent(partial=msg)
+                yield ToolCallEndEvent(content_index=0, tool_call=c_read, partial=msg)
+                yield ToolCallEndEvent(content_index=1, tool_call=c_glob, partial=msg)
+                await asyncio.sleep(0.05)
+                yield AssistantDoneEvent(reason="toolUse", message=msg)
+            else:
+                done = AssistantMessage(model="m", content=[TextContent(text="ok")], stop_reason="stop")
+                yield AssistantStartEvent(partial=done)
+                yield AssistantDoneEvent(reason="stop", message=done)
+
+    events = await _collect_loop(
+        run_agent_loop(
+            provider=_AcceptingPreDispatchProvider(),
+            model="m",
+            system="SYS",
+            messages=[],
+            prompts=[UserMessage(content="inspect accepted")],
+            tools=all_tools,
+        )
+    )
+    assert ctx.file_state.get(target_file) != v1_state
+    assert any(p.name.endswith("-glob-results.txt") for p in spill_dir.iterdir())
+    glob_ends = [
+        ev.result.text
+        for ev in events
+        if getattr(ev, "type", None) == "tool_execution_end" and ev.tool_call_id == "ac2"
+    ]
+    assert glob_ends and "glob-results.txt" in glob_ends[0]
+
+
+async def test_session_assumed_window_restored_when_fallback_answers_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_UNSURE_REFUSAL_TOKENS", 1)
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-64k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=64_000,
+            max_output_tokens=4_096,
+        ),
+    )
+    spec = make_spec(tmp_path, model=primary_cfg)
+    # Turn 1 builds history; Turn 2 primary refuses with 400 (triggers assumed smaller window + retry),
+    # retry hits primary 503 -> fallback answers! Primary's window must be restored to 64,000!
+    primary_llm = ScriptedLLM(
+        [
+            [say("initial reply " + "word " * 120), finish()],
+            [_HttpError(400, "unexpected upstream refusal")],
+            [say("<summary>short</summary>"), finish()],
+            [_HttpError(503, "Service Unavailable")],
+        ]
+    )
+    fallback_llm = ScriptedLLM([[say("fallback handled retry"), finish()]])
+    rec = Recorder()
+    session = await TaskAgentSession.open(
+        spec,
+        NoHost(),
+        rec,
+        model=LLMClientProvider(
+            spec.model,
+            client_factory=lambda: _async_return(primary_llm),
+            fallback_client_factory=lambda: _async_return(fallback_llm),
+        ),
+    )
+    try:
+        session.prompt("turn 1 " + "alpha " * 120)
+        ended1 = await rec.wait_ended()
+        assert ended1["reason"] == "completed"
+        mark2 = len(rec.events)
+        session.prompt("turn 2")
+        ended2 = await rec.wait_ended(start=mark2)
+        assert ended2["reason"] == "completed"
+        assert ended2["text"] == "fallback handled retry"
+        # Primary window was NOT permanently shrunk by the fallback's success!
+        assert session._window == 64_000
+    finally:
+        await session.close()
+
 

@@ -50,7 +50,7 @@ from nekopower.runtime.loop.provider_events import (
     ToolCallStartEvent,
 )
 from nekopower.runtime.loop.tool_history import INTERRUPTED_TOOL_SKIPPED, repair_tool_history
-from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
+from nekopower.runtime.loop.tools import STREAM_PRE_DISPATCH, AgentTool, AgentToolResult
 from nekopower.runtime.loop.turns import AgentTurnContext, AgentTurnDecision, FinishTurn
 
 BeforeToolCall = Callable[[ToolCall], Awaitable[tuple[bool, str | None]]]
@@ -464,12 +464,15 @@ def _spawn_tool_execution(
     started_tool_call_ids: set[str] | None,
     *,
     on_error: Callable[[BaseException], None] | None = None,
+    pre_dispatch: bool = False,
 ) -> _PreDispatchedCall:
     """Run ``before_tool_call`` and ``_run_tool`` in a background task under ``limiter``."""
     queue: asyncio.Queue[AgentToolResult | _ToolOutcome | BaseException] = asyncio.Queue()
     entry: _PreDispatchedCall
 
     async def run() -> None:
+        if pre_dispatch:
+            STREAM_PRE_DISPATCH.set(True)
         try:
             async with limiter:
                 blocked = False
@@ -578,12 +581,18 @@ class _StreamPreDispatcher:
             self._signal,
             self._before_tool_call,
             self._started_tool_call_ids,
+            pre_dispatch=True,
         )
 
     async def reconcile(self, calls: Sequence[ToolCall]) -> dict[str, _PreDispatchedCall]:
-        """Match pre-dispatched entries to the finalized tool calls and cancel any unmatched ones."""
+        """Match a contiguous prefix of pre-dispatched entries to finalized calls and cancel the rest.
+
+        Matched entries stay owned by ``self._entries`` until unmatched cleanup
+        finishes so cancellation during cleanup still cancels them via
+        ``cancel_all()``.
+        """
         self._open = False
-        matched: dict[str, _PreDispatchedCall] = {}
+        matched_ids: list[str] = []
         for call in calls:
             entry = self._entries.get(call.id)
             if (
@@ -591,9 +600,18 @@ class _StreamPreDispatcher:
                 and entry.call.name == call.name
                 and entry.call.arguments == call.arguments
             ):
-                matched[call.id] = self._entries.pop(call.id)
-        if self._entries:
-            await self.cancel_all()
+                matched_ids.append(call.id)
+            else:
+                break
+        matched_set = set(matched_ids)
+        unmatched = [entry for cid, entry in self._entries.items() if cid not in matched_set]
+        if unmatched:
+            await _cancel_pre_dispatched(unmatched)
+            if self._started_tool_call_ids is not None:
+                for entry in unmatched:
+                    self._started_tool_call_ids.discard(entry.call.id)
+        matched = {cid: self._entries[cid] for cid in matched_ids if cid in self._entries}
+        self._entries.clear()
         return matched
 
     async def cancel_all(self) -> None:
@@ -666,37 +684,50 @@ async def _execute_tool_batch(
         shared_limiter = limiter if limiter is not None else asyncio.Semaphore(MAX_PARALLEL_TOOL_CALLS)
         any_error = asyncio.Event()
         error_holder: list[BaseException] = []
+        closing = False
 
         def _record_error(exc: BaseException) -> None:
             if not error_holder:
                 error_holder.append(exc)
             any_error.set()
 
+        def _attach_watcher(entry: _PreDispatchedCall) -> None:
+            if entry.error is not None:
+                _record_error(entry.error)
+                return
+            if entry.task.done():
+                if entry.task.cancelled():
+                    _record_error(asyncio.CancelledError())
+                return
+
+            def _watch_done(done: asyncio.Task[None], target: _PreDispatchedCall = entry) -> None:
+                if closing:
+                    return
+                if target.error is not None:
+                    _record_error(target.error)
+                elif done.cancelled():
+                    _record_error(asyncio.CancelledError())
+
+            entry.task.add_done_callback(_watch_done)
+
         entries: list[_PreDispatchedCall] = []
         for call in batch:
             existing = pre_dispatched.get(call.id)
             if existing is not None:
-                if existing.error is not None:
-                    _record_error(existing.error)
-                else:
-                    def _watch_done(_done: asyncio.Task[None], target: _PreDispatchedCall = existing) -> None:
-                        if target.error is not None:
-                            _record_error(target.error)
-
-                    existing.task.add_done_callback(_watch_done)
+                _attach_watcher(existing)
                 entries.append(existing)
             else:
-                entries.append(
-                    _spawn_tool_execution(
-                        call,
-                        tools,
-                        shared_limiter,
-                        signal,
-                        before_tool_call,
-                        started_tool_call_ids,
-                        on_error=_record_error,
-                    )
+                spawned = _spawn_tool_execution(
+                    call,
+                    tools,
+                    shared_limiter,
+                    signal,
+                    before_tool_call,
+                    started_tool_call_ids,
+                    on_error=_record_error,
                 )
+                _attach_watcher(spawned)
+                entries.append(spawned)
         try:
             for call, entry in zip(batch, entries):
                 if error_holder:
@@ -722,6 +753,20 @@ async def _execute_tool_batch(
                     )
                 result = outcome.result
                 is_error = outcome.is_error
+                if not is_error:
+                    commit = result.take_pre_dispatch_commit()
+                    if commit is not None:
+                        try:
+                            committed = commit()
+                            if isawaitable(committed):
+                                committed = await committed
+                            if isinstance(committed, AgentToolResult):
+                                result = committed
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001 - tools are an isolation boundary
+                            result = _error_result(str(exc))
+                            is_error = True
                 if after_tool_call is not None:
                     result, is_error = await after_tool_call(call, result, is_error)
                 yield ToolExecutionEndEvent(
@@ -742,6 +787,7 @@ async def _execute_tool_batch(
                 yield MessageStartEvent(message=message)
                 yield MessageEndEvent(message=message)
         finally:
+            closing = True
             await _cancel_pre_dispatched(entries)
         return
 

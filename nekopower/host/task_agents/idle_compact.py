@@ -528,9 +528,7 @@ class IdleCompactMixin:
             marked = True
             if not await self._ledger.begin_compacting(session_id):
                 return False
-            model = await self._model_of(config)
-            if model.fallback_model is not None:
-                model = model.model_copy(update={"fallback_model": None})
+            model = await self._model_of(config, resolve_fallback=False)
             # What the session may do, as when it is started for a commission: its token for
             # the gateway calls nothing where its preset is without the tool that calls, and
             # is not left to the list of its tools to see to.
@@ -884,9 +882,7 @@ class IdleCompactMixin:
             prev_choice = await self._resolve_model_by_ident(prev_ident)
             if prev_choice is None or not prev_choice.config or not prev_choice.config.get("model"):
                 return False
-            prev_model = await self._model_of(prev_choice.config)
-            if prev_model.fallback_model is not None:
-                prev_model = prev_model.model_copy(update={"fallback_model": None})
+            prev_model = await self._model_of(prev_choice.config, resolve_fallback=False)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - best-effort pre-compaction must never block opening the new model

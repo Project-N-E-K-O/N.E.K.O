@@ -1355,7 +1355,8 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
             'linear checklists; use these when tasks have dependencies or owners. Mark a task '
             'in_progress before starting and completed only after verification. Completing a task '
             'automatically unblocks dependents; status deleted removes the task and cleans up its '
-            'dependency links. On a shared team board, only claim unassigned tasks or update your own.'
+            'dependency links. On a shared team board, teammates may only claim unassigned tasks or '
+            'update their own (the team leader may assign tasks to any member).'
         ),
         'tools': {
             'task_create': {

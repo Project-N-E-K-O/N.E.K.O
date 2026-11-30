@@ -688,6 +688,8 @@ class TaskAgentSession(SessionInbox):
         self._breaker_overflow_compaction_used = False
         self._turns_since_todo_write = 0
         self._turns_since_todo_nudge = 0
+        self._turns_since_task_write = 0
+        self._turns_since_task_nudge = 0
         self._last_image_hash: str | None = None
         self._consecutive_image_count = 0
         self._reply_language_hint: str | None = None
@@ -1928,9 +1930,9 @@ class TaskAgentSession(SessionInbox):
                             self._unanswered_device_groups = ()
                             answered = True
                         yield event
-                    if answered:
-                        # Shorter, it went through. That does not show it
-                        # was too long: summing up rewrites what was said,
+                    if answered and getattr(self._model, "last_fallback_info", None) is None:
+                        # Shorter, it went through on the primary model. That does not
+                        # show it was too long: summing up rewrites what was said,
                         # and a refusal for something in it (a turn the
                         # provider does not take, words it screens out)
                         # goes away with that as well. So the session keeps
@@ -1939,7 +1941,9 @@ class TaskAgentSession(SessionInbox):
                         # told nothing: it would manage every session with
                         # the model for that window for a month, and tell
                         # the user that the model's window is smaller than
-                        # was set.
+                        # was set. When the fallback model answered instead,
+                        # leave ``before`` intact so the primary's window is
+                        # restored in ``finally``.
                         before = None
                     # (Not answered: the request ended in an error of
                     # another kind, or was stopped. The stream ends without
@@ -3069,9 +3073,12 @@ class TaskAgentSession(SessionInbox):
             elif open_tasks:
                 tasks_payload = open_tasks
                 emitted_tasks = True
+            elif self._last_emitted_tasks:
+                tasks_payload = []
+                emitted_tasks = True
             else:
                 tasks_payload = None
-                emitted_tasks = bool(self._last_emitted_tasks)
+                emitted_tasks = False
             self._tasks_anchored_after_compaction = False
             self._tasks_externally_changed = False
             text = texts.runtime_context_notice(
@@ -3337,9 +3344,12 @@ class TaskAgentSession(SessionInbox):
         reached_tool = call.name
         if call.name == "more_tools" and isinstance(call.arguments, dict):
             reached_tool = str(call.arguments.get("tool") or "").strip() or call.name
-        if reached_tool in ("todo_write", "task_create", "task_update") and not is_error:
+        if reached_tool == "todo_write" and not is_error:
             self._turns_since_todo_write = 0
             self._turns_since_todo_nudge = 0
+        elif reached_tool in ("task_create", "task_update") and not is_error:
+            self._turns_since_task_write = 0
+            self._turns_since_task_nudge = 0
         for block in result.content:
             if isinstance(block, ImageContent) and block.data:
                 digest = hashlib.sha1(
@@ -3373,6 +3383,8 @@ class TaskAgentSession(SessionInbox):
         cancelled = signal is not None and signal.is_cancelled()
         self._turns_since_todo_write += 1
         self._turns_since_todo_nudge += 1
+        self._turns_since_task_write += 1
+        self._turns_since_task_nudge += 1
 
         if message.stop_reason == "length" and not message.tool_calls and not cancelled:
             if (
@@ -3491,17 +3503,24 @@ class TaskAgentSession(SessionInbox):
 
         has_open_todos = bool(self.todos.open_items())
         has_open_tasks = bool(self.tasks is not None and self.tasks.has_open_tasks())
-        if (
-            not cancelled
-            and message.tool_calls
-            and (has_open_todos or has_open_tasks)
+        todo_due = (
+            has_open_todos
             and self._turns_since_todo_write >= TASK_AGENT_TODO_NUDGE_TURNS
             and self._turns_since_todo_nudge >= TASK_AGENT_TODO_NUDGE_TURNS
-        ):
-            self._turns_since_todo_nudge = 0
-            if has_open_todos and has_open_tasks:
+        )
+        tasks_due = (
+            has_open_tasks
+            and self._turns_since_task_write >= TASK_AGENT_TODO_NUDGE_TURNS
+            and self._turns_since_task_nudge >= TASK_AGENT_TODO_NUDGE_TURNS
+        )
+        if not cancelled and message.tool_calls and (todo_due or tasks_due):
+            if todo_due:
+                self._turns_since_todo_nudge = 0
+            if tasks_due:
+                self._turns_since_task_nudge = 0
+            if todo_due and tasks_due:
                 nudge_text = texts.TODO_AND_TASKS_IDLE_NUDGE
-            elif has_open_tasks:
+            elif tasks_due:
                 nudge_text = texts.TASK_DAG_IDLE_NUDGE
             else:
                 nudge_text = texts.TODO_IDLE_NUDGE
@@ -3829,6 +3848,8 @@ class TaskAgentSession(SessionInbox):
         self._consecutive_image_count = 0
         self._turns_since_todo_write = 0
         self._turns_since_todo_nudge = 0
+        self._turns_since_task_write = 0
+        self._turns_since_task_nudge = 0
         self._rapid_compactions = 0
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
@@ -3843,7 +3864,9 @@ class TaskAgentSession(SessionInbox):
         self._consecutive_poll_turns = 0
         self._last_runtime_snapshot = None
         self._last_emitted_todos = ()
-        self._last_emitted_tasks = ()
+        # Keep ``_last_emitted_tasks`` until the new commission's first full
+        # refresh explicitly emits ``Task board: (none)`` when previous tasks
+        # were shown in the transcript.
         self._tasks_anchored_after_compaction = False
         if self.tasks is not None and not self.tasks.shared:
             epoch = self.tasks.clear_in_memory()

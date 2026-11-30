@@ -2173,8 +2173,9 @@ TASK_AGENT_FALLBACK_MODEL_SLOT = ""
 """Opt-in fallback model slot id or main-app model tier (for example
 ``"slot_..."``, ``"agent_advanced"``, ``"agent_small"``, or ``"memory"``) used
 as a single-hop availability fallback after primary pre-output retries exhaust
-on HTTP 429, 529, or 5xx. Empty (default) keeps automatic fallback disabled;
-can also be enabled via ``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``."""
+on non-billing/non-quota HTTP 429, 529, or 500/502/503/504. Empty (default)
+keeps automatic fallback disabled; can also be enabled via
+``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``."""
 
 MODEL_IMAGE_REFUSAL_REMEMBERED_SECONDS = 7 * 24 * 3600
 """How long "this model takes no pictures", learned from a provider's refusal,

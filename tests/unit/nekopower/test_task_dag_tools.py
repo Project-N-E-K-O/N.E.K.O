@@ -289,7 +289,12 @@ def test_open_summary_respects_token_budget_cap(tmp_path: Path) -> None:
     lines = store.open_summary(max_tokens=budget)
     assert lines
     assert lines[-1].startswith("... (+") and "more_tools task_list" in lines[-1]
-    assert count_tokens("\n".join(lines)) <= budget + 25
+    assert count_tokens("\n".join(lines)) <= budget
+
+    # Tiny budgets where even the full footer cannot fit must still stay within budget.
+    for tiny_budget in (1, 5, 12):
+        tiny_lines = store.open_summary(max_tokens=tiny_budget)
+        assert count_tokens("\n".join(tiny_lines)) <= tiny_budget
 
 
 async def test_diskless_store_does_not_deadlock_sync_or_through_build_task_tools(tmp_path: Path) -> None:
@@ -508,8 +513,8 @@ async def test_idle_reminder_includes_open_dag_tasks_and_resets_on_task_update(t
 
     async def _bump_idle_counter() -> None:
         session = holder["session"]
-        session._turns_since_todo_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
-        session._turns_since_todo_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_task_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_task_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
 
     llm = ScriptedLLM([
         [more("task_create", {"subject": "Long refactor"}, "c1"), finish("tool_calls")],
@@ -528,7 +533,7 @@ async def test_idle_reminder_includes_open_dag_tasks_and_resets_on_task_update(t
         # resetting the counter so request 4 carries only that single prior nudge (no second nudge).
         assert json.dumps(llm.requests[2]).count(texts.TASK_DAG_IDLE_NUDGE) == 1
         assert json.dumps(llm.requests[4]).count(texts.TASK_DAG_IDLE_NUDGE) == 1
-        assert session._turns_since_todo_write < settings.TASK_AGENT_TODO_NUDGE_TURNS
+        assert session._turns_since_task_write < settings.TASK_AGENT_TODO_NUDGE_TURNS
     finally:
         await session.close()
 
@@ -543,6 +548,8 @@ async def test_idle_reminder_combines_open_todos_and_dag_tasks(tmp_path: Path) -
         session.todos.write([{"content": "Verify rollout", "status": "in_progress"}])
         session._turns_since_todo_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
         session._turns_since_todo_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_task_write = settings.TASK_AGENT_TODO_NUDGE_TURNS
+        session._turns_since_task_nudge = settings.TASK_AGENT_TODO_NUDGE_TURNS
 
     llm = ScriptedLLM([
         [more("task_create", {"subject": "Track migration"}, "c1"), finish("tool_calls")],
@@ -693,7 +700,8 @@ async def test_plan_mode_allows_task_dag_tools_matching_todo_write(tmp_path: Pat
         ],
         [say("planned"), finish()],
     ])
-    session, events = await open_session(make_spec(tmp_path, top_level=True), llm, host)
+    spec = make_spec(tmp_path, top_level=True)
+    session, events = await open_session(spec, llm, host)
     try:
         session.prompt("plan this", human=True)
         await events.wait_ended()
@@ -707,7 +715,7 @@ async def test_plan_mode_allows_task_dag_tools_matching_todo_write(tmp_path: Pat
     assert not ends["l1"]["is_error"]
     assert not ends["g1"]["is_error"]
     assert not ends["t1"]["is_error"]
-    assert ends["w1"]["is_error"] and not (tmp_path / "outside.txt").exists()
+    assert ends["w1"]["is_error"] and not (Path(spec.workdir) / "outside.txt").exists()
 
 
 async def test_ordinary_subagent_child_has_no_tasks_group_and_cannot_mutate(tmp_path: Path) -> None:
@@ -961,3 +969,170 @@ async def test_start_team_wires_shared_task_board_to_writable_and_readonly_membe
     scout_tool_results = [m["content"] for m in scout_llm.requests[1] if m.get("role") == "tool"]
     assert any("#1" in content for content in scout_tool_results)
     assert any("task_create is not available right now" in content for content in scout_tool_results)
+
+
+def test_corrupt_utf8_and_cyclic_board_load_empty_and_block_overwrite(tmp_path: Path) -> None:
+    utf8_path = tmp_path / "bad_utf8.json"
+    utf8_path.write_bytes(b"\xff\xfe\x80\x81")
+    utf8_store = TaskDagStore(utf8_path)
+    utf8_store.load()
+    assert utf8_store.open_tasks() == []
+    with pytest.raises(TaskStoreCorruptError, match="UTF-8"):
+        utf8_store.create(subject="Must not clobber invalid UTF-8")
+
+    cyclic_path = tmp_path / "cyclic.json"
+    cyclic_payload = {
+        "version": 1,
+        "highest_id": 2,
+        "tasks": [
+            {"id": "1", "subject": "A", "status": "pending", "blocked_by": ["2"]},
+            {"id": "2", "subject": "B", "status": "pending", "blocked_by": ["1"]},
+        ],
+    }
+    cyclic_path.write_text(json.dumps(cyclic_payload), encoding="utf-8")
+    cyclic_store = TaskDagStore(cyclic_path)
+    cyclic_store.load()
+    assert cyclic_store.open_tasks() == []
+    with pytest.raises(TaskStoreCorruptError, match="cycle"):
+        cyclic_store.create(subject="Must not clobber cyclic board")
+
+
+def test_pending_clear_disk_failure_does_not_abort_refresh_or_reload_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import utils.file_utils as file_utils
+
+    path = tmp_path / TASKS_FILENAME
+    store = TaskDagStore(path)
+    store.create(subject="Old commission task")
+    assert len(store.open_tasks()) == 1
+
+    store.clear_in_memory()
+    assert store.open_tasks() == []
+
+    def _boom(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(file_utils, "atomic_write_json", _boom)
+
+    # Refresh must not raise and must keep the empty in-memory board instead of reloading stale tasks.
+    assert store.refresh_if_changed() is False
+    assert store.open_tasks() == []
+    # Explicit write still attempts the pending clear first and surfaces the disk failure.
+    with pytest.raises(OSError, match="disk full"):
+        store.create(subject="Cannot write while clear failed")
+    assert store.open_tasks() == []
+
+
+def test_stale_clear_epoch_rejects_late_private_board_writes(tmp_path: Path) -> None:
+    from nekopower.runtime.tools.base import ToolAborted
+
+    store = TaskDagStore(tmp_path / TASKS_FILENAME)
+    t1 = store.create(subject="Original task")
+    old_epoch = store.clear_epoch()
+
+    # New commission clears the private board in memory (bumping epoch).
+    new_epoch = store.clear_in_memory()
+    assert new_epoch != old_epoch
+
+    with pytest.raises(ToolAborted):
+        store.create(subject="Stale late write", expected_clear_epoch=old_epoch)
+    with pytest.raises(ToolAborted):
+        store.update(task_id=t1.id, status="completed", expected_clear_epoch=old_epoch)
+    assert store.open_tasks() == []
+
+
+def test_board_doing_of_handles_nested_metadata_newer_label_cleared_todo_and_unsettled() -> None:
+    comm = _dummy_commission("Ship DAG")
+
+    # Truncated JSON with metadata.status before arguments.status must NOT pick metadata.status.
+    nested_truncated = (
+        '{"tool": "task_update", "arguments": {"task_id": "1", '
+        '"metadata": {"status": "completed"}, "status": "in_progress", '
+        '"active_form": "Running checks", "description": "truncated...'
+    )
+    assert doing_of(comm, ({"tool_name": "more_tools", "args": nested_truncated},)) == "Ship DAG · Running checks"
+
+    # Newer active_form update overrides older in_progress active_form on the same task.
+    calls_newer_label = (
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "active_form": "Verifying"}})},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Implementing"}})},
+    )
+    assert doing_of(comm, calls_newer_label) == "Ship DAG · Verifying"
+
+    # Newer todo_write with only completed items must NOT hide an active DAG task (nor revive older todos).
+    calls_completed_todo_with_dag = (
+        {"tool_name": "todo_write", "args": json.dumps({"todos": [{"content": "Step A", "status": "completed"}]})},
+        {"tool_name": "todo_write", "args": json.dumps({"todos": [{"content": "Old todo", "status": "in_progress"}]})},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Building core"}})},
+    )
+    assert doing_of(comm, calls_completed_todo_with_dag) == "Ship DAG · Building core"
+
+    # Failed or unsettled task_update(completed) must NOT mark task #1 ended or hide its active label.
+    calls_failed_complete = (
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "completed"}}), "_settled": True, "_is_error": True},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "completed"}}), "_settled": False},
+        {"tool_name": "more_tools", "args": json.dumps({"tool": "task_update", "arguments": {"task_id": "1", "status": "in_progress", "active_form": "Still coding"}}), "_settled": True, "_is_error": False},
+    )
+    assert doing_of(comm, calls_failed_complete) == "Ship DAG · Still coding"
+
+
+async def test_session_full_refresh_announces_cleared_task_board_across_new_commission(
+    tmp_path: Path,
+) -> None:
+    llm = ScriptedLLM([
+        [more("task_create", {"subject": "Commission 1 work"}, "c1"), finish("tool_calls")],
+        [say("c1 done"), finish()],
+        [say("c2 done"), finish()],
+    ])
+    session, events = await open_session(make_spec(tmp_path, top_level=True), llm)
+    try:
+        session.prompt("first commission", human=True)
+        await events.wait_ended()
+        # Simulate a second request where the board was already announced in runtime_context.
+        session._last_emitted_tasks = ("#1 [pending] Commission 1 work [ready]",)
+        mark = len(events.events)
+        session.prompt("second commission", opening=True, human=True)
+        await events.wait_ended(start=mark)
+    finally:
+        await session.close()
+
+    # The first request of the new commission must explicitly tell the model "Task board: (none)".
+    c2_payload = json.dumps(llm.requests[-1])
+    assert "Task board: (none)" in c2_payload
+    assert session._last_emitted_tasks == ()
+
+
+async def test_session_todo_and_task_reminder_counters_are_independent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import config.nekopower_settings as settings
+
+    monkeypatch.setattr(settings, "TASK_AGENT_TODO_NUDGE_TURNS", 2)
+    llm = ScriptedLLM([
+        [
+            call("todo_write", {"todos": [{"content": "Track checklist", "status": "in_progress"}]}, "td1", index=0),
+            more("task_create", {"subject": "Track DAG"}, "tk1", index=1),
+            finish("tool_calls"),
+        ],
+        [more("task_update", {"task_id": "1", "active_form": "Step 1"}, "tu1"), finish("tool_calls")],
+        [more("task_update", {"task_id": "1", "active_form": "Step 2"}, "tu2"), finish("tool_calls")],
+        [say("all good"), finish()],
+    ])
+    session, events = await open_session(make_spec(tmp_path, top_level=True), llm)
+    try:
+        session.prompt("do work", human=True)
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    # Even though task_update ran every turn, todo_write was untouched for 2 turns,
+    # so the todo-only reminder must fire (not suppressed by task_update, and NOT the combined DAG nudge).
+    reminders = [
+        m.content
+        for m in session.harness.message_list
+        if hasattr(m, "custom_type") and m.custom_type == "notice:todo_reminder"
+    ]
+    assert reminders
+    assert any("todo_write" in r and "task_update" not in r for r in reminders)
+
