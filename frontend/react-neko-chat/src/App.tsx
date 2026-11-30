@@ -154,6 +154,7 @@ const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExp
 const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
 export const COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS = 560;
 const COMPACT_INPUT_TOOL_TOGGLE_HOVER_OUTSET = 14;
+const COMPACT_TOOL_ROW_LAYOUT_WAIT_MS = 400;
 // Keep surface dragging on the toggle, input frame, and yarn ball.
 const COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD = 6;
 const COMPACT_SURFACE_RESIZE_MIN_WIDTH = 180;
@@ -253,6 +254,7 @@ type CompactCaptionState = {
 };
 
 type DesktopCompactChoicePlacementLayout = {
+  compactToolLayout?: 'row' | null;
   compactChoicePlacement?: 'above' | 'below' | null;
   surface?: {
     left?: number;
@@ -699,6 +701,7 @@ function CompactChatApp({
   const compactInputShellRef = useRef<HTMLDivElement | null>(null);
   const compactInputToolToggleRef = useRef<HTMLButtonElement | null>(null);
   const compactInputToolFanRef = useRef<HTMLDivElement | null>(null);
+  const compactToolRowLayoutDeadlineRef = useRef<number | null>(null);
   const compactAvatarToolButtonRef = useRef<HTMLButtonElement | null>(null);
   const compactToolRowScrollRef = useRef<HTMLDivElement | null>(null);
   // Keep the original click-to-open and drag-to-move gestures on the input controls.
@@ -2309,6 +2312,7 @@ function CompactChatApp({
     const viewportInset = 8;
     let offset = 0;
     let frameId: number | null = null;
+    let rowLayoutTimer: number | null = null;
     let pendingDesktopLayout: DesktopCompactChoicePlacementLayout | undefined;
     let previousGeometry = '';
 
@@ -2344,12 +2348,31 @@ function CompactChatApp({
       // the original anchor so measuring again never compounds the offset.
       const anchoredTop = shellRect.top - offset;
       const height = shellRect.height || Number(surface?.height) || 0;
-      // Keep measuring the row while the desktop host moves it clear of the work-area edge.
-      row?.toggleAttribute('data-compact-tool-row-awaiting-layout', !!(
+      // Row-aware hosts can move the window from the reserve alone. Older hosts
+      // need the row geometry immediately, and a missed relayout must not hide it indefinitely.
+      const needsRowLayout = desktopLayout?.compactToolLayout === 'row' && (
         desktopViewport && rowRect && rowHeight > 0
         && height + rowHeight + 2 * viewportInset <= workAreaHeight
         && rowRect.bottom > Math.min(viewportBottom, window.innerHeight) + 1
-      ));
+      );
+      const now = performance.now();
+      if (needsRowLayout) {
+        compactToolRowLayoutDeadlineRef.current ??= now + COMPACT_TOOL_ROW_LAYOUT_WAIT_MS;
+      } else {
+        compactToolRowLayoutDeadlineRef.current = null;
+      }
+      const waitMs = (compactToolRowLayoutDeadlineRef.current ?? now) - now;
+      const rowAwaitingLayout = waitMs > 0;
+      row?.toggleAttribute('data-compact-tool-row-awaiting-layout', rowAwaitingLayout);
+      if (rowAwaitingLayout && rowLayoutTimer === null) {
+        rowLayoutTimer = window.setTimeout(() => {
+          rowLayoutTimer = null;
+          updatePlacement();
+        }, Math.ceil(waitMs));
+      } else if (!rowAwaitingLayout && rowLayoutTimer !== null) {
+        window.clearTimeout(rowLayoutTimer);
+        rowLayoutTimer = null;
+      }
       const minTop = viewportTop + viewportInset;
       const maxTop = Math.max(minTop, viewportBottom - viewportInset - height - reserve);
       const nextOffset = reserve && !desktopViewport && height > 0
@@ -2363,7 +2386,7 @@ function CompactChatApp({
       const width = desktopViewport && surface?.width !== undefined ? surface.width : shellRect.width;
       const choiceTop = top + height + rowHeight + gap;
       const available = Math.max(0, Math.floor(viewportBottom - viewportInset - choiceTop));
-      const geometry = [reserve, nextOffset, left, top, width, height, choiceTop, available].join(':');
+      const geometry = [reserve, nextOffset, left, top, width, height, choiceTop, available, rowAwaitingLayout].join(':');
       if (geometry === previousGeometry) return;
       previousGeometry = geometry;
       offset = nextOffset;
@@ -2419,6 +2442,7 @@ function CompactChatApp({
 
     return () => {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
+      if (rowLayoutTimer !== null) window.clearTimeout(rowLayoutTimer);
       window.removeEventListener('resize', schedulePlacementUpdate);
       window.removeEventListener('neko:compact-surface-layout-change', schedulePlacementUpdate);
       window.removeEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);
@@ -3360,12 +3384,12 @@ function CompactChatApp({
     audioMessageActiveRef.current = audioMessageActive;
   }, [audioMessageActive]);
 
-  const collapseCompactInputIfEmpty = useCallback((options?: { ignoreFocusedShell?: boolean; ignoreToolFan?: boolean }) => {
+  const collapseCompactInputIfEmpty = useCallback((options?: { ignoreFocusedShell?: boolean }) => {
     // A blur can queue this callback before the microphone click starts recording.
     if (audioMessageActiveRef.current) return;
     if (!isCompactSurface) return;
     if (effectiveCompactChatState !== 'input') return;
-    if (!options?.ignoreToolFan && compactInputToolFanOpen) return;
+    if (compactInputToolFanOpenRef.current) return;
     if (draftRef.current.trim().length > 0) return;
     if (!theaterActive && composerAttachments.length > 0) return;
     // Native guide controls live in another window, so focus cannot identify them.
@@ -3386,7 +3410,6 @@ function CompactChatApp({
     }
     requestCompactChatState('default');
   }, [
-    compactInputToolFanOpen,
     composerAttachments.length,
     effectiveCompactChatState,
     isCompactSurface,
@@ -3519,9 +3542,11 @@ function CompactChatApp({
 
     const handleDesktopCompactPointerOutside = () => {
       if (document.querySelector('.click-guide-layer.click-guide-native')) return;
+      // The host hit rectangles have gaps. An open row uses the pointer's
+      // coordinates to decide hover exit and keeps a clicked row pinned.
+      if (compactInputToolFanOpenRef.current) return;
       resetCompactInputToolFanHoverBlock();
-      if (compactInputToolFanOpenRef.current) closeCompactInputToolFan();
-      collapseCompactInputIfEmpty({ ignoreFocusedShell: true, ignoreToolFan: true });
+      collapseCompactInputIfEmpty({ ignoreFocusedShell: true });
     };
 
     window.addEventListener('neko:desktop-compact-pointer-outside', handleDesktopCompactPointerOutside);
@@ -3530,7 +3555,6 @@ function CompactChatApp({
     };
   }, [
     collapseCompactInputIfEmpty,
-    closeCompactInputToolFan,
     isCompactSurface,
     resetCompactInputToolFanHoverBlock,
   ]);

@@ -2836,13 +2836,15 @@ describe('App', () => {
     }
   });
 
-  it('keeps the desktop tool row out of paint until the window can show it whole', async () => {
+  it.each(['layout arrives', 'layout times out', 'legacy host'])('handles a desktop tool row at the window edge when %s', (scenario) => {
+    vi.useFakeTimers();
     const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
     const originalLayout = desktopWindow.__nekoDesktopCompactLayout;
     const originalHeight = window.innerHeight;
     try {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 });
       const layout = {
+        compactToolLayout: scenario === 'legacy host' ? null : 'row',
         surface: { top: 60, left: 20, width: 420, height: 58 },
         windowBounds: { y: 600, height: 150 },
         workArea: { y: 0, height: 750 },
@@ -2855,13 +2857,31 @@ describe('App', () => {
       mockCompactStackRect(row, 20, 147, 420, 43);
       fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
 
-      expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
       expect(shell).toHaveAttribute('data-compact-below-stack-height', '48');
+      if (scenario === 'legacy host') {
+        expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        return;
+      }
+      expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+      if (scenario === 'layout times out') {
+        const onGeometryChange = vi.fn();
+        window.addEventListener('neko:compact-below-stack-layout-change', onGeometryChange, { once: true });
+        act(() => vi.advanceTimersByTime(500));
+        expect(onGeometryChange).toHaveBeenCalledTimes(1);
+        expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+        expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+        fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+        expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        return;
+      }
       mockCompactStackRect(shell, 20, 36, 420, 58);
       mockCompactStackRect(row, 20, 99, 420, 43);
       fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
       expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
     } finally {
+      vi.useRealTimers();
       desktopWindow.__nekoDesktopCompactLayout = originalLayout;
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
     }
@@ -7720,8 +7740,11 @@ describe('App', () => {
   it('uses native pointer samples to close transient compact tools across transparent areas without affecting pinned tools', () => {
     document.body.classList.add('electron-chat-window', 'neko-electron-runtime', 'subtitle-web-host');
     try {
-      const { arrow, arrowRect, arrowCenterX, fan, buttonRects, enterArrow } = renderCompactToolHoverLayout(651);
+      const { arrow, arrowRect, arrowCenterX, frameRect, fan, buttonRects, enterArrow } = renderCompactToolHoverLayout(651);
       const last = buttonRects[6]();
+      const nextToLast = buttonRects[5]();
+      const gapX = (nextToLast.right + last.left) / 2;
+      const buttonY = last.top + last.height / 2;
       const samplePointer = (clientX: number, clientY: number) => {
         fireEvent(window, new CustomEvent('neko:desktop-compact-hover-pointer', { detail: { clientX, clientY } }));
       };
@@ -7730,14 +7753,16 @@ describe('App', () => {
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
 
       enterArrow();
-      samplePointer(arrowCenterX - 84, arrowRect.bottom + 22);
-      samplePointer(arrowCenterX, last.top + last.height / 2);
-      samplePointer(Number.NaN, last.top + last.height / 2);
+      samplePointer(gapX, (frameRect.bottom + last.top) / 2);
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      samplePointer(gapX, buttonY);
+      samplePointer(Number.NaN, buttonY);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
       samplePointer(arrowCenterX, last.bottom + 13);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
 
       fireEvent.click(arrow);
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       samplePointer(arrowCenterX, last.bottom + 13);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
     } finally {
@@ -7745,7 +7770,7 @@ describe('App', () => {
     }
   });
 
-  it('closes tools and returns empty compact input to subtitle state immediately after a desktop outside event', () => {
+  it('returns empty compact input to subtitle state after a desktop outside event when the tools are closed', () => {
     const onCompactChatStateChange = vi.fn();
     render(
       <App
@@ -7755,7 +7780,6 @@ describe('App', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
 
     expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
@@ -7940,8 +7964,7 @@ describe('App', () => {
       expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
       expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', String(wheelOpen));
       layer.remove();
-      fireEvent(window, new Event('blur'));
-      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      fireEvent.pointerDown(document.body);
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
       expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');

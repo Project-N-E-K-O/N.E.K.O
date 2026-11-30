@@ -1357,6 +1357,16 @@ const choice = choiceItems[0];
 for (const rect of [choice.hitRect, choice.nativeRect]) {
     assert.deepEqual({ ...rect }, { left: 32, top: 116, right: 158, bottom: 154, width: 126, height: 38 });
 }
+const getRowAttribute = row.getAttribute;
+row.getAttribute = name => name === 'data-compact-tool-row-awaiting-layout' ? '' : getRowAttribute(name);
+parts.syncCompactInteractionGeometry();
+const waitingGeometry = window.__nekoCompactInteractionGeometry;
+assert.equal(waitingGeometry.compactBelowStackHeight, 147);
+assert.equal(waitingGeometry.surfaceItems.some(item => item.kind === 'toolFan'), false);
+assert.ok(waitingGeometry.surfaceItems.some(item => item.kind === 'choice'));
+row.getAttribute = getRowAttribute;
+parts.syncCompactInteractionGeometry();
+assert.ok(window.__nekoCompactInteractionGeometry.surfaceItems.some(item => item.id === 'toolFan:item:import'));
 """
     result = run_node_script(
         node_path,

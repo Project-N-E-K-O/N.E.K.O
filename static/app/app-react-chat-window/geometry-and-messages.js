@@ -562,6 +562,7 @@
     }
 
     function collectCompactToolRowGeometryItems(element) {
+        if (element.getAttribute('data-compact-tool-row-awaiting-layout') !== null) return [];
         var row = element.querySelector('.compact-input-tool-row-scroll');
         var scrollport = getCompactScrollportRect(row);
         var items = [];
