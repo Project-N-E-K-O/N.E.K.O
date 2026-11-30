@@ -530,9 +530,12 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
                 startupName ||= resolvedStartupName;
             }
         }
-        if (!startupName && resolvedStartupName && hasVrmBootTarget && !mountedManager?._isLoadingModel
-            && (!mounted?.vrm || window.appCharacter?.needsRolledBackPageModelRecovery?.(resolvedStartupName))) {
-            startupName = resolvedStartupName;
+        if (!startupName && resolvedStartupName && hasVrmBootTarget) {
+            // A timed-out switch can still own a pending promise, not the mounted model.
+            const canBindStartup = mounted?.vrm
+                ? window.appCharacter?.needsRolledBackPageModelRecovery?.(resolvedStartupName)
+                : !mountedManager?._isLoadingModel;
+            if (canBindStartup) startupName = resolvedStartupName;
         }
         if (window.__nekoPageModelConfigPending || !await ownsStartupAfterSwitchSettlement()) return;
         startupName ||= resolvedStartupName;

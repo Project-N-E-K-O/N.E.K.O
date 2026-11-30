@@ -5939,8 +5939,8 @@ for (const sharedAsset of [false, true]) {
             };
             const loads = reviewFbAttachVrm(h);
             const manager = w.vrmManager;
-            const load = manager.loadModel.bind(manager);
-            manager.loadModel = async (...args) => {
+            const load = manager._loadModelInternal.bind(manager);
+            manager._loadModelInternal = async (...args) => {
                 const model = await load(...args);
                 if (loads.length === 1) {
                     mountedB.resolve(model);
@@ -5953,12 +5953,14 @@ for (const sharedAsset of [false, true]) {
             const switching = w.handleCatgirlSwitch('B', '', {switchRevision:83});
             try {
                 const discarded = await mountedB.promise;
+                const retiredToken = manager._activeLoadToken;
                 assert.equal(manager.currentModel, discarded, 'real switch installed a model, not just a config');
                 assert.equal(w.appState.isSwitchingCatgirl, true);
                 await advanceModelBootTimer(h, 45000);
                 assert.equal(w.appState.isSwitchingCatgirl, false);
                 assert.equal(w.lanlan_config.lanlan_name, '');
                 assert.equal(manager.currentModel, discarded, 'timeout leaves an uncommitted mesh, not a healthy owner');
+                assert.equal(manager._isLoadingModel, true, 'the retired manager call is still pending when the page config arrives');
                 response.resolve();
                 assert.equal(await ready, true);
                 assert.equal(w.lanlan_config.switch_revision, 0);
@@ -5966,6 +5968,8 @@ for (const sharedAsset of [false, true]) {
                 await boot;
                 assert.equal(manager.currentModel.url, a);
                 assert.notEqual(manager.currentModel, discarded, 'same URL still needs the correct owner');
+                assert.ok(manager._activeLoadToken > retiredToken, 'A fences the retired manager invocation');
+                assert.equal(manager._isLoadingModel, true, 'A can render while B still has a pending promise');
                 assert.deepEqual(loads, [b, a]);
             } finally {
                 response.resolve();
@@ -5973,6 +5977,7 @@ for (const sharedAsset of [false, true]) {
                 assert.equal(await switching, false);
             }
             assert.equal(manager.currentModel?.url, a, 'a late retired B cannot retake the preview');
+            assert.equal(manager._isLoadingModel, false, 'both manager calls drain after B returns');
         });
 }
 
