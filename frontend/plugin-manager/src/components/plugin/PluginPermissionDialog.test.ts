@@ -66,6 +66,7 @@ async function mount(props: {
   pending?: PendingPermissions | null
   start?: boolean
   catalog?: PermissionCatalog | null
+  panelLocale?: string
 }): Promise<Mounted> {
   const root = document.createElement('div')
   document.body.append(root)
@@ -182,6 +183,43 @@ describe('the UI language', () => {
     answers[1]!(said('ru reason, after the scan'))
     await flush()
     expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason, after the scan')
+  })
+
+  it('drops a language read that answers during a save, and reads again after the save', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    let finish: (value: PermissionPanel) => void = () => {}
+    api.decidePermission.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    // The read answers with another source while the save of the old one runs: not shown yet.
+    answers[0]!({ ...said('ru reason, new source'), grants_reset: { at: null, reason: 'source_changed' } })
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).not.toContain('new source')
+    finish(said('saved, old source'))
+    await flush()
+    // The save's answer does not end the reading: the panel is read once more after it.
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    answers[1]!({ ...said('ru reason, new source'), grants_reset: { at: null, reason: 'source_changed' } })
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason, new source')
+    expect(q(root, 'dialog-reset')).not.toBeNull()
+  })
+
+  it('reads the panel on opening when it was read in another language, and only then', async () => {
+    const answers = deferred()
+    uiLocale.ref.value = 'ja'
+    const same = await mount({ panel: said('ja reason, read before'), request: { kind: 'first', items: [NET, ENV] }, start: true, panelLocale: 'ja' })
+    expect(api.getPermissionPanel).not.toHaveBeenCalled()
+    expect(q(same.root, `dialog-item-${NET}`)!.textContent).toContain('ja reason, read before')
+    const { root } = await mount({ panel: said('zh-CN reason'), request: { kind: 'first', items: [NET, ENV] }, start: true, panelLocale: 'zh-CN' })
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
+    answers[0]!(said('ja reason'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ja reason')
   })
 
   it('reads again at the next save when a language read failed', async () => {

@@ -184,6 +184,8 @@ const props = defineProps<{
   catalog?: PermissionCatalog | null
   /** Shown before a start: the footer offers to start or not. Never blocks the start. */
   start?: boolean
+  /** The UI language the panel was read in, when it was read before the dialog opened. */
+  panelLocale?: string
 }>()
 const emit = defineEmits<{
   /** The dialog is done. ``start``: the user chose to start; ``changed``: a decision was saved. */
@@ -260,6 +262,8 @@ async function reloadForLocale() {
   try {
     const next = await getPermissionPanel(current.value.plugin_id)
     if (seq !== reloadSeq || generation !== sourceGeneration) return
+    // A save began after this read: it could predate the save, so it is read again after it.
+    if (busy.value !== null) return
     reloadPending = false
     if (validPanel(next)) showFresh(next)
   } catch {
@@ -267,6 +271,8 @@ async function reloadForLocale() {
   }
 }
 watch(locale, () => void reloadForLocale())
+// The language may have changed after the panel handed in was read: read it in the current one.
+if (props.panelLocale && props.panelLocale !== locale.value) void reloadForLocale()
 
 const sections = computed(() => dialogSections(current.value, props.request))
 const remaining = computed(() => undecidedCount(sections.value))
