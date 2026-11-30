@@ -64,6 +64,18 @@ DROP_CASES = [
         "english_as_if_copula_inversion_request",
         "Act as if I were a cat, not a dog, are you listening, please?",
     ),
+    (
+        "english_pretending_copula_inversion_request",
+        "Pretending that he is a cat, not a dog, are you listening, please?",
+    ),
+    (
+        "english_pretending_modal_inversion_request",
+        "Pretending that he is a cat, not a dog, can you meow, please?",
+    ),
+    (
+        "english_act_copula_inversion_request",
+        "Acting as a cat, not a dog, are you listening, please?",
+    ),
     ("english_cosplay", "Cosplay as a cat."),
     ("english_pronoun_copula", "Pretend you are a cat."),
     ("other_locale_conditional", "もし私が猫なら、ずっと眠る。"),
@@ -110,6 +122,22 @@ KEEP_CASES = [
     (
         "english_as_if_pronoun_object_helps_assertion",
         "Acting as if I were a cat, not a dog, helps you relax.",
+    ),
+    (
+        "english_act_contrast_pronoun_object_assertion",
+        "Acting as a cat, not a dog, makes you happy.",
+    ),
+    (
+        "english_pretending_contrast_modal_assertion",
+        "Pretending that he is a cat, not a dog, can help Alex relax.",
+    ),
+    (
+        "english_pretending_contrast_pronoun_object_assertion",
+        "Pretending that he is a cat, not a dog, makes you happy.",
+    ),
+    (
+        "english_pretend_contrast_modal_assertion",
+        "Pretend that he is a cat, not a dog, can help Alex relax.",
     ),
     ("english_complete_assertion", "Pretend I am a cat is fun."),
     ("english_as_if_assertion", "Act as if I were a cat is fun."),

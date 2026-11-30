@@ -257,6 +257,13 @@ _ENGLISH_ROLE_NOUN = (
     r"princesses|princes|robots|monsters|vampires|wizards|elves|dragons|"
     r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
 )
+_ENGLISH_STATEMENT_PREDICATE = (
+    r"(?:(?:is|are|was|were)\s+(?!(?:you|i|we|he|she|they)\b)|"
+    r"(?:makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
+    r"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|"
+    r"means|meant)\s+|"
+    r"(?:can|could|may|might|must|should|would|will)\s+(?!(?:you|i|we|he|she|they)\b))"
+)
 _ENGLISH_PREFIX = (
     r"^(?:(?:would\s+you\s+mind|can\s+you|could\s+you|would\s+you|will\s+you)\s+)?"
     r"(?:(?:today|tomorrow|yesterday|tonight|now|back\s+then)\s*,?\s*)?"
@@ -339,10 +346,7 @@ _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"pretend(?:s|ing)?\s+that\s+(?:i|you|he|she|they|we)\s+"
     rf"(?:is|am|are|was|were)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
-    rf"\s+(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|"
-    rf"seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
-    rf"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|"
-    rf"helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s+{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 # "Pretending that he is a cat, not a dog, is Alex's favorite game." is the
@@ -351,7 +355,7 @@ _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
     + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 # A question about the activity ("... is fun?") is a request, not the
@@ -372,8 +376,8 @@ _ENGLISH_PRETENDING_QUESTION_RE = re.compile(
 # frame and the sentence is rejected.
 _ENGLISH_ACT_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
-    + rf"act\s+(?:as|like)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    + rf"act(?:s|ing)?\s+(?:as|like)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 
@@ -396,12 +400,7 @@ _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
     rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
     rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*(?:(?:is|are|was|were)\s+(?!(?:you|i|we|he|she|they)\b)|"
-    rf"(?:makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
-    rf"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|"
-    rf"means|meant)\s+|"
-    rf"(?:can|could|may|might|must|should|would|will)\s+(?!(?:you|i|we|he|she|they)\b))"
-    rf"[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 
