@@ -69,6 +69,7 @@ from nekopower.host.task_agents import (
     UsageMeter,
     default_runtime_factory,
 )
+from nekopower.host import growth
 from nekopower.host.gateway import CapabilityGateway
 from nekopower.host.leases import ActivityListener, BuiltinLeases
 from nekopower.host.ledger import (
@@ -2022,10 +2023,15 @@ class NekoPowerHost:
                     "shelved": row.shelved,
                     "since": row.since,
                     "done": row.done,
+                    "level": growth.standing(row.counted),
                     "last_active_at": session.last_active_at,
                 }
             )
         return {"familiars": familiars, "total": total}
+
+    async def familiar_of(self, commission_id: str) -> dict[str, Any] | None:
+        """Return who works on a commission and what level it has (``Ledger.familiar_of``); None where no task agent does."""
+        return await self.ledger.familiar_of(commission_id)
 
     async def resume(
         self, session_id: str, *, limit: int | None = None, before: int | None = None
@@ -2166,6 +2172,7 @@ class NekoPowerHost:
             "next": found["next"],
             "more": found["more"],
             "events": found["events"],
+            "growth": found["growth"],
         }
 
     async def worktrees(self, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:

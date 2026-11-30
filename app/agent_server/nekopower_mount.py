@@ -231,6 +231,9 @@ class HudTasks:
             name = (previous.get("params") or {}).get("plugin_name")
             if name and task["type"] == "user_plugin":
                 task["params"]["plugin_name"] = name
+            if "familiar" in previous and task["type"] == "task_agent":
+                # Who works on it, as it was last read: read anew before it is sent.
+                task["familiar"] = previous["familiar"]
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())
@@ -309,6 +312,13 @@ async def _send_updates() -> None:
                     kept = hud._tasks.get(task["id"])
                     if kept is not None:
                         kept.setdefault("params", {})["plugin_name"] = name
+            if task.get("type") == "task_agent":
+                # Which familiar works on it and what level that has: counted from the
+                # ledger. Said as None where none does, the page merging what it is sent.
+                task["familiar"] = await _familiar_of(str(task["id"]))
+                kept = hud._tasks.get(task["id"])
+                if kept is not None:
+                    kept["familiar"] = task["familiar"]
             await _emit_main_event("task_update", task.get("lanlan_name"), task=task)
         except asyncio.CancelledError:
             raise
@@ -316,6 +326,20 @@ async def _send_updates() -> None:
             logger.debug("[Agent] task_update not sent: task_id=%s error=%s", task.get("id"), e)
         finally:
             _updates.task_done()
+
+
+async def _familiar_of(commission_id: str) -> Optional[Dict[str, Any]]:
+    """Return who works on a commission, for its card; None where nobody is known to, or the reading fails."""
+    host = peek_host()
+    if host is None:
+        return None
+    try:
+        return await host.familiar_of(commission_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("[Agent] reading the familiar of task %s failed", commission_id, exc_info=True)
+        return None
 
 
 def _queue_update(task: Dict[str, Any]) -> None:
@@ -732,7 +756,10 @@ async def ready_host() -> Any:
         try:
             for commission in await host.ledger.select(statuses=ACTIVE_STATUSES, oldest_first=True):
                 if hud.get(commission.id) is None:
-                    hud.update(commission)
+                    task = hud.update(commission)
+                    if task is not None and commission.parent_id is None and task.get("type") == "task_agent":
+                        # (A page that asks for the tasks before any of them changes shows who works on each.)
+                        task["familiar"] = await host.familiar_of(commission.id)
             host.start()
             # The timer of a deferred result went with the process that set
             # it. Without this a page that only reads the tasks would show

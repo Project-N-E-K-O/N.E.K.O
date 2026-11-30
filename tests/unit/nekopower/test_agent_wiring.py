@@ -3113,3 +3113,58 @@ async def test_the_console_reads_the_switches_without_using_up_the_notification_
     assert hidden["switches"]["task_hud_visible"] is False
     # ``/agent/state`` hands the notification out once; this does not take it from the main page.
     assert wiring.shared.Modules.notification == "AGENT_BU_UNAVAILABLE"
+
+
+# -- who works on a task, and its level (design section 17.24) ------------------
+
+
+async def test_the_card_of_a_task_says_which_familiar_works_on_it_and_what_level_it_has(wiring):
+    from nekopower.host import mount
+
+    host = mount.get_host()
+    errand = await host.ledger.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout", title="links")
+    seen: list[tuple[Any, Any]] = []
+    for title in ("one", "two", "three"):
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await host.ledger.transition(row.id, "working")
+        await wait_until(lambda: any(task["status"] == "running" for task in wiring.updates(row.id)), what="the start")
+        running = [task for task in wiring.updates(row.id) if task["status"] == "running"][-1]
+        await host.ledger.transition(row.id, "done")
+        await wait_until(lambda: any(task["status"] == "completed" for task in wiring.updates(row.id)), what="the end")
+        done = wiring.updates(row.id)[-1]
+        seen.append((running["familiar"], done["familiar"]))
+        # What a page is given when it asks for the tasks says the same.
+        assert wiring.mount_module.hud.get(row.id)["familiar"] == done["familiar"]
+
+    def card(level: int, leveled: bool) -> dict[str, Any]:
+        return {"session_id": errand.id, "preset": "scout", "title": "links", "level": level, "leveled": leveled}
+
+    assert seen == [
+        (card(1, False), card(2, True)),
+        (card(2, False), card(2, False)),
+        (card(2, False), card(3, True)),
+    ]
+
+    # One no familiar works on is said so, and a plugin's task says nothing of one.
+    alone, _ = await host.ledger.create(lanlan_name="Lan", title="alone", dispatch_text="alone", source="dispatch", route="task_agent")
+    await host.ledger.transition(alone.id, "working")
+    await wait_until(lambda: any(task["status"] == "running" for task in wiring.updates(alone.id)), what="the start")
+    assert wiring.updates(alone.id)[-1]["familiar"] is None
+    undecided, _ = await host.ledger.create(lanlan_name="Lan", title="undecided", dispatch_text="undecided", source="dispatch")
+    await wait_until(lambda: bool(wiring.updates(undecided.id)), what="the task")
+    assert wiring.updates(undecided.id)[-1]["type"] == "task" and "familiar" not in wiring.updates(undecided.id)[-1]
+
+
+def test_who_works_on_a_task_is_kept_with_it_until_it_is_read_anew():
+    from app.agent_server.nekopower_mount import HudTasks
+
+    view = HudTasks()
+    view.update(_commission())
+    view._tasks["c1"]["familiar"] = {"session_id": "s", "preset": "scout", "title": "", "level": 4, "leveled": False}
+    after = view.update(_commission(status="done", ended_at=1_700_000_050.0))
+    assert after["familiar"]["level"] == 4
+    # A plugin's task has none to keep.
+    view.update(_commission(id="c2", route="plugin", plugin_id="weather", entry_id="today"))
+    assert "familiar" not in view.get("c2")
