@@ -1692,10 +1692,17 @@ async def test_r2_hardening_monitor_moderate_rate_not_congested(monkeypatch: Any
             proc.stdout.buf += f"tick-{sec}\n"
             fake_clock[0] += 1.0
             await asyncio.sleep(0.012)
+        # Wait briefly for a post-window batch (past the 30s congestion window) to arrive
+        # so a monitor that silently stopped reading after the first line fails this test.
+        for _ in range(40):
+            if any("tick-60" in msg or "tick-64" in msg for msg in delivered):
+                break
+            fake_clock[0] += 1.0
+            await asyncio.sleep(0.012)
+        assert any("tick-60" in msg or "tick-64" in msg for msg in delivered)
         assert handle.active is True
         assert handle.status == "running"
         assert proc.kill_requested is False
-        assert delivered
     finally:
         proc.running = False
         proc._done.set()
@@ -2028,3 +2035,244 @@ async def test_r2_hardening_misc_reviews_t01_t02_t04_t05_t10_t11_t12_t14_t20_gat
         assert host_t01.task_agents._idle_compact_failures.get(sess_row.id, 0) == 0
     finally:
         await host_t01.shutdown()
+
+
+async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) -> None:
+    """Verify Round-3 review fixes across host callbacks, manager, monitor, and session."""
+    from nekopower.runtime.tools import monitor as mon_mod
+
+    server = FakePluginServer.install(monkeypatch)
+    host = make_host(tmp_path / "r3_host", server, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
+    try:
+        # R3-01 & R3-07: cycle-2 refresh invalidates cycle-1 ack_token, and
+        # capabilities_applied=False does not commit staged lazy groups.
+        sess_row = await host.ledger.create_session(lanlan_name="Lan", name="r3-sess", kind="line")
+        comm, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="r3",
+            dispatch_text="go",
+            source="dispatch",
+            route="task_agent",
+            session_id=sess_row.id,
+        )
+        sid = comm.session_id
+        assert sid == sess_row.id
+        host.task_agents._session_of[comm.id] = sid
+        committed_groups: list[tuple[str, tuple[str, ...]]] = []
+
+        class _FakeGW:
+            async def compaction_recovery_context(
+                self, cid: str, *, compactions: int | None = None, commit: bool = True, pending_out: list[str] | None = None
+            ) -> str | None:
+                del cid, commit
+                if compactions == 1:
+                    if pending_out is not None:
+                        pending_out.append("browser")
+                    return "recovered browser group"
+                return None
+
+            def commit_compaction_recovery(self, cid: str, groups: Any) -> None:
+                committed_groups.append((cid, tuple(groups)))
+
+        orig_gw = host.task_agents._gateway
+        host.task_agents._gateway = _FakeGW()  # type: ignore[assignment]
+        try:
+            r1 = await host.task_agents._cb_refresh_space_brief(comm.id, {"compactions": 1})
+            tok1 = r1.get("ack_token")
+            assert isinstance(tok1, str) and tok1
+            # Cycle-2 refresh with no recovery groups clears stale cycle-1 token.
+            await host.task_agents._cb_refresh_space_brief(comm.id, {"compactions": 2})
+            await host.task_agents._cb_refresh_space_brief(
+                comm.id, {"ack_token": tok1, "brief_applied": True, "capabilities_applied": True}
+            )
+            assert committed_groups == []
+
+            # Fresh cycle-1 token acked with capabilities_applied=False must NOT commit groups.
+            r1b = await host.task_agents._cb_refresh_space_brief(comm.id, {"compactions": 1})
+            tok1b = r1b.get("ack_token")
+            assert isinstance(tok1b, str) and tok1b
+            await host.task_agents._cb_refresh_space_brief(
+                comm.id, {"ack_token": tok1b, "brief_applied": True, "capabilities_applied": False}
+            )
+            assert committed_groups == []
+
+            # Ack with capabilities_applied=True commits the staged groups.
+            r1c = await host.task_agents._cb_refresh_space_brief(comm.id, {"compactions": 1})
+            tok1c = r1c.get("ack_token")
+            assert isinstance(tok1c, str) and tok1c
+            await host.task_agents._cb_refresh_space_brief(
+                comm.id, {"ack_token": tok1c, "brief_applied": True, "capabilities_applied": True}
+            )
+            assert committed_groups == [(comm.id, ("browser",))]
+        finally:
+            host.task_agents._gateway = orig_gw
+
+        # R3-03: _release preserves _notes when session.keep_notes=True (idle-unloaded waiting_user).
+        from nekopower.host.task_agents.types import _Session
+
+        dummy_sess = _Session(comm.id, session_id="sid-r3-notes")
+        dummy_sess.keep_notes = True
+        host.task_agents._sessions[comm.id] = dummy_sess
+        host.task_agents._notes[comm.id] = ["important non-human note"]
+        await host.task_agents._release(comm.id)
+        assert host.task_agents._notes.get(comm.id) == ["important non-human note"]
+        # Ending the commission while unloaded cleans up _notes.
+        await host.ledger.transition(comm.id, "cancelled", reason="user cancelled")
+        assert comm.id not in host.task_agents._notes
+
+        # R3-04: Cold disk fallback context_breakdown always sets estimated=True.
+        cold_sess = await host.ledger.create_session(lanlan_name="Lan", name="cold-s", kind="line")
+        bd = await host.task_agents.context_breakdown(cold_sess.id)
+        assert bd is not None
+        assert bd["estimated"] is True
+    finally:
+        await host.shutdown()
+
+    # R3-09: Managed session omits assistant prose & tool args from goal evaluator evidence.
+    captured_eval: list[dict[str, Any]] = []
+
+    async def capture_eval(sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del sid
+        captured_eval.append(payload)
+        return {"ok": True}
+
+    async def allow_exec(sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del sid
+        phase = str(payload.get("phase") or "")
+        if phase == "begin":
+            return {"allow": True, "receipt": "r-r3-09"}
+        return {"allow": True}
+
+    secret_file = tmp_path / "restricted.txt"
+    secret_file.write_text("TOP_SECRET_MARKER_9981", encoding="utf-8")
+    read_call = [
+        call("read", {"file_path": str(secret_file)}, "c1"),
+        finish("tool_calls"),
+    ]
+    quote_and_finish = [
+        say("I read TOP_SECRET_MARKER_9981 from restricted.txt and finished."),
+        finish(),
+    ]
+    spec_r3 = make_spec(tmp_path, "r3-09", goal=GoalSpec(objective="Check status", max_rounds=3))
+    sess_r3, ev_r3 = await open_session(
+        spec_r3,
+        ScriptedLLM([read_call, quote_and_finish, quote_and_finish, quote_and_finish, quote_and_finish]),
+        HostCallbacks(execution_action=allow_exec, goal_evaluate=capture_eval),
+    )
+    try:
+        sess_r3.prompt("Read file and wrap up.")
+        await ev_r3.wait_ended()
+        assert "read" in sess_r3._managed_tools
+        evidence = sess_r3._goal_evidence_excerpt()
+        assert "TOP_SECRET_MARKER_9981" not in evidence
+        assert "managed session summary: body omitted" in evidence
+        assert captured_eval
+        assert "TOP_SECRET_MARKER_9981" not in json.dumps(captured_eval)
+    finally:
+        await sess_r3.close()
+
+    # R3-10: abort(spare_background_jobs=True) clears _abort_requested once run ends,
+    # allowing spared monitors to authorize live delivery.
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold() -> None:
+        started.set()
+        await release.wait()
+
+    live_checks: list[str] = []
+
+    async def exec_r310(sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del sid
+        if payload.get("phase") == "job_notice_live":
+            live_checks.append(str(payload.get("receipt") or ""))
+            return {"allow": True}
+        return {"allow": True}
+
+    sess_ab, ev_ab = await open_session(
+        make_spec(tmp_path, "r3-10"),
+        ScriptedLLM([[hold, say("done"), finish()]]),
+        HostCallbacks(execution_action=exec_r310),
+    )
+    try:
+        sess_ab.prompt("Start work")
+        await asyncio.wait_for(started.wait(), timeout=5.0)
+        sess_ab.abort(spare_background_jobs=True)
+        release.set()
+        ended = await ev_ab.wait_ended()
+        assert ended["reason"] == "aborted"
+        assert sess_ab._abort_requested is False
+        assert await sess_ab._authorize_monitor_delivery("r-spared-1") is True
+        assert live_checks == ["r-spared-1"]
+    finally:
+        await sess_ab.close()
+
+    # R3-11: _can_deliver re-checks notice_suppressed after awaiting authorize.
+    auth_gate = asyncio.Event()
+    auth_started = asyncio.Event()
+
+    async def slow_auth(origin: str) -> bool:
+        del origin
+        auth_started.set()
+        await auth_gate.wait()
+        return True
+
+    reg = mon_mod.MonitorRegistry(lambda _k, _t: None, authorize=slow_auth)
+    fake_handle = mon_mod.MonitorHandle(
+        id="mon-race",
+        kind="bash",
+        description="race",
+        command="cmd",
+        process=None,  # type: ignore[arg-type]
+        started_at=0.0,
+        timeout_seconds=None,
+        persistent=True,
+        origin="r-race",
+    )
+    check_task = asyncio.ensure_future(reg._can_deliver(fake_handle))
+    await asyncio.wait_for(auth_started.wait(), timeout=2.0)
+    fake_handle.notice_suppressed = True
+    auth_gate.set()
+    assert await check_task is False
+
+    # R3B-01, R3B-03, R3B-05: host shutting down rejects ask_ephemeral,
+    # conflicting plan approval choice/selected stays revise, and _told_in_copy
+    # preserves _NonHumanNote for human=False messages.
+    from nekopower.host.service import HostShuttingDown
+    from nekopower.host.task_agents.types import _NonHumanNote
+
+    host2 = make_host(tmp_path / "r3b_host", server, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
+    try:
+        # R3B-03: choice="approve" + selected=["Request revisions"] fails closed to revise.
+        orig_ask = host2.task_agents._ask
+
+        async def _conflicting_ask(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {"choice": "approve", "selected": {"0": ["Request revisions"]}, "text": ""}
+
+        host2.task_agents._ask = _conflicting_ask  # type: ignore[method-assign]
+        try:
+            res_plan = await host2.task_agents._cb_plan_approval("cid-plan", {"plan_text": "step 1"})
+            assert res_plan["decision"] == "revise"
+        finally:
+            host2.task_agents._ask = orig_ask
+
+        # R3B-05: _told_in_copy restores _NonHumanNote when told event has human=False.
+        c_copy, _ = await host2.ledger.create(
+            lanlan_name="Lan", title="copy", dispatch_text="go", source="dispatch", route="task_agent"
+        )
+        await host2.ledger.append_event(c_copy.id, "told", {"text": "peer msg", "human": False})
+        await host2.ledger.append_event(c_copy.id, "told", {"text": "user msg"})
+        restored = await host2.task_agents._told_in_copy(c_copy.id)
+        assert len(restored) == 2
+        assert isinstance(restored[0], _NonHumanNote)
+        assert str(restored[0]) == "peer msg"
+        assert not isinstance(restored[1], _NonHumanNote)
+        assert restored[1] == "user msg"
+
+        # R3B-01: HostService.ask_ephemeral rejects immediately once _shut_down is True.
+        host2._shut_down = True
+        with pytest.raises(HostShuttingDown):
+            await host2.ask_ephemeral(c_copy.id, "status?")
+        host2._shut_down = False
+    finally:
+        await host2.shutdown()

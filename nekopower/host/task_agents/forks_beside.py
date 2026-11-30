@@ -40,6 +40,7 @@ from .types import (
     _Handed,
     _Unsaid,
     _Found,
+    _NonHumanNote,
     _in_builtin,
 )
 
@@ -887,13 +888,16 @@ class ForksBesideMixin:
             page = await self._looked(
                 lambda: self._ledger.events(commission_id, after=after), what="for what was said to a copy"
             )
-            told.extend(
-                str(event.payload.get("text") or "")
-                for event in page
-                if event.type in ("told", "answered")
-                and str(event.payload.get("text") or "").strip()
-                and (before is None or event.seq < before)
-            )
+            for event in page:
+                if (
+                    event.type in ("told", "answered")
+                    and (raw_text := str(event.payload.get("text") or "")).strip()
+                    and (before is None or event.seq < before)
+                ):
+                    if event.type == "told" and event.payload.get("human") is False:
+                        told.append(_NonHumanNote(raw_text))
+                    else:
+                        told.append(raw_text)
             if len(page) < 500 or (before is not None and page[-1].seq >= before):
                 return told
             after = page[-1].seq

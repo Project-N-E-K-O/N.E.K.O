@@ -136,6 +136,25 @@ class CallbacksMixin:
     async def _unload_idle_waiter(self, commission_id: str, session: _Session, question_id: str) -> None:
         """Unload a long-waiting ask_user runtime session when no background jobs/monitors/children are active."""
         from nekopower.host.ledger import ACTIVE_STATUSES
+        from nekopower.host.runtimes import RUNTIME_BUILTIN
+
+        def _live_session() -> Any:
+            if session.runtime_name != RUNTIME_BUILTIN:
+                return None
+            builtin = self._runtimes.get(RUNTIME_BUILTIN)
+            core = getattr(builtin, "_core", None) if builtin is not None else None
+            return getattr(core, "_sessions", {}).get(session.session_id) if core is not None else None
+
+        def _has_active_bg() -> bool:
+            live = _live_session()
+            if live is not None:
+                return bool(
+                    live.jobs.running()
+                    or live.jobs.waking()
+                    or live.monitors.active_monitors()
+                    or live.monitors.waking()
+                )
+            return session.waking_jobs > 0
 
         if (
             self._closed
@@ -144,29 +163,19 @@ class CallbacksMixin:
             or session.question_id != question_id
             or session.question is None
             or session.question.done()
-            or session.waking_jobs > 0
+            or _has_active_bg()
         ):
             return
         # Never tear down a parent waiting for active child task agents.
         children = await self._ledger.select(parent_id=commission_id)
         if any(child.status in ACTIVE_STATUSES for child in children):
             return
-        # Check live in-process jobs/monitors as well so work started mid-turn
-        # (before EndedEvent updates session.waking_jobs) is never unloaded.
-        from nekopower.host.runtimes import RUNTIME_BUILTIN
-
-        builtin = self._runtimes.get(RUNTIME_BUILTIN)
-        if builtin is not None:
-            core = getattr(builtin, "_core", None)
-            live_sess = getattr(core, "_sessions", {}).get(session.session_id) if core is not None else None
-            if live_sess is not None and (
-                live_sess.jobs.running()
-                or live_sess.jobs.waking()
-                or live_sess.monitors.active_monitors()
-                or live_sess.monitors.waking()
-            ):
-                return
-        # Re-check after await in case the question was answered or closed concurrently.
+        live_sess = _live_session()
+        if live_sess is not None and getattr(live_sess, "_ephemeral_tasks", None):
+            # Defer unload while an ephemeral side-question is in flight so it finishes cleanly.
+            self._schedule_wait_unload(commission_id, session, question_id)
+            return
+        # Re-check after await in case the question was answered, background work started, or session closed.
         if (
             self._closed
             or self._sessions.get(commission_id) is not session
@@ -174,11 +183,12 @@ class CallbacksMixin:
             or session.question_id != question_id
             or session.question is None
             or session.question.done()
-            or session.waking_jobs > 0
+            or _has_active_bg()
         ):
             return
         session.unloaded_for_wait = True
         session.unloaded_question_id = question_id
+        session.keep_notes = True
         try:
             await self._close_session(session)
         except asyncio.CancelledError:
@@ -190,6 +200,7 @@ class CallbacksMixin:
                 # and deliver any answer stashed during the failed close handoff.
                 session.unloaded_for_wait = False
                 session.unloaded_question_id = ""
+                session.keep_notes = False
                 stashed, session.unloaded_answer = session.unloaded_answer, None
                 if stashed is not None:
                     ans_text, _qid, ans_selected, ans_in_chat = stashed
@@ -858,24 +869,39 @@ class CallbacksMixin:
                 "批准并清空上下文",
             }
         )
+        choice_decision: str | None = None
         if choice == "approve_clear":
-            decision = "approve_clear"
+            choice_decision = "approve_clear"
         elif choice == "approve":
-            decision = "approve"
+            choice_decision = "approve"
         elif choice in ("revise", "reject", "deny"):
-            decision = "revise"
-        elif selected_labels:
+            choice_decision = "revise"
+
+        selected_decision: str | None = None
+        if selected_labels:
             if "request revisions" in selected_labels:
-                decision = "revise"
+                selected_decision = "revise"
             elif "approve and clear exploration context" in selected_labels:
-                decision = "approve_clear"
+                selected_decision = "approve_clear"
             elif selected_labels & {
                 "approve and keep context",
                 "approve and keep context (recommended)",
             }:
-                decision = "approve"
+                selected_decision = "approve"
             else:
+                selected_decision = "revise"
+
+        if choice_decision is not None or selected_decision is not None:
+            if choice_decision == "revise" or selected_decision == "revise":
                 decision = "revise"
+            elif (
+                choice_decision is not None
+                and selected_decision is not None
+                and choice_decision != selected_decision
+            ):
+                decision = "revise"
+            else:
+                decision = choice_decision or selected_decision or "revise"
         else:
             normalized = " ".join(text.lower().strip(" .!。！").split())
             if normalized in exact_approve_clear:
@@ -901,7 +927,7 @@ class CallbacksMixin:
         from config.prompts.prompts_nekopower import GOAL_EVALUATOR_SYSTEM_PROMPT
         from utils.config_manager import get_config_manager
         from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
-        from utils.tokenize import truncate_head_tail_tokens
+        from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
         del session_id
         objective = str(payload.get("objective") or "").strip()
@@ -926,9 +952,13 @@ class CallbacksMixin:
             f"Goal rounds: {rounds_started}/{max_rounds}\n\n"
             f"Recent execution evidence:\n{raw_evidence}"
         )
-        half = max(200, GOAL_EVALUATOR_INPUT_MAX_TOKENS // 2)
+        # Reserve space for the system prompt and chat message framing overhead
+        # so total input stays within GOAL_EVALUATOR_INPUT_MAX_TOKENS.
+        sys_tokens = await asyncio.to_thread(count_tokens, GOAL_EVALUATOR_SYSTEM_PROMPT)
+        user_budget = max(128, GOAL_EVALUATOR_INPUT_MAX_TOKENS - sys_tokens - 32)
+        half = max(64, user_budget // 2)
         bounded_user = truncate_head_tail_tokens(
-            raw_user, half, GOAL_EVALUATOR_INPUT_MAX_TOKENS - half
+            raw_user, half, max(64, user_budget - half)
         )
         llm = None
         try:
@@ -1108,7 +1138,7 @@ class CallbacksMixin:
             staged = self._pending_compaction_fp.get(commission.id)
             if staged is not None and staged[0] == ack_token:
                 self._pending_compaction_fp.pop(commission.id, None)
-                if staged[2] is not None:
+                if staged[2] is not None and payload.get("brief_applied", True) is True:
                     await self._record_space_marks(staged[1], staged[2])
                     overflow = staged[2].get("overflowed_by_scope") if isinstance(staged[2], dict) else None
                     if isinstance(overflow, dict):
@@ -1116,9 +1146,16 @@ class CallbacksMixin:
                     else:
                         self._snapshot_overflow_by_session.pop(staged[1], None)
                 staged_groups = staged[3] if len(staged) > 3 else ()
-                if staged_groups and self._gateway is not None:
+                if (
+                    staged_groups
+                    and self._gateway is not None
+                    and payload.get("capabilities_applied") is True
+                ):
                     self._gateway.commit_compaction_recovery(commission.id, staged_groups)
             return {"committed": True}
+        # Invalidate any unacknowledged recovery token from a prior compaction cycle
+        # so stale cycle-1 acks can never commit groups after cycle-2 compaction.
+        self._pending_compaction_fp.pop(commission.id, None)
         kept = await self._ledger.get_session(commission.session_id or session_id)
         if kept is None:
             return {}

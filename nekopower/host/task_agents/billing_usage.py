@@ -993,11 +993,16 @@ class BillingUsageMixin:
             self._graceful_wind_up.pop(commission_id, None)
             return None
         await self._end_what_it_started(commission_id)
+        saved_wind_up = self._graceful_wind_up.get(commission_id)
         try:
             await self._close_session(session)
         except asyncio.CancelledError:
+            if saved_wind_up is not None and commission_id not in self._graceful_wind_up:
+                self._graceful_wind_up[commission_id] = saved_wind_up
             raise
         except Exception:  # noqa: BLE001 - retry on next step if close failed
+            if saved_wind_up is not None and commission_id not in self._graceful_wind_up:
+                self._graceful_wind_up[commission_id] = saved_wind_up
             logger.warning("closing exhausted graceful wind-up session %s failed", commission_id, exc_info=True)
             return {"stop": True}
         self._graceful_wind_up.pop(commission_id, None)
@@ -1076,6 +1081,7 @@ class BillingUsageMixin:
         from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
         from nekopower.host.reports import tokens_text
 
+        del payload
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
@@ -1085,23 +1091,14 @@ class BillingUsageMixin:
         session = self._sessions.get(commission_id or "")
         if session is not None and commission_id is not None and commission_id in self._graceful_wind_up and not session.closing:
             # Graceful subagent interrupt (MULTI-06): wait until the steered
-            # wind-up notice has entered the conversation, then grant the
-            # configured wrap-up requests so the final ``report`` tool call
-            # always runs to completion; only stop before a *subsequent* turn.
+            # wind-up notice has been taken into the conversation (via flushed
+            # TakenEvent), then grant the configured wrap-up requests so the
+            # final ``report`` tool call always runs to completion; only stop
+            # before a *subsequent* turn.
             await self._caught_up()
             if self._sessions.get(commission_id) is session and not session.closing and commission_id in self._graceful_wind_up:
                 remaining, notice_num = self._graceful_wind_up[commission_id]
-                raw_inputs = payload.get("inputs") if isinstance(payload, dict) else None
-                raw_pending = payload.get("pending_inputs") if isinstance(payload, dict) else None
-                taken_notice = (
-                    not isinstance(raw_inputs, int)
-                    or isinstance(raw_inputs, bool)
-                    or (
-                        raw_inputs >= notice_num
-                        and (not isinstance(raw_pending, list) or notice_num not in raw_pending)
-                    )
-                )
-                if taken_notice:
+                if session.taken >= notice_num:
                     if remaining > 0:
                         self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)
                     else:

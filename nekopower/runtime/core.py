@@ -525,8 +525,9 @@ class RuntimeCore:
         async def run() -> None:
             try:
                 await session.close()
-            except Exception:  # noqa: BLE001 - a failing close still removes the session
+            except Exception as exc:  # noqa: BLE001 - a failing close still removes the session
                 logger.exception("closing session %s failed", session_id)
+                self._reject(session_id, "close", f"closing session failed: {exc}")
             finally:
                 del self._closing[session_id]
                 closed.set_result(None)

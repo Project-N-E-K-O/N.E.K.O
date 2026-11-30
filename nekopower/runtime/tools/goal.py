@@ -309,12 +309,14 @@ async def evaluate_goal_stop(
         return None
     if goal.eval_rejections >= GOAL_EVALUATOR_MAX_REJECTIONS:
         return None
+    redacted = ctx.goal_redacted() if ctx.goal_redacted is not None else False
     evidence = ctx.goal_evidence() if ctx.goal_evidence is not None else ""
+    safe_reason = "(omitted: managed session)" if redacted else proposed_reason
     payload = {
         "goal_id": goal.id,
         "objective": goal.objective,
         "proposed_action": proposed_action,
-        "proposed_reason": proposed_reason,
+        "proposed_reason": safe_reason,
         "rounds_started": goal.rounds_started,
         "max_goal_rounds": goal.max_goal_rounds,
         "evidence": evidence,

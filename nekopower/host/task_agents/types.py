@@ -313,6 +313,7 @@ class _Session:
     # Output permissions of commands still represented in this session’s job registry.
     job_sources: dict[str, tuple[Callable[[], bool], Callable[[], Awaitable[bool]]]] = field(default_factory=dict)
     # Text increments and tool output waiting to be written as one event row.
+    taken: int = 0
     text: list[str] = field(default_factory=list)
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)

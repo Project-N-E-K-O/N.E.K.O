@@ -552,6 +552,8 @@ class NekoPowerHost:
         timeout: float = 30.0,
     ) -> dict[str, Any]:
         """Run a zero-tool, non-persisted one-shot side-question on a live task agent."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
         self._first_use()
         return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
 

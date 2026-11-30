@@ -441,6 +441,7 @@ class ToolContext:
     monitors: Any = None
     clear_for_plan: Callable[[str], Awaitable[bool]] | None = None
     goal_evidence: Callable[[], str] | None = None
+    goal_redacted: Callable[[], bool] | None = None
 
     def resolve(self, raw: str) -> Path:
         """Resolve a model-supplied path against the session working directory."""

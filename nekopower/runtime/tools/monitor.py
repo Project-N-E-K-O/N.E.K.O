@@ -175,11 +175,12 @@ class MonitorRegistry:
         if self._authorize is None:
             return False
         try:
-            return bool(await self._authorize(handle.origin))
+            allowed = bool(await self._authorize(handle.origin))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - fail-closed on managed-delivery check error
             return False
+        return allowed and not (self._closing or handle.notice_suppressed)
 
     def active_monitors(self) -> list[MonitorHandle]:
         return [item for item in self._monitors.values() if item.active]
