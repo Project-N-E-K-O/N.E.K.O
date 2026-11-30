@@ -281,7 +281,7 @@ const messages: PowerMessages = {
         other: 'Se permite sin preguntar; puedes cambiarlo a preguntar siempre o a denegar.',
         open_session: 'Se pregunta una vez antes de que un gato jefe o un miembro invoque un nuevo miembro duradero o forme un equipo. No se pregunta por los ayudantes que un familiar llama para un solo trabajo.',
         open_beside: 'En un proyecto sin gato jefe, antes de llamar a otro para algo sin relación que llegó mientras un miembro está ocupado. Prohibir: no se llama a ninguno; Permitir siempre: se llama sin preguntar.',
-        plugin_run: 'Antes de que un familiar compruebe, inicie o recargue un plugin que escribe en el taller de plugins (la comprobación ejecuta sus pruebas, y cambiar el modo de desarrollo de uno en marcha lo recarga). Solo los plugins de su propio proyecto; instalar los paquetes de Python bloqueados se pregunta siempre.',
+        plugin_run: 'Antes de que un familiar compruebe, inicie o recargue un plugin que escribe en el taller de plugins (la comprobación ejecuta sus pruebas, y cambiar el modo de desarrollo de uno en marcha lo recarga). Solo los plugins de su propio proyecto; instalar los paquetes de Python bloqueados se pregunta siempre. Permitir siempre vale para todos los plugins que escriben los familiares.',
       },
     },
     window: {

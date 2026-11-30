@@ -288,7 +288,7 @@ const messages = {
         other: 'Allowed without asking; can be set to ask every time or to deny.',
         open_session: 'Asked once before a boss cat or a member summons a new lasting member, or forms a team. Not asked for the helpers a familiar starts for one piece of work.',
         open_beside: 'In a project without a boss cat, before another one is started for something unrelated that came while a member is busy. Never allow: none is started; Always allow: started without asking.',
-        plugin_run: 'Before a familiar checks, starts or reloads a plugin it writes in the plugin workbench (a check runs its tests, and switching the development mode of a running one reloads it). Only plugins of its own project; installing locked Python packages is asked every time.',
+        plugin_run: 'Before a familiar checks, starts or reloads a plugin it writes in the plugin workbench (a check runs its tests, and switching the development mode of a running one reloads it). Only plugins of its own project; installing locked Python packages is asked every time. Always allow covers every plugin a familiar writes.',
       },
     },
     window: {

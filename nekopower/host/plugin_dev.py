@@ -54,7 +54,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -140,8 +141,11 @@ class Workbench:
 
         base = (self._base_url or plugin_server_url()).rstrip("/")
         try:
-            async with self._client_factory(timeout=httpx.Timeout(timeout, connect=3.0), proxy=None, trust_env=False) as client:
+            async with self._client_factory(timeout=httpx.Timeout(timeout, connect=min(3.0, timeout)), proxy=None, trust_env=False) as client:
                 response = await client.request(method, f"{base}{path}", json=body)
+        except httpx.TimeoutException as exc:
+            # Reached, but no answer in time: told apart from a server that cannot be reached.
+            raise WorkbenchError(f"the plugin server did not answer in time ({type(exc).__name__})", code="timeout") from None
         except httpx.HTTPError as exc:
             raise WorkbenchError(f"the plugin server did not answer ({type(exc).__name__})", code="unreachable") from None
         if response.status_code >= 400:
@@ -190,7 +194,8 @@ class Workbench:
         return await self._request("POST", f"/plugin/{plugin_id}/stop")
 
     async def dependencies(self, plugin_id: str, *, timeout: float = _TIMEOUT_SECONDS) -> dict[str, Any]:
-        answer = await self._request("GET", f"/plugin/{plugin_id}/python-dependencies", timeout=min(timeout, _TIMEOUT_SECONDS))
+        timeout = min(timeout, _TIMEOUT_SECONDS)
+        answer = await self._request("GET", f"/plugin/{plugin_id}/python-dependencies", timeout=timeout)
         return answer if isinstance(answer, dict) else {}
 
     async def install_dependencies(self, plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
@@ -256,6 +261,38 @@ class _Ruling:
     holds: Callable[[], bool] | None = None
 
 
+class _Effect:
+    """One thing a tool does to a plugin, on record (``call_audit``), and the approval it rests on."""
+
+    def __init__(self, desk: "PluginDesk", record: Any) -> None:
+        self._desk = desk
+        self.record = record
+        self.decision: PermissionDecision | None = None
+
+    def rests_on(self, decision: PermissionDecision) -> None:
+        """Note the approval this rests on; refused, it is on record as refused."""
+        from nekopower.host.permissions import DENIED_BY_SETTINGS
+
+        self.decision = decision
+        if self.record is None:
+            return
+        self.record.grant_id = self._desk._permissions.authorization_ref(decision.grant_id)
+        if not decision.allow:
+            self.record.status = "denied"
+            self.record.reason = "settings" if decision.reason == DENIED_BY_SETTINGS else "user"
+
+    def still(self) -> None:
+        """Refuse to go on once the approval this rests on is over (a run ended, the settings changed)."""
+        grant = self.decision.grant_id if self.decision is not None else None
+        if grant is not None and not self._desk._permissions.grant_active(grant):
+            if self.record is not None:
+                self.record.status, self.record.reason = "denied", "settings"
+            raise RuntimeError(
+                "not carried out: the approval it rested on is over (the settings changed, or the run it was "
+                "given in ended); call again"
+            )
+
+
 class PluginDesk:
     """Carries out the tools of the group ``plugins`` for a task agent of a project."""
 
@@ -288,6 +325,24 @@ class PluginDesk:
 
     def _now(self) -> float:
         return self._clock() if self._clock is not None else asyncio.get_running_loop().time()
+
+    @asynccontextmanager
+    async def _effect(self, commission: Any, tool: str, plugin_id: str) -> AsyncIterator[_Effect]:
+        """Put one thing done to a plugin on record, as a plugin entry's call is; let go of its approval after."""
+        from nekopower.host import call_audit
+
+        effect: _Effect | None = None
+        try:
+            if self._ledger is None:
+                effect = _Effect(self, None)
+                yield effect
+            else:
+                async with call_audit.call(self._ledger, commission.id, "plugin_dev", f"{tool}:{plugin_id}") as record:
+                    effect = _Effect(self, record)
+                    yield effect
+        finally:
+            if effect is not None and effect.decision is not None:
+                self._permissions.release_grant(effect.decision.grant_id)
 
     # -- what the workbench says of this project ----------------------------
 
@@ -504,13 +559,27 @@ class PluginDesk:
         check = self._checks.get(key)
         taken_up = check is not None
         if check is None:
+            plugin_id = str(record.get("plugin_id"))
             decision = await self._clear_run(commission, record, project, tool="plugin_check", ahead=False)
             if not decision.allow:
+                async with self._effect(commission, "plugin_check", plugin_id) as refused:
+                    refused.rests_on(decision)
                 raise RuntimeError(f"not checked: {decision.reason or 'declined'}")
-            check = asyncio.ensure_future(self.workbench.precheck(project_id))
-            self._checks[key] = check
+
+            async def checked() -> Any:
+                # On record for as long as the check runs; the approval is the task's to let go of.
+                try:
+                    async with self._effect(commission, "plugin_check", plugin_id) as effect:
+                        effect.rests_on(decision)
+                        effect.still()
+                        return await self.workbench.precheck(project_id)
+                finally:
+                    self._permissions.release_grant(decision.grant_id)
+
+            check = asyncio.ensure_future(checked())
             # (Its outcome is read by the call that takes it up; one nobody takes up is let go.)
             check.add_done_callback(lambda task: task.cancelled() or task.exception())
+            self._checks[key] = check
         await asyncio.wait({check}, timeout=CHECK_WAIT_SECONDS)
         if not check.done():
             return f"The check of {record.get('plugin_id')} is still running: call plugin_check again in a while for its report."
@@ -525,13 +594,19 @@ class PluginDesk:
     async def _dev_mode(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
         record = await self._own(project, arguments.get("plugin_id"))
         on = arguments.get("on") is True
-        if record.get("running") and bool(record.get("in_development")) != on:
-            # The plugin server reloads a running plugin whose development mode is switched: it
-            # starts the code as it now is, which is asked as ``plugin_run``.
-            decision = await self._clear_run(commission, record, project, tool="plugin_dev_mode", ahead=False)
-            if not decision.allow:
-                raise RuntimeError(f"not switched (it would reload the running plugin): {decision.reason or 'declined'}")
-        plugin_id, mode = record.get("plugin_id"), "on" if on else "off"
+        plugin_id, mode = str(record.get("plugin_id")), "on" if on else "off"
+        async with self._effect(commission, "plugin_dev_mode", plugin_id) as effect:
+            if record.get("running") and bool(record.get("in_development")) != on:
+                # The plugin server reloads a running plugin whose development mode is switched: it
+                # starts the code as it now is, which is asked as ``plugin_run``.
+                decision = await self._clear_run(commission, record, project, tool="plugin_dev_mode", ahead=False)
+                effect.rests_on(decision)
+                if not decision.allow:
+                    raise RuntimeError(f"not switched (it would reload the running plugin): {decision.reason or 'declined'}")
+                effect.still()
+            return await self._switch(record, on, plugin_id, mode)
+
+    async def _switch(self, record: dict[str, Any], on: bool, plugin_id: str, mode: str) -> str:
         try:
             after = await self.workbench.set_in_development(str(record.get("project_id")), on)
         except WorkbenchError as exc:
@@ -556,10 +631,12 @@ class PluginDesk:
     def _ruled(self, commission_id: str, key: tuple[str, ...]) -> PermissionDecision | None:
         now = self._now()
         # An answer given under settings that changed since is no answer any more: asked again.
-        kept = [
-            item for item in self._rulings.get(commission_id, [])
-            if item.until > now and (item.holds is None or item.holds())
-        ]
+        kept = []
+        for item in self._rulings.get(commission_id, []):
+            if item.until > now and (item.holds is None or item.holds()):
+                kept.append(item)
+            else:
+                self._permissions.release_grant(item.decision.grant_id)
         found = next((item for item in kept if item.key == key), None)
         if found is not None:
             kept.remove(found)
@@ -586,7 +663,8 @@ class PluginDesk:
 
     def forget(self, commission_id: str) -> None:
         """Drop what was asked ahead for a commission that is over, and the checks it did not take up."""
-        self._rulings.pop(commission_id, None)
+        for item in self._rulings.pop(commission_id, []):
+            self._permissions.release_grant(item.decision.grant_id)
         for key in [key for key in self._checks if key[0] == str(commission_id)]:
             # (The plugin server finishes a check it began; its report is for nobody now.)
             self._checks.pop(key, None)
@@ -612,12 +690,17 @@ class PluginDesk:
         self, commission: Any, record: dict[str, Any], project: str, *, tool: str = "plugin_run", ahead: bool
     ) -> PermissionDecision:
         """Ask whether the code of a plugin of the project may run: to start or reload it, or to check it."""
+        from nekopower.host.permissions import GrantScope
+
         plugin_id = str(record.get("plugin_id"))
         detail = {"tool": tool, "title": plugin_id, "project": project}
+        # Scoped and held, as a plugin entry's call is: what it does is done only while the approval holds.
         return await self._decide(
             commission,
             ("run", tool, plugin_id),
-            lambda: self._permissions.check(commission.id, PLUGIN_RUN, detail=detail),
+            lambda: self._permissions.check(
+                commission.id, PLUGIN_RUN, scope=GrantScope(PLUGIN_RUN, f"plugin:{plugin_id}"), hold_once=True, detail=detail
+            ),
             ahead=ahead,
             category=PLUGIN_RUN,
         )
@@ -645,42 +728,75 @@ class PluginDesk:
     async def _run(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
         record = await self._own(project, arguments.get("plugin_id"))
         plugin_id = str(record.get("plugin_id"))
-        decision = await self._clear_run(commission, record, project, ahead=False)
-        if not decision.allow:
-            raise RuntimeError(f"not started: {decision.reason or 'declined'}")
-        try:
-            await self.workbench.reload(plugin_id)
-        except WorkbenchError as exc:
-            if exc.code != DEPENDENCIES_PENDING:
-                raise
-            installed = await self._install_dependencies(commission, plugin_id)
-            if installed is not None:
-                return installed
-            await self.workbench.reload(plugin_id)
+        async with self._effect(commission, "plugin_run", plugin_id) as effect:
+            decision = await self._clear_run(commission, record, project, ahead=False)
+            effect.rests_on(decision)
+            if not decision.allow:
+                raise RuntimeError(f"not started: {decision.reason or 'declined'}")
+            try:
+                effect.still()
+                await self.workbench.reload(plugin_id)
+            except WorkbenchError as exc:
+                if exc.code != DEPENDENCIES_PENDING:
+                    raise
+                installed = await self._install_dependencies(commission, plugin_id, running=effect)
+                if installed is not None:
+                    return installed
+                # (The packages took a while: the approval is looked at again before it starts.)
+                effect.still()
+                await self.workbench.reload(plugin_id)
         return (
             f"{plugin_id} is running with its current code. Try an entry with plugin_try; after changing its code, "
             "plugin_run again."
         )
 
-    async def _wait_dependencies(self, plugin_id: str, answer: dict[str, Any], states: tuple[str, ...]) -> dict[str, Any]:
-        """Follow the plugin server's install task until it is in one of ``states``, or the wait is over.
+    async def _wait_dependencies(
+        self, plugin_id: str, first: Callable[[], Any], states: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """Send ``first`` and follow the plugin server's install task until it is in one of ``states``, or the wait is over.
 
-        The wait counts the time the requests take as well (``DEPENDENCY_WAIT_SECONDS`` in all), and
-        each request is given no more than what is left of it.
+        The wait (``DEPENDENCY_WAIT_SECONDS``) is counted from before the
+        first request and holds the requests as well: each is given what is
+        left of it, and one that is not answered by then ends the wait
+        (with what was last known, "still under way" when nothing was),
+        which is not taken for a plugin server that cannot be reached.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + DEPENDENCY_WAIT_SECONDS
+        under_way: dict[str, Any] = {"plugin_id": plugin_id, "state": "planning", "pending": True}
+
+        async def within(request: Any) -> dict[str, Any] | None:
+            left = deadline - loop.time()
+            if left <= 0:
+                request.close()
+                return None
+            try:
+                return await asyncio.wait_for(request, timeout=left)
+            except TimeoutError:
+                return None
+            except WorkbenchError as exc:
+                if exc.code == "timeout":
+                    return None
+                raise
+
+        answer = await within(first())
+        if answer is None:
+            return under_way
         slept = 0.0
         while answer.get("state") not in states and answer.get("pending") is not False:
-            left = deadline - loop.time()
-            if left <= DEPENDENCY_POLL_SECONDS or slept >= DEPENDENCY_WAIT_SECONDS:
+            if deadline - loop.time() <= DEPENDENCY_POLL_SECONDS or slept >= DEPENDENCY_WAIT_SECONDS:
                 break
             await self._sleep(DEPENDENCY_POLL_SECONDS)
             slept += DEPENDENCY_POLL_SECONDS
-            answer = await self.workbench.dependencies(plugin_id, timeout=max(1.0, deadline - loop.time()))
+            polled = await within(self.workbench.dependencies(plugin_id, timeout=max(0.1, deadline - loop.time())))
+            if polled is None:
+                break
+            answer = polled
         return answer
 
-    async def _install_dependencies(self, commission: Any, plugin_id: str, *, ahead: bool = False) -> str | None:
+    async def _install_dependencies(
+        self, commission: Any, plugin_id: str, *, ahead: bool = False, running: _Effect | None = None
+    ) -> str | None:
         """Have the user confirm the locked packages and the plugin server install them; None once installed.
 
         The plan and the install are the plugin server's
@@ -692,7 +808,7 @@ class PluginDesk:
         from nekopower.host.permissions import DENIED_BY_USER
 
         plan = await self._wait_dependencies(
-            plugin_id, await self.workbench.install_dependencies(plugin_id), ("awaiting_confirmation", "failed", "completed")
+            plugin_id, lambda: self.workbench.install_dependencies(plugin_id), ("awaiting_confirmation", "failed", "completed")
         )
         if plan.get("pending") is False or plan.get("state") == "completed":
             return None
@@ -718,12 +834,17 @@ class PluginDesk:
         )
         if ahead:
             return None
-        if not decision.allow:
-            said = "the user declined" if decision.reason == DENIED_BY_USER else decision.reason or "declined"
-            raise RuntimeError(f"its Python packages were not installed ({said}); it cannot start without them: {line}")
-        done = await self._wait_dependencies(
-            plugin_id, await self.workbench.install_dependencies(plugin_id, lock), ("completed", "failed")
-        )
+        async with self._effect(commission, "plugin_dependencies", plugin_id) as effect:
+            effect.rests_on(decision)
+            if not decision.allow:
+                said = "the user declined" if decision.reason == DENIED_BY_USER else decision.reason or "declined"
+                raise RuntimeError(f"its Python packages were not installed ({said}); it cannot start without them: {line}")
+            if running is not None:
+                # Installed for a start that is still allowed.
+                running.still()
+            done = await self._wait_dependencies(
+                plugin_id, lambda: self.workbench.install_dependencies(plugin_id, lock), ("completed", "failed")
+            )
         if done.get("state") == "failed":
             raise RuntimeError(
                 f"installing its Python packages failed: {done.get('error_code')} {done.get('error_detail') or ''}".strip()

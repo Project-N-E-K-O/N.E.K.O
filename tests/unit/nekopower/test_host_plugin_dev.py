@@ -777,3 +777,138 @@ async def test_the_wait_for_packages_counts_the_time_the_requests_take(setup, mo
     # Stopped by the time it took, not by the count of sleeps (which alone would be 15 requests).
     assert asyncio.get_running_loop().time() - started < 2.5 and len(asked) <= 3
     assert all(timeout <= 1.5 for timeout in asked)
+
+
+# -- review round 3: on record, the approval looked at before each effect, the wait's own timeout ----
+
+
+async def test_answers_asked_ahead_for_two_runs_of_one_plugin_are_taken_in_the_order_they_were_asked(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    answers = iter(["once", "deny"])
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        return next(answers)
+
+    setup.gate.set_asker(asker)
+    commission, arguments = _commission(), {"plugin_id": "weather_now"}
+    for _ in range(2):
+        await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    assert await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine))
+    with pytest.raises(RuntimeError, match=DENIED_BY_USER):
+        await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine))
+    assert len(setup.asker.asked) == 2
+    assert [call for call in setup.bench.calls if call[0] == "reload"] == [("reload", "weather_now")]
+
+
+async def test_a_start_whose_approval_is_over_before_the_second_reload_does_not_start(setup, monkeypatch):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    planned = setup.bench.install_dependencies
+    gate = setup.gate
+    real = gate.grant_active
+
+    async def install(plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
+        answer = await planned(plugin_id, confirm_lock_sha256)
+        if confirm_lock_sha256 is not None:
+            # The settings are tightened while the packages are installed.
+            monkeypatch.setattr(gate, "grant_active", lambda grant_id: False)
+        return answer
+
+    setup.bench.install_dependencies = install  # type: ignore[method-assign]
+    monkeypatch.setattr(gate, "grant_active", real)
+    with pytest.raises(RuntimeError, match="the approval it rested on is over"):
+        await _do(setup, "plugin_run", plugin_id="weather_now")
+    # Installed (the user agreed to that), but not started on an approval that was over.
+    assert [call for call in setup.bench.calls if call[0] == "reload"] == [("reload", "weather_now")]
+
+
+async def test_a_wait_for_packages_that_runs_out_says_to_call_again_and_is_not_taken_for_an_unreachable_server(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    setup.bench.plan_state = "planning"
+
+    async def timed_out(plugin_id: str, **_: Any) -> dict[str, Any]:
+        raise WorkbenchError("no answer in time", code="timeout")
+
+    setup.bench.dependencies = timed_out  # type: ignore[method-assign]
+    assert "call plugin_run again" in await _do(setup, "plugin_run", plugin_id="weather_now")
+
+
+async def test_starting_checking_and_installing_are_on_record_with_the_approval_they_rest_on(setup, tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    ledger = Ledger(tmp_path / "ledger.db")
+    try:
+        commission, _ = await ledger.create(
+            lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", route="task_agent", status="queued"
+        )
+        setup.desk._ledger = ledger
+        setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+        setup.bench.pending.add("weather_now")
+        args = {"plugin_id": "weather_now"}
+        await setup.desk.carry_out(commission, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+        await setup.desk.carry_out(commission, "plugin_run", args, project="Weather", workdir=str(setup.mine))
+        setup.asker.answer = "deny"
+        with pytest.raises(RuntimeError):
+            await setup.desk.carry_out(commission, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+        import asyncio
+
+        await asyncio.sleep(0.05)  # (the refused check's row is closed by its own task)
+        rows = await ledger.run(
+            lambda db: db.execute(
+                "SELECT kind,target,status,grant_id FROM host_calls WHERE kind='plugin_dev' ORDER BY seq"
+            ).fetchall()
+        )
+        seen = [(row[0], row[1], row[2], bool(row[3])) for row in rows]
+        assert seen == [
+            ("plugin_dev", "plugin_check:weather_now", "completed", True),
+            # The start, and inside it the install the user agreed to (asked each time: no grant).
+            ("plugin_dev", "plugin_run:weather_now", "completed", True),
+            ("plugin_dev", "plugin_dependencies:weather_now", "completed", False),
+            ("plugin_dev", "plugin_check:weather_now", "denied", False),
+        ]
+    finally:
+        await ledger.close()
+
+
+async def test_an_answer_asked_ahead_and_never_used_lets_its_approval_go(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    commission = _commission()
+    await setup.desk.carry_out(
+        commission, "plugin_run", {"plugin_id": "weather_now"}, project="Weather", workdir=str(setup.mine), ahead=True
+    )
+    assert setup.gate._loans
+    setup.desk.forget(commission.id)
+    assert not setup.gate._loans
+
+
+async def test_a_check_whose_record_cannot_be_written_fails_and_does_not_hang(setup, tmp_path, monkeypatch):
+    import asyncio
+
+    from nekopower.host import call_audit
+    from nekopower.host.ledger import Ledger
+
+    ledger = Ledger(tmp_path / "ledger.db")
+    try:
+        commission, _ = await ledger.create(
+            lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", route="task_agent", status="queued"
+        )
+        setup.desk._ledger = ledger
+        setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+
+        async def full(*args: Any, **kwargs: Any) -> Any:
+            raise call_audit.AuditFull()
+
+        monkeypatch.setattr(call_audit, "start_call", full)
+        with pytest.raises(call_audit.AuditFull):
+            await asyncio.wait_for(
+                setup.desk.carry_out(commission, "plugin_check", {"plugin_id": "weather_now"}, project="Weather",
+                                     workdir=str(setup.mine)),
+                timeout=5,
+            )
+        # Its approval was let go, and nothing was checked.
+        assert not setup.gate._loans
+        assert not any(call[0] == "precheck" for call in setup.bench.calls)
+    finally:
+        await ledger.close()
