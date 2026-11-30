@@ -816,6 +816,13 @@ def test_plugin_logging_preserves_errno_hiding_socket_pickle_and_truncated_arg_h
                 return "HOST_ERRNO13_HIDDEN"
             return super().formatException(ei)
 
+    class HttpErrnoHostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            exc = ei[1]
+            if isinstance(exc, PermissionError) and exc.errno == 13:
+                return "HTTP_ERRNO13_HIDDEN"
+            return super().formatException(ei)
+
     class ErrnoCaptureHandler(logging.Handler):
         def emit(self, record):
             errno_text.append(self.format(record))
@@ -925,6 +932,13 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
             exc = ei[1]
             if isinstance(exc, PermissionError) and exc.errno == 13:
                 return "HOST_ERRNO13_HIDDEN"
+            return super().formatException(ei)
+
+    class HttpErrnoHostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            exc = ei[1]
+            if isinstance(exc, PermissionError) and exc.errno == 13:
+                return "HTTP_ERRNO13_HIDDEN"
             return super().formatException(ei)
 
     sibling_text: list[str] = []
@@ -1092,7 +1106,8 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
         assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
         assert "http-secret" not in sibling_text[-1]
 
-        http_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+        http_handler.setFormatter(HttpErrnoHostFormatter("%(message)s"))
+        before_sibling = len(sibling_text)
         try:
             raise PermissionError(13, "Authorization: Bearer http-secret-2")
         except PermissionError:
@@ -1101,9 +1116,11 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
         form2 = dict(urllib.parse.parse_qsl(body2, keep_blank_values=True))
         assert "http-secret-2" not in body2
         assert form2["exc_info"] == "None"
-        assert form2["exc_text"] == "HOST_ERRNO13_HIDDEN"
+        assert form2["exc_text"] == "HTTP_ERRNO13_HIDDEN"
         assert "_neko_plugin_redact" not in form2
+        assert len(sibling_text) == before_sibling + 1
         assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
+        assert "HTTP_ERRNO13_HIDDEN" not in sibling_text[-1]
         assert "http-secret-2" not in sibling_text[-1]
 
         # Finding 3: stdlib logger calls with extra={} bypassing adapter.
@@ -1233,8 +1250,9 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
                 ]
 
         seq_http_handler = SequenceHTTPHandler("127.0.0.1:0", "/log", method="POST")
-        seq_http_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+        seq_http_handler.setFormatter(HttpErrnoHostFormatter("%(message)s"))
         host_logger.handlers = [seq_http_handler, sibling_handler]
+        before_sibling = len(sibling_text)
         try:
             try:
                 raise PermissionError(13, "Authorization: Bearer http-seq-secret")
@@ -1247,16 +1265,139 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
             assert seq_pairs == [
                 ("tag", "a"),
                 ("tag", "b"),
-                ("error", "HOST_ERRNO13_HIDDEN"),
+                ("error", "HTTP_ERRNO13_HIDDEN"),
                 ("accessToken", "***REDACTED***"),
             ]
+            assert len(sibling_text) == before_sibling + 1
             assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
+            assert "HTTP_ERRNO13_HIDDEN" not in sibling_text[-1]
             assert "http-seq-secret" not in sibling_text[-1]
         finally:
             seq_http_handler.close()
+
+        # Findings 7 & 8: bytes keys and bytes text values in HTTPHandler.mapLogRecord.
+        bytes_requests: list[bytes] = []
+
+        class BytesHTTPConnection:
+            def putrequest(self, _method, _url):
+                pass
+
+            def putheader(self, _k, _v):
+                pass
+
+            def endheaders(self):
+                pass
+
+            def send(self, data):
+                bytes_requests.append(data)
+
+            def getresponse(self):
+                return None
+
+        class BytesHTTPHandler(logging.handlers.HTTPHandler):
+            def getConnection(self, _host, _secure):
+                return BytesHTTPConnection()
+
+            def mapLogRecord(self, _record):
+                return [
+                    (b"accessToken", b"tok-bytes-secret"),
+                    (b"tokenCount", b"7"),
+                    ("detail", b"token=bytes-val-secret"),
+                    ("nested", (b"password=nested-bytes-secret", b"plain-bytes")),
+                    ("plain", b"hello-bytes"),
+                    ("raw_bin", b"\x80\x81\xfe\xff"),
+                    (b"_neko_plugin_redact", True),
+                ]
+
+        bytes_http_handler = BytesHTTPHandler("127.0.0.1:0", "/log", method="POST")
+        host_logger.handlers = [bytes_http_handler]
+        try:
+            adapter.info("bytes http payload")
+            bytes_body = bytes_requests[-1].decode("utf-8")
+            assert "tok-bytes-secret" not in bytes_body
+            assert "bytes-val-secret" not in bytes_body
+            assert "nested-bytes-secret" not in bytes_body
+            assert "_neko_plugin_redact" not in bytes_body
+            assert "raw_bin=%80%81%FE%FF" in bytes_body
+            bytes_pairs = urllib.parse.parse_qsl(bytes_body, keep_blank_values=True)
+            assert bytes_pairs == [
+                ("accessToken", "***REDACTED***"),
+                ("tokenCount", "7"),
+                ("detail", "token=***REDACTED***"),
+                ("nested", str((b"password=***REDACTED***", b"plain-bytes"))),
+                ("plain", "hello-bytes"),
+                ("raw_bin", "\ufffd\ufffd\ufffd\ufffd"),
+            ]
+        finally:
+            bytes_http_handler.close()
     finally:
         socket_handler.close()
         http_handler.close()
+        host_logger.handlers = old_handlers
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate
+
+
+def test_plugin_logging_memory_handler_protects_target_swapped_before_flush(isolated_log_dir):
+    import io
+    import logging.handlers
+
+    host_logger = logging.getLogger("N.E.K.O.Plugin.memory_target_swap_contract")
+    old_handlers = list(host_logger.handlers)
+    old_level = host_logger.level
+    old_propagate = host_logger.propagate
+
+    class MemoryErrnoHostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            exc = ei[1]
+            if isinstance(exc, PermissionError) and exc.errno == 13:
+                return "HOST_MEM_HIDDEN"
+            return super().formatException(ei)
+
+    stream_a = io.StringIO()
+    stream_b = io.StringIO()
+    stream_c = io.StringIO()
+    target_a = logging.StreamHandler(stream_a)
+    target_b = logging.StreamHandler(stream_b)
+    target_c = logging.StreamHandler(stream_c)
+    target_c.setFormatter(MemoryErrnoHostFormatter("%(message)s"))
+
+    mem_handler = logging.handlers.MemoryHandler(
+        capacity=10,
+        flushLevel=logging.CRITICAL,
+        target=target_a,
+    )
+    host_logger.handlers = [mem_handler]
+    host_logger.setLevel(logging.INFO)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("memory_target_swap_contract")
+        try:
+            raise PermissionError(13, "Authorization: Bearer mem-secret")
+        except PermissionError:
+            adapter.error("buffered error", exc_info=True)
+
+        assert stream_a.getvalue() == ""
+        mem_handler.setTarget(target_b)
+        mem_handler.flush()
+        out_b = stream_b.getvalue()
+        assert "mem-secret" not in out_b
+        assert "Authorization=***REDACTED***" in out_b
+
+        try:
+            raise PermissionError(13, "Authorization: Bearer mem-secret-2")
+        except PermissionError:
+            adapter.error("buffered error 2", exc_info=True)
+        mem_handler.target = target_c
+        mem_handler.flush()
+        out_c = stream_c.getvalue()
+        assert "mem-secret-2" not in out_c
+        assert "HOST_MEM_HIDDEN" in out_c
+    finally:
+        mem_handler.close()
+        target_a.close()
+        target_b.close()
+        target_c.close()
         host_logger.handlers = old_handlers
         host_logger.setLevel(old_level)
         host_logger.propagate = old_propagate

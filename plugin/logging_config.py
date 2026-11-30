@@ -155,10 +155,36 @@ def _redact_sensitive(message: str) -> str:
     return message
 
 
+def _redact_bytes_if_sensitive(data: bytes | bytearray) -> bytes | bytearray:
+    raw = bytes(data)
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        decoded = raw.decode("latin-1")
+        redacted = _redact_sensitive(decoded)
+        if redacted == decoded:
+            return data
+        return redacted.encode("latin-1")
+    redacted = _redact_sensitive(decoded)
+    if redacted == decoded:
+        return data
+    return redacted.encode("utf-8")
+
+
+def _normalize_http_key(key: Any) -> str | None:
+    if isinstance(key, str):
+        return key
+    if isinstance(key, (bytes, bytearray)):
+        return bytes(key).decode("utf-8", errors="replace")
+    return None
+
+
 def _args_may_contain_sensitive(args: Any, _seen: set[int] | None = None) -> bool:
     """Inspect percent-format args without calling str() on arbitrary objects."""
     if isinstance(args, str):
         return _redact_sensitive(args) != args
+    if isinstance(args, (bytes, bytearray)):
+        return _redact_bytes_if_sensitive(args) != args
     if _seen is None:
         _seen = set()
     if isinstance(args, Mapping):
@@ -207,6 +233,8 @@ def _args_may_contain_sensitive(args: Any, _seen: set[int] | None = None) -> boo
 def _redact_format_arg_value(value: Any, _memo: dict[int, Any] | None = None) -> Any:
     if isinstance(value, str):
         return _redact_sensitive(value)
+    if isinstance(value, (bytes, bytearray)):
+        return _redact_bytes_if_sensitive(value)
     if _memo is None:
         _memo = {}
     if isinstance(value, Mapping):
@@ -280,6 +308,10 @@ def _redact_record_extras(record: logging.LogRecord) -> None:
             redacted = _redact_sensitive(value)
             if redacted != value:
                 record.__dict__[key] = redacted
+        elif isinstance(value, (bytes, bytearray)):
+            redacted_bytes = _redact_bytes_if_sensitive(value)
+            if redacted_bytes != value:
+                record.__dict__[key] = redacted_bytes
         elif isinstance(value, (Mapping, tuple, list, BaseException)) and _args_may_contain_sensitive(value):
             record.__dict__[key] = _redact_format_arg_value(value)
 
@@ -435,20 +467,32 @@ def _handler_needs_wrapping(handler: logging.Handler) -> bool:
         and not getattr(handler.mapLogRecord, "_neko_redacting_map_record", False)
     ):
         return True
+    if isinstance(handler, logging.handlers.MemoryHandler) and (
+        not getattr(handler.flush, "_neko_redacting_flush", False)
+        or not getattr(handler.setTarget, "_neko_redacting_set_target", False)
+    ):
+        return True
     return False
 
 
 def _sanitize_http_kv(key: Any, value: Any, record: logging.LogRecord) -> tuple[bool, Any]:
-    if key == "_neko_plugin_redact":
+    norm_key = _normalize_http_key(key)
+    if norm_key == "_neko_plugin_redact":
         return False, None
-    if key == "exc_info":
+    if norm_key == "exc_info":
         return True, None
     if record.exc_info is not None and value is record.exc_info:
         return True, record.exc_text
-    if isinstance(key, str) and _is_sensitive_extra_key(key):
-        return True, ("***REDACTED***" if value is not None and value != "" else value)
+    if norm_key is not None and _is_sensitive_extra_key(norm_key):
+        if value is None or value == "" or value == b"":
+            return True, value
+        return True, (
+            b"***REDACTED***" if isinstance(value, (bytes, bytearray)) else "***REDACTED***"
+        )
     if isinstance(value, str):
         return True, _redact_sensitive(value)
+    if isinstance(value, (bytes, bytearray)):
+        return True, _redact_bytes_if_sensitive(value)
     if isinstance(value, (Mapping, tuple, list, BaseException)) and _args_may_contain_sensitive(value):
         return True, _redact_format_arg_value(value)
     return True, value
@@ -580,6 +624,36 @@ def _ensure_handler_output_redaction(
                     _redacting_map_log_record._neko_redacting_map_record = True  # type: ignore[attr-defined]
                     try:
                         handler.mapLogRecord = _redacting_map_log_record  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+            if isinstance(handler, logging.handlers.MemoryHandler):
+                orig_set_target = handler.setTarget
+                if not getattr(orig_set_target, "_neko_redacting_set_target", False):
+
+                    def _redacting_set_target(target_handler: Any) -> None:
+                        if isinstance(target_handler, logging.Handler):
+                            _ensure_handler_output_redaction(target_handler)
+                        return orig_set_target(target_handler)
+
+                    _redacting_set_target._neko_redacting_set_target = True  # type: ignore[attr-defined]
+                    try:
+                        handler.setTarget = _redacting_set_target  # type: ignore[method-assign]
+                    except (AttributeError, TypeError):
+                        pass
+
+                orig_flush = handler.flush
+                if not getattr(orig_flush, "_neko_redacting_flush", False):
+
+                    def _redacting_memory_flush() -> None:
+                        target_handler = getattr(handler, "target", None)
+                        if isinstance(target_handler, logging.Handler):
+                            _ensure_handler_output_redaction(target_handler)
+                        return orig_flush()
+
+                    _redacting_memory_flush._neko_redacting_flush = True  # type: ignore[attr-defined]
+                    try:
+                        handler.flush = _redacting_memory_flush  # type: ignore[method-assign]
                     except (AttributeError, TypeError):
                         pass
 
