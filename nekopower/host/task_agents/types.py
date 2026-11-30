@@ -1102,18 +1102,46 @@ def _is_cjk_text(text: str) -> bool:
     )
 
 
-def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
-    """Strip one leading transition/conjunction phrase introducing an ``also_new`` clause."""
+def _permission_bridge_prefixes() -> tuple[str, ...]:
+    """Return casefolded ``also_new`` bridge prefixes sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_BRIDGE_PREFIXES
 
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_BRIDGE_PREFIXES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _permission_embedded_bridges() -> tuple[str, ...]:
+    """Return casefolded unambiguous embedded bridge phrases sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_EMBEDDED_BRIDGE_PHRASES
+
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_EMBEDDED_BRIDGE_PHRASES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _split_clauses(text: str) -> list[str]:
+    """Split ``text`` on clause punctuation and strip edge punctuation."""
+    clauses: list[str] = []
+    for part in _PERMISSION_CLAUSE_SEP_RE.split(text):
+        cleaned = part.strip(_PERMISSION_EDGE_PUNCT)
+        if cleaned:
+            clauses.append(cleaned)
+    return clauses
+
+
+def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
+    """Strip leading transition/conjunction phrases introducing an ``also_new`` clause."""
     cleaned = text.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return "", False
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_BRIDGE_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
-    lowered = cleaned.casefold()
+    prefixes = _permission_bridge_prefixes()
     stripped_any = False
     while cleaned:
         matched = False
@@ -1128,6 +1156,38 @@ def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
                 cleaned = rest.lstrip(_PERMISSION_EDGE_PUNCT)
                 stripped_any = True
                 matched = True
+                break
+        if not matched:
+            break
+    return cleaned, stripped_any
+
+
+def _strip_trailing_bridge(text: str) -> tuple[str, bool]:
+    """Strip trailing transition phrases immediately preceding an ``also_new`` span.
+
+    Stops once a clause separator is crossed so words belonging to the preceding
+    answer/constraint clause are never stripped.
+    """
+    cleaned = text.rstrip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return "", False
+    bridges = _permission_bridge_prefixes()
+    stripped_any = False
+    while cleaned:
+        matched = False
+        lowered = cleaned.casefold()
+        for bridge in bridges:
+            if not lowered.endswith(bridge):
+                continue
+            cut = len(cleaned) - len(bridge)
+            if cut == 0 or _is_cjk_text(bridge) or (not cleaned[cut - 1].isalnum() and cleaned[cut - 1] != "_"):
+                raw_before = cleaned[:cut].rstrip()
+                crossed_sep = bool(raw_before and _PERMISSION_CLAUSE_SEP_RE.search(raw_before[-1]))
+                cleaned = raw_before.rstrip(_PERMISSION_EDGE_PUNCT)
+                stripped_any = True
+                matched = True
+                if crossed_sep:
+                    return cleaned, True
                 break
         if not matched:
             break
@@ -1195,104 +1255,144 @@ def _strip_approval_words(clause: str) -> str:
     return current
 
 
-def _is_also_new_subclause(unbridged_lower: str, also_lower: str, *, had_bridge: bool, score: float) -> bool:
-    """Return whether a normalized clause represents (part of) ``also_lower``."""
-    if unbridged_lower == also_lower or score >= 0.35:
-        return True
-    if _is_cjk_text(unbridged_lower):
-        if len(unbridged_lower) < 2 or unbridged_lower not in also_lower:
-            return False
-        return had_bridge or len(unbridged_lower) >= 3 or len(unbridged_lower) * 2 >= len(also_lower)
-    words = unbridged_lower.split()
-    if len(words) < 2 and not (had_bridge and len(unbridged_lower) >= 4):
-        return False
-    return re.search(rf"(?<!\w){re.escape(unbridged_lower)}(?!\w)", also_lower) is not None
-
-
-def _find_also_new_span(clause: str, also_lower: str) -> tuple[int, int] | None:
-    """Locate ``also_lower`` inside ``clause`` respecting word boundaries for non-CJK text."""
-    clause_lower = clause.casefold()
+def _find_best_also_new_span(text: str, also_lower: str) -> tuple[int, int] | None:
+    """Locate the best exact/word-bounded occurrence of ``also_lower`` inside ``text``."""
+    if not also_lower:
+        return None
+    text_lower = text.casefold()
+    spans: list[tuple[int, int]] = []
     if _is_cjk_text(also_lower):
-        idx = clause_lower.find(also_lower)
-        return (idx, idx + len(also_lower)) if idx >= 0 else None
-    match = re.search(rf"(?<!\w){re.escape(also_lower)}(?!\w)", clause_lower)
-    return match.span() if match is not None else None
+        ascii_start = also_lower[0].isalnum() and not _is_cjk_text(also_lower[0])
+        ascii_end = also_lower[-1].isalnum() and not _is_cjk_text(also_lower[-1])
+        pos = 0
+        while True:
+            idx = text_lower.find(also_lower, pos)
+            if idx < 0:
+                break
+            end = idx + len(also_lower)
+            left_ok = not ascii_start or idx == 0 or (not text_lower[idx - 1].isalnum() and text_lower[idx - 1] != "_")
+            right_ok = (
+                not ascii_end
+                or end == len(text_lower)
+                or (not text_lower[end].isalnum() and text_lower[end] != "_")
+            )
+            if left_ok and right_ok:
+                spans.append((idx, end))
+            pos = idx + 1
+    else:
+        spans = [match.span() for match in re.finditer(rf"(?<!\w){re.escape(also_lower)}(?!\w)", text_lower)]
+    if not spans:
+        return None
+    if len(spans) == 1:
+        return spans[0]
+    bridged = [span for span in spans if _strip_trailing_bridge(text[: span[0]].rstrip(_PERMISSION_EDGE_PUNCT))[1]]
+    return bridged[-1] if bridged else spans[-1]
 
 
-def _drop_also_new_clauses(clauses: list[str], also_new: str, *, strip_approvals: bool) -> list[str]:
-    """Remove the clause(s) corresponding to an already-dispatched ``also_new`` task."""
+def _strip_exact_also_new_span(raw: str, also_clean: str) -> tuple[list[str], bool]:
+    """Strip an exact/word-bounded ``also_new`` span and its adjacent bridge phrase."""
+    candidates = [also_clean]
+    also_unbridged, _ = _strip_bridge_prefix(also_clean)
+    if also_unbridged and also_unbridged.casefold() != also_clean.casefold():
+        candidates.append(also_unbridged)
+    for needle in candidates:
+        span = _find_best_also_new_span(raw, needle.casefold())
+        if span is None:
+            continue
+        start, end = span
+        before, _ = _strip_trailing_bridge(raw[:start].rstrip(_PERMISSION_EDGE_PUNCT))
+        after = raw[end:].lstrip(_PERMISSION_EDGE_PUNCT)
+        return [*_split_clauses(before), *_split_clauses(after)], True
+    return [], False
+
+
+def _split_embedded_bridge(clause: str) -> list[str]:
+    """Split an unpunctuated clause on an unambiguous inline transition phrase."""
+    lowered = clause.casefold()
+    best: tuple[int, int] | None = None
+    for bridge in _permission_embedded_bridges():
+        if _is_cjk_text(bridge):
+            pos = 0
+            while True:
+                idx = lowered.find(bridge, pos)
+                if idx < 0:
+                    break
+                end = idx + len(bridge)
+                left = clause[:idx].rstrip(_PERMISSION_EDGE_PUNCT)
+                right = clause[end:].lstrip(_PERMISSION_EDGE_PUNCT)
+                if left and right:
+                    best = (idx, end)
+                    break
+                pos = idx + 1
+        else:
+            for match in re.finditer(rf"(?<!\w){re.escape(bridge)}(?!\w)", lowered):
+                idx, end = match.span()
+                left = clause[:idx].rstrip(_PERMISSION_EDGE_PUNCT)
+                right = clause[end:].lstrip(_PERMISSION_EDGE_PUNCT)
+                if left and right:
+                    best = (idx, end)
+                    break
+        if best is not None:
+            break
+    if best is None:
+        return [clause]
+    idx, _end = best
+    left = clause[:idx].rstrip(_PERMISSION_EDGE_PUNCT)
+    right = clause[idx:].strip(_PERMISSION_EDGE_PUNCT)
+    return [part for part in (left, right) if part]
+
+
+def _drop_also_new_fallback(clauses: list[str], also_clean: str, *, strip_approvals: bool) -> list[str]:
+    """Fallback clause-level ``also_new`` removal when no exact span was found.
+
+    Removes at most one best-matching clause so an answer or constraint clause
+    that merely shares vocabulary with ``also_new`` is never dropped alongside it.
+    """
     from nekopower.host.selection import similarity
 
-    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
-    if not also_clean or not clauses:
-        return clauses
-    also_lower = also_clean.casefold()
-    kept: list[str] = []
-    dropped_any = False
-    scores: list[tuple[float, bool]] = []
-
+    expanded: list[str] = []
     for clause in clauses:
+        for piece in _split_embedded_bridge(clause):
+            cleaned = _strip_approval_words(piece) if strip_approvals else piece.strip(_PERMISSION_EDGE_PUNCT)
+            if cleaned:
+                expanded.append(cleaned)
+
+    analyzed: list[tuple[str, float, bool]] = []
+    for clause in expanded:
         unbridged, had_bridge = _strip_bridge_prefix(clause)
         if not unbridged:
-            dropped_any = True
             continue
-        unbridged_lower = unbridged.casefold()
-        score = similarity(unbridged, also_clean)
-        if _is_also_new_subclause(unbridged_lower, also_lower, had_bridge=had_bridge, score=score):
-            dropped_any = True
-            continue
-        span = _find_also_new_span(clause, also_lower)
-        if span is not None:
-            start, end = span
-            before = clause[:start].rstrip(_PERMISSION_EDGE_PUNCT)
-            after = clause[end:].lstrip(_PERMISSION_EDGE_PUNCT)
-            # Also drop an immediately preceding bridge word (e.g. "only tmp and also <also_new>").
-            if before:
-                from config.prompts.prompts_nekopower_brain import PERMISSION_BRIDGE_PREFIXES
+        analyzed.append((clause, similarity(unbridged, also_clean), had_bridge))
 
-                bridges = sorted(
-                    {p.casefold() for vals in PERMISSION_BRIDGE_PREFIXES.values() for p in vals},
-                    key=lambda item: (-len(item), item),
-                )
-                before_lower = before.casefold()
-                for bridge in bridges:
-                    if before_lower.endswith(bridge):
-                        cut = len(before) - len(bridge)
-                        if cut == 0 or _is_cjk_text(bridge) or (not before[cut - 1].isalnum() and before[cut - 1] != "_"):
-                            before = before[:cut].rstrip(_PERMISSION_EDGE_PUNCT)
-                            break
-            remainder = " ".join(part for part in (before, after) if part)
-            if strip_approvals:
-                remainder = _strip_approval_words(remainder)
-            dropped_any = True
-            if remainder:
-                kept.append(remainder)
-                scores.append((0.0, False))
-            continue
-        kept.append(clause)
-        scores.append((score, had_bridge))
-
-    if dropped_any or not kept:
-        return kept
-    if len(kept) == 1:
-        # When ``also_new`` was extracted by the model and only one non-approval
-        # clause exists (e.g. paraphrased or cross-language), treat that clause
-        # as the ``also_new`` task rather than echoing it back to the waiting task.
+    if not analyzed:
         return []
-    # Multiple clauses remain with no exact/high-overlap match: drop the single
-    # clause most likely to be ``also_new`` (highest similarity, then bridged, then last).
-    best_index = max(range(len(kept)), key=lambda i: (scores[i][0], scores[i][1], i))
-    return [clause for i, clause in enumerate(kept) if i != best_index]
+    if len(analyzed) == 1:
+        clause, score, had_bridge = analyzed[0]
+        if strip_approvals:
+            # Pure approvals were already removed; the sole remaining clause is the
+            # paraphrased or cross-language ``also_new`` task itself.
+            return []
+        if (had_bridge and score >= 0.35) or score >= 0.6:
+            return []
+        return [clause]
+
+    best_index = max(
+        range(len(analyzed)),
+        key=lambda i: (analyzed[i][1] >= 0.35, analyzed[i][2], round(analyzed[i][1], 6), i),
+    )
+    return [analyzed[i][0] for i in range(len(analyzed)) if i != best_index]
 
 
 def strip_also_new_clause(text: str, also_new: str) -> str:
     """Remove an already-dispatched ``also_new`` task clause from an answer sentence."""
     raw = " ".join(str(text or "").split())
-    if not raw or not str(also_new or "").strip():
+    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
+    if not raw or not also_clean:
         return raw
-    clauses = [part.strip(_PERMISSION_EDGE_PUNCT) for part in _PERMISSION_CLAUSE_SEP_RE.split(raw)]
-    clauses = [part for part in clauses if part]
-    remaining = _drop_also_new_clauses(clauses, also_new, strip_approvals=False)
+    clauses, matched = _strip_exact_also_new_span(raw, also_clean)
+    if matched:
+        return "; ".join(clauses)
+    remaining = _drop_also_new_fallback(_split_clauses(raw), also_clean, strip_approvals=False)
     return "; ".join(remaining)
 
 
@@ -1306,12 +1406,19 @@ def extract_permission_note(text: str, *, also_new: str = "") -> str:
     raw = " ".join(str(text or "").split())
     if not raw:
         return ""
-    clauses = [_strip_approval_words(part) for part in _PERMISSION_CLAUSE_SEP_RE.split(raw)]
+    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
+    if also_clean:
+        clauses, matched = _strip_exact_also_new_span(raw, also_clean)
+        if matched:
+            clauses = [_strip_approval_words(part) for part in clauses]
+            clauses = [part for part in clauses if part]
+            return "; ".join(clauses)
+    clauses = [_strip_approval_words(part) for part in _split_clauses(raw)]
     clauses = [part for part in clauses if part]
     if not clauses:
         return ""
-    if also_new.strip():
-        clauses = _drop_also_new_clauses(clauses, also_new, strip_approvals=True)
+    if also_clean:
+        clauses = _drop_also_new_fallback(clauses, also_clean, strip_approvals=True)
         clauses = [_strip_approval_words(part) for part in clauses]
         clauses = [part for part in clauses if part]
     return "; ".join(clauses)

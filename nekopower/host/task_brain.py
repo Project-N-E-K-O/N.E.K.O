@@ -248,19 +248,55 @@ def waiting_row(head: str, commission: Commission, frame: str, lang: str) -> str
     return truncate_to_tokens(f"{head} {frame.format(question=asked)}", QUERY_PERMISSION_ROW_MAX_TOKENS)
 
 
-def _short_ids(commissions: Sequence[Commission], *, min_len: int = 6) -> dict[str, str]:
-    """Return minimal unambiguous prefix IDs (at least ``min_len`` chars) for ``commissions``."""
+_MIN_SHORT_ID_LEN = 6
+
+
+def _common_prefix_len(first: str, second: str) -> int:
+    """Return the length of the longest common prefix of two strings."""
+    limit = min(len(first), len(second))
+    idx = 0
+    while idx < limit and first[idx] == second[idx]:
+        idx += 1
+    return idx
+
+
+def _short_id_for(target_id: str, commissions: Sequence[Commission], *, min_len: int = _MIN_SHORT_ID_LEN) -> str:
+    """Return the minimal unambiguous prefix for ``target_id`` in O(N) time."""
+    low = target_id.casefold()
+    max_lcp = 0
+    for item in commissions:
+        if item.id == target_id:
+            continue
+        other = item.id.casefold()
+        if other == low:
+            max_lcp = len(low)
+            break
+        lcp = _common_prefix_len(low, other)
+        if lcp > max_lcp:
+            max_lcp = lcp
+    length = min(len(target_id), max(1, min_len, max_lcp + 1))
+    return target_id[:length]
+
+
+def _short_ids(commissions: Sequence[Commission], *, min_len: int = _MIN_SHORT_ID_LEN) -> dict[str, str]:
+    """Return minimal unambiguous prefix IDs (at least ``min_len`` chars) in O(N log N) time."""
     unique_ids = list(dict.fromkeys(item.id for item in commissions))
-    lowered = {cid: cid.casefold() for cid in unique_ids}
+    if not unique_ids:
+        return {}
+    floor = max(1, min_len)
+    if len(unique_ids) == 1:
+        cid = unique_ids[0]
+        return {cid: cid[: min(len(cid), floor)]}
+    ordered = sorted(((cid.casefold(), cid) for cid in unique_ids), key=lambda pair: pair)
     result: dict[str, str] = {}
-    for cid in unique_ids:
-        low = lowered[cid]
-        length = min(len(cid), max(1, min_len))
-        while length < len(cid) and any(
-            other != cid and lowered[other].startswith(low[:length])
-            for other in unique_ids
-        ):
-            length += 1
+    count = len(ordered)
+    for idx, (low, cid) in enumerate(ordered):
+        max_lcp = 0
+        if idx > 0:
+            max_lcp = max(max_lcp, _common_prefix_len(low, ordered[idx - 1][0]))
+        if idx + 1 < count:
+            max_lcp = max(max_lcp, _common_prefix_len(low, ordered[idx + 1][0]))
+        length = min(len(cid), max(floor, max_lcp + 1))
         result[cid] = cid[:length]
     return result
 
@@ -1701,7 +1737,6 @@ class TaskBrain:
         """
         from config.nekopower_settings import (
             QUERY_LEDGER_ROWS,
-            QUERY_RECENT_SECONDS,
             QUERY_RESULT_MAX_TOKENS,
             QUERY_ROW_MAX_TOKENS,
         )
@@ -1748,16 +1783,7 @@ class TaskBrain:
                 text=truncate_to_tokens(answer, QUERY_RESULT_MAX_TOKENS), can_do=can_do, reason=reason, model_calls=calls
             )
 
-        active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-        recent = await self._ledger.select(
-            lanlan_name=lanlan_name,
-            statuses=ENDED_STATUSES - {"blocked"},
-            updated_since=now - QUERY_RECENT_SECONDS,
-            limit=QUERY_LEDGER_ROWS * 4,
-        )
-        # Task agents started by task agents are their parents' business.
-        active = [item for item in active if item.parent_id is None]
-        recent = [item for item in recent if item.parent_id is None]
+        active, recent = await self._visible_query_commissions(lanlan_name=lanlan_name, now=now)
         if text:
             # Which one is meant: the commissions sharing most words with the question first.
             def relevance(commission: Commission) -> float:
@@ -1766,19 +1792,6 @@ class TaskBrain:
             if any(relevance(item) > 0 for item in (*active, *recent)):
                 active = sorted(active, key=relevance, reverse=True)
                 recent = sorted(recent, key=relevance, reverse=True)
-        # One that is in both lists ended between the two readings. It is
-        # listed once: one that is looked at again below, as that look
-        # finds it (what the second list has of it is of an earlier moment
-        # by then: ended there, it may be under way again); any other (one
-        # that a plugin carries out is not looked at again), as the second
-        # list has it, which is the later of the two readings. Sorted out
-        # here, before the lists are cut to size: cut first, a first list
-        # that fills the rows by itself would leave no room for what the
-        # second has of it, and the earlier reading would be the one told.
-        twice = {item.id for item in active}.intersection(item.id for item in recent)
-        again = {item.id for item in active if item.id in twice and self._looked_at_again(item)}
-        active = [item for item in active if item.id not in twice or item.id in again]
-        recent = [item for item in recent if item.id not in again]
         total_available = len(active) + len(recent)
         active = active[:QUERY_LEDGER_ROWS]
         recent = recent[: QUERY_LEDGER_ROWS - len(active)]
@@ -1824,7 +1837,7 @@ class TaskBrain:
                     if asking:
                         chosen = noted if noted.endswith(asking[len(bare) :]) else asking
                         full_question = pending_question_text(commission, lang)
-                        if full_question and chosen != f"{head} {words['asked'].format(question=full_question)}":
+                        if full_question and not chosen.endswith(f" {words['asked'].format(question=full_question)}"):
                             any_row_truncated = True
                         return chosen
                 if commission.result_summary:
@@ -1877,6 +1890,40 @@ class TaskBrain:
             commissions=listed,
         )
 
+    async def _visible_query_commissions(
+        self,
+        *,
+        lanlan_name: str,
+        now: float,
+    ) -> tuple[list[Commission], list[Commission]]:
+        """Return ``(active, recent)`` top-level commissions within the query visibility window."""
+        from config.nekopower_settings import QUERY_LEDGER_ROWS, QUERY_RECENT_SECONDS
+
+        active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+        recent = await self._ledger.select(
+            lanlan_name=lanlan_name,
+            statuses=ENDED_STATUSES - {"blocked"},
+            updated_since=now - QUERY_RECENT_SECONDS,
+            limit=QUERY_LEDGER_ROWS * 4,
+        )
+        # Task agents started by task agents are their parents' business.
+        active = [item for item in active if item.parent_id is None]
+        recent = [item for item in recent if item.parent_id is None]
+        # One that is in both lists ended between the two readings. It is
+        # listed once: one that is looked at again below, as that look
+        # finds it (what the second list has of it is of an earlier moment
+        # by then: ended there, it may be under way again); any other (one
+        # that a plugin carries out is not looked at again), as the second
+        # list has it, which is the later of the two readings. Sorted out
+        # here, before the lists are cut to size: cut first, a first list
+        # that fills the rows by itself would leave no room for what the
+        # second has of it, and the earlier reading would be the one told.
+        twice = {item.id for item in active}.intersection(item.id for item in recent)
+        again = {item.id for item in active if item.id in twice and self._looked_at_again(item)}
+        active = [item for item in active if item.id not in twice or item.id in again]
+        recent = [item for item in recent if item.id not in again]
+        return active, recent
+
     async def _query_by_id(
         self,
         target_id: str,
@@ -1886,7 +1933,7 @@ class TaskBrain:
         words: dict[str, str],
         now: float,
     ) -> QueryAnswer:
-        """Inspect one of her own non-child commissions by exact ID or unambiguous prefix."""
+        """Inspect one visible non-child commission by exact ID or >=6-char unambiguous prefix."""
         from config.nekopower_settings import (
             QUERY_DETAIL_MAX_TOKENS,
             QUERY_DETAIL_REQUEST_MAX_TOKENS,
@@ -1898,10 +1945,16 @@ class TaskBrain:
         from nekopower.host.reports import tokens_text
         from utils.tokenize import truncate_to_tokens
 
-        own = [item for item in await self._ledger.select(lanlan_name=lanlan_name) if item.parent_id is None]
+        active, recent = await self._visible_query_commissions(lanlan_name=lanlan_name, now=now)
+        own = [*active, *recent]
         needle = target_id.casefold()
         exact = [item for item in own if item.id.casefold() == needle]
-        matches = exact if exact else [item for item in own if item.id.casefold().startswith(needle)]
+        if exact:
+            matches = exact
+        elif len(needle) < _MIN_SHORT_ID_LEN:
+            matches = []
+        else:
+            matches = [item for item in own if item.id.casefold().startswith(needle)]
         if not matches:
             self._status_answered_at.pop(lanlan_name, None)
             return QueryAnswer(
@@ -1910,7 +1963,7 @@ class TaskBrain:
             )
         if len(matches) > 1:
             self._status_answered_at.pop(lanlan_name, None)
-            shorts = _short_ids(matches, min_len=max(6, len(target_id) + 1))
+            shorts = _short_ids(matches, min_len=max(_MIN_SHORT_ID_LEN, len(target_id) + 1))
             shown = matches[:QUERY_LEDGER_ROWS]
             lines = [words["id_ambiguous"].format(id=target_id)]
             for item in shown:
@@ -1928,7 +1981,7 @@ class TaskBrain:
         waiting_note = ""
         if item.status in ACTIVE_STATUSES:
             item, waiting_note = await self._waiting_words(item, lang)
-        short = _short_ids(own)[item.id]
+        short = _short_id_for(item.id, own)
         stands = status_word(item.status, lang)
         if item.tokens > 0:
             stands = f"{stands} · {words['used'].format(tokens=tokens_text(item.tokens))}"

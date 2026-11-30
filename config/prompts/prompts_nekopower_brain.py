@@ -784,14 +784,28 @@ PERMISSION_APPROVAL_PHRASES = {
 # Multi-language transition/conjunction prefixes that introduce an unrelated
 # tacked-on ``also_new`` task after an answer ("yes, and also check the weather").
 PERMISSION_BRIDGE_PREFIXES = {
-    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "请帮我", "麻烦帮我", "顺便", "顺带", "另外", "还有", "以及", "并且", "然后", "帮我", "麻烦", "请"),
-    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "請幫我", "麻煩幫我", "順便", "順帶", "另外", "還有", "以及", "並且", "然後", "幫我", "麻煩", "請"),
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "请帮我", "麻烦帮我", "顺便", "顺带", "另外", "还有", "以及", "并且", "然后", "帮我", "麻烦", "请"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "請幫我", "麻煩幫我", "順便", "順帶", "另外", "還有", "以及", "並且", "然後", "幫我", "麻煩", "請"),
     'en': ("and by the way", "and also", "by the way", "could you please", "can you please", "could you", "can you", "help me", "please", "also", "plus", "btw", "and"),
     'ja': ("それからついでに", "ついでに", "あと", "それから", "また", "ちなみに"),
     'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참"),
     'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "заодно", "кстати", "ещё", "и"),
     'es': ("y por cierto", "y además", "por cierto", "además", "también", "y"),
     'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás", "também", "e"),
+}
+
+# Unambiguous transition phrases that can split an inline ``also_new`` task from
+# a preceding answer/constraint when no punctuation separates them. Excludes
+# plain coordinators ("and", "y", "e") so phrases like "tmp and cache" stay whole.
+PERMISSION_EMBEDDED_BRIDGE_PHRASES = {
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "顺便", "顺带", "另外"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "順便", "順帶", "另外"),
+    'en': ("and by the way", "and also", "by the way", "btw"),
+    'ja': ("それからついでに", "ついでに", "ちなみに"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "아참"),
+    'ru': ("а заодно", "и заодно", "заодно", "кстати"),
+    'es': ("y por cierto", "y además", "por cierto"),
+    'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás"),
 }
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure

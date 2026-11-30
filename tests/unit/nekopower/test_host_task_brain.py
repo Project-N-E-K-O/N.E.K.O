@@ -2949,8 +2949,40 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         )
         == "keep it brief; no"
     )
+    # Vocabulary overlap between constraint and also_new must NOT drop the constraint.
+    assert (
+        extract_permission_note("yes, only delete tmp files and also delete old logs", also_new="delete old logs")
+        == "only delete tmp files"
+    )
+    assert (
+        extract_permission_note("yes, only delete tmp files and also delete the old logs", also_new="delete old logs")
+        == "only delete tmp files"
+    )
+    assert (
+        extract_permission_note(
+            "允许，但只读 foo.txt，另外把 foo.txt 备份一下", also_new="把 foo.txt 备份一下"
+        )
+        == "但只读 foo.txt"
+    )
+    assert (
+        extract_permission_note(
+            "好的，只删 tmp 目录，顺便也帮我看看 tmp 下的旧日志", also_new="inspect old logs under tmp"
+        )
+        == "只删 tmp 目录"
+    )
+    assert (
+        extract_permission_note(
+            "yes, only delete foo plus, and also check the weather", also_new="check the weather"
+        )
+        == "only delete foo plus"
+    )
 
     from nekopower.host.task_agents import strip_also_new_clause
+
+    assert (
+        strip_also_new_clause("only delete it please, and also check the weather", "check the weather")
+        == "only delete it please"
+    )
 
     assert (
         strip_also_new_clause("A, and also check the weather in Atlanta", "check the weather in Atlanta")
@@ -2968,6 +3000,15 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         strip_also_new_clause("Atlanta, and also check the weather in Atlanta", "check the weather in Atlanta")
         == "Atlanta"
     )
+    assert (
+        strip_also_new_clause("New York, and also check the weather in New York", "check the weather in New York")
+        == "New York"
+    )
+    assert (
+        strip_also_new_clause("New York, and also check New York's weather", "check the weather in New York")
+        == "New York"
+    )
+    assert strip_also_new_clause("选上海，顺便查一下上海天气", "查一下上海天气") == "选上海"
 
 
 async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise(server, hosts, tmp_path, monkeypatch):
@@ -3134,3 +3175,148 @@ async def test_agent_server_nekopower_query_route_forwards_id(server, hosts, tmp
     assert body["success"] is True
     assert "[f00baa] 查日志" in body["text"]
     assert "日志无异常" in body["text"]
+
+
+async def test_query_by_id_enforces_visibility_window_and_min_prefix_length(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_RECENT_SECONDS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    base_time = host.ledger._clock()
+    now_box = [base_time]
+    host.ledger._clock = lambda: now_box[0]
+
+    # Completed commission that ages beyond the 24h query visibility window.
+    old, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="陈年机密任务",
+        dispatch_text="处理旧数据",
+        source="dispatch",
+        id="aa1122334455",
+    )
+    await host.ledger.transition(old.id, "working")
+    await host.ledger.transition(old.id, "done", result_summary="机密旧结果")
+
+    # Advance clock past the list-mode visibility window.
+    now_box[0] = base_time + QUERY_RECENT_SECONDS + 120.0
+
+    # Visible commissions: one recent done, one active, plus one whose full ID is <6 chars.
+    recent_done, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="今日汇总",
+        dispatch_text="今日汇总",
+        source="dispatch",
+        id="bb9988110000",
+    )
+    await host.ledger.transition(recent_done.id, "working")
+    await host.ledger.transition(recent_done.id, "done", result_summary="汇总完成")
+
+    active_item, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="进行中的构建",
+        dispatch_text="进行中的构建",
+        source="dispatch",
+        id="bb9988220000",
+    )
+    await host.ledger.transition(active_item.id, "working")
+
+    tiny, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="短ID任务",
+        dispatch_text="短ID任务",
+        source="dispatch",
+        id="t42",
+    )
+    await host.ledger.transition(tiny.id, "working")
+
+    # 1. Expired (>24h) commission is invisible by both short prefix and full ID.
+    for probe in (old.id[:6], old.id):
+        expired = await host.query("", lanlan_name="Lan", lang="zh", commission_id=probe)
+        assert expired.commissions == []
+        assert "陈年机密任务" not in expired.text
+        assert "机密旧结果" not in expired.text
+
+    # 2. Short prefixes (<6 chars) are rejected without leaking candidate IDs or titles.
+    for short_probe in ("b", "bb", "bb9", "bb99", "bb998", "t4"):
+        denied = await host.query("", lanlan_name="Lan", lang="zh", commission_id=short_probe)
+        assert denied.commissions == []
+        assert "今日汇总" not in denied.text
+        assert "进行中的构建" not in denied.text
+        assert "短ID任务" not in denied.text
+        assert "bb9988" not in denied.text
+
+    # 3. Exact match works even for a <6-char full ID, and >=6-char prefixes work for visible tasks.
+    tiny_exact = await host.query("", lanlan_name="Lan", lang="zh", commission_id="t42")
+    assert [item.id for item in tiny_exact.commissions] == ["t42"]
+    assert "[t42] 短ID任务" in tiny_exact.text
+
+    amb = await host.query("", lanlan_name="Lan", lang="zh", commission_id="bb9988")
+    assert {item.id for item in amb.commissions} == {recent_done.id, active_item.id}
+    assert "[bb99881]" in amb.text and "[bb99882]" in amb.text
+
+    hit = await host.query("", lanlan_name="Lan", lang="zh", commission_id="bb99881")
+    assert [item.id for item in hit.commissions] == [recent_done.id]
+    assert "汇总完成" in hit.text
+
+
+def test_short_ids_and_short_id_for_scale_without_quadratic_blowup():
+    import time
+    from types import SimpleNamespace
+
+    from nekopower.host.task_brain import _short_id_for, _short_ids
+
+    # Exact equivalence against naive O(N^2) reference on tricky collision/prefix/case sets.
+    tricky_ids = [
+        "abcdef",
+        "abcdef1234",
+        "abcdef1299",
+        "ABCDEF9999",
+        "deadbe110000",
+        "deadbe220000",
+        "deadbe220001",
+        "short",
+        "short12",
+        "000000aaaaaa",
+        "000000aaaaab",
+        "unique123456",
+    ]
+    tricky_items = [SimpleNamespace(id=cid) for cid in tricky_ids]
+
+    def naive(ids: list[str], min_len: int = 6) -> dict[str, str]:
+        lowered = {cid: cid.casefold() for cid in ids}
+        out: dict[str, str] = {}
+        for cid in ids:
+            low = lowered[cid]
+            length = min(len(cid), max(1, min_len))
+            while length < len(cid) and any(
+                other != cid and lowered[other].startswith(low[:length]) for other in ids
+            ):
+                length += 1
+            out[cid] = cid[:length]
+        return out
+
+    expected = naive(tricky_ids)
+    actual = _short_ids(tricky_items)
+    assert actual == expected
+    for cid in tricky_ids:
+        assert _short_id_for(cid, tricky_items) == expected[cid]
+
+    # Scale regression: 5,000 IDs (including dense shared-prefix clusters) complete in milliseconds.
+    large_ids = [f"{i:06x}cafe{i:06x}" for i in range(4900)]
+    large_ids.extend(f"ff00aa1122{i:04x}" for i in range(100))
+    large_items = [SimpleNamespace(id=cid) for cid in large_ids]
+
+    t0 = time.perf_counter()
+    large_map = _short_ids(large_items)
+    batch_elapsed = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    one_short = _short_id_for("ff00aa1122002a", large_items)
+    single_elapsed = time.perf_counter() - t1
+
+    assert len(large_map) == len(large_ids)
+    assert len(set(v.casefold() for v in large_map.values())) == len(large_ids)
+    assert large_map["ff00aa1122002a"] == "ff00aa1122002a"
+    assert one_short == large_map["ff00aa1122002a"]
+    assert large_map["000000cafe000000"] == "000000"
+    assert batch_elapsed < 0.5, f"_short_ids took too long: {batch_elapsed:.3f}s"
+    assert single_elapsed < 0.1, f"_short_id_for took too long: {single_elapsed:.3f}s"
