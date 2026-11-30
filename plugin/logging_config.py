@@ -6,6 +6,7 @@ here, so plugins keep one public interface and one persistence implementation.
 """
 from __future__ import annotations
 
+import copy
 import io
 import logging
 import logging.handlers
@@ -448,10 +449,7 @@ def _emit_redacted_handle_error(record: logging.LogRecord) -> None:
 
 
 def _handler_needs_wrapping(handler: logging.Handler) -> bool:
-    if (
-        not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter)
-        and not getattr(handler.format, "_neko_redacting_format", False)
-    ):
+    if not getattr(handler.format, "_neko_redacting_format", False):
         return True
     if not getattr(handler.emit, "_neko_isolating_emit", False):
         return True
@@ -512,38 +510,41 @@ def _ensure_handler_output_redaction(
 
     if _handler_needs_wrapping(handler):
         with _handler_wrap_lock():
-            if not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
-                orig_format = handler.format
-                if not getattr(orig_format, "_neko_redacting_format", False):
+            orig_format = handler.format
+            if not getattr(orig_format, "_neko_redacting_format", False):
 
-                    def _redacting_handler_format(record: logging.LogRecord) -> str:
-                        if not getattr(record, "_neko_plugin_redact", False):
-                            return orig_format(record)
-                        rendered = orig_format(record)
-                        if isinstance(record.exc_text, str):
-                            redacted_exc_text = _redact_sensitive(record.exc_text)
-                            if redacted_exc_text != record.exc_text:
-                                record.exc_text = redacted_exc_text
-                        return _redact_sensitive(rendered)
+                def _redacting_handler_format(record: logging.LogRecord) -> str:
+                    target_record, should_redact = _prepare_record_for_handler(handler, record)
+                    if not should_redact:
+                        return orig_format(record)
+                    rendered = orig_format(target_record)
+                    if isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
+                        return rendered
+                    if isinstance(target_record.exc_text, str):
+                        redacted_exc_text = _redact_sensitive(target_record.exc_text)
+                        if redacted_exc_text != target_record.exc_text:
+                            target_record.exc_text = redacted_exc_text
+                    return _redact_sensitive(rendered)
 
-                    _redacting_handler_format._neko_redacting_format = True  # type: ignore[attr-defined]
-                    try:
-                        handler.format = _redacting_handler_format  # type: ignore[method-assign]
-                    except (AttributeError, TypeError):
-                        pass
+                _redacting_handler_format._neko_redacting_format = True  # type: ignore[attr-defined]
+                try:
+                    handler.format = _redacting_handler_format  # type: ignore[method-assign]
+                except (AttributeError, TypeError):
+                    pass
 
             orig_emit = handler.emit
             if not getattr(orig_emit, "_neko_isolating_emit", False):
 
                 def _isolating_handler_emit(record: logging.LogRecord) -> None:
-                    if not getattr(record, "_neko_plugin_redact", False):
+                    target_record, should_redact = _prepare_record_for_handler(handler, record)
+                    if not should_redact:
                         return orig_emit(record)
-                    orig_exc_text = record.exc_text
+                    orig_exc_text = target_record.exc_text
                     try:
-                        return orig_emit(record)
+                        return orig_emit(target_record)
                     finally:
-                        if orig_exc_text is None and record.exc_info:
-                            record.exc_text = None
+                        if orig_exc_text is None and target_record.exc_info:
+                            target_record.exc_text = None
 
                 _isolating_handler_emit._neko_isolating_emit = True  # type: ignore[attr-defined]
                 try:
@@ -558,9 +559,10 @@ def _ensure_handler_output_redaction(
                     orig_handle_error = handler.handleError
 
                     def _redacting_handle_error(record: logging.LogRecord) -> None:
-                        if not getattr(record, "_neko_plugin_redact", False):
+                        target_record, should_redact = _prepare_record_for_handler(handler, record)
+                        if not should_redact:
                             return orig_handle_error(record)
-                        _emit_redacted_handle_error(record)
+                        _emit_redacted_handle_error(target_record)
 
                     _redacting_handle_error._neko_redacting_handle_error = True  # type: ignore[attr-defined]
                     try:
@@ -574,11 +576,10 @@ def _ensure_handler_output_redaction(
                     orig_handle_error = handler.handleError
 
                     def _redacting_socket_handle_error(record: logging.LogRecord) -> None:
-                        if not getattr(record, "_neko_plugin_redact", False) or (
-                            handler.closeOnError and handler.sock
-                        ):
-                            return orig_handle_error(record)
-                        _emit_redacted_handle_error(record)
+                        target_record, should_redact = _prepare_record_for_handler(handler, record)
+                        if not should_redact or (handler.closeOnError and handler.sock):
+                            return orig_handle_error(target_record if should_redact else record)
+                        _emit_redacted_handle_error(target_record)
 
                     _redacting_socket_handle_error._neko_redacting_handle_error = True  # type: ignore[attr-defined]
                     try:
@@ -591,18 +592,19 @@ def _ensure_handler_output_redaction(
                 if not getattr(orig_map_record, "_neko_redacting_map_record", False):
 
                     def _redacting_map_log_record(record: logging.LogRecord) -> Any:
-                        if not getattr(record, "_neko_plugin_redact", False):
+                        target_record, should_redact = _prepare_record_for_handler(handler, record)
+                        if not should_redact:
                             return orig_map_record(record)
-                        if record.exc_info and not record.exc_text:
+                        if target_record.exc_info and not target_record.exc_text:
                             try:
-                                handler.format(record)
+                                handler.format(target_record)
                             except Exception:
                                 pass
-                        mapped = orig_map_record(record)
+                        mapped = orig_map_record(target_record)
                         if isinstance(mapped, Mapping):
                             sanitized: dict[Any, Any] = {}
                             for key, value in mapped.items():
-                                keep, safe_value = _sanitize_http_kv(key, value, record)
+                                keep, safe_value = _sanitize_http_kv(key, value, target_record)
                                 if keep:
                                     sanitized[key] = safe_value
                             return sanitized
@@ -611,7 +613,7 @@ def _ensure_handler_output_redaction(
                             for item in mapped:
                                 if isinstance(item, (tuple, list)) and len(item) == 2:
                                     k, v = item
-                                    keep, safe_v = _sanitize_http_kv(k, v, record)
+                                    keep, safe_v = _sanitize_http_kv(k, v, target_record)
                                     if keep:
                                         sanitized_seq.append(
                                             [k, safe_v] if isinstance(item, list) else (k, safe_v)
@@ -631,10 +633,10 @@ def _ensure_handler_output_redaction(
                 orig_set_target = handler.setTarget
                 if not getattr(orig_set_target, "_neko_redacting_set_target", False):
 
-                    def _redacting_set_target(target_handler: Any) -> None:
-                        if isinstance(target_handler, logging.Handler):
-                            _ensure_handler_output_redaction(target_handler)
-                        return orig_set_target(target_handler)
+                    def _redacting_set_target(target: Any) -> None:
+                        if isinstance(target, logging.Handler):
+                            _ensure_handler_output_redaction(target)
+                        return orig_set_target(target)
 
                     _redacting_set_target._neko_redacting_set_target = True  # type: ignore[attr-defined]
                     try:
@@ -663,8 +665,35 @@ def _ensure_handler_output_redaction(
             _ensure_handler_output_redaction(target, _seen)
 
 
+def _find_existing_logger(logger_name: str) -> logging.Logger | None:
+    logger_dict = logging.Logger.manager.loggerDict
+    if logger_name:
+        candidate = logger_dict.get(logger_name)
+        if isinstance(candidate, logging.Logger):
+            return candidate
+        parent_name = logger_name
+        while "." in parent_name:
+            parent_name = parent_name.rsplit(".", 1)[0]
+            parent = logger_dict.get(parent_name)
+            if isinstance(parent, logging.Logger):
+                return parent
+    root = logging.root
+    return root if isinstance(root, logging.Logger) else None
+
+
+def _logger_chain_has_redacting_filter(logger_name: str) -> bool:
+    lg = _find_existing_logger(logger_name)
+    while lg is not None:
+        if _REDACTING_FILTER in lg.filters:
+            return True
+        if not lg.propagate:
+            break
+        lg = lg.parent
+    return False
+
+
 def _ensure_logger_chain_format_redaction(logger_name: str) -> None:
-    lg: logging.Logger | None = logging.getLogger(logger_name)
+    lg = _find_existing_logger(logger_name)
     while lg is not None:
         for handler in lg.handlers:
             _ensure_handler_output_redaction(handler)
@@ -673,22 +702,50 @@ def _ensure_logger_chain_format_redaction(logger_name: str) -> None:
         lg = lg.parent
 
 
+def _redact_record_fields(record: logging.LogRecord) -> None:
+    _redact_record_message(record)
+    _redact_record_extras(record)
+    if isinstance(record.exc_text, str):
+        redacted_exc_text = _redact_sensitive(record.exc_text)
+        if redacted_exc_text != record.exc_text:
+            record.exc_text = redacted_exc_text
+    if isinstance(record.stack_info, str):
+        redacted_stack = _redact_sensitive(record.stack_info)
+        if redacted_stack != record.stack_info:
+            record.stack_info = redacted_stack
+    record._neko_plugin_redact = True  # type: ignore[attr-defined]
+
+
+def _apply_plugin_record_redaction(record: logging.LogRecord) -> None:
+    _redact_record_fields(record)
+    _ensure_logger_chain_format_redaction(record.name)
+
+
+def _make_redacted_record_copy(record: logging.LogRecord) -> logging.LogRecord:
+    redacted_copy = copy.copy(record)
+    _redact_record_fields(redacted_copy)
+    return redacted_copy
+
+
+def _prepare_record_for_handler(
+    handler: logging.Handler,
+    record: logging.LogRecord,
+) -> tuple[logging.LogRecord, bool]:
+    if getattr(record, "_neko_plugin_redact", False):
+        return record, True
+    if _logger_chain_has_redacting_filter(record.name):
+        _apply_plugin_record_redaction(record)
+        return record, True
+    if getattr(handler, "_neko_owned", False):
+        return _make_redacted_record_copy(record), True
+    return record, False
+
+
 class _RedactingLogFilter(logging.Filter):
     """Redact formatted messages, extras, args, and tracebacks before any handler emits."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        _redact_record_message(record)
-        _redact_record_extras(record)
-        if isinstance(record.exc_text, str):
-            redacted_exc_text = _redact_sensitive(record.exc_text)
-            if redacted_exc_text != record.exc_text:
-                record.exc_text = redacted_exc_text
-        if isinstance(record.stack_info, str):
-            redacted_stack = _redact_sensitive(record.stack_info)
-            if redacted_stack != record.stack_info:
-                record.stack_info = redacted_stack
-        record._neko_plugin_redact = True  # type: ignore[attr-defined]
-        _ensure_logger_chain_format_redaction(record.name)
+        _apply_plugin_record_redaction(record)
         return True
 
 
@@ -703,11 +760,17 @@ class _RedactingLogFormatter(logging.Formatter):
         self._inner = inner
 
     def format(self, record: logging.LogRecord) -> str:
-        rendered = self._inner.format(record)
-        if isinstance(record.exc_text, str):
-            redacted_exc_text = _redact_sensitive(record.exc_text)
-            if redacted_exc_text != record.exc_text:
-                record.exc_text = redacted_exc_text
+        target_record = record
+        if not getattr(record, "_neko_plugin_redact", False):
+            if _logger_chain_has_redacting_filter(record.name):
+                _apply_plugin_record_redaction(record)
+            else:
+                target_record = _make_redacted_record_copy(record)
+        rendered = self._inner.format(target_record)
+        if isinstance(target_record.exc_text, str):
+            redacted_exc_text = _redact_sensitive(target_record.exc_text)
+            if redacted_exc_text != target_record.exc_text:
+                target_record.exc_text = redacted_exc_text
         return _redact_sensitive(rendered)
 
 
@@ -823,6 +886,7 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
             handlers = list(config.iter_handlers(delay=True))
             for handler in handlers:
                 _wrap_handler_formatter(handler)
+                _ensure_handler_output_redaction(handler)
             install_namespace_handlers(base_logger, handlers, log_level)
             if _active_log_file(service_name) != config.log_file.absolute():
                 # The backend tolerates file-open failures itself. A console-only
@@ -834,6 +898,7 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
             handler = create_console_stream_handler("stderr")
             handler.setFormatter(_RedactingLogFormatter(create_log_formatter()))
             mark_project_handler(handler)
+            _ensure_handler_output_redaction(handler)
             install_namespace_handlers(base_logger, [handler], log_level)
             base_logger.warning("Plugin file logging unavailable (%s); using stderr", type(error).__name__)
         if own_root:
@@ -845,6 +910,8 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
                 ensure_legacy_root_collection(base_logger)
         if _REDACTING_FILTER not in base_logger.filters:
             base_logger.addFilter(_REDACTING_FILTER)
+        for existing_handler in list(base_logger.handlers):
+            _ensure_handler_output_redaction(existing_handler)
         _runtime_pid, _runtime_service = os.getpid(), service_name
         _runtime_result = (EnhancedLogger(base_logger), config)
         _runtime_owns_root = own_root

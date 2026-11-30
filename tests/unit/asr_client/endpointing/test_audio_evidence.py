@@ -1231,3 +1231,235 @@ async def test_audio_evidence_budget_remeasures_total_before_deleting_current_wa
         assert sum(p.stat().st_size for p in target.rglob("*") if p.is_file()) <= 1600
     finally:
         await recorder.close()
+
+
+def test_audio_evidence_filter_index_lines_ignores_unhashable_file_value() -> None:
+    from main_logic.asr_client.endpointing.smart_turn_audio_evidence import (
+        _filter_index_lines,
+    )
+
+    raw_lines = [
+        '{"file": []}',
+        '{"file": {"nested": 1}}',
+        '{"file": 123}',
+        "not-json",
+        '{"file":"turn-0001.wav"}',
+        '{"file":"turn-0002.wav"}',
+    ]
+    kept = _filter_index_lines(raw_lines, keep_wav_names={"turn-0001.wav"})
+    assert kept == ['{"file":"turn-0001.wav"}']
+
+
+async def test_audio_evidence_retries_closed_run_index_compaction_after_transient_replace_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    closed_run = target / ("9" * 32)
+    closed_run.mkdir(parents=True)
+    expired_wav = closed_run / "turn-0001.wav"
+    fresh_wav = closed_run / "turn-0002.wav"
+    expired_wav.write_bytes(b"old-audio")
+    fresh_wav.write_bytes(b"fresh-audio")
+    closed_index = closed_run / "index.jsonl"
+    closed_index.write_text(
+        json.dumps({"file": "turn-0001.wav"})
+        + "\n"
+        + json.dumps({"file": "turn-0002.wav"})
+        + "\n",
+        encoding="utf-8",
+    )
+    old_ts = time.time() - 3600.0
+    fresh_ts = time.time()
+    os.utime(expired_wav, (old_ts, old_ts))
+    os.utime(fresh_wav, (fresh_ts, fresh_ts))
+    os.utime(closed_index, (fresh_ts, fresh_ts))
+    os.utime(closed_run, (fresh_ts, fresh_ts))
+
+    real_replace = evidence_mod.os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("transient closed run replace failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(evidence_mod.os, "replace", flaky_replace)
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV: "60",
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "100000",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+        recorder.complete(
+            identity=(1, 0, 1),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        await recorder.close()
+        recorder._writer.join(timeout=5.0)
+        assert not recorder._writer.is_alive()
+
+        assert attempts >= 2
+        assert not expired_wav.exists()
+        assert fresh_wav.exists()
+        assert not evidence_mod._is_closed_run_pending_compact(closed_run)
+        records = [
+            json.loads(line)
+            for line in closed_index.read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [rec.get("file") for rec in records] == ["turn-0002.wav"]
+    finally:
+        await recorder.close()
+
+
+async def test_audio_evidence_budget_accounts_for_dropped_index_lines_and_scans_linearly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence-turns"
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1500",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        for seq in (1, 2, 3):
+            recorder.accepted_audio(identity=(1, 0, seq), pcm16=b"\x01\x00" * 150)
+            recorder.complete(
+                identity=(1, 0, seq),
+                reason="candidate_pause",
+                probability=0.9,
+                threshold=0.5,
+            )
+        await recorder.close()
+        recorder._writer.join(timeout=5.0)
+        assert not recorder._writer.is_alive()
+
+        assert not (recorder._run_dir / "turn-0001.wav").exists()
+        assert (recorder._run_dir / "turn-0002.wav").exists()
+        assert (recorder._run_dir / "turn-0003.wav").exists()
+        records = [
+            json.loads(line)
+            for line in (recorder._run_dir / "index.jsonl").read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [rec.get("file") for rec in records] == ["turn-0002.wav", "turn-0003.wav"]
+        assert sum(p.stat().st_size for p in target.rglob("*") if p.is_file()) <= 1500
+    finally:
+        await recorder.close()
+
+    linear_target = tmp_path / "data" / "smart_turn" / "audio-evidence-linear"
+    run_dir = linear_target / ("a" * 32)
+    run_dir.mkdir(parents=True)
+    lines: list[str] = []
+    base_ts = time.time() - 100.0
+    for idx in range(1, 13):
+        name = f"turn-{idx:04d}.wav"
+        wav_file = run_dir / name
+        wav_file.write_bytes(b"w" * 100)
+        os.utime(wav_file, (base_ts + idx, base_ts + idx))
+        lines.append(json.dumps({"file": name}))
+    (run_dir / "index.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    total_calls = 0
+    real_total_bytes = evidence_mod._evidence_total_bytes
+
+    def counting_total_bytes(root: Path) -> int:
+        nonlocal total_calls
+        total_calls += 1
+        return real_total_bytes(root)
+
+    monkeypatch.setattr(evidence_mod, "_evidence_total_bytes", counting_total_bytes)
+    assert evidence_mod._enforce_total_bytes_budget(
+        linear_target,
+        current_run_dir=run_dir,
+        current_wav_path=run_dir / "turn-0012.wav",
+        max_total_bytes=400,
+    )
+    assert total_calls <= 3
+
+
+async def test_audio_evidence_unachievable_budget_preserves_index_for_surviving_wav(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1300",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 150)
+        recorder.complete(
+            identity=(1, 0, 1),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        deadline = time.monotonic() + 5.0
+        while _complete_record_count(recorder._run_dir / "index.jsonl") < 1:
+            if time.monotonic() >= deadline:
+                raise AssertionError("Timed out waiting for turn 1 index write")
+            await asyncio.sleep(0.01)
+
+        sibling_run = target / ("b" * 32)
+        sibling_run.mkdir(parents=True)
+        sibling_wav = sibling_run / "turn-0001.wav"
+        sibling_wav.write_bytes(b"s" * 1400)
+        future_ts = time.time() + 60.0
+        for item in (sibling_run, sibling_wav):
+            os.utime(item, (future_ts, future_ts))
+
+        protected_old_wav = recorder._run_dir / "turn-0001.wav"
+        real_unlink = Path.unlink
+
+        def guarded_unlink(self: Path, missing_ok: bool = False) -> None:
+            if self == protected_old_wav:
+                raise OSError("busy older wav")
+            return real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", guarded_unlink)
+
+        recorder.accepted_audio(identity=(1, 0, 2), pcm16=b"\x02\x00" * 150)
+        recorder.complete(
+            identity=(1, 0, 2),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        await recorder.close()
+        recorder._writer.join(timeout=5.0)
+        assert not recorder._writer.is_alive()
+
+        assert protected_old_wav.exists()
+        assert not (recorder._run_dir / "turn-0002.wav").exists()
+        records = [
+            json.loads(line)
+            for line in (recorder._run_dir / "index.jsonl").read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [rec.get("file") for rec in records] == ["turn-0001.wav"]
+    finally:
+        await recorder.close()

@@ -1357,10 +1357,12 @@ def test_plugin_logging_memory_handler_protects_target_swapped_before_flush(isol
     stream_a = io.StringIO()
     stream_b = io.StringIO()
     stream_c = io.StringIO()
+    stream_d = io.StringIO()
     target_a = logging.StreamHandler(stream_a)
     target_b = logging.StreamHandler(stream_b)
     target_c = logging.StreamHandler(stream_c)
     target_c.setFormatter(MemoryErrnoHostFormatter("%(message)s"))
+    target_d = logging.StreamHandler(stream_d)
 
     mem_handler = logging.handlers.MemoryHandler(
         capacity=10,
@@ -1393,14 +1395,122 @@ def test_plugin_logging_memory_handler_protects_target_swapped_before_flush(isol
         out_c = stream_c.getvalue()
         assert "mem-secret-2" not in out_c
         assert "HOST_MEM_HIDDEN" in out_c
+
+        try:
+            raise PermissionError(13, "Authorization: Bearer mem-secret-3")
+        except PermissionError:
+            adapter.error("buffered error 3", exc_info=True)
+        mem_handler.setTarget(target=target_d)
+        mem_handler.flush()
+        out_d = stream_d.getvalue()
+        assert "mem-secret-3" not in out_d
+        assert "Authorization=***REDACTED***" in out_d
     finally:
         mem_handler.close()
         target_a.close()
         target_b.close()
         target_c.close()
+        target_d.close()
         host_logger.handlers = old_handlers
         host_logger.setLevel(old_level)
         host_logger.propagate = old_propagate
+
+
+def test_plugin_logging_redacts_direct_stdlib_child_logger_without_adapter(isolated_log_dir):
+    import io
+
+    base_logger = logging.getLogger("N.E.K.O.Plugin_direct_child_r10")
+    child_logger = logging.getLogger("N.E.K.O.Plugin_direct_child_r10.sub.module")
+    unrelated_logger = logging.getLogger("unrelated_host_r10")
+
+    saved_state = {
+        lg: (list(lg.handlers), list(lg.filters), lg.level, lg.propagate)
+        for lg in (base_logger, child_logger, unrelated_logger)
+    }
+
+    pre_buf = io.StringIO()
+    pre_handler = logging.StreamHandler(pre_buf)
+    pre_handler.setFormatter(logging.Formatter("%(accessToken)s | %(note)s | %(message)s"))
+
+    unrelated_buf = io.StringIO()
+    unrelated_handler = logging.StreamHandler(unrelated_buf)
+    unrelated_handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
+
+    base_logger.handlers = [pre_handler]
+    base_logger.setLevel(logging.INFO)
+    base_logger.propagate = False
+
+    unrelated_logger.handlers = [unrelated_handler]
+    unrelated_logger.setLevel(logging.INFO)
+    unrelated_logger.propagate = False
+
+    try:
+        plogging.setup_plugin_logging("Plugin_direct_child_r10", own_root=False)
+        child_logger.setLevel(logging.INFO)
+        child_logger.propagate = True
+
+        child_logger.info(
+            "hello",
+            extra={
+                "accessToken": "tok-child-secret",
+                "note": "token=inline-child-secret",
+            },
+        )
+        try:
+            raise PermissionError(13, "Authorization: Bearer child-exc-secret")
+        except PermissionError:
+            child_logger.error(
+                "err token=body-child-secret",
+                exc_info=True,
+                extra={"accessToken": "tok-err-child-secret", "note": "token=err-note-secret"},
+            )
+
+        direct_record = logging.LogRecord(
+            child_logger.name,
+            logging.INFO,
+            "child.py",
+            1,
+            "direct format token=fmt-child-secret",
+            (),
+            None,
+        )
+        direct_record.accessToken = "tok-fmt-child-secret"
+        direct_record.note = "ok"
+        direct_formatted = pre_handler.format(direct_record)
+        assert "tok-fmt-child-secret" not in direct_formatted
+        assert "fmt-child-secret" not in direct_formatted
+        assert "***REDACTED*** | ok | direct format token=***REDACTED***" in direct_formatted
+
+        pre_out = pre_buf.getvalue()
+        assert "tok-child-secret" not in pre_out
+        assert "inline-child-secret" not in pre_out
+        assert "tok-err-child-secret" not in pre_out
+        assert "err-note-secret" not in pre_out
+        assert "child-exc-secret" not in pre_out
+        assert "body-child-secret" not in pre_out
+        assert "***REDACTED*** | token=***REDACTED*** | hello" in pre_out
+        assert "***REDACTED*** | token=***REDACTED*** | err token=***REDACTED***" in pre_out
+        assert "Authorization=***REDACTED***" in pre_out
+
+        plugin_log_dir = isolated_log_dir / "plugin"
+        file_text = _read(plugin_log_dir, "Plugin_direct_child_r10")
+        assert "tok-child-secret" not in file_text
+        assert "inline-child-secret" not in file_text
+        assert "child-exc-secret" not in file_text
+        assert "body-child-secret" not in file_text
+        assert "err token=***REDACTED***" in file_text
+        assert "Authorization=***REDACTED***" in file_text
+
+        unrelated_logger.info("host msg", extra={"accessToken": "host-keep-secret"})
+        assert "host-keep-secret | host msg" in unrelated_buf.getvalue()
+    finally:
+        pre_handler.close()
+        unrelated_handler.close()
+        for lg, (handlers, filters, level, propagate) in saved_state.items():
+            lg.handlers = handlers
+            lg.filters = filters
+            lg.setLevel(level)
+            lg.propagate = propagate
 
 
 @_POSIX_FORK

@@ -113,23 +113,28 @@ _DISABLED_RECORDER = _DisabledSmartTurnAudioEvidenceRecorder()
 _ACTIVE_RUN_DIRS_LOCK = threading.Lock()
 _ACTIVE_RUN_DIRS_PID = os.getpid()
 _ACTIVE_RUN_DIRS: set[Path] = set()
+_PENDING_CLOSED_RUN_COMPACTIONS: set[Path] = set()
 _ROOT_BUDGET_LOCKS: dict[Path, threading.Lock] = {}
 
 
 def _reset_active_run_dirs_in_child() -> None:
-    global _ACTIVE_RUN_DIRS_LOCK, _ACTIVE_RUN_DIRS_PID, _ACTIVE_RUN_DIRS, _ROOT_BUDGET_LOCKS
+    global _ACTIVE_RUN_DIRS_LOCK, _ACTIVE_RUN_DIRS_PID, _ACTIVE_RUN_DIRS
+    global _PENDING_CLOSED_RUN_COMPACTIONS, _ROOT_BUDGET_LOCKS
     _ACTIVE_RUN_DIRS_LOCK = threading.Lock()
     _ACTIVE_RUN_DIRS_PID = os.getpid()
     _ACTIVE_RUN_DIRS = set()
+    _PENDING_CLOSED_RUN_COMPACTIONS = set()
     _ROOT_BUDGET_LOCKS = {}
 
 
 def _active_run_dirs_lock() -> threading.Lock:
-    global _ACTIVE_RUN_DIRS_LOCK, _ACTIVE_RUN_DIRS_PID, _ACTIVE_RUN_DIRS, _ROOT_BUDGET_LOCKS
+    global _ACTIVE_RUN_DIRS_LOCK, _ACTIVE_RUN_DIRS_PID, _ACTIVE_RUN_DIRS
+    global _PENDING_CLOSED_RUN_COMPACTIONS, _ROOT_BUDGET_LOCKS
     if _ACTIVE_RUN_DIRS_PID != os.getpid():
         _ACTIVE_RUN_DIRS_LOCK = threading.Lock()
         _ACTIVE_RUN_DIRS_PID = os.getpid()
         _ACTIVE_RUN_DIRS = set()
+        _PENDING_CLOSED_RUN_COMPACTIONS = set()
         _ROOT_BUDGET_LOCKS = {}
     return _ACTIVE_RUN_DIRS_LOCK
 
@@ -171,6 +176,49 @@ def _is_active_run_dir(run_dir: Path) -> bool:
     key = _normalize_run_dir(run_dir)
     with _active_run_dirs_lock():
         return key in _ACTIVE_RUN_DIRS
+
+
+def _mark_closed_run_pending_compact(run_dir: Path) -> None:
+    key = _normalize_run_dir(run_dir)
+    with _active_run_dirs_lock():
+        _PENDING_CLOSED_RUN_COMPACTIONS.add(key)
+
+
+def _clear_closed_run_pending_compact(run_dir: Path) -> None:
+    key = _normalize_run_dir(run_dir)
+    with _active_run_dirs_lock():
+        _PENDING_CLOSED_RUN_COMPACTIONS.discard(key)
+
+
+def _is_closed_run_pending_compact(run_dir: Path) -> bool:
+    key = _normalize_run_dir(run_dir)
+    with _active_run_dirs_lock():
+        return key in _PENDING_CLOSED_RUN_COMPACTIONS
+
+
+def _retry_pending_closed_run_compactions(
+    target_root: Path,
+    *,
+    exclude: Path,
+) -> None:
+    with _active_run_dirs_lock():
+        if not _PENDING_CLOSED_RUN_COMPACTIONS:
+            return
+        snapshot = list(_PENDING_CLOSED_RUN_COMPACTIONS)
+    root_key = _normalize_run_dir(target_root)
+    exclude_key = _normalize_run_dir(exclude)
+    for run_dir in snapshot:
+        if run_dir == exclude_key or run_dir.parent != root_key or _is_active_run_dir(run_dir):
+            continue
+        if not run_dir.exists() or not _is_managed_run_dir(run_dir):
+            _clear_closed_run_pending_compact(run_dir)
+            continue
+        surviving = {p.name for p in _iter_managed_run_wavs(run_dir)}
+        if surviving:
+            if _compact_index_file(run_dir, keep_wav_names=surviving):
+                _clear_closed_run_pending_compact(run_dir)
+        else:
+            _remove_evidence_run_dir(run_dir)
 
 
 def _stream_matches_path(stream, path: Path) -> bool:
@@ -418,9 +466,18 @@ class _WavSmartTurnAudioEvidenceRecorder:
                         broken = True
                         _close_index_stream()
                     continue
-                if pending_index_compact and not broken:
+                if not broken:
+                    if pending_index_compact:
+                        try:
+                            _retry_pending_index_compact()
+                        except Exception:
+                            pass
                     try:
-                        _retry_pending_index_compact()
+                        if self._target_root.exists():
+                            _retry_pending_closed_run_compactions(
+                                self._target_root,
+                                exclude=self._run_dir,
+                            )
                     except Exception:
                         pass
                 _close_index_stream()
@@ -626,7 +683,9 @@ def _remove_evidence_run_dir(run_dir: Path) -> None:
     try:
         run_dir.rmdir()
     except OSError:
-        return
+        pass
+    if not run_dir.exists() or not (run_dir / "index.jsonl").exists():
+        _clear_closed_run_pending_compact(run_dir)
 
 
 def _write_private_text_atomic(path: Path, text: str) -> None:
@@ -657,8 +716,12 @@ def _write_private_text_atomic(path: Path, text: str) -> None:
         raise
 
 
-def _filter_index_lines(raw_lines: list[str], *, keep_wav_names: set[str]) -> list[str]:
-    kept: list[str] = []
+def _parse_index_entries(
+    raw_lines: list[str],
+    *,
+    keep_wav_names: set[str],
+) -> list[tuple[str, str]]:
+    entries: list[tuple[str, str]] = []
     for line in raw_lines:
         stripped = line.strip()
         if not stripped:
@@ -667,23 +730,24 @@ def _filter_index_lines(raw_lines: list[str], *, keep_wav_names: set[str]) -> li
             parsed = json.loads(stripped)
         except ValueError:
             continue
-        if isinstance(parsed, dict) and parsed.get("file") in keep_wav_names:
-            kept.append(stripped)
-    return kept
+        if isinstance(parsed, dict):
+            file_name = parsed.get("file")
+            if isinstance(file_name, str) and file_name in keep_wav_names:
+                entries.append((file_name, stripped))
+    return entries
 
 
-def _encoded_index_bytes(lines: list[str]) -> int:
-    if not lines:
-        return 0
-    return len(("\n".join(lines) + "\n").encode("utf-8"))
+def _filter_index_lines(raw_lines: list[str], *, keep_wav_names: set[str]) -> list[str]:
+    return [
+        line
+        for _, line in _parse_index_entries(raw_lines, keep_wav_names=keep_wav_names)
+    ]
 
 
 def _compact_index_file(
     run_dir: Path,
     *,
     keep_wav_names: set[str],
-    current_wav_name: str | None = None,
-    max_index_bytes: int | None = None,
 ) -> bool:
     index_path = run_dir / "index.jsonl"
     if not index_path.exists():
@@ -694,12 +758,6 @@ def _compact_index_file(
         return False
 
     kept = _filter_index_lines(raw_lines, keep_wav_names=keep_wav_names)
-
-    if max_index_bytes is not None and kept:
-        min_kept = 1 if current_wav_name is not None else 0
-        while len(kept) > min_kept and _encoded_index_bytes(kept) > max_index_bytes:
-            kept.pop(0)
-
     content = ("\n".join(kept) + "\n") if kept else ""
     try:
         _write_private_text_atomic(index_path, content)
@@ -754,17 +812,25 @@ def _prune_expired_runs(
             continue
         if (now - latest_mtime) > max_age_seconds:
             _remove_evidence_run_dir(entry)
+            if entry.exists() and (entry / "index.jsonl").exists():
+                _mark_closed_run_pending_compact(entry)
             continue
-        if _prune_expired_current_run_wavs(
+        pruned_wav = _prune_expired_current_run_wavs(
             entry,
             exclude_wav=None,
             max_age_seconds=max_age_seconds,
-        ):
+        )
+        if pruned_wav or _is_closed_run_pending_compact(entry):
             surviving = {p.name for p in _iter_managed_run_wavs(entry)}
             if surviving:
-                _compact_index_file(entry, keep_wav_names=surviving)
+                if _compact_index_file(entry, keep_wav_names=surviving):
+                    _clear_closed_run_pending_compact(entry)
+                else:
+                    _mark_closed_run_pending_compact(entry)
             else:
                 _remove_evidence_run_dir(entry)
+                if entry.exists() and (entry / "index.jsonl").exists():
+                    _mark_closed_run_pending_compact(entry)
 
 
 def _enforce_total_bytes_budget(
@@ -777,7 +843,8 @@ def _enforce_total_bytes_budget(
     on_before_index_rewrite: Callable[[], None] | None = None,
 ) -> bool:
     with _root_budget_lock(target_root):
-        if _evidence_total_bytes(target_root) <= max_total_bytes:
+        total_bytes = _evidence_total_bytes(target_root)
+        if total_bytes <= max_total_bytes:
             return True
 
         try:
@@ -804,98 +871,118 @@ def _enforce_total_bytes_budget(
             run_entries.append((latest_mtime, run_dir.name, run_dir))
         run_entries.sort()
 
+        evicted_any_run = False
         for _, _, run_dir in run_entries:
-            if _evidence_total_bytes(target_root) <= max_total_bytes:
+            if total_bytes <= max_total_bytes:
                 return True
+            before_run_bytes = _run_evidence_size_bytes(run_dir)
             _remove_evidence_run_dir(run_dir)
+            after_run_bytes = _run_evidence_size_bytes(run_dir) if run_dir.exists() else 0
+            total_bytes = max(0, total_bytes - max(0, before_run_bytes - after_run_bytes))
+            evicted_any_run = True
 
-        if _evidence_total_bytes(target_root) <= max_total_bytes:
+        if total_bytes <= max_total_bytes:
+            return True
+        if evicted_any_run:
+            total_bytes = _evidence_total_bytes(target_root)
+            if total_bytes <= max_total_bytes:
+                return True
+
+        if not current_run_dir.exists():
             return True
 
-        deleted_wav = False
-        if current_run_dir.exists():
-            wav_entries: list[tuple[float, str, Path]] = []
-            for wav_file in _iter_managed_run_wavs(current_run_dir):
-                if current_wav_path is not None and wav_file == current_wav_path:
-                    continue
-                try:
-                    stat = wav_file.stat()
-                    wav_entries.append((stat.st_mtime, wav_file.name, wav_file))
-                except OSError:
-                    continue
-            wav_entries.sort()
-            for _, _, wav_file in wav_entries:
-                if _evidence_total_bytes(target_root) <= max_total_bytes:
-                    break
-                try:
-                    wav_file.unlink()
-                    deleted_wav = True
-                except OSError:
-                    continue
+        index_path = current_run_dir / "index.jsonl"
+        try:
+            index_exists = not index_path.is_symlink() and index_path.is_file()
+        except OSError:
+            index_exists = False
+        index_file_bytes = _file_size_bytes(index_path) if index_exists else 0
+        non_index_bytes = max(0, total_bytes - index_file_bytes)
 
-        if not deleted_wav and _evidence_total_bytes(target_root) <= max_total_bytes:
+        current_wavs = _iter_managed_run_wavs(current_run_dir)
+        surviving_names = {p.name for p in current_wavs}
+        raw_lines: list[str] | None = None
+        index_read_failed = False
+        if index_exists:
+            try:
+                raw_lines = index_path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                index_read_failed = True
+
+        wav_index_bytes: dict[str, int] = {}
+        if raw_lines is not None:
+            for file_name, stripped_line in _parse_index_entries(
+                raw_lines,
+                keep_wav_names=surviving_names,
+            ):
+                wav_index_bytes[file_name] = (
+                    wav_index_bytes.get(file_name, 0)
+                    + len((stripped_line + "\n").encode("utf-8"))
+                )
+            projected_index_bytes = sum(wav_index_bytes.values())
+        else:
+            projected_index_bytes = index_file_bytes
+
+        wav_entries: list[tuple[float, str, int, Path]] = []
+        for wav_file in current_wavs:
+            if current_wav_path is not None and wav_file == current_wav_path:
+                continue
+            try:
+                stat = wav_file.stat()
+                wav_entries.append((stat.st_mtime, wav_file.name, stat.st_size, wav_file))
+            except OSError:
+                continue
+        wav_entries.sort()
+
+        deleted_wav = False
+        for _, wav_name, wav_size, wav_file in wav_entries:
+            if non_index_bytes + projected_index_bytes <= max_total_bytes:
+                break
+            try:
+                wav_file.unlink()
+            except OSError:
+                continue
+            deleted_wav = True
+            non_index_bytes = max(0, non_index_bytes - wav_size)
+            projected_index_bytes = max(
+                0, projected_index_bytes - wav_index_bytes.pop(wav_name, 0)
+            )
+            surviving_names.discard(wav_name)
+
+        rolled_back = False
+        if (
+            non_index_bytes + projected_index_bytes > max_total_bytes
+            and current_wav_path is not None
+            and current_wav_path.exists()
+        ):
+            live_total = _evidence_total_bytes(target_root)
+            live_index_bytes = _file_size_bytes(index_path) if index_exists else 0
+            live_non_index_bytes = max(0, live_total - live_index_bytes)
+            if live_non_index_bytes + projected_index_bytes > max_total_bytes:
+                try:
+                    current_wav_path.unlink()
+                    rolled_back = True
+                except OSError:
+                    pass
+
+        if not index_exists:
+            return True
+        if index_read_failed or raw_lines is None:
+            return False
+
+        surviving_names = {p.name for p in _iter_managed_run_wavs(current_run_dir)}
+        kept = _filter_index_lines(raw_lines, keep_wav_names=surviving_names)
+        content = ("\n".join(kept) + "\n") if kept else ""
+        if (
+            not deleted_wav
+            and not rolled_back
+            and len(kept) == len(raw_lines)
+            and len(content.encode("utf-8")) == index_file_bytes
+        ):
             return True
 
         if on_before_index_rewrite is not None:
             on_before_index_rewrite()
-
-        index_path = current_run_dir / "index.jsonl"
-        if not index_path.exists():
-            if (
-                current_wav_path is not None
-                and current_wav_path.exists()
-                and _evidence_total_bytes(target_root) > max_total_bytes
-            ):
-                try:
-                    current_wav_path.unlink()
-                except OSError:
-                    pass
-            return True
-
-        try:
-            raw_lines = index_path.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            if (
-                current_wav_path is not None
-                and current_wav_path.exists()
-                and _evidence_total_bytes(target_root) > max_total_bytes
-            ):
-                try:
-                    current_wav_path.unlink()
-                except OSError:
-                    pass
-            return False
-
-        surviving = {p.name for p in _iter_managed_run_wavs(current_run_dir)}
-        kept = _filter_index_lines(raw_lines, keep_wav_names=surviving)
-        non_index_bytes = max(
-            0,
-            _evidence_total_bytes(target_root) - _file_size_bytes(index_path),
-        )
-        projected_total = non_index_bytes + _encoded_index_bytes(kept)
-
-        if (
-            projected_total > max_total_bytes
-            and current_wav_path is not None
-            and current_wav_path.exists()
-        ):
-            try:
-                current_wav_path.unlink()
-            except OSError:
-                pass
-            surviving = {p.name for p in _iter_managed_run_wavs(current_run_dir)}
-            kept = _filter_index_lines(raw_lines, keep_wav_names=surviving)
-            non_index_bytes = max(
-                0,
-                _evidence_total_bytes(target_root) - _file_size_bytes(index_path),
-            )
-
-        if non_index_bytes + _encoded_index_bytes(kept) > max_total_bytes:
-            max_index_bytes = max(0, max_total_bytes - non_index_bytes)
-            while kept and _encoded_index_bytes(kept) > max_index_bytes:
-                kept.pop(0)
-
-        content = ("\n".join(kept) + "\n") if kept else ""
         try:
             _write_private_text_atomic(index_path, content)
         except OSError:
