@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from services.pngtuber_downloads import DownloadBusy, PNGTuberDownloads
+from services.pngtuber.downloads import DownloadBusy, PNGTuberDownloads
 
 from .pngtuber_importers import PNGTuberImportError, import_pngtuber_package
 from .shared_state import get_config_manager

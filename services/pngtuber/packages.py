@@ -17,10 +17,10 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 
-from .pngtuber_publish import publication_lock, recover_publication
+from .publish import publication_lock, recover_publication
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PACKS_ROOT = PROJECT_ROOT / "frontend" / "pngtuber-packs"
 OUTPUT_ROOT = PROJECT_ROOT / "static" / "pngtuber"
 MANIFEST_PATH = PACKS_ROOT / "manifest.json"

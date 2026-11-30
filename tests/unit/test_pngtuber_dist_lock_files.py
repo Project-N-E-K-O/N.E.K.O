@@ -22,7 +22,7 @@ def test_dist_verifier_rejects_leftover_install_locks(tmp_path, monkeypatch, cap
 
 
 def test_builtin_install_lock_is_outside_the_entire_static_tree(tmp_path):
-    from services.pngtuber_publish import publication_lock
+    from services.pngtuber.publish import publication_lock
     with publication_lock(tmp_path / "static/pngtuber/model", "install"):
         assert list((tmp_path / ".neko-pngtuber-locks").glob("*.lock"))
         assert not list((tmp_path / "static").rglob("*.lock"))

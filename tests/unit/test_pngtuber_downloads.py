@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from services import pngtuber_downloads as downloads
+from services.pngtuber import downloads
 
 
 def test_installed_probe_does_not_decode_or_walk_animation_frames(tmp_path, monkeypatch):
@@ -17,7 +17,7 @@ def test_installed_probe_does_not_decode_or_walk_animation_frames(tmp_path, monk
     assert wait(manager)["installed"]
     def unexpected(*args, **kwargs):
         pytest.fail("status probe must not validate/decode the full package")
-    from services import pngtuber_packages
+    from services.pngtuber import packages as pngtuber_packages
     monkeypatch.setattr(pngtuber_packages, "_validate_image", unexpected)
     monkeypatch.setattr(Path, "rglob", unexpected)
     assert manager.has_valid_user_installation(row)
@@ -702,7 +702,7 @@ def test_optional_status_does_not_advertise_an_unimplemented_update_action(tmp_p
 
 
 def test_repeated_private_downloads_do_not_accumulate_random_stage_locks(tmp_path, monkeypatch):
-    from scripts import pngtuber_publish as publish
+    from services.pngtuber import publish
     import shutil
     monkeypatch.setattr(publish.Path, "home", lambda: tmp_path / "home")
     manager, row, _, _ = make_manager(tmp_path)

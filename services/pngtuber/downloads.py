@@ -17,8 +17,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .pngtuber_publish import publication_lock
-from .pngtuber_packages import _archive_parts, _safe_relative_path, unpack_private_model
+from .publish import publication_lock
+from .packages import _archive_parts, _safe_relative_path, unpack_private_model
 
 logger = logging.getLogger(__name__)
 

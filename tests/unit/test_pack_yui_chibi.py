@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from scripts import pack_yui_chibi as pack
-from scripts import pngtuber_publish as publish
-from scripts import unpack_builtin_pngtuber as unpack
+from services.pngtuber import publish
+from services.pngtuber import packages as unpack
 
 
 PNG_PLATE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")

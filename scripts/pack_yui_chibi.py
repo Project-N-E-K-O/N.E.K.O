@@ -13,17 +13,17 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import unquote
 
-try:
-    from .unpack_builtin_pngtuber import MAX_FILE_SIZE, MAX_COMBINED_FILES, MAX_COMBINED_SIZE, _validate_package, parts_fingerprint
-    from .pngtuber_publish import publication_lock, publish_files, recover_publication
-except ImportError:
-    from unpack_builtin_pngtuber import MAX_FILE_SIZE, MAX_COMBINED_FILES, MAX_COMBINED_SIZE, _validate_package, parts_fingerprint
-    from pngtuber_publish import publication_lock, publish_files, recover_publication
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from services.pngtuber.packages import MAX_FILE_SIZE, MAX_COMBINED_FILES, MAX_COMBINED_SIZE, _validate_package, parts_fingerprint
+from services.pngtuber.publish import publication_lock, publish_files, recover_publication
 
 PART_SIZE = 64 * 1024 * 1024
 PART_FILES = 600
