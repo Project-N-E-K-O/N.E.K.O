@@ -206,6 +206,10 @@ jobs:
           --no-respect-gitignore --target-version py311 --line-length 120
           --select E4,E7,E9,F,I --exclude vendor "plugin-repo/${MARKET_PLUGIN_DIRECTORY}"
 
+      - name: Sync plugin dependencies
+        working-directory: neko
+        run: uv run --with pip python -m plugin.neko_plugin_cli.cli sync "${PLUGIN_ID}" --clean
+
       - name: Market release check
         working-directory: neko
         run: |
@@ -242,8 +246,11 @@ jobs:
             neko/plugin/neko_plugin_cli/target/${{ inputs.plugin-id }}.market-release-check.txt
 
   plugin-tests:
+    needs: release
     permissions:
       contents: read
+    outputs:
+      neko-commit: ${{ steps.neko.outputs.commit }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -253,6 +260,7 @@ jobs:
       MARKET_MODE: release
       NEKO_REPOSITORY: ${{ inputs.neko-repository }}
       NEKO_REF: ${{ inputs.neko-ref }}
+      RELEASE_NEKO_COMMIT: ${{ needs.release.outputs.neko-commit }}
     steps:
       - name: Validate workflow inputs
         id: validate
@@ -270,12 +278,16 @@ jobs:
             echo "Market release requires a tag ref, got ${GITHUB_REF_TYPE}: ${GITHUB_REF_NAME}" >&2
             exit 1
           fi
+          if [[ ! "${RELEASE_NEKO_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid release neko-commit: ${RELEASE_NEKO_COMMIT:-}" >&2
+            exit 1
+          fi
           NUM='(0|[1-9][0-9]*)'
           PRE_ID='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
           BUILD_ID='[0-9A-Za-z-]+'
           SEMVER_TAG_RE="^v${NUM}\.${NUM}\.${NUM}(-${PRE_ID}(\.${PRE_ID})*)?(\+${BUILD_ID}(\.${BUILD_ID})*)?$"
           if [[ "$NEKO_REF" == "main" || "$NEKO_REF" == "refs/heads/main" ]]; then
-            CANONICAL_NEKO_REF="refs/heads/main"
+            CANONICAL_NEKO_REF="$RELEASE_NEKO_COMMIT"
           elif [[ "$NEKO_REF" =~ $SEMVER_TAG_RE ]]; then
             CANONICAL_NEKO_REF="refs/tags/${NEKO_REF}"
           elif [[ "$NEKO_REF" == refs/tags/* && "${NEKO_REF#refs/tags/}" =~ $SEMVER_TAG_RE ]]; then
@@ -306,11 +318,16 @@ jobs:
         env:
           CANONICAL_NEKO_REF: ${{ steps.validate.outputs.neko-checkout-ref }}
           NEKO_COMMIT: ${{ steps.neko.outputs.commit }}
+          RELEASE_NEKO_COMMIT: ${{ needs.release.outputs.neko-commit }}
         run: |
           set -euo pipefail
           actual_head="$(git -C neko rev-parse HEAD)"
           if [[ ! "$actual_head" =~ ^[0-9a-f]{40}$ ]] || [[ "$actual_head" != "$NEKO_COMMIT" ]]; then
             echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
+            exit 1
+          fi
+          if [[ "$actual_head" != "$RELEASE_NEKO_COMMIT" ]]; then
+            echo "N.E.K.O checkout HEAD ($actual_head) does not match release commit ($RELEASE_NEKO_COMMIT)" >&2
             exit 1
           fi
           fetch_head="$(git -C neko rev-parse 'FETCH_HEAD^{commit}')"
@@ -423,6 +440,7 @@ jobs:
       NEKO_REPOSITORY: ${{ inputs.neko-repository }}
       NEKO_REF: ${{ inputs.neko-ref }}
       NEKO_COMMIT: ${{ needs.release.outputs.neko-commit }}
+      PLUGIN_TESTS_NEKO_COMMIT: ${{ needs.plugin-tests.outputs.neko-commit }}
     steps:
       # Evidence is written by workflow-owned code only: no checkout, install,
       # or execution of plugin-controlled code can touch it before signing.
@@ -460,6 +478,9 @@ jobs:
               raise SystemExit("Package does not match the one that passed the release check")
           if re.fullmatch(r"[0-9a-f]{40}", os.environ["NEKO_COMMIT"]) is None:
               raise SystemExit("N.E.K.O builder commit is missing")
+          if (re.fullmatch(r"[0-9a-f]{40}", os.environ.get("PLUGIN_TESTS_NEKO_COMMIT", "")) is None
+                  or os.environ["PLUGIN_TESTS_NEKO_COMMIT"] != os.environ["NEKO_COMMIT"]):
+              raise SystemExit("N.E.K.O builder commit mismatch between release and plugin-tests")
           if os.environ.get("GITHUB_REF_TYPE") != "tag":
               raise SystemExit("Market release requires a tag ref")
           tag = os.environ["GITHUB_REF_NAME"]

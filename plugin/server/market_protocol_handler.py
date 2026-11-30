@@ -25,7 +25,20 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 # Ensure direct script execution (e.g. Windows protocol handler invoking the
 # file directly without PYTHONPATH) can import the top-level ``plugin`` package
 # regardless of the caller's working directory.
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPT_DIR.parents[1]
+if __name__ == "__main__":
+    # Direct script execution puts plugin/server/ on sys.path[0], where local
+    # subdirectories (e.g. websocket/, routes/, domain/) could shadow third-party packages.
+    def _is_script_dir(entry: str) -> bool:
+        if not entry:
+            return False
+        try:
+            return Path(entry).resolve() == _SCRIPT_DIR
+        except OSError:
+            return False
+
+    sys.path[:] = [entry for entry in sys.path if not _is_script_dir(entry)]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 

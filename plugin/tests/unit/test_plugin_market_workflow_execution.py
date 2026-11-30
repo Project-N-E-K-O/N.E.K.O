@@ -59,6 +59,7 @@ def environment(tmp_path, mode, directory="", name=""):
             "GITHUB_REPOSITORY": "alice/arbitrary-suite", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v0.7.1",
             "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "321", "GITHUB_RUN_ATTEMPT": "2",
             "NEKO_REPOSITORY": "Project-N-E-K-O/N.E.K.O", "NEKO_REF": "main", "NEKO_COMMIT": "b" * 40,
+            "PLUGIN_TESTS_NEKO_COMMIT": "b" * 40,
             "PYTHONPATH": str(ROOT), "PYTHONUTF8": "1"}
 
 
@@ -208,6 +209,50 @@ def test_release_evidence_rejects_unexpected_build_output(tmp_path, files, error
     assert (evidence.read_text(encoding="utf-8") if evidence.exists() else None) == files.get("market-evidence.json")
 
 
+def test_release_evidence_rejects_commit_mismatch_between_release_and_plugin_tests(tmp_path):
+    repo = tmp_path / "plugin-repo"
+    neko = tmp_path / "neko"
+    neko.mkdir()
+    env = environment(tmp_path, "release")
+    cli("init", "voice_bridge", "--output", str(repo), cwd=ROOT, env=env)
+    config = repo / "plugin.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace('version = "0.1.0"', 'version = "0.7.1"'), encoding="utf-8")
+    (repo / ".github/workflows/release.yml").write_text("name: fixture release\n", encoding="utf-8")
+    for command in (["add", "."], ["commit", "-qm", "workflow fixture"]):
+        subprocess.run(
+            ["git", "-c", "user.name=Workflow Test", "-c", "user.email=workflow@example.com", *command],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+    mounted = execute("release", "Mount plugin into N.E.K.O tree", tmp_path, env)
+    assert mounted.returncode == 0, mounted.stderr
+    plugins = neko / "plugin/plugins"
+    target = neko / "plugin/neko_plugin_cli/target"
+    checked = cli("check", "-r", "voice_bridge", "--plugins-root", str(plugins), "-t", str(target), cwd=neko, env=env)
+    (target / "voice_bridge.market-release-check.txt").write_text(checked.stdout, encoding="utf-8")
+
+    output = tmp_path / "build-output"
+    output.mkdir()
+    for name in ("voice_bridge.neko-plugin", "voice_bridge.market-release-check.txt"):
+        (output / name).write_bytes((target / name).read_bytes())
+
+    mismatch_env = {
+        **env,
+        "MARKET_PLUGIN_DIRECTORY": "",
+        "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin",
+        "NEKO_COMMIT": "b" * 40,
+        "PLUGIN_TESTS_NEKO_COMMIT": "c" * 40,
+    }
+    result = execute("release", "Write Market evidence", tmp_path, mismatch_env, "evidence")
+    assert result.returncode != 0
+    assert "commit mismatch" in result.stderr
+    assert not (output / "market-evidence.json").exists()
+
+
 @pytest.mark.parametrize("mode", ["verify", "release"])
 def test_selected_directory_is_validated_before_lint_and_dependency_execution(mode):
     steps = [step["name"] for step in workflow(mode)["steps"]]
@@ -215,8 +260,9 @@ def test_selected_directory_is_validated_before_lint_and_dependency_execution(mo
     if mode == "verify":
         assert steps.index("Ruff check") < steps.index("Sync plugin dependencies")
     else:
-        assert "Sync plugin dependencies" not in steps
-        assert steps.index("Ruff check") < steps.index("Market release check")
+        assert steps.index("Ruff check") < steps.index("Sync plugin dependencies")
+        assert steps.index("Sync plugin dependencies") < steps.index("Market release check")
+        assert "Run plugin tests" not in steps
         test_steps = [step["name"] for step in workflow(mode, "plugin-tests")["steps"]]
         assert test_steps.index("Mount plugin into N.E.K.O tree") < test_steps.index("Ruff check")
         assert test_steps.index("Ruff check") < test_steps.index("Sync plugin dependencies")

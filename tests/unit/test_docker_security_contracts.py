@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,7 +68,12 @@ def test_production_docker_builds_and_entrypoint_omit_dev_dependencies() -> None
     assert 'uv sync "${uv_dev_args[@]' in setup_deps_block
 
 
-def _run_entrypoint_bash(script_body: str, env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run_entrypoint_bash(
+    script_body: str,
+    env_overrides: dict[str, str],
+    *,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
     bash_bin = shutil.which("bash")
     if not bash_bin:
         pytest.skip("bash is required")
@@ -76,7 +82,7 @@ def _run_entrypoint_bash(script_body: str, env_overrides: dict[str, str]) -> sub
     full_script = (
         "set -euo pipefail\n"
         "umask 022\n"
-        f'source "{ENTRYPOINT}"\n'
+        f'source "{ENTRYPOINT.as_posix()}"\n'
         f"{script_body}\n"
     )
     return subprocess.run(
@@ -84,8 +90,15 @@ def _run_entrypoint_bash(script_body: str, env_overrides: dict[str, str]) -> sub
         env=env,
         capture_output=True,
         text=True,
-        check=True,
+        encoding="utf-8",
+        errors="replace",
+        check=check,
     )
+
+
+def _assert_posix_mode_0600(path: Path) -> None:
+    if sys.platform != "win32":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_entrypoint_setup_configuration_and_migration_enforce_0600_mode(tmp_path: Path) -> None:
@@ -111,7 +124,7 @@ def test_entrypoint_setup_configuration_and_migration_enforce_0600_mode(tmp_path
     # (a) Fresh creation under umask 022 produces 0600.
     _run_entrypoint_bash("setup_configuration", base_env)
     assert core_config.is_file()
-    assert stat.S_IMODE(core_config.stat().st_mode) == 0o600
+    _assert_posix_mode_0600(core_config)
     assert json.loads(core_config.read_text(encoding="utf-8"))["coreApiKey"] == "secret-core-key"
 
     # (b) Pre-existing 0644 + NEKO_FORCE_ENV_UPDATE=1 updates content and sets 0600.
@@ -120,7 +133,7 @@ def test_entrypoint_setup_configuration_and_migration_enforce_0600_mode(tmp_path
         "setup_configuration",
         {**base_env, "NEKO_FORCE_ENV_UPDATE": "1", "NEKO_CORE_API_KEY": "rotated-key"},
     )
-    assert stat.S_IMODE(core_config.stat().st_mode) == 0o600
+    _assert_posix_mode_0600(core_config)
     assert json.loads(core_config.read_text(encoding="utf-8"))["coreApiKey"] == "rotated-key"
 
     # (c) Pre-existing 0644 without NEKO_FORCE_ENV_UPDATE preserves content and tightens to 0600.
@@ -129,7 +142,7 @@ def test_entrypoint_setup_configuration_and_migration_enforce_0600_mode(tmp_path
         "setup_configuration",
         {**base_env, "NEKO_CORE_API_KEY": "ignored-key"},
     )
-    assert stat.S_IMODE(core_config.stat().st_mode) == 0o600
+    _assert_posix_mode_0600(core_config)
     assert json.loads(core_config.read_text(encoding="utf-8"))["coreApiKey"] == "rotated-key"
 
     # (d) migrate_legacy_bootstrap_config from 0644 legacy file yields 0600 runtime config.
@@ -149,8 +162,106 @@ def test_entrypoint_setup_configuration_and_migration_enforce_0600_mode(tmp_path
         },
     )
     assert migrated_config.is_file()
-    assert stat.S_IMODE(migrated_config.stat().st_mode) == 0o600
+    _assert_posix_mode_0600(migrated_config)
     assert json.loads(migrated_config.read_text(encoding="utf-8"))["coreApiKey"] == "legacy-key"
+
+
+def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_path: Path) -> None:
+    """F0106: under UID 0 (including custom NEKO_STORAGE_SELECTED_ROOT), chown 1000:1000 must precede chmod 600."""
+    storage_root = tmp_path / "custom-root"
+    core_config = storage_root / "config" / "core_config.json"
+    call_log = tmp_path / "calls.log"
+    base_env = {
+        "NGINX_TEMPLATE_DIR": str(ROOT / "docker" / "nginx"),
+        "NEKO_STORAGE_SELECTED_ROOT": storage_root.as_posix(),
+        "NEKO_CORE_API_KEY": "secret-core-key",
+        "NEKO_MCP_TOKEN": "secret-mcp-token",
+        "NEKO_MAIN_SERVER_PORT": "48911",
+        "NGINX_PORT": "80",
+        "NGINX_SSL_PORT": "443",
+        "SSL_DOMAIN": "localhost",
+        "SSL_DAYS": "365",
+        "DISABLE_SSL": "1",
+        "AUTO_REGENERATE_CERT": "0",
+        "NGINX_AUTO_RELOAD": "0",
+        "MOCK_CALL_LOG": call_log.as_posix(),
+    }
+    mock_prelude = (
+        'id() { if [ "${1:-}" = "-u" ]; then echo 0; else command id "$@"; fi; }\n'
+        'chown() { printf "chown %s\\n" "$*" >> "$MOCK_CALL_LOG"; [ "${MOCK_CHOWN_FAIL:-0}" != "1" ]; }\n'
+        'chmod() { printf "chmod %s\\n" "$*" >> "$MOCK_CALL_LOG"; command chmod "$@"; }\n'
+    )
+
+    # 1. Fresh creation, force update, and existing-file update all chown 1000:1000 before chmod 600.
+    for extra_env in (
+        {},
+        {"NEKO_FORCE_ENV_UPDATE": "1", "NEKO_CORE_API_KEY": "rotated-key"},
+        {"NEKO_CORE_API_KEY": "ignored-key"},
+    ):
+        call_log.write_text("", encoding="utf-8")
+        _run_entrypoint_bash(mock_prelude + "setup_configuration", {**base_env, **extra_env})
+        calls = call_log.read_text(encoding="utf-8").splitlines()
+        assert len(calls) == 2, calls
+        assert calls[0].startswith("chown 1000:1000 "), calls
+        assert calls[1].startswith("chmod 600 "), calls
+    assert core_config.is_file()
+    assert json.loads(core_config.read_text(encoding="utf-8"))["coreApiKey"] == "rotated-key"
+
+    # 2. If chown fails on an existing file under root, chmod 600 must NOT be applied.
+    call_log.write_text("", encoding="utf-8")
+    _run_entrypoint_bash(
+        mock_prelude + "setup_configuration",
+        {**base_env, "MOCK_CHOWN_FAIL": "1"},
+    )
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 1 and calls[0].startswith("chown 1000:1000 "), calls
+
+    # 3. If chown fails on fresh creation under root, setup_configuration fails and cleans temp file.
+    fail_root = tmp_path / "fail-root"
+    call_log.write_text("", encoding="utf-8")
+    res = _run_entrypoint_bash(
+        mock_prelude + "setup_configuration",
+        {**base_env, "NEKO_STORAGE_SELECTED_ROOT": fail_root.as_posix(), "MOCK_CHOWN_FAIL": "1"},
+        check=False,
+    )
+    assert res.returncode != 0
+    assert not (fail_root / "config" / "core_config.json").exists()
+    assert not list((fail_root / "config").glob(".core_config.json.*"))
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 1 and calls[0].startswith("chown 1000:1000 "), calls
+
+    # 4. Legacy migration under root: chown 1000:1000 precedes chmod 600, and chown failure cleans temp file.
+    legacy_file = tmp_path / "legacy-root" / "core_config.json"
+    legacy_file.parent.mkdir(parents=True)
+    legacy_file.write_text('{"coreApiKey": "legacy-key"}\n', encoding="utf-8")
+    migrated_root = tmp_path / "migrated-root"
+    call_log.write_text("", encoding="utf-8")
+    _run_entrypoint_bash(
+        mock_prelude + "migrate_legacy_bootstrap_config",
+        {
+            **base_env,
+            "NEKO_STORAGE_SELECTED_ROOT": migrated_root.as_posix(),
+            "NEKO_LEGACY_CONFIG_FILE": legacy_file.as_posix(),
+        },
+    )
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2 and calls[0].startswith("chown 1000:1000 ") and calls[1].startswith("chmod 600 "), calls
+    assert (migrated_root / "config" / "core_config.json").is_file()
+
+    migrated_fail_root = tmp_path / "migrated-fail-root"
+    res_mig_fail = _run_entrypoint_bash(
+        mock_prelude + "migrate_legacy_bootstrap_config",
+        {
+            **base_env,
+            "NEKO_STORAGE_SELECTED_ROOT": migrated_fail_root.as_posix(),
+            "NEKO_LEGACY_CONFIG_FILE": legacy_file.as_posix(),
+            "MOCK_CHOWN_FAIL": "1",
+        },
+        check=False,
+    )
+    assert res_mig_fail.returncode != 0
+    assert not (migrated_fail_root / "config" / "core_config.json").exists()
+    assert not list((migrated_fail_root / "config").glob(".core_config.json.*"))
 
 
 def _extract_location_block(rendered: str, header: str) -> str:

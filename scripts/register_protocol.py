@@ -38,9 +38,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # Python interpreter path.
 PYTHON_EXE = sys.executable
-# Protocol-handler module and script path.
+# Protocol-handler module and relative script path.
 HANDLER_MODULE = "plugin.server.market_protocol_handler"
-HANDLER_SCRIPT = PROJECT_ROOT / "plugin" / "server" / "market_protocol_handler.py"
+HANDLER_SCRIPT_REL = Path("plugin") / "server" / "market_protocol_handler.py"
 # Linux handler desktop entry and the MIME type it claims.
 LINUX_DESKTOP_FILE_NAME = "neko-protocol-handler.desktop"
 LINUX_SCHEME_MIME_TYPE = "x-scheme-handler/neko"
@@ -171,7 +171,7 @@ def _register_windows() -> bool:
 
         # Create shell\open\command using direct process invocation (no cmd.exe shell)
         # so malicious neko:// URIs cannot inject shell metacharacters.
-        handler_script = PROJECT_ROOT / "plugin" / "server" / "market_protocol_handler.py"
+        handler_script = PROJECT_ROOT / HANDLER_SCRIPT_REL
         cmd = (
             f"{_windows_argv_quote(PYTHON_EXE)} "
             f"{_windows_argv_quote(str(handler_script))} "

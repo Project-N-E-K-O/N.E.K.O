@@ -293,3 +293,41 @@ def test_protocol_handler_direct_script_exec_works_from_arbitrary_cwd_without_py
         check=False,
     )
     assert completed.returncode == 0, completed.stderr + completed.stdout
+
+
+def test_protocol_handler_main_removes_script_dir_from_sys_path(tmp_path) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    handler_script = Path(market_protocol_handler.__file__).resolve()
+    script_dir = handler_script.parent
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+
+    probe_code = (
+        "import importlib.util, pathlib, runpy, sys\n"
+        f"script = {str(handler_script)!r}\n"
+        f"script_dir = pathlib.Path({str(script_dir)!r}).resolve()\n"
+        "sys.path.insert(0, str(script_dir))\n"
+        "sys.argv = [script, 'neko://open?plugin=demo']\n"
+        "try:\n"
+        "    runpy.run_path(script, run_name='__main__')\n"
+        "except SystemExit as exc:\n"
+        "    assert exc.code == 0, exc.code\n"
+        "resolved = [pathlib.Path(p).resolve() for p in sys.path if p]\n"
+        "assert script_dir not in resolved, resolved\n"
+        "for name in ('routes', 'domain', 'websocket'):\n"
+        "    spec = importlib.util.find_spec(name)\n"
+        "    if spec is not None and spec.origin is not None:\n"
+        "        assert not pathlib.Path(spec.origin).resolve().is_relative_to(script_dir)\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout

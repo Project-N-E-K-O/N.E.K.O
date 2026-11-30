@@ -114,6 +114,12 @@ def test_exception_traceback_redacts_bearer_token_while_keeping_diagnostics(capl
         except RuntimeError:
             ws_logger.exception("ws failed Authorization: Bearer %s", secret_token)
 
+        probe_logger.error("request failed: %s", secret_token)
+        try:
+            raise RuntimeError(f"upstream rejected key={secret_token}")
+        except RuntimeError:
+            probe_logger.exception("raw token failure")
+
         probe_logger.error("server error: %s", {"code": "BadInput", "message": "voice invalid"})
 
         rendered_stream = stream.getvalue()
@@ -122,6 +128,8 @@ def test_exception_traceback_redacts_bearer_token_while_keeping_diagnostics(capl
             assert secret_token not in output
             assert "Bearer <redacted>" in output
             assert "RuntimeError: handshake failed with Authorization: Bearer <redacted>" in output
+            assert "request failed: <redacted>" in output
+            assert "RuntimeError: upstream rejected key=<redacted>" in output
             assert "server error:" in output
             assert "voice invalid" in output
     finally:

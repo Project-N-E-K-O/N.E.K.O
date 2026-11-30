@@ -828,6 +828,11 @@ migrate_legacy_bootstrap_config() {
         echo "❌ Failed to copy legacy configuration into the persistent runtime root"
         return 1
     fi
+    if [ "$(id -u)" -eq 0 ] && ! chown 1000:1000 "$TEMP_CONFIG_FILE"; then
+        rm -f "$TEMP_CONFIG_FILE"
+        echo "❌ Failed to set ownership on migrated configuration file"
+        return 1
+    fi
     if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
         rm -f "$TEMP_CONFIG_FILE"
         echo "❌ Failed to finalize legacy configuration migration"
@@ -874,6 +879,11 @@ EOF
             echo "❌ Failed to write temporary configuration file"
             return 1
         fi
+        if [ "$(id -u)" -eq 0 ] && ! chown 1000:1000 "$TEMP_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to set ownership on configuration file"
+            return 1
+        fi
         if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$CORE_CONFIG_FILE"; then
             rm -f "$TEMP_CONFIG_FILE"
             echo "❌ Failed to install configuration file"
@@ -882,7 +892,9 @@ EOF
         echo "✅ Configuration file created/updated"
     else
         if [ -f "$CORE_CONFIG_FILE" ] && [ ! -L "$CORE_CONFIG_FILE" ]; then
-            chmod 600 "$CORE_CONFIG_FILE" || true
+            if [ "$(id -u)" -ne 0 ] || chown 1000:1000 "$CORE_CONFIG_FILE"; then
+                chmod 600 "$CORE_CONFIG_FILE" || true
+            fi
         fi
         echo "📄 Using existing configuration"
     fi

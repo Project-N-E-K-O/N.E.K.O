@@ -591,7 +591,9 @@ def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(tmp_path: 
     # Untracked/gitignored secrets inside a tracked plugin directory must NOT be copied.
     _write(plugins_root / "demo" / ".env", "API_KEY=secret\n")
     _write(plugins_root / "demo" / "config" / "secrets.local.json", '{"token":"secret"}\n')
+    _write(plugins_root / "demo" / "local_secrets.py", "API_KEY = 'secret'\n")
     _write(plugins_root / "demo" / "untracked" / "token.txt", "secret-token\n")
+    _write(plugins_root / "demo" / "untracked" / "secret_mod.py", "TOKEN = 'secret'\n")
     _write(plugins_root / "demo" / "plugin.toml.lock", "lock\n")
     _write(project_root / ".gitignore", "*.local.json\n.env\n")
 
@@ -625,10 +627,16 @@ def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(tmp_path: 
     assert (staged_demo / "runtime.py").is_file()
     assert not (staged_demo / ".env").exists()
     assert not (staged_demo / "config").exists()
+    assert not (staged_demo / "local_secrets.py").exists()
     assert not (staged_demo / "untracked").exists()
     assert not (staged_demo / "plugin.toml.lock").exists()
     assert not (staged_demo / "tests").exists()
     assert "plugin.plugins.demo.tests" in result.excluded_modules
+    assert "plugin.plugins.demo.local_secrets" in result.excluded_modules
+    assert "plugin.plugins.demo.untracked" in result.excluded_modules
+    launcher_text = result.generated_launcher.read_text(encoding="utf-8")
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.local_secrets" in launcher_text
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.untracked" in launcher_text
 
 
 def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Path) -> None:

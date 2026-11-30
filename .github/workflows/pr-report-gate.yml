@@ -75,4 +75,4 @@ jobs:
             git show "origin/${BASE_REF}:scripts/check_pr_report.py" > "$tmp_gate_script"
             gate_script="$tmp_gate_script"
           fi
-          python "$gate_script" --base "origin/${BASE_REF}"
+          python -I "$gate_script" --base "origin/${BASE_REF}"

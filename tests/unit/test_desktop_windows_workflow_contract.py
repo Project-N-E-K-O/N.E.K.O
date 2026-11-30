@@ -48,6 +48,15 @@ def test_windows_workflow_calls_cross_platform_workflow_in_windows_only_mode() -
     }
     for forbidden in ("MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"):
         assert forbidden not in call_secrets
+
+    cross_platform = _load_workflow(CROSS_PLATFORM_WORKFLOW)
+    triggers = cross_platform.get("on", cross_platform.get(True))
+    callee_secrets = triggers["workflow_call"]["secrets"]
+    assert set(callee_secrets) == set(call_secrets)
+    assert all(spec.get("required") is False for spec in callee_secrets.values())
+    for forbidden in ("MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"):
+        assert forbidden not in callee_secrets
+
     assert "permissions:" in workflow
     assert "contents: write" in workflow
     assert "macos-" not in workflow

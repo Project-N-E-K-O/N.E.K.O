@@ -54,7 +54,7 @@ PINNED_ASSET_SPECS: dict[tuple[str, str], dict[str, tuple[int, str]]] = {
         ),
         "onnx/model.onnx": (
             90982,
-            "ad8244eea593ae488cfd821a7d573aa51a350bc817702d6da99f3bccab24f49",
+            "ad8244eea593ae8488cfd821a7d573aa51a350bc817702d6da99f3bccab24f49",
         ),
         "onnx/model.onnx_data": (
             849161216,
@@ -199,6 +199,29 @@ def _validate_https_url(url: str) -> None:
         raise UnverifiedSourceError(f"refusing non-HTTPS embedding model URL: {url}")
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject any redirect hop whose resolved target URL does not use HTTPS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            _validate_https_url(newurl)
+        except BaseException:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+
+
+def _open_url(request: urllib.request.Request, *, timeout: int = 120):
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return _HTTPS_OPENER.open(request, timeout=timeout)
+
+
 def _validate_custom_tokenizer_file(path: Path) -> None:
     """Reject malformed JSON when an unpinned custom tokenizer payload is JSON-formatted."""
     try:
@@ -283,7 +306,7 @@ def _download_one(
 
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with _open_url(request, timeout=120) as response:
                 actual_url = getattr(response, "geturl", lambda: None)()
                 if isinstance(actual_url, str) and actual_url:
                     _validate_https_url(actual_url)
@@ -330,16 +353,20 @@ def _download_one(
                         digest.update(chunk)
                         f.write(chunk)
 
-                if received == 0:
-                    raise RuntimeError(f"empty response body from {url}")
-                if declared_length is not None and received != declared_length:
+                if declared_length is not None and received < declared_length:
+                    raise http.client.IncompleteRead(b"", declared_length - received)
+                if declared_length is not None and received > declared_length:
                     raise RuntimeError(
                         f"Content-Length mismatch for {url}: declared {declared_length}, received {received}"
                     )
-                if expected_size is not None and received != expected_size:
+                if expected_size is not None and received < expected_size:
+                    raise http.client.IncompleteRead(b"", expected_size - received)
+                if expected_size is not None and received > expected_size:
                     raise ChecksumVerificationError(
                         f"size mismatch for {url}: expected {expected_size}, got {received}"
                     )
+                if received == 0:
+                    raise RuntimeError(f"empty response body from {url}")
                 actual_sha256 = digest.hexdigest().lower()
                 if expected_sha256 is not None and actual_sha256 != expected_sha256.lower():
                     raise ChecksumVerificationError(
@@ -625,11 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     force = args.force or revision_changed or unmarked_existing
-    cached_specs = (
-        {}
-        if (authoritative_specs or force)
-        else _read_checksums(profile_dir)
-    )
+    cached_specs = {} if force else _read_checksums(profile_dir)
     endpoints = _endpoints()
     recorded_checksums: dict[str, tuple[int, str]] = {}
     for rel in files:
@@ -647,7 +670,9 @@ def main(argv: list[str] | None = None) -> int:
     verify_specs.update(recorded_checksums)
     verify_specs.update(authoritative_specs)
     _verify(profile_dir, files, expected_specs=verify_specs)
-    _write_checksums(profile_dir, recorded_checksums)
+    existing_checksums = {} if (revision_changed or unmarked_existing) else _read_checksums(profile_dir)
+    merged_checksums = {**existing_checksums, **recorded_checksums}
+    _write_checksums(profile_dir, merged_checksums)
     _write_marker(profile_dir, args.repo, args.revision)
     print(f"[embedding-model] profile ready: {profile_dir}")
     return 0

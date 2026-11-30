@@ -211,6 +211,9 @@ def _copy_plugin_tree(
                 continue
             if tracked_dirs is not None and rel_posix not in tracked_dirs:
                 excluded_paths.append(rel_posix + "/")
+                module = _module_name(plugin_dir_name, relative, is_dir=True)
+                if module is not None:
+                    excluded_modules.add(module)
                 continue
             kept_dirs.append(dir_name)
             (destination_dir / relative).mkdir(parents=True, exist_ok=True)
@@ -229,9 +232,15 @@ def _copy_plugin_tree(
             if tracked_rel_paths is not None:
                 if rel_posix not in tracked_rel_paths:
                     excluded_paths.append(rel_posix)
+                    module = _module_name(plugin_dir_name, relative, is_dir=False)
+                    if module is not None:
+                        excluded_modules.add(module)
                     continue
             elif _is_sensitive_non_git_file(relative):
                 excluded_paths.append(rel_posix)
+                module = _module_name(plugin_dir_name, relative, is_dir=False)
+                if module is not None:
+                    excluded_modules.add(module)
                 continue
             destination_path = destination_dir / relative
             destination_path.parent.mkdir(parents=True, exist_ok=True)

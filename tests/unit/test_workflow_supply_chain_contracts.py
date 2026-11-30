@@ -90,6 +90,10 @@ def test_codeowners_protects_ci_scripts_and_docker_and_pr_report_gate_uses_base_
     assert 'git show "origin/${BASE_REF}:scripts/check_pr_report.py"' in run_script
     assert "scripts/.base_check_pr_report." in run_script
     assert "trap 'rm -f" in run_script
+    assert 'gate_script="$tmp_gate_script"' in run_script
+    assert 'python -I "$gate_script" --base "origin/${BASE_REF}"' in run_script
+    assert "python scripts/check_pr_report.py" not in run_script
+    assert "python -I scripts/check_pr_report.py" not in run_script
 
 
 def test_docker_multi_arch_has_no_inline_expressions_in_run_and_validates_version() -> None:

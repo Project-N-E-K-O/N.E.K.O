@@ -38,6 +38,19 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      ELECTRON_REPO_TOKEN:
+        description: 'Token to check out the private Electron frontend repository'
+        required: false
+      WIN_CSC_LINK:
+        description: 'Windows code-signing certificate (base64 PFX/P12)'
+        required: false
+      WIN_CSC_KEY_PASSWORD:
+        description: 'Password for the Windows code-signing certificate'
+        required: false
+      PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY:
+        description: 'Ed25519 private key for signing Portable update manifests'
+        required: false
   schedule:
     - cron: '0 0 * * *'   # Daily at 8 AM Beijing time (00:00 UTC)
   workflow_dispatch:
