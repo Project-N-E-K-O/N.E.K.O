@@ -98,3 +98,7 @@ def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
     assert "refs/heads/main" in validate
     assert "neko-checkout-ref=" in validate
     assert _step(release, "Checkout N.E.K.O")["with"]["ref"] == "${{ steps.validate.outputs.neko-checkout-ref }}"
+    for job in (release, plugin_tests):
+        verify_neko = _step(job, "Verify N.E.K.O checkout ref")["run"]
+        assert "git -C neko rev-parse HEAD" in verify_neko
+        assert "git -C neko rev-parse 'FETCH_HEAD^{commit}'" in verify_neko

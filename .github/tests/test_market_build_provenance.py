@@ -1,6 +1,11 @@
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
 
+import pytest
 import yaml
 
 from plugin.neko_plugin_cli.templates.generator import PluginSpec, render_release_workflow
@@ -67,7 +72,102 @@ def test_release_workflow_restricts_neko_ref_to_main_or_semver_release_tags():
         assert 'neko-checkout-ref=' in validate['run']
         assert checkout_neko['with']['ref'] == '${{ steps.validate.outputs.neko-checkout-ref }}'
         assert 'git -C neko rev-parse HEAD' in verify_neko['run']
-        assert 'FETCH_HEAD' in verify_neko['run']
+        assert "git -C neko rev-parse 'FETCH_HEAD^{commit}'" in verify_neko['run']
+
+
+def _find_bash() -> str | None:
+    if sys.platform == 'win32':
+        git_bin = shutil.which('git')
+        if git_bin:
+            candidate = Path(git_bin).resolve().parents[1] / 'bin' / 'bash.exe'
+            if candidate.is_file():
+                return str(candidate)
+        return None
+    return shutil.which('bash')
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branches_and_mismatches(tmp_path):
+    bash_bin = _find_bash()
+    if bash_bin is None or shutil.which('git') is None:
+        pytest.skip('bash and git are required')
+
+    upstream = tmp_path / 'upstream'
+    upstream.mkdir()
+    _git(upstream, 'init', '--initial-branch=main')
+    (upstream / 'README.md').write_text('one\n', encoding='utf-8')
+    _git(upstream, 'add', 'README.md')
+    _git(upstream, 'commit', '-m', 'first')
+    first_commit = _git(upstream, 'rev-parse', 'HEAD')
+    _git(upstream, 'tag', 'v0.9.0')
+
+    (upstream / 'README.md').write_text('two\n', encoding='utf-8')
+    _git(upstream, 'add', 'README.md')
+    _git(upstream, 'commit', '-m', 'second')
+    target_commit = _git(upstream, 'rev-parse', 'HEAD')
+    _git(upstream, 'tag', 'v1.0.0')
+    _git(upstream, 'tag', '-a', 'v1.0.1', '-m', 'annotated release tag')
+    annotated_tag_obj = _git(upstream, 'rev-parse', 'v1.0.1')
+    assert annotated_tag_obj != target_commit
+
+    jobs = workflow()['jobs']
+    verify_scripts = {
+        job_name: next(s['run'] for s in jobs[job_name]['steps'] if s.get('name') == 'Verify N.E.K.O checkout ref')
+        for job_name in ('release', 'plugin-tests')
+    }
+
+    for idx, (canonical_ref, expect_tag_obj) in enumerate(
+        [('refs/heads/main', False), ('refs/tags/v1.0.0', False), ('refs/tags/v1.0.1', True)]
+    ):
+        workdir = tmp_path / f'case-{idx}'
+        neko_dir = workdir / 'neko'
+        neko_dir.mkdir(parents=True)
+        _git(neko_dir, 'init')
+        _git(neko_dir, 'fetch', '--no-tags', '--depth=1', upstream.as_uri(), f'+{canonical_ref}:{canonical_ref}')
+        _git(neko_dir, 'checkout', '--force', 'FETCH_HEAD^{commit}')
+
+        if expect_tag_obj:
+            assert _git(neko_dir, 'rev-parse', 'FETCH_HEAD') == annotated_tag_obj
+            assert _git(neko_dir, 'rev-parse', 'HEAD') == target_commit
+
+        for job_name, script in verify_scripts.items():
+            env = {
+                'PATH': os.environ.get('PATH', ''),
+                'CANONICAL_NEKO_REF': canonical_ref,
+                'NEKO_COMMIT': target_commit,
+            }
+            res = subprocess.run([bash_bin, '-c', script], cwd=workdir, env=env, capture_output=True, text=True)
+            assert res.returncode == 0, f'{job_name} failed on {canonical_ref}: {res.stderr}'
+
+            bad_commit_env = {**env, 'NEKO_COMMIT': first_commit}
+            bad_commit = subprocess.run(
+                [bash_bin, '-c', script], cwd=workdir, env=bad_commit_env, capture_output=True, text=True
+            )
+            assert bad_commit.returncode != 0
+            assert 'HEAD mismatch' in bad_commit.stderr
+
+        # Refetch another ref without moving HEAD so FETCH_HEAD diverges from HEAD.
+        _git(neko_dir, 'fetch', '--no-tags', '--depth=1', upstream.as_uri(), '+refs/tags/v0.9.0:refs/tags/v0.9.0')
+        for job_name, script in verify_scripts.items():
+            env = {
+                'PATH': os.environ.get('PATH', ''),
+                'CANONICAL_NEKO_REF': canonical_ref,
+                'NEKO_COMMIT': target_commit,
+            }
+            bad_fetch = subprocess.run([bash_bin, '-c', script], cwd=workdir, env=env, capture_output=True, text=True)
+            assert bad_fetch.returncode != 0
+            assert 'does not match FETCH_HEAD' in bad_fetch.stderr
 
 
 def test_signer_consumes_the_exact_immutable_evidence_artifact():

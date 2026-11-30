@@ -50,6 +50,13 @@ TTS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-tts-flash
 _BEARER_PATTERN = re.compile(r"(Bearer\s+)(\S+)", re.IGNORECASE)
 
 
+def _redact_credential_text(text: str, token: str = "") -> str:
+    redacted = _BEARER_PATTERN.sub(r"\1<redacted>", text)
+    if token:
+        redacted = redacted.replace(token, "<redacted>")
+    return redacted
+
+
 class _BearerRedactionFilter(logging.Filter):
     """Redact Bearer credentials and exact API tokens from log records."""
 
@@ -57,39 +64,77 @@ class _BearerRedactionFilter(logging.Filter):
         super().__init__()
         self.token = token
 
-    def _redact_text(self, text: str) -> str:
-        redacted = _BEARER_PATTERN.sub(r"\1<redacted>", text)
-        if self.token:
-            redacted = redacted.replace(self.token, "<redacted>")
-        return redacted
-
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             rendered = record.getMessage()
         except Exception:
             rendered = str(record.msg)
-        redacted = self._redact_text(rendered)
+        redacted = _redact_credential_text(rendered, self.token)
         if redacted != rendered:
             record.msg = redacted
             record.args = ()
         if isinstance(record.exc_text, str):
-            record.exc_text = self._redact_text(record.exc_text)
+            record.exc_text = _redact_credential_text(record.exc_text, self.token)
         return True
 
 
+class _RedactingFormatter(logging.Formatter):
+    """Wrap a Formatter to redact Bearer credentials and tokens in formatted output."""
+
+    def __init__(self, inner: logging.Formatter, token: str = "") -> None:
+        super().__init__()
+        self.inner = inner
+        self.token = token
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = self.inner.format(record)
+        redacted = _redact_credential_text(formatted, self.token)
+        if isinstance(record.exc_text, str):
+            record.exc_text = _redact_credential_text(record.exc_text, self.token)
+        return redacted
+
+    def formatException(self, ei) -> str:
+        return _redact_credential_text(self.inner.formatException(ei), self.token)
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)
+
+
 def _install_credential_redaction(token: str) -> None:
-    """Clamp websockets loggers to >= INFO and attach Bearer redaction filters."""
+    """Clamp websockets loggers to >= INFO and attach Bearer redaction filters and formatters."""
     for logger_name in ("websockets", "websockets.client", "websockets.protocol"):
         ws_logger = logging.getLogger(logger_name)
         if ws_logger.level == logging.NOTSET or ws_logger.level < logging.INFO:
             ws_logger.setLevel(logging.INFO)
+
+    loggers = [
+        logging.getLogger(),
+        logging.getLogger("probe"),
+        logging.getLogger("websockets"),
+        logging.getLogger("websockets.client"),
+        logging.getLogger("websockets.protocol"),
+    ]
+    seen_handlers: set[int] = set()
+    handlers: list[logging.Handler] = []
+    for lgr in loggers:
+        for handler in lgr.handlers:
+            if id(handler) not in seen_handlers:
+                seen_handlers.add(id(handler))
+                handlers.append(handler)
+
+    for handler in handlers:
+        if isinstance(handler.formatter, _RedactingFormatter):
+            handler.formatter.token = token
+        else:
+            base = handler.formatter if handler.formatter is not None else logging.Formatter()
+            handler.setFormatter(_RedactingFormatter(base, token))
 
     targets: list[logging.Filterer] = [
         logging.getLogger(),
         logging.getLogger("probe"),
         logging.getLogger("websockets"),
         logging.getLogger("websockets.client"),
-        *logging.getLogger().handlers,
+        *handlers,
     ]
     for target in targets:
         existing = [f for f in target.filters if isinstance(f, _BearerRedactionFilter)]

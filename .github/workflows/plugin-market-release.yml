@@ -105,7 +105,7 @@ jobs:
             echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
             exit 1
           fi
-          fetch_head="$(git -C neko rev-parse FETCH_HEAD)"
+          fetch_head="$(git -C neko rev-parse 'FETCH_HEAD^{commit}')"
           if [[ "$actual_head" != "$fetch_head" ]]; then
             echo "N.E.K.O checkout HEAD ($actual_head) does not match FETCH_HEAD ($fetch_head) for $CANONICAL_NEKO_REF" >&2
             exit 1
@@ -313,7 +313,7 @@ jobs:
             echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
             exit 1
           fi
-          fetch_head="$(git -C neko rev-parse FETCH_HEAD)"
+          fetch_head="$(git -C neko rev-parse 'FETCH_HEAD^{commit}')"
           if [[ "$actual_head" != "$fetch_head" ]]; then
             echo "N.E.K.O checkout HEAD ($actual_head) does not match FETCH_HEAD ($fetch_head) for $CANONICAL_NEKO_REF" >&2
             exit 1

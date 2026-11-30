@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import logging
 from pathlib import Path
@@ -79,3 +80,55 @@ async def test_verbose_probe_redacts_bearer_token_while_keeping_diagnostics(monk
         assert "voice invalid" in combined
     finally:
         ws_logger.setLevel(previous_ws_level)
+
+
+def test_exception_traceback_redacts_bearer_token_while_keeping_diagnostics(caplog):
+    probe = _load_probe_module()
+    secret_token = "sk-qwen-exception-secret-999"
+    root = logging.getLogger()
+    ws_logger = logging.getLogger("websockets.client")
+    probe_logger = logging.getLogger("probe")
+
+    stream = io.StringIO()
+    stream_handler = logging.StreamHandler(stream)
+    stream_handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    root.addHandler(stream_handler)
+
+    saved_levels = {
+        name: logging.getLogger(name).level
+        for name in ("websockets", "websockets.client", "websockets.protocol", "probe")
+    }
+    saved_filters = {
+        target: list(target.filters)
+        for target in (root, probe_logger, logging.getLogger("websockets"), ws_logger, *root.handlers)
+    }
+    saved_formatters = {handler: handler.formatter for handler in root.handlers}
+
+    try:
+        caplog.set_level(logging.DEBUG)
+        probe._configure_logging(verbose=True)
+        probe._install_credential_redaction(secret_token)
+
+        try:
+            raise RuntimeError(f"handshake failed with Authorization: Bearer {secret_token}")
+        except RuntimeError:
+            ws_logger.exception("ws failed Authorization: Bearer %s", secret_token)
+
+        probe_logger.error("server error: %s", {"code": "BadInput", "message": "voice invalid"})
+
+        rendered_stream = stream.getvalue()
+        rendered_caplog = caplog.text
+        for output in (rendered_stream, rendered_caplog):
+            assert secret_token not in output
+            assert "Bearer <redacted>" in output
+            assert "RuntimeError: handshake failed with Authorization: Bearer <redacted>" in output
+            assert "server error:" in output
+            assert "voice invalid" in output
+    finally:
+        root.removeHandler(stream_handler)
+        for name, level in saved_levels.items():
+            logging.getLogger(name).setLevel(level)
+        for target, filters in saved_filters.items():
+            target.filters[:] = filters
+        for handler, formatter in saved_formatters.items():
+            handler.setFormatter(formatter)
