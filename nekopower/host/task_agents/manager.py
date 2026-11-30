@@ -4918,13 +4918,18 @@ class TaskAgentManager(
         from nekopower.host.task_brain import _texts
         from nekopower.runtime.model import model_failure_kind
 
+        # (Before the ledger is read: everything may be stopped while that is awaited, and a
+        # start that failed before the stop is not noted after it.)
+        stops_seen = self._starts_forgotten
         commission = await self._ledger.get(commission_id)
         again = False
         if said == "start" and commission is not None and commission.session_id:
             if start_noted is None:
                 # (Not noted by whoever calls: ``_start`` notes it before it awaits anything.)
                 live = self._sessions.get(commission_id)
-                start_noted = self._start_failed(commission.session_id, live.stops_seen if live is not None else None)
+                start_noted = self._start_failed(
+                    commission.session_id, live.stops_seen if live is not None else stops_seen
+                )
             # Filed for a note, and its session never took the message that brings the note:
             # the note waits again and has another commission filed for it after a pause
             # (``_start_failed``). She and the user are told so, and how to have it stopped.

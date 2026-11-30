@@ -1026,26 +1026,63 @@ async def test_a_start_under_way_when_everything_was_stopped_is_not_noted_when_i
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
     host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [True])
     agents = host.task_agents
-    fails = agents._tree_to_work_in
+    fails, stopped = agents._tree_to_work_in, []
 
     async def stopped_meanwhile(commission: Any, kept: Any, home: str, changes: bool) -> Any:
-        if commission.source == "session":
-            # As a stop of everything does that comes while this start is under way (its place was taken before).
+        if commission.source == "session" and not stopped:
+            # As a stop of everything does that comes while this start is under way (its place was
+            # taken before). Once; and only the pauses go here, not the note, which a stop drops too.
+            stopped.append(commission.id)
             agents.forget_failed_starts()
         return await fails(commission, kept, home, changes)
 
     agents._tree_to_work_in = stopped_meanwhile
     await _dispatch(host, "deploy the site")
-    await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
-    [filed] = await _filed_for_notes(host)
-    await wait_status(host, filed.id, "failed")
-    await _let_go(host)
 
-    # A start of before the stop: no pause is left for what is written to that session after it,
-    # and nothing says that a note is tried again.
-    assert built.session_id not in agents._starts_failed
-    told, shown = await _failure_told(host, filed.id)
+    async def one_noted() -> bool:
+        return agents._starts_failed.get(built.session_id, (0, 0.0))[0] == 1
+
+    # The start of before the stop is not noted: its note, still there in this test, has another
+    # commission filed for it at once, and the start of that one is the first that failed in a row.
+    await wait_until(one_noted, what="a start that failed after the stop being noted")
+    await _let_go(host)
+    await _looked_at_again(host)
+    filed = await _filed_for_notes(host)
+    assert len(filed) == 2 and agents._starts_failed[built.session_id][0] == 1
+    [later] = [item for item in filed if item.id != stopped[0]]
+    await wait_status(host, stopped[0], "failed")
+    await wait_status(host, later.id, "failed")
+    # Nothing says of the first that a note is tried again (a stop drops it); of the second it is said.
+    told, shown = await _failure_told(host, stopped[0])
     assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    told, shown = await _failure_told(host, later.id)
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] in shown
+
+
+async def test_a_failure_written_while_everything_is_stopped_leaves_no_pause_behind(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [False])
+    agents = host.task_agents
+    read, stops = host.ledger.get, [True]
+
+    async def stopped_as_it_is_read(commission_id: str) -> Any:
+        # As a stop of everything does that comes while the failure of a start waits for the ledger.
+        if stops[0] and commission_id == built.id:
+            # (Once: the failure reads the ledger again as it is written.)
+            stops[0] = False
+            agents.forget_failed_starts()
+        return await read(commission_id)
+
+    monkeypatch.setattr(host.ledger, "get", stopped_as_it_is_read)
+    # A start that failed with no place taken for it (its session could not be given, say).
+    assert built.id not in agents._sessions
+    await agents._fail(built.id, "the task agent could not be started: no session", said="start")
+    assert built.session_id not in agents._starts_failed
+
+    # With nothing stopped meanwhile it is noted, as ever.
+    assert stops == [False]
+    await agents._fail(built.id, "the task agent could not be started: no session", said="start")
+    assert agents._starts_failed[built.session_id][0] == 1
 
 
 async def test_a_start_that_fails_while_a_note_is_about_to_be_filed_for_holds_it_back(hosts, tmp_path, monkeypatch):
