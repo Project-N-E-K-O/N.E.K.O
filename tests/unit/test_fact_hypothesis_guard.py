@@ -42,6 +42,7 @@ from memory.fact_guard import is_hypothetical_statement
         "假裝我們認識很多年",
         "假装自己是猫",
         "假裝自己是貓",
+        "假装是一只猫",
         "想象一下自己是一只猫",
         "想像一下自己是一隻貓",
         "想象小明是一只猫",
