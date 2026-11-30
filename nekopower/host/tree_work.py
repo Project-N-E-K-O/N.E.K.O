@@ -4007,12 +4007,13 @@ class TreeWork:
         then; or it stops the ones it no longer wants first. (Giving up,
         ``blocked`` or ``failed``, is let through: that stops them.)
 
-        A report that says ``waiting`` is refused as well: a model with
-        nothing to wait with reaches for it (measured: three leaders of
-        nine), and it waits for the user. The commission would stand at
-        a question nobody was asked, and stay there once the task agents
-        are back, since one that waits for the user is not done by a
-        report. Said so, with what to do instead.
+        A report that says ``waiting`` is let through: it is a question
+        to the user, which a session may well have while what it started
+        goes on. (A model with nothing to wait with reaches for it to
+        wait for its task agents as well, measured: three leaders of
+        nine. Its commission then stands at a question; what each hands
+        back gives it a turn all the same, and the report it makes once
+        they are back takes the question back, ``_takes_its_question_back``.)
 
         Those it started itself, by ``subagent`` or as a team. Not a copy
         of another session that answers a question it asked
@@ -4023,8 +4024,7 @@ class TreeWork:
         from nekopower.host.task_agents import _STILL_WORKING
 
         commission_id = self._at_work_in(session_id)
-        status = payload.get("status")
-        if status not in ("ready", "waiting"):
+        if payload.get("status") != "ready":
             return
         working = [
             started
@@ -4032,9 +4032,10 @@ class TreeWork:
             if self._started_by_its_parent(started)
         ]
         if working:
-            wording = texts.AGENTS_STILL_AT_WORK if status == "ready" else texts.AGENTS_AT_WORK_NOT_WAITING
             raise RuntimeError(
-                wording.format(count=len(working), names=", ".join(member.name or member.id[:8] for member in working))
+                texts.AGENTS_STILL_AT_WORK.format(
+                    count=len(working), names=", ".join(member.name or member.id[:8] for member in working)
+                )
             )
 
     def _started_by_its_parent(self, commission: Commission) -> bool:

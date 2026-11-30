@@ -132,37 +132,78 @@ async def test_a_session_cannot_report_its_commission_done_while_a_task_agent_it
     done = await wait_status(host, receipt.commission_id, "done")
     # What it handed back started the next turn, and the report after it went through.
     assert done.result_summary == "there are 3 files"
-    assert "[child task agent agent-1 finished: completed]" in json.dumps(parent.requests[3])
+    brought = json.dumps(parent.requests[3])
+    assert "[child task agent agent-1 finished: completed]" in brought
+    # It asked the user nothing: what is handed back comes as it is.
+    assert "this is not the answer" not in brought
     assert (await host.ledger.get(started.id)).status == "done"
 
 
-async def test_a_session_cannot_report_that_it_waits_while_a_task_agent_it_started_is_at_work(hosts, tmp_path):
+def _asking_run_over(host: Any, commission_id: str) -> bool:
+    return bool(getattr(host.task_agents._sessions.get(commission_id), "run_ended", False))
+
+
+async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_report_once_that_is_back(hosts, tmp_path):
     go, wait = _gate()
     parent = ScriptedLLM([
         [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
         # With no tool to wait with, it says that it waits: which waits for the user.
         _report("waiting for the count", status="waiting"),
-        END,
+        # Given a turn by what was handed back, with nobody having answered: it reports.
         _report("there are 3 files"),
     ])
     child = ScriptedLLM([[wait, say("3 files"), finish()]])
     host = _host(hosts, tmp_path, lambda spec: parent if spec.top_level else child)
 
     receipt = await _dispatch(host, COUNT)
-    await wait_until(lambda: len(parent.requests) >= 3, what="the session having been refused its report")
 
-    # Refused, with what to do instead: the commission does not stand at a question nobody was asked.
-    assert (await host.ledger.get(receipt.commission_id)).status == "working"
-    told = _said_to(parent)
-    assert "not reported: `waiting` waits for an answer from the user, and 1 of the task agents" in told
-    assert "end your turn without a report" in told
+    # Let through: a question to the user is one, whatever the session started is at.
+    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
+    assert (waiting.question() or {}).get("question") == "waiting for the count"
+    assert "not reported" not in _said_to(parent)
+    await wait_until(lambda: _asking_run_over(host, receipt.commission_id), what="the asking run ending")
 
     go.set()
-    # And is done by the report it makes once the task agent is back.
+    # The commission does not stay at a question nobody needs answered: the report takes the
+    # question back, and stands.
     done = await wait_status(host, receipt.commission_id, "done")
-    assert done.result_summary == "there are 3 files"
-    events = [event.type for event in await host.ledger.events(receipt.commission_id)]
-    assert "transition_refused" not in events
+    assert done.result_summary == "there are 3 files" and done.question() is None
+    brought = json.dumps(parent.requests[2])
+    assert "[child task agent agent-1 finished: completed]" in brought
+    # Told, with what was handed back, that it is no answer to what it asked.
+    assert "this is not the answer" in brought and "withdraws your question" in brought
+    events = await host.ledger.events(receipt.commission_id)
+    assert [event.payload["report"] for event in events if event.type == "question_withdrawn"] == ["ready"]
+    assert "transition_refused" not in [event.type for event in events]
+
+
+async def test_what_the_user_answered_meanwhile_is_not_passed_over_by_a_report(hosts, tmp_path):
+    counted, count = _gate()
+    reported, report = _gate()
+    parent = ScriptedLLM([
+        [call("subagent", {"description": "count the photos", "prompt": "Count the photos."}), finish("tool_calls")],
+        _report("Sort them by month or by place?", status="waiting"),
+        # Given a turn by the count. The user answers while that run goes on, and it reports all the same.
+        [report, *_report("sorted 120 photos by place")],
+        # The answer is its next work.
+        _report("sorted 120 photos by month"),
+    ])
+    child = ScriptedLLM([[count, say("120 photos"), finish()]])
+    host = _host(hosts, tmp_path, lambda spec: parent if spec.top_level else child)
+
+    receipt = await _dispatch(host, "sort the photos")
+    await wait_status(host, receipt.commission_id, "waiting_user")
+    await wait_until(lambda: _asking_run_over(host, receipt.commission_id), what="the asking run ending")
+    counted.set()
+    await wait_until(lambda: len(parent.requests) == 3, what="the count giving the session a turn")
+    assert await host.answer(receipt.commission_id, "by month") is True
+    reported.set()
+
+    done = await wait_status(host, receipt.commission_id, "done")
+    # The question was answered: it is not taken back, and what the user said is acted on.
+    assert done.result_summary == "sorted 120 photos by month"
+    assert {"role": "user", "content": "by month"} in parent.requests[3]
+    assert "question_withdrawn" not in [event.type for event in await host.ledger.events(receipt.commission_id)]
 
 
 async def test_a_session_that_waits_for_the_user_with_nothing_at_work_reports_so_as_ever(hosts, tmp_path):
@@ -699,6 +740,9 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
     assert count_tokens(words.RELATED_SESSIONS_NOTICE.format(nonce="0" * 16)) <= 98
     assert count_tokens(texts.MEMBER_CHANGES_NOTHING.format(preset="planner")) <= 85
     assert count_tokens(texts.TASK_AGENT_HANDED_OVER.format(nonce="0" * 16)) <= 115
+    # What is added to a result brought to a session that stands at a question to the user
+    # (only then). Measured: 40.
+    assert count_tokens(words.NOT_THE_USERS_ANSWER) <= 42
     assert settings.RELATED_SESSIONS_SHOWN == 2 and settings.RELATED_SESSIONS_MAX_TOKENS <= 120
 
 

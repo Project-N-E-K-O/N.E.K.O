@@ -4082,6 +4082,7 @@ class TaskAgentManager(
                 found = "".join(session.findings).strip()
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
+        await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
             session, text=text, reason=f"the task agent reported {status}", delivery=event.get("delivery")
         ):
@@ -4096,6 +4097,37 @@ class TaskAgentManager(
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
         )
+
+    async def _takes_its_question_back(self, session: _Session, status: str) -> None:
+        """A session that stands at a question it put to the user reports its commission over: the question is taken back.
+
+        One that waits for an answer is given a turn by what a task
+        agent it started hands back (``_tell_parent``), and may find in
+        that turn that it needs no answer any more: the work is done, or
+        it cannot be. So may one that said it waits when it only waited
+        for its task agents. A commission that waits for the user is not
+        ended by a report as it stands (the ledger refuses it), and
+        would stay at a question nobody needs answered. It is set back
+        to work first, by which the question is gone from its card, and
+        the report is then acted on as any.
+
+        Not where the user answered meanwhile and the answer is kept for
+        the end of this run (``held_answer``) or on its way
+        (``untaken_answer``): what the user said is not passed over. The
+        report is refused as before, and the answer is the session's
+        next work.
+        """
+        if not session.awaiting_prompt or session.held_answer is not None or session.untaken_answer is not None:
+            return
+        commission_id = session.commission_id
+        moved = await self._ledger.transition(
+            commission_id, "working", reason="the task agent went on without the answer", only_from=("waiting_user",)
+        )
+        if not moved.applied:
+            return
+        asked, session.question_id = session.question_id, ""
+        session.awaiting_prompt = False
+        await self._ledger.append_event(commission_id, "question_withdrawn", {"question": asked, "report": status})
 
     async def _run_over(self, commission_id: str) -> None:
         """A commission's run is over: what lasted for the run ends with it.
@@ -5036,6 +5068,10 @@ class TaskAgentManager(
         # the host says whose it is, and frames it so that nothing in it
         # reads as words of the host or of the user.
         nonce = secrets.token_hex(8)
+        # Brought to one that stands at a question it put to the user with a report, it is
+        # told that this is no answer to that: it gets a turn by it all the same.
+        asks = self._sessions.get(parent_id)
+        waits = words.NOT_THE_USERS_ANSWER if asks is not None and asks.awaiting_prompt else ""
         if commission.source == "ask":
             # The answer of a copy of another session: named by that session,
             # and handed on as no word of the user's, whichever way it goes
@@ -5044,7 +5080,8 @@ class TaskAgentManager(
             # resumed answers never lose it under backlog.
             answer_env = _Unsaid(
                 words.frame(
-                    words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce),
+                    words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce)
+                    + waits,
                     await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
                 ),
@@ -5055,7 +5092,8 @@ class TaskAgentManager(
             message: str = answer_env
         else:
             message = words.frame(
-                words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce),
+                words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce)
+                + waits,
                 await _format_child_body(words.CHILD_RESULT_NOTHING),
                 nonce,
             )

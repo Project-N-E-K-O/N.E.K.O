@@ -103,6 +103,14 @@ CHILD_RESULT_FRAME = (
 # What stands inside that frame when it handed back no words.
 CHILD_RESULT_NOTHING = "(it handed back nothing)"
 
+# Added to that frame, and to the one of an answer below, where the session it is brought to
+# stands at a question it put to the user with a report, which nobody answered yet: what comes
+# back gives it a turn all the same, and is no answer to that.
+NOT_THE_USERS_ANSWER = (
+    " The user has not answered what you asked: this is not the answer. If you still need it, "
+    "end your turn without a report; a report that the commission is over withdraws your question."
+)
+
 # The answer to a question one session asked another (``ask_session``), as
 # the asker gets it. Rendered with str.format (name, status, nonce).
 ASK_ANSWER_FRAME = (
