@@ -36,7 +36,8 @@ QUALITY_MODES = ("saver", "balanced", "high", "ultra")
 # theme.json uses it to detect staleness -- looking only at loader_version / css_sha8, a compiler upgrade
 # with an unchanged loader would never recompute the mirror (hit in 0.15.12).
 # 1.6.22: added --nts-mt-drift-x / -h / -shift / --nts-mt-anim-x (compositor-side window drift).
-COMPILE_VERSION = "1.6.22"
+# 1.6.23: added --nts-mt-will-change so static / saver / reduced-motion surfaces avoid pinning a compositor layer.
+COMPILE_VERSION = "1.6.23"
 QUALITY_LABELS = {
     "saver": "省电",
     "balanced": "均衡",
@@ -904,6 +905,7 @@ def apply_quality(target: dict[str, str], quality: str) -> None:
         # (--nts-mt-anim-x) dies with it.
         target["--nts-mt-anim"] = "none"
         target["--nts-mt-anim-x"] = "none"
+        target["--nts-mt-will-change"] = "auto"
         # The glass surface is painted from 7 stacked background layers. Making variables transparent only
         # means "painted but invisible" -- the layers are still composited; saver must really paint fewer
         # layers -- purely decorative gradient layers are set to none, keeping only the base tint and dye
@@ -1098,11 +1100,13 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             # instead of repainting the window. The tiny compact capsule keeps --nts-mt-anim;
             # the big .chat-window consumes --nts-mt-anim-x.
             target["--nts-mt-anim-x"] = f"nts-mt-drift-x {round(dur, 2):g}s {ease} infinite"
+            target["--nts-mt-will-change"] = "transform"
         else:
             target["--nts-mt-anim"] = "none"
             # Geometry vars above still ship (the ::after renders a static dye), only the
             # transform animation stops.
             target["--nts-mt-anim-x"] = "none"
+            target["--nts-mt-will-change"] = "auto"
 
         surf = resolve_section(materials, "surface", dark_mode)
         if surf.get("noise"):
@@ -1125,6 +1129,7 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             # animation, not rely solely on the system-level prefers-reduced-motion.
             target["--nts-mt-anim"] = "none"
             target["--nts-mt-anim-x"] = "none"
+            target["--nts-mt-will-change"] = "auto"
         if anim.get("spotlight"):
             spot_a = float(anim.get("spotIntensity", 0.35)) * 0.5
             # spotSpeed used to be a dead param: it was only written to theme.json and no rule consumed it.

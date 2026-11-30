@@ -1829,6 +1829,7 @@ function undoApply(snapshot) {
   state.cleared = snapshot.cleared;
   markAllRowsValid();
   clearRgbMemory();
+  syncRowValidCacheFromEdited();
   syncAll();
   undoState.applying = false;
   renderChanges();
@@ -1900,18 +1901,20 @@ function initUndoShortcuts() {
 
 function markEdited(key, value) {
   undoPush(key);
+  delete clearedMap()[key];
+  // Changing back to the server's value = unchanged: otherwise the button would still say
+  // "changed" after retyping it, and Apply would write the same value again (version +1,
+  // making users think something broke). Drop the rollback cache too so a later disk change
+  // followed by invalid input cannot resurrect the old server value as a new edit.
+  if (serverValue(key) === value) {
+    delete editedMap()[key];
+    delete rowValidCache()[key];
+    return;
+  }
   // Remember the last edited value that passed validation: invalid input on a non-color
   // row rolls back to it; otherwise Apply would still submit the previous valid value and
   // report success (the user would think the new input took effect).
   rowValidCache()[key] = value;
-  delete clearedMap()[key];
-  // Changing back to the server's value = unchanged: otherwise the button would still say
-  // "changed" after retyping it, and Apply would write the same value again (version +1,
-  // making users think something broke).
-  if (serverValue(key) === value) {
-    delete editedMap()[key];
-    return;
-  }
   editedMap()[key] = value;
 }
 
@@ -1987,6 +1990,16 @@ function rollbackRowToLastValid(key) {
 function markAllRowsValid() { invalidRows = {}; }
 
 function clearRgbMemory() { lastRgbByMode = { light: {}, dark: {} }; }
+
+function clearRowValidCache() { rowValidCacheByMode = { light: {}, dark: {} }; }
+
+/** Rebase the rollback cache to match state.edited so discarded/applied/undone values never come back on blur. */
+function syncRowValidCacheFromEdited() {
+  rowValidCacheByMode = {
+    light: Object.assign({}, state.edited.light || {}),
+    dark: Object.assign({}, state.edited.dark || {})
+  };
+}
 
 /** Remember a row's most recent RGB that carried color (the literal transparent has none, so it is skipped). */
 function rememberRgbValue(key, parsed, raw) {
@@ -4025,6 +4038,7 @@ function revertChange(entry) {
   var cleared = state.cleared[entry.mode] || {};
   delete edited[entry.key];
   delete cleared[entry.key];
+  if (rowValidCacheByMode[entry.mode]) delete rowValidCacheByMode[entry.mode][entry.key];
   state.edited[entry.mode] = edited;
   state.cleared[entry.mode] = cleared;
   syncRow(entry.key);
@@ -4040,6 +4054,7 @@ function revertAllChanges() {
   state.cleared = { light: {}, dark: {} };
   markAllRowsValid();
   clearRgbMemory();
+  clearRowValidCache();
   syncAll();
   renderChanges();
   showNotice('warn', tsT('editor.changes.revertedAllNotice', '已撤销 {{count}} 项未应用的改动（服务器上的配色没动）。', { count: entries.length }));
@@ -4284,6 +4299,7 @@ function dropSubmittedDrafts(snapshot) {
     });
     left += Object.keys(edited).length + Object.keys(cleared).length;
   });
+  syncRowValidCacheFromEdited();
   return left;
 }
 
@@ -4457,6 +4473,7 @@ async function resetTheme() {
     state.cleared = { light: {}, dark: {} };
     markAllRowsValid();
     clearRgbMemory();
+    clearRowValidCache();
     // Wholesale replacement: name / enabled inputs follow the saved values too.
     var reloaded = await reloadPalette({ silent: true, discardEdits: true });
     if (reloaded) {
@@ -4602,6 +4619,7 @@ async function doImport() {
     state.cleared = { light: {}, dark: {} };
     markAllRowsValid();
     clearRgbMemory();
+    clearRowValidCache();
     // Wholesale replacement: name / enabled inputs follow the saved values too.
     var reloaded = await reloadPalette({ silent: true, discardEdits: true });
     var readbackNote = reloaded ? '' :
@@ -5539,6 +5557,7 @@ async function applyLibraryItem(item, button) {
     state.cleared = { light: {}, dark: {} };
     markAllRowsValid();
     clearRgbMemory();
+    clearRowValidCache();
     var reloaded = await reloadPalette({ silent: true, discardEdits: true });
     var label = (result && result.theme && result.theme.name)
       || (result && result.name) || item.name || tsT('library.apply.thisTheme', '该主题');
@@ -6834,6 +6853,9 @@ async function reloadPalette(options) {
         // so clear all invalid markers (including any unaccepted raw text typed in flight).
         markAllRowsValid();
         if (!keptInFlightEdits) clearRgbMemory();
+        // Rebase the validation rollback cache to only the surviving in-flight edits:
+        // discarded drafts must not come back when invalid text is blurred on that row.
+        syncRowValidCacheFromEdited();
         // Always reset the undo stack at the reload boundary even when in-flight edits
         // were preserved: older snapshots still hold drafts the user confirmed discarding.
         resetUndoHistory();
@@ -6842,6 +6864,7 @@ async function reloadPalette(options) {
         state.cleared = { light: {}, dark: {} };
         markAllRowsValid();
         clearRgbMemory();
+        clearRowValidCache();
         resetUndoHistory();
       }
     }
@@ -7918,6 +7941,7 @@ function applyWallpaperPalette(palette, label) {
   if (!changed) return 0;
   markAllRowsValid();
   clearRgbMemory();
+  syncRowValidCacheFromEdited();
   syncAll();
   renderChanges();
   updateUndoButtons();
@@ -8652,6 +8676,8 @@ window.__ntsPanel = window.__ntsPanel || {
   markEdited: markEdited,
   markRowInvalid: markRowInvalid,
   invalidRowCount: invalidRowCount,
+  rollbackRowToLastValid: rollbackRowToLastValid,
+  buildRow: buildRow,
   syncRow: syncRow,
   contrastFixColor: contrastFixColor,
   auditRowsForMode: auditRowsForMode,

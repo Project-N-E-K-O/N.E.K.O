@@ -1846,3 +1846,97 @@ test('reloadPalette with preserveInFlight keeps only post-click edits, resets un
   assert.equal(NekoMaterials.isDirty(), false);
   assert.deepEqual(Object.keys(__ntsPanel.state.edited.light), []);
 });
+
+test('discarding edits via Reload, Undo, or Revert clears rowValidCacheByMode so invalid blur does not resurrect them', async () => {
+  const initialMaterials = makeBaseMaterials(22, {});
+  const harness = createStudioHarness(initialMaterials);
+  mountPanelDomStubs(harness);
+  const { __ntsPanel } = harness.window;
+
+  const fontItem = { key: '--nts-font-size', type: 'length', label: '基准字号', native: '14px' };
+  const radiusItem = { key: '--nts-radius', type: 'length', label: '圆角', native: '12px' };
+  const countNode = harness.createNode('span');
+  const fontRowEl = __ntsPanel.buildRow(fontItem, countNode);
+  const radiusRowEl = __ntsPanel.buildRow(radiusItem, countNode);
+  const fontInput = __ntsPanel.rowsByKey['--nts-font-size'].textInput;
+  const radiusInput = __ntsPanel.rowsByKey['--nts-radius'].textInput;
+  assert.ok(fontRowEl && radiusRowEl && fontInput && radiusInput);
+
+  let diskPalette = {
+    name: 'CacheTest',
+    enabled: true,
+    vars: { '--nts-font-size': '14px', '--nts-radius': '12px' },
+    dark_vars: {},
+    materials: makeBaseMaterials(22, {}),
+    updated_at: '2026-11-30T00:00:00Z',
+  };
+  let resolveGetTheme;
+  harness.setFetchHandler((url) => {
+    if (String(url).endsWith('/run/get_theme')) {
+      return new Promise((resolve) => {
+        resolveGetTheme = () => resolve({
+          ok: true,
+          status: 200,
+          async json() { return { ok: true, result: JSON.parse(JSON.stringify(diskPalette)) }; },
+        });
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, async json() { return { ok: true, result: {} }; } });
+  });
+
+  __ntsPanel.state.palette = JSON.parse(JSON.stringify(diskPalette));
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.state.cleared = { light: {}, dark: {} };
+  __ntsPanel.state.mode = 'light';
+  __ntsPanel.syncAll();
+
+  // Case 1 (preserveInFlight Reload): edit --nts-font-size to 24px, click Reload to discard it,
+  // edit --nts-radius to 20px in flight, then blur invalid text on BOTH rows.
+  // Discarded --nts-font-size must roll back to disk 14px (absent from state.edited);
+  // retained in-flight --nts-radius must roll back to its retained 20px.
+  fontInput.value = '24px';
+  fontInput.dispatchEvent({ type: 'change' });
+  assert.equal(__ntsPanel.state.edited.light['--nts-font-size'], '24px');
+
+  const p1 = __ntsPanel.reloadPalette({ discardEdits: true, preserveInFlight: true });
+  radiusInput.value = '20px';
+  radiusInput.dispatchEvent({ type: 'change' });
+  resolveGetTheme();
+  await p1;
+
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-font-size'), false);
+  assert.equal(__ntsPanel.state.edited.light['--nts-radius'], '20px');
+
+  fontInput.value = 'not-a-length';
+  fontInput.dispatchEvent({ type: 'change' });
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-font-size'), false);
+  assert.equal(fontInput.value, '14px');
+  assert.equal(__ntsPanel.invalidRowCount(), 0);
+
+  radiusInput.value = 'bad-radius';
+  radiusInput.dispatchEvent({ type: 'change' });
+  assert.equal(__ntsPanel.state.edited.light['--nts-radius'], '20px');
+  assert.equal(radiusInput.value, '20px');
+
+  // Case 2 (wholesale Reload discard): discard --nts-radius too; invalid blur must not resurrect 20px.
+  const p2 = __ntsPanel.reloadPalette({ silent: true, discardEdits: true });
+  resolveGetTheme();
+  await p2;
+
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-radius'), false);
+  radiusInput.value = 'bad-radius-2';
+  radiusInput.dispatchEvent({ type: 'change' });
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-radius'), false);
+  assert.equal(radiusInput.value, '12px');
+
+  // Case 3 (Undo): edit --nts-font-size to 28px, undo back to clean, then invalid blur stays clean.
+  fontInput.value = '28px';
+  fontInput.dispatchEvent({ type: 'change' });
+  assert.equal(__ntsPanel.state.edited.light['--nts-font-size'], '28px');
+  __ntsPanel.undoStep();
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-font-size'), false);
+  fontInput.value = 'bad-after-undo';
+  fontInput.dispatchEvent({ type: 'change' });
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-font-size'), false);
+  assert.equal(fontInput.value, '14px');
+});

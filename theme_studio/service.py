@@ -3114,11 +3114,11 @@ class ThemeStudioService(NekoPluginBase):
                     )
                     continue
                 if not self._theme_exists(value):
-                    # drop_missing=False is only for "writing back runtime stamps" (_update_schedule_stamp):
-                    # that read only fetches a baseline; if it dropped stale zones along the way and wrote the whole
-                    # file back, the config would be silently wiped without the user doing anything -- tick could
-                    # then only debounce via the missing branch and the config would be lost for good. So this path
-                    # must keep user values as-is.
+                    # drop_missing=False is used when writing back runtime stamps (_update_schedule_stamp)
+                    # and when selecting the active slot (_schedule_tick): stamp write-back must not wipe
+                    # user config, and _schedule_tick must see deleted weekend references so it enters the
+                    # missing-theme branch instead of treating the weekend table as empty and falling back
+                    # to weekdays.
                     if not drop_missing and not strict:
                         target[zone] = value
                         continue
@@ -3193,7 +3193,8 @@ class ThemeStudioService(NekoPluginBase):
         schedule, errors = self._normalize_schedule(
             raw, strict=False, dropped=dropped, drop_missing=drop_missing
         )
-        self._schedule_stale = dropped
+        if drop_missing:
+            self._schedule_stale = dropped
         # Debounce: the background thread reads this file every 30 seconds, and stale zones are not rewritten by a
         # "read", so the same set of errors keeps being read. This used to log a warning every 30 seconds (2880 a
         # day), drowning useful logs when something really went wrong. Log each set of errors once; once the errors
@@ -3278,7 +3279,9 @@ class ThemeStudioService(NekoPluginBase):
         the contract surface doubles).
         """
         try:
-            schedule = self._read_schedule()
+            # Keep missing library IDs so _schedule_zone_map() does not mistake a weekend table whose
+            # only configured theme was deleted for an empty table and silently fall back to weekdays.
+            schedule = self._read_schedule(drop_missing=False)
         except Exception as exc:  # noqa: BLE001
             return {"action": "error", "error": _msg("theme.schedule.readFailed", error=exc)}
         if not schedule.get("enabled"):
@@ -3333,7 +3336,7 @@ class ThemeStudioService(NekoPluginBase):
             # apply/stamp with a concurrent tick (e.g. save_schedule's forced one),
             # which could leave the stamp naming a theme the window does not show.
             with _WRITE_LOCK:
-                fresh = self._read_schedule()
+                fresh = self._read_schedule(drop_missing=False)
                 if not fresh.get("enabled"):
                     return {"action": "disabled"}
                 fresh_theme = str(self._schedule_zone_map(fresh, day_kind).get(zone) or "")

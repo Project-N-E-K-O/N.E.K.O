@@ -196,7 +196,12 @@
   //          laptop GPUs); the dye moved to a ::after layer animated with a compositor-only
   //          transform (nts-mt-drift-x, vars --nts-mt-drift-x/-h/-shift/--nts-mt-anim-x).
   //          The 54px compact capsule keeps the old background-position mechanism.
-  var SCRIPT_VERSION = '1.6.57';
+  //   1.6.58 Drive capsule/fallback drift via @property (--nts-mt-drift-pos / -rim) so
+  //          layered background-position !important no longer blocks nts-mt-drift; give
+  //          non-compact .chat-window explicit position:relative + isolation:isolate,
+  //          guard .chat-window.chat-surface-mode-compact::after, and gate ::after
+  //          will-change via --nts-mt-will-change.
+  var SCRIPT_VERSION = '1.6.58';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -1499,12 +1504,16 @@
   // !important. Only the --nts-mt-* custom properties here are normal declarations;
   // no other layer defines them, so layer order does not affect them.
   var MATERIAL_CSS = [
+    '/* Typed custom properties so @keyframes nts-mt-drift animates capsule/fallback drift',
+    '   without dropping !important on background-position inside @layer nts-theme.materials. */',
+    '@property --nts-mt-drift-pos { syntax: "<percentage>"; inherits: false; initial-value: 0%; }',
+    '@property --nts-mt-drift-rim { syntax: "<percentage>"; inherits: false; initial-value: 0%; }',
     '@layer nts-theme.materials {',
     '/* ===== Advanced material layer (contract 0.4.0) =====',
     '   Every rule is gated on :root[data-nts-mt]: without that attribute nothing matches and the app keeps its original look.',
-    '   Only writes background / border / box-shadow / backdrop-filter / border-radius / animation,',
-    '   never color / display / position / width / height / overflow / z-index / transform,',
-    '   so text readability, layout and hit areas are unaffected by materials. */',
+    '   Only writes background / border / box-shadow / backdrop-filter / border-radius / animation',
+    '   (plus position:relative / isolation:isolate on non-compact .chat-window to anchor its',
+    '   compositor-only ::after dye layer), so text readability, layout and hit areas stay intact. */',
     ':root[data-nts-mt] { --nts-mt-mx: 50%; --nts-mt-my: 50%; --nts-mt-light-angle: 162deg; }',
     '',
     '/* ---- Per-component variable binding (component-specific value first, falls back to global) ---- */',
@@ -1627,7 +1636,7 @@
     '  background-size: auto, auto, auto, auto, auto, auto, var(--nts-mt-ambient-size) var(--nts-mt-ambient-size),',
     '    var(--nts-mt-refract-size) var(--nts-mt-refract-size), var(--nts-mt-drift-size) !important;',
     '  background-repeat: no-repeat !important;',
-    '  background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50% !important;',
+    '  background-position: 0 0, 0 0, var(--nts-mt-drift-rim, 0%) var(--nts-mt-drift-rim, 0%), 0 0, center, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;',
     '  border-style: solid !important;',
     '  border-color: var(--nts-mt-border) !important;',
     '  border-width: var(--nts-mt-bw-c) !important;',
@@ -1770,13 +1779,14 @@
     '}',
     '',
     '/* ---- Motion: slow dye drift + ambient reflection sweep (none when --nts-mt-anim is off) ----',
-    '   Two mechanisms: the 54px compact capsule keeps the background-position keyframes below (its',
-    '   repaint area is ~20k px, negligible), while the big .chat-window moves its dye layer with a',
-    '   compositor-only transform (see the ::after rule after the keyframes). ---- */',
+    '   Two mechanisms: the 54px compact capsule animates typed custom properties (--nts-mt-drift-pos',
+    '   / --nts-mt-drift-rim) consumed by background-position !important (its repaint area is ~20k px,',
+    '   negligible, and keeping !important preserves layer precedence over unlayered host background',
+    '   shorthands), while the big .chat-window moves its dye layer with a compositor-only transform',
+    '   (see the ::after rule after the keyframes). ---- */',
     '@keyframes nts-mt-drift {',
-    '  0%   { background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50%; }',
-    '  50%  { background-position: 0 0, 0 0, 3% 3%, 0 0, center, 0 0, 0 0, 0 0, 100% 50%; }',
-    '  100% { background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50%; }',
+    '  0%, 100% { --nts-mt-drift-pos: 0%; --nts-mt-drift-rim: 0%; }',
+    '  50%      { --nts-mt-drift-pos: 100%; --nts-mt-drift-rim: 3%; }',
     '}',
     ':root[data-nts-mt] .compact-chat-surface-frame {',
     '  animation: var(--nts-mt-anim) !important;',
@@ -1791,9 +1801,16 @@
     '   Geometry: the overlay is drift-x% wide and drift-h% tall (the two parts of',
     '   --nts-mt-drift-size); a translateX of --nts-mt-drift-shift percent of the overlay width',
     '   at the 50% keyframe lands exactly on the old background-position 0% 50% -> 100% 50% travel.',
-    '   z-index -1 is safe because the material blur rule gives .chat-window a backdrop-filter,',
-    '   i.e. its own stacking context and containing block, and the window clips the oversized',
-    '   overlay with its overflow and border-radius. ---- */',
+    '   Stacking note: z-index -1 inside .chat-window paints above .chat-window\'s own 8 static',
+    '   background layers and below its DOM children (so high-opacity dye blends over the element',
+    '   layers rather than beneath them). Non-compact .chat-window sets position:relative and',
+    '   isolation:isolate explicitly so the overlay always has a local containing block and',
+    '   stacking context even if backdrop-filter is absent, and will-change follows',
+    '   --nts-mt-will-change (auto when static / saver / reduced motion). ---- */',
+    ':root[data-nts-mt]:root:root:root:root:root body .chat-window:not(.chat-surface-mode-compact) {',
+    '  position: relative !important;',
+    '  isolation: isolate !important;',
+    '}',
     ':root[data-nts-mt]:root:root:root:root:root body .chat-window::after {',
     '  content: "" !important;',
     '  position: absolute !important;',
@@ -1809,7 +1826,7 @@
     '  background-size: 100% var(--nts-mt-drift-h, 130%) !important;',
     '  background-position: 50% 50% !important;',
     '  animation: var(--nts-mt-anim-x, none) !important;',
-    '  will-change: transform !important;',
+    '  will-change: var(--nts-mt-will-change, auto) !important;',
     '}',
     '@keyframes nts-mt-drift-x {',
     '  0%, 100% { transform: translateX(0); }',
@@ -1885,14 +1902,13 @@
     // inherits the main rule's 9 values, the noise gets ambient-size (stretched into
     // blotches) and the dye loses drift-size (stops drifting).
     '    background-size: auto, auto, auto, auto, auto, auto, auto, var(--nts-mt-drift-size) !important;',
-    '    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0% 50% !important;',
+    '    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;',
     '  }',
-    // Without backdrop-filter the window is no longer a containing block for the
-    // absolute ::after, so the drift overlay would anchor to the wrong ancestor.
-    // No blur means no glass anyway; the dye simply does not show in this fallback.
+    // No blur means no glass anyway; suppress the window-level ::after overlay in this fallback.
     '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after {',
     '    content: none !important;',
     '    animation: none !important;',
+    '    will-change: auto !important;',
     '  }',
     '}',
     '',
@@ -1909,7 +1925,7 @@
     // The ::after drift rule above carries 5 extra :root, so the low-specificity
     // heads in this block cannot beat it; mirror its head here (same specificity,
     // later in source order wins).
-    '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after { animation: none !important; }',
+    '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after { animation: none !important; will-change: auto !important; }',
     '}',
     '',
     '/* ---- Compact chat (/chat floating capsule): outer wrappers stay transparent ----',
@@ -1932,12 +1948,14 @@
     // touching it here kills the transition.
     '}',
     // Compact mode kills the window-level ::after drift layer with it: the outer window is
-    // transparent here, a leftover overlay would show a stray dye band. Scope is deliberately
-    // body-class-agnostic (any host page that runs the compact shell), and the id beats the
-    // 6 x :root head of the ::after rule.
-    ':root[data-nts-mt]:root:root:root:root:root:root body #react-chat-window-shell[data-chat-surface-mode="compact"] .chat-window::after {',
+    // transparent here, a leftover overlay would show a stray dye band. Cover both the web
+    // shell attribute and standalone .chat-window.chat-surface-mode-compact hosts; both heads
+    // beat the 6 x :root head of the ::after rule.
+    ':root[data-nts-mt]:root:root:root:root:root:root body #react-chat-window-shell[data-chat-surface-mode="compact"] .chat-window::after,',
+    ':root[data-nts-mt]:root:root:root:root:root:root body .chat-window.chat-surface-mode-compact::after {',
     '  content: none !important;',
     '  animation: none !important;',
+    '  will-change: auto !important;',
     '}',
     '',
     // Host overrides that the layered material rules would otherwise outrank

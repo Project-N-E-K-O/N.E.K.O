@@ -1041,3 +1041,114 @@ def test_apply_theme_omitting_enabled_preserves_disk_enabled_state(studio):
     assert after["enabled"] is False
     assert after["name"] == "RenamedWhileDisabled"
     assert after["vars"]["--nts-accent"] == "#123456"
+
+
+@pytest.mark.unit
+def test_weekend_schedule_keeps_missing_theme_instead_of_falling_back_to_weekday(tmp_path):
+    """Deleting the sole weekend theme keeps current palette via missing branch; empty weekend falls back."""
+    import asyncio
+    from datetime import datetime
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "data")
+    studio._ensure_dirs()
+
+    # Seed current theme.json with a recognizable palette so we can verify it stays untouched.
+    initial_theme = {
+        "schema": 1,
+        "name": "KeepCurrent",
+        "enabled": True,
+        "vars": {"--nts-accent": "#224466"},
+        "dark_vars": {},
+    }
+    (studio.data_dir / "theme.json").write_text(json.dumps(initial_theme), encoding="utf-8")
+
+    # Weekdays all use built-in amber-dusk; weekend only configures day -> a deleted custom theme.
+    schedule_path = studio.data_dir / "schedule.json"
+    schedule_path.write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "enabled": True,
+                "zones": {
+                    "morning": "amber-dusk",
+                    "day": "amber-dusk",
+                    "evening": "amber-dusk",
+                    "night": "amber-dusk",
+                },
+                "weekend_zones": {
+                    "morning": "",
+                    "day": "deleted-weekend-theme",
+                    "evening": "",
+                    "night": "",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Saturday 13:00 (weekend, day zone).
+    studio._now = lambda: datetime(2026, 11, 28, 13, 0)
+
+    res = studio._schedule_tick()
+    assert res == {
+        "action": "missing",
+        "zone": "day",
+        "day_kind": "weekend",
+        "theme_id": "deleted-weekend-theme",
+    }
+    after_missing = json.loads((studio.data_dir / "theme.json").read_text(encoding="utf-8"))
+    assert after_missing["name"] == "KeepCurrent"
+    assert after_missing["vars"]["--nts-accent"] == "#224466"
+
+    # get_schedule() still exposes the deleted weekend entry in stale after _schedule_tick().
+    got = asyncio.run(studio.get_schedule())
+    assert got.ok
+    assert any(
+        item["day_kind"] == "weekend" and item["zone"] == "day" and item["theme_id"] == "deleted-weekend-theme"
+        for item in got.value["stale"]
+    )
+
+    # Locked recheck also preserves missing weekend references: if the schedule changes on disk
+    # between unlocked read and locked recheck to a deleted weekend theme, tick returns superseded
+    # instead of falling back to weekday and applying amber-dusk.
+    real_read = studio._read_schedule
+    calls = {"count": 0}
+
+    def read_with_concurrent_weekend_delete(**kwargs):
+        calls["count"] += 1
+        data = real_read(**kwargs)
+        if calls["count"] == 1:
+            # First (unlocked) read saw an empty weekend table -> selected weekday amber-dusk.
+            data = dict(data, weekend_zones={z: "" for z in ts_service.SCHEDULE_ZONES})
+        return data
+
+    studio._read_schedule = read_with_concurrent_weekend_delete
+    try:
+        superseded = studio._schedule_tick(force=True)
+    finally:
+        studio._read_schedule = real_read
+    assert superseded == {"action": "superseded", "zone": "day", "day_kind": "weekend"}
+    after_superseded = json.loads((studio.data_dir / "theme.json").read_text(encoding="utf-8"))
+    assert after_superseded["name"] == "KeepCurrent"
+
+    # When the weekend table is genuinely empty, Saturday falls back to the weekday theme.
+    schedule_path.write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "enabled": True,
+                "zones": {
+                    "morning": "amber-dusk",
+                    "day": "amber-dusk",
+                    "evening": "amber-dusk",
+                    "night": "amber-dusk",
+                },
+                "weekend_zones": {z: "" for z in ts_service.SCHEDULE_ZONES},
+            }
+        ),
+        encoding="utf-8",
+    )
+    fallback = studio._schedule_tick()
+    assert fallback["action"] == "applied"
+    assert fallback["day_kind"] == "weekend"
+    assert fallback["theme_id"] == "amber-dusk"
+
