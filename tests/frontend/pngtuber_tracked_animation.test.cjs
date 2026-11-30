@@ -3565,6 +3565,31 @@ for(const kind of ['click','drag'])for(const phase of ['preparing','queued','ret
  await flushReviewed();m.reviewedPlaybackTick(start+body.data.duration_ms+2);await flushReviewed();
  assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m.pendingEmotion,null);
 });
+for(const kind of ['click','drag'])for(const playback of ['once','loop'])for(const commit of ['before-stop','before-cleanup','after-cleanup'])test(`review nineteen: committed transient keeps deferred emotion (${kind}, ${playback}, ${commit})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ const index=kind==='click'?3:5;m.layeredMetadata.state_catalog[index].name=kind;m.layeredMetadata.tracked_animations[index].playback=playback;m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setSpeaking(true);await flushReviewed();m.setEmotion('happy',{durationMs:0});const pending=m.pendingEmotion,prepare=m.prepareReviewedEntry;
+ let finish;m.prepareReviewedEntry=i=>i===index?new Promise(resolve=>finish=resolve):prepare.call(m,i);
+ f.advance(200);m.setLayeredTransientSlot(kind);
+ if(commit==='before-stop'){finish([{image:{}}]);await flushReviewed();}
+ m.setSpeaking(false);
+ if(commit==='before-cleanup'){finish([{image:{}}]);await flushReviewed();}
+ f.advance(400);await flushReviewed();
+ if(commit==='after-cleanup'){finish([{image:{}}]);await flushReviewed();}
+ const body=m._trackedPlayback,start=m.layeredAnimationStart;assert.equal(m.layeredStateIndex,index);assert.equal(body.reviewedSlot.kind,kind);
+ assert.equal(m.pendingEmotion,pending);assert.equal(m.flushPendingEmotion(),false);assert.equal(m.layeredAnimationStart,start);
+ const end=start+body.data.duration_ms+1;f.advance(end);body.lastIndex=body.data.frames.length-1;
+ if(kind==='click')m.reviewedPlaybackTick(end);else m.clearLayeredTransientSlot(kind);
+ await flushReviewed();m.reviewedPlaybackTick(start+body.data.duration_ms+2);await flushReviewed();
+ assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m.pendingEmotion,null);
+});
+test('review nineteen: stale playback slot does not block deferred emotion',async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.state_catalog[3].name='click';
+ m.layeredMetadata.tracked_animations[3].playback=m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setSpeaking(true);await flushReviewed();m.setEmotion('happy',{durationMs:0});m.setLayeredTransientSlot('click');await flushReviewed();
+ assert.equal(m._trackedPlayback.reviewedSlot.kind,'click');m.layeredTransientSlots=[];m.setSpeaking(false);f.advance(400);await flushReviewed();
+ assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m.pendingEmotion,null);
+});
 for(const playback of ['once','loop'])test(`synchronous speech review: state-event speech owns the committed ${playback} until voice ends`,async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=playback;
  f.window.dispatchEvent=event=>{if(event.type==='pngtuber-layered-state-changed'&&event.detail.stateIndex===4&&!m.isSpeaking)m.setSpeaking(true);};

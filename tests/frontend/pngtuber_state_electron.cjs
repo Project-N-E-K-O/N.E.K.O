@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 97 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 109 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -353,9 +353,29 @@ app.whenReady().then(async () => {
             if(duration&&!late&&!expiredAtRelease){clock.set(deadline+1);m.reviewedPlaybackTick(clock.now());await wait(()=>m.layeredStateIndex===0&&!m.hasPendingReviewedAction());}
             results.push({apiHomePolicyAudit:{shared,playback,duration,late},returnPolicyPreserved:true});m.dispose();
         });
+        for(const kind of ['click','drag'])for(const playback of ['once','loop'])for(const commit of ['before-stop','before-cleanup','after-cleanup'])await withPlaybackClock(async clock=>{
+            m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.state_catalog.find(row=>row.state_index===${b}).name=kind;
+            m.layeredMetadata.tracked_animations[${b}].playback=playback;m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking}&&!m.hasPendingReviewedAction());
+            m.setEmotion('happy',{durationMs:0});const pending=m.pendingEmotion,prepare=m.prepareReviewedEntry.bind(m);let finish;
+            m.prepareReviewedEntry=index=>index===${b}?new Promise(resolve=>finish=async()=>resolve(await prepare(index))):prepare(index);
+            m.setLayeredTransientSlot(kind);
+            if(commit==='before-stop'){await finish();await wait(()=>m.layeredStateIndex===${b}&&!m.hasPendingReviewedAction());}
+            m.setSpeaking(false);
+            if(commit==='before-cleanup'){await finish();await wait(()=>m.layeredStateIndex===${b}&&!m.hasPendingReviewedAction());}
+            await wait(()=>!m.returnIdleTimer);
+            if(commit==='after-cleanup'){await finish();await wait(()=>m.layeredStateIndex===${b}&&!m.hasPendingReviewedAction());}
+            const body=m._trackedPlayback,start=m.layeredAnimationStart,last=body.data.frames.length-1;
+            check(body.reviewedSlot?.kind===kind&&m.pendingEmotion===pending,'voice cleanup replaced a committed transient');
+            check(m.flushPendingEmotion()===false&&m._trackedPlayback===body&&m.layeredAnimationStart===start,'explicit flush stole an owned transient');
+            clock.set(start+body.data.duration_ms-0.001);m.drawLayeredState('idle',clock.now());await wait(()=>body.cache.has(last));m.drawLayeredState('idle',clock.now());clock.set(start+body.data.duration_ms+1);
+            if(kind==='click')m.reviewedPlaybackTick(clock.now());else m.clearLayeredTransientSlot(kind);
+            await wait(()=>!m.hasPendingReviewedAction());clock.set(clock.now()+1);m.reviewedPlaybackTick(clock.now());
+            await wait(()=>m.currentEmotion==='happy'&&m.layeredStateIndex===${a}&&!m.hasPendingReviewedAction());
+            results.push({committedTransientAudit:{kind,playback,commit},emotionResumedAfterRelease:true});m.dispose();
+        });
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 97);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 109);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

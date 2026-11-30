@@ -5491,6 +5491,7 @@
             const pending = this.pendingEmotion;
             if (!pending) return false;
             if (pending.metadata === this.layeredMetadata && (this._renderingPaused || this._reviewedHidden || this.isSpeaking)) return false;
+            if (this.hasReviewedActions() && this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) return false;
             // An accepted independent action owns the handoff until commit or terminal failure.
             // Transient entries also retain priority; flushing on commit would replace an owned loop slot.
             const request = this.hasReviewedActions() ? this.reviewedPendingRequest() : null;
