@@ -30,6 +30,7 @@
     let externalAvatarModelType = '';
     let externalAvatarPreview = null;
     let committedBroadcastAvatarScope = null;
+    let restoredOwnerBroadcastScope = null;
     let followerCommittedModel = null;
     // 新手教程期间的临时头像覆盖：只驻留内存，不写入用户角色头像缓存。
     let tutorialAvatarOverrideDataUrl = '';
@@ -1947,12 +1948,19 @@
         return mod.getModelAvatarDataUrl();
     };
 
+    function isCurrentBroadcastAvatarModel(scope) {
+        return !!scope && scope.name === window.lanlan_config?.lanlan_name &&
+            scope.modelKey === getCurrentModelCacheKey();
+    }
+
     function getCommittedBroadcastAvatarScope() {
         const scope = committedBroadcastAvatarScope;
-        const config = window.lanlan_config;
-        if (!scope || scope.name !== config?.lanlan_name || scope.revision !== config.switch_revision ||
-            scope.modelKey !== getCurrentModelCacheKey()) return null;
-        return scope;
+        if (!isCurrentBroadcastAvatarModel(scope)) return null;
+        const pageRevision = window.lanlan_config.switch_revision;
+        if (scope.revision === pageRevision) return scope;
+        const restored = restoredOwnerBroadcastScope;
+        return restored?.scope === scope && restored.pageRevision === pageRevision &&
+            restored.attempt === S._switchAttemptCounter ? scope : null;
     }
 
     function isCommittedBroadcastAvatarScope(scope) {
@@ -2091,6 +2099,7 @@
         const scope = { name, revision, modelKey };
         if (isCommittedBroadcastAvatarScope(scope)) return;
         committedBroadcastAvatarScope = scope;
+        restoredOwnerBroadcastScope = null;
         window.dispatchEvent(new CustomEvent('neko:avatar-scope-committed', { detail: { ...scope } }));
     };
 
@@ -2122,6 +2131,17 @@
         const lookup = refresh();
         // A response discarded just before the rollback can still be in its final microtask.
         return pending ? lookup.then(() => { if (isRestoredModel() && !model.key) return refresh(); }) : lookup;
+    };
+
+    mod.resumeRestoredOwnerAvatar = function () {
+        const scope = committedBroadcastAvatarScope;
+        if (isCardDropIdentityFollowerWindow() || !isCurrentBroadcastAvatarModel(scope)) return;
+        // Pet keeps its latest observed page revision even when the prior model is restored.
+        // Permit only the last committed model and only until another attempt or revision takes over.
+        restoredOwnerBroadcastScope = {
+            scope, pageRevision: window.lanlan_config.switch_revision, attempt: S._switchAttemptCounter
+        };
+        window.dispatchEvent(new CustomEvent('neko:avatar-scope-restored', { detail: { ...scope } }));
     };
 
     mod.getScopedOwnerPreview = function (scope) {

@@ -522,6 +522,7 @@
             }
             window.appChatAvatarState?.rollbackCharacterSwitch(myAttemptId);
             if (isChatFollower) window.appChatAvatar?.resumeRestoredFollowerAvatar?.();
+            else window.appChatAvatar?.resumeRestoredOwnerAvatar?.();
         };
         // 给延迟 UI 回调用的角色归属守护：handleCatgirlSwitch 完成后挂着的 setTimeout
         // (line 964/1187/1357 那些 300ms ensure-visible 回调）触发时如果用户已切到别的角色，

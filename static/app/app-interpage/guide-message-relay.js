@@ -60,7 +60,10 @@
     });
 
     window.addEventListener('neko:avatar-scope-restored', function (event) {
-        if (I.isStandaloneChatPage() && event.detail?.name) requestScopedOwnerAvatar(event.detail);
+        const scope = event.detail;
+        if (!scope?.name) return;
+        if (I.isStandaloneChatPage()) requestScopedOwnerAvatar(scope);
+        else postScopedOwnerAvatar(scope);
     });
 
     try {

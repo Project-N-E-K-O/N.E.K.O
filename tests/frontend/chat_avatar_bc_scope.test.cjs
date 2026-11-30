@@ -1704,3 +1704,101 @@ for (const route of ['/chat', '/chat_full']) {
         });
     }
 }
+
+for (const route of ['/chat', '/chat_full']) {
+    for (const order of ['Pet first', 'chat first', 'Pet watchdog']) {
+        test(route + ' gets a late Pet portrait after both windows roll back: ' + order, async () => {
+            windows.length = 0; queue.length = 0;
+            const ownerRoster = hold(), followerRoster = hold();
+            const rejected = async gate => { await gate.promise; throw new Error('C roster failed'); };
+            const owner = fixture('/', 'live2d', {beforeFirstCharacterRead: () => rejected(ownerRoster)});
+            const follower = fixture(route, 'live2d', {
+                onCharacterRead: read => read === 2 && rejected(followerRoster),
+            });
+
+            await switchFollower(follower, 'B', 'A', 11);
+            const scope = {name: 'B', revision: 11, modelKey: follower.modelKey};
+            await flush(); // The first request reached Pet before it committed B.
+            ownerCompletes(owner, 'B', 11, 'live2d');
+            assert.deepEqual({...queue.find(m => m.action === 'avatar_updated').avatar_scope}, scope);
+            assert.equal(follower.dataUrl(), '');
+
+            await queueSwitch(owner, 'C', 'B', 12);
+            await queueSwitch(follower, 'C', 'B', 12);
+            await settleSwitch();
+            await flush(); // Deliver the real Pet packet after C has advanced both page revisions.
+            assert.equal(follower.dataUrl(), '');
+            assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope), null,
+                'Pet must not answer B while still attempting C');
+
+            if (order === 'chat first') {
+                followerRoster.release();
+                await settleSwitch();
+                assert.deepEqual(scopedRequests(route, 'B').map(m => ({...m.avatar_scope})), [scope]);
+                await flush();
+                assert.equal(follower.dataUrl(), '', 'the first retry may arrive while Pet is still attempting C');
+            }
+            if (order === 'Pet watchdog') owner.runWatchdog();
+            else ownerRoster.release();
+            await settleSwitch();
+            await flush();
+            if (order !== 'chat first') {
+                assert.equal(follower.dataUrl(), '', 'chat cannot show B until its own rollback');
+                followerRoster.release();
+                await settleSwitch();
+                await flush();
+            }
+            ownerRoster.release(); // old completion after the watchdog may not publish again
+            await settleSwitch();
+            await flush();
+
+            assert.equal(owner.window.lanlan_config.lanlan_name, 'B');
+            assert.equal(owner.window.lanlan_config.switch_revision, 12, 'do not alter the Pet page revision');
+            assert.equal(follower.window.lanlan_config.switch_revision, 11);
+            assert.equal(owner.window.appState._latestCatgirlSwitchRevision, 12);
+            assert.equal(follower.window.appState._latestCatgirlSwitchRevision, 12);
+            assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope)?.dataUrl, portraitA);
+            assert.equal(follower.dataUrl(), portraitA, 'a matching Pet portrait recovers in either rollback order');
+            assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview({...scope, revision: 12}), null);
+            assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview({...scope, modelKey: 'live2d:/other'}), null);
+            assert.deepEqual(owner.commits, [], 'failed C never committed');
+            assert.deepEqual(follower.commits, ['B']);
+            assert.deepEqual(follower.pageConfigReads, ['B']);
+            assert.deepEqual(follower.writes, []);
+            assert.equal(owner.store.has('neko_avatar:B'), false);
+        });
+    }
+}
+
+test('restored Pet scope expires at the start of a retry even if the page stamp stays the same', async () => {
+    windows.length = 0; queue.length = 0;
+    const retryRoster = hold();
+    const owner = fixture('/', 'live2d', {
+        onCharacterRead: async read => {
+            if (read === 2) await retryRoster.promise;
+            throw new Error('C roster failed');
+        },
+    });
+    ownerCompletes(owner, 'B', 11, 'live2d');
+    const scope = {name: 'B', revision: 11, modelKey: owner.modelKey};
+    await queueSwitch(owner, 'C', 'B', 12);
+    await settleSwitch();
+    assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope)?.dataUrl, portraitA);
+    const originalAttempt = owner.window.appState._switchAttemptCounter;
+
+    await queueSwitch(owner, 'C', 'B', 12);
+    await settleSwitch();
+    assert.equal(owner.window.appState._switchAttemptCounter, originalAttempt + 1);
+    assert.equal(owner.window.lanlan_config.lanlan_name, 'B');
+    assert.equal(owner.window.lanlan_config.switch_revision, 12);
+    assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope), null,
+        'the restored B scope must not remain permitted in the next attempt');
+    retryRoster.release();
+    await settleSwitch();
+    assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope)?.dataUrl, portraitA);
+
+    await queueSwitch(owner, 'B', 'B', 13);
+    await settleSwitch();
+    assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview(scope), null);
+    assert.equal(owner.window.appChatAvatar.getScopedOwnerPreview({...scope, revision: 13})?.dataUrl, portraitA);
+});
