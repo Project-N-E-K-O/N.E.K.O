@@ -1235,6 +1235,8 @@ def _strip_approval_words(clause: str) -> str:
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_APPROVAL_PHRASES,
         PERMISSION_CONSTRAINT_PREFIXES,
+        PERMISSION_OPTION_NAMES,
+        PERMISSION_SCOPE_ONLY_PHRASES,
         PERMISSION_TRAILING_PARTICLES,
     )
 
@@ -1243,12 +1245,23 @@ def _strip_approval_words(clause: str) -> str:
         key=lambda item: (-len(item), item),
     )
     phrase_set = frozenset(phrases)
+    option_allow_labels = {
+        label.casefold()
+        for names in PERMISSION_OPTION_NAMES.values()
+        for key, label in names.items()
+        if key != "deny"
+    }
+    whole_clause_set = (
+        phrase_set
+        | option_allow_labels
+        | frozenset(phrase.casefold() for values in PERMISSION_SCOPE_ONLY_PHRASES.values() for phrase in values)
+    )
     current = clause.strip(_PERMISSION_EDGE_PUNCT)
     while current:
         lowered, starts, ends = _casefold_with_map(current)
-        if lowered in phrase_set:
+        if lowered in whole_clause_set:
             return ""
-        if _is_cjk_text(current) and lowered.rstrip(PERMISSION_TRAILING_PARTICLES) in phrase_set:
+        if _is_cjk_text(current) and lowered.rstrip(PERMISSION_TRAILING_PARTICLES) in whole_clause_set:
             return ""
         changed = False
         for phrase in phrases:
@@ -1292,6 +1305,7 @@ def _strip_denial_words(clause: str) -> str:
     """
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_DENIAL_PHRASES,
+        PERMISSION_OPTION_NAMES,
         PERMISSION_TRAILING_PARTICLES,
     )
 
@@ -1300,6 +1314,8 @@ def _strip_denial_words(clause: str) -> str:
         return ""
     denial_set = frozenset(
         phrase.casefold() for values in PERMISSION_DENIAL_PHRASES.values() for phrase in values
+    ) | frozenset(
+        names["deny"].casefold() for names in PERMISSION_OPTION_NAMES.values() if "deny" in names
     )
     lowered = current.casefold()
     if lowered in denial_set:

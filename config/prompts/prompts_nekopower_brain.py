@@ -804,6 +804,21 @@ PERMISSION_APPROVAL_PHRASES = {
     ),
 }
 
+# Bare permission-scope words and UI choice labels across the 8 supported
+# languages (e.g. "always", "once", "session", "yes, always"). Matched
+# whole-clause only so substantive clauses starting with these words (e.g.
+# "always back up first", "session logs only") keep their full text.
+PERMISSION_SCOPE_ONLY_PHRASES = {
+    'zh': ("仅这一次", "只这一次", "仅本次", "仅此次", "只这次", "这一次", "这次", "本次", "仅本会话", "本会话", "始终", "总是", "一直", "永远"),
+    'zh-TW': ("僅這一次", "只這一次", "僅本次", "僅此次", "只這次", "這一次", "這次", "本次", "僅本會話", "本會話", "始終", "總是", "一直", "永遠"),
+    'en': ("just this once", "only this once", "this once", "just once", "only once", "only for this session", "for this session", "this session", "always", "once", "session"),
+    'ja': ("このセッションだけ", "今回だけ", "一度だけ", "今回のみ", "常に", "いつも"),
+    'ko': ("이번 세션만", "이번만", "한 번만", "항상", "늘"),
+    'ru': ("только в этот раз", "на эту сессию", "один раз", "всегда"),
+    'es': ("solo esta vez", "en esta sesión", "esta sesión", "una vez", "siempre"),
+    'pt': ("só desta vez", "nesta sessão", "esta sessão", "uma vez", "sempre"),
+}
+
 # Pure denial words, button labels, and bare third-person refusal paraphrases
 # across the 8 supported languages. Matched whole-clause only when extracting
 # substantive steering notes from a ``deny`` permission reply so negation words

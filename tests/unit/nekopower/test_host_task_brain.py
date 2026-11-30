@@ -2922,6 +2922,20 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         "approve",
         "allow once",
         "always allow",
+        "always",
+        "once",
+        "session",
+        "this once",
+        "this session",
+        "yes, always",
+        "yes always",
+        "yes, just once",
+        "yes, for this session",
+        "yes, only for this session",
+        "好，始终",
+        "好的，始终",
+        "好的，仅本次",
+        "はい、常に",
         "yes, allow this once!",
         "The user agrees, go ahead",
         "Sure, go for it",
@@ -2979,6 +2993,15 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert extract_permission_note("yes, but only delete files in tmp/") == "but only delete files in tmp/"
     assert extract_permission_note("ok, check token.json") == "check token.json"
     assert extract_permission_note("yes, only delete directory ok") == "only delete directory ok"
+    assert extract_permission_note("yes, always back up first") == "always back up first"
+    assert extract_permission_note("yes, always use TypeScript") == "always use TypeScript"
+    assert extract_permission_note("yes, once it finishes, email me") == "once it finishes; email me"
+    assert extract_permission_note("ok, session logs only") == "session logs only"
+    assert extract_permission_note("好，始终先备份") == "始终先备份"
+
+    from nekopower.host.task_agents import is_also_new_grounded
+
+    assert is_also_new_grounded("clear all reminders", "yes, always") is False
     assert extract_permission_note("はい、でも tmp だけにして") == "でも tmp だけにして"
 
     # Split also_new (verbatim or similar same-language paraphrase) is suppressed; genuine constraint survives.
