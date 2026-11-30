@@ -14,7 +14,6 @@ import pytest
 
 from plugin.core import capability_analysis
 from utils import language_utils
-from utils.language_utils import language_context
 from plugin.sdk.shared.permissions import catalog
 from plugin.server.application.plugins import call_audit, permission_panel, permission_service
 from plugin.server.application.plugins.permission_usage import UsageIndex
@@ -427,12 +426,6 @@ class Env:
             self.reports[pid] = report
 
 
-@pytest.fixture(autouse=True)
-def _no_language_override(monkeypatch):
-    # NEKO_LANGUAGE wins over the request's language in language_context.
-    monkeypatch.delenv("NEKO_LANGUAGE", raising=False)
-
-
 @pytest.fixture
 def env(monkeypatch, tmp_path, store):
     return Env(monkeypatch, tmp_path, store)
@@ -458,8 +451,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     env.store.decide("weather", FS_READ, "granted", source=MARKET)
     env.store.decide("weather", MEMORY, "granted", condition="anytime", source=MARKET)
 
-    with language_context("en"):
-        panel = permission_panel.plugin_panel("weather", index=env.index)
+    panel = permission_panel.plugin_panel("weather", index=env.index, locale="en")
 
     rows = {row["permission"]: row for row in panel["rows"]}
     assert rows[CONNECT]["reconcile"] == "matched"
@@ -693,7 +685,7 @@ def test_unknown_group_and_plugin_are_404(env):
 # ---------------------------------------------------------------------------
 
 
-async def _call(method: str, path: str, body=None):
+async def _call(method: str, path: str, body=None, params=None):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -704,7 +696,7 @@ async def _call(method: str, path: str, body=None):
     app.include_router(routes.router)
     app.dependency_overrides[require_plugin_mutation_access] = lambda: None
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
-        return await client.request(method, path, json=body)
+        return await client.request(method, path, json=body, params=params)
 
 
 @pytest.mark.asyncio
@@ -2813,10 +2805,10 @@ version = "1.0"
 
 
 
-def _declared(env, pid="localized"):
+def _declared(env, pid="localized", locale=None):
     return {
         row["permission"]: row["declared"]
-        for row in permission_panel.plugin_panel(pid, index=env.index)["rows"]
+        for row in permission_panel.plugin_panel(pid, index=env.index, locale=locale)["rows"]
         if row["declared"] is not None
     }
 
@@ -2839,8 +2831,7 @@ def test_localized_reasons_resolve_for_the_display_language(
 ):
     env.plugin("localized", manifest=LOCALIZED_MANIFEST)
 
-    with language_context(locale):
-        declared = _declared(env)
+    declared = _declared(env, locale=locale)
 
     assert declared[FS_READ]["reason"] == fs_read
     assert declared[MEMORY]["reason"] == memory
@@ -2855,8 +2846,7 @@ def test_localized_reasons_resolve_for_the_display_language(
 def test_plain_string_reasons_are_unchanged(env):
     env.plugin("weather")
 
-    with language_context("ja"):
-        declared = _declared(env, "weather")
+    declared = _declared(env, "weather", locale="ja")
 
     assert declared[FS_READ]["reason"] == "import"
     assert declared[MEMORY]["reason"] == "city"
@@ -2881,30 +2871,43 @@ def _app_language(monkeypatch, language):
     monkeypatch.setattr(language_utils, "_global_language_full", language)
 
 
-async def _route_get(path: str, **params):
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    from plugin.server.routes import plugin_permissions as routes
-
-    app = FastAPI()
-    app.include_router(routes.router)
-    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
-        return await client.get(path, params=params)
+def _route_reasons(response):
+    assert response.status_code == 200, response.text
+    rows = {row["permission"]: row["declared"] for row in response.json()["rows"]}
+    return rows[FS_READ]["reason"], rows[MEMORY]["background_reason"]
 
 
 @pytest.mark.asyncio
-async def test_panel_route_resolves_reasons_for_the_locale_parameter(env, monkeypatch):
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("ja", ("インポート", "毎日")),
+        ("zh-TW", ("导入", "每日")),
+        # No parameter, or one that is not a supported language: the app language.
+        (None, ("import", "daily")),
+        ("xx", ("import", "daily")),
+    ],
+)
+async def test_panel_route_resolves_reasons_for_the_locale_parameter(env, monkeypatch, locale, expected):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "en")
+    params = {"locale": locale} if locale else None
+
+    response = await _call("GET", "/plugin-permissions/plugins/localized/panel", params=params)
+
+    assert _route_reasons(response) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "body"), [("PUT", {"state": "granted"}), ("DELETE", None)])
+async def test_decision_routes_return_the_panel_in_the_locale_parameter(env, monkeypatch, method, body):
+    # The panel these return replaces the one on screen after Allow, Refuse
+    # or Clear, so it must stay in the requested language.
     env.plugin("localized", manifest=LOCALIZED_MANIFEST)
     _app_language(monkeypatch, "en")
 
-    def reasons(response):
-        assert response.status_code == 200
-        rows = {row["permission"]: row["declared"] for row in response.json()["rows"]}
-        return rows[FS_READ]["reason"], rows[MEMORY]["background_reason"]
+    response = await _call(
+        method, f"/plugin-permissions/plugins/localized/permissions/{CONNECT}", body, params={"locale": "ja"}
+    )
 
-    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel", locale="ja")) == ("インポート", "毎日")
-    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel", locale="zh-TW")) == ("导入", "每日")
-    # No parameter, or one that is not a supported language: the app language.
-    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel")) == ("import", "daily")
-    assert reasons(await _route_get("/plugin-permissions/plugins/localized/panel", locale="xx")) == ("import", "daily")
+    assert _route_reasons(response) == ("インポート", "毎日")

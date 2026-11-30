@@ -5,7 +5,6 @@ header, a displayable ``detail.message`` and ``detail.details``.
 """
 
 import asyncio
-from contextlib import AbstractContextManager, nullcontext
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -32,17 +31,15 @@ router = APIRouter(prefix="/plugin-permissions", tags=["plugin-permissions"])
 logger = get_logger("server.routes.plugin_permissions")
 
 
-def _language(locale: str | None) -> AbstractContextManager[None]:
-    """Show declared reasons in ``locale`` (the ``locale`` query parameter,
-    as on ``/plugins``); without one, or for an unsupported code, the app
-    language is used. A ``NEKO_LANGUAGE`` override wins over the parameter,
-    as everywhere ``language_context`` is used. ``asyncio.to_thread``
-    carries the setting along."""
+def _locale(locale: str | None) -> str | None:
+    """The ``locale`` query parameter, as on ``/plugins``: declared reasons in
+    the panel are resolved for it. An unsupported code counts as none, and the
+    app language is used."""
     if not locale:
-        return nullcontext()
-    from utils.language_utils import language_context
+        return None
+    from utils.language_utils import is_supported_language_code
 
-    return language_context(locale)
+    return locale if is_supported_language_code(locale) else None
 
 
 class PermissionDecision(BaseModel):
@@ -70,8 +67,7 @@ async def get_plugin_permissions(plugin_id: str):
 async def get_plugin_permission_panel(plugin_id: str, locale: str | None = Query(default=None)):
     """Permission tab data: declaration vs. scan, decisions, counts, last use."""
     try:
-        with _language(locale):
-            return await asyncio.to_thread(permission_panel.plugin_panel, plugin_id)
+        return await asyncio.to_thread(permission_panel.plugin_panel, plugin_id, locale=_locale(locale))
     except ServerDomainError as exc:
         raise_http_from_domain(exc, logger=logger, include_details=True)
 
@@ -102,28 +98,25 @@ async def get_plugin_permission_audit(
 
 
 @router.get("/pending")
-async def get_pending_permissions(locale: str | None = Query(default=None)):
+async def get_pending_permissions():
     try:
-        with _language(locale):
-            return await asyncio.to_thread(permission_panel.pending)
+        return await asyncio.to_thread(permission_panel.pending)
     except ServerDomainError as exc:
         raise_http_from_domain(exc, logger=logger, include_details=True)
 
 
 @router.get("/privacy")
-async def get_privacy_overview(locale: str | None = Query(default=None)):
+async def get_privacy_overview():
     try:
-        with _language(locale):
-            return await asyncio.to_thread(permission_panel.privacy_overview)
+        return await asyncio.to_thread(permission_panel.privacy_overview)
     except ServerDomainError as exc:
         raise_http_from_domain(exc, logger=logger, include_details=True)
 
 
 @router.get("/privacy/{group_id}")
-async def get_privacy_group(group_id: str, locale: str | None = Query(default=None)):
+async def get_privacy_group(group_id: str):
     try:
-        with _language(locale):
-            return await asyncio.to_thread(permission_panel.privacy_group, group_id)
+        return await asyncio.to_thread(permission_panel.privacy_group, group_id)
     except ServerDomainError as exc:
         raise_http_from_domain(exc, logger=logger, include_details=True)
 
@@ -191,8 +184,7 @@ async def put_permission_decision(
         with bounded_operation_wait(20.0):
             await _decide(plugin_id, permission, body)
         # Built after the operation lock is released.
-        with _language(locale):
-            return await asyncio.to_thread(permission_panel.plugin_panel, plugin_id)
+        return await asyncio.to_thread(permission_panel.plugin_panel, plugin_id, locale=_locale(locale))
     except PluginOperationBusy:
         raise _busy()
     except ServerDomainError as exc:
@@ -211,8 +203,7 @@ async def delete_permission_decision(
         _known_permission(permission)
         with bounded_operation_wait(20.0):
             await _clear(plugin_id, permission)
-        with _language(locale):
-            return await asyncio.to_thread(permission_panel.plugin_panel, plugin_id)
+        return await asyncio.to_thread(permission_panel.plugin_panel, plugin_id, locale=_locale(locale))
     except PluginOperationBusy:
         raise _busy()
     except ServerDomainError as exc:

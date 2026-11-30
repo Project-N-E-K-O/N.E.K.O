@@ -403,18 +403,18 @@ def _anytime_allowed(manifest_status: str, declarations, permission: str) -> boo
     return item is not None and (item.level == "require" or bool(item.background))
 
 
-def _display_locale() -> str:
-    """The language reasons are shown in: the request's language when the
-    route set one (``language_context``), else the app language."""
+def _app_locale() -> str:
+    """The app language, for a panel request that names no language."""
     try:
         from utils.language_utils import get_global_language_full
 
         return str(get_global_language_full() or "en")
-    except Exception:
+    except Exception as exc:
+        logger.warning("app language unavailable, showing reasons in en: error={}", type(exc).__name__)
         return "en"
 
 
-def _declaration(inputs: _PluginInputs, permission: str) -> dict | None:
+def _declaration(inputs: _PluginInputs, permission: str, locale: str | None) -> dict | None:
     """What the manifest declares: ``background`` is the manifest's own key,
     so it is false for a required permission, which covers background use
     anyway (the row's ``anytime_allowed`` says what may be chosen). Reasons
@@ -423,7 +423,6 @@ def _declaration(inputs: _PluginInputs, permission: str) -> dict | None:
     item = inputs.declarations.items.get(permission)
     if item is None:
         return None
-    locale = _display_locale()
     return {
         "level": item.level,
         "reason": resolve_text(item.reason, locale),
@@ -469,7 +468,9 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _rows(inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datetime) -> list[dict]:
+def _rows(
+    inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datetime, locale: str | None
+) -> list[dict]:
     report = inputs.report
     scanned = report.get("status") in _SCANNED_STATUSES
     analysed = report.get("permissions") if scanned and isinstance(report.get("permissions"), dict) else {}
@@ -495,7 +496,7 @@ def _rows(inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datet
                 "reconcile": _reconcile(declared, bool(findings), report.get("status"))
                 if inputs.manifest_known
                 else None,
-                "declared": _declaration(inputs, permission),
+                "declared": _declaration(inputs, permission, locale),
                 "scan": _scan_summary(permission, findings, item.get("basis")),
                 "state": resolved.status,
                 "condition": entry.get("condition") if granted else None,
@@ -611,14 +612,15 @@ def _grants_reset(record: dict) -> dict | None:
     return {"at": at if isinstance(at, str) else None, "reason": value.get("reason")}
 
 
-def plugin_panel(plugin_id: str, *, index: UsageIndex = usage_index) -> dict:
-    """Everything the permission tab and the three dialogs show for one plugin."""
+def plugin_panel(plugin_id: str, *, index: UsageIndex = usage_index, locale: str | None = None) -> dict:
+    """Everything the permission tab and the three dialogs show for one plugin.
+    Declared reasons are resolved for ``locale``, or the app language."""
     meta = _plugin_metas().get(plugin_id)
     if meta is None:
         raise _not_found(plugin_id)
     inputs = _inputs(plugin_id, meta, verify=True, budget=_LockBudget(MANIFEST_LOCK_WAIT))
     checks_off = _checks_off()
-    rows = _rows(inputs, index, checks_off, datetime.now(timezone.utc))
+    rows = _rows(inputs, index, checks_off, datetime.now(timezone.utc), locale or _app_locale())
     report = inputs.report
     return {
         "plugin_id": plugin_id,
@@ -655,7 +657,9 @@ def _all_rows(index: UsageIndex) -> list[tuple[_PluginInputs, list[dict]]]:
     out = []
     for plugin_id, meta in sorted(_plugin_metas().items()):
         inputs = _inputs(plugin_id, meta, budget=budget)
-        out.append((inputs, _rows(inputs, index, checks_off, now)))
+        # No reason text leaves the pending list or the privacy page, so no
+        # language is looked up for them.
+        out.append((inputs, _rows(inputs, index, checks_off, now, None)))
     return out
 
 

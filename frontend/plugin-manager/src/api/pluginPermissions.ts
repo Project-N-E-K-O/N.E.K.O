@@ -201,9 +201,9 @@ export interface PrivacyGroupDetail {
 
 const base = (id: string) => `/plugin-permissions/plugins/${encodeURIComponent(id)}`
 const quiet = { suppressErrorMessage: true }
-/** Responses carrying declared reasons: the server resolves a per-language
- * reason for the current UI language. Read per request, so a language switch
- * applies to the next load. */
+/** Panel data (the panel and the decide / clear replies) carries declared
+ * reasons: the server resolves a per-language reason for the current UI
+ * language. Read per request, so a language switch applies to the next load. */
 const localized = () => ({ ...quiet, params: { locale: getLocale() } })
 
 export function getPermissionCatalog() {
@@ -217,13 +217,13 @@ export function getPermissionAuditHistory(id: string) {
   return get<PermissionAuditPage>(`${base(id)}/audit?limit=1`, quiet)
 }
 export function getPendingPermissions() {
-  return get<PendingPermissions>('/plugin-permissions/pending', localized())
+  return get<PendingPermissions>('/plugin-permissions/pending', quiet)
 }
 export function getPrivacyOverview() {
-  return get<PrivacyOverview>('/plugin-permissions/privacy', localized())
+  return get<PrivacyOverview>('/plugin-permissions/privacy', quiet)
 }
 export function getPrivacyGroup(group: string) {
-  return get<PrivacyGroupDetail>(`/plugin-permissions/privacy/${encodeURIComponent(group)}`, localized())
+  return get<PrivacyGroupDetail>(`/plugin-permissions/privacy/${encodeURIComponent(group)}`, quiet)
 }
 export function decidePermission(
   id: string,

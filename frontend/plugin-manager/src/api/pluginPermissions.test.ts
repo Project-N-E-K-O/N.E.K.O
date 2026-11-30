@@ -20,22 +20,17 @@ describe('permission requests carry the UI language', () => {
     appLocale.value = 'ja'
   })
 
-  it('sends locale on every request whose response holds declared reasons', async () => {
+  it('sends locale on every request that returns panel data', async () => {
     const api = await import('./pluginPermissions')
 
     await api.getPermissionPanel('my plugin')
-    await api.getPendingPermissions()
-    await api.getPrivacyOverview()
-    await api.getPrivacyGroup('memory')
     await api.decidePermission('my plugin', 'system.fs:read', 'granted', 'anytime')
     await api.clearPermission('my plugin', 'system.fs:read')
 
-    expect(getMock.mock.calls).toEqual([
-      ['/plugin-permissions/plugins/my%20plugin/panel', localized('ja')],
-      ['/plugin-permissions/pending', localized('ja')],
-      ['/plugin-permissions/privacy', localized('ja')],
-      ['/plugin-permissions/privacy/memory', localized('ja')],
-    ])
+    expect(getMock).toHaveBeenCalledWith(
+      '/plugin-permissions/plugins/my%20plugin/panel',
+      localized('ja')
+    )
     expect(putMock).toHaveBeenCalledWith(
       '/plugin-permissions/plugins/my%20plugin/permissions/system.fs%3Aread',
       { state: 'granted', condition: 'anytime' },
@@ -62,10 +57,17 @@ describe('permission requests carry the UI language', () => {
 
     await api.getPermissionCatalog()
     await api.getPermissionAuditHistory('p')
+    await api.getPendingPermissions()
+    await api.getPrivacyOverview()
+    await api.getPrivacyGroup('memory')
 
+    const quiet = { suppressErrorMessage: true }
     expect(getMock.mock.calls).toEqual([
-      ['/plugin-permissions/catalog', { suppressErrorMessage: true }],
-      ['/plugin-permissions/plugins/p/audit?limit=1', { suppressErrorMessage: true }],
+      ['/plugin-permissions/catalog', quiet],
+      ['/plugin-permissions/plugins/p/audit?limit=1', quiet],
+      ['/plugin-permissions/pending', quiet],
+      ['/plugin-permissions/privacy', quiet],
+      ['/plugin-permissions/privacy/memory', quiet],
     ])
   })
 })
