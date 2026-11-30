@@ -431,6 +431,47 @@ for (const pathname of ['/chat', '/chat_full']) {
         });
     }
 
+    test(pathname + ': cold IPC refresh uses a verified new renderer for the same role', async () => {
+        const h = run(pathname, 'during bootstrap', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+            namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'live3d',
+                live3d_sub_type: 'mmd', model_path: '/current.pmx'}),
+        });
+        const avatar = h.window.appChatAvatar;
+        const pending = avatar.showPopup(null, {forceRefresh: true, manualCrop: true});
+        await tick();
+        assert.equal(h.requestCount(), 1);
+        h.complete(captured, 'mmd'); // IPC returns a thumbnail when a source is unavailable.
+        await pending;
+        assert.equal(h.window.lanlan_config.model_type, 'live3d');
+        assert.equal(h.window.lanlan_config.live3d_sub_type, 'mmd');
+        assert.equal(avatar.getModelAvatarDataUrl(), captured);
+        assert.equal(avatar.getCachedPreview()?.cacheKey, 'mmd:/current.pmx');
+        assert.deepEqual(h.namedReads, [{name: 'A', cache: 'no-store'}]);
+        assert.deepEqual(h.scopes, [], 'no stamped character receipt was committed');
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
+    test(pathname + ': cold configuration cannot mutate the type after an unstamped switch starts', async () => {
+        let resolveConfig;
+        const h = run(pathname, 'during bootstrap', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+            namedPageConfig: () => new Promise(resolve => { resolveConfig = resolve; }),
+        });
+        const avatar = h.window.appChatAvatar;
+        const pending = avatar.showPopup(null, {forceRefresh: true});
+        await tick();
+        assert.equal(h.namedReads.length, 1);
+        h.window.appState._switchAttemptCounter = 1;
+        h.window.appState.isSwitchingCatgirl = true;
+        resolveConfig({success: true, lanlan_name: 'A', model_type: 'mmd', model_path: '/too-late.pmx'});
+        await pending;
+        assert.equal(h.window.lanlan_config.model_type, 'vrm');
+        assert.equal(h.requestCount(), 0);
+        assert.deepEqual(h.scopes, []);
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
     test(pathname + ': cold IPC refresh resolves the model after a same-name reselect', async () => {
         const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
             namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'vrm', model_path: '/current.vrm'}),

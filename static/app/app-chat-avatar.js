@@ -1509,8 +1509,11 @@
                         settleStaleFollowerCapture();
                         return;
                     }
+                    // An IPC-only chat has no renderer or character receipt to reconcile
+                    // a same-role model change; verify the named type without switching chat.
+                    const coldFollower = !model && !bootstrapAttempt && !bootstrapIdentity.revision && !S.isSwitchingCatgirl;
                     await mod.onCharacterScopeCommitted(
-                        bootstrapIdentity.name, model?.revision ?? bootstrapIdentity.revision, true, signal
+                        bootstrapIdentity.name, model?.revision ?? bootstrapIdentity.revision, true, signal, undefined, coldFollower
                     );
                 }
                 cacheKey = getCurrentModelCacheKey();
