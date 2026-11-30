@@ -114,7 +114,7 @@ _ACTIVE_RUN_DIRS_LOCK = threading.Lock()
 _ACTIVE_RUN_DIRS_PID = os.getpid()
 _ACTIVE_RUN_DIRS: set[Path] = set()
 _PENDING_CLOSED_RUN_COMPACTIONS: set[Path] = set()
-_ROOT_BUDGET_LOCKS: dict[Path, threading.Lock] = {}
+_ROOT_BUDGET_LOCKS: dict[Path, threading.RLock] = {}
 
 
 def _reset_active_run_dirs_in_child() -> None:
@@ -150,12 +150,12 @@ def _normalize_run_dir(run_dir: Path) -> Path:
         return run_dir
 
 
-def _root_budget_lock(target_root: Path) -> threading.Lock:
+def _root_budget_lock(target_root: Path) -> threading.RLock:
     key = _normalize_run_dir(target_root)
     with _active_run_dirs_lock():
         lock = _ROOT_BUDGET_LOCKS.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             _ROOT_BUDGET_LOCKS[key] = lock
         return lock
 
@@ -204,21 +204,25 @@ def _retry_pending_closed_run_compactions(
     with _active_run_dirs_lock():
         if not _PENDING_CLOSED_RUN_COMPACTIONS:
             return
-        snapshot = list(_PENDING_CLOSED_RUN_COMPACTIONS)
-    root_key = _normalize_run_dir(target_root)
-    exclude_key = _normalize_run_dir(exclude)
-    for run_dir in snapshot:
-        if run_dir == exclude_key or run_dir.parent != root_key or _is_active_run_dir(run_dir):
-            continue
-        if not run_dir.exists() or not _is_managed_run_dir(run_dir):
-            _clear_closed_run_pending_compact(run_dir)
-            continue
-        surviving = {p.name for p in _iter_managed_run_wavs(run_dir)}
-        if surviving:
-            if _compact_index_file(run_dir, keep_wav_names=surviving):
+    with _root_budget_lock(target_root):
+        with _active_run_dirs_lock():
+            if not _PENDING_CLOSED_RUN_COMPACTIONS:
+                return
+            snapshot = list(_PENDING_CLOSED_RUN_COMPACTIONS)
+        root_key = _normalize_run_dir(target_root)
+        exclude_key = _normalize_run_dir(exclude)
+        for run_dir in snapshot:
+            if run_dir == exclude_key or run_dir.parent != root_key or _is_active_run_dir(run_dir):
+                continue
+            if not run_dir.exists() or not _is_managed_run_dir(run_dir):
                 _clear_closed_run_pending_compact(run_dir)
-        else:
-            _remove_evidence_run_dir(run_dir)
+                continue
+            surviving = {p.name for p in _iter_managed_run_wavs(run_dir)}
+            if surviving:
+                if _compact_index_file(run_dir, keep_wav_names=surviving):
+                    _clear_closed_run_pending_compact(run_dir)
+            else:
+                _remove_evidence_run_dir(run_dir)
 
 
 def _stream_matches_path(stream, path: Path) -> bool:
@@ -412,18 +416,19 @@ class _WavSmartTurnAudioEvidenceRecorder:
                         continue
                     try:
                         if self._target_root.exists():
-                            _prune_expired_runs(
-                                self._target_root,
-                                exclude=self._run_dir,
-                                max_age_seconds=self._max_age_seconds,
-                            )
-                            if _prune_expired_current_run_wavs(
-                                self._run_dir,
-                                exclude_wav=command.wav_path,
-                                max_age_seconds=self._max_age_seconds,
-                            ):
-                                pending_index_compact = True
-                            _retry_pending_index_compact()
+                            with _root_budget_lock(self._target_root):
+                                _prune_expired_runs(
+                                    self._target_root,
+                                    exclude=self._run_dir,
+                                    max_age_seconds=self._max_age_seconds,
+                                )
+                                if _prune_expired_current_run_wavs(
+                                    self._run_dir,
+                                    exclude_wav=command.wav_path,
+                                    max_age_seconds=self._max_age_seconds,
+                                ):
+                                    pending_index_compact = True
+                                _retry_pending_index_compact()
                         turn_bytes = (
                             _WAV_HEADER_BYTES
                             + len(command.pcm16)
@@ -467,19 +472,25 @@ class _WavSmartTurnAudioEvidenceRecorder:
                         _close_index_stream()
                     continue
                 if not broken:
-                    if pending_index_compact:
+                    if self._target_root.exists():
+                        with _root_budget_lock(self._target_root):
+                            if pending_index_compact:
+                                try:
+                                    _retry_pending_index_compact()
+                                except Exception:
+                                    pass
+                            try:
+                                _retry_pending_closed_run_compactions(
+                                    self._target_root,
+                                    exclude=self._run_dir,
+                                )
+                            except Exception:
+                                pass
+                    elif pending_index_compact:
                         try:
                             _retry_pending_index_compact()
                         except Exception:
                             pass
-                    try:
-                        if self._target_root.exists():
-                            _retry_pending_closed_run_compactions(
-                                self._target_root,
-                                exclude=self._run_dir,
-                            )
-                    except Exception:
-                        pass
                 _close_index_stream()
                 _unregister_active_run_dir(self._active_run_key)
                 command.completed.set()
@@ -666,11 +677,24 @@ def _run_dir_latest_mtime(run_dir: Path) -> float:
 def _remove_evidence_run_dir(run_dir: Path) -> None:
     if not _is_managed_run_dir(run_dir):
         return
-    for candidate in _iter_managed_run_files(run_dir):
+    for wav_file in _iter_managed_run_wavs(run_dir):
         try:
-            candidate.unlink()
+            wav_file.unlink()
         except OSError:
             continue
+    surviving_wavs = {p.name for p in _iter_managed_run_wavs(run_dir)}
+    index_path = run_dir / "index.jsonl"
+    if surviving_wavs:
+        if _compact_index_file(run_dir, keep_wav_names=surviving_wavs):
+            _clear_closed_run_pending_compact(run_dir)
+        else:
+            _mark_closed_run_pending_compact(run_dir)
+        return
+    try:
+        if not index_path.is_symlink() and index_path.is_file():
+            index_path.unlink()
+    except OSError:
+        pass
     try:
         for tmp_file in run_dir.glob(".index.jsonl.*.tmp"):
             if not tmp_file.is_symlink() and tmp_file.is_file():
@@ -684,8 +708,10 @@ def _remove_evidence_run_dir(run_dir: Path) -> None:
         run_dir.rmdir()
     except OSError:
         pass
-    if not run_dir.exists() or not (run_dir / "index.jsonl").exists():
+    if not run_dir.exists() or not index_path.exists():
         _clear_closed_run_pending_compact(run_dir)
+    else:
+        _mark_closed_run_pending_compact(run_dir)
 
 
 def _write_private_text_atomic(path: Path, text: str) -> None:
@@ -798,39 +824,40 @@ def _prune_expired_runs(
     exclude: Path,
     max_age_seconds: int,
 ) -> None:
-    now = time.time()
-    try:
-        children = list(target_root.iterdir())
-    except OSError:
-        return
-    for entry in children:
-        if entry == exclude or not _is_managed_run_dir(entry) or _is_active_run_dir(entry):
-            continue
+    with _root_budget_lock(target_root):
+        now = time.time()
         try:
-            latest_mtime = _run_dir_latest_mtime(entry)
+            children = list(target_root.iterdir())
         except OSError:
-            continue
-        if (now - latest_mtime) > max_age_seconds:
-            _remove_evidence_run_dir(entry)
-            if entry.exists() and (entry / "index.jsonl").exists():
-                _mark_closed_run_pending_compact(entry)
-            continue
-        pruned_wav = _prune_expired_current_run_wavs(
-            entry,
-            exclude_wav=None,
-            max_age_seconds=max_age_seconds,
-        )
-        if pruned_wav or _is_closed_run_pending_compact(entry):
-            surviving = {p.name for p in _iter_managed_run_wavs(entry)}
-            if surviving:
-                if _compact_index_file(entry, keep_wav_names=surviving):
-                    _clear_closed_run_pending_compact(entry)
-                else:
-                    _mark_closed_run_pending_compact(entry)
-            else:
+            return
+        for entry in children:
+            if entry == exclude or not _is_managed_run_dir(entry) or _is_active_run_dir(entry):
+                continue
+            try:
+                latest_mtime = _run_dir_latest_mtime(entry)
+            except OSError:
+                continue
+            if (now - latest_mtime) > max_age_seconds:
                 _remove_evidence_run_dir(entry)
                 if entry.exists() and (entry / "index.jsonl").exists():
                     _mark_closed_run_pending_compact(entry)
+                continue
+            pruned_wav = _prune_expired_current_run_wavs(
+                entry,
+                exclude_wav=None,
+                max_age_seconds=max_age_seconds,
+            )
+            if pruned_wav or _is_closed_run_pending_compact(entry):
+                surviving = {p.name for p in _iter_managed_run_wavs(entry)}
+                if surviving:
+                    if _compact_index_file(entry, keep_wav_names=surviving):
+                        _clear_closed_run_pending_compact(entry)
+                    else:
+                        _mark_closed_run_pending_compact(entry)
+                else:
+                    _remove_evidence_run_dir(entry)
+                    if entry.exists() and (entry / "index.jsonl").exists():
+                        _mark_closed_run_pending_compact(entry)
 
 
 def _enforce_total_bytes_budget(

@@ -1401,6 +1401,24 @@ async def test_audio_evidence_unachievable_budget_preserves_index_for_surviving_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import threading
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    turn1_budget_done = threading.Event()
+    real_enforce_budget = evidence_mod._enforce_total_bytes_budget
+
+    def tracking_enforce_budget(*args, **kwargs):
+        try:
+            return real_enforce_budget(*args, **kwargs)
+        finally:
+            turn1_budget_done.set()
+
+    monkeypatch.setattr(
+        evidence_mod,
+        "_enforce_total_bytes_budget",
+        tracking_enforce_budget,
+    )
+
     target = tmp_path / "data" / "smart_turn" / "audio-evidence"
     recorder = create_smart_turn_audio_evidence_recorder(
         environ={
@@ -1418,11 +1436,7 @@ async def test_audio_evidence_unachievable_budget_preserves_index_for_surviving_
             probability=0.9,
             threshold=0.5,
         )
-        deadline = time.monotonic() + 5.0
-        while _complete_record_count(recorder._run_dir / "index.jsonl") < 1:
-            if time.monotonic() >= deadline:
-                raise AssertionError("Timed out waiting for turn 1 index write")
-            await asyncio.sleep(0.01)
+        assert await asyncio.to_thread(turn1_budget_done.wait, 5.0)
 
         sibling_run = target / ("b" * 32)
         sibling_run.mkdir(parents=True)
@@ -1463,3 +1477,103 @@ async def test_audio_evidence_unachievable_budget_preserves_index_for_surviving_
         assert [rec.get("file") for rec in records] == ["turn-0001.wav"]
     finally:
         await recorder.close()
+
+
+def test_audio_evidence_remove_run_dir_preserves_index_for_undeletable_wav(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    closed_run = target / ("7" * 32)
+    closed_run.mkdir(parents=True)
+    locked_wav = closed_run / "turn-0001.wav"
+    deletable_wav = closed_run / "turn-0002.wav"
+    locked_wav.write_bytes(b"locked-audio")
+    deletable_wav.write_bytes(b"deletable-audio")
+    index_path = closed_run / "index.jsonl"
+    index_path.write_text(
+        json.dumps({"file": "turn-0001.wav"})
+        + "\n"
+        + json.dumps({"file": "turn-0002.wav"})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    real_unlink = Path.unlink
+    real_replace = evidence_mod.os.replace
+    fail_replace = True
+
+    def guarded_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == locked_wav:
+            raise OSError("locked wav")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    def flaky_replace(src, dst):
+        if fail_replace:
+            raise OSError("transient replace error")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(Path, "unlink", guarded_unlink)
+    monkeypatch.setattr(evidence_mod.os, "replace", flaky_replace)
+
+    evidence_mod._remove_evidence_run_dir(closed_run)
+    assert not deletable_wav.exists()
+    assert locked_wav.exists()
+    assert index_path.exists()
+    assert evidence_mod._is_closed_run_pending_compact(closed_run)
+
+    fail_replace = False
+    evidence_mod._retry_pending_closed_run_compactions(
+        target,
+        exclude=target / ("0" * 32),
+    )
+    assert not evidence_mod._is_closed_run_pending_compact(closed_run)
+    assert index_path.exists()
+    records = [
+        json.loads(line)
+        for line in index_path.read_text("utf-8").splitlines()
+        if line.strip()
+    ]
+    assert [rec.get("file") for rec in records] == ["turn-0001.wav"]
+
+
+def test_audio_evidence_age_pruning_shares_root_budget_lock(
+    tmp_path: Path,
+) -> None:
+    import threading
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    expired_run = target / ("8" * 32)
+    expired_run.mkdir(parents=True)
+    (expired_run / "turn-0001.wav").write_bytes(b"expired-audio")
+    (expired_run / "index.jsonl").write_text('{"file":"turn-0001.wav"}\n', encoding="utf-8")
+    old_ts = time.time() - 3600.0
+    for item in (expired_run, *expired_run.iterdir()):
+        os.utime(item, (old_ts, old_ts))
+
+    entered = threading.Event()
+    finished = threading.Event()
+
+    def run_prune() -> None:
+        entered.set()
+        evidence_mod._prune_expired_runs(
+            target,
+            exclude=target / ("0" * 32),
+            max_age_seconds=60,
+        )
+        finished.set()
+
+    lock = evidence_mod._root_budget_lock(target)
+    with lock:
+        worker = threading.Thread(target=run_prune, daemon=True)
+        worker.start()
+        assert entered.wait(timeout=5.0)
+        assert not finished.wait(timeout=0.05)
+        assert expired_run.exists()
+
+    assert finished.wait(timeout=5.0)
+    worker.join(timeout=5.0)
+    assert not expired_run.exists()

@@ -1507,6 +1507,127 @@ def test_plugin_logging_redacts_direct_stdlib_child_logger_without_adapter(isola
         pre_handler.close()
         unrelated_handler.close()
         for lg, (handlers, filters, level, propagate) in saved_state.items():
+            saved_set = set(handlers)
+            for attached in list(lg.handlers):
+                if attached not in saved_set and getattr(attached, "_neko_owned", False):
+                    attached.close()
+            lg.handlers = handlers
+            lg.filters = filters
+            lg.setLevel(level)
+            lg.propagate = propagate
+
+
+def test_plugin_logging_redacts_sensitive_fields_added_by_host_handler_filter(isolated_log_dir):
+    import io
+    from types import MappingProxyType
+
+    host_logger = logging.getLogger("N.E.K.O.Plugin.round11_handler_filter_contract")
+    saved = (
+        list(host_logger.handlers),
+        list(host_logger.filters),
+        host_logger.level,
+        host_logger.propagate,
+    )
+
+    out_buf = io.StringIO()
+    handler = logging.StreamHandler(out_buf)
+    handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
+
+    class InjectSecretFilter(logging.Filter):
+        def filter(self, record):
+            if not getattr(record, "_skip_inject", False):
+                record.accessToken = "handler-filter-secret"
+            return True
+
+    handler.addFilter(InjectSecretFilter())
+
+    clean_records: list[logging.LogRecord] = []
+
+    class CleanCapture(logging.Handler):
+        def emit(self, record):
+            clean_records.append(record)
+
+    clean_handler = CleanCapture()
+    clean_handler.setFormatter(logging.Formatter("%(message)s"))
+
+    host_logger.handlers = [handler]
+    host_logger.setLevel(logging.INFO)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("round11_handler_filter_contract")
+        adapter.info("hello", extra={"accessToken": "initial-secret"})
+        out = out_buf.getvalue()
+        assert "handler-filter-secret" not in out
+        assert "initial-secret" not in out
+        assert "***REDACTED*** | hello" in out
+
+        host_logger.handlers = [clean_handler]
+        clean_mapping = MappingProxyType({"x": "ok"})
+        adapter.info("value=%(x)s", clean_mapping)
+        assert clean_records[-1].msg == "value=%(x)s"
+        assert clean_records[-1].args is clean_mapping
+    finally:
+        handler.close()
+        clean_handler.close()
+        old_handlers, old_filters, old_level, old_propagate = saved
+        host_logger.handlers = old_handlers
+        host_logger.filters = old_filters
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate
+
+
+def test_plugin_logging_redacts_child_logger_own_handler_before_first_emit(isolated_log_dir):
+    import io
+
+    base_logger = logging.getLogger("N.E.K.O.Plugin_child_own_handler_r11")
+    child_prop = logging.getLogger("N.E.K.O.Plugin_child_own_handler_r11.sub.prop")
+    child_noprop = logging.getLogger("N.E.K.O.Plugin_child_own_handler_r11.sub.noprop")
+
+    saved_state = {
+        lg: (list(lg.handlers), list(lg.filters), lg.level, lg.propagate)
+        for lg in (base_logger, child_prop, child_noprop)
+    }
+
+    prop_buf = io.StringIO()
+    prop_handler = logging.StreamHandler(prop_buf)
+    prop_handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
+
+    noprop_buf = io.StringIO()
+    noprop_handler = logging.StreamHandler(noprop_buf)
+    noprop_handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
+
+    try:
+        plogging.setup_plugin_logging("Plugin_child_own_handler_r11", own_root=False)
+        child_prop.handlers = [prop_handler]
+        child_prop.setLevel(logging.INFO)
+        child_prop.propagate = True
+
+        child_noprop.handlers = [noprop_handler]
+        child_noprop.setLevel(logging.INFO)
+        child_noprop.propagate = False
+
+        child_prop.info("hello prop", extra={"accessToken": "tok-prop-child-secret"})
+        child_noprop.info("hello noprop", extra={"accessToken": "tok-noprop-child-secret"})
+
+        prop_out = prop_buf.getvalue()
+        assert "tok-prop-child-secret" not in prop_out
+        assert "***REDACTED*** | hello prop" in prop_out
+
+        noprop_out = noprop_buf.getvalue()
+        assert "tok-noprop-child-secret" not in noprop_out
+        assert "***REDACTED*** | hello noprop" in noprop_out
+
+        file_text = _read(isolated_log_dir / "plugin", "Plugin_child_own_handler_r11")
+        assert "tok-prop-child-secret" not in file_text
+        assert "hello prop" in file_text
+    finally:
+        prop_handler.close()
+        noprop_handler.close()
+        for lg, (handlers, filters, level, propagate) in saved_state.items():
+            saved_set = set(handlers)
+            for attached in list(lg.handlers):
+                if attached not in saved_set and getattr(attached, "_neko_owned", False):
+                    attached.close()
             lg.handlers = handlers
             lg.filters = filters
             lg.setLevel(level)

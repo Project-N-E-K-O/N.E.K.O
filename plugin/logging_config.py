@@ -686,8 +686,6 @@ def _logger_chain_has_redacting_filter(logger_name: str) -> bool:
     while lg is not None:
         if _REDACTING_FILTER in lg.filters:
             return True
-        if not lg.propagate:
-            break
         lg = lg.parent
     return False
 
@@ -732,6 +730,7 @@ def _prepare_record_for_handler(
     record: logging.LogRecord,
 ) -> tuple[logging.LogRecord, bool]:
     if getattr(record, "_neko_plugin_redact", False):
+        _redact_record_fields(record)
         return record, True
     if _logger_chain_has_redacting_filter(record.name):
         _apply_plugin_record_redaction(record)
@@ -752,6 +751,44 @@ class _RedactingLogFilter(logging.Filter):
 _REDACTING_FILTER = _RedactingLogFilter()
 
 
+def _is_redacting_record_factory_installed() -> bool:
+    current = logging.getLogRecordFactory()
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "_neko_redacting_record_factory", False):
+            return True
+        current = getattr(current, "__wrapped__", None)
+    return False
+
+
+def _make_redacting_record_factory(previous: Any) -> Any:
+    def _neko_redacting_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        name = args[0] if args else kwargs.get("name")
+        if isinstance(name, str) and _logger_chain_has_redacting_filter(name):
+            child_lg = _find_existing_logger(name)
+            if child_lg is not None and _REDACTING_FILTER not in child_lg.filters:
+                with _handler_wrap_lock():
+                    if _REDACTING_FILTER not in child_lg.filters:
+                        child_lg.addFilter(_REDACTING_FILTER)
+            _ensure_logger_chain_format_redaction(name)
+        return previous(*args, **kwargs)
+
+    _neko_redacting_record_factory._neko_redacting_record_factory = True  # type: ignore[attr-defined]
+    _neko_redacting_record_factory.__wrapped__ = previous  # type: ignore[attr-defined]
+    return _neko_redacting_record_factory
+
+
+def _install_redacting_log_record_factory() -> None:
+    if _is_redacting_record_factory_installed():
+        return
+    with _handler_wrap_lock():
+        if _is_redacting_record_factory_installed():
+            return
+        previous = logging.getLogRecordFactory()
+        logging.setLogRecordFactory(_make_redacting_record_factory(previous))
+
+
 class _RedactingLogFormatter(logging.Formatter):
     """Wrap a formatter so rendered log messages and tracebacks are redacted."""
 
@@ -761,11 +798,12 @@ class _RedactingLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         target_record = record
-        if not getattr(record, "_neko_plugin_redact", False):
-            if _logger_chain_has_redacting_filter(record.name):
-                _apply_plugin_record_redaction(record)
-            else:
-                target_record = _make_redacted_record_copy(record)
+        if getattr(record, "_neko_plugin_redact", False):
+            _redact_record_fields(record)
+        elif _logger_chain_has_redacting_filter(record.name):
+            _apply_plugin_record_redaction(record)
+        else:
+            target_record = _make_redacted_record_copy(record)
         rendered = self._inner.format(target_record)
         if isinstance(target_record.exc_text, str):
             redacted_exc_text = _redact_sensitive(target_record.exc_text)
@@ -912,6 +950,16 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
             base_logger.addFilter(_REDACTING_FILTER)
         for existing_handler in list(base_logger.handlers):
             _ensure_handler_output_redaction(existing_handler)
+        prefix = f"{base_logger.name}."
+        for candidate in list(logging.Logger.manager.loggerDict.values()):
+            if isinstance(candidate, logging.Logger) and candidate.name.startswith(prefix):
+                if _REDACTING_FILTER not in candidate.filters:
+                    with _handler_wrap_lock():
+                        if _REDACTING_FILTER not in candidate.filters:
+                            candidate.addFilter(_REDACTING_FILTER)
+                for child_handler in list(candidate.handlers):
+                    _ensure_handler_output_redaction(child_handler)
+        _install_redacting_log_record_factory()
         _runtime_pid, _runtime_service = os.getpid(), service_name
         _runtime_result = (EnhancedLogger(base_logger), config)
         _runtime_owns_root = own_root
@@ -1041,6 +1089,7 @@ class PluginLoggerAdapter:
             return
         if _REDACTING_FILTER not in resolved_logger.filters:
             resolved_logger.addFilter(_REDACTING_FILTER)
+        _install_redacting_log_record_factory()
         # Leave standard percent records intact for filters and handler error
         # handling. Only legacy brace calls need adapter-side interpolation.
         if args and isinstance(msg, str) and "{" in msg and "}" in msg:
