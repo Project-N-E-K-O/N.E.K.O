@@ -99,6 +99,14 @@ KEEP_CASES = [
         "english_as_if_modal_contrast_assertion",
         "Acting as if I were a cat, not a dog, can help Alex relax.",
     ),
+    (
+        "english_as_if_pronoun_object_assertion",
+        "Acting as if I were a cat, not a dog, makes you happy.",
+    ),
+    (
+        "english_as_if_pronoun_object_helps_assertion",
+        "Acting as if I were a cat, not a dog, helps you relax.",
+    ),
     ("english_complete_assertion", "Pretend I am a cat is fun."),
     ("english_as_if_assertion", "Act as if I were a cat is fun."),
     ("english_conditional_fact", "If Alex eats peanuts, he gets hives."),

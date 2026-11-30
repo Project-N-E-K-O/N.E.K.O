@@ -369,6 +369,8 @@ def test_explicit_hypothetical_or_roleplay_is_rejected(text):
         "Acting as if I were a cat, and meowing is fun.",
         "Acting as if I were a cat, not a dog, is fun.",
         "Acting as if I were a cat, not a dog, can help Alex relax.",
+        "Acting as if I were a cat, not a dog, makes you happy.",
+        "Acting as if I were a cat, not a dog, helps you relax.",
         "Act as a cat is fun.",
         "Act as a cat and meow is fun.",
         "Act as a cat and meow looks fun.",

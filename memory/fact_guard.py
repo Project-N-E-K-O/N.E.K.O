@@ -396,11 +396,11 @@ _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
     rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
     rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
+    rf"\s*,\s*(?:(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
     rf"sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|"
-    rf"stays|stayed|turns|turned|helps|helped|means|meant|"
-    rf"can|could|may|might|must|should|would|will)"
-    rf"\s+(?!(?:you|i|we|he|she|they)\b)[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"stays|stayed|turns|turned|helps|helped|means|meant)\s+|"
+    rf"(?:can|could|may|might|must|should|would|will)\s+(?!(?:you|i|we|he|she|they)\b))"
+    rf"[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 
