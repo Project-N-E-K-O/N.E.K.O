@@ -21,6 +21,14 @@ budgets bound text that reaches a model; they are applied with
 
 import os
 
+from config.native_runtime import (
+    INTERNAL_SENSITIVE_ENV_NAMES,
+    INTERNAL_SENSITIVE_ENV_PREFIXES,
+    INTERNAL_SENSITIVE_ENV_TOKENS,
+    PROTECTED_USER_ENV_NAMES,
+    PROTECTED_USER_ENV_PREFIXES,
+)
+
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
@@ -1511,6 +1519,53 @@ interactive prompt pattern emits a stall warning."""
 JOB_EMPTY_POLL_REMIND_THRESHOLD = 3
 """Consecutive empty ``job_output`` polls on an active job before appending an
 anti-spin reminder."""
+
+# ---------------------------------------------------------------------------
+# Subprocess hardening (``nekopower/runtime/tools/procs.py``)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_ENV_SCRUB_EXACT_NAMES: frozenset[str] = INTERNAL_SENSITIVE_ENV_NAMES
+"""Exact environment variable names scrubbed before launching task-agent
+subprocesses (``pwsh``, ``bash``, ``monitor``, and ``dsh``). Covers internal
+N.E.K.O. control tokens, access keys, dev secrets, and host control tokens such
+as ``ANTIGRAVITY_CSRF_TOKEN``."""
+
+TASK_AGENT_ENV_SCRUB_PREFIXES: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_PREFIXES
+"""Internal namespace prefixes (case-insensitive) whose variables are scrubbed
+when their remaining name contains a sensitive segment from
+``TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS``. Ordinary user developer variables
+outside these prefixes (such as ``OPENAI_API_KEY``) are preserved by default."""
+
+TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_TOKENS
+"""Underscore-delimited segments (and unambiguous compound suffixes) that mark
+an internal variable matching ``TASK_AGENT_ENV_SCRUB_PREFIXES`` as sensitive."""
+
+TASK_AGENT_ENV_PROTECTED_NAMES: frozenset[str] = PROTECTED_USER_ENV_NAMES
+"""User runtime and toolchain variables that are never stripped from task-agent
+subprocesses (paths, home/profile dirs, temp dirs, proxies, ``VIRTUAL_ENV``),
+even if listed in custom or extra scrub rules."""
+
+TASK_AGENT_ENV_PROTECTED_PREFIXES: tuple[str, ...] = PROTECTED_USER_ENV_PREFIXES
+"""User toolchain variable prefixes (such as ``CONDA_``) that are never
+stripped from task-agent subprocesses."""
+
+TASK_AGENT_ENV_SCRUB_EXTRA_NAMES: frozenset[str] = frozenset(
+    name.strip().upper()
+    for name in os.getenv("NEKO_TASK_AGENT_ENV_SCRUB_EXTRA", "").split(",")
+    if name.strip()
+)
+"""Optional extra environment variable names to scrub in addition to the
+built-in internal rules (configurable via comma-separated
+``NEKO_TASK_AGENT_ENV_SCRUB_EXTRA`` or direct override). Empty by default so
+ordinary user developer keys (such as ``OPENAI_API_KEY``) stay available unless
+explicitly opted in."""
+
+TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES: int = 256
+"""Optional generous Win32 Job Object active-process limit applied per
+task-agent shell or monitor command tree via ``JOB_OBJECT_LIMIT_ACTIVE_PROCESS``
+to contain accidental fork bombs without OS sandboxing. Set to ``0`` to
+disable. The job object is never marked ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``
+so programs intentionally launched by the command outlive the shell."""
 
 REST_LOOK_RETRY_DELAYS: tuple[float, ...] = (0.2, 1.0)
 """The pauses before the ledger is asked again, after it could not be read,
