@@ -436,6 +436,10 @@ class BrowserTools:
         """The browser is to be closed by an ``aclose`` that follows; see ``BrowserSession.no_longer_wanted``."""
         self._session.no_longer_wanted()
 
+    def mark_closed_by_user(self) -> None:
+        """Record that the user explicitly closed the browser via the console; see ``BrowserSession.mark_closed_by_user``."""
+        self._session.mark_closed_by_user()
+
     def closed_by_user(self) -> bool:
         """Whether the user closed the browser and it has no window since; see ``BrowserSession.closed_by_user``."""
         return self._session.closed_by_user

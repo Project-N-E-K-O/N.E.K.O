@@ -106,7 +106,7 @@ import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
-import { createPendingEditToken, readPendingHostEdits, writePendingHostEdits } from './layout'
+import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
 import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { useBoard } from './useBoard'
@@ -367,18 +367,38 @@ async function part() {
 
 let mounted = true
 let hostLayoutLoading = false
-let layoutSaveChain: Promise<unknown> = Promise.resolve()
 const hostLayoutLoaded = ref(false)
 const hostLayoutDirty = ref(false)
 // Tracks uncommitted user edits (spot = moved, null = cleared by tidy) with per-edit tokens,
 // persisted across page leaves until a host PUT carrying that exact edit token succeeds.
-const pendingHostEdits = new Map<string, PendingHostEdit>(Object.entries(readPendingHostEdits()))
+const initialPendingEdits = readPendingHostEdits()
+const pendingHostEdits = new Map<string, PendingHostEdit>(Object.entries(initialPendingEdits))
+// Tokens created by user interactions in this mount (vs. recovered from localStorage on mount).
+const localHostEditTokens = new Set<string>()
+// Tokens known to be mirrored in localStorage so stale recovered or unmounted writes can be skipped
+// if another mount/tab has since saved or replaced them.
+const persistedHostEditTokens = new Set<string>(Object.values(initialPendingEdits).map(edit => edit.token))
 
-function mergePendingHostEditsToStorage(entries: Array<[string, PendingHostEdit]>) {
-  if (!entries.length) return
+function mergePendingHostEditsToStorage(entries: Array<[string, PendingHostEdit]>): boolean {
+  if (!entries.length) return false
   const stored = readPendingHostEdits()
   for (const [id, edit] of entries) stored[id] = edit
-  writePendingHostEdits(stored)
+  const saved = writePendingHostEdits(stored)
+  if (saved) {
+    for (const [, edit] of entries) persistedHostEditTokens.add(edit.token)
+  }
+  return saved
+}
+
+function reconcileRecoveredPendingEdits() {
+  const stored = readPendingHostEdits()
+  for (const [id, edit] of Array.from(pendingHostEdits.entries())) {
+    if (localHostEditTokens.has(edit.token)) continue
+    if (stored[id]?.token !== edit.token) {
+      pendingHostEdits.delete(id)
+      persistedHostEditTokens.delete(edit.token)
+    }
+  }
 }
 
 function parseHostPositions(raw: Record<string, ColonyLayoutPosition> | undefined | null): Record<string, Spot> {
@@ -399,52 +419,68 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
   if (!hostLayoutLoaded.value) return
   try {
     if (typeof saveColonyLayout !== 'function') return
+    reconcileRecoveredPendingEdits()
     const savedEdits = new Map(pendingHostEdits)
     if (!savedEdits.size) {
       hostLayoutDirty.value = false
       return
     }
-    // Send only changed IDs (with null deletion markers) using server-side merge so concurrent tabs
-    // never overwrite each other's already-confirmed coordinates.
-    const payload: Record<string, ColonyLayoutPosition | null> = {}
-    for (const [id, edit] of savedEdits.entries()) {
-      payload[id] = edit.spot === null
-        ? null
-        : { x: Math.round(edit.spot.x * 10000) / 100, y: Math.round(edit.spot.y * 10000) / 100 }
-    }
     hostLayoutDirty.value = false
-    // Serialize PUT calls so earlier deltas never overtake newer drags on disk.
-    layoutSaveChain = layoutSaveChain
-      .then(() => saveColonyLayout(payload, { merge: true }))
-      .then((res) => {
-        // Remove only entries whose exact edit token was confirmed by this PUT,
-        // preventing ABA races (P -> Q -> P) and preserving other tabs' uncommitted edits.
-        const stored = readPendingHostEdits()
-        let storedChanged = false
-        for (const [id, sent] of savedEdits.entries()) {
-          if (mounted && pendingHostEdits.get(id)?.token === sent.token) {
+    // Serialize PUT calls through a tab-wide queue so earlier or unmounted deltas never overtake
+    // newer drags from another mount, and revalidate tokens right before sending.
+    void enqueueHostLayoutSave(async () => {
+      const storedBefore = readPendingHostEdits()
+      const activeEdits = new Map<string, PendingHostEdit>()
+      for (const [id, edit] of savedEdits.entries()) {
+        if (persistedHostEditTokens.has(edit.token) && storedBefore[id]?.token !== edit.token) {
+          if (mounted && pendingHostEdits.get(id)?.token === edit.token) {
             pendingHostEdits.delete(id)
           }
-          if (stored[id]?.token === sent.token) {
-            delete stored[id]
-            storedChanged = true
-          }
+          localHostEditTokens.delete(edit.token)
+          persistedHostEditTokens.delete(edit.token)
+          continue
         }
-        if (storedChanged) writePendingHostEdits(stored)
-        if (mounted && res?.positions && typeof res.positions === 'object') {
-          const merged = parseHostPositions(res.positions)
-          for (const [id, edit] of pendingHostEdits.entries()) {
-            if (edit.spot === null) delete merged[id]
-            else merged[id] = edit.spot
-          }
-          hostPositions.value = merged
+        activeEdits.set(id, edit)
+      }
+      if (!activeEdits.size) return
+      // Send only changed IDs (with null deletion markers) using server-side merge so concurrent tabs
+      // never overwrite each other's already-confirmed coordinates.
+      const payload: Record<string, ColonyLayoutPosition | null> = {}
+      for (const [id, edit] of activeEdits.entries()) {
+        payload[id] = edit.spot === null
+          ? null
+          : { x: Math.round(edit.spot.x * 10000) / 100, y: Math.round(edit.spot.y * 10000) / 100 }
+      }
+      const res = await saveColonyLayout(payload, { merge: true })
+      // Remove only entries whose exact edit token was confirmed by this PUT,
+      // preventing ABA races (P -> Q -> P) and preserving other tabs' uncommitted edits.
+      const storedAfter = readPendingHostEdits()
+      let storedChanged = false
+      for (const [id, sent] of activeEdits.entries()) {
+        if (mounted && pendingHostEdits.get(id)?.token === sent.token) {
+          pendingHostEdits.delete(id)
         }
-      })
-      .catch((failure) => {
-        if (!mounted) return
-        hostLayoutDirty.value = true
-        if (!options.silent) actionError.value = describe(failure)
-      })
+        localHostEditTokens.delete(sent.token)
+        persistedHostEditTokens.delete(sent.token)
+        if (storedAfter[id]?.token === sent.token) {
+          delete storedAfter[id]
+          storedChanged = true
+        }
+      }
+      if (storedChanged) writePendingHostEdits(storedAfter)
+      if (mounted && res?.positions && typeof res.positions === 'object') {
+        const merged = parseHostPositions(res.positions)
+        for (const [id, edit] of pendingHostEdits.entries()) {
+          if (edit.spot === null) delete merged[id]
+          else merged[id] = edit.spot
+        }
+        hostPositions.value = merged
+      }
+    }).catch((failure) => {
+      if (!mounted) return
+      hostLayoutDirty.value = true
+      if (!options.silent) actionError.value = describe(failure)
+    })
   } catch {
     // Ignore when layout API is unavailable.
   }
@@ -480,6 +516,7 @@ async function loadHostLayout() {
     const res = await getColonyLayout()
     if (!mounted) return
     const parsed = parseHostPositions(res?.positions)
+    reconcileRecoveredPendingEdits()
     const hadPending = pendingHostEdits.size > 0
     for (const [id, edit] of pendingHostEdits.entries()) {
       if (edit.spot === null) delete parsed[id]
@@ -510,6 +547,7 @@ function onLayoutChanged(
     for (const id of present) {
       delete next[id]
       const edit: PendingHostEdit = { spot: null, token: createPendingEditToken() }
+      localHostEditTokens.add(edit.token)
       pendingHostEdits.set(id, edit)
       editedEntries.push([id, edit])
     }
@@ -521,11 +559,13 @@ function onLayoutChanged(
       const copy = { x: spot.x, y: spot.y }
       next[id] = copy
       const edit: PendingHostEdit = { spot: copy, token: createPendingEditToken() }
+      localHostEditTokens.add(edit.token)
       pendingHostEdits.set(id, edit)
       editedEntries.push([id, edit])
     } else if (cleared) {
       delete next[id]
       const edit: PendingHostEdit = { spot: null, token: createPendingEditToken() }
+      localHostEditTokens.add(edit.token)
       pendingHostEdits.set(id, edit)
       editedEntries.push([id, edit])
     }

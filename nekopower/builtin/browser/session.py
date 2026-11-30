@@ -1499,6 +1499,22 @@ class BrowserSession:
         self._unwanted_said += 1
         self._ready = False
 
+    def mark_closed_by_user(self) -> None:
+        """Record an explicit user-initiated close (e.g., via the console button) of an owned/fallback browser.
+
+        Keeps the same reopen confirmation policy as closing the browser window directly, while
+        ignoring headless tracks and attached user-owned browsers.
+        """
+        if self._headless_only:
+            return
+        browser = self._browser
+        if (
+            browser is not None
+            and (browser.owned or self._using_fallback)
+            and browser.headless is not True
+        ) or self._fallback_unclosed:
+            self._closed_by_user_noted = True
+
     @property
     def shows_a_window(self) -> bool:
         """Whether a browser of ours with a window is driven and nobody has asked for it to be closed.

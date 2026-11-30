@@ -1230,3 +1230,44 @@ async def test_cron_tool_rejects_over_limit_prompt_before_approval_on_create_and
     finally:
         host.task_agents._sessions.pop(caller.id, None)
         await host.shutdown()
+
+
+async def test_console_close_visible_browser_records_closed_by_user_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from nekopower.builtin.browser import launcher
+    from nekopower.builtin.browser.session import BrowserSession
+    from nekopower.builtin.browser.tools import BrowserTools
+
+    async def fake_launcher_close(_browser: Any, _connection: Any) -> None:
+        return None
+
+    async def fake_conn_close() -> None:
+        return None
+
+    monkeypatch.setattr(launcher, "close", fake_launcher_close)
+
+    # Owned visible browser closed via console button sets closed_by_user=True so reopen prompts trigger.
+    owned_session = BrowserSession()
+    owned_session._browser = SimpleNamespace(owned=True, headless=False)  # type: ignore[assignment]
+    owned_session._connection = SimpleNamespace(closed=False, close=fake_conn_close)  # type: ignore[assignment]
+    owned_session._tabs = {"t1": {}}  # type: ignore[assignment]
+    owned_tools = BrowserTools(owned_session)
+    provider = BuiltinToolProvider(state=lambda _g: (True, ""), browser=owned_tools)
+    res = await provider.close_visible_browser()
+    assert res["closed"] is True
+    assert provider.browser_closed_by_user() is True
+
+    # Attach mode (user's own browser) detaches without falsely marking an owned browser closed_by_user.
+    attach_session = BrowserSession()
+    attach_session._browser = SimpleNamespace(owned=False, headless=False)  # type: ignore[assignment]
+    attach_session._user_browser = True
+    attach_session._connection = SimpleNamespace(closed=False, close=fake_conn_close)  # type: ignore[assignment]
+    attach_session._tabs = {"t1": {}}  # type: ignore[assignment]
+    attach_tools = BrowserTools(attach_session)
+    provider_attach = BuiltinToolProvider(state=lambda _g: (True, ""), browser=attach_tools)
+    res_attach = await provider_attach.close_visible_browser()
+    assert res_attach["detached"] is True
+    assert provider_attach.browser_closed_by_user() is False

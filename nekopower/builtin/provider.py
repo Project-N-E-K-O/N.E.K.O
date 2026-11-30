@@ -495,6 +495,10 @@ class BuiltinToolProvider:
         before = self.browser_status()
         was_open = bool(before.get("open") or before.get("connected"))
         attached = bool(before.get("attached"))
+        if (was_open or before.get("pending_close")) and not attached:
+            marker = getattr(self._browser, "mark_closed_by_user", None)
+            if callable(marker):
+                marker()
         self.browser_no_longer_wanted(track=BUILTIN_GROUP_BROWSER)
         await self.close_browser(keep_window=False, track=BUILTIN_GROUP_BROWSER)
         still_unclosed = self.browser_unclosed(track=BUILTIN_GROUP_BROWSER)

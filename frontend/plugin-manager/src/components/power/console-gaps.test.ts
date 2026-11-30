@@ -777,4 +777,131 @@ describe('NekoPower console gaps UI', () => {
     expect('schedule' in patch).toBe(false)
     expect('recurring' in patch).toBe(false)
   })
+
+  it('FamiliarColony skips obsolete recovered tokens already saved by another tab during delayed GET', async () => {
+    vi.useFakeTimers()
+    try {
+      const { writePendingHostEdits } = await import('./colony/layout')
+      const { createMemoryHistory, createRouter } = await import('vue-router')
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+      const board = {
+        projects: [{
+          name: 'Demo',
+          archived: false,
+          members: [{ id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' }],
+        }],
+        loose: [],
+        revision: 'r1',
+      }
+      api.getBoard.mockResolvedValue(board)
+      api.getWaits.mockResolvedValue({ waits: [] })
+      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
+      api.saveColonyLayout.mockResolvedValue({ success: true, positions: {} })
+
+      // Tab A had an unsaved edit in localStorage when Tab B opened.
+      writePendingHostEdits({ s1: { spot: { x: 0.25, y: 0.25 }, token: 'tok-from-tab-a' } })
+      let resolveGet!: (v: unknown) => void
+      api.getColonyLayout.mockImplementationOnce(() => new Promise(resolve => { resolveGet = resolve }))
+
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      mounted = createApp(FamiliarColony)
+      mounted.use(ElementPlus).use(i18n).use(router)
+      mounted.mount(host)
+      await flush()
+
+      // Before Tab B's GET finishes, Tab A saves tok-from-tab-a (clearing storage) and saves newer position (70, 70).
+      writePendingHostEdits({})
+      resolveGet({ positions: { s1: { x: 70, y: 70 } } })
+      await flush()
+      await vi.advanceTimersByTimeAsync(500)
+      await flush()
+
+      // Tab B must NOT replay the superseded edit onto the host.
+      expect(api.saveColonyLayout).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('FamiliarColony shares save queue across remounts and skips superseded unmounted PUTs', async () => {
+    vi.useFakeTimers()
+    try {
+      const { createMemoryHistory, createRouter } = await import('vue-router')
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+      const board = {
+        projects: [{
+          name: 'Demo',
+          archived: false,
+          members: [{ id: 's1', name: 'Cat1', avatar: 'general', leader: true, parent: null, state: 'idle' }],
+        }],
+        loose: [],
+        revision: 'r1',
+      }
+      api.getBoard.mockResolvedValue(board)
+      api.getWaits.mockResolvedValue({ waits: [] })
+      api.listAllActivities.mockResolvedValue({ entries: [], whole: true, dropped: 0, base: [] })
+      api.getColonyLayout.mockResolvedValue({ positions: { s1: { x: 50, y: 50 } } })
+
+      const pendingSaves: Array<{ payload: Record<string, unknown>; resolve: (v: unknown) => void }> = []
+      api.saveColonyLayout.mockImplementation((payload: Record<string, unknown>) => new Promise(resolve => {
+        pendingSaves.push({ payload, resolve })
+      }))
+
+      const mountColony = () => {
+        host = document.createElement('div')
+        document.body.appendChild(host)
+        mounted = createApp(FamiliarColony)
+        mounted.use(ElementPlus).use(i18n).use(router)
+        mounted.mount(host)
+        return host
+      }
+
+      // Mount A sends PUT1 (in flight), then drags again and unmounts (queuing PUT2 behind PUT1).
+      const rootA = mountColony()
+      await flush()
+      const figA = rootA.querySelector('[data-cat="s1"]') as HTMLElement
+      figA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await flush()
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+      expect(pendingSaves.length).toBe(1)
+
+      figA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+      await flush()
+      mounted?.unmount()
+      host?.remove()
+      mounted = null
+      host = null
+
+      // Mount B opens in the same tab and moves s1 to a newer position while PUT1 is still in flight.
+      const rootB = mountColony()
+      await flush()
+      const figB = rootB.querySelector('[data-cat="s1"]') as HTMLElement
+      figB.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+      await flush()
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+
+      // Still only PUT1 in flight because Mount B shares the tab-wide save queue!
+      expect(pendingSaves.length).toBe(1)
+
+      // Complete PUT1: superseded PUT2 from unmounted A is skipped, and Mount B's newer drag runs next.
+      pendingSaves[0].resolve({ success: true, positions: pendingSaves[0].payload })
+      await flush()
+      await flush()
+      expect(pendingSaves.length).toBe(2)
+      const put1Spot = pendingSaves[0].payload.s1 as { x: number; y: number }
+      const putBSpot = pendingSaves[1].payload.s1 as { x: number; y: number }
+      // Mount B moved left from A's ArrowRight+ArrowDown position, so its x is smaller than PUT1's x.
+      expect(putBSpot.x).toBeLessThan(put1Spot.x)
+      pendingSaves[1].resolve({ success: true, positions: pendingSaves[1].payload })
+      await flush()
+      await flush()
+      // Verify no stale third PUT ran after B's newer drag.
+      expect(pendingSaves.length).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -196,6 +196,14 @@ export function keepSpots(
 const PENDING_HOST_KEY = 'neko-power-colony-pending-host-edits'
 
 let pendingTokenSeq = 0
+let hostLayoutSaveQueue: Promise<unknown> = Promise.resolve()
+
+/** Serialize colony host layout PUTs across all FamiliarColony mounts within this tab. */
+export function enqueueHostLayoutSave<T>(task: () => Promise<T>): Promise<T> {
+  const next = hostLayoutSaveQueue.then(task, task)
+  hostLayoutSaveQueue = next.then(() => undefined, () => undefined)
+  return next
+}
 
 /** One uncommitted host layout edit (spot = moved, null = cleared by tidy) with a unique edit token. */
 export interface PendingHostEdit {
@@ -255,12 +263,14 @@ export function readPendingHostEdits(storage?: Pick<Storage, 'getItem'>): Pendin
 export function writePendingHostEdits(
   edits: PendingHostEdits,
   storage?: Pick<Storage, 'setItem' | 'removeItem'>,
-): void {
+): boolean {
   try {
     const store = storage ?? localStorage
     if (Object.keys(edits).length) store.setItem(PENDING_HOST_KEY, JSON.stringify(edits))
     else store.removeItem(PENDING_HOST_KEY)
+    return true
   } catch {
     // Storage unavailable or full: in-memory pending edits still apply for this mount.
+    return false
   }
 }
