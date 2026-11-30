@@ -23,9 +23,11 @@ mutation guard takes it as the native caller it is.
 * ``plugin_list``   - ``GET /plugin-projects``, the ones bound to the
   caller's project;
 * ``plugin_create`` - ``POST /plugin-projects/create`` in the project's
-  directory, then bound to the project with development mode on;
+  directory, bound to the project (its name and directory) with
+  development mode on, in the one request;
 * ``plugin_adopt``  - binds a workbench project already there to the
-  caller's project (``PUT .../familiar-project``); its id is not changed;
+  caller's project (``PUT .../familiar-project``, name and directory); its
+  id is not changed;
 * ``plugin_check``  - ``POST /plugin-projects/{id}/precheck``;
 * ``plugin_run``    - ``POST /plugin/{id}/reload`` (which starts a stopped
   one), asked first (``PLUGIN_RUN``); a plugin whose locked Python packages
@@ -142,12 +144,27 @@ class Workbench:
         listed = await self._request("GET", "/plugin-projects")
         return [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
 
-    async def create(self, parent_dir: str, plugin_id: str, name: str, description: str) -> dict[str, Any]:
-        body = {"parent_dir": parent_dir, "plugin_id": plugin_id, "name": name, "description": description}
+    async def create(
+        self,
+        parent_dir: str,
+        plugin_id: str,
+        name: str,
+        description: str,
+        *,
+        familiar_project: str | None = None,
+        familiar_workdir: str | None = None,
+        in_development: bool | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"parent_dir": parent_dir, "plugin_id": plugin_id, "name": name, "description": description}
+        if familiar_project is not None:
+            # Made, bound and in development in one step (the name and the directory go together).
+            body.update(familiar_project=familiar_project, familiar_workdir=familiar_workdir, in_development=in_development)
         return await self._request("POST", "/plugin-projects/create", body)
 
-    async def set_familiar_project(self, project_id: str, project: str | None) -> dict[str, Any]:
-        return await self._request("PUT", f"/plugin-projects/{project_id}/familiar-project", {"familiar_project": project})
+    async def set_familiar_project(self, project_id: str, project: str | None, workdir: str | None = None) -> dict[str, Any]:
+        """Bind a workbench project to a familiar project, by its name and its directory; both None unbinds."""
+        body = {"familiar_project": project, "familiar_workdir": workdir if project is not None else None}
+        return await self._request("PUT", f"/plugin-projects/{project_id}/familiar-project", body)
 
     async def set_in_development(self, project_id: str, on: bool) -> dict[str, Any]:
         return await self._request("PUT", f"/plugin-projects/{project_id}/in-development", {"in_development": on})
@@ -310,7 +327,7 @@ class PluginDesk:
             if tool == "plugin_create":
                 return await self._create(project, workdir, arguments)
             if tool == "plugin_adopt":
-                return await self._adopt(project, arguments)
+                return await self._adopt(project, workdir, arguments)
             if tool == "plugin_check":
                 return await self._check(project, arguments)
             if tool == "plugin_run":
@@ -347,21 +364,16 @@ class PluginDesk:
                 "another folder."
             )
         plugin_id = str(arguments.get("plugin_id") or "").strip()
-        created = await self.workbench.create(
-            str(folder), plugin_id, str(arguments.get("name") or plugin_id).strip(), str(arguments.get("description") or "").strip()
-        )
-        project_id = str(created.get("project_id") or "")
-        if not project_id:
-            raise RuntimeError("the workbench made the plugin but did not say its record")
         # Made by a task agent: its project's, and in development until someone turns that off.
-        try:
-            await self.workbench.set_familiar_project(project_id, project)
-            await self.workbench.set_in_development(project_id, True)
-        except WorkbenchError as exc:
-            raise RuntimeError(
-                f"the plugin {plugin_id} was made, but binding it to this project failed ({exc}); "
-                "plugin_adopt binds it, then plugin_dev_mode turns development mode on"
-            ) from None
+        created = await self.workbench.create(
+            str(folder),
+            plugin_id,
+            str(arguments.get("name") or plugin_id).strip(),
+            str(arguments.get("description") or "").strip(),
+            familiar_project=project,
+            familiar_workdir=str(folder),
+            in_development=True,
+        )
         target = str(created.get("target_dir") or folder / plugin_id)
         guides = ", ".join(str(Path(target) / item) for item in KIT_GUIDES)
         return (
@@ -371,7 +383,7 @@ class PluginDesk:
             "members work; hand the writing over unless you work there. Then plugin_check, plugin_run, plugin_try."
         )
 
-    async def _adopt(self, project: str, arguments: dict[str, Any]) -> str:
+    async def _adopt(self, project: str, workdir: str | None, arguments: dict[str, Any]) -> str:
         plugin_id = str(arguments.get("plugin_id") or "").strip()
         record = await self._find(plugin_id)
         if record is None:
@@ -380,7 +392,9 @@ class PluginDesk:
             return f"The plugin {plugin_id} is this project's already."
         if record.get("familiar_project"):
             raise RuntimeError(f"the plugin {plugin_id!r} belongs to another project; it is not taken from there")
-        bound = await self.workbench.set_familiar_project(str(record.get("project_id")), project)
+        if not workdir:
+            raise RuntimeError("this project has no folder of its own for a plugin to be in")
+        bound = await self.workbench.set_familiar_project(str(record.get("project_id")), project, workdir)
         if isinstance(bound, dict) and bound.get("binding") != "valid":
             # Its folder is elsewhere: the binding would not hold. Left as it was.
             await self.workbench.set_familiar_project(str(record.get("project_id")), None)

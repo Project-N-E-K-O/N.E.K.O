@@ -804,7 +804,9 @@ class DelegationMixin:
             from nekopower.host.plugin_dev import WorkbenchError
 
             try:
-                await self.plugin_desk.workbench.set_familiar_project(str(adopted.get("project_id")), made.name)
+                await self.plugin_desk.workbench.set_familiar_project(
+                    str(adopted.get("project_id")), made.name, str(made.workdir or "")
+                )
             except WorkbenchError as exc:
                 message += f" The plugin {plugin} could not be bound to it ({exc}): plugin_adopt binds it."
             else:

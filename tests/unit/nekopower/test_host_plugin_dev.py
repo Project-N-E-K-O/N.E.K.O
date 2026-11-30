@@ -52,18 +52,20 @@ class FakeWorkbench:
         record = {
             "project_id": f"p-{plugin_id}", "plugin_id": plugin_id, "name": plugin_id, "source_dir": str(source_dir),
             "status": "ok", "running": running, "loaded": running, "familiar_project": None,
-            "in_development": False, "binding": None,
+            "in_development": False, "binding": None, "familiar_workdir": None,
         }
         self.records.append(record)
         self._bind(record, owner)
         return record
 
-    def _bind(self, record: dict[str, Any], owner: str | None) -> None:
+    def _bind(self, record: dict[str, Any], owner: str | None, workdir: str | None = None) -> None:
         record["familiar_project"] = owner
         if owner is None:
-            record["binding"] = None
+            record["binding"] = record["familiar_workdir"] = None
             return
-        folder = self.folders.get(owner)
+        # Judged against the directory the familiar project said it has (``familiar_workdir``).
+        folder = Path(workdir) if workdir else self.folders.get(owner)
+        record["familiar_workdir"] = str(folder) if folder else None
         source = Path(record["source_dir"])
         record["binding"] = "valid" if folder is not None and folder in (source, source.parent) else "invalid"
 
@@ -74,15 +76,18 @@ class FakeWorkbench:
         self.calls.append(("list",))
         return [dict(item) for item in self.records]
 
-    async def create(self, parent_dir: str, plugin_id: str, name: str, description: str) -> dict[str, Any]:
+    async def create(self, parent_dir: str, plugin_id: str, name: str, description: str, **familiar: Any) -> dict[str, Any]:
         self.calls.append(("create", parent_dir, plugin_id))
+        self.created_with = familiar
         record = self.add(plugin_id, Path(parent_dir) / plugin_id)
+        self._bind(record, familiar.get("familiar_project"), familiar.get("familiar_workdir"))
+        record["in_development"] = bool(familiar.get("in_development"))
         return {"project_id": record["project_id"], "target_dir": record["source_dir"]}
 
-    async def set_familiar_project(self, project_id: str, project: str | None) -> dict[str, Any]:
-        self.calls.append(("bind", project_id, str(project)))
+    async def set_familiar_project(self, project_id: str, project: str | None, workdir: str | None = None) -> dict[str, Any]:
+        self.calls.append(("bind", project_id, str(project), str(workdir)))
         record = self._by_project(project_id)
-        self._bind(record, project)
+        self._bind(record, project, workdir)
         return dict(record)
 
     async def set_in_development(self, project_id: str, on: bool) -> dict[str, Any]:
@@ -203,6 +208,11 @@ async def test_a_plugin_is_made_in_the_project_s_folder_bound_to_it_with_develop
     assert ("create", str(setup.mine), "weather_now") in setup.bench.calls
     (record,) = setup.bench.records
     assert (record["familiar_project"], record["in_development"], record["binding"]) == ("Weather", True, "valid")
+    # Made and bound in the one request, with the project's directory.
+    assert setup.bench.created_with == {
+        "familiar_project": "Weather", "familiar_workdir": str(setup.mine), "in_development": True,
+    }
+    assert not any(call[0] in ("bind", "dev") for call in setup.bench.calls)
     # The guides of the scaffold are the ones it is told to read.
     assert "AGENTS.md" in said and ".agents/skills/neko-plugin/SKILL.md" in said
 
@@ -364,14 +374,14 @@ async def test_the_workbench_is_reached_on_its_routes_and_a_refusal_is_read_by_i
 
     bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
     assert await bench.projects() == []
-    await bench.set_familiar_project("p1", "Weather")
+    await bench.set_familiar_project("p1", "Weather", "/data/plugin_dev/Weather")
     await bench.set_in_development("p1", True)
     with pytest.raises(WorkbenchError) as refused:
         await bench.reload("weather_now")
     assert refused.value.code == DEPENDENCIES_PENDING
     assert seen == [
         ("GET", "/plugin-projects", None),
-        ("PUT", "/plugin-projects/p1/familiar-project", {"familiar_project": "Weather"}),
+        ("PUT", "/plugin-projects/p1/familiar-project", {"familiar_project": "Weather", "familiar_workdir": "/data/plugin_dev/Weather"}),
         ("PUT", "/plugin-projects/p1/in-development", {"in_development": True}),
         ("POST", "/plugin/weather_now/reload", None),
     ]
