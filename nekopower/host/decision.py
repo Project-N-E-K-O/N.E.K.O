@@ -211,6 +211,10 @@ class Triage:
     # project's, familiar's or plugin's work was left out of the list: those
     # commission ids, which are not stopped. The receipt says they go on.
     left_running: list[str] = field(default_factory=list)
+    # For "answer": an unrelated new task tacked onto the same utterance
+    # ("yes, and also check the weather"), to be dispatched directly once the
+    # answer is accepted. Never set when the answer is ambiguous or unclear.
+    also_new: str = ""
 
 
 @dataclass(slots=True)
@@ -1300,8 +1304,9 @@ class LexicalDecisionModel:
         her work under way, and, where the list was cut, a stop whose words
         share none with what it names (``_words_name``).
         """
-        from config.nekopower_settings import UNDER_WAY_READ_SECONDS
+        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, UNDER_WAY_READ_SECONDS
         from config.prompts.prompts_nekopower_brain import TASK_BRAIN_UNDER_WAY_PROMPT, build_under_way_request
+        from utils.tokenize import truncate_to_tokens
 
         sections, numbered = _shown(request)
         if not numbered:
@@ -1384,7 +1389,9 @@ class LexicalDecisionModel:
         # work, project, familiar, command, file or an option it picks).
         said_which = reading.get("named") is True
 
-        def answered(target: Commission, choice: str | None, calls: int = 1) -> tuple[Triage | None, int, bool]:
+        def answered(
+            target: Commission, choice: str | None, calls: int = 1, *, also_new: str = ""
+        ) -> tuple[Triage | None, int, bool]:
             # (A choice is read for a request for approval alone.) Read from
             # what was typed or said, an answer allows the one
             # request at most: "always" (written to the settings) and
@@ -1398,7 +1405,7 @@ class LexicalDecisionModel:
             return (
                 Triage(
                     kind="answer", targets=[target.id], choice="once" if narrowed else choice,
-                    narrowed=offered_here, model_calls=calls,
+                    narrowed=offered_here, model_calls=calls, also_new=also_new,
                 ),
                 calls,
                 False,
@@ -1408,6 +1415,14 @@ class LexicalDecisionModel:
         if does == "answer" and picked:
             _place, target = picked[0]
             if target.status == "waiting_user" and target.question():
+                # Optional unrelated new task tacked onto the same utterance
+                # ("yes, and also check the weather").
+                raw_also_new = reading.get("also_new")
+                also_new = ""
+                if isinstance(raw_also_new, str):
+                    cleaned_also = " ".join(raw_also_new.split())
+                    if cleaned_also:
+                        also_new = truncate_to_tokens(cleaned_also, DISPATCH_TEXT_MAX_TOKENS)
                 # When another question waiting offers an answer the target
                 # offers too ("Cats" to two that offer Cats / Dogs, or "the dog
                 # one"), the answer names neither, whatever the model makes of
@@ -1444,8 +1459,11 @@ class LexicalDecisionModel:
                         # she is told the buttons on each question do.
                         return which(approvals)
                     # What it chose is read apart, from the user's words alone.
-                    return answered(target, await self._read_choice(request, target), calls=2)
-                return answered(target, None)
+                    # Never carry ``also_new`` when the permission answer itself
+                    # was unclear (``choice is None``).
+                    choice = await self._read_choice(request, target)
+                    return answered(target, choice, calls=2, also_new=also_new if choice is not None else "")
+                return answered(target, None, also_new=also_new)
         if does == "stop" and picked:
             stopped = [item.id for place, item in picked if place == _UNDER_WAY]
             hidden = [item for item in request.active if item.id not in under_way]

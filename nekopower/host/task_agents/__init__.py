@@ -232,6 +232,8 @@ from .types import (  # noqa: F401
     default_runtime_factory,
     answer_words,
     build_answers,
+    extract_permission_note,
+    strip_also_new_clause,
     _UsageCut,
 )
 

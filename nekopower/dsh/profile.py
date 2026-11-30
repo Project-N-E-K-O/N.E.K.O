@@ -444,11 +444,6 @@ function installDeviceView(ctx, url) {
     if (view?.hidden && !result.isError && exec.name === prefix + 'capability_search' && exec.arguments?.group) {
       view.dirty = true
     }
-    if (view && exec.name === 'mcp__host__wait_agent') {
-      // New user input may have just been delivered, after the preceding reply.
-      view.shown = null
-      view.checkIntent = true
-    }
   })
   ctx.on('agent/request', async ({ agent, turn, signal }, next) => {
     const view = views.get(agent.session)
@@ -457,7 +452,7 @@ function installDeviceView(ctx, url) {
     // step. A later attempt with intervening work must not claim that proof.
     const idleCycle = view.idleCycle === true && view.endSinceRequest === true
     view.endSinceRequest = false
-    if (view.dirty || (view.hidden && (view.turn !== turn || view.checkIntent))) {
+    if (view.dirty || (view.hidden && view.turn !== turn)) {
       try {
         const status = { session: agent.session.id, epoch: view.epoch, refresh: view.dirty }
         if (view.turn === undefined) status.registered = groupsOf(view.unfiltered)
@@ -479,7 +474,6 @@ function installDeviceView(ctx, url) {
           if (names === null) view.disabled = true
           if (Array.isArray(names)) view.allowed = new Set(names.map(name => prefix + name))
           view.dirty = false
-          view.checkIntent = false
           view.turn = turn
         }
       } catch {

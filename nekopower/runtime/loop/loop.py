@@ -74,6 +74,7 @@ async def run_agent_loop(
     prompts: Sequence[AgentMessage] = (),
     prelude_messages: Sequence[AgentMessage] = (),
     max_turns: int | None = None,
+    max_tool_calls_per_turn: int | None = None,
     turns_taken: int = 0,
     signal: CancellationToken | None = None,
     session_id: str | None = None,
@@ -191,11 +192,18 @@ async def run_agent_loop(
 
             tool_results: list[ToolResultMessage] = []
             calls = list(assistant.tool_calls)
+            per_turn_limit = _resolve_max_tool_calls_per_turn(max_tool_calls_per_turn)
+            if per_turn_limit is not None and len(calls) > per_turn_limit:
+                executed_calls = calls[:per_turn_limit]
+                overflow_calls = calls[per_turn_limit:]
+            else:
+                executed_calls = calls
+                overflow_calls = []
             all_tools_terminate = True
             # Local change: calls are grouped into batches. A batch is either one
             # call or a run of adjacent parallel-safe calls executed together;
             # results still reach the transcript in call order.
-            for batch in _tool_batches(calls, tool_by_name):
+            for batch in _tool_batches(executed_calls, tool_by_name):
                 cancelled_before = signal is not None and signal.is_cancelled()
                 async with aclosing(
                     _execute_tool_batch(
@@ -227,6 +235,42 @@ async def run_agent_loop(
                                 and event.message.is_error
                             ):
                                 stop_note = event.message.text or None
+
+            # Local change: calls past the per-turn cap are skipped without
+            # executing, while still emitting matched error results and loop
+            # events so provider tool_use/tool_result pairing stays intact.
+            if overflow_calls:
+                assert per_turn_limit is not None
+                for call in overflow_calls:
+                    if signal is not None and signal.is_cancelled():
+                        overflow_result = _error_result(INTERRUPTED_TOOL_SKIPPED)
+                    else:
+                        overflow_result = _error_result(_tool_call_limit_error(per_turn_limit))
+                    all_tools_terminate = False
+                    yield ToolExecutionStartEvent(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        args=call.arguments,
+                    )
+                    yield ToolExecutionEndEvent(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        result=overflow_result,
+                        is_error=True,
+                    )
+                    overflow_message = ToolResultMessage(
+                        tool_call_id=call.id,
+                        tool_name=call.name,
+                        content=overflow_result.content,
+                        details=overflow_result.details,
+                        is_error=True,
+                        ended_turn=False,
+                    )
+                    yield MessageStartEvent(message=overflow_message)
+                    yield MessageEndEvent(message=overflow_message)
+                    tool_results.append(overflow_message)
+                    messages.append(overflow_message)
+                    new_messages.append(overflow_message)
 
             # Termination is a batch scheduling hint, not an interruption of
             # sibling tools or cancellation. Only final, post-hook results count.
@@ -624,6 +668,22 @@ async def _run_tool(
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     yield outcome
+
+
+def _resolve_max_tool_calls_per_turn(limit: int | None) -> int | None:
+    """Resolve the per-turn tool call cap from the argument or default setting."""
+    if limit is None:
+        from config.nekopower_settings import TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+
+        limit = TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+    return max(1, int(limit))
+
+
+def _tool_call_limit_error(limit: int) -> str:
+    return (
+        f"Skipped: this reply exceeded the per-turn tool call limit ({limit}). "
+        "Continue the remaining tool calls in smaller batches on the next turn."
+    )
 
 
 def _error_result(message: str) -> AgentToolResult:

@@ -42,8 +42,7 @@ What differs from the built-in runtime, and why:
 No tool waits for a subagent, here as in the built-in runtime: dsh takes no
 text in the middle of a turn, so what a subagent hands back waits for the
 turn to end and is the session's next work, and a session that only waits
-ends its turn. (The driver can still hand a call the texts that arrived
-during a turn, ``TakeInput``; no tool asks for them at present.)
+ends its turn.
 
 Transport as in the host's gateway: HTTP POST with JSON answers,
 ``initialize``, ``ping``, ``tools/list`` and ``tools/call``.
@@ -55,7 +54,7 @@ import asyncio
 import contextvars
 import logging
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,40 +69,6 @@ SERVER_NAME = "nekopower-host-tools"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 # Left out on dsh; see the module docstring.
 NOT_OFFERED = frozenset({"ask_user_question"})
-
-# Returns the texts that arrived for a session, waiting up to so many seconds
-# for the first; an empty list when none came. What it returns counts as
-# handed to the session.
-TakeInput = Callable[[float], Awaitable[list[str]]]
-
-# Whom to tell whether the answer to the request under way reached dsh: set
-# by whoever serves the request (``LocalEndpoint``), added to by a call that
-# hands dsh something it must not lose (``wait_agent``'s texts). Each is
-# called once the answer is written, with True, or with False where it did
-# not get there. Calls run in tasks of their own, which see the same list.
-ON_ANSWERED: contextvars.ContextVar[list[Callable[[bool], None]] | None] = contextvars.ContextVar(
-    "nekopower_dsh_on_answered", default=None
-)
-
-
-class Answered(list):  # type: ignore[type-arg]
-    """Those to tell whether an answer reached dsh (``ON_ANSWERED``); one that joins late is told at once.
-
-    The work of a call may go on after dsh gave the call up (it is not
-    cut off in the middle of what it writes), and hand something over
-    then: whoever serves the request has told the others by that time.
-    ``outcome`` is what they were told; with it set, one that is added is
-    told the same on the spot, and is not left waiting for word that was
-    given already.
-    """
-
-    outcome: bool | None = None
-
-    def append(self, tell: Callable[[bool], None]) -> None:
-        if self.outcome is None:
-            super().append(tell)
-        else:
-            tell(self.outcome)
 
 
 class _Cancelled:
@@ -203,20 +168,13 @@ class HostTools:
         session_dir: str,
         top_level: bool,
         disabled: tuple[str, ...],
-        take_input: TakeInput,
         emit_report: Callable[[dict[str, Any]], None],
     ) -> list[str]:
-        """Build a session's tools and return their names, as the built-in runtime names them.
-
-        ``take_input`` is the driver's way of handing a call the texts
-        that arrived during a turn. No tool built here asks for them.
-        """
+        """Build a session's tools and return their names, as the built-in runtime names them."""
         from nekopower.runtime.protocol import RuntimeLimits
         from nekopower.runtime.tools import tool_schemas
         from nekopower.runtime.tools.host_tools import build_host_tools
         from nekopower.runtime.tools.web import build_web_tools
-
-        del take_input
 
         schemas = tool_schemas()
         offer = _Offer()

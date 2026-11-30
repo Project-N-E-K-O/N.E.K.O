@@ -2343,9 +2343,9 @@ async def test_query_finds_a_finished_commission_and_its_result(server, hosts, t
 
     lines = answer.text.splitlines()
     assert lines[0] == "最近办完的："
-    # The one the question is about comes first.
-    assert lines[1] == "- 把台灯关掉 (已完成) 结果：台灯已关"
-    assert lines[2] == "- 查一下上海的天气 (已完成) 结果：sunny in Shanghai"
+    # The one the question is about comes first; >1 item shows unambiguous 6-char short IDs.
+    assert lines[1] == f"- [{lamp.commission_id[:6]}] 把台灯关掉 (已完成) 结果：台灯已关"
+    assert lines[2] == f"- [{weather.commission_id[:6]}] 查一下上海的天气 (已完成) 结果：sunny in Shanghai"
 
 
 def _returns(envelope: dict[str, Any]) -> Any:
@@ -2568,7 +2568,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
         "ambiguous", "nothing_active", "unclear_answer", "joined", "unread", "narrowed", "stop_failed", "by_buttons",
-        "stop_unconfirmed", "left_running", "left_running_more",
+        "stop_unconfirmed", "left_running", "left_running_more", "also_new",
     }
 
 
@@ -2771,3 +2771,340 @@ async def test_deferred_work_is_bound_through_an_entry_hidden_from_selection(ser
     failed = await wait_status(host, second.commission_id, "failed", "done")
     assert failed.status == "failed"
     assert len(bound) == 1
+
+
+async def test_answer_with_also_new_answers_waiting_and_dispatches_new_directly(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission(
+        "c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    decisions = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "查一下上海的天气"}]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    answered: list[Any] = []
+    under_way_calls: list[str] = []
+    orig_read_under_way = host.brain._decision.read_under_way
+
+    async def spy_read_under_way(req: DecisionRequest):
+        under_way_calls.append(req.dispatch_text)
+        return await orig_read_under_way(req)
+
+    async def request(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="好的，顺便查一下上海的天气",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def answer(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host.brain._decision, "read_under_way", spy_read_under_way)
+    monkeypatch.setattr(host.brain, "_request", request)
+    monkeypatch.setattr(host.brain, "answer", answer)
+
+    receipt = await host.brain._first_round("好的，顺便查一下上海的天气", "", "Lan", None, "zh", "dispatch")
+    await host.brain.settle()
+
+    # Under-way triage ran ONCE (never re-run for also_new!).
+    assert under_way_calls == ["好的，顺便查一下上海的天气"]
+    assert answered == [
+        ("c1", "好的，顺便查一下上海的天气", {"choice": "once", "question_id": "q1", "also_new": "查一下上海的天气"})
+    ]
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
+    new_cid = receipt.also_receipt.commission_id
+    assert new_cid is not None and new_cid != "c1"
+    done = await wait_status(host, new_cid, "done")
+    assert "Shanghai" in (done.result_summary or "")
+    # Merged receipt renders cleanly in all 8 languages including zh-TW.
+    assert set(RECEIPT_TEXTS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for lang in RECEIPT_TEXTS:
+        rendered = receipt.text(lang)
+        assert "clean temp files" in rendered, lang
+        assert "查一下上海的天气" in rendered, lang
+
+
+async def test_unclear_permission_answer_does_not_dispatch_also_new(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission(
+        "c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "查一下上海的天气"}]
+    decisions.choices = [{"answers": 1, "choice": "unclear"}]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    async def request(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="再想想，顺便查一下上海的天气",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", request)
+    receipt = await host.brain._first_round("再想想，顺便查一下上海的天气", "", "Lan", None, "zh", "dispatch")
+    await host.brain.settle()
+
+    assert receipt.kind == "unclear_answer"
+    assert receipt.also_receipt is None
+    assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+def test_extract_permission_note_strips_pure_approvals_and_also_new_across_languages():
+    from nekopower.host.task_agents import extract_permission_note
+
+    # Pure approvals across all 8 languages + punctuation/particles -> empty.
+    for pure in (
+        "",
+        "   ",
+        "好",
+        "好的！",
+        "好哒",
+        "行吧",
+        "可以呀",
+        "允许",
+        "同意",
+        "准了",
+        "本次允许",
+        "嗯，好的，没问题",
+        "允許",
+        "沒問題",
+        "本次允許",
+        "yes",
+        "ok",
+        "okay!",
+        "sure",
+        "allow",
+        "approve",
+        "yes, allow this once!",
+        "はい",
+        "うん",
+        "はい、お願いします",
+        "네",
+        "네, 허용해요",
+        "да",
+        "да, хорошо",
+        "sí",
+        "sí, vale",
+        "sim",
+        "sim, tudo bem",
+    ):
+        assert extract_permission_note(pure) == "", pure
+
+    # Substantive constraints are kept without mangling filenames or CJK words.
+    assert extract_permission_note("好，但只删 tmp 目录") == "但只删 tmp 目录"
+    assert extract_permission_note("允许但只删 tmp 目录") == "但只删 tmp 目录"
+    assert extract_permission_note("可以，只删 foo.tmp") == "只删 foo.tmp"
+    assert extract_permission_note("好，好好检查 foo.py") == "好好检查 foo.py"
+    assert extract_permission_note("yes, but only delete files in tmp/") == "but only delete files in tmp/"
+    assert extract_permission_note("ok, check token.json") == "check token.json"
+    assert extract_permission_note("はい、でも tmp だけにして") == "でも tmp だけにして"
+
+    # Split also_new (verbatim or paraphrased) is suppressed; genuine same-task constraint survives.
+    assert extract_permission_note("好的，顺便查一下上海天气", also_new="查一下上海天气") == ""
+    assert extract_permission_note("好的，顺便帮我看看明天上海下不下雨", also_new="check Shanghai rain tomorrow") == ""
+    assert extract_permission_note("yes, and also check the weather", also_new="check the weather") == ""
+    assert extract_permission_note("好的，但只删 tmp 目录，顺便查一下上海天气", also_new="查一下上海天气") == "但只删 tmp 目录"
+    assert (
+        extract_permission_note("yes, only delete tmp files and also check the weather", also_new="check the weather")
+        == "only delete tmp files"
+    )
+
+
+async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise(server, hosts, tmp_path, monkeypatch):
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def fake_tell(cid: str, note: str, **_kwargs: Any) -> bool:
+        told.append((cid, note))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", fake_tell)
+
+    cases = [
+        # Substantive constraint on allow -> forwarded via tell().
+        ("好，但只删 tmp 目录", "once", "", "once", [(commission.id, "但只删 tmp 目录")]),
+        # Pure approval word -> no tell().
+        ("好的", "once", "", "once", []),
+        # UI button click with empty text -> no tell().
+        ("", "once", "", "once", []),
+        # Deny with extra words -> no tell().
+        ("算了，别删 tmp 目录", "deny", "", "deny", []),
+        # Split also_new -> no tell().
+        ("好的，顺便查一下上海天气", "once", "查一下上海天气", "once", []),
+        # Allow + constraint + split also_new -> only constraint forwarded.
+        ("好的，只删 tmp 目录，顺便查一下上海天气", "once", "查一下上海天气", "once", [(commission.id, "只删 tmp 目录")]),
+    ]
+
+    for reply_text, choice, also_new, expected_choice, expected_told in cases:
+        told.clear()
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
+        ok = await mgr.answer(commission.id, reply_text, choice, also_new=also_new)
+        assert ok is True
+        resolved = await asyncio.wait_for(asking, 5)
+        assert resolved == expected_choice, reply_text
+        assert told == expected_told, reply_text
+
+
+async def test_query_conditional_short_ids_and_collision_extension(server, hosts, tmp_path):
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    # Single untruncated item -> NO short ID prefix (0 extra tokens).
+    only, _ = await host.ledger.create(
+        lanlan_name="Lan", title="整理桌面", dispatch_text="整理桌面", source="dispatch"
+    )
+    await host.ledger.transition(only.id, "working")
+    single = await host.query("", lanlan_name="Lan", lang="zh")
+    assert single.text == "在办的事：\n- 整理桌面 (进行中)"
+
+    # Single item WITH truncated result -> shows short ID so model can fetch detail.
+    long_summary = "详细分析结果 " * 120
+    await host.ledger.transition(only.id, "done", result_summary=long_summary)
+    truncated = await host.query("", lanlan_name="Lan", lang="zh")
+    assert f"- [{only.id[:6]}] 整理桌面" in truncated.text
+
+    # Prefix collision auto-extends past 6 chars to the shortest unambiguous length.
+    c_a, _ = await host.ledger.create(
+        lanlan_name="Lan", title="任务A", dispatch_text="任务A", source="dispatch", id="deadbe110000"
+    )
+    c_b, _ = await host.ledger.create(
+        lanlan_name="Lan", title="任务B", dispatch_text="任务B", source="dispatch", id="deadbe220000"
+    )
+    await host.ledger.transition(c_a.id, "working")
+    await host.ledger.transition(c_b.id, "working")
+    multi = await host.query("", lanlan_name="Lan", lang="zh")
+    assert "- [deadbe1] 任务A" in multi.text
+    assert "- [deadbe2] 任务B" in multi.text
+    assert f"- [{only.id[:6]}] 整理桌面" in multi.text
+
+
+async def test_query_by_id_handles_exact_prefix_ambiguous_missing_and_scoping(server, hosts, tmp_path):
+    from config.nekopower_settings import QUERY_DETAIL_MAX_TOKENS, QUERY_ROW_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    detailed_result = "第一段结论：所有单元测试已通过。" + ("补充指标说明。" * 45)
+    c1, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="运行回归测试",
+        dispatch_text="运行完整的单元测试并汇总结果",
+        source="dispatch",
+        id="abc123110000",
+    )
+    await host.ledger.transition(c1.id, "working")
+    await host.ledger.transition(c1.id, "done", result_summary=detailed_result)
+
+    c2, _ = await host.ledger.create(
+        lanlan_name="Lan", title="构建文档", dispatch_text="构建文档", source="dispatch", id="abc123220000"
+    )
+    await host.ledger.transition(c2.id, "working")
+
+    # Child commission of Lan and another character's commission must NEVER match.
+    child, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="子任务",
+        dispatch_text="子任务",
+        source="task_agent",
+        parent_id=c2.id,
+        id="child9990000",
+    )
+    other, _ = await host.ledger.create(
+        lanlan_name="Mei",
+        title="别人任务",
+        dispatch_text="别人任务",
+        source="dispatch",
+        id="other8880000",
+    )
+
+    # Case-insensitive & whitespace-trimmed unambiguous prefix -> full detail with generous budget.
+    detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id="  ABC1231  ")
+    assert [item.id for item in detail.commissions] == [c1.id]
+    assert "[abc1231] 运行回归测试" in detail.text
+    assert "运行完整的单元测试并汇总结果" in detail.text
+    assert detailed_result in detail.text
+    assert QUERY_ROW_MAX_TOKENS < count_tokens(detail.text) <= QUERY_DETAIL_MAX_TOKENS
+
+    # Exact ID match also succeeds.
+    exact = await host.query("", lanlan_name="Lan", lang="en", commission_id=c2.id.upper())
+    assert [item.id for item in exact.commissions] == [c2.id]
+    assert "[abc1232] 构建文档" in exact.text
+
+    # Ambiguous prefix lists disambiguated candidate short IDs + titles.
+    amb = await host.query("", lanlan_name="Lan", lang="zh", commission_id="abc123")
+    assert {item.id for item in amb.commissions} == {c1.id, c2.id}
+    assert "- [abc1231] 运行回归测试" in amb.text
+    assert "- [abc1232] 构建文档" in amb.text
+
+    # Child task, other character's task, and unknown ID -> clear not-found message.
+    for missing_id in (child.id[:6], other.id[:6], "zzzzzz"):
+        miss = await host.query("", lanlan_name="Lan", lang="zh", commission_id=missing_id)
+        assert miss.commissions == []
+        assert missing_id in miss.text
+
+
+async def test_agent_server_nekopower_query_route_forwards_id(server, hosts, tmp_path, monkeypatch):
+    from app.agent_server import api_runtime
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    c1, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查日志", dispatch_text="查日志", source="dispatch", id="f00baa123456"
+    )
+    await host.ledger.transition(c1.id, "working")
+    await host.ledger.transition(c1.id, "done", result_summary="日志无异常")
+
+    async def fake_ready_host():
+        return host
+
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(api_runtime, "ready_host", fake_ready_host)
+
+    body = await api_runtime.nekopower_query(
+        {"text": "", "id": "f00baa", "lanlan_name": "Lan", "language": "zh"}
+    )
+    assert body["success"] is True
+    assert "[f00baa] 查日志" in body["text"]
+    assert "日志无异常" in body["text"]

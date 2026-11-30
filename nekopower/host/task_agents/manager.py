@@ -5955,6 +5955,7 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
+        also_new: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -6003,6 +6004,7 @@ class TaskAgentManager(
                     "choice": choice,
                     "selected": selected,
                     "replied_in_chat": replied_in_chat,
+                    "also_new": also_new,
                 }
             )
             return True

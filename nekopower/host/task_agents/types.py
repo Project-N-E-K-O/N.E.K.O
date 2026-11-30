@@ -1090,6 +1090,208 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
     return {"answers": answers}
 
 
+_PERMISSION_CLAUSE_SEP_RE = re.compile(r"[，,、;；。！？!?\n]+|\.(?=\s|$)")
+_PERMISSION_EDGE_PUNCT = " \t\r\n.,;:!?，。；：！？、~～…·—–-\"'“”‘’()（）[]【】"
+
+
+def _is_cjk_text(text: str) -> bool:
+    """Return whether ``text`` contains any CJK or Japanese kana character."""
+    return any(
+        "\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff"
+        for ch in text
+    )
+
+
+def _strip_bridge_prefix(text: str) -> tuple[str, bool]:
+    """Strip one leading transition/conjunction phrase introducing an ``also_new`` clause."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_BRIDGE_PREFIXES
+
+    cleaned = text.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return "", False
+    prefixes = sorted(
+        {phrase.casefold() for values in PERMISSION_BRIDGE_PREFIXES.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    lowered = cleaned.casefold()
+    stripped_any = False
+    while cleaned:
+        matched = False
+        lowered = cleaned.casefold()
+        for prefix in prefixes:
+            if not lowered.startswith(prefix):
+                continue
+            rest = cleaned[len(prefix) :]
+            if not rest:
+                return "", True
+            if _is_cjk_text(prefix) or (not rest[0].isalnum() and rest[0] != "_"):
+                cleaned = rest.lstrip(_PERMISSION_EDGE_PUNCT)
+                stripped_any = True
+                matched = True
+                break
+        if not matched:
+            break
+    return cleaned, stripped_any
+
+
+def _strip_approval_words(clause: str) -> str:
+    """Strip pure approval phrases and filler particles from the edges of one clause."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_APPROVAL_PHRASES,
+        PERMISSION_CONSTRAINT_PREFIXES,
+        PERMISSION_TRAILING_PARTICLES,
+    )
+
+    phrases = sorted(
+        {phrase.casefold() for values in PERMISSION_APPROVAL_PHRASES.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    phrase_set = frozenset(phrases)
+    current = clause.strip(_PERMISSION_EDGE_PUNCT)
+    while current:
+        lowered = current.casefold()
+        if lowered in phrase_set:
+            return ""
+        if _is_cjk_text(current) and lowered.rstrip(PERMISSION_TRAILING_PARTICLES) in phrase_set:
+            return ""
+        changed = False
+        for phrase in phrases:
+            if not lowered.startswith(phrase):
+                continue
+            rest = current[len(phrase) :]
+            if not rest:
+                return ""
+            if not _is_cjk_text(phrase):
+                if not rest[0].isalnum() and rest[0] != "_":
+                    current = rest.lstrip(_PERMISSION_EDGE_PUNCT)
+                    changed = True
+                    break
+            else:
+                if not rest[0].isalnum() and rest[0] != "_":
+                    current = rest.lstrip(_PERMISSION_EDGE_PUNCT)
+                    changed = True
+                    break
+                if len(phrase) >= 2:
+                    rest_no_particle = rest.lstrip(PERMISSION_TRAILING_PARTICLES)
+                    if (
+                        rest_no_particle.startswith(PERMISSION_CONSTRAINT_PREFIXES)
+                        or not rest_no_particle.lstrip(_PERMISSION_EDGE_PUNCT)
+                    ):
+                        current = rest_no_particle.lstrip(_PERMISSION_EDGE_PUNCT)
+                        changed = True
+                        break
+        if changed:
+            continue
+        for phrase in phrases:
+            if not lowered.endswith(phrase) or len(current) <= len(phrase):
+                continue
+            prev = current[len(current) - len(phrase) - 1]
+            if not prev.isalnum() and prev != "_":
+                current = current[: len(current) - len(phrase)].rstrip(_PERMISSION_EDGE_PUNCT)
+                changed = True
+                break
+        if not changed:
+            break
+    return current
+
+
+def _drop_also_new_clauses(clauses: list[str], also_new: str, *, strip_approvals: bool) -> list[str]:
+    """Remove the clause(s) corresponding to an already-dispatched ``also_new`` task."""
+    from nekopower.host.selection import similarity
+
+    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
+    if not also_clean or not clauses:
+        return clauses
+    also_lower = also_clean.casefold()
+    kept: list[str] = []
+    dropped_any = False
+    scores: list[tuple[float, bool]] = []
+
+    for clause in clauses:
+        unbridged, had_bridge = _strip_bridge_prefix(clause)
+        if not unbridged:
+            dropped_any = True
+            continue
+        unbridged_lower = unbridged.casefold()
+        score = similarity(unbridged, also_clean)
+        if unbridged_lower == also_lower or unbridged_lower in also_lower or score >= 0.35:
+            dropped_any = True
+            continue
+        idx = clause.casefold().find(also_lower)
+        if idx >= 0:
+            before = clause[:idx].rstrip(_PERMISSION_EDGE_PUNCT)
+            after = clause[idx + len(also_lower) :].lstrip(_PERMISSION_EDGE_PUNCT)
+            # Also drop an immediately preceding bridge word (e.g. "only tmp and also <also_new>").
+            if before:
+                from config.prompts.prompts_nekopower_brain import PERMISSION_BRIDGE_PREFIXES
+
+                bridges = sorted(
+                    {p.casefold() for vals in PERMISSION_BRIDGE_PREFIXES.values() for p in vals},
+                    key=lambda item: (-len(item), item),
+                )
+                before_lower = before.casefold()
+                for bridge in bridges:
+                    if before_lower.endswith(bridge):
+                        cut = len(before) - len(bridge)
+                        if cut == 0 or _is_cjk_text(bridge) or (not before[cut - 1].isalnum() and before[cut - 1] != "_"):
+                            before = before[:cut].rstrip(_PERMISSION_EDGE_PUNCT)
+                            break
+            remainder = " ".join(part for part in (before, after) if part)
+            if strip_approvals:
+                remainder = _strip_approval_words(remainder)
+            dropped_any = True
+            if remainder:
+                kept.append(remainder)
+                scores.append((0.0, False))
+            continue
+        kept.append(clause)
+        scores.append((score, had_bridge))
+
+    if dropped_any or not kept:
+        return kept
+    if len(kept) == 1:
+        # When ``also_new`` was extracted by the model and only one non-approval
+        # clause exists (e.g. paraphrased or cross-language), treat that clause
+        # as the ``also_new`` task rather than echoing it back to the waiting task.
+        return []
+    # Multiple clauses remain with no exact/high-overlap match: drop the single
+    # clause most likely to be ``also_new`` (highest similarity, then bridged, then last).
+    best_index = max(range(len(kept)), key=lambda i: (scores[i][0], scores[i][1], i))
+    return [clause for i, clause in enumerate(kept) if i != best_index]
+
+
+def strip_also_new_clause(text: str, also_new: str) -> str:
+    """Remove an already-dispatched ``also_new`` task clause from an answer sentence."""
+    raw = " ".join(str(text or "").split())
+    if not raw or not str(also_new or "").strip():
+        return raw
+    clauses = [part.strip(_PERMISSION_EDGE_PUNCT) for part in _PERMISSION_CLAUSE_SEP_RE.split(raw)]
+    clauses = [part for part in clauses if part]
+    remaining = _drop_also_new_clauses(clauses, also_new, strip_approvals=False)
+    return "; ".join(remaining)
+
+
+def extract_permission_note(text: str, *, also_new: str = "") -> str:
+    """Extract substantive constraint text from a voice/chat permission approval.
+
+    Returns ``""`` for empty button clicks, pure approval phrases (across all 8
+    supported languages plus punctuation/modal particles), or content that has
+    already been split out into ``also_new``.
+    """
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return ""
+    clauses = [_strip_approval_words(part) for part in _PERMISSION_CLAUSE_SEP_RE.split(raw)]
+    clauses = [part for part in clauses if part]
+    if not clauses:
+        return ""
+    if also_new.strip():
+        clauses = _drop_also_new_clauses(clauses, also_new, strip_approvals=True)
+        clauses = [_strip_approval_words(part) for part in clauses]
+        clauses = [part for part in clauses if part]
+    return "; ".join(clauses)
+
+
 class _UsageCut:
     """Where what a commission had used ends when the user allows it more.
 

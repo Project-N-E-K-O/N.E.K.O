@@ -478,6 +478,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "（几条问话在等，说的话分不清是哪一条：请用户点对应问话上的按钮。）",
         "left_running": "（同一项目、同一只使魔或同一个插件下还有在办的，这次没停：{titles}。请告诉用户；要一起停，请用户再说一声。）",
         "left_running_more": "{titles} 等 {count} 件",
+        "also_new": "；另外，{receipt}",
     },
     'zh-TW': {
         "accepted": "已受理：{title}",
@@ -498,6 +499,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "（幾條問話在等，說的話分不清是哪一條：請使用者點對應問話上的按鈕。）",
         "left_running": "（同一專案、同一隻使魔或同一個外掛下還有在辦的，這次沒停：{titles}。請告訴使用者；要一起停，請使用者再說一聲。）",
         "left_running_more": "{titles} 等 {count} 件",
+        "also_new": "；另外，{receipt}",
     },
     'en': {
         "accepted": "Accepted: {title}",
@@ -518,6 +520,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Several questions are waiting, and words cannot tell which this is for: ask the user to use the buttons on the question they mean.)",
         "left_running": "(Still under way and not stopped, of the same project, familiar or plugin: {titles}. Tell the user; if those were meant too, the user can say so.)",
         "left_running_more": "{titles} and {more} more",
+        "also_new": "; also, {receipt}",
     },
     'ja': {
         "accepted": "受け付けました：{title}",
@@ -538,6 +541,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "（確認が複数待っていて、言葉ではどれのことか分かりません。ユーザーに、該当する確認のボタンを押してもらってください。）",
         "left_running": "（同じプロジェクト・同じ使い魔・同じプラグインで、まだ進めていて今回は止めていない用件があります：{titles}。ユーザーに伝えてください。一緒に止めるなら、ユーザーにもう一度言ってもらってください。）",
         "left_running_more": "{titles} など {count} 件",
+        "also_new": "。あわせて、{receipt}",
     },
     'ko': {
         "accepted": "접수했습니다: {title}",
@@ -558,6 +562,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "(질문이 여러 개 기다리고 있어 말로는 어느 것인지 알 수 없습니다. 사용자에게 해당 질문의 버튼을 눌러 달라고 하세요.)",
         "left_running": "(같은 프로젝트·사역마·플러그인에서 아직 진행 중이고 이번에 중지하지 않은 일이 있습니다: {titles}. 사용자에게 알려 주세요. 함께 중지하려면 사용자에게 다시 말해 달라고 하세요.)",
         "left_running_more": "{titles} 등 {count}건",
+        "also_new": "; 그리고 {receipt}",
     },
     'ru': {
         "accepted": "Принято: {title}",
@@ -578,6 +583,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Ждут несколько вопросов, и по словам не понять, к какому это относится: попросите пользователя нажать кнопку в нужном вопросе.)",
         "left_running": "(Ещё выполняется и не остановлено — из того же проекта, фамильяра или плагина: {titles}. Скажите об этом пользователю; если он имел в виду и это, пусть скажет ещё раз.)",
         "left_running_more": "{titles} и ещё {more}",
+        "also_new": "; кроме того, {receipt}",
     },
     'es': {
         "accepted": "Aceptado: {title}",
@@ -598,6 +604,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Hay varias preguntas esperando y por las palabras no se sabe a cuál se refiere: pide al usuario que use los botones de la pregunta que quiere responder.)",
         "left_running": "(Sigue en marcha y no se detuvo, del mismo proyecto, familiar o plugin: {titles}. Díselo al usuario; si también se refería a eso, que lo diga.)",
         "left_running_more": "{titles} y {more} más",
+        "also_new": "; además, {receipt}",
     },
     'pt': {
         "accepted": "Aceito: {title}",
@@ -618,6 +625,7 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Há várias perguntas aguardando e pelas palavras não dá para saber a qual se refere: peça ao usuário para usar os botões da pergunta certa.)",
         "left_running": "(Ainda em andamento e não interrompido, do mesmo projeto, familiar ou plugin: {titles}. Avise o usuário; se ele também queria isso, ele pode dizer.)",
         "left_running_more": "{titles} e mais {more}",
+        "also_new": "; além disso, {receipt}",
     },
 }
 
@@ -652,35 +660,43 @@ QUERY_TEXTS = {
     'zh': {"active": "在办的事：", "recent": "最近办完的：", "empty": "没有任务记录。", "empty_asked": "没有任务记录。查询只看已经交办的任务；要查资料、查状态或办事，请用派发。",
            "can_plugin": "能办：有对得上的插件（{names}）。", "can_task_agent": "能办：可以交给使魔去做。",
            "cannot": "办不了：{reason}", "asked": "在等用户回答：{question}", "result": "结果：{summary}",
-           "unsure": "没找到现成的能力，真要办可以派发试试。", "more": "还有 {count} 件没列出。", "used": "已用 {tokens} token"},
+           "unsure": "没找到现成的能力，真要办可以派发试试。", "more": "还有 {count} 件没列出。", "used": "已用 {tokens} token",
+           "id_not_found": "没有找到编号为「{id}」的任务。", "id_ambiguous": "编号前缀「{id}」匹配到多条任务，请指定更长的前缀：", "detail_request": "内容：{text}"},
     'zh-TW': {"active": "在辦的事：", "recent": "最近辦完的：", "empty": "沒有任務記錄。", "empty_asked": "沒有任務記錄。查詢只看已經交辦的任務；要查資料、查狀態或辦事，請用派發。",
               "can_plugin": "能辦：有對得上的外掛（{names}）。", "can_task_agent": "能辦：可以交給使魔去做。",
               "cannot": "辦不了：{reason}", "asked": "在等使用者回答：{question}", "result": "結果：{summary}",
-              "unsure": "沒找到現成的能力，真要辦可以派發試試。", "more": "還有 {count} 件沒列出。", "used": "已用 {tokens} token"},
+              "unsure": "沒找到現成的能力，真要辦可以派發試試。", "more": "還有 {count} 件沒列出。", "used": "已用 {tokens} token",
+              "id_not_found": "沒有找到編號為「{id}」的任務。", "id_ambiguous": "編號前綴「{id}」比對到多筆任務，請指定更長的前綴：", "detail_request": "內容：{text}"},
     'en': {"active": "Under way:", "recent": "Recently finished:", "empty": "There is no task on record.", "empty_asked": "There is no task on record. A query only looks at tasks already handed over; to look something up, check a status or get something done, dispatch it.",
            "can_plugin": "Can be done: matching plugins exist ({names}).", "can_task_agent": "Can be done: a familiar can take it.",
            "cannot": "Cannot be done: {reason}", "asked": "waiting for the user to answer: {question}", "result": "result: {summary}",
-           "unsure": "No ready capability was found; to really get it done, dispatch it and see.", "more": "{count} more not listed.", "used": "{tokens} tokens used"},
+           "unsure": "No ready capability was found; to really get it done, dispatch it and see.", "more": "{count} more not listed.", "used": "{tokens} tokens used",
+           "id_not_found": "No task found matching ID \"{id}\".", "id_ambiguous": "ID prefix \"{id}\" matches multiple tasks; specify a longer prefix:", "detail_request": "Request: {text}"},
     'ja': {"active": "進めている用件：", "recent": "最近終わった用件：", "empty": "用件の記録はありません。", "empty_asked": "用件の記録はありません。照会が見るのは、すでに任せた用件だけです。調べもの、状態の確認、用件の実行は、タスクとして任せてください。",
            "can_plugin": "対応できます：合うプラグインがあります（{names}）。", "can_task_agent": "対応できます：使い魔に任せられます。",
            "cannot": "対応できません：{reason}", "asked": "ユーザーの回答待ち：{question}", "result": "結果：{summary}",
-           "unsure": "すぐ使える能力は見つかりませんでした。本当に片付けたいなら任せてみてください。", "more": "ほかに {count} 件あります（ここには出していません）。", "used": "{tokens} token 使用"},
+           "unsure": "すぐ使える能力は見つかりませんでした。本当に片付けたいなら任せてみてください。", "more": "ほかに {count} 件あります（ここには出していません）。", "used": "{tokens} token 使用",
+           "id_not_found": "ID「{id}」に一致する用件は見つかりませんでした。", "id_ambiguous": "ID の先頭「{id}」が複数の用件に一致しました。より長い先頭を指定してください：", "detail_request": "依頼内容：{text}"},
     'ko': {"active": "진행 중인 일:", "recent": "최근 끝난 일:", "empty": "작업 기록이 없습니다.", "empty_asked": "작업 기록이 없습니다. 조회는 이미 맡긴 작업만 봅니다. 자료 찾기, 상태 확인, 일 처리는 작업으로 맡기세요.",
            "can_plugin": "처리할 수 있습니다: 맞는 플러그인이 있습니다({names}).", "can_task_agent": "처리할 수 있습니다: 사역마에게 맡길 수 있습니다.",
            "cannot": "처리할 수 없습니다: {reason}", "asked": "사용자 답변 대기: {question}", "result": "결과: {summary}",
-           "unsure": "바로 쓸 수 있는 능력은 찾지 못했습니다. 정말 처리하려면 맡겨 보세요.", "more": "{count}건이 더 있습니다(여기에는 나오지 않음).", "used": "{tokens} token 사용"},
+           "unsure": "바로 쓸 수 있는 능력은 찾지 못했습니다. 정말 처리하려면 맡겨 보세요.", "more": "{count}건이 더 있습니다(여기에는 나오지 않음).", "used": "{tokens} token 사용",
+           "id_not_found": "ID \"{id}\"와 일치하는 작업을 찾지 못했습니다.", "id_ambiguous": "ID 접두사 \"{id}\"이(가) 여러 작업과 일치합니다. 더 긴 접두사를 지정하세요:", "detail_request": "요청 내용: {text}"},
     'ru': {"active": "Выполняется:", "recent": "Недавно завершено:", "empty": "Записей о задачах нет.", "empty_asked": "Записей о задачах нет. Запрос показывает только уже порученные задачи; чтобы что-то найти, проверить состояние или сделать, поручите задачу.",
            "can_plugin": "Сделать можно: есть подходящие плагины ({names}).", "can_task_agent": "Сделать можно: это можно поручить фамильяру.",
            "cannot": "Сделать нельзя: {reason}", "asked": "ждёт ответа пользователя: {question}", "result": "результат: {summary}",
-           "unsure": "Готовой возможности не нашлось; чтобы действительно сделать это, попробуйте поручить.", "more": "Ещё {count} не показано.", "used": "израсходовано {tokens} токенов"},
+           "unsure": "Готовой возможности не нашлось; чтобы действительно сделать это, попробуйте поручить.", "more": "Ещё {count} не показано.", "used": "израсходовано {tokens} токенов",
+           "id_not_found": "Задача с ID «{id}» не найдена.", "id_ambiguous": "Префикс ID «{id}» подходит к нескольким задачам; укажите более длинный префикс:", "detail_request": "Запрос: {text}"},
     'es': {"active": "En marcha:", "recent": "Terminadas hace poco:", "empty": "No hay tareas registradas.", "empty_asked": "No hay tareas registradas. La consulta solo mira las tareas ya encargadas; para buscar algo, comprobar un estado o hacer algo, encárgalo.",
            "can_plugin": "Se puede hacer: hay plugins que encajan ({names}).", "can_task_agent": "Se puede hacer: un familiar puede encargarse.",
            "cannot": "No se puede hacer: {reason}", "asked": "esperando la respuesta del usuario: {question}", "result": "resultado: {summary}",
-           "unsure": "No se encontró una capacidad lista; para hacerlo de verdad, prueba a encargarlo.", "more": "Hay {count} más sin listar.", "used": "{tokens} tokens usados"},
+           "unsure": "No se encontró una capacidad lista; para hacerlo de verdad, prueba a encargarlo.", "more": "Hay {count} más sin listar.", "used": "{tokens} tokens usados",
+           "id_not_found": "No se encontró ninguna tarea con el ID «{id}».", "id_ambiguous": "El prefijo de ID «{id}» coincide con varias tareas; indica un prefijo más largo:", "detail_request": "Encargo: {text}"},
     'pt': {"active": "Em andamento:", "recent": "Concluídas há pouco:", "empty": "Não há tarefas registradas.", "empty_asked": "Não há tarefas registradas. A consulta só olha as tarefas já encarregadas; para pesquisar algo, verificar um estado ou fazer algo, encarregue.",
            "can_plugin": "Dá para fazer: há plugins que servem ({names}).", "can_task_agent": "Dá para fazer: um familiar pode cuidar disso.",
            "cannot": "Não dá para fazer: {reason}", "asked": "aguardando a resposta do usuário: {question}", "result": "resultado: {summary}",
-           "unsure": "Nenhuma capacidade pronta foi encontrada; para fazer de verdade, tente encarregar.", "more": "Há mais {count} não listados.", "used": "{tokens} tokens usados"},
+           "unsure": "Nenhuma capacidade pronta foi encontrada; para fazer de verdade, tente encarregar.", "more": "Há mais {count} não listados.", "used": "{tokens} tokens usados",
+           "id_not_found": "Nenhuma tarefa encontrada com o ID «{id}».", "id_ambiguous": "O prefixo de ID «{id}» corresponde a várias tarefas; informe um prefixo mais longo:", "detail_request": "Pedido: {text}"},
 }
 
 # How the answers to a permission prompt are named when the question is put to
@@ -712,6 +728,82 @@ PERMISSION_BUTTONS_ONLY_TEXT = {
     'es': " ({options}: con los botones de la pregunta)",
     'pt': " ({options}: com os botões da pergunta)",
 }
+
+# Pure approval words and phrases across the 8 supported languages, stripped
+# when checking whether a chat/voice approval carries an extra constraint or
+# instruction to pass on to the waiting task agent (``extract_permission_note``).
+PERMISSION_APPROVAL_PHRASES = {
+    'zh': (
+        "本次允许", "仅本会话允许", "始终允许", "允许这次", "同意这次", "没问题",
+        "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
+        "好啊", "好哒", "行吧", "行啊", "行呀", "允许", "同意", "准了", "批准",
+        "放行", "通过", "可以", "是的", "嗯嗯", "嗯", "哦", "好", "行", "中", "成", "对", "是",
+    ),
+    'zh-TW': (
+        "本次允許", "僅本會話允許", "始終允許", "允許這次", "同意這次", "沒問題",
+        "好的呀", "好的呢", "可以的", "可以啊", "可以呀", "好的", "好吧", "好呀",
+        "好啊", "好噠", "行吧", "行啊", "行呀", "允許", "同意", "准了", "批准",
+        "放行", "通過", "可以", "是的", "嗯嗯", "嗯", "哦", "好", "行", "對", "是",
+    ),
+    'en': (
+        "allow this once", "allow for this session", "always allow", "yes please",
+        "go ahead", "sounds good", "sure thing", "of course", "all right",
+        "approved", "approve", "allowed", "allow", "alright", "agreed", "agree",
+        "okay", "ok", "yes", "yep", "yeah", "yup", "sure", "fine", "please",
+    ),
+    'ja': (
+        "このセッションだけ許可", "今回だけ許可", "常に許可", "お願いします",
+        "いいですよ", "大丈夫です", "分かりました", "わかりました", "了解です",
+        "許可します", "許可する", "オッケー", "オーケー", "いいよ", "許可", "承認",
+        "了解", "はい", "うん", "ええ", "いい",
+    ),
+    'ko': (
+        "이번 세션만 허용", "이번만 허용", "항상 허용", "알겠습니다", "알겠어요",
+        "괜찮아요", "좋습니다", "좋아요", "허용합니다", "허용해요", "허용", "승인",
+        "동의", "그래요", "그래", "좋아", "응", "네", "예",
+    ),
+    'ru': (
+        "разрешить только в этот раз", "разрешить на эту сессию", "разрешать всегда",
+        "разрешаю", "разрешить", "одобряю", "согласен", "согласна", "пожалуйста",
+        "хорошо", "ладно", "конечно", "давай", "можно", "окей", "ок", "ага", "угу", "да",
+    ),
+    'es': (
+        "permitir solo esta vez", "permitir en esta sesión", "permitir siempre",
+        "de acuerdo", "por supuesto", "está bien", "esta bien", "adelante",
+        "permitir", "permiso", "aprobar", "aprobado", "claro", "vale", "bueno",
+        "bien", "sí", "si", "ok",
+    ),
+    'pt': (
+        "permitir só desta vez", "permitir nesta sessão", "permitir sempre",
+        "com certeza", "de acordo", "tudo bem", "pode ir", "pode ser",
+        "permitir", "aprovar", "aprovado", "beleza", "claro", "certo", "pode",
+        "sim", "ok",
+    ),
+}
+
+# Multi-language transition/conjunction prefixes that introduce an unrelated
+# tacked-on ``also_new`` task after an answer ("yes, and also check the weather").
+PERMISSION_BRIDGE_PREFIXES = {
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "请帮我", "麻烦帮我", "顺便", "顺带", "另外", "还有", "以及", "并且", "然后", "帮我", "麻烦", "请"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "請幫我", "麻煩幫我", "順便", "順帶", "另外", "還有", "以及", "並且", "然後", "幫我", "麻煩", "請"),
+    'en': ("and by the way", "and also", "by the way", "could you please", "can you please", "could you", "can you", "help me", "please", "also", "plus", "btw", "and"),
+    'ja': ("それからついでに", "ついでに", "あと", "それから", "また", "ちなみに"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참"),
+    'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "заодно", "кстати", "ещё", "и"),
+    'es': ("y por cierto", "y además", "por cierto", "además", "también", "y"),
+    'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás", "também", "e"),
+}
+
+# Trailing sentence-final modal particles (CJK) that do not turn a pure
+# approval word into a substantive instruction (e.g. "可以呀", "好的呢").
+PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢呀啊哦啦呦吶"
+
+# Conjunction/constraint starters that may immediately follow a multi-char
+# CJK/Japanese approval word without punctuation (e.g. "允许但只删 tmp").
+PERMISSION_CONSTRAINT_PREFIXES = (
+    "但是", "不过", "不過", "只是", "不要", "顺便", "順便", "另外", "但", "只", "别", "別",
+    "でも", "ただし", "ただ",
+)
 
 # What she is told, along with her next turn, about a commission that was
 # under way when the host process ended.
@@ -993,14 +1085,17 @@ TURN_CHECK_VERDICTS = ("none", "unable", "promised", "claimed_done")
 TURN_CHECK_INPUT_TEMPLATE = "USER: {user_text}\nREPLY: {reply_text}"
 
 # What she is told after a turn check. ``can_do`` / ``no_record`` /
-# ``promised_failed`` wake her so she can put it right; ``filed`` and
-# ``looked_up`` come along with her next turn. ``looked_up`` replaces
-# ``no_record`` right after an answer told her which tasks are done: a summary
-# of those matches no single task, so it does not tell her to dispatch.
+# ``still_under_way`` / ``not_done`` / ``promised_failed`` wake her so she can
+# put it right; ``filed`` and ``looked_up`` come along with her next turn.
+# ``looked_up`` replaces ``no_record`` / ``still_under_way`` / ``not_done``
+# right after an answer told her which tasks are done: a summary of those
+# matches no single task, so it does not tell her to dispatch.
 TURN_CHECK_TEXTS = {
     'zh': {
         "can_do": "刚才你说「{task}」做不到，其实办得到。请自然地向用户更正，然后用任务派发工具去办。",
         "no_record": "刚才你说「{task}」已经办好了，但任务记录里没有这件事。请自然地向用户更正；真要办，就用任务派发工具。",
+        "still_under_way": "刚才你说「{task}」已经办好了，但这件事还在进行中，还没办完。请自然地向用户更正，说明还在办，不要重新派发。",
+        "not_done": "刚才你说「{task}」已经办好了，但这件事并没有办完（失败、受阻或已取消）。请自然地向用户更正；如果需要继续或重办，先查一下情况再决定。",
         "looked_up": "刚才你说「{task}」已经办好了。要是说的就是刚才查到的那几件已办完的事，这条不用管，也不要重新派发；要是别的事，任务记录里没有，请自然地向用户更正。",
         "filed": "你刚才答应的事已经替你派发了。{receipt}",
         "promised_failed": "你刚才答应的事没能办成。{receipt} 请自然地向用户说明。",
@@ -1008,6 +1103,8 @@ TURN_CHECK_TEXTS = {
     'zh-TW': {
         "can_do": "剛才你說「{task}」做不到，其實辦得到。請自然地向使用者更正，然後用任務派發工具去辦。",
         "no_record": "剛才你說「{task}」已經辦好了，但任務記錄裡沒有這件事。請自然地向使用者更正；真要辦，就用任務派發工具。",
+        "still_under_way": "剛才你說「{task}」已經辦好了，但這件事還在進行中，還沒辦完。請自然地向使用者更正，說明還在辦，不要重新派發。",
+        "not_done": "剛才你說「{task}」已經辦好了，但這件事並沒有辦完（失敗、受阻或已取消）。請自然地向使用者更正；如果需要繼續或重辦，先查一下情況再決定。",
         "looked_up": "剛才你說「{task}」已經辦好了。要是說的就是剛才查到的那幾件已辦完的事，這條不用管，也不要重新派發；要是別的事，任務記錄裡沒有，請自然地向使用者更正。",
         "filed": "你剛才答應的事已經替你派發了。{receipt}",
         "promised_failed": "你剛才答應的事沒能辦成。{receipt} 請自然地向使用者說明。",
@@ -1015,6 +1112,8 @@ TURN_CHECK_TEXTS = {
     'en': {
         "can_do": "You just said \"{task}\" cannot be done; it can. Correct that with the user in a natural way, then use the task dispatch tool to get it done.",
         "no_record": "You just said \"{task}\" was done, but there is no record of that task. Correct that with the user in a natural way; to really get it done, use the task dispatch tool.",
+        "still_under_way": "You just said \"{task}\" was done, but it is still under way and has not finished yet. Correct that with the user in a natural way and do not dispatch it again.",
+        "not_done": "You just said \"{task}\" was done, but it did not finish (it failed, was blocked, or was cancelled). Correct that with the user in a natural way; check its status before deciding whether to retry.",
         "looked_up": "You just said \"{task}\" was done. If you meant the finished tasks you just looked up, never mind this and do not dispatch them again; if it is something else, there is no record of it, so correct that with the user in a natural way.",
         "filed": "What you just agreed to do has been dispatched for you. {receipt}",
         "promised_failed": "What you just agreed to do could not be done. {receipt} Tell the user so in a natural way.",
@@ -1022,6 +1121,8 @@ TURN_CHECK_TEXTS = {
     'ja': {
         "can_do": "さきほど「{task}」はできないと言いましたが、実際にはできます。ユーザーに自然に訂正してから、タスク依頼ツールで進めてください。",
         "no_record": "さきほど「{task}」は済んだと言いましたが、タスクの記録にその用件はありません。ユーザーに自然に訂正してください。本当に進めるならタスク依頼ツールを使ってください。",
+        "still_under_way": "さきほど「{task}」は済んだと言いましたが、その用件はまだ進行中で終わっていません。ユーザーに自然に訂正し、もう一度依頼はしないでください。",
+        "not_done": "さきほど「{task}」は済んだと言いましたが、その用件は完了していません（失敗・停止・中止）。ユーザーに自然に訂正し、やり直すかどうかは状況を確認してから判断してください。",
         "looked_up": "さきほど「{task}」は済んだと言いました。さっき照会で見た、終わった用件のことなら、これは気にせず、もう一度依頼もしないでください。別の用件なら記録にないので、ユーザーに自然に訂正してください。",
         "filed": "さきほど引き受けた用件は、代わりに依頼しておきました。{receipt}",
         "promised_failed": "さきほど引き受けた用件は進められませんでした。{receipt} ユーザーに自然に伝えてください。",
@@ -1029,6 +1130,8 @@ TURN_CHECK_TEXTS = {
     'ko': {
         "can_do": "방금 \"{task}\"은(는) 할 수 없다고 했지만 실제로는 할 수 있습니다. 사용자에게 자연스럽게 정정한 뒤 작업 의뢰 도구로 처리하세요.",
         "no_record": "방금 \"{task}\"이(가) 끝났다고 했지만 작업 기록에 그 일이 없습니다. 사용자에게 자연스럽게 정정하세요. 정말 처리하려면 작업 의뢰 도구를 쓰세요.",
+        "still_under_way": "방금 \"{task}\"이(가) 끝났다고 했지만 그 일은 아직 진행 중이며 끝나지 않았습니다. 사용자에게 자연스럽게 정정하고 다시 의뢰하지 마세요.",
+        "not_done": "방금 \"{task}\"이(가) 끝났다고 했지만 그 일은 끝나지 않았습니다(실패·막힘·취소). 사용자에게 자연스럽게 정정하고 다시 시도할지는 상태를 확인한 뒤 결정하세요.",
         "looked_up": "방금 \"{task}\"이(가) 끝났다고 했습니다. 방금 조회에서 본 끝난 일들을 말한 것이라면 이 알림은 신경 쓰지 말고 다시 의뢰하지도 마세요. 다른 일이라면 기록에 없으니 사용자에게 자연스럽게 정정하세요.",
         "filed": "방금 하겠다고 한 일은 대신 의뢰해 두었습니다. {receipt}",
         "promised_failed": "방금 하겠다고 한 일은 처리하지 못했습니다. {receipt} 사용자에게 자연스럽게 알려 주세요.",
@@ -1036,6 +1139,8 @@ TURN_CHECK_TEXTS = {
     'ru': {
         "can_do": "Вы только что сказали, что «{task}» сделать нельзя, но это возможно. Естественно поправьте себя перед пользователем и поручите это через инструмент поручения задач.",
         "no_record": "Вы только что сказали, что «{task}» уже сделано, но в записях задач этого нет. Естественно поправьте себя перед пользователем; чтобы действительно сделать это, используйте инструмент поручения задач.",
+        "still_under_way": "Вы только что сказали, что «{task}» уже сделано, но эта задача ещё выполняется и не завершена. Естественно поправьте себя перед пользователем и не поручайте её снова.",
+        "not_done": "Вы только что сказали, что «{task}» уже сделано, но эта задача не завершилась (ошибка, остановка или отмена). Естественно поправьте себя перед пользователем; проверьте её состояние, прежде чем решать, запускать ли снова.",
         "looked_up": "Вы только что сказали, что «{task}» уже сделано. Если речь о завершённых задачах, которые вы только что посмотрели, не обращайте на это внимания и не поручайте их снова; если о чём-то другом, в записях этого нет — естественно поправьте себя перед пользователем.",
         "filed": "То, что вы только что пообещали, уже поручено за вас. {receipt}",
         "promised_failed": "То, что вы только что пообещали, выполнить не удалось. {receipt} Естественно сообщите об этом пользователю.",
@@ -1043,6 +1148,8 @@ TURN_CHECK_TEXTS = {
     'es': {
         "can_do": "Acabas de decir que «{task}» no se puede hacer, pero sí se puede. Corrígelo con el usuario de forma natural y luego usa la herramienta de encargo de tareas para hacerlo.",
         "no_record": "Acabas de decir que «{task}» ya está hecho, pero no hay registro de esa tarea. Corrígelo con el usuario de forma natural; para hacerlo de verdad, usa la herramienta de encargo de tareas.",
+        "still_under_way": "Acabas de decir que «{task}» ya está hecho, pero todavía está en marcha y aún no termina. Corrígelo con el usuario de forma natural y no lo vuelvas a encargar.",
+        "not_done": "Acabas de decir que «{task}» ya está hecho, pero no terminó (falló, se bloqueó o se canceló). Corrígelo con el usuario de forma natural; comprueba su estado antes de decidir si repetirlo.",
         "looked_up": "Acabas de decir que «{task}» ya está hecho. Si te referías a las tareas terminadas que acabas de consultar, no hagas caso de esto ni las vuelvas a encargar; si es otra cosa, no hay registro de ella, así que corrígelo con el usuario de forma natural.",
         "filed": "Lo que acabas de aceptar hacer ya se encargó por ti. {receipt}",
         "promised_failed": "Lo que acabas de aceptar hacer no se pudo hacer. {receipt} Díselo al usuario de forma natural.",
@@ -1050,6 +1157,8 @@ TURN_CHECK_TEXTS = {
     'pt': {
         "can_do": "Você acabou de dizer que «{task}» não dá para fazer, mas dá. Corrija isso com o usuário de forma natural e depois use a ferramenta de encargo de tarefas para fazer.",
         "no_record": "Você acabou de dizer que «{task}» já foi feito, mas não há registro dessa tarefa. Corrija isso com o usuário de forma natural; para fazer de verdade, use a ferramenta de encargo de tarefas.",
+        "still_under_way": "Você acabou de dizer que «{task}» já foi feito, mas ainda está em andamento e não terminou. Corrija isso com o usuário de forma natural e não encarregue de novo.",
+        "not_done": "Você acabou de dizer que «{task}» já foi feito, mas não terminou (falhou, ficou bloqueado ou foi cancelado). Corrija isso com o usuário de forma natural; confira o estado antes de decidir se tenta de novo.",
         "looked_up": "Você acabou de dizer que «{task}» já foi feito. Se era sobre as tarefas concluídas que você acabou de consultar, ignore isto e não as encarregue de novo; se for outra coisa, não há registro dela, então corrija isso com o usuário de forma natural.",
         "filed": "O que você acabou de aceitar fazer já foi encarregado por você. {receipt}",
         "promised_failed": "O que você acabou de aceitar fazer não pôde ser feito. {receipt} Diga isso ao usuário de forma natural.",
@@ -1662,7 +1771,11 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "it myself\"). It may be said about the user (\"the user agrees\") or be meant to be passed on (\"tell the lead "
     "it is fine\"). Refusing what a question asks is its answer, not a stop: while an item waits, \"wait\", \"not "
     "now\", \"hold on\" or \"don't\" said to it refuse what it asks (\"deny\"); only dropping the work itself is a "
-    "stop.\n"
+    "stop. If the REQUEST both answers a waiting item and also tacks on a separate, unrelated new task in the same "
+    "sentence (\"yes, and also check the weather\"), still classify it as \"answer\" and put only that unrelated "
+    "new task in \"also_new\" (in the user's language). Never put extra constraints, conditions, scope limits, or "
+    "instructions for the same waiting item into \"also_new\" (\"yes, but only delete the temp files\" has no "
+    "\"also_new\").\n"
     "\"stop\": it asks to stop, cancel or drop work under way, and says which: give every item it means (\"stop "
     "everything on the shop site\" can be several, \"stop all of it\" is all). A stop that does not say which, while "
     "several items are under way (\"stop it\", \"hold on\"), is \"unsure\". Stopping something that is none of the "
@@ -1672,7 +1785,8 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "that item. A reminder about something none of the items is about (\"don't forget to update the README\") is "
     "new work.\n"
     "\"new\": anything else, even if it also says yes, ok, no, please or thanks, or names the same project, page or "
-    "files: \"run the tests\", \"fix the typo on the contact page\", \"ok, and check the weather too\" are new work. "
+    "files: \"run the tests\", \"fix the typo on the contact page\", or \"ok, check the weather\" when not answering "
+    "a waiting item are new work. "
     "An instruction about work that no question asks for (\"make the footer links blue\" while asked for approval) "
     "neither allows nor refuses. A question back (\"what is the difference?\") or small talk (\"thanks\", "
     "\"sorry\") is new as well.\n"
@@ -1692,7 +1806,7 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "under way: \"stop all of it\", \"cancel everything\").\n"
     'Reply with JSON only: {"does": "new"}; {"does": "stop", "items": [2, 3], "named": true, "scope": "project"}; '
     '{"does": "add", "items": [1]}; {"does": "unsure", "items": [1, 2]}; {"does": "answer", "items": [4], '
-    '"named": false}.'
+    '"named": false}; {"does": "answer", "items": [4], "named": false, "also_new": "check the weather"}.'
 )
 
 # How the items of that request say where each stands.

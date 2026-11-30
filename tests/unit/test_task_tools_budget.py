@@ -21,6 +21,7 @@ from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_TASK_DESCRIPTION,
     QUERY_TOOL_DESCRIPTION,
+    QUERY_TOOL_ID_DESCRIPTION,
     QUERY_TOOL_NAME,
     QUERY_TOOL_QUESTION_DESCRIPTION,
     TASK_TOOL_EMPTY,
@@ -37,12 +38,11 @@ LANGUAGES = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
 
 # Opening sentence of a session with NekoPower on, plus both tool definitions
 # as they go out (compact JSON). For Chinese: the design's 221, raised to
-# 236 when the dispatch description gained a clause ("looking something up or
-# checking a state counts; what you already know, answer yourself"; 17 tokens
-# over the 219 measured before it), which the owner allowed up to 20 for and
-# approved on 2026-11-14 after it was measured. The others are today's
-# measure with two tokens to spare.
-ON_LIMIT = {"zh": 236, "zh-TW": 259, "en": 236, "ja": 317, "ko": 273, "ru": 257, "es": 250, "pt": 250}
+# 236 on 2026-11-14 (dispatch description clause), and raised to 257 on
+# 2026-11-30 when ``query_tasks`` gained the optional short ``id`` parameter
+# (4-C Option B; measured 255 in Chinese, +19 over 236). The others are
+# today's measure with two tokens to spare.
+ON_LIMIT = {"zh": 257, "zh-TW": 279, "en": 251, "ja": 337, "ko": 292, "ru": 275, "es": 267, "pt": 267}
 # Opening sentence of a session without NekoPower: it carries the one sentence
 # about speaking before a tool call and nothing else of this.
 OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es": 36, "pt": 34}
@@ -82,7 +82,7 @@ def test_opening_sentence_and_both_tool_definitions_stay_within_the_limit(lang):
 
 
 def test_the_chinese_limit_is_the_one_the_design_set():
-    assert ON_LIMIT["zh"] == 236
+    assert ON_LIMIT["zh"] == 257
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
@@ -138,6 +138,7 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
         DISPATCH_TOOL_TASK_DESCRIPTION,
         QUERY_TOOL_DESCRIPTION,
         QUERY_TOOL_QUESTION_DESCRIPTION,
+        QUERY_TOOL_ID_DESCRIPTION,
         TASK_TOOL_UNREACHABLE,
         TASK_TOOL_QUERY_UNREACHABLE,
         TASK_TOOL_EMPTY,
@@ -150,7 +151,7 @@ def test_every_text_exists_in_all_eight_languages(table):
     assert len(set(table.values())) == len(LANGUAGES)
 
 
-def test_the_tools_take_one_sentence_and_no_identifier():
+def test_dispatch_has_no_identifier_and_query_accepts_optional_id():
     dispatch, query = _registered_tools("en")
 
     assert dispatch["function"]["parameters"] == {
@@ -160,5 +161,8 @@ def test_the_tools_take_one_sentence_and_no_identifier():
     }
     assert query["function"]["parameters"] == {
         "type": "object",
-        "properties": {"question": {"type": "string", "description": QUERY_TOOL_QUESTION_DESCRIPTION["en"]}},
+        "properties": {
+            "question": {"type": "string", "description": QUERY_TOOL_QUESTION_DESCRIPTION["en"]},
+            "id": {"type": "string", "description": QUERY_TOOL_ID_DESCRIPTION["en"]},
+        },
     }

@@ -52,6 +52,7 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
+    extract_permission_note,
 )
 
 
@@ -308,7 +309,20 @@ class CallbacksMixin:
         choice = answer.get("choice")
         # Anything that is not one of the four answers is a refusal. An
         # approval wider than the question offered is narrowed by the gate.
-        return choice if choice in CHOICES else "deny"
+        resolved = choice if choice in CHOICES else "deny"
+        if direct is None and resolved != "deny":
+            note = extract_permission_note(
+                str(answer.get("text") or ""),
+                also_new=str(answer.get("also_new") or ""),
+            )
+            if note:
+                try:
+                    await self.tell(commission_id, note)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the permission decision itself already stands
+                    logger.warning("passing permission note to commission %s failed", commission_id, exc_info=True)
+        return resolved
 
     # -- host callbacks ---------------------------------------------------
 
