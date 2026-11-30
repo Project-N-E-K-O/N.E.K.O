@@ -41,9 +41,12 @@ _CJK_PREFIX = rf"^(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'�
 _CJK_WORK_TYPES = (
     r"(?:电影|電影|歌曲|书|書|小说|小說|作品|剧|劇|动漫|動漫|游戏|遊戲|动画|動畫|歌)"
 )
+_CJK_WORK_QUANTIFIER = (
+    r"(?:(?:[一二三四五六七八九十百千万0-9]+|[这那])(?:[首部本张个支篇])?)?"
+)
 _CJK_PREFERENCE_TAIL = (
     rf"(?:是|为)(?:[^，。；;：:,\s]{{1,12}})?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
-    rf"{_CJK_WORK_TYPES}(?:之一)?"
+    rf"{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
 )
 
 # Explicit hypothetical / role-play cues.  These are rejected regardless of
@@ -65,7 +68,7 @@ _CJK_ROLE_NOUN = (
 )
 _CJK_ROLE_CONNECTOR = r"(?:的|和|与|與|、|,|，|或|或者|跟|及)"
 _CJK_ROLE_PREFERENCE = (
-    rf"(?:最)?(?:喜欢|喜歡|爱看|愛看|爱听|愛聽|爱玩|愛玩|爱|愛)的{_CJK_WORK_TYPES}(?:之一)?"
+    rf"(?:最)?(?:喜欢|喜歡|爱看|愛看|爱听|愛聽|爱玩|愛玩|爱|愛)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
     rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
 )
 _CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
@@ -109,7 +112,7 @@ _CJK_CONDITIONAL_RE = re.compile(
     r"(?:"
     r"(?:如果|要是|倘若)\s*(?:我|你|您|俺|咱|我们|你们|咱们)"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
-    rf"{_CJK_WORK_TYPES}(?:之一)?(?:，|,))"
+    rf"{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?(?:，|,))"
     r"|若(?=是|要|我|你|您|有一天)"
     r")"
 )
