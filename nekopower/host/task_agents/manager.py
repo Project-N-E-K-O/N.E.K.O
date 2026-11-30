@@ -4913,10 +4913,14 @@ class TaskAgentManager(
             # Filed for a note, and its session never took the message that brings the note:
             # the note waits again and has another commission filed for it after a pause
             # (``_start_failed``). She and the user are told so, and how to have it stopped.
-            again = (
-                commission.source == "session"
-                and await self._ledger.opened_in(commission.id, commission.session_id) is None
-            )
+            if commission.source == "session":
+                try:
+                    again = await self._ledger.opened_in(commission.id, commission.session_id) is None
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
+                    # Not known whether the note waits again: nothing is said of another try.
+                    logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
         if said in ("start", "run") and detail and not free:
             said = model_failure_kind(detail) or said
         told, shown = reason, None
