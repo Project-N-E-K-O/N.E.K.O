@@ -16,7 +16,10 @@ from plugin.server.application.plugins import (
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.auth import require_admin
-from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+from plugin.server.infrastructure.mutation_auth import (
+    require_plugin_mutation_access,
+    require_plugin_token_mutation_access,
+)
 from plugin.server.application.plugins.operation_lock import (
     PluginOperationBusy,
     bounded_operation_wait,
@@ -195,7 +198,7 @@ async def refresh_plugins_endpoint(_: str = require_admin,
 
 @router.post("/plugin/{plugin_id}/reload")
 async def reload_plugin_endpoint(plugin_id: str, _: str = require_admin,
-                                 __: None = Depends(require_plugin_mutation_access)) -> dict[str, object]:
+                                 __: None = Depends(require_plugin_token_mutation_access)) -> dict[str, object]:
     try:
         with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
             return await lifecycle_service.reload_plugin(plugin_id)
@@ -207,7 +210,7 @@ async def reload_plugin_endpoint(plugin_id: str, _: str = require_admin,
 
 @router.post("/plugins/reload")
 async def reload_all_plugins_endpoint(_: str = require_admin,
-                                      __: None = Depends(require_plugin_mutation_access)) -> dict[str, object]:
+                                      __: None = Depends(require_plugin_token_mutation_access)) -> dict[str, object]:
     """
     Reload all plugins
     

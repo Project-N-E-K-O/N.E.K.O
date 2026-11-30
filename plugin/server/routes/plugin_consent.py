@@ -23,7 +23,10 @@ from plugin.server.application.plugins.operation_lock import (
     PluginOperationBusy,
 )
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
-from plugin.server.infrastructure.mutation_auth import require_plugin_mutation_access
+from plugin.server.infrastructure.mutation_auth import (
+    require_plugin_mutation_access,
+    require_plugin_token_mutation_access,
+)
 
 router = APIRouter(prefix="/plugin-consent", tags=["plugin-consent"])
 logger = get_logger("server.routes.plugin_consent")
@@ -50,7 +53,7 @@ async def get_consent(plugin_id: str):
 
 @router.post(
     "/plugins/{plugin_id}",
-    dependencies=[Depends(require_plugin_mutation_access)],
+    dependencies=[Depends(require_plugin_token_mutation_access)],
 )
 async def decide_consent(plugin_id: str, body: ConsentDecision):
     try:
@@ -72,7 +75,7 @@ async def decide_consent(plugin_id: str, body: ConsentDecision):
 
 @router.delete(
     "/plugins/{plugin_id}",
-    dependencies=[Depends(require_plugin_mutation_access)],
+    dependencies=[Depends(require_plugin_token_mutation_access)],
 )
 async def revoke_consent(plugin_id: str):
     try:

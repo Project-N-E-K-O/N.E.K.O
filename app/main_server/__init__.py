@@ -87,6 +87,9 @@ def _get_app_root():
 if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
     os.add_dll_directory(_get_app_root())
 
+# Takes the tool registration credential out of the environment before this
+# process starts any child process.
+from utils import tool_registration_credential as _tool_registration_credential  # noqa: F401,E402
 import mimetypes  # noqa
 
 mimetypes.add_type("application/javascript", ".js")

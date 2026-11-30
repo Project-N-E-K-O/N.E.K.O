@@ -384,6 +384,19 @@ def show_spinner(stop_event: threading.Event, message: str = "正在启动服务
     _lr.sys.stdout.write('\n')  # Start a new line for subsequent output.
     _lr.sys.stdout.flush()
 
+def _tool_registration_kwargs(module: str) -> dict[str, object]:
+    """Hand the tool registration credential to the two servers that use it.
+
+    Passed as a process argument so it never enters the environment that
+    plugin processes inherit.
+    """
+    if module not in ('main_server', 'agent_server'):
+        return {}
+    from utils import tool_registration_credential
+
+    return {'tool_registration_handoff': tool_registration_credential.child_handoff()}
+
+
 def start_server(server: Dict) -> bool:
     """Start a single server"""
     from . import runtime as _lr
@@ -415,6 +428,7 @@ def start_server(server: Dict) -> bool:
 
         # Start servers with multiprocessing.
         # Do not set daemon=True: main_server creates children itself.
+        handoff_kwargs = _tool_registration_kwargs(server['module'])
         server['process'] = _lr.Process(
             target=target_func,
             args=(
@@ -423,9 +437,16 @@ def start_server(server: Dict) -> bool:
                 server['shutdown_event'],
                 server['shutdown_complete_event'],
             ),
+            kwargs=handoff_kwargs,
             daemon=False,
         )
-        server['process'].start()
+        try:
+            server['process'].start()
+        finally:
+            # start() has handed the value over (fork copy or pickled spawn
+            # payload); do not keep it on the Process object.
+            for handoff in handoff_kwargs.values():
+                handoff.clear()
 
         print(f"✓ {server['name']} 已启动 (PID: {server['process'].pid})", flush=True)
         return True

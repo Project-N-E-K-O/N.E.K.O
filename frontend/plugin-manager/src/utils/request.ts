@@ -178,19 +178,23 @@ function requestPath(url: unknown): string {
 
 /**
  * Mirrors the plugin server routes that always require the token
- * (PluginMutationGuardedRoute / require_plugin_mutation_access): lifecycle
- * actions, plugin-cli package build/import (including legacy aliases) and
- * one plugin permission decision (allow / refuse / back to undecided).
+ * (PluginMutationGuardedRoute / require_plugin_mutation_access /
+ * require_plugin_token_mutation_access): lifecycle actions and reloads,
+ * plugin-cli package build/import (including legacy aliases), one plugin
+ * permission decision (allow / refuse / back to undecided) and a consent
+ * decision (approve / deny / revoke).
  * Without a token the server rejects these, so a failed bootstrap stops them
  * before the request (and any package body) is sent.
  */
 const PERMISSION_DECISION_PATH = /^\/plugin-permissions\/plugins\/[^/]+\/permissions\/[^/]+$/
+const CONSENT_DECISION_PATH = /^\/plugin-consent\/plugins\/[^/]+$/
 
 function requiresCsrfToken(config: Pick<AxiosRequestConfig, 'method' | 'url'>): boolean {
   if (!isMutationMethod(config.method)) return false
   const path = requestPath(config.url)
   const method = config.method?.toLowerCase()
   if (PERMISSION_DECISION_PATH.test(path)) return method === 'put' || method === 'delete'
+  if (CONSENT_DECISION_PATH.test(path)) return method === 'post' || method === 'delete'
   if (method === 'delete') return /^\/plugin\/[^/]+$/.test(path) || path === '/plugin-cli/upload'
   return /^\/plugin\/[^/]+\/(?:start|stop|refresh|reload)$/.test(path)
     || (method === 'put' && /^\/plugin\/[^/]+\/auto-start$/.test(path))

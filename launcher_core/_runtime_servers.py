@@ -534,11 +534,15 @@ def run_agent_server(
     import_event: Event | None = None,
     shutdown_event: Event | None = None,
     shutdown_complete_event: Event | None = None,
+    *,
+    tool_registration_handoff: list[str] | None = None,
 ):
     """Run the Agent Server (no need to wait for initialization)"""
     from . import runtime as _lr
     try:
         _lr._apply_child_process_signal_policy()
+        from utils import tool_registration_credential
+        tool_registration_credential.install_from_handoff(tool_registration_handoff)
         _lr._reload_runtime_config_from_env()
         # Ensure correct working directory.
         if _lr.IS_FROZEN:
@@ -627,11 +631,15 @@ def run_main_server(
     import_event: Event | None = None,
     shutdown_event: Event | None = None,
     shutdown_complete_event: Event | None = None,
+    *,
+    tool_registration_handoff: list[str] | None = None,
 ):
     """Run the Main Server"""
     from . import runtime as _lr
     try:
         _lr._apply_child_process_signal_policy()
+        from utils import tool_registration_credential
+        tool_registration_credential.install_from_handoff(tool_registration_handoff)
         _lr._reload_runtime_config_from_env()
         # Ensure correct working directory.
         if _lr.IS_FROZEN:

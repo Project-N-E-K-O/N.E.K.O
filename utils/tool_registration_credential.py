@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""Credential the plugin server uses to manage main_server's model tools.
+
+``main_server`` accepts ``/api/tools/register``, ``/unregister``, ``/clear``
+and ``/release-host`` only with this credential in the
+``X-Neko-Tool-Registration-Token`` header. The plugin server (hosted by
+agent_server) holds it; plugin processes must not.
+
+How each launch mode shares one value between main_server and agent_server:
+
+* Merged mode: both run in one process and read this module's value, which
+  is generated at import.
+* Launcher with separate processes: the launcher passes its value to each
+  server process as a ``multiprocessing`` argument
+  (``child_handoff`` / ``install_from_handoff``), never through the
+  environment.
+* Separate ``python -m`` launches (Docker): ``NEKO_TOOL_REGISTRATION_TOKEN_FILE``
+  names a file that holds the value. It is read and deleted on import.
+  ``NEKO_TOOL_REGISTRATION_TOKEN`` may carry the value directly instead.
+
+Both variables are removed from ``os.environ`` on import, so processes started
+afterwards (plugin processes in particular) do not inherit them. A forked
+child starts with an empty value (``os.register_at_fork``); the launcher
+installs the value again in the server processes it starts.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import threading
+
+HEADER = "X-Neko-Tool-Registration-Token"
+ENV_TOKEN = "NEKO_TOOL_REGISTRATION_TOKEN"
+ENV_TOKEN_FILE = "NEKO_TOOL_REGISTRATION_TOKEN_FILE"
+
+_lock = threading.Lock()
+_token = ""
+
+
+def _read_token_file(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            value = handle.read().strip()
+    except OSError:
+        return ""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return value
+
+
+def _load_initial_token() -> str:
+    direct = os.environ.pop(ENV_TOKEN, "").strip()
+    path = os.environ.pop(ENV_TOKEN_FILE, "").strip()
+    from_file = _read_token_file(path) if path else ""
+    return from_file or direct or secrets.token_urlsafe(32)
+
+
+_token = _load_initial_token()
+
+
+def current() -> str:
+    """Return the credential this process holds; empty in plugin processes."""
+    return _token
+
+
+def headers() -> dict[str, str]:
+    """Request headers that carry the credential, or none when it is absent."""
+    value = _token
+    return {HEADER: value} if value else {}
+
+
+def verify(value: object) -> bool:
+    """Whether ``value`` is the credential this process holds."""
+    expected = _token
+    if not expected or not isinstance(value, str) or not value:
+        return False
+    try:
+        return secrets.compare_digest(value.encode("utf-8"), expected.encode("utf-8"))
+    except UnicodeError:
+        return False
+
+
+def child_handoff() -> list[str]:
+    """One-shot container passed to a server process the launcher starts."""
+    return [_token]
+
+
+def install_from_handoff(handoff: list[str] | None) -> None:
+    """Adopt the launcher's credential and empty the container it came in."""
+    global _token
+    if not handoff:
+        return
+    value = handoff.pop()
+    handoff.clear()
+    if isinstance(value, str) and value:
+        with _lock:
+            _token = value
+
+
+def _clear_after_fork() -> None:
+    global _token, _lock
+    _lock = threading.Lock()
+    _token = ""
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_clear_after_fork)
+
+
+__all__ = [
+    "ENV_TOKEN",
+    "ENV_TOKEN_FILE",
+    "HEADER",
+    "child_handoff",
+    "current",
+    "headers",
+    "install_from_handoff",
+    "verify",
+]

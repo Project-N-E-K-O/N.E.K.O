@@ -49,6 +49,8 @@ uv run python -m app.main_server
 # Optional: uv run python -m app.agent_server
 ```
 
+When main_server and agent_server run as separate commands, plugin LLM tools register only if both get the same `NEKO_TOOL_REGISTRATION_TOKEN` (any random string set in both shells). `uv run python launcher.py` sets this up by itself.
+
 Visit `http://localhost:48911` to configure API keys and start using.
 
 ## Code Style
@@ -132,6 +134,8 @@ uv run python -m app.memory_server
 uv run python -m app.main_server
 # 可选：uv run python -m app.agent_server
 ```
+
+main_server 和 agent_server 分开启动时，两个进程都要设置同一个 `NEKO_TOOL_REGISTRATION_TOKEN`（任意随机字符串），插件的 LLM 工具才能注册成功；用 `uv run python launcher.py` 启动会自动处理。
 
 访问 `http://localhost:48911` 配置 API Key 后即可使用。
 

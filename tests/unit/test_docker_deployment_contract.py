@@ -357,3 +357,54 @@ def test_entrypoint_exports_shared_instance_id_before_starting_services():
         check=True,
     )
     assert probe_preserved.stdout.strip() == "custom-shared-id"
+
+
+def test_entrypoint_hands_the_tool_registration_credential_to_main_and_agent_only():
+    """Docker three-process launches give main_server and agent_server one shared
+    tool registration credential through read-once files, never through the
+    environment or the log."""
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    start_block = script.split("start_services()", 1)[1].split("\n}\n", 1)[0]
+    prepare_pos = start_block.index("prepare_tool_registration_token_files")
+    for launch_marker in ("app.main_server", "app.agent_server"):
+        assert prepare_pos < start_block.index(launch_marker)
+    lines = start_block.splitlines()
+
+    def launch_command(module: str) -> str:
+        # The runuser line and its continuation line form one command.
+        index = next(i for i, line in enumerate(lines) if f"-m {module}" in line)
+        return lines[index - 1] + lines[index] if lines[index - 1].rstrip().endswith("\\") else lines[index]
+
+    assert "NEKO_TOOL_REGISTRATION_TOKEN_FILE=\"$TOOL_REGISTRATION_TOKEN_DIR/main\"" in launch_command("app.main_server")
+    assert "NEKO_TOOL_REGISTRATION_TOKEN_FILE=\"$TOOL_REGISTRATION_TOKEN_DIR/agent\"" in launch_command("app.agent_server")
+    assert "NEKO_TOOL_REGISTRATION_TOKEN" not in launch_command("app.memory_server")
+    assert "export NEKO_TOOL_REGISTRATION_TOKEN" not in script
+    for line in script.splitlines():
+        if "echo" in line:
+            assert "$token" not in line and "${token" not in line, line
+
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        return
+    fn_start = script.index("prepare_tool_registration_token_files()")
+    fn_end = script.index("\n}\n", fn_start) + 3
+    fn_src = script[fn_start:fn_end]
+
+    import os
+    import sys
+
+    probe_env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
+    probe = subprocess.run(
+        [
+            bash_bin, "-euo", "pipefail", "-c",
+            f'{fn_src}\nprepare_tool_registration_token_files "$1"\n'
+            'stat -c "%a" "$TOOL_REGISTRATION_TOKEN_DIR" "$TOOL_REGISTRATION_TOKEN_DIR/main"\n'
+            'cat "$TOOL_REGISTRATION_TOKEN_DIR/main"; echo; cat "$TOOL_REGISTRATION_TOKEN_DIR/agent"; echo\n'
+            'rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"',
+            "bash", sys.executable,
+        ],
+        env=probe_env, capture_output=True, text=True, check=True,
+    )
+    dir_mode, file_mode, main_value, agent_value = probe.stdout.strip().splitlines()
+    assert dir_mode == "700" and file_mode == "600"
+    assert main_value and main_value == agent_value

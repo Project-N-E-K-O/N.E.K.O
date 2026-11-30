@@ -192,9 +192,9 @@ def test_pr5_split_facade_monkeypatches_and_global_mutations_stay_bound(monkeypa
     started_procs: list[dict] = []
 
     class _FakeProcess:
-        def __init__(self, *, target, args, daemon):
+        def __init__(self, *, target, args, daemon, kwargs=None):
             self.pid = 424242
-            started_procs.append({"target": target, "args": args, "daemon": daemon})
+            started_procs.append({"target": target, "args": args, "daemon": daemon, "kwargs": kwargs})
 
         def start(self):
             started_procs[-1]["started"] = True

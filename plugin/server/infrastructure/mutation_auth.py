@@ -201,7 +201,8 @@ def require_plugin_mutation_access(request: Request) -> None:
 
 def require_plugin_token_mutation_access(request: Request) -> None:
     """Authorize a mutation only with a valid ``X-CSRF-Token``, also from an
-    originless local caller. For settings that switch protections off."""
+    originless local caller. Used by permission decisions, plugin reloads and
+    settings that switch protections off."""
     # Checked first, so a refused call is never logged as accepted.
     if not _valid_token(request):
         _deny(token_invalid=True)
@@ -294,6 +295,16 @@ class PluginMutationGuardedRoute(APIRoute):
             return await handler(request)
 
         return guarded_handler
+
+
+class PluginTokenMutationGuardedRoute(PluginMutationGuardedRoute):
+    """Pre-body guard that uses ``require_plugin_token_mutation_access``.
+
+    Every caller, including an originless local one, must send a valid
+    ``X-CSRF-Token``.
+    """
+
+    guard: Callable[[Request], None] = staticmethod(require_plugin_token_mutation_access)
 
 
 class PluginPageMutationGuardedRoute(PluginMutationGuardedRoute):
