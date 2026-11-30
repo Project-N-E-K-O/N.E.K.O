@@ -1341,6 +1341,7 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
 
     # 1) Non-streaming OpenAI response with StepFun top-level cached_tokens (4,200 cached out of 5,000 prompt => 800 billable).
     async def nonstream_handler(request):
+        setup_gateway.calls.append(request)
         return httpx.Response(
             200,
             json={
@@ -1357,6 +1358,7 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
     setup_gateway.upstream.handler = nonstream_handler
     resp1 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
     assert resp1.status_code == 200, resp1.text
+    assert len(setup_gateway.calls) == 1
     status1 = cm.get_agent_quota_status()
     assert (status1["used"], status1["input_tokens"], status1["output_tokens"]) == (1, 800, 200)
 
@@ -1373,6 +1375,7 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
     ).encode("utf-8")
 
     async def stream_handler(request):
+        setup_gateway.calls.append(request)
         return httpx.Response(200, content=sse_payload, headers={"content-type": "text/event-stream"})
 
     setup_gateway.upstream.handler = stream_handler
@@ -1381,18 +1384,18 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
     )
     assert resp2.status_code == 200, resp2.text
     assert "data: [DONE]" in resp2.text
+    assert len(setup_gateway.calls) == 2
     status2 = cm.get_agent_quota_status()
     assert (status2["used"], status2["input_tokens"], status2["output_tokens"]) == (2, 1_700, 350)
     assert status2["exceeded_reason"] == "input_tokens"
 
     # 3) Next free call is rejected BEFORE upstream with unified 429 agent_quota_exceeded
     # (never exposing quota dimension or counts).
-    calls_before = len(setup_gateway.calls)
     resp3 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
     assert resp3.status_code == 429
     assert resp3.json()["error"]["code"] == "agent_quota_exceeded"
     assert resp3.json()["error"]["message"] == "Free agent daily quota exceeded"
-    assert len(setup_gateway.calls) == calls_before
+    assert len(setup_gateway.calls) == 2
 
     # 4) Output-token exhaustion produces the exact same unified 429 message as input-token and request exhaustion.
     monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 100_000)
@@ -1401,7 +1404,7 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
     assert resp4.status_code == 429
     assert resp4.json()["error"]["code"] == "agent_quota_exceeded"
     assert resp4.json()["error"]["message"] == "Free agent daily quota exceeded"
-    assert len(setup_gateway.calls) == calls_before
+    assert len(setup_gateway.calls) == 2
 
 
 async def test_free_plugin_gateway_anthropic_stream_and_nonstream_exclude_cache_read(

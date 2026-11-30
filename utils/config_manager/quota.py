@@ -267,7 +267,17 @@ def _invoke_quota_notifier(notifier: Any, used: int, limit: int, reason: str) ->
         reason_param = sig.parameters.get("reason")
         has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
         if reason_param is not None:
-            call_mode = "pos3" if reason_param.kind is inspect.Parameter.POSITIONAL_ONLY else "kw"
+            if reason_param.kind in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            ):
+                call_mode = "kw"
+            elif reason_param.kind is inspect.Parameter.POSITIONAL_ONLY:
+                call_mode = "pos3"
+            elif has_var_kw:
+                call_mode = "kw"
+            else:
+                call_mode = "pos2"
         elif has_var_kw:
             call_mode = "kw"
         else:

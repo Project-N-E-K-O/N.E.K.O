@@ -359,7 +359,7 @@ class ModelExecutor:
                         try:
                             async with asyncio.timeout(_AFTER_ATTEMPT_TIMEOUT_SECONDS):
                                 await call.after_attempt(attempt_slot_id, attempt_slot, usage_snapshot)
-                        except Exception as exc:  # noqa: BLE001 - accounting must never alter model outcomes
+                        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - accounting must never alter model outcomes
                             logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
 
                 # Run post-attempt quota accounting in an independent task outside
@@ -373,7 +373,8 @@ class ModelExecutor:
                         try:
                             await asyncio.shield(accounting_task)
                         except asyncio.CancelledError:
-                            cancelled_during_accounting = True
+                            if not accounting_task.done():
+                                cancelled_during_accounting = True
                     with suppress(asyncio.CancelledError):
                         accounting_task.result()
                 finally:

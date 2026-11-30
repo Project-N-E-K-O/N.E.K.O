@@ -468,7 +468,7 @@ async def test_free_host_probe_records_billable_tokens_and_blocks_when_token_quo
         assert first.status_code == 200, first.text
         status = cm.get_agent_quota_status(metered=True)
         assert status["used"] == 1
-        assert status["input_tokens"] > 5
+        assert (status["input_tokens"], status["output_tokens"]) == (6, 1)
         assert status["exceeded_reason"] == "input_tokens"
 
         second = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")

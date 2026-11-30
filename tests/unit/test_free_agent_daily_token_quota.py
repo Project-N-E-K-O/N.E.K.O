@@ -407,8 +407,18 @@ def test_legacy_two_arg_notifier_stays_compatible_on_token_exhaustion(tmp_path, 
 
 
 def test_legacy_agent_quota_json_with_date_and_count_is_readable(tmp_path, monkeypatch):
+    import utils.config_manager.quota as quota_mod
+
+    fixed_today = date(2026, 11, 30)
+
+    class _FixedDate(date):
+        @classmethod
+        def today(cls):
+            return fixed_today
+
+    monkeypatch.setattr(quota_mod, "date", _FixedDate)
     cm = _make_cm(tmp_path, monkeypatch)
-    today = date.today().isoformat()
+    today = fixed_today.isoformat()
     (tmp_path / "agent_quota.json").write_text(
         json.dumps({"date": today, "count": 499}),
         encoding="utf-8",
@@ -499,8 +509,14 @@ async def test_non_agent_free_access_llm_call_never_touches_agent_quota(tmp_path
             return _FakeResp()
 
     client = ChatOpenAI.__new__(ChatOpenAI)
+    client.model = "free-model"
+    client.base_url = "https://free.example/v1"
+    client.api_key = "free-access"
     client._closed = False
-    client._aclient = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    client._aclient = SimpleNamespace(
+        api_key="free-access",
+        chat=SimpleNamespace(completions=_FakeCompletions()),
+    )
     client._params = lambda messages, **overrides: {"model": "free-model", "messages": messages}
 
     resp = await client.ainvoke([{"role": "user", "content": "hello"}])
@@ -943,6 +959,30 @@ def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_bo
     quota_mod._invoke_quota_notifier(kw_reason, 500, 500, "requests")
     assert kw_calls == [(500, 500, "requests")]
 
+    var_pos_calls: list[tuple[int, int, tuple[Any, ...]]] = []
+
+    def var_pos_reason(used, limit, *reason):
+        var_pos_calls.append((used, limit, reason))
+
+    quota_mod._invoke_quota_notifier(var_pos_reason, 2_000_100, 2_000_000, "input_tokens")
+    assert var_pos_calls == [(2_000_100, 2_000_000, ())]
+
+    pos_only_calls: list[tuple[int, int, str]] = []
+
+    def pos_only_reason(used, limit, reason="requests", /):
+        pos_only_calls.append((used, limit, reason))
+
+    quota_mod._invoke_quota_notifier(pos_only_reason, 1_000_100, 1_000_000, "output_tokens")
+    assert pos_only_calls == [(1_000_100, 1_000_000, "output_tokens")]
+
+    var_kw_calls: list[tuple[int, int, dict[str, Any]]] = []
+
+    def var_kw_reason(used, limit, **reason):
+        var_kw_calls.append((used, limit, reason))
+
+    quota_mod._invoke_quota_notifier(var_kw_reason, 500, 500, "requests")
+    assert var_kw_calls == [(500, 500, {"reason": "requests"})]
+
     # A TypeError / ValueError raised inside the notifier body must NOT trigger a 2-arg retry.
     attempts = 0
 
@@ -1060,9 +1100,19 @@ for i in range(iters):
         )
         for _ in range(2)
     ]
-    for proc in procs:
-        out, err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, f"worker failed (rc={proc.returncode}): stdout={out!r} stderr={err!r}"
+    try:
+        for proc in procs:
+            out, err = proc.communicate(timeout=30)
+            assert proc.returncode == 0, f"worker failed (rc={proc.returncode}): stdout={out!r} stderr={err!r}"
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
 
     saved = json.loads((tmp_path / "agent_quota.json").read_text(encoding="utf-8"))
     assert saved["used"] == 2 * iters

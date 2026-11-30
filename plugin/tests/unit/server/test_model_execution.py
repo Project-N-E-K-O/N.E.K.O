@@ -761,3 +761,44 @@ async def test_native_cancel_during_after_attempt_completes_token_accounting_and
     assert len(recorder.requests) == 1
     assert recorder.requests[0]["status"] == "success"
     assert recorder.requests[0]["attempts"][0]["usage"]["prompt_tokens"] == 1200
+
+
+async def test_after_attempt_internal_cancelled_error_preserves_model_response_and_runs_remaining_hooks(execution_log):
+    """An internal CancelledError raised by after_attempt must be logged as accounting failure without dropping the response."""
+    hook_calls: list[tuple[str, dict]] = []
+
+    async def flaky_after_attempt(slot_id, _slot, usage):
+        hook_calls.append((slot_id, dict(usage)))
+        if len(hook_calls) == 1:
+            raise asyncio.CancelledError("internal accounting cancellation")
+
+    async def fallback_complete(model_slot, _body, observation):
+        observation.upstream_started = True
+        if model_slot.model == "primary":
+            observation.observe({"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}, reported=True)
+            raise ModelGatewayError("upstream_error", "primary failed", 502)
+        observation.observe({"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}, reported=True)
+        return {"choices": [{"message": {"content": "preserved"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=fallback_complete), recorder)
+    model_call = ResolvedModelCall(
+        "alpha",
+        "analysis",
+        "slot_" + "a" * 32,
+        slot("primary"),
+        "slot_" + "b" * 32,
+        slot("backup"),
+        after_attempt=flaky_after_attempt,
+    )
+    result = await executor.complete(model_call, body())
+    await executor.aclose()
+
+    assert result == {"choices": [{"message": {"content": "preserved"}}]}
+    assert hook_calls == [
+        ("slot_" + "a" * 32, {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}),
+        ("slot_" + "b" * 32, {"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}),
+    ]
+    assert any(args == ["CancelledError"] for _msg, *args in execution_log.warnings)
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
