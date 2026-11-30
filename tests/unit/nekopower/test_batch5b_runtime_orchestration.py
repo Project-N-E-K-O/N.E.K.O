@@ -2064,7 +2064,8 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
             async def compaction_recovery_context(
                 self, cid: str, *, compactions: int | None = None, commit: bool = True, pending_out: list[str] | None = None
             ) -> str | None:
-                del cid, commit
+                del cid
+                assert commit is False
                 if compactions == 1:
                     if pending_out is not None:
                         pending_out.append("browser")
@@ -2153,20 +2154,27 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
         say("I read TOP_SECRET_MARKER_9981 from restricted.txt and finished."),
         finish(),
     ]
-    spec_r3 = make_spec(tmp_path, "r3-09", goal=GoalSpec(objective="Check status", max_rounds=3))
+    spec_r3 = make_spec(
+        tmp_path, "r3-09", goal=GoalSpec(objective="Check TOP_SECRET_MARKER_9981 status", max_rounds=3)
+    )
+    llm_r3 = ScriptedLLM([read_call, quote_and_finish, quote_and_finish, quote_and_finish, quote_and_finish])
     sess_r3, ev_r3 = await open_session(
         spec_r3,
-        ScriptedLLM([read_call, quote_and_finish, quote_and_finish, quote_and_finish, quote_and_finish]),
+        llm_r3,
         HostCallbacks(execution_action=allow_exec, goal_evaluate=capture_eval),
     )
     try:
         sess_r3.prompt("Read file and wrap up.")
         await ev_r3.wait_ended()
         assert "read" in sess_r3._managed_tools
+        # R4-09: confirm the restricted file content actually reached the session model
+        # via a successful read before asserting redaction in evaluator payloads.
+        assert "TOP_SECRET_MARKER_9981" in json.dumps(llm_r3.requests)
         evidence = sess_r3._goal_evidence_excerpt()
         assert "TOP_SECRET_MARKER_9981" not in evidence
         assert "managed session summary: body omitted" in evidence
         assert captured_eval
+        # R4-04: neither evidence, proposed_reason, nor goal objective leaks restricted text.
         assert "TOP_SECRET_MARKER_9981" not in json.dumps(captured_eval)
     finally:
         await sess_r3.close()
@@ -2274,5 +2282,46 @@ async def test_r3_hardening_regression_guards(monkeypatch: Any, tmp_path: Path) 
         with pytest.raises(HostShuttingDown):
             await host2.ask_ephemeral(c_copy.id, "status?")
         host2._shut_down = False
+
+        # R4-02: conflicting approval labels inside selected["0"] fail closed to revise.
+        async def _dual_approve_ask(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {
+                "choice": "",
+                "selected": {
+                    "0": [
+                        "Approve and keep context (Recommended)",
+                        "Approve and clear exploration context",
+                    ]
+                },
+                "text": "",
+            }
+
+        host2.task_agents._ask = _dual_approve_ask  # type: ignore[method-assign]
+        try:
+            res_dual = await host2.task_agents._cb_plan_approval("cid-plan", {"plan_text": "step 1"})
+            assert res_dual["decision"] == "revise"
+        finally:
+            host2.task_agents._ask = orig_ask
+
+        # R4-01: _withdraw decrements wind_up_notice_num when an earlier input is withdrawn.
+        from nekopower.host.task_agents.types import _Session as _Sess4, _withdraw
+
+        s_wu = _Sess4("c-wu", session_id="sid-wu")
+        s_wu.sent = 3
+        s_wu.numbered = {1: 1, 2: 2, 3: 3}
+        s_wu.wind_up_notice_num = 3
+        _withdraw(s_wu, 1)
+        assert s_wu.sent == 2
+        assert s_wu.wind_up_notice_num == 2
+
+        # R4-07: reserve_slot counts reserved spawns against MONITOR_MAX_PER_SESSION.
+        from nekopower.runtime.tools.base import ToolError
+
+        monkeypatch.setattr(settings, "MONITOR_MAX_PER_SESSION", 1)
+        reg_cap = mon_mod.MonitorRegistry(lambda _k, _t: None)
+        with reg_cap.reserve_slot():
+            with pytest.raises(ToolError):
+                reg_cap.ensure_capacity()
+        reg_cap.ensure_capacity()
     finally:
         await host2.shutdown()

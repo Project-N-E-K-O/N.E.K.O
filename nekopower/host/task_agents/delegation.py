@@ -1623,9 +1623,12 @@ class DelegationMixin:
             if await self.tell(target.id, SUBAGENT_GRACEFUL_WIND_UP_NOTICE, human=False):
                 notice_num = target_session.sent
                 if notice_num > before_sent:
+                    target_session.wind_up_notice_num = notice_num
                     self._graceful_wind_up[target.id] = (SUBAGENT_GRACEFUL_WIND_UP_REQUESTS, notice_num)
                     return {"graceful": True}
         self._graceful_wind_up.pop(target.id, None)
+        if target_session is not None:
+            target_session.wind_up_notice_num = None
         await self._ledger.transition(target.id, "cancelled", reason="interrupted by another task agent")
         await self.abort(target.id)
         return None

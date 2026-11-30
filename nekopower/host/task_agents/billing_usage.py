@@ -1097,7 +1097,12 @@ class BillingUsageMixin:
             # before a *subsequent* turn.
             await self._caught_up()
             if self._sessions.get(commission_id) is session and not session.closing and commission_id in self._graceful_wind_up:
-                remaining, notice_num = self._graceful_wind_up[commission_id]
+                remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
+                notice_num = (
+                    session.wind_up_notice_num
+                    if session.wind_up_notice_num is not None
+                    else recorded_notice_num
+                )
                 if session.taken >= notice_num:
                     if remaining > 0:
                         self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)

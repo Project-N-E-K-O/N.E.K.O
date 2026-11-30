@@ -5915,10 +5915,11 @@ class TaskAgentManager(
                 spare_background_jobs=spare_background_jobs,
             )
             return True
-        except BaseException as exc:  # noqa: BLE001 - withdraw unsent input so earlier run ends are not stalled
+        except asyncio.CancelledError:
             _withdraw(session, serial)
-            if not isinstance(exc, Exception):
-                raise
+            raise
+        except Exception:  # noqa: BLE001 - withdraw unsent input so earlier run ends are not stalled
+            _withdraw(session, serial)
             logger.warning("soft redirect for commission %s failed", commission_id, exc_info=True)
             return False
 
@@ -6148,10 +6149,68 @@ class TaskAgentManager(
         except BaseException:
             session.untaken_answer = None
             raise
-        for note in self._notes.pop(commission_id, []):
+        notes = self._notes.pop(commission_id, [])
+        for idx, note in enumerate(notes):
             note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
-            await self._send_text(runtime, session, "steer", note, human=note_human)
+            try:
+                sent = await self._send_text(runtime, session, "steer", note, human=note_human)
+            except asyncio.CancelledError:
+                self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
+                raise
+            except Exception:  # noqa: BLE001 - preserve unsent suffix and retry without re-sending prompt
+                self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
+                logger.warning("steering queued note after answer for commission %s failed; retrying", commission_id, exc_info=True)
+                self._spawn(self._retry_steered_notes(commission_id, session))
+                break
+            if not sent:
+                if notes[idx + 1 :]:
+                    self._notes[commission_id] = [*notes[idx + 1 :], *self._notes.get(commission_id, [])]
+                await self._wake_working(
+                    commission_id,
+                    note,
+                    reason="its idle session was closed; a queued note takes it up again",
+                    human=note_human,
+                )
+                break
         return True
+
+    async def _retry_steered_notes(self, commission_id: str, session: _Session) -> None:
+        """Retry steering queued notes whose delivery failed after an answer prompt succeeded."""
+        from config.nekopower_settings import REST_LOOK_RETRY_DELAYS
+
+        for delay in REST_LOOK_RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            if self._closed or not self._notes.get(commission_id):
+                return
+            if self._sessions.get(commission_id) is not session or session.closing:
+                return
+            runtime = self._runtime_of(session)
+            if runtime is None:
+                return
+            notes = self._notes.pop(commission_id, [])
+            for idx, note in enumerate(notes):
+                note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
+                try:
+                    sent = await self._send_text(runtime, session, "steer", note, human=note_human)
+                except asyncio.CancelledError:
+                    self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
+                    raise
+                except Exception:  # noqa: BLE001 - preserve unsent suffix for next retry
+                    self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
+                    logger.warning("retrying steered note for commission %s failed", commission_id, exc_info=True)
+                    break
+                if not sent:
+                    if notes[idx + 1 :]:
+                        self._notes[commission_id] = [*notes[idx + 1 :], *self._notes.get(commission_id, [])]
+                    await self._wake_working(
+                        commission_id,
+                        note,
+                        reason="its idle session was closed; a queued note takes it up again",
+                        human=note_human,
+                    )
+                    return
+            else:
+                return
 
     async def _answer_untaken(self, commission_id: str, text: str) -> None:
         """Take a commission up again with an answer its session closed before taking.

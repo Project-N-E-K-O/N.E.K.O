@@ -379,6 +379,7 @@ class _Session:
     # taken fewer is followed by a run that takes the rest; until that one
     # ends, the earlier one's end is held here and decides nothing.
     sent: int = 0
+    wind_up_notice_num: int | None = None
     held_end: dict[str, Any] | None = None
     # Every text is sent under a number of its own that is never given
     # again (``serial`` counts them), which the runtime says with a
@@ -647,6 +648,11 @@ def _withdraw(session: _Session, serial: Any) -> list[int]:
     for key, value in session.numbered.items():
         if value > number:
             session.numbered[key] = value - 1
+    if session.wind_up_notice_num is not None:
+        if session.wind_up_notice_num == number:
+            session.wind_up_notice_num = 0
+        elif session.wind_up_notice_num > number:
+            session.wind_up_notice_num -= 1
     session.sent -= 1
     return wakes
 

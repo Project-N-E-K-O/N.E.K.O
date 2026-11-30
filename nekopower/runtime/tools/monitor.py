@@ -36,7 +36,8 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -143,6 +144,7 @@ class MonitorRegistry:
         self._tasks: dict[asyncio.Task[None], MonitorHandle] = {}
         self.pending_notices: list[PendingMonitorNotice] = []
         self._counter = 0
+        self._reserved = 0
         self._closing = False
 
     async def _deliver_framed(self, handle: MonitorHandle, framed: str) -> None:
@@ -201,12 +203,22 @@ class MonitorRegistry:
     def ensure_capacity(self) -> None:
         from config.nekopower_settings import MONITOR_MAX_PER_SESSION
 
-        running = len(self.active_monitors())
+        running = len(self.active_monitors()) + self._reserved
         if running >= MONITOR_MAX_PER_SESSION:
             raise ToolError(
                 f"too many monitors are running ({running}/{MONITOR_MAX_PER_SESSION}); "
                 "stop one with job_kill before starting another"
             )
+
+    @contextmanager
+    def reserve_slot(self) -> Iterator[None]:
+        """Atomically check and reserve one monitor slot across async process spawn."""
+        self.ensure_capacity()
+        self._reserved += 1
+        try:
+            yield
+        finally:
+            self._reserved = max(0, self._reserved - 1)
 
     def start(
         self,
@@ -413,7 +425,22 @@ class MonitorRegistry:
                         # counts as congestion; normal token-bucket batching without loss does not.
                         if batch_dropped > 0 or omitted_for_cap > 0:
                             cycle_overloaded = True
-                        await self._deliver_framed(handle, text)
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                timed_out = True
+                                handle.stop_reason = "timeout"
+                                handle.process.kill()
+                                break
+                            try:
+                                await asyncio.wait_for(self._deliver_framed(handle, text), timeout=remaining)
+                            except asyncio.TimeoutError:
+                                timed_out = True
+                                handle.stop_reason = "timeout"
+                                handle.process.kill()
+                                break
+                        else:
+                            await self._deliver_framed(handle, text)
                     elif dropped_count > 0 or len(pending_lines) >= 200:
                         cycle_overloaded = True
 
@@ -531,7 +558,6 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
                 raise ToolError(f"timeout_ms must be between 1000 and {MONITOR_MAX_TIMEOUT_MS}")
             timeout_seconds = timeout_ms / 1000.0
         cwd = resolve_workdir(args.get("workdir"))
-        monitors.ensure_capacity()
         from nekopower.runtime.execution import COMMAND_OUTPUT
         from nekopower.runtime.tools.protected_outputs import OUTPUT_SCOPE
 
@@ -544,32 +570,33 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
 
         stdout = procs.OutputBuffer(MAX_OUTPUT_BYTES, reserve("stdout"), protected=ctx.spill.protected)
         stderr = procs.OutputBuffer(MAX_OUTPUT_BYTES, reserve("stderr"), protected=ctx.spill.protected)
-        try:
-            process = await procs.spawn(
-                argv,
-                cwd=str(cwd),
-                env=env,
-                stdout=stdout,
-                stderr=stderr,
+        with monitors.reserve_slot():
+            try:
+                process = await procs.spawn(
+                    argv,
+                    cwd=str(cwd),
+                    env=env,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            except OSError as exc:
+                raise ToolError(f"could not start monitor: {exc}") from exc
+            if call.cancelled():
+                process.kill()
+                raise ToolAborted
+            output = COMMAND_OUTPUT.get()
+            if output is not None:
+                output.retained = True
+            handle = monitors.start(
+                kind=kind,
+                description=description,
+                command=command,
+                process=process,
+                timeout_seconds=timeout_seconds,
+                persistent=persistent,
+                origin=output.receipt if output is not None else "",
+                command_finished=output.finished if output is not None else None,
             )
-        except OSError as exc:
-            raise ToolError(f"could not start monitor: {exc}") from exc
-        if call.cancelled():
-            process.kill()
-            raise ToolAborted
-        output = COMMAND_OUTPUT.get()
-        if output is not None:
-            output.retained = True
-        handle = monitors.start(
-            kind=kind,
-            description=description,
-            command=command,
-            process=process,
-            timeout_seconds=timeout_seconds,
-            persistent=persistent,
-            origin=output.receipt if output is not None else "",
-            command_finished=output.finished if output is not None else None,
-        )
         mode = "persistent" if persistent else f"timeout {int((timeout_seconds or 0) * 1000)}ms"
         return (
             f"started monitor {handle.id} ({bounded_label(description)}; {mode}). "

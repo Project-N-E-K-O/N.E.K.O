@@ -1285,7 +1285,8 @@ class TaskAgentSession(SessionInbox):
                 # before, a process that ends meanwhile would leave a text
                 # that is nowhere and that nobody sends again.
                 del self._given[index]
-                self._pending_taken_flush = True
+                if number > 1:
+                    self._pending_taken_flush = True
                 taken = functools.partial(
                     self._emit, protocol.TakenEvent(session_id=self.session_id, inputs=number)
                 )

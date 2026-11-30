@@ -879,14 +879,17 @@ class CallbacksMixin:
 
         selected_decision: str | None = None
         if selected_labels:
+            keep_labels = {
+                "approve and keep context",
+                "approve and keep context (recommended)",
+            }
             if "request revisions" in selected_labels:
+                selected_decision = "revise"
+            elif (selected_labels & exact_approve_clear) and (selected_labels & keep_labels):
                 selected_decision = "revise"
             elif "approve and clear exploration context" in selected_labels:
                 selected_decision = "approve_clear"
-            elif selected_labels & {
-                "approve and keep context",
-                "approve and keep context (recommended)",
-            }:
+            elif selected_labels & keep_labels:
                 selected_decision = "approve"
             else:
                 selected_decision = "revise"
