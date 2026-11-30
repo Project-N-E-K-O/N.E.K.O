@@ -81,7 +81,10 @@
     var sel = '.compact-chat-surface-frame,.compact-export-history-bubble,[class*="suggest"],[class*="theater-header"],[class*="theater-bar"],button';
     // 每个看得见的部分一个洞（顶上的「结束演绎」和下面的对话框分开挖，不留一整条竖缝）
     var pad = 14, rects = [];
-    document.querySelectorAll('#react-chat-window-root ' + sel.split(',').join(',#react-chat-window-root ')).forEach(function (e) {
+    // 对话框里的内容 + 弹出来的确认框（「结束演绎？」这类挂在 body 上，不在对话框根节点里）
+    var list = [].slice.call(document.querySelectorAll('#react-chat-window-root ' + sel.split(',').join(',#react-chat-window-root ')))
+      .concat([].slice.call(document.querySelectorAll('.modal-dialog,.neko-dialog,[role="dialog"] .modal-dialog')));
+    list.forEach(function (e) {
       var r = e.getBoundingClientRect(), cs = getComputedStyle(e);
       if (r.width < 8 || r.height < 8 || cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) return;
       var q = { x: r.left - pad, y: r.top - pad, x2: r.right + pad, y2: r.bottom + pad };

@@ -31,15 +31,17 @@
   var SHOT = 'FS';
   function emotionOf(text) { return safe(function () { return D().inferEmotion(text); }, null) || 'neutral'; }
 
+  var beginP = null;
   function begin() {
-    if (S.began) return Promise.resolve(true);
+    if (S.began) return beginP || Promise.resolve(true);
     S.began = true;
-    return Promise.resolve(safe(function () { return M().begin(); }, false)).then(function (ok) {
-      // 开演前她先不在画面上：第一句话时按氛围挑一种方式出场
-      safe(function () { M().shot('W', { duration: 0 }); });
-      S.visible = false;
-      return ok;
+    S.visible = false;
+    // 开演前她先不在画面上：第一句话时按氛围挑一种方式出场。
+    // 先把她藏好、再放行台词——否则台词先到、她刚出场又被这里藏回去（以前她会整场看不见）
+    beginP = Promise.resolve(safe(function () { return M().begin(); }, false)).then(function (ok) {
+      return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () { return ok; });
     });
+    return beginP;
   }
   function enterIfNeeded(emo) {
     if (S.visible) return;
@@ -95,7 +97,7 @@
   }
   function end() {
     if (!S.began) return;
-    S.began = false; S.visible = false; S.lastEmo = null; S.env = null;
+    S.began = false; S.visible = false; S.lastEmo = null; S.env = null; beginP = null;
     hideForCg(false);
     safe(function () { FX().particles('none'); FX().filter('none', 0); });
     safe(function () { A().stop(); });
@@ -111,7 +113,12 @@
     var st = safe(function () { return global.live2dManager.pixi_app.stage; }, null);
     if (!st) return;
     var eye = st.position.y / (global.innerHeight || 1);
-    if (eye > 0.9 || eye < -0.1 || st.alpha < 0.05 || !st.visible) {
+    if (st.alpha < 0.05 || !st.visible) {
+      // 透明了（退场动画被打断、或者出场补间没跑完就被别的动作接管）：直接显出来
+      S.fixes = (S.fixes || 0) + 1;
+      try { st.visible = true; st.alpha = 1; } catch (e) { }
+    }
+    if (eye > 0.9 || eye < -0.1) {
       S.fixes = (S.fixes || 0) + 1;
       safe(function () { M().shot(SHOT, { duration: 500 }); });
     }
