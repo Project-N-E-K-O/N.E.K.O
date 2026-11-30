@@ -3001,7 +3001,29 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
 
     from nekopower.host.task_agents import is_also_new_grounded
 
+    # Grounding security invariants: exact standalone affirmative unquoted span only.
     assert is_also_new_grounded("clear all reminders", "yes, always") is False
+    assert is_also_new_grounded("clear all reminders", "yes, only clear reminder 123") is False
+    assert is_also_new_grounded("upload tmp files to cloud storage", "yes, only delete tmp files") is False
+    assert is_also_new_grounded("upload tmp files to cloud storage", "yes; also upload tmp files to cloud storage") is True
+    assert is_also_new_grounded("delete backups", "yes, do not delete backups") is False
+    assert is_also_new_grounded("do not delete backups", "yes, do not delete backups") is False
+    assert extract_permission_note("yes, do not delete backups") == "do not delete backups"
+    assert extract_permission_note("yes, do not delete backups", also_new="delete backups") == "do not delete backups"
+
+    quoted_filename = "yes, keep the filename 'check the weather', and also look up the weather"
+    assert is_also_new_grounded("check the weather", quoted_filename) is False
+    assert "'check the weather'" in extract_permission_note(quoted_filename)
+    assert extract_permission_note(quoted_filename, also_new="check the weather") == "keep the filename 'check the weather'"
+    assert is_also_new_grounded("look up the weather", quoted_filename) is True
+    assert extract_permission_note(quoted_filename, also_new="look up the weather") == "keep the filename 'check the weather'"
+
+    # Legitimate standalone also_new phrases across punctuation and languages stay grounded.
+    assert is_also_new_grounded("check the weather", "yes, and also check the weather") is True
+    assert is_also_new_grounded("查一下明天天气", "好，顺便查一下明天天气") is True
+    assert is_also_new_grounded("check tomorrow's weather", "Use CSV; check tomorrow's weather") is True
+    assert is_also_new_grounded("check tomorrow's weather", "Use CSV, and also check tomorrow's weather") is True
+    assert is_also_new_grounded("check tomorrow's weather", "yes, only delete tmp files; also check tomorrow's weather") is True
     assert extract_permission_note("はい、でも tmp だけにして") == "でも tmp だけにして"
 
     # Split also_new (verbatim or similar same-language paraphrase) is suppressed; genuine constraint survives.
@@ -3090,10 +3112,10 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         strip_also_new_clause(
             "A, keep it short, and also check the weather in Atlanta", "check the weather in Atlanta"
         )
-        == "A; keep it short"
+        == "A, keep it short"
     )
-    assert strip_also_new_clause("1, use UTF-8, and also check issue 123", "check issue 123") == "1; use UTF-8"
-    assert strip_also_new_clause("B, use JSON, and also buy bread", "buy bread") == "B; use JSON"
+    assert strip_also_new_clause("1, use UTF-8, and also check issue 123", "check issue 123") == "1, use UTF-8"
+    assert strip_also_new_clause("B, use JSON, and also buy bread", "buy bread") == "B, use JSON"
     assert (
         strip_also_new_clause("Atlanta, and also check the weather in Atlanta", "check the weather in Atlanta")
         == "Atlanta"
@@ -3107,6 +3129,28 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         == "New York"
     )
     assert strip_also_new_clause("选上海，顺便查一下上海天气", "查一下上海天气") == "选上海"
+    # Structured/numeric answers and meaningful punctuation must be preserved verbatim.
+    assert strip_also_new_clause("-1, and also check the weather", "check the weather") == "-1"
+    assert (
+        strip_also_new_clause('{"x": 1, "y": 2}, and also check the weather', "check the weather")
+        == '{"x": 1, "y": 2}'
+    )
+    assert strip_also_new_clause("顺便查一下明天天气，回答是 -1", "查一下明天天气") == "回答是 -1"
+    assert (
+        strip_also_new_clause('Check the weather; answer is {"x": 1, "y": 2}', "check the weather")
+        == 'answer is {"x": 1, "y": 2}'
+    )
+    assert strip_also_new_clause("Check the weather. Answer is -1", "check the weather") == "Answer is -1"
+    assert strip_also_new_clause("Check the weather, .env", "check the weather") == ".env"
+    # Fallback path (paraphrased also_new) must also preserve negative numbers and JSON verbatim.
+    assert (
+        strip_also_new_clause('{"x": 1, "y": 2}, and also check New York\'s weather', "check the weather in New York")
+        == '{"x": 1, "y": 2}'
+    )
+    assert (
+        strip_also_new_clause("-1, and also check New York's weather", "check the weather in New York")
+        == "-1"
+    )
 
 
 async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise(server, hosts, tmp_path, monkeypatch):
@@ -3729,3 +3773,96 @@ async def test_query_list_short_ids_disambiguate_against_omitted_visible_commiss
     detail = await host.query("", lanlan_name="Lan", lang="zh", commission_id="abcdef0")
     assert [item.id for item in detail.commissions] == [shown_top.id]
     assert "置顶结果" in detail.text
+
+
+async def test_non_permission_answer_recovers_from_user_text_and_never_delivers_also_new_as_answer(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    _weather(server)
+    q = {"kind": "question", "question": "Which export format?", "id": "q1"}
+    waiting = commission("c1", "export report", route="task_agent", status="waiting_user", pending_question=_json.dumps(q))
+    decisions = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Tokyo"})])
+    host = _host(hosts, tmp_path, server, decisions)
+
+    answered: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def spy_answer(cid: str, text: str, **kwargs: Any) -> bool:
+        answered.append((cid, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host.brain, "answer", spy_answer)
+
+    # Case 1: dispatch text accidentally carries only the also_new task, while raw user_text has
+    # the real answer ("Use CSV") -> recover "Use CSV" from user_text and dispatch the weather task.
+    async def req_recover(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="check tomorrow's weather in Tokyo",
+            user_text="Use CSV; also check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def triage_weather(_req: DecisionRequest) -> Triage:
+        return Triage(
+            kind="answer",
+            targets=["c1"],
+            choice=None,
+            also_new="check tomorrow's weather in Tokyo",
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_recover)
+    monkeypatch.setattr(host.brain._decision, "triage", triage_weather)
+
+    receipt1 = await host.brain._first_round(
+        "check tomorrow's weather in Tokyo",
+        "Use CSV; also check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert receipt1.kind == "answered"
+    assert answered == [("c1", "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt1.also_receipt is not None and receipt1.also_receipt.kind == "accepted"
+    done = await wait_status(host, receipt1.also_receipt.commission_id, "done")
+    assert "Tokyo" in (done.result_summary or "")
+
+    # Case 2: Both dispatch text and user_text contain only the also_new task (no actual answer) ->
+    # NEVER deliver the weather task as the answer to the waiting question and do NOT dispatch it.
+    answered.clear()
+    before_count = len(await host.ledger.select(lanlan_name="Lan"))
+
+    async def req_only_new(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="check tomorrow's weather in Tokyo",
+            user_text="check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_only_new)
+
+    receipt2 = await host.brain._first_round(
+        "check tomorrow's weather in Tokyo",
+        "check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert answered == []
+    assert receipt2.kind == "ambiguous"
+    assert receipt2.also_receipt is None
+    assert receipt2.also_new_not_dispatched is True
+    assert len(await host.ledger.select(lanlan_name="Lan")) == before_count

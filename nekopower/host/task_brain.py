@@ -910,8 +910,19 @@ class TaskBrain:
                     from nekopower.host.task_agents.types import strip_also_new_clause
 
                     stripped = strip_also_new_clause(text, also_new)
-                    if stripped:
-                        answer_text = stripped
+                    if not stripped and request.user_text.strip():
+                        stripped = strip_also_new_clause(request.user_text.strip(), also_new)
+                    if not stripped:
+                        # Never fall back to delivering the ``also_new`` task text
+                        # as the answer to the waiting question when no actual
+                        # answer remains after stripping.
+                        return Receipt(
+                            kind="ambiguous",
+                            commissions=[target],
+                            model_calls=calls,
+                            also_new_not_dispatched=True,
+                        )
+                    answer_text = stripped
             delivered = await self.answer(target.id, answer_text, **answer_kwargs)
             if not delivered:
                 return Receipt(

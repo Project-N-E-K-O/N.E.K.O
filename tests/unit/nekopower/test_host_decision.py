@@ -2381,6 +2381,15 @@ async def test_non_permission_answer_carries_also_new():
         ("不行", "用户拒绝了", "clear all reminders"),
         ("yes, only delete tmp files", "yes, only delete tmp files", "clear all reminders"),
         ("yes, and please only delete tmp", "yes, and please only delete tmp", "and please clear all reminders"),
+        ("yes, only clear reminder 123", "yes, only clear reminder 123", "clear all reminders"),
+        ("yes, only delete tmp files", "yes, only delete tmp files", "upload tmp files to cloud storage"),
+        ("yes, do not delete backups", "yes, do not delete backups", "delete backups"),
+        ("yes, do not delete backups", "yes, do not delete backups", "do not delete backups"),
+        (
+            "yes, keep the filename 'check the weather', and also look up the weather",
+            "yes, keep the filename 'check the weather', and also look up the weather",
+            "check the weather",
+        ),
     ],
 )
 async def test_also_new_is_dropped_when_ungrounded_in_user_words(user_text, dispatch_text, hallucinated):

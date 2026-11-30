@@ -896,6 +896,35 @@ PERMISSION_EMBEDDED_BRIDGE_PHRASES = {
     'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás"),
 }
 
+# Explicit additive transition phrases across all 8 languages that mark a
+# separate tacked-on ``also_new`` clause even when it starts with a negative or
+# restrictive word (e.g. "yes; also don't forget to check the weather").
+PERMISSION_ADDITIVE_BRIDGE_PHRASES = {
+    'zh': ("还有顺便", "并且顺便", "顺便帮我", "顺带帮我", "另外帮我", "顺便请", "顺便也", "顺带也", "另外也", "顺便", "顺带", "另外", "还有"),
+    'zh-TW': ("還有順便", "並且順便", "順便幫我", "順帶幫我", "另外幫我", "順便請", "順便也", "順帶也", "另外也", "順便", "順帶", "另外", "還有"),
+    'en': ("and by the way", "and also", "by the way", "btw", "also", "plus"),
+    'ja': ("それからついでに", "ついでに", "ちなみに", "あと", "また"),
+    'ko': ("그리고 겸사겸사", "겸사겸사", "아참", "또"),
+    'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "заодно", "кстати", "ещё"),
+    'es': ("y por cierto", "y además", "por cierto", "además", "también"),
+    'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás", "também"),
+}
+
+# Negation or restrictive constraint starters across all 8 languages. A clause
+# beginning with one of these without an explicit additive bridge is treated as
+# a same-task constraint/prohibition (e.g. "yes, do not delete backups",
+# "yes, only delete tmp files") and rejected as ``also_new``.
+PERMISSION_NEGATION_OR_LIMIT_PREFIXES = {
+    'zh': ("不要再", "千万别", "不过只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "仅仅", "除了", "别", "勿", "只", "仅"),
+    'zh-TW': ("不要再", "千萬別", "不過只", "但是只", "不要", "不能", "不用", "切勿", "但只", "只能", "只要", "僅僅", "除了", "別", "勿", "只", "僅"),
+    'en': ("but do not", "but don't", "but only", "do not", "don't", "dont", "never", "without", "avoid", "except", "only", "just", "not", "no", "but"),
+    'ja': ("しないで", "しない", "やめて", "ただし", "禁止", "のみ", "だけ", "でも"),
+    'ko': ("하지 마", "하지마", "하지만", "말고", "금지", "오직", "다만", "안", "만"),
+    'ru': ("но только", "но не", "никогда", "только", "лишь", "без", "не"),
+    'es': ("pero solo", "pero no", "solamente", "nunca", "solo", "sólo", "sin", "no"),
+    'pt': ("mas só", "mas não", "somente", "apenas", "nunca", "sem", "não", "nao", "só"),
+}
+
 # Trailing sentence-final modal particles (CJK) that do not turn a pure
 # approval word into a substantive instruction (e.g. "可以呀", "好的呢").
 PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢呀啊哦啦呦吶"
@@ -1875,9 +1904,10 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "now\", \"hold on\" or \"don't\" said to it refuse what it asks (\"deny\"); only dropping the work itself is a "
     "stop. If the REQUEST both answers a waiting item and also tacks on a separate, unrelated new task in the same "
     "sentence (\"yes, and also check the weather\"), still classify it as \"answer\" and put only that unrelated "
-    "new task in \"also_new\" as one short phrase or sentence (in the user's language). Never put extra constraints, "
-    "conditions, scope limits, or instructions for the same waiting item into \"also_new\" (\"yes, but only delete "
-    "the temp files\" has no \"also_new\").\n"
+    "new task in \"also_new\" by copying its short clause verbatim from the user's words (do not paraphrase or "
+    "invent). Never put extra constraints, conditions, prohibitions, scope limits, or instructions for the same "
+    "waiting item into \"also_new\" (\"yes, but only delete the temp files\" or \"yes, do not delete backups\" has "
+    "no \"also_new\").\n"
     "\"stop\": it asks to stop, cancel or drop work under way, and says which: give every item it means (\"stop "
     "everything on the shop site\" can be several, \"stop all of it\" is all). A stop that does not say which, while "
     "several items are under way (\"stop it\", \"hold on\"), is \"unsure\". Stopping something that is none of the "
