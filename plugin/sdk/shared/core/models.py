@@ -73,7 +73,12 @@ async def _prime_platform(client: AsyncOpenAI) -> None:
         return  # already known: the client will not detect again
     detected = _detected_platform
     if detected is _UNDETECTED:
-        detected = await asyncio.to_thread(_detect_platform)
+        try:
+            detected = await asyncio.to_thread(_detect_platform)
+        except Exception:
+            # E.g. the default executor is already shut down: leave the
+            # client to detect on its own; a later client tries again.
+            return
         _detected_platform = detected
     if detected is not None and getattr(client, "_platform", _UNDETECTED) is None:
         client._platform = detected

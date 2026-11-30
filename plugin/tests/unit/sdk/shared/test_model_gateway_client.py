@@ -379,3 +379,25 @@ def test_a_client_without_the_platform_attribute_still_warms_the_caches(undetect
     asyncio.run(undetected._prime_platform(Client()))
     assert not hasattr(client, "_platform")
     assert calls == [1]  # once per process
+
+
+def test_platform_priming_never_fails_get_client(undetected, monkeypatch) -> None:
+    # E.g. the loop's default executor already shut down late in teardown.
+    async def refuse(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    real_to_thread = asyncio.to_thread
+
+    async def get():
+        asyncio.to_thread = refuse
+        try:
+            models = _models()
+            client = await models.get_client()
+        finally:
+            asyncio.to_thread = real_to_thread
+        await models.aclose()
+        return client
+
+    client = asyncio.run(get())
+    assert client._platform is None
+    assert undetected._detected_platform is undetected._UNDETECTED  # retried later

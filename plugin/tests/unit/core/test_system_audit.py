@@ -1167,9 +1167,6 @@ elif mode in ("models", "models_fallback", "models_no_attribute"):
         await models.aclose()
 
     asyncio.run(plugin_main())
-    auditor.flush()
-    result["model_records"] = [item for message in sent for item in message["items"]]
-    del sent[:]
     open(os.path.join(outside, "w.txt"), "w").close()
     open(os.path.join(outside, "w.txt")).close()
     subprocess.run([sys.executable, "-c", "pass"], check=True)
@@ -1260,7 +1257,13 @@ def test_real_hook_does_not_count_the_model_client_s_platform_detection(tmp_path
     # uses after it, including from a thread it starts, are still recorded.
     result = _run_driver(tmp_path, mode)
     assert result["errors"] == 0
-    assert result["model_records"] == []
+    # Every record is one of the plugin's own uses below; nothing from the
+    # model call (checked on the full set, so no batch can slip past).
+    program = Path(sys.executable).name
+    stray = [r for r in result["records"]
+             if not ("/outside/" in r["target"] and r["target"].rsplit("/", 1)[-1] in ("*.txt", "*.tothread"))
+             and not (r["permission"] == PROCESS_SPAWN and r["target"] == program)]
+    assert stray == []
     assert result["reply"] == "ok"
     if mode == "models":
         assert result["platform"] not in (None, "None")
