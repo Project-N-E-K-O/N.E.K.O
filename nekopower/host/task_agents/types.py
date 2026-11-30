@@ -1981,6 +1981,120 @@ def _is_sov_reminder_allow_suffix(clause: str) -> bool:
     return any(cleaned.endswith(suffix) for suffix in PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES)
 
 
+_OUTER_BRACKET_CHARS = "()[]{}（）【】"
+
+
+def _has_conditional_prefix(clause: str) -> bool:
+    """Return whether ``clause`` begins with a conditional or temporal gating starter."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CONDITIONAL_PREFIXES
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    prefixes = sorted(
+        {phrase.casefold() for values in PERMISSION_CONDITIONAL_PREFIXES.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    lowered, starts, ends = _casefold_with_map(cleaned)
+    for prefix in prefixes:
+        if not lowered.startswith(prefix):
+            continue
+        raw_span = _folded_span_to_raw(0, len(prefix), starts, ends)
+        if raw_span is None:
+            continue
+        rest = cleaned[raw_span[1] :]
+        if not rest:
+            return True
+        if _is_cjk_text(prefix) or not _is_word_char(rest[0]):
+            return True
+    return False
+
+
+def _has_conditional_suffix(clause: str) -> bool:
+    """Return whether ``clause`` ends with an unambiguous clause-final conditional suffix."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CONDITIONAL_SUFFIXES
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    return any(cleaned.endswith(suffix) for suffix in PERMISSION_CONDITIONAL_SUFFIXES)
+
+
+def _has_conditional_clause(clause: str) -> bool:
+    """Return whether a non-bare-approval ``clause`` carries a conditional prefix or suffix."""
+    if not _strip_permission_clauses_verbatim(clause, denied=False):
+        return False
+    candidates: list[str] = []
+
+    def add_candidate(raw: str) -> None:
+        item = raw.strip(_PERMISSION_EDGE_PUNCT)
+        if item and item not in candidates:
+            candidates.append(item)
+
+    add_candidate(clause)
+    add_candidate(clause.strip(_PERMISSION_EDGE_PUNCT).strip(_OUTER_BRACKET_CHARS))
+    for item in list(candidates):
+        stripped = _strip_non_additive_and_approval_prefixes(item)
+        add_candidate(stripped)
+        add_candidate(stripped.strip(_OUTER_BRACKET_CHARS))
+
+    return any(_has_conditional_prefix(item) or _has_conditional_suffix(item) for item in candidates)
+
+
+def _has_unbridged_left_modifier(clause: str) -> bool:
+    """Return whether a single-clause unbridged left prefix modifies or gates the following clause."""
+    candidates: list[str] = []
+
+    def add_candidate(raw: str) -> None:
+        item = raw.strip(_PERMISSION_EDGE_PUNCT)
+        if item and item not in candidates:
+            candidates.append(item)
+
+    add_candidate(clause)
+    unbracketed = clause.strip(_PERMISSION_EDGE_PUNCT).strip(_OUTER_BRACKET_CHARS)
+    add_candidate(unbracketed)
+    for item in list(candidates):
+        stripped = _strip_non_additive_and_approval_prefixes(item)
+        add_candidate(stripped)
+        add_candidate(stripped.strip(_OUTER_BRACKET_CHARS))
+
+    for item in candidates:
+        if (
+            _has_negation_or_limit_prefix(item)
+            or _has_retraction_prefix(item)
+            or _has_conditional_prefix(item)
+            or _has_conditional_suffix(item)
+            or _has_sov_negation_or_hesitation_suffix(item)
+        ):
+            return True
+    return False
+
+
+def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = False) -> bool:
+    """Return whether ``clause`` is a dangling bare negation, limit, or retraction without an object."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_NEGATION_OR_LIMIT_PREFIXES,
+        PERMISSION_RETRACTION_PREFIXES,
+    )
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT).strip(_OUTER_BRACKET_CHARS).strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    body = _strip_non_additive_and_approval_prefixes(cleaned)
+    if not body:
+        return False
+    if not _strip_denial_words(body):
+        return not allow_bare_denial
+    bare_starters = frozenset(
+        phrase.casefold()
+        for table in (PERMISSION_NEGATION_OR_LIMIT_PREFIXES, PERMISSION_RETRACTION_PREFIXES)
+        for values in table.values()
+        for phrase in values
+    )
+    lowered = body.translate(_APOSTROPHE_TRANSLATION).casefold()
+    return lowered in bare_starters
+
+
 def _permission_trailing_fillers() -> tuple[str, ...]:
     """Return casefolded trailing polite/modal fillers sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_ALSO_NEW_TRAILING_FILLERS
@@ -2160,15 +2274,55 @@ def _validate_also_new_span(
     if not left_ok:
         return None
 
-    # When the only context beside ``also_new`` is a bare permission approval/denial/scope
-    # (e.g. "yes, clear all reminders", "allow, delete tmp", "clear all reminders; yes"),
-    # require an explicit additive bridge ("and also", "also", ...) so same-task permission
-    # instructions are never mis-dispatched as unrelated ``also_new`` tasks.
-    if not has_additive_bridge:
-        if left_context and _is_bare_permission_context(left_context):
-            return None
-        if not left_context and after and _is_bare_permission_context(_trim_splice_left(tail_after)):
-            return None
+    # Structural left-boundary invariants:
+    # L1: If any top-level clause inside ``left_context`` already begins with an
+    # explicit additive bridge (e.g. "yes, and also do not, under any
+    # circumstances, clear all reminders"), an earlier additive task already
+    # started and cannot be truncated past its negation/condition/parenthetical.
+    # L2: In a permission-reply context (first clause is or starts with an
+    # approval/scope/denial phrase), require an immediately adjacent explicit
+    # additive bridge before ``also_new``.
+    # L3: Without an immediately adjacent additive bridge, reject multi-clause
+    # non-permission prefixes as well as single-clause prefixes that modify or
+    # gate the following clause (negation/limit/retraction/conditional/SOV).
+    if left_context:
+        left_clauses = _expanded_top_level_clauses(left_context)
+        for l_idx, (l_s, l_e) in enumerate(left_clauses):
+            left_part = left_context[l_s:l_e]
+            if _strip_bridge_prefix_detailed(left_part)[2]:
+                return None
+            stripped_left = _strip_non_additive_and_approval_prefixes(left_part)
+            if stripped_left and _strip_bridge_prefix_detailed(stripped_left)[2]:
+                return None
+            # Reject conditional gating clauses in ``left_context`` even when an
+            # additive bridge appears after the condition (e.g. "if the build
+            # fails, also clear all reminders"), while sparing bare scope/approval
+            # words such as "once" / "allow once" / "si".
+            if _has_conditional_clause(left_part):
+                return None
+            if _is_bare_negation_or_retraction(left_part, allow_bare_denial=(l_idx == 0)):
+                return None
+        if left_clauses:
+            if not has_additive_bridge:
+                first_left = left_context[left_clauses[0][0] : left_clauses[0][1]]
+                first_approval_offset = _strip_approval_prefix_offset(first_left)
+                if (
+                    first_approval_offset is None
+                    or first_approval_offset > 0
+                    or not _strip_denial_words(first_left)
+                ):
+                    return None
+                if len(left_clauses) > 1:
+                    return None
+                if _has_unbridged_left_modifier(first_left):
+                    return None
+    if (
+        not has_additive_bridge
+        and not left_context
+        and after
+        and _is_bare_permission_context(_trim_splice_left(tail_after))
+    ):
+        return None
 
     clause_body = text[start:end]
     # Reject spans where any top-level clause (including clauses separated by

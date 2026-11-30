@@ -4718,6 +4718,81 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             unquoted_source,
         )
 
+    # B7: Structural left-boundary invariants (L1/L2/L3) reject truncated earlier
+    # additive clauses, unbridged permission contexts, dangling bare negations,
+    # and unbridged conditional/negated/SOV left prefixes across all 8 languages.
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CONDITIONAL_PREFIXES
+
+    assert set(PERMISSION_CONDITIONAL_PREFIXES) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for left_blocked_candidate, left_blocked_source in [
+        ("clear all reminders", "yes, and also do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "yes, and also if the build fails, clear all reminders"),
+        ("clear all reminders", "yes, and also never, ever, clear all reminders"),
+        ("clear all reminders", "yes, and also (do not), clear all reminders"),
+        ("clear all reminders", "yes, ok also do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "yes, do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "yes, do not, under any circumstances, also clear all reminders"),
+        ("clear all reminders", "yes, if you need to, clear all reminders"),
+        ("clear all reminders", "yes, only delete tmp files, clear all reminders"),
+        ("clear all reminders", "yes only delete tmp files, clear all reminders"),
+        ("clear all reminders", "Use CSV; do not, under any circumstances, clear all reminders"),
+        ("clear all reminders", "Use CSV; also if the build fails, clear all reminders"),
+        ("clear all reminders", "if the build fails, clear all reminders"),
+        ("clear all reminders", "unless they are work-related, clear all reminders"),
+        ("clear all reminders", "provided tests fail, clear all reminders"),
+        ("clear all reminders", "(if the build fails), clear all reminders"),
+        ("清理全部提醒", "好的，顺便无论如何都不要，清理全部提醒"),
+        ("清理全部提醒", "好的，如果测试挂了，清理全部提醒"),
+        ("清理全部提醒", "如果测试挂了，清理全部提醒"),
+        ("清理全部提醒", "测试挂了的话，清理全部提醒"),
+        ("清理全部提醒", "如果測試掛了，清理全部提醒"),
+        ("全部消して", "もし失敗したら、全部消して"),
+        ("全部消して", "ビルドが失敗したら、全部消して"),
+        ("リマインダーを消して", "全部消すな、リマインダーを消して"),
+        ("전부 지워", "만약 실패하면, 전부 지워"),
+        ("날씨 확인", "지우지 마, 날씨 확인"),
+        ("удали всё", "если сборка упадет, удали всё"),
+        ("borra todo", "si falla la compilación, borra todo"),
+        ("apaga tudo", "se o build falhar, apaga tudo"),
+        # Conditional gating clauses before an explicit additive bridge must also be rejected.
+        ("clear all reminders", "if the build fails, also clear all reminders"),
+        ("clear all reminders", "yes, if the build fails, also clear all reminders"),
+        ("clear all reminders", "yes (if the build fails), also clear all reminders"),
+        ("clear all reminders", "Use CSV; if the build fails, also clear all reminders"),
+        ("clear all reminders", "yes, unless they are work-related, also clear all reminders"),
+        ("clear all reminders", "yes, once the build finishes, also clear all reminders"),
+        ("clear all reminders", "never, ever, also clear all reminders"),
+        ("清理全部提醒", "好的，如果测试挂了，顺便清理全部提醒"),
+        ("清理全部提醒", "好的如果测试挂了，顺便清理全部提醒"),
+        ("清理全部提醒", "好的，测试挂了的话，顺便清理全部提醒"),
+        ("全部消して", "はい、もし失敗したら、ついでに全部消して"),
+        ("알림 전부 지워줘", "응, 만약 실패하면, 겸사겸사 알림 전부 지워줘"),
+        ("borra todo", "si falla la compilación, además borra todo"),
+    ]:
+        assert is_also_new_grounded(left_blocked_candidate, left_blocked_source) is False, (
+            left_blocked_candidate,
+            left_blocked_source,
+        )
+
+    for left_valid_candidate, left_valid_source in [
+        ("check the weather", "yes, do not delete backups, and also check the weather"),
+        ("check tomorrow's weather", "yes, only delete tmp files; also check tomorrow's weather"),
+        ("check the weather", "once, also check the weather"),
+        ("check the weather", "allow once, also check the weather"),
+        ("check the weather", "no, also check the weather"),
+        ("revisa el clima", "si, además revisa el clima"),
+        ("check tomorrow's weather", "Use CSV; check tomorrow's weather"),
+        ("check the weather", "Use CSV, check the weather"),
+        ("check the weather", "Use CSV\ncheck the weather"),
+        ("check the weather", "Use CSV; also check the weather"),
+        ("查一下天气", "在桌面，查一下天气"),
+        ("check the weather", "OKX format, check the weather"),
+    ]:
+        assert is_also_new_grounded(left_valid_candidate, left_valid_source) is True, (
+            left_valid_candidate,
+            left_valid_source,
+        )
+
 
 async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_to_end(
     server, hosts, tmp_path, monkeypatch

@@ -1006,6 +1006,64 @@ PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES = (
     "잊지 마세요", "잊지 말아요", "잊지 말고", "잊지 마", "잊지마",
 )
 
+# Conditional and temporal gating starters across all 8 languages. A single
+# unbridged clause preceding ``also_new`` that begins with one of these (e.g.
+# "if the build fails, clear all reminders", "unless work-related, clear all
+# reminders", "如果测试挂了，清理全部提醒") gates the following clause and must
+# not be stripped off to execute the trailing clause unconditionally.
+PERMISSION_CONDITIONAL_PREFIXES = {
+    'zh': (
+        "只有当", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
+        "万一", "除非", "只要", "假设", "假定", "一旦", "每当", "等到", "直到", "免得", "以免",
+    ),
+    'zh-TW': (
+        "只有當", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
+        "萬一", "除非", "只要", "假設", "假定", "一旦", "每當", "等到", "直到", "免得", "以免",
+    ),
+    'en': (
+        "on condition that", "provided that", "providing that", "assuming that", "supposing that",
+        "as long as", "in case", "only if", "even if", "unless", "provided", "providing",
+        "assuming", "supposing", "whenever", "before", "after", "until", "till", "while",
+        "when", "once", "if",
+    ),
+    'ja': (
+        "場合によっては", "もし仮に", "万が一", "でない限り", "ない限り", "もしも", "もし",
+        "万一", "仮に", "かりに", "ただし", "但し", "前に", "後に", "まで",
+    ),
+    'ko': (
+        "경우에 따라", "혹시라도", "만약에", "만일에", "만약", "만일", "혹시", "가령",
+        "설령", "아니면", "않으면", "다만", "단", "전에", "후에", "까지",
+    ),
+    'ru': (
+        "в случае если", "до того как", "после того как", "при условии", "только если",
+        "даже если", "прежде чем", "в случае", "пока не", "лишь бы", "предположим",
+        "допустим", "покуда", "когда", "если", "пока", "раз",
+    ),
+    'es': (
+        "siempre y cuando", "con tal de que", "en caso de que", "después de que", "a no ser que",
+        "antes de que", "a menos que", "siempre que", "en caso de", "incluso si", "salvo que",
+        "hasta que", "solo si", "sólo si", "suponiendo que", "mientras", "cuando", "si",
+    ),
+    'pt': (
+        "a não ser que", "a nao ser que", "a menos que", "caso contrário", "contanto que",
+        "em caso de", "depois que", "antes que", "desde que", "apenas se", "mesmo se",
+        "salvo se", "supondo que", "enquanto", "até que", "ate que", "só se", "so se",
+        "quando", "caso", "se",
+    ),
+}
+
+# Unambiguous clause-final conditional suffixes in CJK/Japanese/Korean where a
+# conditional clause may omit its leading conjunction (e.g. "测试挂了的话，...",
+# "ビルドが失敗したら、...", "빌드가 실패하면, ...").
+PERMISSION_CONDITIONAL_SUFFIXES = (
+    # Chinese (Simplified & Traditional)
+    "的话", "的話",
+    # Japanese
+    "なければ", "したら", "場合は", "のときは", "のとき",
+    # Korean
+    "경우에는", "않으면", "하면",
+)
+
 # Trailing sentence-final modal particles (CJK) that do not turn a pure
 # approval word into a substantive instruction (e.g. "可以呀", "好的呢").
 PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢呀啊哦啦呦吶"
@@ -1013,8 +1071,8 @@ PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢�
 # Conjunction/constraint starters that may immediately follow a multi-char
 # CJK/Japanese approval word without punctuation (e.g. "允许但只删 tmp").
 PERMISSION_CONSTRAINT_PREFIXES = (
-    "但是", "不过", "不過", "只是", "不要", "顺便", "順便", "另外", "但", "只", "别", "別",
-    "でも", "ただし", "ただ",
+    "但是", "不过", "不過", "只是", "不要", "顺便", "順便", "另外", "如果", "要是", "假如", "除非", "只要",
+    "但", "只", "别", "別", "でも", "ただし", "ただ", "もし",
 )
 
 # What she is told, along with her next turn, about a commission that was
