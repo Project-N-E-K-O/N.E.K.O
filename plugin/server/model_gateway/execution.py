@@ -351,20 +351,37 @@ class ModelExecutor:
             if admitted:
                 self._admitted -= 1
             request["duration_ms"] = round((loop.time() - started) * 1000, 3)
-            # Run post-attempt quota accounting strictly OUTSIDE ``async with deadline``
-            # and ``self._semaphore`` so slow local accounting can never convert a
-            # completed upstream response into a 504 gateway timeout.
+            # Metrics cannot change the model result or prevent resource release.
+            # Each owned execution task reaches this once, including cancellation.
             if call.after_attempt is not None and pending_after_attempts:
-                with anyio.CancelScope(shield=True):
+                async def _run_after_attempts() -> None:
                     for attempt_slot_id, attempt_slot, usage_snapshot in pending_after_attempts:
                         try:
                             async with asyncio.timeout(_AFTER_ATTEMPT_TIMEOUT_SECONDS):
                                 await call.after_attempt(attempt_slot_id, attempt_slot, usage_snapshot)
                         except Exception as exc:  # noqa: BLE001 - accounting must never alter model outcomes
                             logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
-            # Metrics cannot change the model result or prevent resource release.
-            # Each owned execution task reaches this once, including cancellation.
-            self._enqueue_record(request)
+
+                # Run post-attempt quota accounting in an independent task outside
+                # ``async with deadline`` and ``self._semaphore`` so neither the
+                # model timeout nor native ``task.cancel()`` can drop token
+                # metering or skip enqueuing the usage record.
+                accounting_task = asyncio.create_task(_run_after_attempts())
+                cancelled_during_accounting = False
+                try:
+                    while not accounting_task.done():
+                        try:
+                            await asyncio.shield(accounting_task)
+                        except asyncio.CancelledError:
+                            cancelled_during_accounting = True
+                    with suppress(asyncio.CancelledError):
+                        accounting_task.result()
+                finally:
+                    self._enqueue_record(request)
+                if cancelled_during_accounting:
+                    raise asyncio.CancelledError
+            else:
+                self._enqueue_record(request)
 
     async def _attempts(self, call, body, attempts, deadline, stream, started, pending_after_attempts):
         slot_id, slot = call.slot_id, call.slot

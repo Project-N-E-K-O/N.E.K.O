@@ -45,7 +45,7 @@ from plugin.sdk.shared.core.images import (
     MAX_SOURCE_IMAGE_PIXELS,
     normalize_image_to_jpeg,
 )
-from utils.config_manager import get_reserved
+from utils.config_manager import ConfigManager, get_reserved
 from utils.internal_http_client import get_internal_http_client
 from utils.screenshot_utils import normalize_image_for_model
 
@@ -1146,18 +1146,17 @@ async def _handle_agent_event(event: dict):
 
             reason = event.get("reason") or "requests"
             default_limit = (
-                2_000_000
+                ConfigManager._free_agent_daily_input_token_limit
                 if reason == "input_tokens"
-                else 1_000_000
+                else ConfigManager._free_agent_daily_output_token_limit
                 if reason == "output_tokens"
-                else 500
+                else ConfigManager._free_agent_daily_limit
             )
             details = {
                 "used": event.get("used", 0),
                 "limit": event.get("limit", default_limit),
+                "reason": reason,
             }
-            if reason:
-                details["reason"] = reason
             status_message = _json.dumps(
                 {
                     "code": "AGENT_QUOTA_EXCEEDED",

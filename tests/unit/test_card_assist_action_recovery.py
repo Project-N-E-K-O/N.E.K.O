@@ -498,3 +498,49 @@ async def test_card_assist_byok_never_records_or_enforces_token_quota(tmp_path, 
     assert err1 is None and content1 == '{"reply":"ok","actions":[]}'
     assert err2 is None and content2 == '{"reply":"ok","actions":[]}'
     assert not (tmp_path / "agent_quota.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_card_assist_closes_llm_even_when_token_recording_is_cancelled(tmp_path, monkeypatch):
+    import asyncio
+    from utils.config_manager import ConfigManager
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {
+            "model": "free-agent-model",
+            "base_url": "https://free.test/v1",
+            "api_key": "free-access",
+        },
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+
+    closed: list[bool] = []
+
+    class FakeResponse:
+        content = '{"reply":"ok","actions":[]}'
+        response_metadata = {"token_usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}}
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            return FakeResponse()
+
+        async def aclose(self):
+            closed.append(True)
+
+    async def cancelled_record(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(car, "get_config_manager", lambda: cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+    monkeypatch.setattr(car, "_record_card_assist_tokens", cancelled_record)
+
+    with pytest.raises(asyncio.CancelledError):
+        await car._invoke_assist_detailed("hello")
+    assert closed == [True]

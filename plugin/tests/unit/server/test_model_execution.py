@@ -716,3 +716,48 @@ async def test_quota_rejection_neither_warns_nor_uses_up_the_report(execution_lo
     await executor.complete(quota_call("weather_bot"), body(temperature=0.3))
     assert [entry[1] for entry in execution_log.warnings if "it was dropped" in entry[0]] == ["weather_bot"]
     await executor.aclose()
+
+
+async def test_native_cancel_during_after_attempt_completes_token_accounting_and_enqueues_record():
+    """Native task.cancel() on _run while after_attempt is running must not drop token accounting or usage recording."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    recorded_tokens: list[tuple[str, dict]] = []
+
+    async def blocking_after_attempt(slot_id, _slot, usage):
+        recorded_tokens.append((slot_id, dict(usage)))
+        entered.set()
+        await release.wait()
+
+    async def ok_complete(_slot, _body, observation):
+        observation.upstream_started = True
+        observation.observe(
+            {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500},
+            reported=True,
+        )
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=ok_complete), recorder)
+    model_call = ResolvedModelCall(
+        "alpha", "analysis", "slot_" + "a" * 32, slot(), after_attempt=blocking_after_attempt,
+    )
+    run_task = executor._start(model_call, body())
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+    # Cancel the _run task natively (same path as client disconnect / executor.aclose).
+    run_task.cancel()
+    await asyncio.sleep(0.02)
+    assert not run_task.done(), "cancellation must wait for shielded after_attempt accounting to complete"
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+    await executor.aclose()
+    assert recorded_tokens == [
+        ("slot_" + "a" * 32, {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500}),
+    ]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
+    assert recorder.requests[0]["attempts"][0]["usage"]["prompt_tokens"] == 1200

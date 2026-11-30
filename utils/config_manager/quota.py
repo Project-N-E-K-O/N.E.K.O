@@ -62,30 +62,33 @@ def _agent_quota_file_lock(quota_path: Path):
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(lock_path, "a+b")
         fd = handle.fileno()
+        deadline = time.monotonic() + _AGENT_QUOTA_FILE_LOCK_TIMEOUT_S
+        sleep_s = 0.005
         if sys.platform == "win32":
             import msvcrt
 
-            deadline = time.monotonic() + _AGENT_QUOTA_FILE_LOCK_TIMEOUT_S
-            sleep_s = 0.005
-            while True:
-                handle.seek(0)
-                try:
-                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                    locked = True
-                    break
-                except OSError as exc:
-                    if exc.errno not in (errno.EACCES, errno.EDEADLK) and not isinstance(exc, PermissionError):
-                        raise
-                    if time.monotonic() >= deadline:
-                        logger.warning("Timed out waiting for agent quota file lock %s; proceeding unlocked", lock_path)
-                        break
-                    time.sleep(sleep_s)
-                    sleep_s = min(0.05, sleep_s * 1.5)
+            retry_errnos = (errno.EACCES, errno.EDEADLK)
         else:
             import fcntl
 
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            locked = True
+            retry_errnos = (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)
+        while True:
+            try:
+                if sys.platform == "win32":
+                    handle.seek(0)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError as exc:
+                if exc.errno not in retry_errnos and not isinstance(exc, (BlockingIOError, PermissionError)):
+                    raise
+                if time.monotonic() >= deadline:
+                    logger.warning("Timed out waiting for agent quota file lock %s; proceeding unlocked", lock_path)
+                    break
+                time.sleep(sleep_s)
+                sleep_s = min(0.05, sleep_s * 1.5)
     except Exception as exc:
         logger.warning("Failed to acquire agent quota file lock %s: %s", lock_path, exc)
     try:
@@ -441,8 +444,9 @@ class QuotaMixin:
         2-argument ``notifier(used: int, limit: int)``) is invoked when the quota
         is exhausted, **at most once every 10 seconds** (see the throttling in
         ``_maybe_notify_quota_exceeded``). The callback itself must be non-blocking
-        — it is invoked inside the critical section holding ``_agent_quota_lock``
-        and should normally just do one cross-thread schedule.
+        — it is invoked synchronously right after releasing ``_agent_quota_lock``
+        and the quota file lock, and should normally just do one cross-thread
+        schedule.
         """
         cls._quota_exceeded_notifier = notifier
 

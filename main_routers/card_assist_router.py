@@ -384,37 +384,30 @@ async def _invoke_assist_detailed(prompt: Any) -> tuple[str | None, dict | None]
     llm, err = await _build_assist_llm()
     if err is not None:
         return None, err
-    quota_err, quota_info = await _reserve_agent_quota_with_info("card_assist.invoke")
-    if quota_err is not None:
-        try:
-            await llm.aclose()
-        except Exception as close_exc:
-            logger.warning("card-assist: LLM aclose after quota failure: %s",
-                           close_exc)
-        return None, quota_err
-    # Handle ainvoke / aclose errors separately, or an aclose error
-    # discards an already obtained resp as llm_call_failed.
+    resp = None
     try:
-        resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt is the user's own card draft (user-provided config — uncapped by design, cf. llm-prompt-budget.md §6).
-    except Exception as exc:
-        logger.warning("card-assist: LLM ainvoke failed: %s", exc)
+        quota_err, quota_info = await _reserve_agent_quota_with_info("card_assist.invoke")
+        if quota_err is not None:
+            return None, quota_err
+        # Handle ainvoke / aclose errors separately, or an aclose error
+        # discards an already obtained resp as llm_call_failed.
+        try:
+            resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt is the user's own card draft (user-provided config — uncapped by design, cf. llm-prompt-budget.md §6).
+        except Exception as exc:
+            logger.warning("card-assist: LLM ainvoke failed: %s", exc)
+            return None, {"success": False, "error": "llm_call_failed",
+                          "message": str(exc)}
+    finally:
         try:
             await llm.aclose()
         except Exception as close_exc:
-            logger.warning("card-assist: LLM aclose after ainvoke failure: %s",
-                           close_exc)
-        return None, {"success": False, "error": "llm_call_failed",
-                      "message": str(exc)}
+            # An aclose failure must not affect this result; the next request gets a new client.
+            logger.warning("card-assist: LLM aclose failed (ignored): %s", close_exc)
     await _record_card_assist_tokens(
         resp,
         quota_info=quota_info,
         source="card_assist.invoke",
     )
-    try:
-        await llm.aclose()
-    except Exception as close_exc:
-        # An aclose failure must not affect this result; the next request gets a new client.
-        logger.warning("card-assist: LLM aclose failed (ignored): %s", close_exc)
     content = (getattr(resp, "content", None) or "").strip()
     if not content:
         return None, {"success": False, "error": "llm_empty_response"}
