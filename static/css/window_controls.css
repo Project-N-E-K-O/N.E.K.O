@@ -1,3 +1,5 @@
+@import url('./nts-tokens.css');
+
 /* 统一窗口控制按钮：置顶、最小化、最大化/恢复、关闭 */
 .neko-window-actions {
     display: flex;
@@ -89,11 +91,13 @@
     box-shadow: var(--nts-shadow-1);
 }
 
-/* 关闭系 hover 走 danger 轨（切片 #1 验收项：关闭键悬停显危险色） */
-.neko-window-controls .close-btn:hover,
-.neko-window-controls .close-page-btn:hover,
-.neko-window-controls .voice-close:hover,
-.neko-window-controls [data-neko-window-control="close"]:hover {
+/* 关闭系 hover 走 danger 轨（切片 #1 验收项：关闭键悬停显危险色）。
+   双写容器类提升至 (0,4,0)，压过 dark-mode.css 旧规则
+   [data-theme="dark"] .close-btn:hover (0,3,0) 的后位覆盖 */
+.neko-window-controls.neko-window-controls .close-btn:hover,
+.neko-window-controls.neko-window-controls .close-page-btn:hover,
+.neko-window-controls.neko-window-controls .voice-close:hover,
+.neko-window-controls.neko-window-controls [data-neko-window-control="close"]:hover {
     background: var(--nts-danger-soft);
     color: var(--nts-danger);
 }

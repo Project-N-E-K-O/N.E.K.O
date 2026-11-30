@@ -1,0 +1,52 @@
+/* =============================================
+   NTS 窗口饰件 Token 契约 · 静态基线
+   （皮肤切片 #1 · 主题工坊方向库 V3 · WH-0 饰件套件）
+   ---------------------------------------------
+   - --nts-* 静态定义的唯一登记表；dark-mode.css 不再保留第二份（避免漂移）。
+   - 由 window_controls.css 顶部 @import 拉起：所有饰件消费者页面
+     （theater / theater_settings / feedback_devices / cookies_guide /
+     cookies_login / 导出图片预览窗口，含不加载 dark-mode.css 者）都能取到。
+   - 主题工坊 #4071 的调色板变量（--nts-accent / --nts-topbar-* / --nts-shadow
+     等）故意不在此定义：loader 注入的 #nts-dynamic 后位生效，天然覆盖静态基线；
+     消费侧一律 var(调色板值, chrome 基线) 兜底。
+   - 皮肤覆写 = 只改本文件取值，不动组件选择器。
+   ============================================= */
+
+:root {
+  --nts-chrome-bg: #F2F6FB;
+  --nts-chrome-surface: #FFFFFF;
+  --nts-chrome-surface-2: #E8EEF7;
+  --nts-chrome-border: #122C4424;
+  --nts-chrome-ink: #1D3448;
+  --nts-chrome-ink-sub: #587087;
+  --nts-accent-on: #06202E;
+  --nts-accent-ink: #2470B4;
+  --nts-accent-soft: #2470B41A;
+  --nts-danger: #C03A35;
+  --nts-danger-soft: #C03A3533;
+  --nts-radius-chrome: 12px;
+  --nts-radius-control: 8px;
+  --nts-radius-pill: 999px;
+  --nts-shadow-1: 0 1px 2px rgba(18, 44, 68, 0.10);
+  --nts-shadow-2: 0 8px 24px rgba(18, 44, 68, 0.14);
+  --nts-font-xs: 11px;
+  --nts-font-sm: 12px;
+  --nts-font-md: 14px;
+  --nts-font-lg: 16px;
+  --nts-font-xl: 20px;
+}
+
+[data-theme="dark"] {
+  --nts-chrome-bg: #0E1216;
+  --nts-chrome-surface: #181D23;
+  --nts-chrome-surface-2: #20262E;
+  --nts-chrome-border: #FFFFFF29;
+  --nts-chrome-ink: #E5EBF2;
+  --nts-chrome-ink-sub: #9DABB9;
+  --nts-accent-ink: #5AA9E6;
+  --nts-accent-soft: #5AA9E61A;
+  --nts-danger: #FF5252;
+  --nts-danger-soft: #FF525240;
+  --nts-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.50);
+  --nts-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.60);
+}
