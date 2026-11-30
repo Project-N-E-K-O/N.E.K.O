@@ -8,7 +8,8 @@ Read-only views assembled from three sources, each the authority for its part:
 
 Last use comes from the call audit (``permission_usage``). No user-facing text
 is produced here: the plugin manager names permissions by id in its own
-translations. Declared reasons are passed on as written by the plugin.
+translations. Declared reasons are the plugin's own words: a reason written
+as a table of languages is resolved to the one string for the display language.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from plugin.sdk.shared.permissions.catalog import (
 from plugin.sdk.shared.permissions.declarations import (
     PermissionDeclarations,
     parse_permission_declarations,
+    resolve_text,
 )
 from plugin.server.application.plugins.capability_analysis_service import (
     read_report,
@@ -401,19 +403,31 @@ def _anytime_allowed(manifest_status: str, declarations, permission: str) -> boo
     return item is not None and (item.level == "require" or bool(item.background))
 
 
-def _declaration(inputs: _PluginInputs, permission: str) -> dict | None:
-    """What the manifest declares, as written: ``background`` is the
-    manifest's own key, so it is false for a required permission, which
-    covers background use anyway (the row's ``anytime_allowed`` says what
-    may be chosen)."""
+def _app_locale() -> str:
+    """The app language, for a panel request that names no language."""
+    try:
+        from utils.language_utils import get_global_language_full
+
+        return str(get_global_language_full() or "en")
+    except Exception as exc:
+        logger.warning("app language unavailable, showing reasons in en: error={}", type(exc).__name__)
+        return "en"
+
+
+def _declaration(inputs: _PluginInputs, permission: str, locale: str | None) -> dict | None:
+    """What the manifest declares: ``background`` is the manifest's own key,
+    so it is false for a required permission, which covers background use
+    anyway (the row's ``anytime_allowed`` says what may be chosen). Reasons
+    are one string each; a per-language table is resolved for the display
+    language (``resolve_text`` picks the fallback when it is missing)."""
     item = inputs.declarations.items.get(permission)
     if item is None:
         return None
     return {
         "level": item.level,
-        "reason": item.reason,
+        "reason": resolve_text(item.reason, locale),
         "background": item.background,
-        "background_reason": item.background_reason,
+        "background_reason": resolve_text(item.background_reason, locale),
         "hosts": list(item.hosts),
     }
 
@@ -454,7 +468,9 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _rows(inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datetime) -> list[dict]:
+def _rows(
+    inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datetime, locale: str | None
+) -> list[dict]:
     report = inputs.report
     scanned = report.get("status") in _SCANNED_STATUSES
     analysed = report.get("permissions") if scanned and isinstance(report.get("permissions"), dict) else {}
@@ -480,7 +496,7 @@ def _rows(inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datet
                 "reconcile": _reconcile(declared, bool(findings), report.get("status"))
                 if inputs.manifest_known
                 else None,
-                "declared": _declaration(inputs, permission),
+                "declared": _declaration(inputs, permission, locale),
                 "scan": _scan_summary(permission, findings, item.get("basis")),
                 "state": resolved.status,
                 "condition": entry.get("condition") if granted else None,
@@ -596,14 +612,15 @@ def _grants_reset(record: dict) -> dict | None:
     return {"at": at if isinstance(at, str) else None, "reason": value.get("reason")}
 
 
-def plugin_panel(plugin_id: str, *, index: UsageIndex = usage_index) -> dict:
-    """Everything the permission tab and the three dialogs show for one plugin."""
+def plugin_panel(plugin_id: str, *, index: UsageIndex = usage_index, locale: str | None = None) -> dict:
+    """Everything the permission tab and the three dialogs show for one plugin.
+    Declared reasons are resolved for ``locale``, or the app language."""
     meta = _plugin_metas().get(plugin_id)
     if meta is None:
         raise _not_found(plugin_id)
     inputs = _inputs(plugin_id, meta, verify=True, budget=_LockBudget(MANIFEST_LOCK_WAIT))
     checks_off = _checks_off()
-    rows = _rows(inputs, index, checks_off, datetime.now(timezone.utc))
+    rows = _rows(inputs, index, checks_off, datetime.now(timezone.utc), locale or _app_locale())
     report = inputs.report
     return {
         "plugin_id": plugin_id,
@@ -640,7 +657,10 @@ def _all_rows(index: UsageIndex) -> list[tuple[_PluginInputs, list[dict]]]:
     out = []
     for plugin_id, meta in sorted(_plugin_metas().items()):
         inputs = _inputs(plugin_id, meta, budget=budget)
-        out.append((inputs, _rows(inputs, index, checks_off, now)))
+        # No reason text leaves the pending list or the privacy page: the app
+        # language is not looked up, and reasons resolve with the fixed
+        # fallback (``resolve_text`` with no locale) only to be dropped.
+        out.append((inputs, _rows(inputs, index, checks_off, now, None)))
     return out
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from theme_studio import service
-from theme_studio.i18n import msg
+from theme_studio.messages import msg
 
 
 def _ok(result):
@@ -57,6 +57,9 @@ def test_duplicate_keeps_the_source_and_picks_a_free_name(studio):
     named = _ok(asyncio.run(studio.duplicate_material_preset(name="Mine", new_name="Copy B")))
     assert named["name"] == "Copy B"
 
+    localized_copy = _ok(asyncio.run(studio.duplicate_material_preset(name="Mine", copy_suffix="副本")))
+    assert localized_copy["name"] == "Mine 副本"
+
 
 @pytest.mark.unit
 def test_rename_and_duplicate_refuse_bad_targets(studio):
@@ -64,10 +67,16 @@ def test_rename_and_duplicate_refuse_bad_targets(studio):
     _save_preset(studio, "Other")
     taken = asyncio.run(studio.rename_material_preset(name="Mine", new_name="Other"))
     assert not taken.ok and str(taken.error) == msg("theme.preset.nameTaken", name="Other")
+    assert getattr(taken.error, "error_code", None) == "theme.preset.nameTaken"
     same = asyncio.run(studio.duplicate_material_preset(name="Mine", new_name="Mine"))
     assert not same.ok
     reserved = asyncio.run(studio.rename_material_preset(name="Mine", new_name="liquid"))
     assert not reserved.ok and str(reserved.error) == msg("theme.preset.nameReserved", name="liquid")
+    assert getattr(reserved.error, "error_code", None) == "theme.preset.nameReserved"
+    localized_reserved = asyncio.run(
+        studio.rename_material_preset(name="Mine", new_name="磨砂玻璃", reserved_names=["磨砂玻璃"])
+    )
+    assert not localized_reserved.ok and str(localized_reserved.error) == msg("theme.preset.nameReserved", name="磨砂玻璃")
     missing = asyncio.run(studio.duplicate_material_preset(name="Nope"))
     assert not missing.ok and str(missing.error) == msg("theme.preset.notFound", name="Nope")
     empty = asyncio.run(studio.rename_material_preset(name="Mine", new_name="  "))

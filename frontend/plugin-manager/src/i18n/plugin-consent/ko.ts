@@ -41,9 +41,7 @@ const messages: PluginConsentMessages = {
     retry: "다시 시도",
     stop: "플러그인 중지",
     declaredHeader: "플러그인이 선언한 것",
-    declaredHint: "플러그인이 plugin.toml에 직접 쓴 내용, 스위치는 이쪽",
     scannedHeader: "정적 스캔으로 발견한 것",
-    collapsedByDefault: "기본 접힘",
     expandAll: "모두 펼치기",
     collapseAll: "모두 접기",
     tiers: {
@@ -52,10 +50,10 @@ const messages: PluginConsentMessages = {
       low: "저위험",
     },
     tierCount: "{n}개",
-    tierAlways: "항상 펼침",
     tierFolded: "{names} 등 {n}개",
     listSeparator: ", ",
     safe: "자체 설정, 저장 공간, 데이터 폴더도 사용할 수 있으며, 이는 사용자의 허락이 필요 없습니다.",
+    noPermission: "이 플러그인은 추가 권한이 필요 없습니다.",
     level: {
       require: "필수",
       ask: "선택",
@@ -71,7 +69,8 @@ const messages: PluginConsentMessages = {
     notDeclared: "플러그인이 선언하지 않음",
     manifestUnavailableCell: "지금은 선언을 읽을 수 없음",
     undeclaredWarning: "플러그인이 왜 필요한지 설명하지 않았습니다",
-    scanSummary: "발견 · 파일 {files}개, {sites}곳",
+    scanSummary: "파일 {files}개, {sites}곳",
+    foundByScan: "스캔으로 발견",
     scanPossible: " (사용 가능성)",
     scanNone: "스캔에서 발견되지 않음(들여다볼 수 없는 코드 안에 있을 수 있음)",
     scanPending: "스캔 진행 중",
@@ -114,7 +113,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "플러그인 출처가 바뀌었습니다. 새 출처에서 시작하면 이전 결정이 초기화됩니다.",
     },
     blindSpots: {
-      none: "스캔으로 들여다볼 수 없는 파일이 없습니다",
       title: "스캔으로 들여다볼 수 없는 파일 {n}개",
       subtitle: "파일별 요약: 이곳에서 어떤 권한을 쓰는지 스캔으로 판단할 수 없습니다",
       types: {
@@ -127,11 +125,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "개발자 정보",
-      subtitle: "기본 접힘",
       name: "표시 이름",
       id: "권한 id",
       declaration: "선언",
       state: "상태",
+      scan: "스캔",
       scanFound: "—(스캔으로 발견)",
       manifestNone: "이 항목들은 스캔으로 추정한 것이며, 플러그인 자체 선언은 없습니다",
       analyzer: "분석기 {version}",
@@ -225,6 +223,7 @@ const messages: PluginConsentMessages = {
       empty: "아직 기록이 없습니다",
       emptySince: "{date} 이후 기록이 없습니다",
       emptyFiltered: "원래 차단될 기록이 없습니다",
+      times: "최소 {n}회",
       footer: "기록에는 내용 원문을 전혀 저장하지 않습니다",
       origin: {
         chat_tool: "AI가 답장할 때 호출함",

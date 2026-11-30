@@ -458,6 +458,8 @@ class _Session:
     # Whether what it sends goes with the built-in free key: only then are
     # its requests counted against the free daily quota (``_charge``).
     free: bool = False
+    # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
+    fallback_free: bool = False
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.

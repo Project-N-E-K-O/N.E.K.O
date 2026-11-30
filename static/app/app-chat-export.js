@@ -3887,7 +3887,7 @@
             + 'padding:0 8px;user-select:none;backdrop-filter:blur(6px);">'
             + '<span style="color:#ccc;font-size:13px;margin-left:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
             + escapeHtml(title) + '</span>'
-            + '<div class="neko-window-controls" style="margin-left:auto;gap:4px;">'
+            + '<div class="neko-window-controls chat-export-child-window-controls" style="margin-left:auto;gap:4px;">'
             + '<button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden '
             + 'data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" '
             + 'data-neko-pin-label="' + pinLabel + '" data-neko-unpin-label="' + unpinLabel + '" title="' + pinLabel

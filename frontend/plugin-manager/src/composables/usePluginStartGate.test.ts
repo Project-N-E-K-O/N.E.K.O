@@ -18,6 +18,8 @@ const pluginStore = vi.hoisted(() => ({
   getPluginById: vi.fn((id: string) => ({ id, name: `Plugin ${id}` })),
 }))
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => pluginStore }))
+const i18n = vi.hoisted(() => ({ getLocale: vi.fn(() => 'zh-CN') }))
+vi.mock('@/i18n', () => i18n)
 const pluginsApi = vi.hoisted(() => ({ getPythonDependencies: vi.fn() }))
 vi.mock('@/api/plugins', () => pluginsApi)
 
@@ -47,6 +49,17 @@ describe('readStartReview', () => {
     api.getPendingPermissions.mockResolvedValue(pending({ upgraded: [{ plugin_id: 'demo', items: [NET] }] }))
     expect((await readStartReview('demo'))?.request).toEqual({ kind: 'upgrade', items: [NET] })
     expect(dialogModule.preload).toHaveBeenCalled()
+  })
+
+  it('records the UI language the panel is read in, as of the request', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ to_confirm: [{ plugin_id: 'demo', items: [NET] }] }))
+    i18n.getLocale.mockReturnValue('ja')
+    api.getPermissionPanel.mockImplementationOnce(async () => {
+      // The language commits while the panel is on its way: the panel is still in ja.
+      i18n.getLocale.mockReturnValue('ru')
+      return panel({ rows: [row({ state: 'undecided', condition: null })] })
+    })
+    expect((await readStartReview('demo'))?.panelLocale).toBe('ja')
   })
 
   it('asks about the high-risk inferred items of a plugin that declares nothing', async () => {

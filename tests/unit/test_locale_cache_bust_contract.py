@@ -66,6 +66,8 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-11-30-frontend-ui-copy-i18n",
+        "2026-11-30-pngtuber-official-main-merge",
         "2026-11-29-pngtuber-downloads",
         "2026-11-29-pngtuber-downloads-main-merge",
         "2026-11-29-pngtuber-review-fixes",
@@ -727,7 +729,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "57d136411aaba5e800c3945e26a84cc9a07c441f064b0b6d6317f6ad3821cb15"
+LOCALE_KEY_SIGNATURE = "8afbffbcb40be9e9aaecb21565d1ea4aa2fa685a833f85fc5c101987f97e4eaf"
 
 
 _BUMP_INSTRUCTIONS = (

@@ -16,6 +16,7 @@
         :pending="startDialog.active.pending"
         :request="startDialog.active.request"
         :plugin-name="startDialog.active.pluginName"
+        :panel-locale="startDialog.active.panelLocale"
         start
         :onResult="resultFor(startDialog.active.key, startDialog.active.panel.plugin_id)"
         :onClose="closeFor(startDialog.active.key)"

@@ -218,7 +218,7 @@
  },
  {
   "name": "more_tools",
-  "description": "Tools needed only now and then, by group. Call with `group` alone to read what its tools take, then with `tool` (a tool's name) and `arguments`.\n- goal: a goal that keeps this session working over several rounds until an objective is met (create_goal, get_goal, update_goal).",
+  "description": "Tools needed only now and then, by group. Call with `group` alone to read what its tools take, then with `tool` (a tool's name) and `arguments`.\n- goal: a goal that keeps this session working over several rounds until an objective is met (create_goal, get_goal, update_goal).\n- tasks: persistent task DAG (task_create, task_update, task_list, task_get).",
   "parameters": {
    "type": "object",
    "properties": {
@@ -287,6 +287,10 @@
          "in_progress",
          "completed"
         ]
+       },
+       "active_form": {
+        "type": "string",
+        "description": "Label shown while in_progress."
        }
       },
       "required": [

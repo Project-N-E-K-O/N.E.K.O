@@ -40,12 +40,13 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from config.prompts.prompts_nekopower_enable import (
-    ENABLE_CARD_QUESTION,
-    ENABLE_CARD_TITLE,
-    NEKOPOWER_NAME,
-)
+from config.prompts.prompts_nekopower_enable import NEKOPOWER_NAME
 from config.prompts.prompts_sys import _loc
+
+_ENABLE_CARD_TITLE_KEY = "agent.ask.enableNekoPowerTitle"
+_ENABLE_CARD_QUESTION_KEY = "agent.ask.enableNekoPowerQuestion"
+_ENABLE_CARD_TITLE_FALLBACK = "Switch NekoPower on"
+_ENABLE_CARD_QUESTION_FALLBACK = "{name} wants to switch NekoPower on to do things on the computer for you. Do you agree?"
 
 TASK_ID_PREFIX = "nekopower-enable:"
 REFUSALS_TO_COOL_DOWN = 2
@@ -70,6 +71,7 @@ COOLING_DOWN = "cooling_down"
 class _Card:
     question_id: str
     title: str
+    title_key: str
     question: Dict[str, Any]
     at: float
 
@@ -133,14 +135,20 @@ def ask(lanlan_name: str, *, lang: str, name: str, now: Optional[float] = None) 
     state = _state(lanlan_name)
     if state.card is not None:
         return WAITING, None
+    del lang
     question_id = "enable-" + uuid.uuid4().hex[:12]
+    safe_name = name or ""
     state.card = _Card(
         question_id=question_id,
-        title=_loc(ENABLE_CARD_TITLE, lang),
+        title=_ENABLE_CARD_TITLE_FALLBACK,
+        title_key=_ENABLE_CARD_TITLE_KEY,
         question={
             "id": question_id,
             "kind": "confirmation",
-            "question": _loc(ENABLE_CARD_QUESTION, lang).format(name=name or ""),
+            "title_key": _ENABLE_CARD_TITLE_KEY,
+            "question": _ENABLE_CARD_QUESTION_FALLBACK.format(name=safe_name),
+            "question_key": _ENABLE_CARD_QUESTION_KEY,
+            "question_params": {"name": safe_name},
         },
         at=_now(now),
     )
@@ -198,6 +206,7 @@ def card_frame(lanlan_name: str) -> Optional[Dict[str, Any]]:
         "type": "nekopower_question",
         "task_id": task_id_for(lanlan_name),
         "title": card.title,
+        "title_key": card.title_key,
         "route": None,
         "lanlan_name": lanlan_name,
         "question": dict(card.question),
@@ -227,6 +236,7 @@ def waiting_rows() -> List[Dict[str, Any]]:
         rows.append({
             "task_id": task_id_for(lanlan_name),
             "title": state.card.title,
+            "title_key": state.card.title_key,
             "lanlan_name": lanlan_name,
             "route": None,
             "question": dict(state.card.question),

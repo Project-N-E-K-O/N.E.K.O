@@ -40,9 +40,7 @@ const messages = {
     retry: "Retry",
     stop: "Stop plugin",
     declaredHeader: "Declared by the plugin",
-    declaredHint: "Written by the plugin in its plugin.toml; switches are on this side",
     scannedHeader: "Found by the static scan",
-    collapsedByDefault: "Collapsed by default",
     expandAll: "Expand all",
     collapseAll: "Collapse all",
     tiers: {
@@ -51,10 +49,10 @@ const messages = {
       low: "Low risk",
     },
     tierCount: "{n} item(s)",
-    tierAlways: "Always expanded",
     tierFolded: "{names} and {n} item(s) in total",
     listSeparator: ", ",
     safe: "It can also use its own settings, storage and data folder; these need no permission from you.",
+    noPermission: "This plugin needs no extra permissions.",
     level: {
       require: "Required",
       ask: "Optional",
@@ -70,7 +68,8 @@ const messages = {
     notDeclared: "Not declared by the plugin",
     manifestUnavailableCell: "Declaration cannot be read right now",
     undeclaredWarning: "The plugin does not say why it needs this",
-    scanSummary: "Found · {sites} place(s) in {files} file(s)",
+    scanSummary: "{sites} place(s) in {files} file(s)",
+    foundByScan: "Found by scan",
     scanPossible: " (possibly)",
     scanNone: "Not found by the scan (it may be in code the scan cannot see into)",
     scanPending: "The scan is still running",
@@ -113,7 +112,6 @@ const messages = {
       grantsResetPending: "The plugin's source changed. Earlier decisions will be cleared when it starts from the new source.",
     },
     blindSpots: {
-      none: "No files the scan cannot see into",
       title: "{n} file(s) the scan cannot see into",
       subtitle: "Per file: which permissions these places use cannot be told by the scan",
       types: {
@@ -126,11 +124,11 @@ const messages = {
     },
     developer: {
       title: "Developer details",
-      subtitle: "Collapsed by default",
       name: "Name",
       id: "Permission id",
       declaration: "Declaration",
       state: "State",
+      scan: "Scan",
       scanFound: "— (found by scan)",
       manifestNone: "These are inferred from the scan; the plugin declares none of its own",
       analyzer: "Analyzer {version}",
@@ -224,6 +222,7 @@ const messages = {
       empty: "No records yet",
       emptySince: "No records since {date}",
       emptyFiltered: "No records that would be blocked",
+      times: "at least {n} times",
       footer: "Records never keep any content",
       origin: {
         chat_tool: "called while the AI replied to you",

@@ -1,3 +1,5 @@
+@import url('./nts-tokens.css');
+
 /* 统一窗口控制按钮：置顶、最小化、最大化/恢复、关闭 */
 .neko-window-actions {
     display: flex;
@@ -9,11 +11,16 @@
 }
 
 .neko-window-controls {
-    --neko-window-control-color: #fff;
-    --neko-window-control-group-background: rgba(255, 255, 255, 0.1);
-    --neko-window-control-group-border: rgba(255, 255, 255, 0.16);
-    --neko-window-control-hover-background: rgba(255, 255, 255, 0.2);
-    --neko-window-control-active-background: rgba(255, 255, 255, 0.3);
+    /* Local contract kept as the reskin override point. Defaults consume the
+       built-in Theme Studio palette (#4071: --nts-topbar-bg / --nts-topbar-text /
+       --nts-shadow) first and fall back to the chrome baseline registered in
+       nts-tokens.css when no palette is active. */
+    --neko-window-control-color: var(--nts-topbar-text, var(--nts-chrome-ink));
+    --neko-window-control-group-background: var(--nts-topbar-bg, var(--nts-chrome-surface));
+    /* Tint the current surface so state changes keep the palette's foreground readable. */
+    --neko-window-control-group-border: color-mix(in srgb, var(--neko-window-control-color) 16%, transparent);
+    --neko-window-control-hover-background: color-mix(in srgb, var(--neko-window-control-color) 12%, transparent);
+    --neko-window-control-active-background: color-mix(in srgb, var(--neko-window-control-color) 20%, transparent);
     --neko-window-control-close-color: var(--neko-window-control-color);
     display: flex;
     align-items: center;
@@ -21,13 +28,19 @@
     margin-left: auto;
     padding: 3px;
     border: 1px solid var(--neko-window-control-group-border);
-    border-radius: 12px;
+    border-radius: var(--nts-radius-chrome);
     background: var(--neko-window-control-group-background);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 4px 16px rgba(15, 23, 42, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--nts-shadow, var(--nts-shadow-2));
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     flex-shrink: 0;
     -webkit-app-region: no-drag;
+}
+
+/* Detached export previews have a dark title bar in both app themes. */
+.neko-window-controls.chat-export-child-window-controls {
+    --neko-window-control-color: #fff;
+    --neko-window-control-group-background: rgba(255, 255, 255, 0.1);
 }
 
 .neko-window-actions .neko-window-controls {
@@ -59,7 +72,7 @@
     margin: 0;
     padding: 0;
     border: none;
-    border-radius: 8px;
+    border-radius: var(--nts-radius-control);
     background: transparent;
     color: var(--neko-window-control-color);
     cursor: pointer;
@@ -84,7 +97,22 @@
 .neko-window-controls .voice-close:hover {
     background: var(--neko-window-control-hover-background);
     transform: translateY(-1px);
-    box-shadow: 0 3px 8px rgba(15, 23, 42, 0.12);
+    box-shadow: var(--nts-shadow-1);
+}
+
+/* Close-family hover uses the danger track (slice #1 acceptance item:
+   hovering the close button must show the danger tint).
+   The container class is intentionally doubled to reach specificity (0,4,0):
+   the legacy rule [data-theme="dark"] .close-btn:hover in dark-mode.css is
+   (0,3,0) and loads later on some pages, so a source-order-dependent fix
+   would not be reliable. Keep the doubling; revisit only if that legacy rule
+   is ever narrowed or removed. */
+.neko-window-controls.neko-window-controls .close-btn:hover,
+.neko-window-controls.neko-window-controls .close-page-btn:hover,
+.neko-window-controls.neko-window-controls .voice-close:hover,
+.neko-window-controls.neko-window-controls [data-neko-window-control="close"]:hover {
+    background: var(--nts-danger-soft);
+    color: var(--nts-danger);
 }
 
 .neko-window-controls .neko-window-control-btn:active,
@@ -112,14 +140,14 @@
     background: var(--neko-window-control-hover-background);
     box-shadow:
         inset 0 0 0 1px color-mix(in srgb, var(--neko-window-control-color) 24%, transparent),
-        0 3px 8px rgba(15, 23, 42, 0.12);
+        var(--nts-shadow-1);
 }
 
 .neko-window-controls .neko-window-control-btn.is-pinned:hover {
     background: var(--neko-window-control-active-background);
     box-shadow:
-        inset 0 0 0 1px color-mix(in srgb, var(--neko-window-control-color) 32%, transparent),
-        0 4px 10px rgba(15, 23, 42, 0.16);
+        inset 0 0 0 1px color-mix(in srgb, var(--nts-accent, #40C5F1) 40%, transparent),
+        var(--nts-shadow-2);
 }
 
 .neko-window-pin-icon {
@@ -238,7 +266,7 @@
     margin: -0.85px 0 0 -7.5px;
     border-radius: 999px;
     background: currentColor;
-    box-shadow: 0 1px 1px rgba(15, 23, 42, 0.14);
+    box-shadow: var(--nts-shadow-1);
 }
 
 .neko-window-controls [data-neko-window-control="close"]::before,
