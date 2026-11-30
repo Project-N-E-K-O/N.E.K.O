@@ -2234,6 +2234,25 @@ class CapabilityGateway:
                 return f"{kept}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
         return truncate_to_tokens(text, max_tokens)
 
+    async def _refuse_if_not_served(self, commission: Commission, capability: Capability) -> dict[str, Any] | None:
+        """Refuse a plugin entry this commission is not served now (``_serves``, as it stands); None when it is."""
+        grant = self._by_commission.get(commission.id)
+        if capability.in_development:
+            # Whose it is, read anew: what was read before the user was asked may be old.
+            self._registry.forget_owners()
+        current = next((item for item in await self._registry.callable_by_task_agents() if item.id == capability.id), None)
+        if current is None or grant is None or _serves(grant, current):
+            # (One gone meanwhile is answered by the run, as before.)
+            return None
+        await self._ledger.append_event(
+            commission.id, "capability_denied", {"capability": capability.id, "reason": "another_project"}
+        )
+        return _text(
+            f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development and "
+            "belongs to another project now; it was not called.",
+            error=True,
+        )
+
     async def _run_permitted(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
         record: call_audit.Call, permitted: _Cleared,
@@ -2256,6 +2275,13 @@ class CapabilityGateway:
         if permitted.refusal is not None:
             record.status, record.reason = "denied", permitted.reason
             return permitted.refusal
+        if capability.kind != KIND_BUILTIN:
+            # Looked at again once the user answered: a plugin in development may have been bound
+            # to another project meanwhile (or put in development), and is then not this one's.
+            refused = await self._refuse_if_not_served(commission, capability)
+            if refused is not None:
+                record.status, record.reason = "denied", "settings"
+                return refused
         if permitted.reused_open_browser:
             closed = await self._refuse_if_browser_closed(commission, capability, record)
             if closed is not None:

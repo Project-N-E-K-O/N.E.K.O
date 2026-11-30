@@ -108,3 +108,26 @@ async def test_one_whose_project_cannot_be_told_is_refused_as_that(host, server)
     grant = host.gateway._by_commission[commission.id]
     refused = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {}})
     assert refused.get("isError") and "cannot be told now which project" in _text(refused)
+
+
+async def test_one_bound_to_another_project_while_the_user_was_asked_is_not_called(host, server):
+    owners = {"hello_tool": "Hello project"}
+    _catalog(server, owners, host)
+
+    async def read() -> dict[str, str | None]:
+        return dict(owners)
+
+    host.registry._development_owners = read
+    await host.permission_store.set_mode("plugin_entry", "first_ask")
+
+    async def rebound(_cid: str, _question: Any) -> str:
+        owners["hello_tool"] = "Mail"  # bound to another project meanwhile
+        return "once"
+
+    host.permissions.set_asker(rebound)
+    commission = await _commission(host, project="Hello project")
+    host.gateway.issue(commission.id, project=commission.project)
+    grant = host.gateway._by_commission[commission.id]
+    result = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
+    assert result.get("isError") and "belongs to another project now" in _text(result)
+    assert not server.run_requests

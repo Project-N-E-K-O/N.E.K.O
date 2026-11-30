@@ -901,6 +901,10 @@ class CapabilityRegistry:
         items.extend(self.builtins())
         return items
 
+    def forget_owners(self) -> None:
+        """Read whose each plugin in development is anew at the next listing (a binding may have changed)."""
+        self._owners_read = None
+
     async def _owners(self) -> dict[str, str | None]:
         """Which task agent project each workbench plugin is bound to; none known, a plugin in development is served to nobody."""
         if self._development_owners is None:
