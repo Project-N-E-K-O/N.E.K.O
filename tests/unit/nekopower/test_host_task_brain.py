@@ -4482,6 +4482,56 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         )
         is False
     )
+    # Compound embedded bridges across languages must not split themselves in half.
+    assert (
+        is_also_new_grounded(
+            "check the weather and by the way check mail",
+            "yes, also check the weather and by the way check mail",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "查天气还有顺便查邮件",
+            "好的，顺便查天气还有顺便查邮件",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "проверь погоду а заодно проверь почту",
+            "да, заодно проверь погоду а заодно проверь почту",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "天気を見てそれからついでにメールも見て",
+            "はい、ついでに天気を見てそれからついでにメールも見て",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "날씨 보고 그리고 겸사겸사 메일도 봐줘",
+            "응, 겸사겸사 날씨 보고 그리고 겸사겸사 메일도 봐줘",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "revisa el clima y por cierto revisa el correo",
+            "sí, además revisa el clima y por cierto revisa el correo",
+        )
+        is True
+    )
+    assert (
+        is_also_new_grounded(
+            "veja o clima e aliás veja o email",
+            "sim, também veja o clima e aliás veja o email",
+        )
+        is True
+    )
     assert is_also_new_grounded("also deny", "Use CSV; also deny") is False
     assert is_also_new_grounded("check the weather; also deny", "Use CSV; also check the weather; also deny") is False
     assert is_also_new_grounded("clean tmp and cache", "Use CSV; also clean tmp and cache") is True

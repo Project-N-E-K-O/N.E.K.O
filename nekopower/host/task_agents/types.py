@@ -2314,16 +2314,33 @@ def _split_embedded_bridge_in_span(text: str, start: int, end: int) -> list[tupl
     """Split a top-level clause span on every unambiguous inline transition phrase, keeping original offsets."""
     out: list[tuple[int, int]] = []
     cur_start = start
+    bridges = _permission_embedded_bridges()
     while cur_start < end:
         segment = text[cur_start:end]
         depths = _enclosure_depths(segment)
         folded_seg, starts, ends = _casefold_with_map(segment)
 
-        best_idx: int | None = None
-        for bridge in _permission_embedded_bridges():
+        # Skip past any compound embedded bridge at the start of ``segment``
+        # (e.g. ``"and by the way"``, ``"还有顺便"``, ``"а заодно"``) so a
+        # shorter bridge nested inside it (``"by the way"``, ``"顺便"``,
+        # ``"заодно"``) cannot split the compound bridge in half.
+        leading_ws = len(segment) - len(segment.lstrip(" \t"))
+        leading_bridge_end = leading_ws
+        for bridge in bridges:
             for raw_idx, raw_end in _find_word_bounded_spans(
                 segment, bridge, folded_text=folded_seg, starts=starts, ends=ends
             ):
+                if raw_idx == leading_ws and depths[raw_idx] == 0 and depths[raw_end] == 0:
+                    leading_bridge_end = max(leading_bridge_end, raw_end)
+                    break
+
+        best_idx: int | None = None
+        for bridge in bridges:
+            for raw_idx, raw_end in _find_word_bounded_spans(
+                segment, bridge, folded_text=folded_seg, starts=starts, ends=ends
+            ):
+                if raw_idx < leading_bridge_end:
+                    continue
                 if depths[raw_idx] != 0 or depths[raw_end] != 0:
                     continue
                 left = _trim_splice_right(segment[:raw_idx])
