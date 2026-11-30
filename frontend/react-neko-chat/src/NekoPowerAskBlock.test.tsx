@@ -464,4 +464,28 @@ describe('the question above the composer of the compact chat', () => {
     view.rerender(<CompactNekoPowerAskPrompt messages={[other]} onAction={onAction} />);
     expect(view.container.querySelector('#compact-nekopower-ask-prompt')).toBeNull();
   });
+
+  it('toggles plan_text and renders plan_path on plan-approval cards in both card and bubble modes', () => {
+    const planAsk = {
+      kind: 'questions',
+      id: 'q-plan',
+      plan_path: 'plans/refactor.md',
+      plan_text: '# Refactor Plan\n1. Split module\n2. Add tests',
+      questions: [{ id: '0', question: 'Approve this plan?', options: ['Approve', 'Cancel'] }],
+    };
+    for (const presentation of ['card', 'bubble'] as const) {
+      const shown = show(ask(planAsk), presentation);
+      expect(shown.at('[data-ask-plan-path]').textContent).toBe('plans/refactor.md');
+      expect(shown.at('[data-ask-plan-text]')).toBeNull();
+      fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
+      expect(shown.at('[data-ask-plan-text]').textContent).toContain('# Refactor Plan');
+      fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
+      expect(shown.at('[data-ask-plan-text]')).toBeNull();
+      shown.unmount();
+    }
+    const answered = show(ask(planAsk, { state: 'answered', answer: 'Approve' }));
+    fireEvent.click(answered.at('[data-ask-plan="toggle"]'));
+    expect(answered.at('[data-ask-plan-text]').textContent).toContain('Split module');
+    answered.unmount();
+  });
 });

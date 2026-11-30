@@ -24,7 +24,7 @@ without blocking, and defer device I/O until an action is carried out.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from config.nekopower_settings import HEADLESS_BROWSER_IDLE_CLOSE_SECONDS
@@ -64,8 +64,20 @@ class DesktopDeviceProvider:
 class BrowserDeviceProvider:
     """Browser tools, their image requirements and the matching browser installation."""
 
-    def __init__(self, *, headless_only: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        headless_only: bool = False,
+        fallback_endpoint: Callable[[], Awaitable[str | None]] | None = None,
+        fallback_available: Callable[[], bool] | None = None,
+        fallback_closer: Callable[[], Awaitable[Any]] | None = None,
+        fallback_killer: Callable[[], None] | None = None,
+    ) -> None:
         self._headless_only = bool(headless_only)
+        self._fallback_endpoint = None if self._headless_only else fallback_endpoint
+        self._fallback_available = None if self._headless_only else fallback_available
+        self._fallback_closer = None if self._headless_only else fallback_closer
+        self._fallback_killer = None if self._headless_only else fallback_killer
 
     def tools(self) -> Iterable[tuple[dict[str, Any], bool]]:
         definitions = HEADLESS_BROWSER_TOOLS if self._headless_only else BROWSER_TOOLS
@@ -84,6 +96,8 @@ class BrowserDeviceProvider:
             pick_browser(BrowserSettingsStore().load().executable)
             return True
         except NoBrowserError:
+            if self._fallback_available is not None and self._fallback_available():
+                return True
             return False
 
     def open_driver(self, *, own_ports: Callable[[], Iterable[int]] | None) -> BrowserTools:
@@ -96,7 +110,14 @@ class BrowserDeviceProvider:
                 tool_prefix="headless_",
                 idle_close_seconds=HEADLESS_BROWSER_IDLE_CLOSE_SECONDS,
             )
-        return BrowserTools(BrowserSession(own_ports=own_ports))
+        return BrowserTools(
+            BrowserSession(
+                own_ports=own_ports,
+                fallback_endpoint=self._fallback_endpoint,
+                fallback_closer=self._fallback_closer,
+                fallback_killer=self._fallback_killer,
+            )
+        )
 
 
 def registered_tools(

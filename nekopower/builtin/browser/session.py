@@ -529,12 +529,17 @@ class BrowserSession:
         *,
         settings: BrowserSettingsStore | None = None,
         fallback_endpoint: FallbackEndpoint | None = None,
+        fallback_closer: Callable[[], Awaitable[Any]] | None = None,
+        fallback_killer: Callable[[], None] | None = None,
         own_ports: Callable[[], Iterable[int]] | None = None,
         headless_only: bool = False,
         tool_prefix: str | None = None,
     ) -> None:
         self._settings = settings or BrowserSettingsStore()
         self._fallback_endpoint = fallback_endpoint
+        self._fallback_closer = fallback_closer
+        self._fallback_killer = fallback_killer
+        self._using_fallback = False
         self._headless_only = bool(headless_only)
         self._tool_prefix = tool_prefix if tool_prefix is not None else ("headless_" if self._headless_only else "browser_")
         # Returns the ports this application's own services listen on. The
@@ -683,8 +688,10 @@ class BrowserSession:
                 raise BrowserError(
                     f"There is no usable browser: {exc}. Install one (Chrome or Edge, for instance) and try again."
                 ) from exc
-            browser = launcher.RunningBrowser(install=None, endpoint=endpoint, owned=False)
+            self._using_fallback = True
+            browser = launcher.RunningBrowser(install=None, endpoint=endpoint, owned=False, headless=False)
         else:
+            self._using_fallback = False
             try:
                 if attach:
                     own_profiles = (
@@ -1502,7 +1509,7 @@ class BrowserSession:
         browser = self._browser
         return (
             browser is not None
-            and browser.owned
+            and (browser.owned or self._using_fallback)
             and browser.headless is not True
             and self.connected
             and bool(self._tabs)
@@ -1557,12 +1564,37 @@ class BrowserSession:
         connection = self._connection
         return (
             browser is not None
-            and browser.owned
+            and (browser.owned or self._using_fallback)
             and browser.headless is not True
             and not self._unwanted
             and connection is not None
             and (connection.closed or (self._tabs_known and not self._tabs))
         )
+
+    def status(self) -> dict[str, Any]:
+        """Return non-blocking in-memory visibility and ownership status of this browser session."""
+        browser = self._browser
+        connected = self.connected and not self._unwanted
+        is_open = bool(connected and browser is not None and bool(self._tabs) and browser.headless is not True)
+        owned = bool(browser is not None and (browser.owned or self._using_fallback))
+        attached = bool(browser is not None and self._user_browser and not self._using_fallback)
+        mode: str | None
+        if not connected or browser is None:
+            mode = None
+        elif self._using_fallback:
+            mode = "fallback"
+        elif attached:
+            mode = "attach"
+        else:
+            mode = "own_profile"
+        return {
+            "open": is_open,
+            "connected": bool(connected and browser is not None),
+            "owned": owned,
+            "attached": attached,
+            "mode": mode,
+            "pages": len(self._pages) if connected else 0,
+        }
 
     def reopen_agreed(self) -> int:
         """The user agreed to one call opening the browser they closed. Does not block.
@@ -1631,6 +1663,13 @@ class BrowserSession:
                 self._browser = None
         await self._drop_connection()
         self._window = None
+        was_fallback = self._using_fallback
+        self._using_fallback = False
+        if was_fallback and self._fallback_closer is not None:
+            try:
+                await self._fallback_closer()
+            except Exception:  # noqa: BLE001 - best-effort close of shell fallback window
+                logger.warning("closing the fallback browser window failed", exc_info=True)
         # After the connection is dropped: stopped in here, nothing of the
         # browser that was just closed is left behind.
         for leftover in list(self._unclosed):
@@ -1719,6 +1758,12 @@ class BrowserSession:
                 launcher.kill(browser)
             except Exception:  # noqa: BLE001 - nothing more can be done about it
                 logger.warning("killing the browser failed", exc_info=True)
+        if self._using_fallback and self._fallback_killer is not None:
+            self._using_fallback = False
+            try:
+                self._fallback_killer()
+            except Exception:  # noqa: BLE001 - nothing more can be done about it
+                logger.warning("killing the fallback browser failed", exc_info=True)
 
     def forget_snapshots(self, *, owner: str | None = None) -> None:
         """Make uids handed out so far invalid; scoped to ``owner``'s tabs when given."""

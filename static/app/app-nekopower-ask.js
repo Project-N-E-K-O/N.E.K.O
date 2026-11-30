@@ -145,6 +145,8 @@
             // Whether all of what it would do has to be opened before a wider approval is offered.
             needsWhole: shape === 'permission'
                 && (cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+            planText: text(asked.plan_text),
+            planPath: text(asked.plan_path),
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -436,6 +438,31 @@
             }
         }
 
+        if (shown.planPath) {
+            var planPathEl = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, shown.planPath);
+            planPathEl.className = 'task-ask-plan-path';
+            box.appendChild(planPathEl);
+        }
+        if (shown.planText) {
+            var planOpen = false;
+            var planPre = el('pre', {
+                display: 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
+                background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
+            }, shown.planText);
+            planPre.className = 'task-ask-whole task-ask-plan';
+            var planToggle = el('button', Object.assign({}, BUTTON, PLAIN), word('showWhole'));
+            planToggle.type = 'button';
+            planToggle.dataset.askPlan = 'toggle';
+            planToggle.addEventListener('click', function () {
+                planOpen = !planOpen;
+                planPre.style.display = planOpen ? 'block' : 'none';
+                planToggle.textContent = word(planOpen ? 'hideWhole' : 'showWhole');
+            });
+            box.appendChild(planPre);
+            box.appendChild(el('div', ROW)).appendChild(planToggle);
+        }
+
         if (shown.shape === 'permission') {
             if (shown.needsWhole && shown.whole) {
                 var whole = el('pre', {
@@ -654,6 +681,7 @@
         }
         // Shown from here on: what waited for the window of this task is older, and is let go of.
         queued = queued.filter(function (args) { return args[0] !== taskId; });
+        rehydrateFromChat();
         var card = open.get(taskId);
         if (card && card.questionId === shown.id) {
             // The chat keeps only its latest messages: a card that was pushed out while its
@@ -727,12 +755,58 @@
 
     var syncing = null;
     var again = false;
+    var restoringWebAsk = false;
+    /**
+     * Adopt ask cards already present in the chat window (for example after Electron hands chat
+     * history over between compact and full windows, or Web mode restores answered cards).
+     */
+    function rehydrateFromChat() {
+        var api = host();
+        if (!api || typeof api.getState !== 'function') return;
+        var state = null;
+        try { state = api.getState(); } catch (_) { state = null; }
+        var list = state && Array.isArray(state.messages) ? state.messages : [];
+        if (!list.length) return;
+        list.forEach(function (message) {
+            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return;
+            var block = message.blocks[0];
+            if (!block || block.type !== 'nekopower_ask') return;
+            var questionId = text(block.questionId);
+            if ((block.state === 'answered' || block.state === 'closed') && questionId) setOver(questionId);
+        });
+        for (var i = list.length - 1; i >= 0; i -= 1) {
+            var message = list[i];
+            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) continue;
+            var block = message.blocks[0];
+            if (!block || block.type !== 'nekopower_ask') continue;
+            if (block.state !== 'pending' && block.state !== 'sending') continue;
+            var taskId = String(block.taskId || '');
+            var questionId = text(block.questionId);
+            if (!taskId || isOver(questionId) || open.has(taskId)) continue;
+            var flight = taskId + ':' + questionId;
+            var inFlight = flying.get(flight);
+            if (inFlight) {
+                open.set(taskId, inFlight);
+                continue;
+            }
+            var adopted = { message: message, questionId: questionId, whose: '' };
+            open.set(taskId, adopted);
+            if (block.state === 'sending') lookFor(adopted, flight);
+        }
+    }
     /**
      * Read what waits now: questions put while the page was away are shown, cards of ones that are
      * over closed. What the page's connection said of a task while the read was on its way is
      * newer than the read, and stands; so does the character the page is with by then.
      */
     function sync() {
+        var api = host();
+        if (!window.nekoChatHistory && api && typeof api.restoreWebAskHistory === 'function') {
+            restoringWebAsk = true;
+            try { api.restoreWebAskHistory(character()); } catch (_) { /* ignore */ }
+            restoringWebAsk = false;
+        }
+        rehydrateFromChat();
         if (syncing) {
             // Asked for while one is on its way: that one may have been answered before what
             // prompted this, so another follows it.
@@ -834,12 +908,24 @@
         });
     }
 
+    window.addEventListener('react-chat-window:messages-replaced', function (event) {
+        if (restoringWebAsk) return;
+        var detail = event && event.detail ? event.detail : {};
+        rehydrateFromChat();
+        if (detail.historyRestore) sync();
+    });
+
     window.addEventListener('react-chat-window:action', function (event) {
         var detail = event.detail || {};
         var action = detail.action || {};
         if (action.action !== 'nekopower_ask_answer') return;
         var payload = action.payload || {};
-        var card = open.get(String(payload.taskId || ''));
+        var taskId = String(payload.taskId || '');
+        var card = open.get(taskId);
+        if (!card) {
+            rehydrateFromChat();
+            card = open.get(taskId);
+        }
         if (!card || card.questionId !== text(payload.questionId)) return;
         var block = card.message.blocks[0];
         if (block.state !== 'pending') return;
@@ -922,7 +1008,7 @@
     }
 
     window.NekoPowerAsk = {
-        view: view, answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, shownAnswer: shownAnswer,
+        view: view, answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
         word: word, SETTLE_MS: SETTLE_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
     };
 })();

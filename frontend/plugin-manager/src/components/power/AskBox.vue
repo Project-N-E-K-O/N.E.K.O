@@ -20,6 +20,18 @@
     <p v-for="(line, index) in shape === 'questions' ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
     <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon class="warning" data-testid="ask-warning" />
 
+    <!-- Full plan preview for plan-mode approvals, collapsed by default when long or expanded on demand. -->
+    <details v-if="planText" class="plan-preview" data-testid="ask-plan-preview" open>
+      <summary class="plan-head">
+        <span>{{ t('power.ask.planPreview') }}</span>
+        <span v-if="planPath" class="muted plan-path">{{ planPath }}</span>
+        <button type="button" class="copy" data-testid="ask-copy-plan" @click.prevent="copyPlan">
+          {{ copiedPlan ? t('power.ask.copied') : t('power.ask.copy') }}
+        </button>
+      </summary>
+      <pre class="whole plan-body" data-testid="ask-plan-text" tabindex="0">{{ planText }}</pre>
+    </details>
+
     <!-- What it wants to be allowed to do, whole: a long command is never shown cut here. -->
     <template v-if="whole">
       <div class="whole-head">
@@ -107,10 +119,13 @@ function holdBack(ms: number) {
 holdBack(tookPlace(props.place, props.ask.id))
 const held = computed(() => props.busy !== '' || settling.value)
 const copied = ref(false)
+const copiedPlan = ref(false)
 const wholeText = ref<HTMLElement | null>(null)
 
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
+const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
+const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
 const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
@@ -174,11 +189,21 @@ async function copy() {
     box.focus()
   }
 }
+async function copyPlan() {
+  if (!planText.value) return
+  try {
+    await navigator.clipboard.writeText(planText.value)
+    copiedPlan.value = true
+  } catch {
+    copiedPlan.value = false
+  }
+}
 // Another question: what was typed for the last one is not its answer.
 watch(() => props.ask.id, () => {
   reply.value = ''
   picked.value = {}
   copied.value = false
+  copiedPlan.value = false
   holdBack(tookPlace(props.place, props.ask.id, true))
 })
 onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
@@ -193,6 +218,10 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .whole-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .copy { font: inherit; font-size: 12px; color: var(--el-color-primary); background: none; border: 0; padding: 0; cursor: pointer; }
 .whole { margin: 4px 0 8px; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.6 Consolas, Menlo, monospace; border-radius: 8px; background: var(--el-fill-color); }
+.plan-preview { margin: 8px 0; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-bg-color); padding: 6px 10px; }
+.plan-head { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
+.plan-path { font-weight: 400; font-family: Consolas, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.plan-body { max-height: 280px; margin-bottom: 2px; word-break: break-word; }
 .facts { margin: 0 0 8px; font-size: 12px; }
 .facts div { display: flex; gap: 8px; }
 .facts dt { flex: none; color: var(--el-text-color-secondary); }

@@ -456,6 +456,10 @@ class BrowserTools:
         """Whether a visible browser window is already open or attached; see ``BrowserSession.has_open_window``."""
         return self._session.has_open_window
 
+    def status(self) -> dict[str, Any]:
+        """Return non-blocking visibility and ownership status of this browser session."""
+        return self._session.status()
+
     # -- building answers --------------------------------------------------
 
     def _pages_section(self, owner: str | None = None) -> str:

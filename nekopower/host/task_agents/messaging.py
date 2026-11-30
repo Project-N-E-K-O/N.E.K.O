@@ -1381,6 +1381,175 @@ class MessagingMixin:
             said += words.WAKE_SET_CAPPED.format(days=round(settings.WAKE_MAX_DELAY_SECONDS / 86400))
         return {"message": said}
 
+    async def _cb_session_cron(
+        self,
+        session_id: str,
+        payload: dict[str, Any],
+        action: _SessionAction | None = None,
+        *,
+        ahead: bool = False,
+    ) -> dict[str, Any]:
+        """List, create, update, or delete persisted scheduled cron jobs on behalf of a task agent."""
+        from config.nekopower_settings import CRON_MAX_JOBS, GATEWAY_CLEARED_CALL_SECONDS
+        from nekopower.host.cron import CronExpressionError, DELIVERIES, validate_schedule
+        from nekopower.host.paths import DEFAULT_PROJECT
+        from nekopower.host.permissions import CRON_SCHEDULE, DENIED_BY_USER
+
+        caller = await self._caller(session_id)
+        if action is not None:
+            action.require()
+            action.record.scope_ref = caller.session_id
+        if caller.parent_id is not None:
+            raise RuntimeError("only top-level sessions may manage scheduled cron tasks")
+        if self._cron is None:
+            raise RuntimeError("scheduled cron tasks are not available in this host")
+
+        op = str(payload.get("action") or "").strip().lower()
+        if op not in ("list", "create", "update", "delete"):
+            raise RuntimeError("action must be one of: list, create, update, delete")
+
+        if op == "list":
+            jobs = await self._cron.list_jobs(lanlan_name=caller.lanlan_name or None)
+            if not jobs:
+                return {"message": "No scheduled cron tasks are configured."}
+            lines = []
+            for job in jobs:
+                state = "enabled" if job.enabled else "disabled"
+                kind = "recurring" if job.recurring else "one-shot"
+                proj = f", project={job.project}" if job.project else ""
+                nxt = f", next={_clock_time(job.next_run_at)}" if job.next_run_at else ""
+                lines.append(
+                    f"- {job.id}: {job.name} [{state}, {kind}, schedule={job.schedule!r}, delivery={job.delivery}{proj}{nxt}]"
+                )
+            return {"message": "\n".join(lines)}
+
+        summary = ""
+        changes: dict[str, Any] = {}
+        target_job_id = str(payload.get("job_id") or "").strip()
+
+        if op == "create":
+            name = " ".join(str(payload.get("name") or "").split())[:120]
+            schedule = str(payload.get("schedule") or "").strip()
+            prompt = str(payload.get("prompt") or "").strip()
+            recurring = payload.get("recurring", True)
+            if not isinstance(recurring, bool):
+                raise RuntimeError("recurring must be a boolean")
+            if not name or not schedule or not prompt:
+                raise RuntimeError("create requires non-empty name, schedule, and prompt")
+            delivery = str(payload.get("delivery") or "passive").strip()
+            if delivery not in DELIVERIES:
+                raise RuntimeError(f"delivery must be one of: {', '.join(DELIVERIES)}")
+            try:
+                clean_schedule = validate_schedule(schedule, recurring=recurring)
+            except CronExpressionError as exc:
+                raise RuntimeError(f"invalid schedule: {exc}") from None
+            if await self._ledger.cron_count() >= CRON_MAX_JOBS:
+                raise RuntimeError(f"cannot create more than {CRON_MAX_JOBS} scheduled tasks")
+            if "project" in payload:
+                raw_project = str(payload.get("project") or "").strip()
+                project = raw_project if raw_project and raw_project != DEFAULT_PROJECT else None
+            else:
+                project = caller.project if caller.project and caller.project != DEFAULT_PROJECT else None
+            changes = {
+                "name": name,
+                "schedule": clean_schedule,
+                "prompt": prompt,
+                "lanlan_name": caller.lanlan_name,
+                "recurring": recurring,
+                "project": project,
+                "delivery": delivery,
+                "enabled": bool(payload.get("enabled", True)),
+                "catch_up": bool(payload.get("catch_up", True)),
+                "no_expiry": bool(payload.get("no_expiry", False)),
+            }
+            summary = f'create "{name}" ({clean_schedule})'
+        else:
+            if not target_job_id:
+                raise RuntimeError(f"{op} requires job_id")
+            existing = await self._cron.get_job(target_job_id)
+            if existing is None or (caller.lanlan_name and existing.lanlan_name and existing.lanlan_name != caller.lanlan_name):
+                raise RuntimeError(f"no scheduled task found with id {target_job_id!r}")
+            if op == "update":
+                next_recurring = existing.recurring
+                if "recurring" in payload:
+                    if not isinstance(payload["recurring"], bool):
+                        raise RuntimeError("recurring must be a boolean")
+                    next_recurring = payload["recurring"]
+                    changes["recurring"] = next_recurring
+                for field in ("name", "prompt"):
+                    if field in payload:
+                        val = str(payload[field] or "").strip()
+                        if not val:
+                            raise RuntimeError(f"{field} must be non-empty")
+                        changes[field] = val
+                if "schedule" in payload:
+                    sched = str(payload["schedule"] or "").strip()
+                    try:
+                        changes["schedule"] = validate_schedule(sched, recurring=next_recurring)
+                    except CronExpressionError as exc:
+                        raise RuntimeError(f"invalid schedule: {exc}") from None
+                elif "recurring" in payload:
+                    try:
+                        validate_schedule(existing.schedule, recurring=next_recurring)
+                    except CronExpressionError as exc:
+                        raise RuntimeError(f"existing schedule is incompatible with recurring={next_recurring}: {exc}") from None
+                if "delivery" in payload:
+                    delivery = str(payload["delivery"] or "").strip()
+                    if delivery not in DELIVERIES:
+                        raise RuntimeError(f"delivery must be one of: {', '.join(DELIVERIES)}")
+                    changes["delivery"] = delivery
+                if "project" in payload:
+                    raw_project = str(payload.get("project") or "").strip()
+                    changes["project"] = raw_project if raw_project and raw_project != DEFAULT_PROJECT else None
+                for flag in ("enabled", "catch_up"):
+                    if flag in payload:
+                        if not isinstance(payload[flag], bool):
+                            raise RuntimeError(f"{flag} must be a boolean")
+                        changes[flag] = payload[flag]
+                if not changes:
+                    raise RuntimeError("update requires at least one field to change")
+                summary = f'update "{existing.name}" ({target_job_id})'
+            else:
+                summary = f'delete "{existing.name}" ({target_job_id})'
+
+        detail = {"tool": "cron", "title": summary}
+        ruled = self._cron_rulings.pop(caller.id, None) if not ahead else None
+        if ruled is not None and ruled[0] == detail and asyncio.get_running_loop().time() <= ruled[2]:
+            decision = ruled[1]
+        else:
+            decision = await self._permissions.ask_each_time(caller.id, CRON_SCHEDULE, detail=detail)
+            if ahead:
+                if caller.id in self._sessions:
+                    until = asyncio.get_running_loop().time() + GATEWAY_CLEARED_CALL_SECONDS
+                    self._cron_rulings[caller.id] = (detail, decision, until)
+                return {"message": ""}
+        if not decision.allow:
+            raise RuntimeError(decision.reason or DENIED_BY_USER)
+        if action is not None:
+            action.require()
+
+        if op == "create":
+            try:
+                job = await self._cron.create_job(**changes)
+            except (CronExpressionError, ValueError) as exc:
+                raise RuntimeError(f"failed to create scheduled task: {exc}") from None
+            nxt = f", next run at {_clock_time(job.next_run_at)}" if job.next_run_at else ""
+            return {"message": f'Created scheduled task "{job.name}" (id={job.id}, schedule={job.schedule!r}{nxt}).'}
+        if op == "update":
+            try:
+                updated = await self._cron.update_job(target_job_id, **changes)
+            except (CronExpressionError, ValueError) as exc:
+                raise RuntimeError(f"failed to update scheduled task: {exc}") from None
+            if updated is None:
+                raise RuntimeError(f"no scheduled task found with id {target_job_id!r}")
+            nxt = f", next run at {_clock_time(updated.next_run_at)}" if updated.next_run_at else ""
+            state = "enabled" if updated.enabled else "disabled"
+            return {"message": f'Updated scheduled task "{updated.name}" (id={updated.id}, {state}, schedule={updated.schedule!r}{nxt}).'}
+        deleted = await self._cron.delete_job(target_job_id)
+        if not deleted:
+            raise RuntimeError(f"no scheduled task found with id {target_job_id!r}")
+        return {"message": f"Deleted scheduled task {target_job_id}."}
+
     async def _cb_session_ask(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any]:

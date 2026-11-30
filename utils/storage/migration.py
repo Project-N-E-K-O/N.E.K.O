@@ -112,6 +112,7 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "nekopower/landing.json",
     "nekopower/storage.json",
     "nekopower/browser.json",
+    "nekopower/colony_layout.json",
     # What task agents keep for later commissions: rules, indexes, entries,
     # reviews, archived projects. Plain text the host alone writes, kept in
     # a directory of its own, apart from the session directories, so that it

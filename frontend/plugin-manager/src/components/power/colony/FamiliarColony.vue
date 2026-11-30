@@ -42,11 +42,13 @@
           :tidy="tidy"
           :answering="answering"
           :failed="failed"
+          :host-positions="hostPositions"
           @open="open(land, $event)"
           @answer="answerAbove"
           @ask="asking = $event"
           @dismiss="parting = land.name"
           @holding="onHolding"
+          @layout-changed="onLayoutChanged"
         />
         <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
       </div>
@@ -93,8 +95,8 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { archiveProject, getWaits } from '@/api/console'
-import type { BoardAsk, BoardCard } from '@/api/console'
+import { archiveProject, getColonyLayout, getWaits, saveColonyLayout } from '@/api/console'
+import type { BoardAsk, BoardCard, ColonyLayoutPosition } from '@/api/console'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import { askSummary } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -104,6 +106,7 @@ import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
+import type { Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
@@ -133,6 +136,8 @@ const playing = ref(false)
 const tidy = ref(0)
 const holding = ref(false)
 const links = ref<Record<string, string[]>>({})
+const hostPositions = ref<Record<string, Spot>>({})
+let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null
 let waitsTurn = 0
 const asking = ref('')
 const parting = ref('')
@@ -359,9 +364,49 @@ async function part() {
   await load()
 }
 
-onMounted(() => { ticking = setInterval(() => { clock.value = Date.now() / 1000 }, 5000) })
+async function loadHostLayout() {
+  if (typeof getColonyLayout !== 'function') return
+  try {
+    const res = await getColonyLayout()
+    const raw = res?.positions ?? {}
+    const parsed: Record<string, Spot> = {}
+    for (const [id, pos] of Object.entries(raw)) {
+      if (pos && typeof pos.x === 'number' && typeof pos.y === 'number' && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+        parsed[id] = { x: Math.min(1, Math.max(0, pos.x / 100)), y: Math.min(1, Math.max(0, pos.y / 100)) }
+      }
+    }
+    hostPositions.value = parsed
+  } catch {
+    // localStorage remains the fast local fallback when the host layout route is unavailable.
+  }
+}
+
+function onLayoutChanged(_territory: string, spots: Record<string, Spot>, present: string[]) {
+  const next: Record<string, Spot> = { ...hostPositions.value }
+  for (const id of present) delete next[id]
+  for (const [id, spot] of Object.entries(spots)) {
+    if (present.includes(id)) next[id] = { x: spot.x, y: spot.y }
+  }
+  hostPositions.value = next
+  if (typeof saveColonyLayout !== 'function') return
+  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
+  layoutSaveTimer = setTimeout(() => {
+    layoutSaveTimer = null
+    const payload: Record<string, ColonyLayoutPosition> = {}
+    for (const [id, spot] of Object.entries(hostPositions.value)) {
+      payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
+    }
+    void saveColonyLayout(payload).catch(() => {})
+  }, 400)
+}
+
+onMounted(() => {
+  ticking = setInterval(() => { clock.value = Date.now() / 1000 }, 5000)
+  void loadHostLayout()
+})
 onBeforeUnmount(() => {
   if (ticking) clearInterval(ticking)
+  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
   stopPlaying()
 })
 defineExpose({ load })

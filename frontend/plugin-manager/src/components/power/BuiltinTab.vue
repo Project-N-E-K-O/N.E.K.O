@@ -116,6 +116,24 @@
               @change="(value: string | number | boolean) => save({ headless: value === true })"
             />
           </div>
+          <div v-if="browser.status" class="row" data-testid="browser-status-row">
+            <div class="label">
+              {{ t('power.runtime.builtin.browserWindow') }}
+              <small data-testid="browser-status-text">{{ browserStatusText }}</small>
+            </div>
+            <el-button
+              v-if="browser.status.open || browser.status.connected"
+              size="small"
+              type="warning"
+              plain
+              :loading="closingBrowser"
+              data-testid="browser-close-btn"
+              @click="closeBrowser"
+            >
+              {{ browser.status.attached ? t('power.runtime.builtin.detachBrowser') : t('power.runtime.builtin.closeBrowser') }}
+            </el-button>
+          </div>
+          <p v-if="browserNote" class="muted" role="status" data-testid="browser-note">{{ browserNote }}</p>
           <p class="muted">{{ t('power.runtime.builtin.changeNote') }}</p>
         </template>
       </section>
@@ -166,7 +184,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
+import { closeVisibleBrowser, getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
 import type { BrowserSettings, BrowserView, ConsoleSwitch, Switches } from '@/api/console'
 import { describeConsoleError } from './powerFormat'
 
@@ -176,6 +194,8 @@ const browser = ref<BrowserView | null>(null)
 const loading = ref(false)
 const switching = ref('')
 const saving = ref(false)
+const closingBrowser = ref(false)
+const browserNote = ref('')
 const error = ref('')
 
 /** Why a capability that is switched on cannot be used right now, or '' when it can or is off. */
@@ -197,8 +217,18 @@ const imagesText = computed(() => {
 })
 const foundText = computed(() => {
   const found = browser.value?.browsers ?? []
-  if (!found.length) return t('power.runtime.builtin.whichNone')
+  if (!found.length) {
+    return browser.value?.fallback_available
+      ? t('power.runtime.builtin.whichFallback')
+      : t('power.runtime.builtin.whichNone')
+  }
   return t('power.runtime.builtin.whichHint', { names: found.map(item => item.name).join(', ') })
+})
+const browserStatusText = computed(() => {
+  const st = browser.value?.status
+  if (!st || (!st.open && !st.connected)) return t('power.runtime.builtin.browserIdle')
+  if (st.attached) return t('power.runtime.builtin.browserAttached', { pages: st.pages })
+  return t('power.runtime.builtin.browserRunning', { pages: st.pages })
 })
 
 async function load() {
@@ -239,6 +269,7 @@ async function flip(key: ConsoleSwitch, value: boolean) {
 
 async function save(change: Partial<BrowserSettings>) {
   saving.value = true
+  browserNote.value = ''
   try {
     browser.value = await setBrowser(change)
     error.value = ''
@@ -246,6 +277,25 @@ async function save(change: Partial<BrowserSettings>) {
     error.value = describeConsoleError(failure, t, te)
   } finally {
     saving.value = false
+  }
+}
+
+async function closeBrowser() {
+  closingBrowser.value = true
+  browserNote.value = ''
+  try {
+    const res = await closeVisibleBrowser()
+    error.value = ''
+    browserNote.value = res.detached
+      ? t('power.runtime.builtin.browserDetachedDone')
+      : res.closed
+        ? t('power.runtime.builtin.browserClosedDone')
+        : t('power.runtime.builtin.browserIdle')
+    browser.value = await getBrowser()
+  } catch (failure) {
+    error.value = describeConsoleError(failure, t, te)
+  } finally {
+    closingBrowser.value = false
   }
 }
 

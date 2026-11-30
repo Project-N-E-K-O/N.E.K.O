@@ -494,6 +494,25 @@ def build_host_tools(
 
         on_demand("sessions", "ask_session", ask_session)
 
+    if "session_cron" in capabilities:
+
+        async def cron(args: dict[str, Any], call: ToolCallInfo) -> str:
+            action = str(args.get("action") or "").strip().lower()
+            if action not in ("list", "create", "update", "delete"):
+                raise ToolError("action must be one of: list, create, update, delete")
+            payload: dict[str, Any] = {"action": action}
+            for key in ("job_id", "name", "schedule", "prompt", "project", "delivery"):
+                if key in args and args[key] is not None:
+                    payload[key] = str(args[key])
+            for key in ("recurring", "enabled", "catch_up", "no_expiry"):
+                if key in args and args[key] is not None:
+                    if not isinstance(args[key], bool):
+                        raise ToolError(f"{key} must be a boolean")
+                    payload[key] = args[key]
+            return said(await ask_host("session_cron", payload, call), "message")
+
+        on_demand("sessions", "cron", cron)
+
     if "hand_over" in capabilities:
 
         async def hand_over(args: dict[str, Any], call: ToolCallInfo) -> str:

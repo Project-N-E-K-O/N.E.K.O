@@ -1249,4 +1249,87 @@ describe('the cards of the chat window', () => {
     // c2 asks nothing any more and is not shown; c3 still asks, and is.
     expect(messages.map(message => message.id)).toEqual(['nekopower-ask-c1-q2', 'nekopower-ask-c3-q6']);
   });
+
+  it('renders toggleable plan_text and plan_path inside HUD ask cards', () => {
+    const planAsk = {
+      kind: 'questions',
+      id: 'q-plan-hud',
+      plan_path: 'plans/hud.md',
+      plan_text: 'Step 1: verify\nStep 2: land',
+      questions: [{ id: '0', question: 'Go ahead?', options: ['Approve', 'Cancel'] }],
+    };
+    const box = asks.render({ taskId: 'c-plan', question: planAsk });
+    document.body.append(box);
+    expect(box.querySelector('.task-ask-plan-path')?.textContent).toBe('plans/hud.md');
+    const pre = box.querySelector('.task-ask-plan') as HTMLElement;
+    expect(pre.style.display).toBe('none');
+    press(box.querySelector('[data-ask-plan="toggle"]'));
+    expect(pre.style.display).toBe('block');
+    expect(pre.textContent).toContain('Step 1: verify');
+  });
+
+  it('rehydrates restored ask cards across window handoffs without dropping clicks or duplicating', async () => {
+    vi.useFakeTimers();
+    const w = window as unknown as Record<string, { getState?: () => unknown; restoreWebAskHistory?: (name: string) => boolean }>;
+    w.reactChatWindowHost.getState = () => ({ messages });
+    // Simulate Electron restoreChatHistory restoring one answered card, one pending card, and one orphaned sending card.
+    messages = [
+      {
+        id: 'nekopower-ask-c-done-q-done',
+        blocks: [{ type: 'nekopower_ask', taskId: 'c-done', questionId: 'q-done', title: 'done', question: confirmation, state: 'answered', answer: '是，照做' }],
+      },
+      {
+        id: 'nekopower-ask-c1-q1',
+        blocks: [{ type: 'nekopower_ask', taskId: 'c1', questionId: 'q1', title: 'build', question: permission, state: 'pending', noNote: false }],
+      },
+      {
+        id: 'nekopower-ask-c-send-q2',
+        blocks: [{ type: 'nekopower_ask', taskId: 'c-send', questionId: 'q2', title: 'sending', question: confirmation, state: 'sending', noNote: false }],
+      },
+    ];
+    reply = url => (url === '/api/agent/questions'
+      ? {
+        status: 200,
+        body: {
+          questions: [
+            { task_id: 'c1', title: 'build', route: 'task_agent', lanlan_name: 'Lan', question: permission },
+            { task_id: 'c-send', title: 'sending', route: 'task_agent', lanlan_name: 'Lan', question: confirmation },
+          ],
+        },
+      }
+      : { status: 200, body: { success: true } });
+
+    window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', { detail: { historyRestore: true } }));
+    await vi.advanceTimersByTimeAsync(0);
+    // Sync adopted c1 instead of appending a duplicate card.
+    expect(messages.filter(m => m.id === 'nekopower-ask-c1-q1').length).toBe(1);
+    // Late stale frame for the restored answered card is ignored.
+    asks.receive(frame({ ...confirmation, id: 'q-done' }, { task_id: 'c-done' }));
+    expect(messages.filter(m => m.id === 'nekopower-ask-c-done-q-done').length).toBe(1);
+    // Clicking the restored pending card submits its answer immediately.
+    answerFromChat({ taskId: 'c1', questionId: 'q1', choice: 'once' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.some(call => call.url === '/api/agent/commissions/c1/answer' && call.body?.choice === 'once')).toBe(true);
+    expect(messages.find(m => m.id === 'nekopower-ask-c1-q1')?.blocks[0].state).toBe('answered');
+    // Orphaned restored sending card reconciles back to pending once recheck confirms it still waits.
+    await vi.advanceTimersByTimeAsync(asks.RECHECK_MS);
+    expect(messages.find(m => m.id === 'nekopower-ask-c-send-q2')?.blocks[0].state).toBe('pending');
+  });
+
+  it('invokes Web restoreWebAskHistory during sync without recursive re-entry', async () => {
+    const w = window as unknown as Record<string, { getState?: () => unknown; restoreWebAskHistory?: (name: string) => boolean }>;
+    w.reactChatWindowHost.getState = () => ({ messages });
+    let restoredCalls = 0;
+    w.reactChatWindowHost.restoreWebAskHistory = (name: string) => {
+      restoredCalls += 1;
+      expect(name).toBe('Lan');
+      // Simulate restoreChatHistory emitting messages-replaced synchronously inside restoreWebAskHistory.
+      window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', { detail: { historyRestore: true } }));
+      return true;
+    };
+    reply = () => ({ status: 200, body: { questions: [] } });
+    await asks.sync();
+    expect(restoredCalls).toBe(1);
+    expect(calls.filter(call => call.url === '/api/agent/questions').length).toBe(1);
+  });
 });

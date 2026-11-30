@@ -156,6 +156,23 @@
           <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-send" @click="tell">
             {{ t('power.space.familiars.send') }}
           </el-button>
+          <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
+            <el-button type="warning" plain :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-redirect" @click="redirect">
+              {{ t('power.space.familiars.redirect') }}
+            </el-button>
+          </el-tooltip>
+          <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
+            <el-button plain :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-side-ask" @click="askSide">
+              {{ t('power.space.familiars.sideAsk') }}
+            </el-button>
+          </el-tooltip>
+        </div>
+        <div v-if="sideAnswer && sideAnswer.commissionId === selected.commission?.id" class="side-answer" data-testid="familiar-side-answer">
+          <div class="side-answer-head">
+            <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
+            <button type="button" class="side-close" @click="sideAnswer = null">×</button>
+          </div>
+          <p class="text">{{ sideAnswer.text }}</p>
         </div>
         <div class="say">
           <span v-if="note" class="muted" role="status" data-testid="familiar-note">{{ note }}</span>
@@ -171,6 +188,9 @@
     <el-dialog v-model="editing" :title="t('power.space.familiars.editTitle', { name: selected?.name ?? '' })" width="560px">
       <p class="muted">{{ t('power.space.familiars.editHint') }}</p>
       <el-form label-position="top" @submit.prevent>
+        <el-form-item v-if="renameable" :label="t('power.home.name')">
+          <el-input v-model="draft.name" maxlength="60" data-testid="card-name" />
+        </el-form-item>
         <el-form-item :label="t('power.home.title')"><el-input v-model="draft.title" maxlength="60" data-testid="card-title" /></el-form-item>
         <el-form-item :label="t('power.home.duty')"><el-input v-model="draft.duty" maxlength="200" data-testid="card-duty" /></el-form-item>
         <el-form-item :label="t('power.space.familiars.summary')">
@@ -250,8 +270,8 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getRoleModels, getTemplates, mergeFamiliar, setFamiliarModel,
-  stopCommission, tellCommission, writeCard,
+  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getRoleModels, getTemplates,
+  mergeFamiliar, redirectCommission, renameFamiliar, setFamiliarModel, stopCommission, tellCommission, writeCard,
 } from '@/api/console'
 import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot } from '@/api/console'
 import AskBox from '../AskBox.vue'
@@ -300,6 +320,7 @@ const answered = ref<{ id: string; said: string } | null>(null)
 const treeSaid = ref({ tree: '', said: '' })
 const busy = ref('')
 const sentence = ref('')
+const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
 // Enter that picks a word of an input method is not Enter that sends.
 const enterKey = useEnterKey()
 // Which of the views of the chosen familiar is open: what it has in hand, what was said in it, what it used, what it has done so far.
@@ -318,9 +339,10 @@ const dismissError = ref('')
 const libraryTurn = ref(0)
 // Counted up whenever the editor is opened: what a save that was under way meanwhile finds out it is no longer the editor's by.
 let editorTurn = 0
-const draft = reactive({ title: '', duty: '', summary: '', preset: '', model: '' })
+const draft = reactive({ name: '', title: '', duty: '', summary: '', preset: '', model: '' })
 // The card as it was when the editor was opened, and whose it is.
-const opened = reactive({ id: '', title: '', duty: '', summary: '', preset: '', kind: '', runtime: '', model: '' })
+const opened = reactive({ id: '', name: '', title: '', duty: '', summary: '', preset: '', kind: '', runtime: '', model: '' })
+const renameable = computed(() => ['project', 'line', 'single'].includes(opened.kind))
 // The one chosen is merged into another member of its project.
 const merging = ref(false)
 const mergeInto = ref('')
@@ -490,6 +512,28 @@ async function tell() {
   if (await act('tell', () => tellCommission(commission.id, text), t('power.space.familiars.sent'))) sentence.value = ''
 }
 
+async function redirect() {
+  const commission = selected.value?.commission
+  const text = sentence.value.trim()
+  if (!commission || !text || busy.value) return
+  if (await act('redirect', () => redirectCommission(commission.id, text), t('power.space.familiars.redirected'))) sentence.value = ''
+}
+
+async function askSide() {
+  const commission = selected.value?.commission
+  const text = sentence.value.trim()
+  if (!commission || !text || busy.value) return
+  let replyText = ''
+  const ok = await act('ephemeral', async () => {
+    const res = await askEphemeralCommission(commission.id, text)
+    replyText = String(res.answer ?? res.text ?? '').trim()
+  })
+  if (ok && replyText) {
+    sideAnswer.value = { commissionId: commission.id, text: replyText }
+    sentence.value = ''
+  }
+}
+
 async function answer(given: GivenAnswer) {
   const commission = selected.value?.commission
   // One answer to a question: nothing more is sent while one is on its way.
@@ -621,10 +665,10 @@ function edit() {
   const card = selected.value
   if (!card) return
   Object.assign(opened, {
-    id: card.id, title: card.title, duty: card.duty, summary: card.summary ?? '', preset: card.preset, kind: card.kind,
+    id: card.id, name: card.name, title: card.title, duty: card.duty, summary: card.summary ?? '', preset: card.preset, kind: card.kind,
     runtime: card.runtime ?? '', model: card.model_set ?? '',
   })
-  Object.assign(draft, { title: opened.title, duty: opened.duty, summary: opened.summary, preset: opened.preset, model: opened.model })
+  Object.assign(draft, { name: opened.name, title: opened.title, duty: opened.duty, summary: opened.summary, preset: opened.preset, model: opened.model })
   editorTurn += 1
   cardError.value = ''
   editing.value = true
@@ -636,6 +680,7 @@ async function saveCard() {
   if (!opened.id) return
   // Only the lines the user changed, told by what the editor was opened with: the board is read
   // anew every two seconds, and a line a review wrote meanwhile is not the user's to overwrite.
+  const newName = renameable.value && draft.name.trim() !== opened.name ? draft.name.trim() : ''
   const lines: { title?: string; duty?: string; summary?: string } = {}
   if (draft.title !== opened.title) lines.title = draft.title
   if (draft.duty !== opened.duty) lines.duty = draft.duty
@@ -651,6 +696,17 @@ async function saveCard() {
   const mine = () => editorTurn === turn && editing.value
   // Not taken: the editor stays open with what was typed, and why is said.
   cardError.value = ''
+  if (renameable.value && draft.name !== opened.name && !newName) {
+    cardError.value = t('power.home.nameRequired')
+    return
+  }
+  if (newName) {
+    if (!(await act('card', () => renameFamiliar(id, newName)))) {
+      if (mine()) cardError.value = error.value
+      return
+    }
+    if (mine()) opened.name = newName
+  }
   if (Object.keys(lines).length && !(await act('card', () => writeCard(id, lines)))) {
     if (mine()) cardError.value = error.value
     return
@@ -737,6 +793,7 @@ watch(() => props.selectedId, () => {
   carried = { id: '', said: '' }
   treeSaid.value = { tree: '', said: '' }
   sentence.value = ''
+  sideAnswer.value = null
   view.value = startingView()
   pastView.value = 'talk'
 })
@@ -769,7 +826,12 @@ onBeforeUnmount(() => {
 .view.on { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
 .set-by-user { margin-left: 6px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .fell-back { margin-left: 6px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); cursor: help; }
-.say { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.say .el-input { flex: 1; min-width: 180px; }
+.say .el-button + .el-button { margin-left: 0; }
+.side-answer { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--el-color-primary-light-5); border-radius: 8px; background: var(--el-color-primary-light-9); }
+.side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.side-close { border: 0; background: none; font-size: 16px; line-height: 1; cursor: pointer; color: var(--el-text-color-secondary); }
 .besides { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .grow { flex: 1; }
 .block { margin-bottom: 12px; }

@@ -125,11 +125,15 @@ const props = defineProps<{
   /** By the commission that asks: with which button its question is being answered, and why an answer was not taken. */
   answering?: Record<string, string>
   failed?: Record<string, string>
+  /** Optional host-persisted spot coordinates (0..1) keyed by familiar id. */
+  hostPositions?: Record<string, Spot>
 }>()
 const emit = defineEmits<{
   open: [id: string]; dismiss: []; holding: [held: boolean]
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
+  /** Emitted whenever user drags, nudges, or tidies this territory so the host can persist coordinates. */
+  layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[]]
 }>()
 const { t, te } = useI18n()
 
@@ -370,7 +374,22 @@ function nudge(id: string, event: KeyboardEvent) {
 }
 
 function keep() {
-  keepSpots(props.territory.key, { ...placed }, props.territory.members.map(member => member.id))
+  const present = props.territory.members.map(member => member.id)
+  const snapshot = { ...placed }
+  keepSpots(props.territory.key, snapshot, present)
+  emit('layoutChanged', props.territory.key, snapshot, present)
+}
+
+function applySaved(key: string) {
+  const local = keptSpots(key)
+  const host = props.hostPositions ?? {}
+  for (const id of Object.keys(placed)) delete placed[id]
+  for (const [id, spot] of Object.entries(host)) {
+    if (spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+      placed[id] = intoTerritory(spot)
+    }
+  }
+  Object.assign(placed, local)
 }
 
 function strollOn() {
@@ -389,9 +408,16 @@ function strollOn() {
 }
 
 watch(() => props.territory.key, key => {
-  for (const id of Object.keys(placed)) delete placed[id]
-  Object.assign(placed, keptSpots(key))
+  applySaved(key)
 }, { immediate: true })
+watch(() => props.hostPositions, host => {
+  if (!host || held.value) return
+  for (const [id, spot] of Object.entries(host)) {
+    if (!placed[id] && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+      placed[id] = intoTerritory(spot)
+    }
+  }
+})
 watch(() => props.tidy, () => {
   for (const id of Object.keys(placed)) delete placed[id]
   for (const id of Object.keys(stroll)) delete stroll[id]

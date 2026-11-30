@@ -346,7 +346,7 @@ async def test_a_task_agent_another_one_started_only_finds_and_reads_other_sessi
     assert "subagent" not in theirs
     lines = theirs["more_tools"]["description"].split("\n")[1:]
     assert [line.split(":")[0] for line in lines] == ["- sessions"]
-    assert lines[0].endswith(" Not for this session: message_session, ask_session, schedule_wake.")
+    assert lines[0].endswith(" Not for this session: message_session, ask_session, schedule_wake, cron.")
     refused = [message["content"] for message in child.requests[2] if message.get("role") == "tool"]
     assert "send_message is not available right now" in refused[0] and "merge is not available right now" in refused[1]
     # What it said last is what the one that started it gets, whole and once.
@@ -819,11 +819,12 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # waited used to be for, that the result is brought and the turn ends).
     _total, each = heads["general"]
     assert each["subagent"] <= 715
-    # more_tools, with a line for each of the four groups. Measured: 293; with the one group a
-    # task agent another one started has, 181.
-    assert each["more_tools"] <= 300 and heads["child worker"][1]["more_tools"] <= 186
+    # more_tools, with a line for each of the four groups. Measured: 298 (293 before cron);
+    # with the one group a task agent another one started has, 188 (181 before cron was added to
+    # _CHILD_DISABLED_TOOLS).
+    assert each["more_tools"] <= 300 and heads["child worker"][1]["more_tools"] <= 192
     # None of what it reaches is carried by a request until its group is asked for.
-    assert not {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake"} & set(each)
+    assert not {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake", "cron"} & set(each)
     assert not {"list_agents", "send_message", "interrupt_agent", "wait_agent"} & set(each)
     assert not {"create_goal", "get_goal", "update_goal"} & set(each)
 
@@ -843,8 +844,8 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
         return count_tokens(group_text(name, group["guidance"], tools))
 
     # What comes into the conversation once, when a group is asked for. Measured: sessions
-    # 1098, agents 396, goal 438, staff 1350.
-    most = {"sessions": 1110, "agents": 402, "goal": 445, "staff": 1360}
+    # 1398 (1098 before on-demand cron tool), agents 396, goal 438, staff 1350.
+    most = {"sessions": 1410, "agents": 402, "goal": 445, "staff": 1360}
     assert {name: read(name) for name in ON_DEMAND_GROUPS if read(name) > most[name]} == {}
     # What the host says with a commission, each once. Measured: a report refused 76; the
     # sessions that may bear on it 94 and at most two lines of 120 together; what a member

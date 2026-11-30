@@ -128,6 +128,8 @@ export function askView(question: Record<string, unknown>) {
     lineCut: shape === 'permission' && lineCut,
     // Whether all of what it would do has to be opened before a wider approval is offered.
     needsWhole: shape === 'permission' && (lineCut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.includes('\n')))),
+    planText: text(question.plan_text),
+    planPath: text(question.plan_path),
     options,
     questions,
     quick: questions.length === 1 && !questions[0].multi,
@@ -171,6 +173,8 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   const composing = useRef(false);
   useEffect(() => { composing.current = false; }, [block.state]);
   const [wholeOpen, setWholeOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
+  useEffect(() => { setPlanOpen(false); }, [draftKey]);
   const [settling, setSettling] = useState(settle);
   useEffect(() => {
     if (!settle) return;
@@ -253,6 +257,19 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
           {view.cwd ? <p className="nekopower-ask-cwd" data-ask-cwd="true">{i18n('agent.ask.cwd', 'In folder')} {view.cwd}</p> : null}
         </>
       )}
+
+      {view.planPath ? <p className="nekopower-ask-cwd" data-ask-plan-path="true">{view.planPath}</p> : null}
+      {view.planText ? (
+        <>
+          {planOpen ? <pre className="nekopower-ask-whole" data-ask-plan-text="true" tabIndex={0}>{view.planText}</pre> : null}
+          <div className="nekopower-ask-row">
+            <button type="button" className="nekopower-ask-button is-plain" data-ask-plan="toggle" {...hit('plan')}
+              onClick={() => setPlanOpen(!planOpen)}>
+              {planOpen ? i18n('agent.ask.hideWhole', 'Show less') : i18n('agent.ask.showWhole', 'Show all of it')}
+            </button>
+          </div>
+        </>
+      ) : null}
 
       {open && view.shape === 'permission' ? (
         <>
