@@ -586,8 +586,20 @@ async function _initLive2DModelInner(replacement) {
         await _nekoAwaitWithTimeout(window.pageConfigReady, NEKO_LIVE2D_AWAIT_TIMEOUT_MS);
     }
     const recoveringSkippedTutorialBoot = window.NekoAvatarFloatingBoot?.wasUserModelBootSkipped?.() === true;
-    if (window.__nekoPageModelConfigPending || window.appState?.isSwitchingCatgirl
-        || (!_preInitModelPath && hasMountedLive2D() && !recoveringSkippedTutorialBoot)) return;
+    if (window.__nekoPageModelConfigPending) return;
+    if (recoveringSkippedTutorialBoot && !replacement && !hasMountedLive2D() && window.appState?.isSwitchingCatgirl) {
+        // Tutorial recovery is the only pending boot when its startup watchers
+        // have already run. Keep it through rollback, not a successful takeover.
+        const entryOwner = window.appCharacter?.committedPageModelAttempt?.();
+        do {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+        } while (window.appState?.isSwitchingCatgirl);
+        if (window.__nekoPageModelConfigPending || hasMountedLive2D()
+            || window.appCharacter?.committedPageModelAttempt?.() !== entryOwner
+            || (window.lanlan_config?.model_type || 'live2d').toLowerCase() !== 'live2d'
+            || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
+    }
+    if (window.appState?.isSwitchingCatgirl || (!_preInitModelPath && hasMountedLive2D() && !recoveringSkippedTutorialBoot)) return;
 
     // 获取模型路径
     const targetModelPath = configuredInitialLive2DPath();

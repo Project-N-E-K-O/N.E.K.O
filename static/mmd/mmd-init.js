@@ -526,7 +526,8 @@ async function autoInitMMDOnMainPage() {
     const revision = window.lanlan_config?.switch_revision;
     const bootOwnerAttempt = window.appCharacter?.committedPageModelAttempt?.();
     const refreshAttempt = mounted?.mesh && mounted.url !== resolvedMmdPath(startupMmdPath)
-        && window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
+        && (window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
+            || window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision, { olderThan: true }))
         ? bootOwnerAttempt : null;
     const mountedToken = mountedManager?._activeLoadToken;
     // A failed switch can leave the same accepted refresh and the same old mesh alive.

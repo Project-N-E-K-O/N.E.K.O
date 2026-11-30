@@ -4653,9 +4653,11 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
     });
 }
 
-for (const kind of ['vrm', 'mmd']) {
+for (const [kind, mountedRevision] of [['vrm', 83], ['mmd', 83], ['mmd', 82]]) {
+    const testName = mountedRevision === 83 ? 'accepted ' + kind + ' path refresh'
+        : 'accepted older-revision ' + kind + ' refresh';
     for (const newerCommits of [false, true]) {
-        test('accepted ' + kind + ' path refresh follows committed ownership after a late switch (newer=' + newerCommits + ')',
+        test(testName + ' follows committed ownership after a late switch (newer=' + newerCommits + ')',
             {timeout: 7000}, async () => {
             const h = setupReviewWindow('/'), w = h.window;
             const pageEntered = deferred(), pageRelease = deferred(), initEntered = deferred(), initRelease = deferred();
@@ -4679,7 +4681,7 @@ for (const kind of ['vrm', 'mmd']) {
                         roleFailureCount++;
                         return {ok: false, status: 503};
                     }
-                    return {ok: true, json: async () => ({'猫娘': { A: model('A', old, 83), B: model('B', next, 84) }})};
+                    return {ok: true, json: async () => ({'猫娘': { A: model('A', old, mountedRevision), B: model('B', next, 84) }})};
                 }
                 if (kind === 'mmd' && String(url).endsWith('/A/mmd_settings') && files.loads.length
                     && !refreshSettingsHeld) {
@@ -4693,9 +4695,10 @@ for (const kind of ['vrm', 'mmd']) {
             w.__NEKO_MULTI_WINDOW__ = false;
             Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
             await pageEntered.promise;
-            assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision: 83}), true);
+            assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision: mountedRevision}), true);
             const owner = w[kind + 'Manager'];
             assert.equal(owner.currentModel.url, old);
+            assert.equal(w.lanlan_config.switch_revision, mountedRevision);
             const originalModel = owner.currentModel;
             const token = owner._activeLoadToken;
             if (kind === 'vrm') {
@@ -4710,7 +4713,7 @@ for (const kind of ['vrm', 'mmd']) {
             pageRelease.resolve();
             assert.equal(await files.ready, true);
             await initEntered.promise;
-            assert.equal(w[kind + 'Model'], desired, 'the same-revision HTTP path was actually accepted');
+            assert.equal(w[kind + 'Model'], desired, 'the HTTP snapshot path was actually accepted');
             assert.deepEqual(files.loads, [old], 'the new path is waiting before loading');
             switchStarted = true;
             const switchResult = await w.handleCatgirlSwitch('B', 'A', {switchRevision: 84});
@@ -5728,5 +5731,77 @@ for (const afterSnapshot of ['replace', 'same asset', 'newer owner']) {
                 : [old, afterSnapshot === 'newer owner' ? other : saved]);
             if (afterSnapshot === 'same asset') assert.equal(manager._activeLoadToken, originalToken);
             if (afterSnapshot === 'newer owner') assert.equal(w.lanlan_config.lanlan_name, 'B');
+        });
+}
+
+
+for (const result of ['rollback', 'commit', 'pagehide']) {
+    test('skipped tutorial Live2D startup waits without replacing the settled owner: ' + result,
+        { timeout: 5000 }, async () => {
+            const h = setupReviewWindow('/'), w = h.window;
+            const rolesRequested = deferred(), roles = deferred();
+            const pathA = '/static/fixtures/A.model3.json', pathB = '/static/fixtures/B.model3.json';
+            const profile = (name, revision, url) => ({
+                ...desktopAvatarConfig(name, 'live2d', revision, url),
+                _reserved: { character_uid: name === 'A' ? UID_A : UID_B },
+            });
+            w.NekoSevenDayTutorialState = {
+                isReady: () => true, normalizeRound: round => round, loadState: () => ({}),
+                getTodayLocalDate: () => '', getNextAutoRound: () => null,
+            };
+            h.load('static/tutorial/core/avatar-floating-boot-predictor.js');
+            const predictor = w.NekoAvatarFloatingBoot;
+            predictor.claimDirectTutorialBoot(1);
+            let holdRoles = false;
+            const startup = startDesktopAvatarBootstrap(h, null, async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    return { ok: true, json: async () => profile('A', 82, pathA) };
+                }
+                if (url === '/api/characters' && holdRoles) {
+                    rolesRequested.resolve();
+                    return roles.promise;
+                }
+                if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                    return { ok: true, json: async () => ({ success: true, model_info: { path: pathB } }) };
+                }
+                return { ok: true, json: async () => ({}) };
+            }, true);
+            w.location = { pathname: '/', search: '', href: 'https://example.test/' };
+            w.__NEKO_MULTI_WINDOW__ = false;
+            assert.equal(await startup.ready, true);
+            await new Promise(setImmediate);
+            assert.equal(predictor.wasUserModelBootSkipped(), true);
+            assert.equal(w.lanlan_config.lanlan_name, 'A');
+            for (const delay of [1500, 4000, 8000]) {
+                await advanceModelBootTimer(h, delay);
+                assert.deepEqual(startup.loads, [], 'startup watchdogs cannot load a tutorial-owned model');
+            }
+            holdRoles = true;
+            const switching = w.handleCatgirlSwitch('B', 'A', { switchRevision: 83 });
+            await rolesRequested.promise;
+            const recovering = predictor.recoverUserModelBoot('direct-tutorial-boot-failed');
+            await new Promise(setImmediate);
+            assert.deepEqual(startup.loads, [], 'no Live2D load may run while a switch owns the page');
+            if (result === 'pagehide') {
+                const pending = h.listeners.get('neko-character-switch-settled') || [];
+                assert.equal(pending.length, 1);
+                w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: true }));
+                await new Promise(setImmediate);
+                assert.deepEqual(h.listeners.get('neko-character-switch-settled'), pending);
+                w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: false }));
+                await new Promise(setImmediate);
+                assert.deepEqual(h.listeners.get('neko-character-switch-settled'), []);
+            }
+            holdRoles = false;
+            const takeover = result === 'commit';
+            roles.resolve(takeover
+                ? { ok: true, json: async () => ({ '猫娘': { B: profile('B', 83, pathB) } }) }
+                : { ok: false, status: 503 });
+            assert.equal(await switching, takeover);
+            await recovering;
+            assert.equal(w.lanlan_config.lanlan_name, takeover ? 'B' : 'A');
+            const expected = result === 'pagehide' ? null : takeover ? pathB : pathA;
+            assert.equal(w.live2dManager?.getCurrentModel()?.url || null, expected);
+            assert.deepEqual(startup.loads, expected ? [expected] : [], 'only the surviving owner may load');
         });
 }
