@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 # process's system audit would count those reads and that program start as
 # the plugin's own, though the plugin never asked for them. So the SDK runs
 # the detection itself, once per process, and hands the result to each client.
+# Concurrent first callers may each run it (same result, also from SDK code).
+# It runs on the loop's default executor, so a first get_client() waits for a
+# free worker there.
 _UNDETECTED = object()
 _detected_platform: object = _UNDETECTED  # per process, read by _prime_platform
 
