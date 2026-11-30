@@ -176,7 +176,7 @@ _CJK_ROLEPLAY_RE = re.compile(
 # narrow case where the rest of the sentence is a preference predicate about a
 # work; the subject after 是 may be the master's real name, not just 用户.
 _CJK_TITLE_PREFERENCE_RE = re.compile(
-    r"^(?:假如|如果|要是|倘若|若)"
+    rf"{_CJK_PREFIX}(?:假如|如果|要是|倘若|若)"
     r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
     r"[^，。；;,!?！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}"
@@ -194,10 +194,12 @@ _ENGLISH_ROLE_NOUN = (
     r"princesses|princes|robots|monsters|vampires|wizards|elves|dragons|"
     r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
 )
-_ENGLISH_RE = re.compile(
+_ENGLISH_PREFIX = (
     r"^(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
-    r"(?:"
+)
+_ENGLISH_RE = re.compile(
+    _ENGLISH_PREFIX + r"(?:"
     r"i\s+suppose\b"
     r"|suppose\b|supposing\b"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
@@ -222,7 +224,8 @@ _ENGLISH_RE = re.compile(
 # "Pretending that he is a cat, not a dog, is Alex's favorite game." is the
 # subject of a complete assertion; the comma is not a roleplay boundary.
 _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
-    rf"^[“\"']?\s*pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
+    _ENGLISH_PREFIX
+    + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|seems|feels|helps|means)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!?])",
     re.IGNORECASE,
