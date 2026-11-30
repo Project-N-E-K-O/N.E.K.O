@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import stat
 import time
 import wave
@@ -738,3 +739,136 @@ async def test_audio_evidence_enforces_root_total_budget_with_protected_sibling_
     ]
     assert len(own_dirs_ok) == 1
     assert sum(p.stat().st_size for p in target_ok.rglob("*") if p.is_file()) <= 1300
+
+
+async def test_audio_evidence_protects_idle_live_sibling_recorder_from_quota_eviction(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    recorder_a = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "2000",
+        },
+        repo_root=tmp_path,
+    )
+    recorder_b = None
+    try:
+        recorder_a.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+        recorder_a.complete(
+            identity=(1, 0, 1),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        run_a_dirs = _wait_for_written_run_dir(target, expected_records=1)
+        assert len(run_a_dirs) == 1
+        run_a = run_a_dirs[0]
+
+        # Backdate live sibling A so latest_mtime < recorder_b._started_wall_time.
+        old_ts = time.time() - 120.0
+        for item in (run_a, *run_a.iterdir()):
+            os.utime(item, (old_ts, old_ts))
+
+        recorder_b = create_smart_turn_audio_evidence_recorder(
+            environ={
+                SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+                SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+                SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "2000",
+            },
+            repo_root=tmp_path,
+        )
+        for seq in (1, 2):
+            recorder_b.accepted_audio(identity=(2, 0, seq), pcm16=b"\x02\x00" * 160)
+            recorder_b.complete(
+                identity=(2, 0, seq),
+                reason="candidate_pause",
+                probability=0.9,
+                threshold=0.5,
+            )
+        await recorder_b.close()
+        recorder_b._writer.join(timeout=5.0)
+        assert not recorder_b._writer.is_alive()
+
+        # Live sibling A remained registered, so B must keep A's run intact.
+        assert (run_a / "turn-0001.wav").exists()
+        assert (run_a / "index.jsonl").exists()
+
+        # Resuming A writes turn 2 into its live indexed run under budget.
+        recorder_a.accepted_audio(identity=(1, 0, 2), pcm16=b"\x03\x00" * 160)
+        recorder_a.complete(
+            identity=(1, 0, 2),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        await recorder_a.close()
+        recorder_a._writer.join(timeout=5.0)
+        assert not recorder_a._writer.is_alive()
+
+        assert (run_a / "turn-0002.wav").exists()
+        records_a = [
+            json.loads(line)
+            for line in (run_a / "index.jsonl").read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert any(rec.get("file") == "turn-0002.wav" for rec in records_a)
+        assert sum(p.stat().st_size for p in target.rglob("*") if p.is_file()) <= 2000
+    finally:
+        if recorder_b is not None:
+            await recorder_b.close()
+        await recorder_a.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows locks open index file against external unlink")
+async def test_audio_evidence_reopens_index_after_external_run_dir_removal(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "10000",
+        },
+        repo_root=tmp_path,
+    )
+    try:
+        recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+        recorder.complete(
+            identity=(1, 0, 1),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        run_dirs = _wait_for_written_run_dir(target, expected_records=1)
+        assert len(run_dirs) == 1
+        run_dir = run_dirs[0]
+
+        # Simulate external run directory removal while recorder remains open.
+        shutil.rmtree(run_dir)
+        assert not run_dir.exists()
+
+        recorder.accepted_audio(identity=(1, 0, 2), pcm16=b"\x02\x00" * 160)
+        recorder.complete(
+            identity=(1, 0, 2),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+        await recorder.close()
+        recorder._writer.join(timeout=5.0)
+        assert not recorder._writer.is_alive()
+
+        assert (run_dir / "turn-0002.wav").exists()
+        index_path = run_dir / "index.jsonl"
+        assert index_path.exists()
+        records = [
+            json.loads(line)
+            for line in index_path.read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [rec.get("file") for rec in records] == ["turn-0002.wav"]
+    finally:
+        await recorder.close()

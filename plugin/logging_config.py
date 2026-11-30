@@ -120,6 +120,26 @@ _STANDARD_LOG_RECORD_ATTRS = frozenset(
     logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()
 ) | {"message", "asctime", "taskName"}
 _HANDLER_WRAP_LOCK = threading.Lock()
+_HANDLER_WRAP_LOCK_PID = os.getpid()
+
+
+def _reset_handler_wrap_lock_in_child() -> None:
+    global _HANDLER_WRAP_LOCK, _HANDLER_WRAP_LOCK_PID
+    _HANDLER_WRAP_LOCK = threading.Lock()
+    _HANDLER_WRAP_LOCK_PID = os.getpid()
+
+
+def _handler_wrap_lock() -> threading.Lock:
+    global _HANDLER_WRAP_LOCK, _HANDLER_WRAP_LOCK_PID
+    if _HANDLER_WRAP_LOCK_PID != os.getpid():
+        _HANDLER_WRAP_LOCK = threading.Lock()
+        _HANDLER_WRAP_LOCK_PID = os.getpid()
+    return _HANDLER_WRAP_LOCK
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_handler_wrap_lock_in_child)
+
 _THIS_FILE = os.path.abspath(__file__)
 _LOGGING_PACKAGE_DIRS = frozenset(os.path.abspath(p) for p in logging.__path__)
 
@@ -251,7 +271,7 @@ def _redact_format_args(args: Any) -> Any:
 def _redact_record_extras(record: logging.LogRecord) -> None:
     """Redact sensitive custom LogRecord extras regardless of caller entry point."""
     for key, value in list(record.__dict__.items()):
-        if key in _STANDARD_LOG_RECORD_ATTRS or key.startswith("_neko_"):
+        if isinstance(key, str) and (key in _STANDARD_LOG_RECORD_ATTRS or key.startswith("_neko_")):
             continue
         if isinstance(key, str) and _is_sensitive_extra_key(key):
             if value is not None and value != "":
@@ -418,6 +438,22 @@ def _handler_needs_wrapping(handler: logging.Handler) -> bool:
     return False
 
 
+def _sanitize_http_kv(key: Any, value: Any, record: logging.LogRecord) -> tuple[bool, Any]:
+    if key == "_neko_plugin_redact":
+        return False, None
+    if key == "exc_info":
+        return True, None
+    if record.exc_info is not None and value is record.exc_info:
+        return True, record.exc_text
+    if isinstance(key, str) and _is_sensitive_extra_key(key):
+        return True, ("***REDACTED***" if value is not None and value != "" else value)
+    if isinstance(value, str):
+        return True, _redact_sensitive(value)
+    if isinstance(value, (Mapping, tuple, list, BaseException)) and _args_may_contain_sensitive(value):
+        return True, _redact_format_arg_value(value)
+    return True, value
+
+
 def _ensure_handler_output_redaction(
     handler: logging.Handler,
     _seen: set[int] | None = None,
@@ -431,7 +467,7 @@ def _ensure_handler_output_redaction(
     _seen.add(handler_id)
 
     if _handler_needs_wrapping(handler):
-        with _HANDLER_WRAP_LOCK:
+        with _handler_wrap_lock():
             if not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
                 orig_format = handler.format
                 if not getattr(orig_format, "_neko_redacting_format", False):
@@ -519,32 +555,27 @@ def _ensure_handler_output_redaction(
                             except Exception:
                                 pass
                         mapped = orig_map_record(record)
-                        if not isinstance(mapped, Mapping):
-                            return mapped
-                        sanitized: dict[Any, Any] = {}
-                        for key, value in mapped.items():
-                            if key == "_neko_plugin_redact":
-                                continue
-                            if key == "exc_info":
-                                sanitized[key] = None
-                            elif record.exc_info is not None and value is record.exc_info:
-                                sanitized[key] = record.exc_text
-                            elif isinstance(key, str) and _is_sensitive_extra_key(key):
-                                sanitized[key] = (
-                                    "***REDACTED***"
-                                    if value is not None and value != ""
-                                    else value
-                                )
-                            elif isinstance(value, str):
-                                sanitized[key] = _redact_sensitive(value)
-                            elif (
-                                isinstance(value, (Mapping, tuple, list, BaseException))
-                                and _args_may_contain_sensitive(value)
-                            ):
-                                sanitized[key] = _redact_format_arg_value(value)
-                            else:
-                                sanitized[key] = value
-                        return sanitized
+                        if isinstance(mapped, Mapping):
+                            sanitized: dict[Any, Any] = {}
+                            for key, value in mapped.items():
+                                keep, safe_value = _sanitize_http_kv(key, value, record)
+                                if keep:
+                                    sanitized[key] = safe_value
+                            return sanitized
+                        if isinstance(mapped, (list, tuple)):
+                            sanitized_seq: list[Any] = []
+                            for item in mapped:
+                                if isinstance(item, (tuple, list)) and len(item) == 2:
+                                    k, v = item
+                                    keep, safe_v = _sanitize_http_kv(k, v, record)
+                                    if keep:
+                                        sanitized_seq.append(
+                                            [k, safe_v] if isinstance(item, list) else (k, safe_v)
+                                        )
+                                else:
+                                    sanitized_seq.append(item)
+                            return tuple(sanitized_seq) if isinstance(mapped, tuple) else sanitized_seq
+                        return mapped
 
                     _redacting_map_log_record._neko_redacting_map_record = True  # type: ignore[attr-defined]
                     try:

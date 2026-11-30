@@ -109,6 +109,75 @@ class _DisabledSmartTurnAudioEvidenceRecorder:
 
 _DISABLED_RECORDER = _DisabledSmartTurnAudioEvidenceRecorder()
 
+_ACTIVE_RUN_DIRS_LOCK = threading.Lock()
+_ACTIVE_RUN_DIRS_PID = os.getpid()
+_ACTIVE_RUN_DIRS: set[Path] = set()
+
+
+def _reset_active_run_dirs_in_child() -> None:
+    global _ACTIVE_RUN_DIRS_LOCK, _ACTIVE_RUN_DIRS_PID, _ACTIVE_RUN_DIRS
+    _ACTIVE_RUN_DIRS_LOCK = threading.Lock()
+    _ACTIVE_RUN_DIRS_PID = os.getpid()
+    _ACTIVE_RUN_DIRS = set()
+
+
+def _active_run_dirs_lock() -> threading.Lock:
+    global _ACTIVE_RUN_DIRS_LOCK, _ACTIVE_RUN_DIRS_PID, _ACTIVE_RUN_DIRS
+    if _ACTIVE_RUN_DIRS_PID != os.getpid():
+        _ACTIVE_RUN_DIRS_LOCK = threading.Lock()
+        _ACTIVE_RUN_DIRS_PID = os.getpid()
+        _ACTIVE_RUN_DIRS = set()
+    return _ACTIVE_RUN_DIRS_LOCK
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_active_run_dirs_in_child)
+
+
+def _normalize_run_dir(run_dir: Path) -> Path:
+    try:
+        return run_dir.resolve()
+    except OSError:
+        return run_dir
+
+
+def _register_active_run_dir(run_dir: Path) -> Path:
+    key = _normalize_run_dir(run_dir)
+    with _active_run_dirs_lock():
+        _ACTIVE_RUN_DIRS.add(key)
+    return key
+
+
+def _unregister_active_run_dir(key: Path) -> None:
+    with _active_run_dirs_lock():
+        _ACTIVE_RUN_DIRS.discard(key)
+
+
+def _is_active_run_dir(run_dir: Path) -> bool:
+    key = _normalize_run_dir(run_dir)
+    with _active_run_dirs_lock():
+        return key in _ACTIVE_RUN_DIRS
+
+
+def _stream_matches_path(stream, path: Path) -> bool:
+    if stream is None:
+        return False
+    try:
+        path_stat = os.stat(path)
+    except OSError:
+        return False
+    if os.name == "nt":
+        return True
+    try:
+        fd_stat = os.fstat(stream.fileno())
+    except (OSError, ValueError):
+        return False
+    return (
+        fd_stat.st_nlink > 0
+        and fd_stat.st_dev == path_stat.st_dev
+        and fd_stat.st_ino == path_stat.st_ino
+    )
+
 
 class _WavSmartTurnAudioEvidenceRecorder:
     def __init__(
@@ -137,7 +206,12 @@ class _WavSmartTurnAudioEvidenceRecorder:
             name="smart-turn-audio-evidence",
             daemon=True,
         )
-        self._writer.start()
+        self._active_run_key = _register_active_run_dir(self._run_dir)
+        try:
+            self._writer.start()
+        except Exception:
+            _unregister_active_run_dir(self._active_run_key)
+            raise
 
     @property
     def enabled(self) -> bool:
@@ -258,62 +332,70 @@ class _WavSmartTurnAudioEvidenceRecorder:
             _close_stream(index_stream)
             index_stream = None
 
-        while True:
-            command = self._commands.get()
-            if isinstance(command, _WriteTurnCommand):
-                if broken:
-                    continue
-                try:
-                    if self._target_root.exists():
-                        _prune_expired_runs(
-                            self._target_root,
-                            exclude=self._run_dir,
-                            max_age_seconds=self._max_age_seconds,
+        try:
+            while True:
+                command = self._commands.get()
+                if isinstance(command, _WriteTurnCommand):
+                    if broken:
+                        continue
+                    try:
+                        if self._target_root.exists():
+                            _prune_expired_runs(
+                                self._target_root,
+                                exclude=self._run_dir,
+                                max_age_seconds=self._max_age_seconds,
+                            )
+                            if _prune_expired_current_run_wavs(
+                                self._run_dir,
+                                exclude_wav=command.wav_path,
+                                max_age_seconds=self._max_age_seconds,
+                            ):
+                                _close_index_stream()
+                                surviving = {
+                                    p.name
+                                    for p in self._run_dir.glob("turn-*.wav")
+                                    if not p.is_symlink()
+                                }
+                                _compact_index_file(self._run_dir, keep_wav_names=surviving)
+                        turn_bytes = (
+                            _WAV_HEADER_BYTES
+                            + len(command.pcm16)
+                            + len((command.index_line + "\n").encode("utf-8"))
                         )
-                        if _prune_expired_current_run_wavs(
-                            self._run_dir,
-                            exclude_wav=command.wav_path,
-                            max_age_seconds=self._max_age_seconds,
+                        if turn_bytes > self._max_total_bytes:
+                            continue
+                        _ensure_private_dir(self._target_root)
+                        _ensure_private_dir(self._run_dir)
+                        _write_pcm16_wav(command.wav_path, command.pcm16)
+                        index_path = self._run_dir / "index.jsonl"
+                        if index_stream is not None and not _stream_matches_path(
+                            index_stream, index_path
                         ):
                             _close_index_stream()
-                            surviving = {
-                                p.name
-                                for p in self._run_dir.glob("turn-*.wav")
-                                if not p.is_symlink()
-                            }
-                            _compact_index_file(self._run_dir, keep_wav_names=surviving)
-                    turn_bytes = (
-                        _WAV_HEADER_BYTES
-                        + len(command.pcm16)
-                        + len((command.index_line + "\n").encode("utf-8"))
-                    )
-                    if turn_bytes > self._max_total_bytes:
-                        continue
-                    _ensure_private_dir(self._target_root)
-                    _ensure_private_dir(self._run_dir)
-                    _write_pcm16_wav(command.wav_path, command.pcm16)
-                    if index_stream is None:
-                        index_stream = _open_private_append_text(
-                            self._run_dir / "index.jsonl"
+                        if index_stream is None:
+                            index_stream = _open_private_append_text(index_path)
+                        index_stream.write(command.index_line)
+                        index_stream.write("\n")
+                        index_stream.flush()
+                        _enforce_total_bytes_budget(
+                            self._target_root,
+                            current_run_dir=self._run_dir,
+                            current_wav_path=command.wav_path,
+                            max_total_bytes=self._max_total_bytes,
+                            started_wall_time=self._started_wall_time,
+                            on_before_index_rewrite=_close_index_stream,
                         )
-                    index_stream.write(command.index_line)
-                    index_stream.write("\n")
-                    index_stream.flush()
-                    _enforce_total_bytes_budget(
-                        self._target_root,
-                        current_run_dir=self._run_dir,
-                        current_wav_path=command.wav_path,
-                        max_total_bytes=self._max_total_bytes,
-                        started_wall_time=self._started_wall_time,
-                        on_before_index_rewrite=_close_index_stream,
-                    )
-                except Exception:
-                    broken = True
-                    _close_index_stream()
-                continue
+                    except Exception:
+                        broken = True
+                        _close_index_stream()
+                    continue
+                _close_index_stream()
+                _unregister_active_run_dir(self._active_run_key)
+                command.completed.set()
+                return
+        finally:
             _close_index_stream()
-            command.completed.set()
-            return
+            _unregister_active_run_dir(self._active_run_key)
 
 
 def create_smart_turn_audio_evidence_recorder(
@@ -611,7 +693,7 @@ def _prune_expired_runs(
     except OSError:
         return
     for entry in children:
-        if entry == exclude or not _is_managed_run_dir(entry):
+        if entry == exclude or _is_active_run_dir(entry) or not _is_managed_run_dir(entry):
             continue
         try:
             latest_mtime = _run_dir_latest_mtime(entry)
@@ -649,7 +731,11 @@ def _enforce_total_bytes_budget(
         other_runs = [
             entry
             for entry in target_root.iterdir()
-            if entry != current_run_dir and _is_managed_run_dir(entry)
+            if (
+                entry != current_run_dir
+                and not _is_active_run_dir(entry)
+                and _is_managed_run_dir(entry)
+            )
         ]
     except OSError:
         other_runs = []

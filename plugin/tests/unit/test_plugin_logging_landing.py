@@ -1156,7 +1156,10 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
 
         err_sink.seek(0)
         err_sink.truncate(0)
+        before_count = len(formatted_seen)
         adapter.info("key=%(api_key)d", {"api_key": 987654})
+        assert len(formatted_seen) == before_count + 1
+        assert formatted_seen[-1] == "key=%(api_key)d"
         assert "987654" not in formatted_seen[-1]
         assert "987654" not in err_sink.getvalue()
 
@@ -1180,9 +1183,137 @@ def test_plugin_logging_redacts_non_str_socket_msgs_stdlib_extras_http_and_error
         masked_cyclic = plogging._redact_extra_mapping(cyclic)
         assert masked_cyclic["api_key"] == "***REDACTED***"
         assert masked_cyclic["self"] is masked_cyclic
+
+        # Non-string extra keys must not trigger AttributeError in filter.
+        records_seen.clear()
+        adapter.info("ready", extra={7: "ok", 8: "token=int-key-secret"})
+        assert records_seen[-1].__dict__[7] == "ok"
+        assert records_seen[-1].__dict__[8] == "token=***REDACTED***"
+        assert "int-key-secret" not in formatted_seen[-1]
+
+        records_seen.clear()
+        logging.getLogger("N.E.K.O.Plugin.round7_redaction_contract").info(
+            "stdlib int key",
+            extra={7: "ok", 8: "token=stdlib-int-secret"},
+        )
+        assert records_seen[-1].__dict__[7] == "ok"
+        assert records_seen[-1].__dict__[8] == "token=***REDACTED***"
+        assert "stdlib-int-secret" not in formatted_seen[-1]
+
+        # HTTPHandler returning a 2-tuple sequence must sanitize pairs and keep order/duplicates.
+        seq_requests: list[bytes] = []
+
+        class SequenceHTTPConnection:
+            def putrequest(self, _method, _url):
+                pass
+
+            def putheader(self, _k, _v):
+                pass
+
+            def endheaders(self):
+                pass
+
+            def send(self, data):
+                seq_requests.append(data)
+
+            def getresponse(self):
+                return None
+
+        class SequenceHTTPHandler(logging.handlers.HTTPHandler):
+            def getConnection(self, _host, _secure):
+                return SequenceHTTPConnection()
+
+            def mapLogRecord(self, record):
+                return [
+                    ("tag", "a"),
+                    ("tag", "b"),
+                    ("error", record.exc_info),
+                    ("accessToken", "tok-seq-secret"),
+                    ("_neko_plugin_redact", True),
+                ]
+
+        seq_http_handler = SequenceHTTPHandler("127.0.0.1:0", "/log", method="POST")
+        seq_http_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+        host_logger.handlers = [seq_http_handler, sibling_handler]
+        try:
+            try:
+                raise PermissionError(13, "Authorization: Bearer http-seq-secret")
+            except PermissionError:
+                adapter.error("http seq err", exc_info=True)
+            seq_body = seq_requests[-1].decode("utf-8")
+            seq_pairs = urllib.parse.parse_qsl(seq_body, keep_blank_values=True)
+            assert "tok-seq-secret" not in seq_body
+            assert "http-seq-secret" not in seq_body
+            assert seq_pairs == [
+                ("tag", "a"),
+                ("tag", "b"),
+                ("error", "HOST_ERRNO13_HIDDEN"),
+                ("accessToken", "***REDACTED***"),
+            ]
+            assert "HOST_ERRNO13_HIDDEN" in sibling_text[-1]
+            assert "http-seq-secret" not in sibling_text[-1]
+        finally:
+            seq_http_handler.close()
     finally:
         socket_handler.close()
         http_handler.close()
         host_logger.handlers = old_handlers
         host_logger.setLevel(old_level)
         host_logger.propagate = old_propagate
+
+
+@_POSIX_FORK
+def test_plugin_logging_handler_wrap_lock_resets_across_fork(isolated_log_dir):
+    import io
+    import signal
+    import threading
+    import time
+
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _hold_wrap_lock() -> None:
+        with plogging._HANDLER_WRAP_LOCK:
+            acquired.set()
+            release.wait(timeout=10.0)
+
+    holder = threading.Thread(target=_hold_wrap_lock, daemon=True)
+    holder.start()
+    assert acquired.wait(timeout=5.0)
+    try:
+        pid = os.fork()
+        if pid == 0:
+            try:
+                buf = io.StringIO()
+                child_handler = logging.StreamHandler(buf)
+                child_handler.setFormatter(logging.Formatter("%(message)s"))
+                child_logger = logging.getLogger("N.E.K.O.Plugin.fork_wrap_lock_contract")
+                child_logger.handlers = [child_handler]
+                child_logger.setLevel(logging.INFO)
+                child_logger.propagate = False
+                plogging.get_logger("fork_wrap_lock_contract").info(
+                    "Authorization: Bearer fork-secret"
+                )
+                out = buf.getvalue()
+                assert "Authorization=***REDACTED***" in out
+                assert "fork-secret" not in out
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+    finally:
+        release.set()
+        holder.join(timeout=5.0)
+
+    deadline = time.monotonic() + 5.0
+    status = None
+    while time.monotonic() < deadline:
+        waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
+        if waited_pid == pid:
+            status = wait_status
+            break
+        time.sleep(0.01)
+    if status is None:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        pytest.fail("child deadlocked on inherited _HANDLER_WRAP_LOCK after fork")
+    assert os.waitstatus_to_exitcode(status) == 0
