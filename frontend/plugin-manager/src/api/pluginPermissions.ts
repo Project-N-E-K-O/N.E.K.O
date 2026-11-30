@@ -144,6 +144,11 @@ export interface PrivacyUse {
   origin_kind: string | null
   /** Network target host, when the use reported one. */
   target: string | null
+  /**
+   * Uses this record stands for (a call's summary carries its total). Older
+   * servers leave it out: read as 1.
+   */
+  count?: number
 }
 
 export interface PrivacyOverview {
