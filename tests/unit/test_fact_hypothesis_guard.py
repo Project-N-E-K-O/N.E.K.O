@@ -57,6 +57,7 @@ from memory.fact_guard import is_hypothetical_statement
         "假装成用户最常用的机器人",
         "Pretending that he is a cat.",
         "Pretending that he is a cat, not a dog.",
+        "Pretending that he is a cat, not a dog, can you meow?",
         "Alex said pretending that he is a cat, not a dog.",
         "Pretending that I am a cat.",
         "假装是医生",

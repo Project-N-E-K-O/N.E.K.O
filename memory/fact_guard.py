@@ -241,7 +241,7 @@ _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
     + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!?])",
+    rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 # "Act as a cat, not a dog, is fun." is also an activity assertion, not an
