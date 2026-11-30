@@ -45,7 +45,11 @@ class TodoState:
                     f"invalid todos: duplicate content {json.dumps(content, ensure_ascii=False)}"
                 )
             seen.add(content)
-            todos.append({"content": content, "status": str(item["status"])})
+            entry: dict[str, str] = {"content": content, "status": str(item["status"])}
+            raw_active = item.get("active_form")
+            if isinstance(raw_active, str) and raw_active.strip():
+                entry["active_form"] = raw_active.strip()
+            todos.append(entry)
         self.items = todos
         if self._on_change is not None:
             self._on_change()
@@ -64,11 +68,15 @@ class TodoState:
             # Saved by ``clear``: what was written before it no longer counts.
             self.items = None
         elif isinstance(items, list):
-            self.items = [
-                {"content": str(item["content"]), "status": str(item["status"])}
-                for item in items
-                if isinstance(item, dict) and "content" in item and item.get("status") in STATUSES
-            ]
+            restored: list[dict[str, str]] = []
+            for item in items:
+                if isinstance(item, dict) and "content" in item and item.get("status") in STATUSES:
+                    entry: dict[str, str] = {"content": str(item["content"]), "status": str(item["status"])}
+                    raw_active = item.get("active_form")
+                    if isinstance(raw_active, str) and raw_active.strip():
+                        entry["active_form"] = raw_active.strip()
+                    restored.append(entry)
+            self.items = restored
 
     def open_items(self) -> list[dict[str, str]]:
         """Return the list while anything on it is unfinished, else nothing."""
@@ -76,6 +84,16 @@ class TodoState:
         if any(item["status"] != "completed" for item in items):
             return list(items)
         return []
+
+    def active_doing(self) -> str | None:
+        """Return the active display phrase for the first ``in_progress`` item, if any."""
+        for item in self.items or ():
+            if item.get("status") == "in_progress":
+                active = str(item.get("active_form") or "").strip()
+                content = str(item.get("content") or "").strip()
+                if active or content:
+                    return active or content
+        return None
 
 
 def build_todo_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:

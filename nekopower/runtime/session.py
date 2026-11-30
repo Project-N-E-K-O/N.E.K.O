@@ -171,6 +171,7 @@ from nekopower.runtime.tools.jobs import (
 )
 from nekopower.runtime.tools.monitor import MonitorRegistry
 from nekopower.runtime.tools.plan import PLAN_FILENAME, PLAN_NAMESPACE, PlanState, read_plan_for_reinject
+from nekopower.runtime.tools.tasks import TASKS_FILENAME, TaskDagStore
 from nekopower.runtime.tools.todo import TodoState
 
 logger = logging.getLogger(__name__)
@@ -242,7 +243,7 @@ _RUNTIME_CONTEXT_NOTICE = "notice:runtime_context"
 # something over (a batch that half ended the turn, a reply that was cut off), nor what the
 # host says of how much may still be used.
 _BRINGS_NO_WORK = frozenset(
-    {_RUNTIME_CONTEXT_NOTICE, "notice:todo_reminder", "notice:plan_reminder", "notice:background_active"}
+    {_RUNTIME_CONTEXT_NOTICE, "notice:todo_reminder", "notice:plan_reminder", "notice:tasks", "notice:background_active"}
 )
 
 def _only_waiting_remains(messages: Sequence[Any]) -> bool:
@@ -629,6 +630,10 @@ class TaskAgentSession(SessionInbox):
         self._diag_head: tuple[str, tuple[AgentTool, ...], int] | None = None
         self._last_runtime_snapshot: tuple[Any, ...] | None = None
         self._last_emitted_todos: tuple[tuple[str, str], ...] = ()
+        self._last_emitted_tasks: tuple[str, ...] = ()
+        self._tasks_anchored_after_compaction = False
+        self._tasks_externally_changed = False
+        self._pending_task_ops: set[asyncio.Task[None]] = set()
         self._output_nudges = 0
         self._empty_nudges = 0
         self._invalid_tool_nudges = 0
@@ -725,6 +730,7 @@ class TaskAgentSession(SessionInbox):
         self.plan: PlanState
         self.todos: TodoState
         self.goals: GoalState
+        self.tasks: TaskDagStore | None = None
 
     # ------------------------------------------------------------------
     # Creation
@@ -774,6 +780,19 @@ class TaskAgentSession(SessionInbox):
             on_change=self._save_goal,
         )
         self.plan = PlanState(session_dir / PLAN_FILENAME, on_change=self._save_plan)
+        shared_board = bool(spec.task_board_path and spec.task_board_path.strip())
+        board_path: Path | None
+        if shared_board:
+            board_path = Path(os.path.abspath(str(spec.task_board_path)))
+        elif spec.top_level:
+            board_path = session_dir / TASKS_FILENAME
+        else:
+            board_path = None
+        if board_path is not None:
+            self.tasks = TaskDagStore(board_path, shared=shared_board)
+            await asyncio.to_thread(self.tasks.load)
+        else:
+            self.tasks = None
         self.jobs = JobRegistry(self._job_finished)
         self.monitors = MonitorRegistry(self.deliver_notice, authorize=self._authorize_monitor_delivery)
         spill = SpillStore(session_dir / OUTPUTS_DIRECTORY)
@@ -797,6 +816,9 @@ class TaskAgentSession(SessionInbox):
             clear_for_plan=self._clear_for_plan,
             goal_evidence=self._goal_evidence_excerpt,
             goal_redacted=self._has_managed_context,
+            tasks=self.tasks,
+            task_board_path=board_path if shared_board else None,
+            task_owner=spec.task_owner,
         )
         self._tool_context = tool_context
         self._file_state = tool_context.file_state
@@ -1530,6 +1552,8 @@ class TaskAgentSession(SessionInbox):
             await self._consume_or_discard_idle_precompact()
             await self._spill_oversized_user_messages()
             await self._cap_parallel_tool_batch()
+            if self.tasks is not None and await asyncio.to_thread(self.tasks.refresh_if_changed):
+                self._tasks_externally_changed = True
             self._inject_runtime_context()
             failed_before, self._last_request_failed = self._last_request_failed, False
             long = failed_before and await self._size() > TASK_AGENT_UNSURE_REFUSAL_TOKENS
@@ -2300,6 +2324,29 @@ class TaskAgentSession(SessionInbox):
                 self.harness.message_list.append(plan_msg)
                 self._record(plan_msg)
                 self.context.invalidate()
+            # MULTI-10: reload persistent task DAG and re-anchor open tasks across compaction.
+            if self.tasks is not None:
+                from config.nekopower_settings import TASK_DAG_CONTEXT_MAX_TOKENS
+
+                await asyncio.to_thread(self.tasks.reload)
+                open_task_lines = self.tasks.open_summary(max_tokens=TASK_DAG_CONTEXT_MAX_TOKENS)
+                if open_task_lines:
+                    task_body = "\n".join(
+                        [texts.TASK_DAG_COMPACTION_HEADER, *(f"- {line}" for line in open_task_lines)]
+                    )
+                    task_msg = CustomMessage(
+                        custom_type="notice:tasks",
+                        content=wrap_system_reminder(task_body, tag="task-board"),
+                        display=False,
+                    )
+                    self.harness.message_list.append(task_msg)
+                    self._record(task_msg)
+                    self.context.invalidate()
+                    self._last_emitted_tasks = tuple(open_task_lines)
+                    self._tasks_anchored_after_compaction = True
+                else:
+                    self._last_emitted_tasks = ()
+                    self._tasks_anchored_after_compaction = False
         if ack_token is not None and (snapshot_saved or caps_applied):
             try:
                 await self._host.call(
@@ -2315,11 +2362,13 @@ class TaskAgentSession(SessionInbox):
                 raise
             except Exception:  # noqa: BLE001 - best-effort acknowledgement after instructions applied
                 logger.debug("acknowledging refreshed space brief failed", exc_info=True)
-        # Re-arm runtime context so todos, running jobs, active goal, and reply
+        # Re-arm runtime context so todos, open DAG tasks, running jobs, active goal, and reply
         # language are re-injected on the next turn after compaction.
         self._context_due = True
         self._last_runtime_snapshot = None
         self._last_emitted_todos = ()
+        if not self._tasks_anchored_after_compaction:
+            self._last_emitted_tasks = ()
         if self._closed_goal_info is not None and (
             self.goals.current is None or self.goals.current.phase in ("complete", "blocked")
         ):
@@ -2707,6 +2756,8 @@ class TaskAgentSession(SessionInbox):
 
     def _inject_runtime_context(self) -> None:
         """Append full runtime context on start/compaction or compact diffs mid-run."""
+        from config.nekopower_settings import TASK_DAG_CONTEXT_MAX_TOKENS
+
         loop_time = asyncio.get_running_loop().time()
         time_due = (loop_time - self._time_context_injected_at) >= RUNTIME_CONTEXT_INTERVAL_SECONDS
         running_jobs = [
@@ -2720,6 +2771,11 @@ class TaskAgentSession(SessionInbox):
             if not mon.origin
         )
         open_todos = [(item["status"], item["content"]) for item in self.todos.open_items()]
+        open_tasks = (
+            self.tasks.open_summary(max_tokens=TASK_DAG_CONTEXT_MAX_TOKENS)
+            if self.tasks is not None
+            else []
+        )
         goal = self.goals.current
         active_goal = (
             f"{goal.objective} (round {goal.rounds_started}/{goal.max_goal_rounds})"
@@ -2734,14 +2790,28 @@ class TaskAgentSession(SessionInbox):
         )
         jobs_key = tuple(running_jobs)
         todos_key = tuple(open_todos)
-        snapshot = (jobs_key, todos_key, plan_status, active_goal, self._reply_language_hint)
+        tasks_key = tuple(open_tasks)
+        snapshot = (jobs_key, todos_key, tasks_key, plan_status, active_goal, self._reply_language_hint)
         refreshed_time = False
 
         emitted_todos = False
+        emitted_tasks = False
         if self._context_due or self._last_runtime_snapshot is None:
             now = self._clock()
             refreshed_time = True
             emitted_todos = True
+            tasks_payload: list[str] | None
+            if self._tasks_anchored_after_compaction and tasks_key == self._last_emitted_tasks:
+                tasks_payload = None
+                emitted_tasks = False
+            elif open_tasks:
+                tasks_payload = open_tasks
+                emitted_tasks = True
+            else:
+                tasks_payload = None
+                emitted_tasks = bool(self._last_emitted_tasks)
+            self._tasks_anchored_after_compaction = False
+            self._tasks_externally_changed = False
             text = texts.runtime_context_notice(
                 f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})",
                 running_jobs or None,
@@ -2751,25 +2821,47 @@ class TaskAgentSession(SessionInbox):
                 model_name=self.spec.model.model,
                 plan_status=plan_status,
                 goal_ended_sentinel=sentinel,
+                open_tasks=tasks_payload,
             )
             self._goal_sentinel_due = False
         else:
-            prev_jobs, _prev_todos, prev_plan, prev_goal, prev_lang = self._last_runtime_snapshot
+            prev_jobs, _prev_todos, prev_tasks, prev_plan, prev_goal, prev_lang = self._last_runtime_snapshot
             jobs_changed = jobs_key != prev_jobs
             todos_cleared = bool(self._last_emitted_todos) and not open_todos
+            tasks_cleared = bool(self._last_emitted_tasks) and not open_tasks
+            tasks_changed = bool(
+                self.tasks is not None
+                and (self.tasks.shared or self._tasks_externally_changed)
+                and tasks_key != prev_tasks
+            )
+            self._tasks_externally_changed = False
             plan_changed = plan_status != prev_plan
             goal_changed = active_goal != prev_goal
             lang_changed = self._reply_language_hint != prev_lang
-            if not (time_due or jobs_changed or todos_cleared or plan_changed or goal_changed or lang_changed or sentinel):
+            if not (
+                time_due
+                or jobs_changed
+                or todos_cleared
+                or tasks_cleared
+                or tasks_changed
+                or plan_changed
+                or goal_changed
+                or lang_changed
+                or sentinel
+            ):
                 return
             now = self._clock()
             refreshed_time = time_due
-            # Emit todo delta immediately when previously-reported todos clear to empty,
-            # or on periodic time refresh when todos are open or were previously reported.
+            # Emit todo/task delta immediately when previously-reported items clear to empty,
+            # when a shared team task board changes externally, or on periodic time refresh.
             todos_payload: list[tuple[str, str]] | None = None
             if todos_cleared or (time_due and (open_todos or self._last_emitted_todos)):
                 todos_payload = open_todos
                 emitted_todos = True
+            tasks_payload = None
+            if tasks_cleared or tasks_changed or (time_due and (open_tasks or self._last_emitted_tasks)):
+                tasks_payload = open_tasks
+                emitted_tasks = True
             text = texts.runtime_context_notice(
                 f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})" if time_due else None,
                 running_jobs if jobs_changed else None,
@@ -2778,6 +2870,7 @@ class TaskAgentSession(SessionInbox):
                 reply_language=self._reply_language_hint if lang_changed else None,
                 plan_status=plan_status if plan_changed else None,
                 goal_ended_sentinel=sentinel,
+                open_tasks=tasks_payload,
             )
             self._goal_sentinel_due = False
 
@@ -2786,6 +2879,8 @@ class TaskAgentSession(SessionInbox):
             self._last_runtime_snapshot = snapshot
             if emitted_todos:
                 self._last_emitted_todos = todos_key
+            if emitted_tasks:
+                self._last_emitted_tasks = tasks_key
             return
         message = CustomMessage(custom_type=_RUNTIME_CONTEXT_NOTICE, content=text, display=False)
         self.harness.message_list.append(message)
@@ -2797,6 +2892,8 @@ class TaskAgentSession(SessionInbox):
         self._last_runtime_snapshot = snapshot
         if emitted_todos:
             self._last_emitted_todos = todos_key
+        if emitted_tasks:
+            self._last_emitted_tasks = tasks_key
 
     async def context_breakdown(self) -> dict[str, Any]:
         """Return a 6-part token diagnostic breakdown for the console /context endpoint."""
@@ -2975,7 +3072,10 @@ class TaskAgentSession(SessionInbox):
             self._round_tool_errors += 1
             sig = f"{call.name}:{result.text[:160]}"
             self._round_error_sigs.append(sig)
-        if call.name == "todo_write" and not is_error:
+        reached_tool = call.name
+        if call.name == "more_tools" and isinstance(call.arguments, dict):
+            reached_tool = str(call.arguments.get("tool") or "").strip() or call.name
+        if reached_tool in ("todo_write", "task_create", "task_update") and not is_error:
             self._turns_since_todo_write = 0
             self._turns_since_todo_nudge = 0
         for block in result.content:
@@ -3127,18 +3227,26 @@ class TaskAgentSession(SessionInbox):
         elif not cancelled and (message.tool_calls or message.text.strip()):
             self._reset_recovery_nudges()
 
+        has_open_todos = bool(self.todos.open_items())
+        has_open_tasks = bool(self.tasks is not None and self.tasks.has_open_tasks())
         if (
             not cancelled
             and message.tool_calls
-            and self.todos.open_items()
+            and (has_open_todos or has_open_tasks)
             and self._turns_since_todo_write >= TASK_AGENT_TODO_NUDGE_TURNS
             and self._turns_since_todo_nudge >= TASK_AGENT_TODO_NUDGE_TURNS
         ):
             self._turns_since_todo_nudge = 0
+            if has_open_todos and has_open_tasks:
+                nudge_text = texts.TODO_AND_TASKS_IDLE_NUDGE
+            elif has_open_tasks:
+                nudge_text = texts.TASK_DAG_IDLE_NUDGE
+            else:
+                nudge_text = texts.TODO_IDLE_NUDGE
             self.harness.steer_message(
                 CustomMessage(
                     custom_type="notice:todo_reminder",
-                    content=texts.TODO_IDLE_NUDGE,
+                    content=nudge_text,
                     display=False,
                 )
             )
@@ -3473,6 +3581,11 @@ class TaskAgentSession(SessionInbox):
         self._consecutive_poll_turns = 0
         self._last_runtime_snapshot = None
         self._last_emitted_todos = ()
+        self._last_emitted_tasks = ()
+        self._tasks_anchored_after_compaction = False
+        if self.tasks is not None and not self.tasks.shared:
+            epoch = self.tasks.clear_in_memory()
+            self._schedule_task_clear(epoch)
         self._last_sent_prefix_sig = None
         self._last_request_prefix_changed = False
         self.plan.clear()
@@ -3783,6 +3896,7 @@ class TaskAgentSession(SessionInbox):
         ephemeral_tasks = [t for t, _tok in self._ephemeral_tasks.values()]
         if ephemeral_tasks:
             await asyncio.gather(*ephemeral_tasks, return_exceptions=True)
+        await self._drain_task_ops()
         await asyncio.to_thread(self.context.spill.close)
         await self._recorder.close()
         await self._model.aclose()
@@ -3790,8 +3904,29 @@ class TaskAgentSession(SessionInbox):
             await self._gateway.aclose()
         self._emit(protocol.EndedEvent(session_id=self.session_id, reason="closed"))
 
+    def _schedule_task_clear(self, epoch: int) -> None:
+        if self.tasks is None:
+            return
+        store = self.tasks
+
+        async def _persist() -> None:
+            try:
+                await asyncio.to_thread(store.persist_clear, epoch)
+            except Exception:  # noqa: BLE001 - best-effort async cleanup of private task board
+                logger.warning("clearing private task board %s failed", store.path, exc_info=True)
+
+        op = asyncio.ensure_future(_persist())
+        self._pending_task_ops.add(op)
+        op.add_done_callback(self._pending_task_ops.discard)
+
+    async def _drain_task_ops(self) -> None:
+        while self._pending_task_ops:
+            pending = list(self._pending_task_ops)
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def flush(self) -> None:
         """Wait until everything said so far is written to the transcript."""
+        await self._drain_task_ops()
         await self._recorder.flush()
 
     def compact(self, *, sidecar: bool = False, expires_at: float | None = None) -> None:
@@ -4045,6 +4180,8 @@ class TaskAgentSession(SessionInbox):
                 self._round_error_sigs = []
                 # Stated before the text that starts this stretch of work, so that
                 # text stays the last thing the model reads.
+                if self.tasks is not None and await asyncio.to_thread(self.tasks.refresh_if_changed):
+                    self._tasks_externally_changed = True
                 self._context_due = True
                 self._inject_runtime_context()
                 async for event in stream:

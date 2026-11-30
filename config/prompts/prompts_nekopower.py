@@ -680,6 +680,7 @@ def runtime_context_notice(
     model_name: str | None = None,
     plan_status: str | None = None,
     goal_ended_sentinel: str | None = None,
+    open_tasks: "list[str] | None" = None,
 ) -> str:
     """Return the notice carrying facts that change while a session runs (ours).
 
@@ -712,6 +713,12 @@ def runtime_context_notice(
             lines.extend(f"- [{status}] {content}" for status, content in open_todos)
         else:
             lines.append("Todo list: (none)")
+    if open_tasks is not None:
+        if open_tasks:
+            lines.append("Task board:")
+            lines.extend(f"- {item}" for item in open_tasks)
+        else:
+            lines.append("Task board: (none)")
     if not lines:
         return ""
     body = escape_closing_tag("\n".join(lines), "runtime_context")
@@ -779,6 +786,15 @@ TODO_IDLE_NUDGE = (
     "Reminder: you have open items on your todo list and have not updated it recently. Keep "
     "the todo list accurate with todo_write as steps finish or change."
 )
+TASK_DAG_IDLE_NUDGE = (
+    "Reminder: you have open tasks on your task board and have not updated them recently. Keep "
+    "task statuses current via more_tools (task_update / task_list) as steps finish or unblock."
+)
+TODO_AND_TASKS_IDLE_NUDGE = (
+    "Reminder: you have open items on your todo list and task board that have not been updated "
+    "recently. Keep them accurate with todo_write and more_tools (task_update / task_list)."
+)
+TASK_DAG_COMPACTION_HEADER = "Open tasks preserved across compaction (update via more_tools group tasks):"
 
 # ---------------------------------------------------------------------------
 # Repeated-call reminders: dsh packages/guard/repeat-tool-reminder/src/index.ts

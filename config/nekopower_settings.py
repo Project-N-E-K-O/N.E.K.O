@@ -871,6 +871,7 @@ TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
     "subagent", "capability_call", "note_lesson",
     "message_session", "schedule_wake", "ask_session", "staff",
+    "task_create", "task_update",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at
@@ -2155,6 +2156,13 @@ automatically reset it even without new human input."""
 TASK_AGENT_TODO_NUDGE_TURNS = 10
 """Model turns without updating or being nudged about open todo items before a
 gentle reminder is injected."""
+
+TASK_DAG_MAX_TASKS = 200
+"""Maximum number of tasks kept on one persistent task DAG board."""
+
+TASK_DAG_CONTEXT_MAX_TOKENS = 600
+"""Maximum token budget for re-anchoring open DAG tasks in runtime context or
+after context compaction."""
 
 TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO = 0.80
 """When resuming a session on a smaller-window model whose context exceeds this
