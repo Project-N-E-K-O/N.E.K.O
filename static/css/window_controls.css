@@ -9,7 +9,7 @@
 }
 
 .neko-window-controls {
-    /* 局部契约保留为皮肤覆写点；默认值优先吃 #4071 主题工坊调色板（--nts-topbar-*/--nts-accent/--nts-shadow），
+    /* 局部契约保留为皮肤覆写点；默认值优先吃 #4071 主题工坊调色板（--nts-topbar 系 / --nts-accent / --nts-shadow），
        无调色板时退回本文件在 dark-mode.css 注册的 chrome 基线 */
     --neko-window-control-color: var(--nts-topbar-text, var(--nts-chrome-ink));
     --neko-window-control-group-background: var(--nts-topbar-bg, var(--nts-chrome-surface));
