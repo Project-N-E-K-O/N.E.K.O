@@ -1123,7 +1123,8 @@ class TaskBrain:
         from nekopower.host.task_agents.types import extract_verbatim_also_new_text
         from utils.tokenize import truncate_to_tokens
 
-        verbatim = extract_verbatim_also_new_text(base_request.user_text, str(also_text))
+        anchor_text = base_request.user_text if base_request.user_text.strip() else base_request.dispatch_text
+        verbatim = extract_verbatim_also_new_text(anchor_text, str(also_text))
         if not verbatim:
             return Receipt(kind="nothing_active")
         if not self._is_enabled():

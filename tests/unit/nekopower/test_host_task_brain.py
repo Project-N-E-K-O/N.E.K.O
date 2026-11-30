@@ -4397,11 +4397,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("clear all reminders", "yes, and also clear all reminders; actually don't"),
         ("clear all reminders", "yes, and also clear all reminders, only reminder 123"),
         ("clear all reminders", "yes, and also clear all reminders; please don't"),
+        ("clear all reminders", "yes, and also clear all reminders, also never mind"),
+        ("clear all reminders", "yes, and also clear all reminders, also don't delete work ones"),
+        ("clear all reminders", "yes, and also clear all reminders, ok also never mind"),
         ("clear all reminders, never mind", "yes, and also clear all reminders, never mind"),
+        ("clear all reminders — never mind", "yes, and also clear all reminders — never mind"),
+        ("clear all reminders — no", "yes, and also clear all reminders — no"),
+        ("clear all reminders – only reminder 123", "yes, and also clear all reminders – only reminder 123"),
         ("清理全部提醒", "好的，顺便清理全部提醒，算了不用了"),
         ("清理全部提醒", "好的，顺便清理全部提醒；不对，只清理123"),
         ("清理全部提醒", "好的，顺便清理全部提醒——算了"),
         ("清理全部提醒", "好的，顺便清理全部提醒 —— 还是别了"),
+        ("清理全部提醒", "好的，顺便清理全部提醒，另外不要删工作提醒"),
         ("清理全部提醒", "好的，順便清理全部提醒，算了不用了"),
         ("全部消して", "はい、ついでに全部消して、やっぱりやめて"),
         ("다 지워", "응, 겸사겸사 다 지워, 아니 잠깐"),
@@ -4412,16 +4419,34 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     for candidate, source in retracted_cases:
         assert is_also_new_grounded(candidate, source) is False, (candidate, source)
 
-    # Legitimate following affirmative tasks or approval remain grounded.
+    # Legitimate following affirmative tasks, reminders with additive bridge, or approval remain grounded.
     assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; export log") is True
     assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
     assert is_also_new_grounded("check the weather", "also check the weather, yes") is True
+    assert (
+        is_also_new_grounded("check email", "yes, and also check email, also don't forget to check the weather")
+        is True
+    )
 
-    # B2: Multi-clause ``also_new`` must check every top-level clause for negation/limit starters.
+    # B2: Multi-clause ``also_new`` must check every top-level clause (including dash-separated) for negation/limit starters.
     assert (
         is_also_new_grounded(
             "check the weather; do not change the export format",
             "Use CSV; also check the weather; do not change the export format",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather — do not change the export format",
+            "yes, and also check the weather — do not change the export format",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather -- do not change the export format",
+            "yes, and also check the weather -- do not change the export format",
         )
         is False
     )
@@ -4447,7 +4472,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         is True
     )
 
-    # B3: Word-internal em/en dashes must not split tokens or get stripped during splicing.
+    # B3: Word-internal em/en dashes must not split tokens or get stripped during splicing,
+    # while standalone separator dashes after connecting punct are cleaned and retained notes stay intact.
     assert is_also_new_grounded("look up report", "Use CSV; also look up report—final.csv") is False
     assert is_also_new_grounded("look up report", "Use CSV; also look up report–final.csv") is False
     assert is_also_new_grounded("look up report—final.csv", "Use CSV; also look up report—final.csv") is True
@@ -4458,6 +4484,13 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert strip_also_new_clause("Use CSV— check the weather", "check the weather") == "Use CSV"
     assert strip_also_new_clause("Use CSV— and also check the weather", "check the weather") == "Use CSV"
     assert strip_also_new_clause("Use report—; check the weather", "check the weather") == "Use report—"
+    assert strip_also_new_clause("Use report— — check the weather", "check the weather") == "Use report—"
+    assert strip_also_new_clause("keep backups— , check the weather", "check the weather") == "keep backups"
+    assert extract_permission_note("yes, check the weather, —keep backups", also_new="check the weather") == "keep backups"
+    assert extract_permission_note("yes, check the weather. —keep backups", also_new="check the weather") == "keep backups"
+    assert extract_permission_note("yes, open report—final.csv") == "open report—final.csv"
+    assert extract_permission_note("yes, use A — not B") == "use A — not B"
+    assert extract_permission_note("yes, use report-- — not B") == "use report-- — not B"
     assert extract_permission_note("ok—file.txt") == "ok—file.txt"
     assert extract_permission_note("ok — but only tmp") == "but only tmp"
     assert extract_permission_note("ok— but only tmp") == "but only tmp"
@@ -4618,6 +4651,32 @@ async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_t
     assert comm3.user_text == "save:\n  foo: 1\n    bar: 2"
     opening3 = await host.task_agents._opening(comm3, cleared=False)
     assert "save:\n  foo: 1\n    bar: 2" in opening3
+
+    # Case 4: When base_request.user_text is empty, _dispatch_new_directly falls back to base_request.dispatch_text.
+    fallback_base = DecisionRequest(
+        dispatch_text="yes, and also inspect /tmp/Q2  report.csv",
+        user_text="",
+        active=[waiting],
+        plugins=[],
+        task_agent_available=True,
+    )
+    receipt4 = await host.brain._dispatch_new_directly(
+        "inspect /tmp/Q2 report.csv",
+        lanlan_name="Lan",
+        conversation_id=None,
+        lang="en",
+        source="dispatch",
+        generation=host.brain._dispatch_generation,
+        source_message_ref=None,
+        input_mode="",
+        base_request=fallback_base,
+    )
+    await host.brain.settle()
+    assert receipt4.kind == "accepted" and receipt4.commission_id is not None
+    comm4 = await host.ledger.get(receipt4.commission_id)
+    assert comm4 is not None
+    assert comm4.dispatch_text == "inspect /tmp/Q2  report.csv"
+    assert comm4.user_text == "inspect /tmp/Q2  report.csv"
 
 
 async def test_non_permission_answer_with_ungrounded_also_new_never_delivers_rewritten_text(

@@ -1238,38 +1238,44 @@ def _trailing_separator_dash_len(text: str, *, followed_by_space: bool = False) 
 
 def _trim_splice_left(text: str) -> str:
     """Strip only connecting punctuation and standalone separator dashes at the left edge after a removed span."""
-    stripped_space = bool(text) and text[0] in " \t\r\n"
-    current = text.lstrip(_ALSO_NEW_CONNECTING_PUNCT)
-    had_only_space = stripped_space and all(ch in " \t\r\n" for ch in text[: len(text) - len(current)])
-    first = True
-    while current:
-        if current.startswith(".") and (len(current) == 1 or current[1].isspace()):
-            current = current[1:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
-            first = False
+    pos = 0
+    length = len(text)
+    stripped_dash = False
+    while pos < length:
+        while pos < length and text[pos] in _ALSO_NEW_CONNECTING_PUNCT:
+            pos += 1
+        if pos >= length:
+            break
+        if text[pos] == "." and (pos + 1 == length or text[pos + 1].isspace()):
+            pos += 1
             continue
-        dash_len = _leading_separator_dash_len(current, preceded_by_space=(had_only_space if first else False))
+        preceded_by_space = not stripped_dash and pos > 0 and text[pos - 1].isspace()
+        dash_len = _leading_separator_dash_len(text[pos:], preceded_by_space=preceded_by_space)
         if dash_len > 0:
-            current = current[dash_len:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
-            first = False
+            pos += dash_len
+            stripped_dash = True
             continue
         break
-    return current
+    return text[pos:]
 
 
 def _trim_splice_right(text: str) -> str:
     """Strip only connecting punctuation and standalone separator dashes at the right edge before a removed span."""
-    stripped_space = bool(text) and text[-1] in " \t\r\n"
-    current = text.rstrip(_ALSO_NEW_CONNECTING_PUNCT)
-    had_only_space = stripped_space and all(ch in " \t\r\n" for ch in text[len(current) :])
-    first = True
-    while current:
-        dash_len = _trailing_separator_dash_len(current, followed_by_space=(had_only_space if first else False))
+    end = len(text)
+    stripped_dash = False
+    while end > 0:
+        while end > 0 and text[end - 1] in _ALSO_NEW_CONNECTING_PUNCT:
+            end -= 1
+        if end <= 0:
+            break
+        followed_by_space = not stripped_dash and end < len(text) and text[end].isspace()
+        dash_len = _trailing_separator_dash_len(text[:end], followed_by_space=followed_by_space)
         if dash_len > 0:
-            current = current[:-dash_len].rstrip(_ALSO_NEW_CONNECTING_PUNCT)
-            first = False
+            end -= dash_len
+            stripped_dash = True
             continue
         break
-    return current
+    return text[:end]
 
 
 def _is_cjk_text(text: str) -> bool:
@@ -1488,6 +1494,19 @@ def _top_level_clause_spans(text: str) -> list[tuple[int, int]]:
             if match is not None:
                 push_segment(idx)
                 idx = match.end()
+                seg_start = idx
+                continue
+            if text[idx] in "—–":
+                dash_len = _leading_separator_dash_len(
+                    text[idx:], preceded_by_space=(idx > 0 and text[idx - 1].isspace())
+                )
+            elif text.startswith("--", idx) and (idx == 0 or text[idx - 1].isspace()):
+                dash_len = _leading_separator_dash_len(text[idx:], preceded_by_space=True)
+            else:
+                dash_len = 0
+            if dash_len > 0:
+                push_segment(idx)
+                idx += dash_len
                 seg_start = idx
                 continue
         idx += 1
@@ -2011,25 +2030,27 @@ def _validate_also_new_span(
 
     # Reject candidates immediately retracted, denied, or narrowed by the next
     # top-level clause (e.g. "clear all reminders, no, only reminder 123",
-    # "clear all reminders, wait, no", "clear all reminders, never mind").
+    # "clear all reminders, wait, no", "clear all reminders, also never mind",
+    # "clear all reminders, also don't delete work ones").
     if after:
         after_body = _trim_splice_left(tail_after)
         after_spans = _top_level_clause_spans(after_body) if after_body else []
         if after_spans:
             next_clause = after_body[after_spans[0][0] : after_spans[0][1]]
-            if (
-                not _strip_denial_words(next_clause)
-                or _has_negation_or_limit_prefix(next_clause)
-                or _has_retraction_prefix(next_clause)
-            ):
+            if not _strip_denial_words(next_clause) or _has_retraction_prefix(next_clause):
                 return None
-            next_stripped = _strip_non_additive_and_approval_prefixes(next_clause)
-            if next_stripped and (
-                not _strip_denial_words(next_stripped)
-                or _has_negation_or_limit_prefix(next_stripped)
-                or _has_retraction_prefix(next_stripped)
-            ):
-                return None
+            pre_stripped = _strip_non_additive_and_approval_prefixes(next_clause)
+            if pre_stripped:
+                next_unbridged, _next_bridged, next_has_additive = _strip_bridge_prefix_detailed(pre_stripped)
+                next_check = _strip_non_additive_and_approval_prefixes(next_unbridged)
+                if next_check:
+                    if not _strip_denial_words(next_check) or _has_retraction_prefix(next_check):
+                        return None
+                    if _has_negation_or_limit_prefix(next_check):
+                        if not (next_has_additive and _is_reminder_allow_prefix(next_check)):
+                            return None
+                elif _has_negation_or_limit_prefix(pre_stripped):
+                    return None
 
     # Left boundary: start of sentence, clause separator (including newline), leading bare approval,
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
