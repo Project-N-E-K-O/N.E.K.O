@@ -840,6 +840,8 @@ class CapabilityRegistry:
         self._development_owners = development_owners
         # (When they were read, and what was read: a listing is asked for several times in one call.)
         self._owners_read: tuple[float, dict[str, str | None]] | None = None
+        # Counts what was forgotten: a read begun before that is not kept (it may say the old binding).
+        self._owners_generation = 0
         self._plugins_enabled = plugins_enabled
         self._builtins = builtins
         # ``nekopower.host.short_descriptions.ShortDescriptions``, or None.
@@ -848,7 +850,7 @@ class CapabilityRegistry:
     def invalidate(self) -> None:
         """Forget the cached plugin list. Call it when a plugin's lifecycle changes."""
         self._catalog.invalidate()
-        self._owners_read = None
+        self.forget_owners()
 
     def plugins_enabled(self) -> bool:
         if self._plugins_enabled is None:
@@ -904,6 +906,7 @@ class CapabilityRegistry:
     def forget_owners(self) -> None:
         """Read whose each plugin in development is anew at the next listing (a binding may have changed)."""
         self._owners_read = None
+        self._owners_generation += 1
 
     async def _owners(self) -> dict[str, str | None]:
         """Which task agent project each workbench plugin is bound to; none known, a plugin in development is served to nobody."""
@@ -912,9 +915,12 @@ class CapabilityRegistry:
         now = time.monotonic()
         if self._owners_read is not None and now - self._owners_read[0] < DEVELOPMENT_OWNERS_TTL_SECONDS:
             return self._owners_read[1]
+        generation = self._owners_generation
         try:
             owners = await self._development_owners()
-            self._owners_read = (time.monotonic(), owners)
+            if generation == self._owners_generation:
+                # Kept only when nothing was forgotten while it was read.
+                self._owners_read = (time.monotonic(), owners)
             return owners
         except asyncio.CancelledError:
             raise

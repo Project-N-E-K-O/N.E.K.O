@@ -131,3 +131,29 @@ async def test_one_bound_to_another_project_while_the_user_was_asked_is_not_call
     result = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
     assert result.get("isError") and "belongs to another project now" in _text(result)
     assert not server.run_requests
+
+
+async def test_a_read_begun_before_the_owners_were_forgotten_is_not_kept(host, server):
+    import asyncio
+
+    _catalog(server, {}, host)
+    registry = host.registry
+    started, release = asyncio.Event(), asyncio.Event()
+    reads = {"count": 0}
+
+    async def read() -> dict[str, str | None]:
+        reads["count"] += 1
+        if reads["count"] == 1:
+            started.set()
+            await release.wait()
+            return {"hello_tool": "Hello project"}  # the old binding
+        return {"hello_tool": "Mail"}
+
+    registry._development_owners = read
+    slow = asyncio.ensure_future(registry._owners())
+    await started.wait()
+    registry.forget_owners()  # rebound meanwhile
+    release.set()
+    assert await slow == {"hello_tool": "Hello project"}
+    # Not kept: the next listing reads anew.
+    assert await registry._owners() == {"hello_tool": "Mail"} and reads["count"] == 2
