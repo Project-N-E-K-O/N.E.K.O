@@ -1159,7 +1159,23 @@ class MessagingMixin:
                     lines.append(f"Review: {review.content.strip()}")
                 blocks.append("\n".join(lines))
             body = truncate_to_tokens("\n\n".join(blocks), settings.SESSION_RESULTS_MAX_TOKENS)
-            return {"text": await framed(words.RECORD_WHAT_RESULTS, body or "(no commission was worked on in it)")}
+            text = await framed(words.RECORD_WHAT_RESULTS, body or "(no commission was worked on in it)")
+
+            def worked_in() -> str:
+                # Where its files are, where there is such a directory: none of a session that
+                # was never opened, nor of one whose directory is gone.
+                workdir = self._workdir_of(target, self._session_dir_of(target))
+                return str(workdir) if workdir.is_dir() else ""
+
+            try:
+                where = await asyncio.to_thread(worked_in)
+            except OSError:
+                where = ""  # Not to be looked at just now: told without it.
+            if where:
+                # In the host's own words, after the frame: what came of a commission names
+                # its files without saying where they lie.
+                text += "\n" + words.RECORD_RESULTS_WHERE.format(workdir=where)
+            return {"text": text}
 
         def place() -> Any:
             # Where what was said is, and whether the built-in runtime keeps it there.
