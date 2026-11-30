@@ -3923,11 +3923,14 @@ class TaskAgentSession(SessionInbox):
         return self._goal_round == GoalRound(goal_id, revision, round_number)
 
     def deliver_notice(self, kind: str, text: str, *, details: Any = None) -> object:
-        if kind == "monitor" and details is None:
-            details = {
-                "managed": bool(getattr(self, "_managed_tools", ()))
-                or "execution_action" in self._host.capabilities
-            }
+        if details is None:
+            if kind in ("monitor", "job"):
+                details = {
+                    "managed": bool(getattr(self, "_managed_tools", ()))
+                    or "execution_action" in self._host.capabilities
+                }
+            elif kind == "pending_job":
+                details = {"managed": True}
         message = CustomMessage(custom_type=f"notice:{kind}", content=text, display=False, details=details)
         if self._closing:
             return message
@@ -4087,11 +4090,7 @@ class TaskAgentSession(SessionInbox):
             else:
                 raw_text, held = completion_notice(self.jobs, job)
                 text = self._frame_job_notice(raw_text)
-            handle = self.deliver_notice(
-                "pending_job" if job.origin else "job",
-                text,
-                details={"managed": bool(job.origin)},
-            )
+            handle = self.deliver_notice("pending_job" if job.origin else "job", text)
             self.jobs.pending_notices[job.id] = PendingNotice(handle, held)
 
     # ------------------------------------------------------------------
