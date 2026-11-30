@@ -31,6 +31,7 @@ from typing import Any
 
 import pytest
 
+from config.prompts import prompts_nekopower_brain as brain
 from config.prompts import prompts_nekopower_sessions as words
 from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
 from nekopower.host import records
@@ -889,6 +890,73 @@ async def test_a_commission_filed_for_a_note_that_cannot_start_is_not_filed_agai
     assert counted.count(built.session_id) == before + 1
     assert await waits_again()
     assert host.task_agents._starts_failed[built.session_id][0] == 1
+    # She and the user are told that the note is tried again by itself, and how that is stopped.
+    told, shown = await _failure_told(host, filed.id)
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told
+    assert shown.startswith(brain.TASK_AGENT_FAILED_TEXTS["en"]["start"] + brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] + " Error: ")
+
+
+async def test_a_failed_start_is_written_though_it_cannot_be_read_whether_its_note_was_taken(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [True])
+
+    read = host.ledger.opened_in
+
+    async def unreadable(commission_id: str, session_id: str) -> Any:
+        # Of the commission filed for the note only: the sender's own start reads it too.
+        if any(item.id == commission_id for item in await _filed_for_notes(host)):
+            raise OSError("the disk is full")
+        return await read(commission_id, session_id)
+
+    monkeypatch.setattr(host.ledger, "opened_in", unreadable)
+    await _dispatch(host, "deploy the site")
+    await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
+    [filed] = await _filed_for_notes(host)
+
+    # It ends as failed and its session is let go all the same; only the word of another try is left out.
+    await wait_status(host, filed.id, "failed")
+    await _let_go(host)
+    told, shown = await _failure_told(host, filed.id)
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    assert host.task_agents._starts_failed[built.session_id][0] == 1
+
+
+async def _failure_told(host: Any, commission_id: str) -> tuple[str, str]:
+    """What she is told of a commission that failed, and what is shown of it."""
+    [report] = [
+        item.payload
+        for item in await host.ledger.outbox_pending()
+        if item.kind == "task_result" and item.payload["task_id"] == commission_id
+    ]
+    return report["summary"], report["text"]
+
+
+async def test_a_commission_filed_for_a_note_that_took_it_and_cannot_start_later_is_not_said_to_be_tried_again(
+    hosts, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("config.nekopower_settings.WAKE_MIN_DELAY_SECONDS", 3600.0)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    failing = [False]
+    rests = ScriptedLLM([_wake(), [say("Waiting."), finish()], _report("ready", "rebuilt")])
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, failing, noted=rests)
+
+    await _dispatch(host, "deploy the site")
+    await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
+    [filed] = await _filed_for_notes(host)
+    await wait_until(lambda: _resting(host, filed.id), what="the commission coming to rest")
+    await _let_go(host)
+    # It took the note with the message that opened it. Taken up again when its time comes, it cannot start.
+    failing[0] = True
+    await _bring_forward(host, filed.id)
+    await wait_status(host, filed.id, "failed")
+    await _let_go(host)
+    await _looked_at_again(host)
+
+    # Nothing waits to be tried again, and nothing says so.
+    told, shown = await _failure_told(host, filed.id)
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    assert shown.startswith(brain.TASK_AGENT_FAILED_TEXTS["en"]["start"] + " Error: ")
+    assert [item.id for item in await _filed_for_notes(host)] == [filed.id]
 
 
 async def test_a_start_that_fails_while_a_note_is_about_to_be_filed_for_holds_it_back(hosts, tmp_path, monkeypatch):
