@@ -1125,3 +1125,25 @@ async def test_a_plugin_bound_elsewhere_while_the_user_was_asked_is_not_started_
             await _do(setup, tool, plugin_id="weather_now", **extra)
     assert not any(call[0] in ("reload", "precheck", "dev") for call in setup.bench.calls)
     assert not setup.gate._loans
+
+
+async def test_an_approval_over_while_the_binding_is_looked_up_again_starts_or_switches_nothing(setup, monkeypatch):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    gate = setup.gate
+    listed = setup.bench.projects
+    looks = {"count": 0}
+
+    async def projects() -> list[dict[str, Any]]:
+        looks["count"] += 1
+        if looks["count"] == 2:
+            # The second look is the one after the user answered: the settings change meanwhile.
+            monkeypatch.setattr(gate, "grant_active", lambda grant_id: False)
+        return await listed()
+
+    setup.bench.projects = projects  # type: ignore[method-assign]
+    for tool, extra in (("plugin_run", {}), ("plugin_dev_mode", {"on": True})):
+        looks["count"] = 0
+        monkeypatch.setattr(gate, "grant_active", type(gate).grant_active.__get__(gate))
+        with pytest.raises(RuntimeError, match="the approval it rested on is over"):
+            await _do(setup, tool, plugin_id="weather_now", **extra)
+    assert not any(call[0] in ("reload", "dev") for call in setup.bench.calls)

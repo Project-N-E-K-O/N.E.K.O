@@ -654,9 +654,10 @@ class PluginDesk:
                 effect.rests_on(decision)
                 if not decision.allow:
                     raise RuntimeError(f"not switched (it would reload the running plugin): {decision.reason or 'declined'}")
-                effect.still()
-                # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
+                # Looked at again once the user answered: it may have been bound elsewhere meanwhile;
+                # and the approval after that look.
                 record = await self._own(project, plugin_id)
+                effect.still()
             return await self._switch(record, on, plugin_id, mode)
 
     async def _switch(self, record: dict[str, Any], on: bool, plugin_id: str, mode: str) -> str:
@@ -827,9 +828,10 @@ class PluginDesk:
             if not decision.allow:
                 raise RuntimeError(f"not started: {decision.reason or 'declined'}")
             try:
-                effect.still()
-                # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
+                # Looked at again once the user answered: it may have been bound elsewhere meanwhile;
+                # and the approval after that look (the settings may have changed while it was had).
                 await self._own(project, plugin_id)
+                effect.still()
                 await self.workbench.reload(plugin_id)
             except WorkbenchError as exc:
                 if exc.code != DEPENDENCIES_PENDING:
@@ -837,9 +839,9 @@ class PluginDesk:
                 installed = await self._install_dependencies(commission, plugin_id, running=effect)
                 if installed is not None:
                     return installed
-                # (The packages took a while: the approval and the binding are looked at again.)
-                effect.still()
+                # (The packages took a while: the binding and then the approval are looked at again.)
                 await self._own(project, plugin_id)
+                effect.still()
                 await self.workbench.reload(plugin_id)
         return (
             f"{plugin_id} is running with its current code. Try an entry with plugin_try; after changing its code, "

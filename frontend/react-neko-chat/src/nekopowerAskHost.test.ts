@@ -138,6 +138,18 @@ describe('the question inside a card of the task HUD', () => {
     expect(shownChoices(box)).toEqual(['once', 'deny']);
   });
 
+  it('shows the packages a plugin locks whole from the start, as "once" installs every one of them', () => {
+    const packages = Array.from({ length: 60 }, (_, index) => `pkg${index} 1.0`).join(', ');
+    const box = draw({ kind: 'permission', id: 'q9', category: 'plugin_dependencies', options: ['once', 'deny'],
+      detail: { tool: 'plugin_run', title: `weather_now: ${packages}` }, line: 'install these Python packages … pkg59 1.0', line_cut: true });
+    expect((box.querySelector('.task-ask-whole') as HTMLElement).style.display).toBe('block');
+    expect(box.querySelector('.task-ask-whole')?.textContent).toBe(`weather_now: ${packages}`);
+    expect(shownChoices(box)).toEqual(['once', 'deny']);
+    // Any other cut approval stays folded until it is opened.
+    const other = draw({ ...permission, id: 'q10', detail: { command: LONG }, line: 'run the command cd D:/blog … --last', line_cut: true });
+    expect((other.querySelector('.task-ask-whole') as HTMLElement).style.display).toBe('none');
+  });
+
   it('opens what a line left out before a wider approval, and offers none where it cannot be shown', () => {
     // A request that names no command or path (handing work over), its title too long for the line.
     const handed = { kind: 'permission', id: 'q8', category: 'open_session', options: ['always', 'session', 'once', 'deny'],

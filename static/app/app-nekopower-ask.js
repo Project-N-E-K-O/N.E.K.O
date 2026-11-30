@@ -319,7 +319,9 @@
         // Whether an answer was taken is not known yet: nothing more is sent until it is.
         var unknown = false;
         var settling = Boolean(options.settle);
-        var wholeOpen = false;
+        // Shown whole from the start where "once" alone allows all of it: the Python packages a
+        // familiar's plugin locks, asked about each time (one approval installs every one of them).
+        var wholeOpen = Boolean(options.question && options.question.category === 'plugin_dependencies');
         var picked = {};
         var buttons = [];
         var wide = [];
@@ -439,12 +441,12 @@
         if (shown.shape === 'permission') {
             if (shown.needsWhole && shown.whole) {
                 var whole = el('pre', {
-                    display: 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
+                    display: wholeOpen ? 'block' : 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
                     wordBreak: 'break-all', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
                     background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
                 }, shown.whole);
                 whole.className = 'task-ask-whole';
-                var toggle = button(word('showWhole'), PLAIN, function () {
+                var toggle = button(word(wholeOpen ? 'hideWhole' : 'showWhole'), PLAIN, function () {
                     wholeOpen = !wholeOpen;
                     whole.style.display = wholeOpen ? 'block' : 'none';
                     toggle.textContent = word(wholeOpen ? 'hideWhole' : 'showWhole');
