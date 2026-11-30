@@ -56,6 +56,8 @@ from memory.fact_guard import is_hypothetical_statement
         "Juego de rol donde soy un gato.",
         "Imagina que soy un gato.",
         "가정하면 나는 고양이다",
+        "가정해 보자, 나는 고양이다.",
+        "가정한다면 나는 고양이다.",
         "ロールプレイで私は猫",
         "역할극에서 나는 고양이",
     ],
