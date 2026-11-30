@@ -90,17 +90,17 @@ def _windows_documents() -> list:
     found = []
     try:
         import ctypes
-        from ctypes import windll, wintypes
+        import ctypes.wintypes
 
-        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
-        windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf)  # CSIDL_PERSONAL, current value
+        buf = ctypes.create_unicode_buffer(ctypes.wintypes.MAX_PATH)
+        ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf)  # CSIDL_PERSONAL, current value
         if buf.value:
             found.append(buf.value)
             drive = os.path.splitdrive(buf.value)[0]
             if drive and not os.path.exists(buf.value):
                 found.extend(drive + os.sep + name for name in ("文档", "Documents", "My Documents"))
     except Exception:
-        pass
+        pass  # no shell API to ask (or it failed): the registry and the home directory still answer
     try:
         import winreg
 
@@ -112,7 +112,7 @@ def _windows_documents() -> list:
         if value:
             found.append(os.path.expandvars(value))
     except Exception:
-        pass
+        pass  # no such registry value: the shell API and the home directory still answer
     return found
 
 
@@ -221,10 +221,10 @@ def _open_targets(args):
     path, mode, flags = args[0], args[1], args[2]
     if isinstance(flags, int):
         if not flags & _WRITE_FLAGS:
-            return ()
+            return []
     elif not (isinstance(mode, str) and any(letter in mode for letter in "wax+")):
-        return ()
-    return (path,)
+        return []
+    return [path]
 
 
 def _sqlite_query_opens_no_file_for_writing(query: str) -> bool:
@@ -256,12 +256,12 @@ def _sqlite_targets(args):
     elif not isinstance(database, str):
         database = os.fspath(database)
     if not database or database == ":memory:":
-        return ()
+        return []
     if database.startswith("file:"):
         # The fragment goes first, as SQLite drops it: "?mode=rwc#mode=ro" opens for writing.
         path, _, query = database[5:].partition("#")[0].partition("?")
         if _sqlite_query_opens_no_file_for_writing(query):
-            return ()
+            return []
         if path.startswith("//"):
             path = path[2:]
             path = path[path.find("/"):] if "/" in path else ""
@@ -272,19 +272,19 @@ def _sqlite_targets(args):
         if os.name == "nt" and len(path) > 2 and path[0] == "/" and path[2] == ":":
             path = path[1:]
         database = path
-    return (database,) if database else ()
+    return [database] if database else []
 
 
 def _first(args):
-    return (args[0],)
+    return [args[0]]
 
 
 def _second(args):
-    return (args[1],)
+    return [args[1]]
 
 
 def _first_two(args):
-    return (args[0], args[1])
+    return [args[0], args[1]]
 
 
 # Every audited call that creates, changes or deletes by path. ``os.replace``
@@ -335,7 +335,7 @@ def _hook(event, args):
             if hit is not None:
                 break
     except Exception:
-        return
+        return  # arguments of a shape this does not know: not a path it can judge, and a hook must not break the call
     if hit is not None:
         _refuse(event, hit)
 
@@ -344,7 +344,7 @@ def _refuse(event: str, hit: str):
     try:
         _keep(_describe(event, hit))
     except Exception:
-        pass
+        pass  # the record could not be made or left (interpreter shutting down, report directory gone): still refuse
     raise PermissionError(13, BLOCKED_MESSAGE, hit)
 
 

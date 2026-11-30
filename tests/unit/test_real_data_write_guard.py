@@ -160,7 +160,8 @@ def test_a_write_under_each_real_root_is_refused_and_recorded(request):
         # The directory does not exist: without the guard this is FileNotFoundError, and nothing is created.
         target = os.path.join(root, f"real-data-write-guard-probe-{uuid.uuid4().hex}", "probe.txt")
         with pytest.raises(PermissionError) as refused:
-            open(target, "w", encoding="utf-8")
+            with open(target, "w", encoding="utf-8"):
+                pass
         assert core.BLOCKED_MESSAGE in str(refused.value)
 
         record = _one_record()
@@ -177,7 +178,8 @@ def test_reading_under_a_real_root_is_not_refused():
     for root in core.roots():
         missing = os.path.join(root, f"real-data-write-guard-probe-{uuid.uuid4().hex}.txt")
         with pytest.raises(FileNotFoundError):
-            open(missing, encoding="utf-8")
+            with open(missing, encoding="utf-8"):
+                pass
         assert os.path.exists(missing) is False
     assert core.take_recorded() == []
 

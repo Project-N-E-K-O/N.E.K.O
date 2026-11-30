@@ -96,7 +96,8 @@ def test_a_write_under_a_real_data_root_is_refused_here_too():
         # The directory does not exist: without the guard this is FileNotFoundError, and nothing is created.
         target = os.path.join(root, f"real-data-write-guard-probe-{uuid.uuid4().hex}", "probe.txt")
         with pytest.raises(PermissionError):
-            open(target, "w", encoding="utf-8")
+            with open(target, "w", encoding="utf-8"):
+                pass
     # Taken back out and checked; left in place they would fail this test.
     assert [record["event"] for record in core.take_recorded()] == ["open"] * len(core.roots())
 
@@ -111,13 +112,15 @@ def test_a_write_refused_in_a_forked_child_reaches_this_process():
     target = os.path.join(core.roots()[0], f"real-data-write-guard-probe-{uuid.uuid4().hex}", "probe.txt")
     child = os.fork()
     if child == 0:
+        # Never returns into pytest: whatever happens, the finally ends this copy of the process.
         code = 2
         try:
             try:
-                open(target, "w", encoding="utf-8")
+                with open(target, "w", encoding="utf-8"):
+                    pass
             except PermissionError:
                 code = 0
-            except BaseException:  # noqa: BLE001 - whatever it is, the parent reads the exit code
+            except OSError:
                 code = 1
         finally:
             os._exit(code)
