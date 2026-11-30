@@ -884,6 +884,7 @@
         "reactWindowMinimizeShort": "Свернуть",
         "reactWindowCompact": "Переключить на компактный чат",
         "reactWindowCompactShort": "Компактный",
+        "minimizedNewMessage": "Новое сообщение",
         "reactWindowRestore": "Восстановить окно чата",
         "reactWindowRestoreShort": "Восстановить",
         "nekoPowerAskWaitingBadge": "NekoPower ждёт вашего ответа",

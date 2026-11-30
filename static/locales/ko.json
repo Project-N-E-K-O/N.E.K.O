@@ -884,6 +884,7 @@
         "reactWindowMinimizeShort": "최소화",
         "reactWindowCompact": "컴팩트 채팅으로 전환",
         "reactWindowCompactShort": "컴팩트",
+        "minimizedNewMessage": "새 메시지",
         "reactWindowRestore": "채팅 창 복원",
         "reactWindowRestoreShort": "복원",
         "nekoPowerAskWaitingBadge": "NekoPower가 답변을 기다리고 있어요",

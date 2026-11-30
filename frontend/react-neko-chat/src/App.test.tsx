@@ -8026,7 +8026,7 @@ describe('App', () => {
     );
     expect(compactChatStyles).toContain('border-width: 2px 1px 1px 1px;');
     expect(compactChatStyles).toContain('box-shadow: var(--compact-chat-surface-shadow);');
-    expect(steadyFrameRule).not.toContain('clip-path: inset(0 round 999px);');
+    expect(steadyFrameRule).not.toContain('clip-path:');
     expect(compactChatStyles).toMatch(
       /\.compact-chat-surface-frame::after\s*\{[\s\S]*?linear-gradient\(180deg[\s\S]*?inset -2px 0 4px/,
     );
@@ -8045,9 +8045,9 @@ describe('App', () => {
     );
   });
 
-  it('keeps the backdrop layer pill-clipped while compact reveal masks are active', () => {
+  it('clips the backdrop to the current frame corners while compact reveal masks are active', () => {
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: inset\(0 round 999px\);[\s\S]*?clip-path: inset\(0 round 999px\);/,
+      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: border-box;[\s\S]*?clip-path: border-box;/,
     );
   });
 
@@ -10156,13 +10156,15 @@ describe('App', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const toolToggle = screen.getByRole('button', { name: '更多工具' });
+    fireEvent.click(toolToggle);
     const input = screen.getByPlaceholderText('Type a message...');
     fireEvent.change(input, { target: { value: 'Test compact send' } });
 
     expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
     const sendButton = screen.getByRole('button', { name: 'Send' });
-    expect(sendButton.querySelector('img')).toHaveAttribute('src', '/static/icons/send_new_icon.png');
+    expect(sendButton).toBe(toolToggle);
+    expect(sendButton.querySelector('.compact-input-tool-toggle-face-send img')).toHaveAttribute('src', '/static/icons/send_new_icon.png');
     fireEvent.click(sendButton);
 
     expect(onComposerSubmit).toHaveBeenCalledWith({ text: 'Test compact send', submitMethod: 'button' });

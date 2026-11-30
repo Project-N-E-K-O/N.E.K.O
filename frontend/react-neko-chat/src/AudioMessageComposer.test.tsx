@@ -135,6 +135,19 @@ describe('recording draft submission', () => {
     expect(await screen.findByRole('button', { name: 'Stop and send' })).toBeVisible();
   });
 
+  it('keeps the microphone in the input layout until the compact chat finishes folding', () => {
+    const props = { audioMessageTarget: 'YUI', onComposerAudioMessage: vi.fn(), onCompactMinimizeRequest: vi.fn() };
+    const view = render(<App {...props} chatSurfaceMode="compact" compactChatState="input" />);
+    const microphone = screen.getByRole('button', { name: 'Record a voice message' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+    expect(view.container.querySelector('.compact-chat-surface-shell')).toHaveClass('neko-compact-collapsing');
+    expect(screen.getByRole('button', { name: 'Record a voice message' })).toBe(microphone);
+
+    view.rerender(<App {...props} chatSurfaceMode="minimized" />);
+    expect(microphone).not.toBeInTheDocument();
+  });
+
   it('keeps recording across folding and unfolding, then stops at the limit while folded', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
     const stop = vi.fn(async () => new Int16Array(AUDIO_MAX_SAMPLES));

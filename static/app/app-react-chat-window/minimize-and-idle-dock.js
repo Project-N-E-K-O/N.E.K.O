@@ -2272,6 +2272,7 @@
             shell.setAttribute('data-compact-chat-state', I.getCurrentCompactChatState());
         }
         I.syncNekoPowerAskBadge();
+        I.syncMinimizedChatMessage?.();
         I.scheduleCompactMinimizeBallTracking();
     }
 

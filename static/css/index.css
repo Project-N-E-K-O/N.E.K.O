@@ -1779,6 +1779,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
     width: 100%;
     height: 100%;
     cursor: pointer;
+    touch-action: none;
 }
 
 /* 最小化悬浮球内图标 */
@@ -1822,6 +1823,22 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-
 body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge {
     top: 0;
     right: 0;
+}
+
+#react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+    filter: saturate(1.18) brightness(1.05) drop-shadow(0 0 2px rgba(54, 169, 232, 0.58));
+}
+
+@keyframes neko-minimized-message-glow {
+    50% {
+        filter: saturate(1.28) brightness(1.12) drop-shadow(0 0 3px rgba(103, 220, 255, 0.76));
+    }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    #react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+        animation: neko-minimized-message-glow 1.25s ease-in-out 2;
+    }
 }
 
 /* 隐藏 resize 边缘 */
@@ -1897,10 +1914,9 @@ body.subtitle-web-host #react-chat-window-shell.is-dragging {
 }
 .compact-chat-surface-shell.neko-compact-collapsing > .compact-chat-surface-frame,
 .compact-chat-surface-shell.neko-compact-expanding > .compact-chat-surface-frame {
-    /* Electron/Chromium 在 mask 动画首帧可能把 backdrop-filter 合成为矩形纹理；
-       仅在擦除期间强制胶囊裁剪，稳态移除 class 后外阴影仍可正常越界绘制。 */
-    -webkit-clip-path: inset(0 round 999px);
-    clip-path: inset(0 round 999px);
+    /* 遮罩动画期间按输入框当前的边框与圆角裁剪。 */
+    -webkit-clip-path: border-box;
+    clip-path: border-box;
 }
 .compact-chat-surface-shell.neko-compact-collapsing {
     animation: neko-compact-collapse-wipe 280ms ease forwards;
@@ -2039,6 +2055,11 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
 body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding)::after {
     content: none !important;
     display: none !important;
+}
+
+body.subtitle-web-host:not(.electron-chat-window) #react-chat-window-shell[data-chat-surface-mode="compact"][data-compact-surface-anchor-ready="true"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    top: auto !important;
+    bottom: calc(100% - var(--compact-surface-top) - var(--compact-surface-height)) !important;
 }
 
 body.subtitle-web-host.galgame-mode-enabled #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
@@ -4384,10 +4405,14 @@ body.react-chat-window-dragging {
     }
 }
 
+body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) {
+    --guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));
+}
+
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
     left: clamp(24px, 6vw, 72px) !important;
-    top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;
-    bottom: auto !important;
+    top: auto !important;
+    bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;
     width: min(400px, calc(100vw - 32px)) !important;
     transform: none !important;
 }
@@ -4398,11 +4423,11 @@ body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) 
 
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] {
     top: auto;
-    bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);
+    bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);
 }
 
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"] {
-    top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);
+    top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);
     bottom: auto;
 }
 

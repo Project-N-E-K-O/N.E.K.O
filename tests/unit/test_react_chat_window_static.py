@@ -1048,12 +1048,13 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
 
     assert "body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.electron-chat-window)" not in styles
     assert "left: clamp(24px, 6vw, 72px) !important;" in fixed_block
-    assert "top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;" in fixed_block
+    assert "--guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));" in styles
+    assert "top: auto !important;" in fixed_block
     assert "width: min(400px, calc(100vw - 32px)) !important;" in fixed_block
-    assert "bottom: auto !important;" in fixed_block
+    assert "bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;" in fixed_block
     assert "left: calc(clamp(24px, 6vw, 72px) + 200px);" in choice_anchor_block
-    assert "top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
-    assert "bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);" in choice_anchor_block
+    assert "top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);" in choice_anchor_block
+    assert "bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);" in choice_anchor_block
 
 
 def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
@@ -1103,9 +1104,10 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     assert "--compact-tool-wheel-charge-first-angle: 0deg;" in fan_block
     assert "--compact-tool-wheel-charge-second-angle: 0deg;" in fan_block
     assert "--compact-tool-toggle-center-x: calc(100% - var(--compact-input-tool-center-inset, 31px));" in fan_block
-    assert "--compact-tool-toggle-center-y: 31px;" in fan_block
+    assert "--compact-input-tool-center-bottom: 26px;" in styles
+    assert "grid-area: 1 / 1 / 2 / 2;" in fan_block
     assert "left: calc(var(--compact-tool-toggle-center-x) - var(--compact-tool-fan-focus-x));" in fan_block
-    assert "top: calc(var(--compact-tool-toggle-center-y) - var(--compact-tool-fan-focus-y));" in fan_block
+    assert "bottom: calc(var(--compact-input-tool-center-bottom) - var(--compact-tool-fan-focus-y));" in fan_block
     assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
     assert "height: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
     assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
@@ -1156,8 +1158,7 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     )
     assert "position: absolute;" in fixed_ball_block
     assert "left: var(--compact-chat-minimize-ball-inset);" in fixed_ball_block
-    assert "top: 50%;" in fixed_ball_block
-    assert "transform: translateY(-50%);" in fixed_ball_block
+    assert "top: 3px;" in fixed_ball_block
     assert "width: auto;" in compact_input_block
     assert "min-width: 0;" in compact_input_block
     assert "padding: 10px 8px 10px 0;" in compact_input_block
