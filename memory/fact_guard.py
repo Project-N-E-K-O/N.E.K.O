@@ -37,7 +37,10 @@ __all__ = ["is_hypothetical_statement"]
 # Keeping it generic matters because facts use the real name, not "用户".
 _CJK_NAME = r"[^，。；;：:,\s]{1,16}?"
 _CJK_REPORTING = r"(?:说|表示|提到|称|问)"
-_CJK_PREFIX = rf"^(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
+_CJK_PREFIX = (
+    rf"^(?:(?:让|讓)?(?:我们|我們|咱们|咱們)(?:来|來)?|(?:让|讓)我)?\s*"
+    rf"(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
+)
 _CJK_WORK_TYPES = (
     r"(?:电影|電影|歌曲|书|書|小说|小說|作品|剧|劇|动漫|動漫|游戏|遊戲|动画|動畫|歌)"
 )
@@ -242,7 +245,8 @@ _ENGLISH_ROLE_NOUN = (
     r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
 )
 _ENGLISH_PREFIX = (
-    r"^(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
+    r"^(?:(?:let's|let\s+us)\s+)?"
+    r"(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
 )
 _ENGLISH_RE = re.compile(
@@ -259,6 +263,9 @@ _ENGLISH_RE = re.compile(
     r"|if\s+(?:i|you|we)\b"
     r"|if\s+(?:everyone|everybody|all\s+of\s+us)\s+(?:is|are|was|were|becomes?|became)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
+    r"|cosplay(?:ing)?\s+as\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    r"(?=$|[.,;:!?])"
     r"|pretend\s+that\b"
     r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
