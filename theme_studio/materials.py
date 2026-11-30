@@ -35,7 +35,8 @@ QUALITY_MODES = ("saver", "balanced", "high", "ultra")
 # Compiled-output version: must be bumped whenever a derived variable is added / renamed. The mirror in
 # theme.json uses it to detect staleness -- looking only at loader_version / css_sha8, a compiler upgrade
 # with an unchanged loader would never recompute the mirror (hit in 0.15.12).
-COMPILE_VERSION = "1.6.21"
+# 1.6.22: added --nts-mt-drift-x / -h / -shift / --nts-mt-anim-x (compositor-side window drift).
+COMPILE_VERSION = "1.6.22"
 QUALITY_LABELS = {
     "saver": "省电",
     "balanced": "均衡",
@@ -899,8 +900,10 @@ def apply_quality(target: dict[str, str], quality: str) -> None:
             target[key] = "0"
         # The infinitely looping liquid drift is the main cost saver mode must cut: setting liquid to 0
         # above only makes the gradient static, but if --nts-mt-anim is still infinite the browser keeps
-        # repainting every frame -- turning it off would be pointless.
+        # repainting every frame -- turning it off would be pointless. The compositor-side drift
+        # (--nts-mt-anim-x) dies with it.
         target["--nts-mt-anim"] = "none"
+        target["--nts-mt-anim-x"] = "none"
         # The glass surface is painted from 7 stacked background layers. Making variables transparent only
         # means "painted but invisible" -- the layers are still composited; saver must really paint fewer
         # layers -- purely decorative gradient layers are set to none, keeping only the base tint and dye
@@ -1062,6 +1065,22 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             target["--nts-mt-ambient"] = "rgba(0, 0, 0, 0)"
         liquid_on = bool(liq.get("liquid"))
         dynamic_on = bool(lig.get("dynamic"))
+        # Drift geometry, computed once here and reused by --nts-mt-drift-size below. The big
+        # .chat-window surface no longer animates background-position (that repaints the whole
+        # window at display refresh rate forever and pegged laptop GPUs); its dye layer now lives
+        # on a ::after that the loader moves with a compositor-only transform. The transform needs
+        # the two components of drift-size as separate values, plus the equivalent translateX.
+        dyn_range = _clamp(float(lig.get("dynamicRange", 45.0)), 0.0, 200.0)
+        liq_range = _clamp(float(liq.get("liquidRange", 50.0)), 0.0, 200.0)
+        drift_w = round(_clamp(100.0 + dyn_range, 100.0, 320.0), 1)
+        drift_h = round(_clamp(100.0 + liq_range * 0.6, 100.0, 320.0), 1)
+        target["--nts-mt-drift-x"] = f"{drift_w:g}%"
+        target["--nts-mt-drift-h"] = f"{drift_h:g}%"
+        # translateX of the overlay by its own overflow (drift_w - 100)% of the window width:
+        # at the 50% keyframe the overlay's right edge lands exactly on the window's right edge,
+        # which is where the old background-position 0% 50% -> 100% 50% travel ended.
+        drift_shift = round(-(drift_w - 100.0) / drift_w * 100.0, 6) + 0.0
+        target["--nts-mt-drift-shift"] = f"{drift_shift:.6f}%"
         if liquid_on or dynamic_on:
             # Duration of one drift cycle: 120 / speed. The old 30 / speed gave 5s cycles and the glass
             # surface looked wind-blown; Apple's "almost still flow" needs 20s or more.
@@ -1075,8 +1094,15 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             # Smoothness is a continuous 0-100 slider and cannot have just three steps: if 70 and 83 look identical, the slider is useless.
             ease = _ease_curve(smooth)
             target["--nts-mt-anim"] = f"nts-mt-drift {round(dur, 2):g}s {ease} infinite"
+            # Same duration/easing, but the keyframes translate the ::after layer (compositor)
+            # instead of repainting the window. The tiny compact capsule keeps --nts-mt-anim;
+            # the big .chat-window consumes --nts-mt-anim-x.
+            target["--nts-mt-anim-x"] = f"nts-mt-drift-x {round(dur, 2):g}s {ease} infinite"
         else:
             target["--nts-mt-anim"] = "none"
+            # Geometry vars above still ship (the ::after renders a static dye), only the
+            # transform animation stops.
+            target["--nts-mt-anim-x"] = "none"
 
         surf = resolve_section(materials, "surface", dark_mode)
         if surf.get("noise"):
@@ -1098,6 +1124,7 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             # The panel's "disable animation / reduce motion" must also stop the infinitely looping drift
             # animation, not rely solely on the system-level prefers-reduced-motion.
             target["--nts-mt-anim"] = "none"
+            target["--nts-mt-anim-x"] = "none"
         if anim.get("spotlight"):
             spot_a = float(anim.get("spotIntensity", 0.35)) * 0.5
             # spotSpeed used to be a dead param: it was only written to theme.json and no rule consumed it.
@@ -1175,12 +1202,8 @@ def compile_materials(materials: dict[str, Any]) -> tuple[dict[str, str], dict[s
             )
         amb_range = _clamp(float(lig.get("ambientRange", 60.0)), 20.0, 200.0)
         target["--nts-mt-ambient-size"] = f"{round(_clamp(amb_range + amb_blur * 0.8, 20.0, 260.0), 1):g}%"
-        dyn_range = _clamp(float(lig.get("dynamicRange", 45.0)), 0.0, 200.0)
-        liq_range = _clamp(float(refr.get("liquidRange", 50.0)), 0.0, 200.0)
-        target["--nts-mt-drift-size"] = (
-            f"{round(_clamp(100.0 + dyn_range, 100.0, 320.0), 1):g}% "
-            f"{round(_clamp(100.0 + liq_range * 0.6, 100.0, 320.0), 1):g}%"
-        )
+        # drift-x / drift-h above already carry the two components of this value (one source of truth).
+        target["--nts-mt-drift-size"] = f"{drift_w:g}% {drift_h:g}%"
         r_edge = _clamp(float(refr.get("refractEdge", 6.0)), 0.0, 40.0)
         r_blur = _clamp(float(refr.get("refractBlur", 18.0)), 0.0, 80.0)
         r_range = _clamp(float(refr.get("refractRange", 40.0)), 0.0, 200.0)
