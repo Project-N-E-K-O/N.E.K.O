@@ -1090,6 +1090,7 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
     return {"answers": answers}
 
 
+_HORIZONTAL_WS_RE = re.compile(r"[ \t\f\v]+")
 _PERMISSION_CLAUSE_SEP_RE = re.compile(r"[，,、;；。！？!?\n]+|\.(?=\s|$)")
 # Edge punctuation stripped when normalizing approval/denial clauses. Excludes
 # quotes, brackets, and ASCII hyphen ``-`` so filenames like ``'check the weather'``,
@@ -1102,39 +1103,73 @@ _PERMISSION_EDGE_PUNCT = " \t\r\n.,;:!?，。；：！？、~～…·—–"
 _ALSO_NEW_CONNECTING_PUNCT = " \t\r\n,;，、；。！？!?"
 
 
+def _normalize_preserving_newlines(text: str) -> str:
+    """Collapse horizontal whitespace while preserving line breaks as clause boundaries."""
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [_HORIZONTAL_WS_RE.sub(" ", line).strip() for line in raw.split("\n")]
+    return "\n".join(line for line in lines if line)
+
+
+def _leading_separator_dash_len(text: str) -> int:
+    """Return length of a standalone leading dash separator (em/en dash or ``--``+), else 0.
+
+    An ASCII ``--`` run counts as a separator only when followed by end-of-string or
+    whitespace, never CLI flags such as ``--dry-run`` or ``--verbose``.
+    """
+    if not text:
+        return 0
+    if text[0] in "—–":
+        return 1
+    if text.startswith("--"):
+        dash_end = 2
+        while dash_end < len(text) and text[dash_end] == "-":
+            dash_end += 1
+        if dash_end == len(text) or text[dash_end].isspace():
+            return dash_end
+    return 0
+
+
+def _trailing_separator_dash_len(text: str) -> int:
+    """Return length of a standalone trailing dash separator (em/en dash or ``--``+), else 0.
+
+    An ASCII ``--`` run counts as a separator only when preceded by start-of-string or
+    whitespace, never word-attached suffixes such as ``report--``.
+    """
+    if not text:
+        return 0
+    if text[-1] in "—–":
+        return 1
+    if text.endswith("--"):
+        dash_start = len(text) - 2
+        while dash_start > 0 and text[dash_start - 1] == "-":
+            dash_start -= 1
+        if dash_start == 0 or text[dash_start - 1].isspace():
+            return len(text) - dash_start
+    return 0
+
+
 def _trim_splice_left(text: str) -> str:
-    """Strip only connecting punctuation and separator dashes at the left edge after a removed span."""
+    """Strip only connecting punctuation and standalone separator dashes at the left edge after a removed span."""
     current = text.lstrip(_ALSO_NEW_CONNECTING_PUNCT)
     while current:
         if current.startswith(".") and (len(current) == 1 or current[1].isspace()):
             current = current[1:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
             continue
-        if current[0] in "—–":
-            current = current[1:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
+        dash_len = _leading_separator_dash_len(current)
+        if dash_len > 0:
+            current = current[dash_len:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
             continue
-        if current.startswith("--"):
-            dash_end = 2
-            while dash_end < len(current) and current[dash_end] == "-":
-                dash_end += 1
-            if dash_end == len(current) or not _is_word_char(current[dash_end]):
-                current = current[dash_end:].lstrip(_ALSO_NEW_CONNECTING_PUNCT)
-                continue
         break
     return current
 
 
 def _trim_splice_right(text: str) -> str:
-    """Strip only connecting punctuation and separator dashes at the right edge before a removed span."""
+    """Strip only connecting punctuation and standalone separator dashes at the right edge before a removed span."""
     current = text.rstrip(_ALSO_NEW_CONNECTING_PUNCT)
     while current:
-        if current[-1] in "—–":
-            current = current[:-1].rstrip(_ALSO_NEW_CONNECTING_PUNCT)
-            continue
-        if current.endswith("--"):
-            dash_start = len(current) - 2
-            while dash_start > 0 and current[dash_start - 1] == "-":
-                dash_start -= 1
-            current = current[:dash_start].rstrip(_ALSO_NEW_CONNECTING_PUNCT)
+        dash_len = _trailing_separator_dash_len(current)
+        if dash_len > 0:
+            current = current[:-dash_len].rstrip(_ALSO_NEW_CONNECTING_PUNCT)
             continue
         break
     return current
@@ -1225,8 +1260,8 @@ def _enclosure_depths(text: str) -> list[int]:
     """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
 
     Tracks paired brackets (``()``, ``[]``, ``{}``, ``（）``, ``【】``) and paired
-    quotes (``"``, ``'``, `` ` ``, ``“”``, ``‘’``, ``「」``, ``『』``) while
-    ignoring English apostrophes inside contractions/possessives (e.g.
+    quotes (``"``, ``'``, `` ` ``, ``“”``, ``‘’``, ``「」``, ``『』``, ``«»``, ``‹›``)
+    while ignoring English apostrophes inside contractions/possessives (e.g.
     ``don't``, ``tomorrow's``, ``New York's``).
     """
     open_to_close = {
@@ -1239,6 +1274,8 @@ def _enclosure_depths(text: str) -> list[int]:
         "‘": "’",
         "「": "」",
         "『": "』",
+        "«": "»",
+        "‹": "›",
     }
     sym_quotes = {'"', "'", "`"}
     close_chars = frozenset(open_to_close.values())
@@ -1361,24 +1398,14 @@ def _top_level_clause_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _split_clauses(text: str) -> list[str]:
-    """Split ``text`` on top-level clause punctuation and strip edge punctuation."""
-    clauses: list[str] = []
-    for start, end in _top_level_clause_spans(text):
-        cleaned = text[start:end].strip(_PERMISSION_EDGE_PUNCT)
-        if cleaned:
-            clauses.append(cleaned)
-    return clauses
-
-
 def _ends_with_clause_sep(text: str) -> bool:
-    """Return whether ``text`` ends with a clause separator or dash."""
-    trimmed = text.rstrip(" \t\r\n")
+    """Return whether ``text`` ends with a clause separator, line break, or standalone dash."""
+    trimmed = text.rstrip(" \t")
     if not trimmed:
         return False
-    if trimmed.endswith(("—", "--", "–")):
+    if _trailing_separator_dash_len(trimmed) > 0:
         return True
-    return trimmed[-1] in ",;.!?，、；。！？"
+    return trimmed[-1] in ",;.!?，、；。！？\n"
 
 
 def _same_clause_tail(text: str) -> str:
@@ -1443,7 +1470,7 @@ def _strip_trailing_bridge_detailed(
     """
     cleaned = text.rstrip(edge_punct)
     if not cleaned:
-        return "", text.rstrip(" \t\r\n"), False, False, False
+        return "", text.rstrip(" \t"), False, False, False
     bridges = _permission_bridge_prefixes()
     additive = _permission_additive_bridges()
     embedded = frozenset(_permission_embedded_bridges())
@@ -1462,7 +1489,7 @@ def _strip_trailing_bridge_detailed(
                 continue
             cut = raw_span[0]
             if cut == 0 or _is_cjk_text(bridge) or not _is_word_char(cleaned[cut - 1]):
-                raw_before = cleaned[:cut].rstrip()
+                raw_before = cleaned[:cut].rstrip(" \t")
                 crossed_sep = _ends_with_clause_sep(raw_before)
                 cleaned = raw_before.rstrip(edge_punct)
                 stripped_any = True
@@ -1513,7 +1540,7 @@ def _has_negation_or_limit_prefix(clause: str) -> bool:
 
 def _starts_with_embedded_bridge(text: str) -> bool:
     """Return whether ``text`` starts with an unambiguous transition phrase."""
-    cleaned = text.lstrip(" \t\r\n")
+    cleaned = text.lstrip(" \t")
     if not cleaned:
         return False
     lowered, starts, ends = _casefold_with_map(cleaned)
@@ -1529,8 +1556,30 @@ def _starts_with_embedded_bridge(text: str) -> bool:
     return False
 
 
-def _strip_approval_words(clause: str) -> str:
-    """Strip pure approval phrases and filler particles from the edges of one clause."""
+_TRAILING_CLAUSE_SEP_CHARS = frozenset(" \t\r\n，、；。！？")
+
+
+def _is_proper_clause_separator(sep: str) -> bool:
+    """Return whether ``sep`` between two spans is a real clause separator rather than in-data punctuation."""
+    return any(ch in _TRAILING_CLAUSE_SEP_CHARS for ch in sep)
+
+
+def _advance_past_approval_sep(text: str, pos: int) -> int:
+    """Advance ``pos`` past connecting punctuation/whitespace immediately after a stripped approval phrase."""
+    length = len(text)
+    # First skip punctuation directly attached to the stripped approval word (e.g. "ok: ", "yes,").
+    while pos < length and text[pos] in ",;:!?，。；：！？、~～…·—–":
+        pos += 1
+    if pos < length and text[pos] == "." and (pos + 1 == length or text[pos + 1].isspace()):
+        pos += 1
+    # Then skip whitespace and connecting clause separators (never stripping leading '.', ':', '~', '-').
+    while pos < length and text[pos] in _ALSO_NEW_CONNECTING_PUNCT:
+        pos += 1
+    return pos
+
+
+def _strip_approval_prefix_offset(clause: str) -> int | None:
+    """Return start offset in ``clause`` after stripping leading approval phrases, or ``None`` if pure noise."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_APPROVAL_PHRASES,
         PERMISSION_CONSTRAINT_PREFIXES,
@@ -1538,6 +1587,9 @@ def _strip_approval_words(clause: str) -> str:
         PERMISSION_SCOPE_ONLY_PHRASES,
         PERMISSION_TRAILING_PARTICLES,
     )
+
+    if not clause.strip(_PERMISSION_EDGE_PUNCT):
+        return None
 
     phrases = sorted(
         {phrase.casefold() for values in PERMISSION_APPROVAL_PHRASES.values() for phrase in values},
@@ -1555,13 +1607,25 @@ def _strip_approval_words(clause: str) -> str:
         | option_allow_labels
         | frozenset(phrase.casefold() for values in PERMISSION_SCOPE_ONLY_PHRASES.values() for phrase in values)
     )
-    current = clause.strip(_PERMISSION_EDGE_PUNCT)
-    while current:
-        lowered, starts, ends = _casefold_with_map(current)
-        if lowered in whole_clause_set:
-            return ""
-        if _is_cjk_text(current) and lowered.rstrip(PERMISSION_TRAILING_PARTICLES) in whole_clause_set:
-            return ""
+
+    pos = 0
+    length = len(clause)
+    while pos < length:
+        remaining = clause[pos:]
+        normalized = remaining.strip(_PERMISSION_EDGE_PUNCT)
+        if not normalized:
+            return None
+        norm_lower = normalized.casefold()
+        if norm_lower in whole_clause_set:
+            return None
+        if _is_cjk_text(normalized) and norm_lower.rstrip(PERMISSION_TRAILING_PARTICLES) in whole_clause_set:
+            return None
+
+        ws_pos = pos
+        while ws_pos < length and clause[ws_pos].isspace():
+            ws_pos += 1
+        candidate = clause[ws_pos:]
+        lowered, starts, ends = _casefold_with_map(candidate)
         changed = False
         for phrase in phrases:
             if not lowered.startswith(phrase):
@@ -1569,31 +1633,37 @@ def _strip_approval_words(clause: str) -> str:
             raw_span = _folded_span_to_raw(0, len(phrase), starts, ends)
             if raw_span is None:
                 continue
-            rest = current[raw_span[1] :]
-            if not rest:
-                return ""
-            if not _is_cjk_text(phrase):
-                if not rest[0].isalnum() and rest[0] != "_":
-                    current = rest.lstrip(_PERMISSION_EDGE_PUNCT)
+            after_pos = ws_pos + raw_span[1]
+            if after_pos >= length:
+                return None
+            rest = clause[after_pos:]
+            if not _is_word_char(rest[0]):
+                pos = _advance_past_approval_sep(clause, after_pos)
+                changed = True
+                break
+            if _is_cjk_text(phrase) and len(phrase) >= 2:
+                particle_pos = after_pos
+                while particle_pos < length and clause[particle_pos] in PERMISSION_TRAILING_PARTICLES:
+                    particle_pos += 1
+                rest_no_particle = clause[particle_pos:]
+                if (
+                    rest_no_particle.startswith(PERMISSION_CONSTRAINT_PREFIXES)
+                    or not rest_no_particle.strip(_PERMISSION_EDGE_PUNCT)
+                ):
+                    pos = _advance_past_approval_sep(clause, particle_pos)
                     changed = True
                     break
-            else:
-                if not rest[0].isalnum() and rest[0] != "_":
-                    current = rest.lstrip(_PERMISSION_EDGE_PUNCT)
-                    changed = True
-                    break
-                if len(phrase) >= 2:
-                    rest_no_particle = rest.lstrip(PERMISSION_TRAILING_PARTICLES)
-                    if (
-                        rest_no_particle.startswith(PERMISSION_CONSTRAINT_PREFIXES)
-                        or not rest_no_particle.lstrip(_PERMISSION_EDGE_PUNCT)
-                    ):
-                        current = rest_no_particle.lstrip(_PERMISSION_EDGE_PUNCT)
-                        changed = True
-                        break
         if not changed:
             break
-    return current
+    return pos if pos < length else None
+
+
+def _strip_approval_words(clause: str) -> str:
+    """Strip pure approval phrases and filler particles from the start of one clause."""
+    offset = _strip_approval_prefix_offset(clause)
+    if offset is None:
+        return ""
+    return clause[offset:].strip(_PERMISSION_EDGE_PUNCT)
 
 
 def _strip_denial_words(clause: str) -> str:
@@ -1654,6 +1724,17 @@ def _strip_non_additive_and_approval_prefixes(text: str) -> str:
     return current
 
 
+def _is_bare_permission_context(text: str) -> bool:
+    """Return whether ``text`` consists solely of bare approval, scope, or denial words."""
+    trimmed = _trim_splice_right(text)
+    if not trimmed:
+        return False
+    return (
+        not _strip_permission_clauses_verbatim(trimmed, denied=False)
+        or not _strip_permission_clauses_verbatim(trimmed, denied=True)
+    )
+
+
 def _validate_also_new_span(
     text: str,
     start: int,
@@ -1670,31 +1751,46 @@ def _validate_also_new_span(
     if depths[start] != 0 or depths[end] != 0:
         return None
 
-    # Right boundary: end of sentence, clause separator, dash, or next embedded bridge.
-    after = text[end:].lstrip(" \t\r\n")
+    # Right boundary: end of sentence, clause separator (including newline), standalone dash,
+    # or next embedded bridge. Rejects attached flags such as ``--dry-run``.
+    after = text[end:].lstrip(" \t")
     if after and not (
         _PERMISSION_CLAUSE_SEP_RE.match(after) is not None
-        or after.startswith(("—", "--", "–"))
+        or _leading_separator_dash_len(after) > 0
         or _starts_with_embedded_bridge(after)
     ):
         return None
 
-    # Left boundary: start of sentence, clause separator, leading bare approval,
+    # Left boundary: start of sentence, clause separator (including newline), leading bare approval,
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
-    before = text[:start].rstrip(" \t\r\n")
+    before = text[:start].rstrip(" \t")
     stripped_any_bridge = span_has_bridge
     has_additive_bridge = span_has_additive_bridge
     left_ok = False
+    left_context = ""
 
-    if not before or _ends_with_clause_sep(before):
+    if not before:
         left_ok = True
+    elif _ends_with_clause_sep(before):
+        left_ok = True
+        trimmed_before = _trim_splice_right(before)
+        cleaned_b, raw_before, stripped_any, stripped_additive, _stripped_embedded = (
+            _strip_trailing_bridge_detailed(trimmed_before)
+        )
+        if stripped_any and (not raw_before or _ends_with_clause_sep(raw_before)):
+            stripped_any_bridge = True
+            has_additive_bridge = has_additive_bridge or stripped_additive
+            left_context = cleaned_b
+        else:
+            left_context = trimmed_before
     else:
-        _cleaned, raw_before, stripped_any, stripped_additive, stripped_embedded = _strip_trailing_bridge_detailed(
+        cleaned_b, raw_before, stripped_any, stripped_additive, stripped_embedded = _strip_trailing_bridge_detailed(
             before
         )
         if stripped_any:
             stripped_any_bridge = True
             has_additive_bridge = has_additive_bridge or stripped_additive
+            left_context = cleaned_b
             if not raw_before or _ends_with_clause_sep(raw_before) or stripped_embedded:
                 left_ok = True
             else:
@@ -1702,6 +1798,7 @@ def _validate_also_new_span(
                 if same_clause and not _strip_approval_words(same_clause):
                     left_ok = True
         else:
+            left_context = before
             same_clause = _same_clause_tail(before)
             if same_clause and not _strip_approval_words(same_clause):
                 left_ok = True
@@ -1709,14 +1806,24 @@ def _validate_also_new_span(
     if not left_ok:
         return None
 
+    # When the only context beside ``also_new`` is a bare permission approval/denial/scope
+    # (e.g. "yes, clear all reminders", "allow, delete tmp", "clear all reminders; yes"),
+    # require an explicit additive bridge ("and also", "also", ...) so same-task permission
+    # instructions are never mis-dispatched as unrelated ``also_new`` tasks.
+    if not has_additive_bridge:
+        if left_context and _is_bare_permission_context(left_context):
+            return None
+        if not left_context and after and _is_bare_permission_context(_trim_splice_left(after)):
+            return None
+
     clause_body = text[start:end]
-    # Reject spans whose leading top-level clause is a bare approval or denial:
-    # ``also_new`` must never swallow the user's permission answer clause.
+    # Reject spans where any top-level clause is a bare approval or denial:
+    # ``also_new`` must never swallow the user's permission answer clause
+    # (e.g. "yes, check the weather" or "check the weather; yes").
     body_clauses = _top_level_clause_spans(clause_body)
-    if len(body_clauses) > 1:
-        first_s, first_e = body_clauses[0]
-        first_clause = clause_body[first_s:first_e]
-        if not _strip_approval_words(first_clause) or not _strip_denial_words(first_clause):
+    for part_s, part_e in body_clauses:
+        part = clause_body[part_s:part_e]
+        if not _strip_approval_words(part) or not _strip_denial_words(part):
             return None
 
     # Reject negated or restrictive clauses ("do not delete backups", "only delete tmp",
@@ -1874,116 +1981,96 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
     return _splice_out_span(raw, del_s, del_e), True
 
 
-def _split_embedded_bridge(clause: str) -> list[str]:
-    """Split an unpunctuated clause on an unambiguous inline transition phrase."""
-    pieces = _split_embedded_bridge_in_span(clause, 0, len(clause))
-    if len(pieces) <= 1:
-        return [clause]
-    out: list[str] = []
-    for s, e in pieces:
-        part = clause[s:e].strip(_PERMISSION_EDGE_PUNCT)
-        if part:
-            out.append(part)
-    return out or [clause]
-
-
 def _meets_also_new_threshold(score: float, *, had_bridge: bool) -> bool:
     """Return whether a fallback clause is similar enough to ``also_new`` to drop."""
     return score >= 0.35 if had_bridge else score >= 0.6
 
 
-def _drop_also_new_fallback(
-    clauses: list[str],
-    also_clean: str,
-    *,
-    clause_cleaner: Callable[[str], str] | None = None,
-) -> tuple[list[str], bool]:
-    """Fallback clause-level ``also_new`` removal when no exact span was found.
-
-    Removes at most one best-matching clause and only when its similarity to
-    ``also_clean`` passes the threshold (``>= 0.35`` with a transition bridge,
-    ``>= 0.6`` without). When no clause qualifies, returns ``(clauses, False)``
-    so answers and constraints are never silently dropped on paraphrased or
-    unrelated ``also_new`` values.
-    """
-    from nekopower.host.selection import similarity
-
-    expanded: list[str] = []
-    for clause in clauses:
-        for piece in _split_embedded_bridge(clause):
-            cleaned = clause_cleaner(piece) if clause_cleaner is not None else piece.strip(_PERMISSION_EDGE_PUNCT)
-            if cleaned:
-                expanded.append(cleaned)
-
-    analyzed: list[tuple[str, float, bool]] = []
-    for clause in expanded:
-        unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(clause)
-        if not unbridged:
-            continue
-        if not had_additive:
-            check_body = _strip_non_additive_and_approval_prefixes(clause)
-            if not check_body or _has_negation_or_limit_prefix(check_body):
-                analyzed.append((clause, 0.0, False))
-                continue
-        visible = _strip_enclosed_text(unbridged)
-        analyzed.append((clause, similarity(visible, also_clean), had_additive))
-
-    qualifying = [
-        idx
-        for idx, (_clause, score, had_additive) in enumerate(analyzed)
-        if _meets_also_new_threshold(score, had_bridge=had_additive)
-    ]
-    if not qualifying:
-        return clauses, False
-
-    best_index = max(
-        qualifying,
-        key=lambda i: (round(analyzed[i][1], 6), analyzed[i][2], i),
+def _strip_permission_clauses_verbatim(raw: str, *, denied: bool) -> str:
+    """Strip leading/trailing bare approval or denial clauses while preserving remaining text verbatim."""
+    spans = _top_level_clause_spans(raw)
+    if not spans:
+        return ""
+    is_pure = (
+        (lambda segment: not _strip_denial_words(segment))
+        if denied
+        else (lambda segment: _strip_approval_prefix_offset(segment) is None)
     )
-    return [analyzed[i][0] for i in range(len(analyzed)) if i != best_index], True
+
+    first_idx = 0
+    while first_idx < len(spans):
+        s, e = spans[first_idx]
+        if is_pure(raw[s:e]):
+            first_idx += 1
+        else:
+            break
+    if first_idx >= len(spans):
+        return ""
+
+    last_idx = len(spans) - 1
+    while last_idx > first_idx:
+        prev_e = spans[last_idx - 1][1]
+        s, e = spans[last_idx]
+        if _is_proper_clause_separator(raw[prev_e:s]) and is_pure(raw[s:e]):
+            last_idx -= 1
+        else:
+            break
+
+    first_s, first_e = spans[first_idx]
+    last_e = spans[last_idx][1]
+    if not denied:
+        prefix_offset = _strip_approval_prefix_offset(raw[first_s:first_e])
+        if prefix_offset is None:
+            return ""
+        first_s += prefix_offset
+    return raw[first_s:last_e].strip()
+
+
+def strip_also_new_clause_with_match(text: str, also_new: str) -> tuple[str, bool]:
+    """Remove an already-dispatched ``also_new`` task clause and report whether it matched."""
+    raw = _normalize_preserving_newlines(text)
+    also_clean = _normalize_preserving_newlines(also_new).strip(_PERMISSION_EDGE_PUNCT)
+    if not raw or not also_clean:
+        return raw, False
+    retained, matched = _strip_exact_also_new_text(raw, also_clean)
+    if matched:
+        return retained, True
+    retained, dropped = _drop_also_new_span_fallback(raw, also_clean)
+    if dropped:
+        return retained, True
+    return raw, False
 
 
 def strip_also_new_clause(text: str, also_new: str) -> str:
     """Remove an already-dispatched ``also_new`` task clause while preserving answer punctuation verbatim."""
-    raw = " ".join(str(text or "").split())
-    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
-    if not raw or not also_clean:
-        return raw
-    retained, matched = _strip_exact_also_new_text(raw, also_clean)
-    if matched:
-        return retained
-    retained, dropped = _drop_also_new_span_fallback(raw, also_clean)
-    return retained if dropped else raw
+    retained, _matched = strip_also_new_clause_with_match(text, also_new)
+    return retained
 
 
 def extract_permission_note(text: str, *, also_new: str = "", denied: bool = False) -> str:
-    """Extract substantive constraint/steering text from a voice/chat permission reply.
+    """Extract substantive constraint/steering text from a voice/chat permission reply verbatim.
 
     Returns ``""`` for empty button clicks, pure approval or denial phrases
     (across all 8 supported languages plus punctuation/modal particles), or
-    content that has already been split out into ``also_new``.
+    content that has already been split out into ``also_new``, while preserving
+    original commas, paths, commands, and punctuation in the retained note.
     """
-    raw = " ".join(str(text or "").split())
+    raw = _normalize_preserving_newlines(text)
     if not raw:
         return ""
-    cleaner = _strip_denial_words if denied else _strip_approval_words
-    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
+    also_clean = _normalize_preserving_newlines(also_new).strip(_PERMISSION_EDGE_PUNCT)
     if also_clean:
         retained, matched = _strip_exact_also_new_text(raw, also_clean)
         if matched:
-            clauses = [cleaner(part) for part in _split_clauses(retained)]
-            clauses = [part for part in clauses if part]
-            return "; ".join(clauses)
-    clauses = [cleaner(part) for part in _split_clauses(raw)]
-    clauses = [part for part in clauses if part]
-    if not clauses:
+            return _strip_permission_clauses_verbatim(retained, denied=denied)
+    cleaned = _strip_permission_clauses_verbatim(raw, denied=denied)
+    if not cleaned:
         return ""
     if also_clean:
-        clauses, dropped = _drop_also_new_fallback(clauses, also_clean, clause_cleaner=cleaner)
+        after_fallback, dropped = _drop_also_new_span_fallback(cleaned, also_clean)
         if dropped:
-            clauses = [cleaner(part) for part in clauses]
-            clauses = [part for part in clauses if part]
-    return "; ".join(clauses)
+            return _strip_permission_clauses_verbatim(after_fallback, denied=denied)
+    return cleaned
 
 
 def is_also_new_grounded(also_new: str, source_text: str) -> bool:
@@ -1994,8 +2081,8 @@ def is_also_new_grounded(also_new: str, source_text: str) -> bool:
     negated/restrictive constraints (e.g. ``"do not delete backups"``,
     ``"only delete tmp files"``), quoted filenames, and hallucinated tasks.
     """
-    also_clean = " ".join(str(also_new or "").split()).strip(_PERMISSION_EDGE_PUNCT)
-    src = " ".join(str(source_text or "").split())
+    also_clean = _normalize_preserving_newlines(also_new).strip(_PERMISSION_EDGE_PUNCT)
+    src = _normalize_preserving_newlines(source_text)
     if not also_clean or not src:
         return False
     if not extract_permission_note(src, denied=False) or not extract_permission_note(src, denied=True):

@@ -2981,11 +2981,14 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     ):
         assert extract_permission_note(bare_deny, denied=True) == "", bare_deny
 
-    assert extract_permission_note("不行，别用 rm，改用只读方式", denied=True) == "别用 rm; 改用只读方式"
+    assert extract_permission_note("不行，别用 rm，改用只读方式", denied=True) == "别用 rm，改用只读方式"
     assert extract_permission_note("no, move to trash instead", denied=True) == "move to trash instead"
     assert extract_permission_note("no, don't delete tmp", denied=True) == "don't delete tmp"
+    assert extract_permission_note("no, use printf a,b instead", denied=True) == "use printf a,b instead"
+    assert extract_permission_note("no, use printf a,no,b instead", denied=True) == "use printf a,no,b instead"
+    assert extract_permission_note("no, use printf a,no", denied=True) == "use printf a,no"
 
-    # Substantive constraints are kept without mangling filenames, trailing words, or CJK words.
+    # Substantive constraints are kept without mangling filenames, commands, commas, trailing words, or CJK words.
     assert extract_permission_note("好，但只删 tmp 目录") == "但只删 tmp 目录"
     assert extract_permission_note("允许但只删 tmp 目录") == "但只删 tmp 目录"
     assert extract_permission_note("可以，只删 foo.tmp") == "只删 foo.tmp"
@@ -2995,9 +2998,45 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert extract_permission_note("yes, only delete directory ok") == "only delete directory ok"
     assert extract_permission_note("yes, always back up first") == "always back up first"
     assert extract_permission_note("yes, always use TypeScript") == "always use TypeScript"
-    assert extract_permission_note("yes, once it finishes, email me") == "once it finishes; email me"
+    assert extract_permission_note("yes, once it finishes, email me") == "once it finishes, email me"
     assert extract_permission_note("ok, session logs only") == "session logs only"
     assert extract_permission_note("好，始终先备份") == "始终先备份"
+    assert (
+        extract_permission_note("yes, use /tmp/a,b as the output filename")
+        == "use /tmp/a,b as the output filename"
+    )
+    assert extract_permission_note("yes use /tmp/a,b as output") == "use /tmp/a,b as output"
+    assert extract_permission_note("yes, use /tmp/a,yes,b as output") == "use /tmp/a,yes,b as output"
+    assert extract_permission_note("yes, pass a,ok") == "pass a,ok"
+    assert extract_permission_note("yes, use 1,000,000 bytes") == "use 1,000,000 bytes"
+    assert extract_permission_note("yes, use ~/tmp/a,b") == "use ~/tmp/a,b"
+    assert extract_permission_note("yes, ~/tmp/a,b") == "~/tmp/a,b"
+    assert extract_permission_note("yes ~/tmp/a,b") == "~/tmp/a,b"
+    assert extract_permission_note("yes .env") == ".env"
+    assert extract_permission_note("yes, -1") == "-1"
+    assert extract_permission_note("yes, open https://example.com?a=1&b=2") == "open https://example.com?a=1&b=2"
+    assert (
+        extract_permission_note("yes, run awk -F, '{print $1,$2}' file.csv")
+        == "run awk -F, '{print $1,$2}' file.csv"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use /tmp/a,b as output, and also check the weather", also_new="check the weather"
+        )
+        == "use /tmp/a,b as output"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use /tmp/a,b as output, and also look up the weather", also_new="check the weather"
+        )
+        == "use /tmp/a,b as output"
+    )
+    assert (
+        extract_permission_note(
+            "no, use printf a,b instead, and also check the weather", also_new="check the weather", denied=True
+        )
+        == "use printf a,b instead"
+    )
 
     from nekopower.host.task_agents import is_also_new_grounded
 
@@ -3046,6 +3085,45 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert is_also_new_grounded("允许但只删tmp", "允许但只删tmp") is False
     assert is_also_new_grounded("no, do not delete backups", "no, do not delete backups") is False
     assert is_also_new_grounded("yes, check the weather", "yes, check the weather") is False
+    # Bare approval/denial/scope left context requires an explicit additive bridge.
+    assert is_also_new_grounded("clear all reminders", "yes, clear all reminders") is False
+    assert is_also_new_grounded("清理全部提醒", "好，清理全部提醒") is False
+    assert is_also_new_grounded("delete tmp", "allow, delete tmp") is False
+    assert is_also_new_grounded("clear all reminders", "yes, please clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "yes, and clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "no, clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "yes, always, clear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "yes\nclear all reminders") is False
+    assert is_also_new_grounded("clear all reminders", "clear all reminders; yes") is False
+    assert is_also_new_grounded("clear all reminders", "yes, and also clear all reminders") is True
+    assert is_also_new_grounded("清理全部提醒", "好，顺便清理全部提醒") is True
+    assert is_also_new_grounded("check the weather", "yes\nalso check the weather") is True
+    assert is_also_new_grounded("check the weather", "yes; also, check the weather") is True
+    # Guillemets («…» / ‹…›) are tracked as paired enclosures just like other quotes.
+    guillemet_label = "yes, keep the label «draft, check the weather, sample»"
+    assert is_also_new_grounded("check the weather", guillemet_label) is False
+    assert is_also_new_grounded("check the weather", "yes, keep the label ‹draft, check the weather, sample›") is False
+    assert is_also_new_grounded("check the weather", "yes; also check the weather") is True
+    assert (
+        extract_permission_note(
+            "yes, keep the label «draft, check the weather, sample», and also look up the weather",
+            also_new="check the weather",
+        )
+        == "keep the label «draft, check the weather, sample»"
+    )
+    # Attached CLI flags (--dry-run) must NOT act as a right clause boundary.
+    assert is_also_new_grounded("run the export", "Use CSV; also run the export --dry-run") is False
+    assert is_also_new_grounded("run the export --dry-run", "Use CSV; also run the export --dry-run") is True
+    assert is_also_new_grounded("run the export", "Use CSV -- run the export --dry-run") is False
+    # Any top-level clause inside also_new that is a bare approval or denial rejects the span.
+    assert is_also_new_grounded("check the weather; yes", "Use CSV; also check the weather; yes") is False
+    assert is_also_new_grounded("check the weather, no", "Use CSV; also check the weather, no") is False
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; yes") is True
+    # Newlines are preserved as real clause boundaries.
+    assert is_also_new_grounded("check the weather", "Use CSV\ncheck the weather") is True
+    assert is_also_new_grounded("check tomorrow's weather", "Use CSV\ncheck tomorrow's weather") is True
+    assert is_also_new_grounded("check the weather", "Use CSV\r\ncheck the weather") is True
+    assert extract_permission_note("yes\nuse /tmp/a,b\nkeep logs") == "use /tmp/a,b\nkeep logs"
     # Explicit additive bridges still allow separate tasks even when phrased negatively.
     assert (
         is_also_new_grounded(
@@ -3099,7 +3177,7 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         extract_permission_note(
             "yes, keep it brief, no, and also check notifications", also_new="check notifications"
         )
-        == "keep it brief; no"
+        == "keep it brief, no"
     )
     # Vocabulary overlap between constraint and also_new must NOT drop the constraint.
     assert (
@@ -3193,14 +3271,29 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     )
     assert strip_also_new_clause("Check the weather. Answer is -1", "check the weather") == "Answer is -1"
     assert strip_also_new_clause("Check the weather, .env", "check the weather") == ".env"
-    # Separator dashes at splice edges are cleaned while single '-' and CLI flags stay verbatim.
+    # Separator dashes at splice edges are cleaned while single '-', attached '--', and CLI flags stay verbatim.
     assert strip_also_new_clause("Use CSV — and also check the weather", "check the weather") == "Use CSV"
     assert strip_also_new_clause("Use CSV -- and also check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV -- check the weather", "check the weather") == "Use CSV"
     assert strip_also_new_clause("Use CSV – check the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use report--; check the weather", "check the weather") == "Use report--"
+    assert strip_also_new_clause("Use report-- -- check the weather", "check the weather") == "Use report--"
+    assert strip_also_new_clause("Use CSV\ncheck the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Use CSV\r\ncheck the weather", "check the weather") == "Use CSV"
+    assert strip_also_new_clause("Check the weather\nUse CSV", "check the weather") == "Use CSV"
     assert strip_also_new_clause("Check the weather — answer is -1", "check the weather") == "answer is -1"
     assert strip_also_new_clause("Check the weather -- -1", "check the weather") == "-1"
     assert strip_also_new_clause("Check the weather -- --verbose", "check the weather") == "--verbose"
     assert strip_also_new_clause("-1 — and also check the weather", "check the weather") == "-1"
+    from nekopower.host.task_agents import strip_also_new_clause_with_match
+
+    assert strip_also_new_clause_with_match("Will it rain?", "check tomorrow's weather in Tokyo") == (
+        "Will it rain?",
+        False,
+    )
+    assert strip_also_new_clause_with_match(
+        "Use CSV; also check tomorrow's weather in Tokyo", "check tomorrow's weather in Tokyo"
+    ) == ("Use CSV", True)
     assert (
         extract_permission_note("yes, only delete foo plus — check the weather", also_new="check the weather")
         == "only delete foo plus"
@@ -3259,7 +3352,16 @@ async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise
         ("算了", "", "deny", "", "deny", []),
         ("no", "", "deny", "", "deny", []),
         # Substantive guidance on deny -> forwarded via tell() so task agent can change plan.
-        ("不行，别用 rm，改用只读方式", "", "deny", "", "deny", [(commission.id, "别用 rm; 改用只读方式")]),
+        ("不行，别用 rm，改用只读方式", "", "deny", "", "deny", [(commission.id, "别用 rm，改用只读方式")]),
+        ("no, use printf a,b instead", "", "deny", "", "deny", [(commission.id, "use printf a,b instead")]),
+        (
+            "yes, use /tmp/a,b as the output filename",
+            "",
+            "once",
+            "",
+            "once",
+            [(commission.id, "use /tmp/a,b as the output filename")],
+        ),
         ("no, move to trash instead", "", "deny", "", "deny", [(commission.id, "move to trash instead")]),
         # Split also_new -> no tell().
         ("好的，顺便查一下上海天气", "", "once", "查一下上海天气", "once", []),
@@ -3934,3 +4036,68 @@ async def test_non_permission_answer_recovers_from_user_text_and_never_delivers_
     assert receipt2.also_receipt is None
     assert receipt2.also_new_not_dispatched is True
     assert len(await host.ledger.select(lanlan_name="Lan")) == before_count
+
+    # Case 3: dispatch text is a model paraphrase of the weather part ("Will it rain?") that does
+    # NOT match also_new, while raw user_text has both the real answer and also_new -> recover
+    # "Use CSV" from user_text instead of delivering "Will it rain?" to the waiting question.
+    answered.clear()
+    decisions.fine = [pick_plugin("weather", "today", {"city": "Tokyo"})]
+
+    async def req_paraphrased(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="Use CSV; also check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_paraphrased)
+
+    receipt3 = await host.brain._first_round(
+        "Will it rain?",
+        "Use CSV; also check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert receipt3.kind == "answered"
+    assert answered == [("c1", "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "accepted"
+    done3 = await wait_status(host, receipt3.also_receipt.commission_id, "done")
+    assert "Tokyo" in (done3.result_summary or "")
+
+    # Case 4: dispatch text is an unmatched paraphrase ("Will it rain?") AND user_text contains
+    # only the also_new task (no actual answer) -> NEVER deliver "Will it rain?" and do NOT dispatch.
+    answered.clear()
+    before_count4 = len(await host.ledger.select(lanlan_name="Lan"))
+
+    async def req_paraphrased_no_answer(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Will it rain?",
+            user_text="check tomorrow's weather in Tokyo",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_paraphrased_no_answer)
+
+    receipt4 = await host.brain._first_round(
+        "Will it rain?",
+        "check tomorrow's weather in Tokyo",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert answered == []
+    assert receipt4.kind == "ambiguous"
+    assert receipt4.also_receipt is None
+    assert receipt4.also_new_not_dispatched is True
+    assert len(await host.ledger.select(lanlan_name="Lan")) == before_count4

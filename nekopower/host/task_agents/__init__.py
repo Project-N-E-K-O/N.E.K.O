@@ -235,6 +235,7 @@ from .types import (  # noqa: F401
     extract_permission_note,
     is_also_new_grounded,
     strip_also_new_clause,
+    strip_also_new_clause_with_match,
     _LINE_ENDS,
     _said_in_one_line,
     _UsageCut,

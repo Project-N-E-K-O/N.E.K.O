@@ -907,15 +907,19 @@ class TaskBrain:
                 if is_permission:
                     answer_kwargs["also_new"] = also_new
                 else:
-                    from nekopower.host.task_agents.types import strip_also_new_clause
+                    from nekopower.host.task_agents.types import strip_also_new_clause_with_match
 
-                    stripped = strip_also_new_clause(text, also_new)
-                    if not stripped and request.user_text.strip():
-                        stripped = strip_also_new_clause(request.user_text.strip(), also_new)
-                    if not stripped:
-                        # Never fall back to delivering the ``also_new`` task text
-                        # as the answer to the waiting question when no actual
-                        # answer remains after stripping.
+                    stripped, matched = strip_also_new_clause_with_match(text, also_new)
+                    if (not matched or not stripped) and request.user_text.strip():
+                        user_stripped, user_matched = strip_also_new_clause_with_match(
+                            request.user_text.strip(), also_new
+                        )
+                        if user_matched:
+                            stripped, matched = user_stripped, True
+                    if not matched or not stripped:
+                        # Never deliver an unmatched dispatch paraphrase or the ``also_new``
+                        # task text as the answer to the waiting question when no actual
+                        # answer can be recovered.
                         return Receipt(
                             kind="ambiguous",
                             commissions=[target],

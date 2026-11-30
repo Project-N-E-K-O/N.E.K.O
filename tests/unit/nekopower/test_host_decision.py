@@ -2401,6 +2401,28 @@ async def test_non_permission_answer_carries_also_new():
         ("好的，帮我只删tmp目录", "好的，帮我只删tmp目录", "帮我只删tmp目录"),
         ("可以，但不要删备份", "可以，但不要删备份", "但不要删备份"),
         ("yes, do not delete backups", "yes, do not delete backups", "also do not delete backups"),
+        ("yes, clear all reminders", "yes, clear all reminders", "clear all reminders"),
+        ("好，清理全部提醒", "好，清理全部提醒", "清理全部提醒"),
+        ("allow, delete tmp", "allow, delete tmp", "delete tmp"),
+        ("yes, please clear all reminders", "yes, please clear all reminders", "clear all reminders"),
+        ("yes, and clear all reminders", "yes, and clear all reminders", "clear all reminders"),
+        ("yes\nclear all reminders", "yes\nclear all reminders", "clear all reminders"),
+        ("clear all reminders; yes", "clear all reminders; yes", "clear all reminders"),
+        (
+            "yes, keep the label «draft, check the weather, sample»",
+            "yes, keep the label «draft, check the weather, sample»",
+            "check the weather",
+        ),
+        (
+            "Use CSV; also run the export --dry-run",
+            "Use CSV; also run the export --dry-run",
+            "run the export",
+        ),
+        (
+            "Use CSV; also check the weather; yes",
+            "Use CSV; also check the weather; yes",
+            "check the weather; yes",
+        ),
         (
             "yes, keep the filename 'check the weather', and also look up the weather",
             "yes, keep the filename 'check the weather', and also look up the weather",
