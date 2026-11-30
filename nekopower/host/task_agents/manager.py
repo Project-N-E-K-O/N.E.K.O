@@ -1189,6 +1189,9 @@ class TaskAgentManager(
         it over to say what became of it.
         """
         self._candidates[commission.id] = tuple(str(item) for item in candidate_plugin_ids)
+        # How often everything was stopped before it is given a session, which waits for a
+        # good deal: should that fail after a stop, it is no start that failed after it.
+        stops_seen = self._starts_forgotten
         stops = self._idle_stops
         if commission.route != "task_agent":
             await self._ledger.update(commission.id, route="task_agent")
@@ -1242,7 +1245,10 @@ class TaskAgentManager(
                 logger.warning("giving commission %s a session failed: %s", commission.id, exc)
                 self._candidates.pop(commission.id, None)
                 self._excerpts.pop(commission.id, None)
-                await self._fail(commission.id, f"the task agent could not be started: {exc}", said="start", detail=str(exc))
+                await self._fail(
+                    commission.id, f"the task agent could not be started: {exc}", said="start", detail=str(exc),
+                    stops_seen=stops_seen,
+                )
                 if on_launch_result is not None:
                     try:
                         await asyncio.shield(on_launch_result(False, False))
@@ -4884,7 +4890,7 @@ class TaskAgentManager(
 
     async def _fail(
         self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
-        start_noted: bool | None = None,
+        start_noted: bool | None = None, stops_seen: int | None = None,
     ) -> None:
         """End a commission as failed for a reason of the host's own.
 
@@ -4919,8 +4925,10 @@ class TaskAgentManager(
         from nekopower.runtime.model import model_failure_kind
 
         # (Before the ledger is read: everything may be stopped while that is awaited, and a
-        # start that failed before the stop is not noted after it.)
-        stops_seen = self._starts_forgotten
+        # start that failed before the stop is not noted after it. From whoever calls where
+        # it waited for something before this, with no place taken to tell by: ``submit``.)
+        if stops_seen is None:
+            stops_seen = self._starts_forgotten
         commission = await self._ledger.get(commission_id)
         again = False
         if said == "start" and commission is not None and commission.session_id:

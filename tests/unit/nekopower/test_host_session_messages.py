@@ -1059,6 +1059,42 @@ async def test_a_start_under_way_when_everything_was_stopped_is_not_noted_when_i
     assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] in shown
 
 
+@pytest.mark.parametrize("stopped_meanwhile", [True, False])
+async def test_a_session_that_cannot_be_given_after_everything_was_stopped_leaves_no_pause_behind(
+    hosts, tmp_path, monkeypatch, stopped_meanwhile
+):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [False])
+    agents = host.task_agents
+    give, tried = agents._give_session, []
+
+    async def not_given(commission: Any) -> Any:
+        if commission.source != "session":
+            return await give(commission)
+        # No place is taken for it yet. As where what it waits for here (a look at who writes in
+        # its directory, say) fails once a stop of everything has gone through meanwhile. (Once;
+        # and only the pauses go here, not the note, which a stop drops too.)
+        if stopped_meanwhile and not tried:
+            agents.forget_failed_starts()
+        tried.append(commission.id)
+        raise RuntimeError("the directory could not be looked at")
+
+    agents._give_session = not_given
+    await _dispatch(host, "deploy the site")
+
+    async def one_noted() -> bool:
+        return agents._starts_failed.get(built.session_id, (0, 0.0))[0] == 1
+
+    await wait_until(one_noted, what="a start that failed being noted")
+    await _let_go(host)
+    await _looked_at_again(host)
+    # Stopped meanwhile, the first is a start of before the stop and is not noted: the note, still
+    # there in this test, is filed for once more at once, and that one is the first in a row.
+    # Otherwise the first is noted, and nothing more is filed within the pause.
+    assert len(tried) == (2 if stopped_meanwhile else 1)
+    assert agents._starts_failed[built.session_id][0] == 1
+
+
 async def test_a_failure_written_while_everything_is_stopped_leaves_no_pause_behind(hosts, tmp_path, monkeypatch):
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
     host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [False])
