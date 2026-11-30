@@ -15,7 +15,7 @@
  */
 (function (global) {
   'use strict';
-  if (global.nekoGalStage || !document.getElementById('live2d-container')) return;
+  if (global.nekoGalStage || !document.getElementById('live2d-container') || /\/chat(\?|$)/.test(global.location.pathname)) return;
 
   function safe(fn, d) { try { var r = fn(); return r === undefined ? d : r; } catch (e) { return d; } }
   function M() { return global.DemoVNMotion; }
@@ -28,6 +28,7 @@
   // 立绘做不到的全身 / 互动动作：不硬演（插图会画）
   var BODY_ONLY = /牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去|向)|蹲(下|在)|坐(下|在)|躺|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|推到|塞进|戴上|围上|擦(干|了擦)/;
 
+  var SHOT = 'FS';
   function emotionOf(text) { return safe(function () { return D().inferEmotion(text); }, null) || 'neutral'; }
 
   function begin() {
@@ -47,8 +48,9 @@
       return ST().pickEntrance({ mood: S.env && S.env.mood, emotion: emo, side: 'right', prev: S.entrances });
     }, null);
     S.entrances = S.entrances.concat(est ? [est] : []).slice(-3);
-    if (est) safe(function () { ST().enter(est, { shot: 'MS' }); });
-    else safe(function () { M().enter({ from: 'right', shot: 'MS', duration: 900 }); });
+    // 桌面是整块屏幕：用全身景别（FS），中景（MS）在 2K 屏上已经是半身特写
+    if (est) safe(function () { ST().enter(est, { shot: SHOT }); });
+    else safe(function () { M().enter({ from: 'right', shot: SHOT, duration: 900 }); });
   }
   function scene(sc) {
     // 换场：她退场；环境（滤镜 / 天气粒子）按原来小剧场的 sceneEnv 判断

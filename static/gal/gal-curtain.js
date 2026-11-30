@@ -52,7 +52,8 @@
       'body.neko-gal-curtain-on #neko-gal-curtain-x{display:flex;}',
       // 演出期间：她旁边的浮动按钮、锁、返回按钮都收起来，点不到（她本人照样能拖、能点）
       'body.neko-gal-curtain-on [id$="-floating-buttons"],body.neko-gal-curtain-on [id$="-lock-icon"],',
-      'body.neko-gal-curtain-on [id$="-return-button-container"]{display:none!important;visibility:hidden!important;pointer-events:none!important;}',
+      'body.neko-gal-curtain-on [id$="-return-button-container"],body.neko-gal-curtain-on #agent-task-hud,',
+      'body.neko-gal-curtain-on #status-toast{display:none!important;visibility:hidden!important;pointer-events:none!important;}',
       // 整幅插图时她退到幕后（插图本身画的就是她），特写时她留着
       'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}'
     ].join('');
@@ -73,6 +74,79 @@
   function stageEv(kind, detail) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage', { detail: Object.assign({ kind: kind }, detail || {}) })); } catch (e) { } }
   // 桌面版：对话框是另一个窗口，压在幕布下面会被盖住——开演时把它提到最前
   function chatToFront() { try { var c = global.nekoChatWindow; if (c && c.bringToFront) { c.show && c.show(); c.bringToFront(); } } catch (e) { } }
+  var holeChan = null;
+  try { holeChan = new BroadcastChannel('neko-gal-curtain-hole'); } catch (e) { holeChan = null; }
+  function chatScreenRect() {
+    // 对话框真正可见的部分：历史气泡 + 输入条 + 选项（比整个窗口小得多）
+    var sel = '.compact-chat-surface-frame,.compact-export-history-bubble,[class*="suggest"],[class*="theater-header"],[class*="theater-bar"],button';
+    // 每个看得见的部分一个洞（顶上的「结束演绎」和下面的对话框分开挖，不留一整条竖缝）
+    var pad = 14, rects = [];
+    document.querySelectorAll('#react-chat-window-root ' + sel.split(',').join(',#react-chat-window-root ')).forEach(function (e) {
+      var r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+      if (r.width < 8 || r.height < 8 || cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) return;
+      var q = { x: r.left - pad, y: r.top - pad, x2: r.right + pad, y2: r.bottom + pad };
+      // 和已有的洞挨着 / 重叠就并成一个
+      for (var i = 0; i < rects.length; i++) {
+        var o = rects[i];
+        if (q.x <= o.x2 + 20 && q.x2 >= o.x - 20 && q.y <= o.y2 + 20 && q.y2 >= o.y - 20) {
+          o.x = Math.min(o.x, q.x); o.y = Math.min(o.y, q.y); o.x2 = Math.max(o.x2, q.x2); o.y2 = Math.max(o.y2, q.y2); return;
+        }
+      }
+      rects.push(q);
+    });
+    if (!rects.length) return null;
+    return rects.map(function (o) { return { x: global.screenX + o.x, y: global.screenY + o.y, w: o.x2 - o.x, h: o.y2 - o.y }; });
+  }
+  function sendHole() { if (holeChan && S.active) { try { holeChan.postMessage({ rect: chatScreenRect() }); } catch (e) { } } }
+  var hole = null;
+  function applyHole() {
+    if (!root) return;
+    if (!hole || !S.active) { root.style.clipPath = ''; root.style.webkitClipPath = ''; return; }
+    var W = global.innerWidth, H = global.innerHeight;
+    // 外框 + 每个洞（evenodd：洞里的部分不画）
+    var p = 'path(evenodd, "M0 0 L' + W + ' 0 L' + W + ' ' + H + ' L0 ' + H + ' Z ';
+    (Array.isArray(hole) ? hole : [hole]).forEach(function (h) {
+      var x = h.x - global.screenX, y = h.y - global.screenY, x2 = x + h.w, y2 = y + h.h;
+      p += 'M' + x + ' ' + y + ' L' + x2 + ' ' + y + ' L' + x2 + ' ' + y2 + ' L' + x + ' ' + y2 + ' Z ';
+    });
+    p += '")';
+    root.style.clipPath = p; root.style.webkitClipPath = p;
+  }
+  function curPicture() {
+    if (cgEl && cgEl.classList.contains('show')) return cgEl.style.backgroundImage;
+    var b = (bgA && bgA.classList.contains('show')) ? bgA : bgB;
+    return b && b.classList.contains('show') ? b.style.backgroundImage : '';
+  }
+  if (holeChan) holeChan.onmessage = function (ev) {
+    var d = ev.data || {};
+    if (HOST && 'rect' in d) {
+      hole = d.rect || null; applyHole();
+      try { holeChan.postMessage({ paint: S.active ? curPicture() : '', at: { x: global.screenX, y: global.screenY, w: global.innerWidth, h: global.innerHeight } }); } catch (e) { }
+    } else if (!HOST && 'paint' in d) paintUnder(d);
+  };
+  // 对话框窗口：洞里透出来的是桌面——在对话框底下垫同一块画面，看起来就是幕布接着铺过来
+  // 一整块和桌宠窗口一样大、一样位置的底图（同样 cover 裁切），只露出对话框那几块——和幕布严丝合缝
+  var under = null;
+  function paintUnder(d) {
+    if (!S.active || !d.paint || !d.at) { if (under) { under.remove(); under = null; } return; }
+    if (!under) {
+      under = document.createElement('div');
+      under.id = 'neko-gal-curtain-under';
+      document.body.insertBefore(under, document.body.firstChild);
+    }
+    var x = d.at.x - global.screenX, y = d.at.y - global.screenY, W = d.at.w, H = d.at.h;
+    under.style.cssText = 'position:fixed;pointer-events:none;z-index:-1;left:' + x + 'px;top:' + y + 'px;width:' + W + 'px;height:' + H + 'px;' +
+      'background:' + d.paint + ' center/cover no-repeat #0b0d14;';
+    var rects = chatScreenRect() || [];
+    // 多个矩形：用 path 拼（polygon 只能一条连续折线）
+    var p = 'path(evenodd, "';
+    rects.forEach(function (r) {
+      var a = r.x - d.at.x, b = r.y - d.at.y, a2 = a + r.w, b2 = b + r.h;
+      p += 'M' + a + ' ' + b + ' L' + a2 + ' ' + b + ' L' + a2 + ' ' + b2 + ' L' + a + ' ' + b2 + ' Z ';
+    });
+    p += '")';
+    under.style.clipPath = rects.length ? p : 'inset(100%)';
+  }
 
   function preload(url) {
     return new Promise(function (res) { var i = new Image(); i.onload = function () { res(true); }; i.onerror = function () { res(false); }; i.src = url; });
@@ -329,13 +403,26 @@
   global.addEventListener('neko:theater-stage', function (ev) { onStage((ev && ev.detail) || {}); });
   try { var bc = new BroadcastChannel('neko-gal-curtain'); bc.onmessage = function (ev) { onStage((ev && ev.data) || {}); }; } catch (e) { }
   // 幕布只在有她的那个窗口（桌宠 / 网页首页）铺；独立聊天窗口里只负责「隐藏旁白」的判断
-  var HOST = !!document.getElementById('live2d-container');
+  // 有她的窗口才铺幕布：桌面版的独立聊天窗口（body.electron-chat-window）页面里也有 live2d-container，要排除
+  var HOST = !!document.getElementById('live2d-container') && !(document.body && document.body.classList.contains('electron-chat-window'))
+             && !/\/chat(\?|$)/.test(global.location.pathname);
 
   function handle(d) {
     if (!HOST) {
-      // 对话框窗口：开演时把自己提到幕布前面
-      if (d.kind === 'snapshot' || d.kind === 'performance') { if (!S.active && enabled()) chatToFront(); S.active = enabled(); }
-      else if (d.kind === 'end') S.active = false;
+      // 对话框窗口：演出期间保持在幕布前面（点到桌宠窗口时外壳会把它提上去，所以每隔几秒、每句台词都再提一次）
+      if (d.kind === 'snapshot' || d.kind === 'performance' || d.kind === 'line') {
+        S.active = enabled();
+        if (S.active) {
+          chatToFront();
+          sendHole();
+          if (!S.raiseTimer) S.raiseTimer = setInterval(function () { if (S.active) sendHole(); }, 700);
+        }
+      } else if (d.kind === 'end') {
+        S.active = false;
+        if (S.raiseTimer) { clearInterval(S.raiseTimer); S.raiseTimer = 0; }
+        if (holeChan) { try { holeChan.postMessage({ rect: null }); } catch (e) { } }
+        if (under) { under.remove(); under = null; }
+      }
       return;
     }
     try {
