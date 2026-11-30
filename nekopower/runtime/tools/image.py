@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from nekopower.runtime.loop.messages import ImageContent, TextContent
-from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
+from nekopower.runtime.loop.tools import AgentTool, AgentToolResult, is_stream_pre_dispatch
 from nekopower.runtime.tools import textio
 from nekopower.runtime.tools.base import ToolCallInfo, ToolContext, ToolError, define_tool
 
@@ -215,20 +215,30 @@ def build_image_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         path = ctx.resolve(raw)
         image = await asyncio.to_thread(load_image, path)
         digest = hashlib.sha256(image.data).hexdigest()
-        seen_count = ctx.file_state.record_image_read(path, digest)
-        repeated_note = (
-            f"(Note: this unchanged image has been read {seen_count} times in this session; "
-            "avoid re-reading it in a loop unless earlier context was compacted.)"
-            if seen_count >= 3
-            else None
-        )
-        return AgentToolResult(
-            content=[
-                TextContent(text=format_image_output(str(path), image, repeated_note=repeated_note)),
-                ImageContent(
-                    data=base64.b64encode(image.data).decode("ascii"), mime_type=image.media_type
-                ),
-            ]
-        )
+        encoded_data = base64.b64encode(image.data).decode("ascii")
 
-    return [define_tool(schemas["read_image"], read_image, parallel=True)]
+        def _render_result(seen_count: int) -> AgentToolResult:
+            repeated_note = (
+                f"(Note: this unchanged image has been read {seen_count} times in this session; "
+                "avoid re-reading it in a loop unless earlier context was compacted.)"
+                if seen_count >= 3
+                else None
+            )
+            return AgentToolResult(
+                content=[
+                    TextContent(text=format_image_output(str(path), image, repeated_note=repeated_note)),
+                    ImageContent(data=encoded_data, mime_type=image.media_type),
+                ]
+            )
+
+        if is_stream_pre_dispatch():
+            def _commit_image_read() -> AgentToolResult:
+                seen_count = ctx.file_state.record_image_read(path, digest)
+                return _render_result(seen_count)
+
+            return AgentToolResult().set_pre_dispatch_commit(_commit_image_read)
+
+        seen_count = ctx.file_state.record_image_read(path, digest)
+        return _render_result(seen_count)
+
+    return [define_tool(schemas["read_image"], read_image, parallel=True, stream_pre_dispatch=True)]

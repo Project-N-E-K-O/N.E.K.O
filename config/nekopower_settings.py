@@ -21,6 +21,14 @@ budgets bound text that reaches a model; they are applied with
 
 import os
 
+from config.native_runtime import (
+    INTERNAL_SENSITIVE_ENV_NAMES,
+    INTERNAL_SENSITIVE_ENV_PREFIXES,
+    INTERNAL_SENSITIVE_ENV_TOKENS,
+    PROTECTED_USER_ENV_NAMES,
+    PROTECTED_USER_ENV_PREFIXES,
+)
+
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
@@ -863,6 +871,7 @@ TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
     "subagent", "capability_call", "note_lesson",
     "message_session", "schedule_wake", "ask_session", "staff",
+    "task_create", "task_update",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at
@@ -1512,6 +1521,53 @@ JOB_EMPTY_POLL_REMIND_THRESHOLD = 3
 """Consecutive empty ``job_output`` polls on an active job before appending an
 anti-spin reminder."""
 
+# ---------------------------------------------------------------------------
+# Subprocess hardening (``nekopower/runtime/tools/procs.py``)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_ENV_SCRUB_EXACT_NAMES: frozenset[str] = INTERNAL_SENSITIVE_ENV_NAMES
+"""Exact environment variable names scrubbed before launching task-agent
+subprocesses (``pwsh``, ``bash``, ``monitor``, and ``dsh``). Covers internal
+N.E.K.O. control tokens, access keys, dev secrets, and host control tokens such
+as ``ANTIGRAVITY_CSRF_TOKEN``."""
+
+TASK_AGENT_ENV_SCRUB_PREFIXES: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_PREFIXES
+"""Internal namespace prefixes (case-insensitive) whose variables are scrubbed
+when their remaining name contains a sensitive segment from
+``TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS``. Ordinary user developer variables
+outside these prefixes (such as ``OPENAI_API_KEY``) are preserved by default."""
+
+TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_TOKENS
+"""Underscore-delimited segments (and unambiguous compound suffixes) that mark
+an internal variable matching ``TASK_AGENT_ENV_SCRUB_PREFIXES`` as sensitive."""
+
+TASK_AGENT_ENV_PROTECTED_NAMES: frozenset[str] = PROTECTED_USER_ENV_NAMES
+"""User runtime and toolchain variables that are never stripped from task-agent
+subprocesses (paths, home/profile dirs, temp dirs, proxies, ``VIRTUAL_ENV``),
+even if listed in custom or extra scrub rules."""
+
+TASK_AGENT_ENV_PROTECTED_PREFIXES: tuple[str, ...] = PROTECTED_USER_ENV_PREFIXES
+"""User toolchain variable prefixes (such as ``CONDA_``) that are never
+stripped from task-agent subprocesses."""
+
+TASK_AGENT_ENV_SCRUB_EXTRA_NAMES: frozenset[str] = frozenset(
+    name.strip().upper()
+    for name in os.getenv("NEKO_TASK_AGENT_ENV_SCRUB_EXTRA", "").split(",")
+    if name.strip()
+)
+"""Optional extra environment variable names to scrub in addition to the
+built-in internal rules (configurable via comma-separated
+``NEKO_TASK_AGENT_ENV_SCRUB_EXTRA`` or direct override). Empty by default so
+ordinary user developer keys (such as ``OPENAI_API_KEY``) stay available unless
+explicitly opted in."""
+
+TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES: int = 256
+"""Optional generous Win32 Job Object active-process limit applied per
+task-agent shell or monitor command tree via ``JOB_OBJECT_LIMIT_ACTIVE_PROCESS``
+to contain accidental fork bombs without OS sandboxing. Set to ``0`` to
+disable. The job object is never marked ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``
+so programs intentionally launched by the command outlive the shell."""
+
 REST_LOOK_RETRY_DELAYS: tuple[float, ...] = (0.2, 1.0)
 """The pauses before the ledger is asked again, after it could not be read,
 for what the end of a run means: how its commission stands, whether task
@@ -2101,10 +2157,25 @@ TASK_AGENT_TODO_NUDGE_TURNS = 10
 """Model turns without updating or being nudged about open todo items before a
 gentle reminder is injected."""
 
+TASK_DAG_MAX_TASKS = 200
+"""Maximum number of tasks kept on one persistent task DAG board."""
+
+TASK_DAG_CONTEXT_MAX_TOKENS = 600
+"""Maximum token budget for re-anchoring open DAG tasks in runtime context or
+after context compaction."""
+
 TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO = 0.80
 """When resuming a session on a smaller-window model whose context exceeds this
 fraction of the new window, attempt one pre-compaction with the previous model
 first so the smaller window does not choke on the existing transcript."""
+
+TASK_AGENT_FALLBACK_MODEL_SLOT = ""
+"""Opt-in fallback model slot id or main-app model tier (for example
+``"slot_..."``, ``"agent_advanced"``, ``"agent_small"``, or ``"memory"``) used
+as a single-hop availability fallback after primary pre-output retries exhaust
+on non-billing/non-quota HTTP 429, 529, or 500/502/503/504. Empty (default)
+keeps automatic fallback disabled; can also be enabled via
+``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``."""
 
 MODEL_IMAGE_REFUSAL_REMEMBERED_SECONDS = 7 * 24 * 3600
 """How long "this model takes no pictures", learned from a provider's refusal,

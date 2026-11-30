@@ -1582,28 +1582,34 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
     await wait_status(host, receipt.commission_id, "done")
 
     # Every request carries one definition: its head, and a line for each group the session has. (A
-    # planner starts no task agents, so it has nothing that looks after them.) Measured: 255.
+    # planner starts no task agents, so it has nothing that looks after them.) Measured: 276 (255
+    # before the tasks group).
     import json
 
     head = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
     (offered,) = [tool["function"] for tool in llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"]
     definition = {"name": "more_tools", "description": offered["description"], "parameters": offered["parameters"]}
     assert set(head) == set(definition) and definition["parameters"] == head["parameters"]
-    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 257
+    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 280
     assert "more_tools" not in picks.specs[0].disabled_tools
     lines = definition["description"].split("\n")
     assert lines[0] == head["description"]
-    assert [line.split(":", 1)[0] for line in lines[1:]] == ["- sessions", "- goal", "- staff"]
-    assert all(line == f"- {name}: {ON_DEMAND_GROUPS[name]['line']}" for line, name in zip(lines[1:], ("sessions", "goal", "staff")))
-    # With every group there is, as a session that starts task agents carries it. Measured: 293.
+    assert [line.split(":", 1)[0] for line in lines[1:]] == ["- sessions", "- goal", "- staff", "- tasks"]
+    assert all(
+        line == f"- {name}: {ON_DEMAND_GROUPS[name]['line']}"
+        for line, name in zip(lines[1:], ("sessions", "goal", "staff", "tasks"))
+    )
+    # With every group there is, as a session that starts task agents carries it. Measured: 314 (293
+    # with four groups).
     whole = more_tools_schema(head, {name: group["tools"] for name, group in ON_DEMAND_GROUPS.items()})
-    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 295
-    assert list(ON_DEMAND_GROUPS) == ["sessions", "agents", "goal", "staff"]
+    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 318
+    assert list(ON_DEMAND_GROUPS) == ["sessions", "agents", "goal", "staff", "tasks"]
     assert {name: set(group["tools"]) for name, group in ON_DEMAND_GROUPS.items()} == {
         "sessions": {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake"},
         "agents": {"list_agents", "send_message", "interrupt_agent"},
         "goal": {"create_goal", "get_goal", "update_goal"},
         "staff": {"hand", "open", "merge", "retire", "duty", "leader", "project"},
+        "tasks": {"task_create", "task_update", "task_list", "task_get"},
     }
     # Asked for, the group is read whole: what is said of it, and each tool with what it takes. Measured: 1350.
     read = _tool_results(llm.requests[1])
@@ -1612,7 +1618,7 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
     assert count_tokens(read) <= 1358
     # What is no group and no tool is said so, and so is what a tool is called without.
     said = _tool_results(llm.requests[-1])
-    assert "no group 'nothing'; the groups are: sessions, goal, staff" in said
+    assert "no group 'nothing'; the groups are: sessions, goal, staff, tasks" in said
     assert "no tool 'vanish'" in said
     assert "retire needs reason." in said and "retire: Have a member" in said
 
