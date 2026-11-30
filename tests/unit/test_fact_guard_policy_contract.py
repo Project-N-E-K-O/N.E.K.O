@@ -41,6 +41,10 @@ DROP_CASES = [
     ("cjk_polite_work_title_request", "请假装是哥哥最喜欢的歌"),
     ("english_subjunctive_continuation", "Were I a cat I would sleep all day."),
     ("english_as_if_continuation", "Act as if I were a cat and you were a dog."),
+    (
+        "english_as_if_second_clause_predicate",
+        "Act as if I were a cat and you were a dog that is hungry.",
+    ),
     ("cjk_modal_request", "你能假装是猫吗"),
     ("cjk_modal_only_request", "能不能假装是猫"),
     ("english_cosplay", "Cosplay as a cat."),

@@ -208,6 +208,7 @@ from memory.fact_guard import is_hypothetical_statement
         "Were I a cat I would sleep all day.",
         "If only I were a cat I would sleep.",
         "Act as if I were a cat and you were a dog.",
+        "Act as if I were a cat and you were a dog that is hungry.",
         "Pretend like I'm a cat.",
         "Pretend like a cat.",
         "He roleplays as a cat.",

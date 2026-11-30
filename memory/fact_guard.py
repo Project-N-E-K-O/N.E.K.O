@@ -382,7 +382,8 @@ _ENGLISH_ACT_CONTRAST_KEEP_RE = re.compile(
 _ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
     rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
-    rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s+and\s+[^.,;:!?]{{1,60}}?\s+"
+    rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s+and\s+"
+    rf"[A-Za-z][A-Za-z0-9_'-]*ing\b[^.,;:!?]{{0,60}}?\s+"
     rf"(?:is|makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|"
     rf"appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|"
     rf"turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
