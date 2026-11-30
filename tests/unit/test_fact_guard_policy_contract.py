@@ -51,6 +51,11 @@ DROP_CASES = [
     ),
     ("cjk_modal_request", "你能假装是猫吗"),
     ("cjk_modal_only_request", "能不能假装是猫"),
+    ("cjk_modal_habit_question", "能扮演公主是小明的特点吗"),
+    (
+        "english_as_if_contrast_question",
+        "Acting as if I were a cat, not a dog, can help Alex relax?",
+    ),
     ("english_cosplay", "Cosplay as a cat."),
     ("english_pronoun_copula", "Pretend you are a cat."),
     ("other_locale_conditional", "もし私が猫なら、ずっと眠る。"),
@@ -65,6 +70,7 @@ KEEP_CASES = [
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
     ("cjk_polite_activity_assertion", "幫忙扮演公主是小明最喜歡的活動"),
+    ("cjk_modal_habit_assertion", "能扮演公主是小明的特点"),
     (
         "english_as_if_activity_assertion",
         "Acting as if I were a cat and meowing is fun.",
@@ -84,6 +90,10 @@ KEEP_CASES = [
     (
         "english_as_if_contrast_assertion",
         "Acting as if I were a cat, not a dog, is fun.",
+    ),
+    (
+        "english_as_if_modal_contrast_assertion",
+        "Acting as if I were a cat, not a dog, can help Alex relax.",
     ),
     ("english_complete_assertion", "Pretend I am a cat is fun."),
     ("english_as_if_assertion", "Act as if I were a cat is fun."),

@@ -191,6 +191,7 @@ _CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
     rf"(?:是|成|为|為|做|当|當)?[^，。；;！？]{{0,20}}?是[^，。；;！？]{{0,16}}?"
     r"(?:习惯|習慣|日常|爱好|愛好|兴趣|興趣|癖好|毛病|特点|特點|风格|風格)"
+    r"(?=$|[，。；;！？])"
 )
 # Reject only the quoted first/second-person form, plus 若有一天-style
 # counterfactuals.
@@ -397,7 +398,8 @@ _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
     rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"\s*,\s*(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
     rf"sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|"
-    rf"stays|stayed|turns|turned|helps|helped|means|meant)"
+    rf"stays|stayed|turns|turned|helps|helped|means|meant|"
+    rf"can|could|may|might|must|should|would|will)"
     rf"\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
@@ -440,7 +442,9 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_POLITE_ROLEPLAY_RE.match(candidate):
         if candidate.startswith(("请", "請")):
             return True
-        if not _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
+        if not _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate) and not (
+            _CJK_ROLEPLAY_HABIT_KEEP_RE.match(candidate)
+        ):
             return True
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
