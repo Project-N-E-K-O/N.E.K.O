@@ -246,13 +246,14 @@ async def remove_plugin_project(project_id: str):
     # kept; a commission that names it brings it back), through the console's own route.
     from plugin.server.infrastructure import authoring_project_store as store
 
-    removed = next((item for item in await asyncio.to_thread(store.list_records) if item.project_id == project_id), None)
+    # Read as every other route here reads (``_call``): a store that cannot be read answers with its code.
+    removed = next((item for item in await _call(asyncio.to_thread(store.list_records)) if item.project_id == project_id), None)
     owner = _familiar_owner(removed)
     await _call(service.remove_project(project_id))
     if owner is None:
         return RemoveResponse()
     # What is left once it is gone, read again: another removal may have come in meanwhile.
-    left = await asyncio.to_thread(store.list_records)
+    left = await _call(asyncio.to_thread(store.list_records))
     if any((other := _familiar_owner(item)) is not None and _same_familiar(other, owner) for item in left):
         return RemoveResponse(familiar_project=owner, familiar_project_kept="other_plugins")
     from plugin.server.routes.console_proxy import archive_familiar_project

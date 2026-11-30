@@ -111,7 +111,7 @@ class FakeWorkbench:
         self.calls.append(("stop", plugin_id))
         return {}
 
-    async def dependencies(self, plugin_id: str) -> dict[str, Any]:
+    async def dependencies(self, plugin_id: str, **_: Any) -> dict[str, Any]:
         return {"plugin_id": plugin_id, "state": None, "pending": plugin_id in self.pending}
 
     async def install_dependencies(self, plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
@@ -331,7 +331,7 @@ async def test_a_plan_not_ready_within_the_wait_says_to_call_again(setup):
     setup.bench.pending.add("weather_now")
     setup.bench.plan_state = "planning"
 
-    async def planning(plugin_id: str) -> dict[str, Any]:
+    async def planning(plugin_id: str, **_: Any) -> dict[str, Any]:
         return {"plugin_id": plugin_id, "state": "planning", "pending": True}
 
     setup.bench.dependencies = planning  # type: ignore[method-assign]
@@ -716,3 +716,64 @@ async def test_a_switch_whose_reload_fails_says_the_plugin_was_stopped_and_one_t
 
     setup.bench.set_in_development = reloads  # type: ignore[method-assign]
     assert await _do(setup, "plugin_dev_mode", plugin_id="weather_now", on=True) == "Development mode of weather_now is on."
+
+
+async def test_a_try_is_not_sent_once_the_approval_it_rests_on_is_over_and_another_call_s_answer_is_left_for_it(setup, monkeypatch):
+    from nekopower.host import plugin_runs
+
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    wanted: list[bool] = []
+
+    async def run(ledger: Any, runner: Any, **kwargs: Any) -> Any:
+        wanted.append(kwargs["still_wanted"]())
+        return types.SimpleNamespace(success=True, data={})
+
+    monkeypatch.setattr(plugin_runs, "audited_run_entry", run)
+    monkeypatch.setattr(plugin_runs, "describe_result", lambda entry, outcome, lang=None: "ran")
+
+    async def plugins() -> list[dict[str, Any]]:
+        return [{"id": "weather_now", "entries": [{"id": "today"}, {"id": "tomorrow"}]}]
+
+    setup.desk._registry, setup.desk._runner = types.SimpleNamespace(plugins=plugins), object()
+    assert await setup.store.set_mode("plugin_entry", "always_ask")
+    commission = _commission()
+    one = {"plugin_id": "weather_now", "entry": "today"}
+    two = {"plugin_id": "weather_now", "entry": "tomorrow"}
+    # dsh: both asked ahead, then carried out in turn.
+    for arguments in (one, two):
+        await setup.desk.carry_out(commission, "plugin_try", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    await setup.desk.carry_out(commission, "plugin_try", one, project="Weather", workdir=str(setup.mine))
+    await setup.desk.carry_out(commission, "plugin_try", two, project="Weather", workdir=str(setup.mine))
+    # The second used the answer given for it: nothing asked again; each was still wanted.
+    assert len(setup.asker.asked) == 2 and wanted == [True, True]
+    # An approval that is over: the run request is not wanted.
+    gate = setup.gate
+    monkeypatch.setattr(gate, "grant_active", lambda grant_id: False)
+    await setup.desk.carry_out(commission, "plugin_try", one, project="Weather", workdir=str(setup.mine))
+    assert wanted[-1] is False
+
+
+async def test_the_wait_for_packages_counts_the_time_the_requests_take(setup, monkeypatch):
+    import asyncio
+
+    from nekopower.host import plugin_dev
+
+    monkeypatch.setattr(plugin_dev, "DEPENDENCY_WAIT_SECONDS", 1.5)
+    monkeypatch.setattr(plugin_dev, "DEPENDENCY_POLL_SECONDS", 0.1)
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    setup.bench.plan_state = "planning"
+    asked: list[float] = []
+
+    async def slow(plugin_id: str, **kwargs: Any) -> dict[str, Any]:
+        asked.append(kwargs.get("timeout", 0.0))
+        await asyncio.sleep(0.5)  # each request takes a while; the sleeps between are nothing
+        return {"plugin_id": plugin_id, "state": "planning", "pending": True}
+
+    setup.bench.dependencies = slow  # type: ignore[method-assign]
+    started = asyncio.get_running_loop().time()
+    said = await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert "call plugin_run again" in said
+    # Stopped by the time it took, not by the count of sleeps (which alone would be 15 requests).
+    assert asyncio.get_running_loop().time() - started < 2.5 and len(asked) <= 3
+    assert all(timeout <= 1.5 for timeout in asked)

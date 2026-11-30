@@ -189,8 +189,8 @@ class Workbench:
     async def stop(self, plugin_id: str) -> Any:
         return await self._request("POST", f"/plugin/{plugin_id}/stop")
 
-    async def dependencies(self, plugin_id: str) -> dict[str, Any]:
-        answer = await self._request("GET", f"/plugin/{plugin_id}/python-dependencies")
+    async def dependencies(self, plugin_id: str, *, timeout: float = _TIMEOUT_SECONDS) -> dict[str, Any]:
+        answer = await self._request("GET", f"/plugin/{plugin_id}/python-dependencies", timeout=min(timeout, _TIMEOUT_SECONDS))
         return answer if isinstance(answer, dict) else {}
 
     async def install_dependencies(self, plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
@@ -352,19 +352,17 @@ class PluginDesk:
                 self._renew(commission.id)
             return ""
         # What was answered ahead and still holds as this call begins holds for the whole call
-        # (it may plan the packages again before it installs them); the call uses it up.
+        # (it may plan the packages again before it installs them). What the call uses is taken
+        # (``_ruled``); what it did not use is left for the call it was asked for, as it was.
         now = self._now()
-        held = [item for item in self._rulings.get(commission.id, []) if item.until > now]
-        for item in held:
+        held = [(item, item.until) for item in self._rulings.get(commission.id, []) if item.until > now]
+        for item, _until in held:
             item.until = float("inf")
         try:
             return await self._carry_out(commission, tool, arguments, project=project, workdir=workdir, own_workdir=own_workdir)
         finally:
-            kept = [item for item in self._rulings.get(commission.id, []) if not any(item is mine for mine in held)]
-            if kept:
-                self._rulings[commission.id] = kept
-            else:
-                self._rulings.pop(commission.id, None)
+            for item, until in held:
+                item.until = until
 
     async def _ask_ahead(self, commission: Any, tool: str, arguments: dict[str, Any], project: str) -> None:
         """Ask now what the call of ``tool`` would ask the user, and keep the answers for it (dsh)."""
@@ -665,12 +663,21 @@ class PluginDesk:
         )
 
     async def _wait_dependencies(self, plugin_id: str, answer: dict[str, Any], states: tuple[str, ...]) -> dict[str, Any]:
-        """Follow the plugin server's install task until it is in one of ``states``, or the wait is over."""
-        waited = 0.0
-        while answer.get("state") not in states and answer.get("pending") is not False and waited < DEPENDENCY_WAIT_SECONDS:
+        """Follow the plugin server's install task until it is in one of ``states``, or the wait is over.
+
+        The wait counts the time the requests take as well (``DEPENDENCY_WAIT_SECONDS`` in all), and
+        each request is given no more than what is left of it.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + DEPENDENCY_WAIT_SECONDS
+        slept = 0.0
+        while answer.get("state") not in states and answer.get("pending") is not False:
+            left = deadline - loop.time()
+            if left <= DEPENDENCY_POLL_SECONDS or slept >= DEPENDENCY_WAIT_SECONDS:
+                break
             await self._sleep(DEPENDENCY_POLL_SECONDS)
-            waited += DEPENDENCY_POLL_SECONDS
-            answer = await self.workbench.dependencies(plugin_id)
+            slept += DEPENDENCY_POLL_SECONDS
+            answer = await self.workbench.dependencies(plugin_id, timeout=max(1.0, deadline - loop.time()))
         return answer
 
     async def _install_dependencies(self, commission: Any, plugin_id: str, *, ahead: bool = False) -> str | None:
@@ -755,6 +762,9 @@ class PluginDesk:
                 lanlan_name=getattr(commission, "lanlan_name", None),
                 conversation_id=getattr(commission, "conversation_id", None),
                 latest_user_request=getattr(commission, "user_text", "") or "",
+                # As the gateway's call: not sent once the approval it rests on is over (the run it
+                # was given for ended, the settings were tightened), however it was asked.
+                still_wanted=lambda: self._permissions.grant_active(decision.grant_id),
             )
         finally:
             self._permissions.release_grant(decision.grant_id)
