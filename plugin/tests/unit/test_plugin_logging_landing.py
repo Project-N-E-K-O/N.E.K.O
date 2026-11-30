@@ -599,3 +599,70 @@ def test_degraded_plugin_logging_recovers_after_captured_stderr_closes(isolated_
     adapter.error("second-degraded")
     assert "second-degraded" in second_err.getvalue()
     assert "Logging error" not in second_err.getvalue()
+
+
+def test_plugin_logging_redacts_failed_percent_format_and_preserves_host_format_exception(
+    isolated_log_dir, monkeypatch
+):
+    import io
+    import sys
+
+    err_sink = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err_sink)
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+
+    host_logger = logging.getLogger("N.E.K.O.Plugin.host_format_exc_contract")
+    old_handlers = list(host_logger.handlers)
+    old_level = host_logger.level
+    old_propagate = host_logger.propagate
+    format_exc_calls = 0
+    captured_records: list[logging.LogRecord] = []
+    captured_text: list[str] = []
+
+    class HostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            nonlocal format_exc_calls
+            format_exc_calls += 1
+            return "HOST_HIDDEN_TRACEBACK"
+
+    class HostCapture(logging.Handler):
+        def emit(self, record):
+            captured_records.append(record)
+            captured_text.append(self.format(record))
+
+    handler = HostCapture()
+    handler.setFormatter(HostFormatter("%(message)s | %(asctime)s"))
+    host_logger.handlers = [handler]
+    host_logger.setLevel(logging.INFO)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("host_format_exc_contract")
+
+        adapter.info("password=%s count=%d", "pw-private", "invalid")
+        adapter.info("user count=%d note=%s", "invalid", "token=tok-arg-secret")
+        assert "pw-private" not in err_sink.getvalue()
+        assert "tok-arg-secret" not in err_sink.getvalue()
+        assert all("pw-private" not in line and "tok-arg-secret" not in line for line in captured_text)
+
+        marker = object()
+        adapter.info("value=%s", marker)
+        assert captured_records[-1].msg == "value=%s"
+        assert captured_records[-1].args == (marker,)
+
+        try:
+            raise RuntimeError("plain failure")
+        except RuntimeError:
+            adapter.error("plain exc", exc_info=True)
+        assert format_exc_calls == 1
+        assert "HOST_HIDDEN_TRACEBACK" in captured_text[-1]
+
+        try:
+            raise RuntimeError("Authorization: Bearer sk-tb-secret")
+        except RuntimeError:
+            adapter.error("secret exc", exc_info=True)
+        assert "sk-tb-secret" not in captured_text[-1]
+        assert "***REDACTED***" in captured_text[-1]
+    finally:
+        host_logger.handlers = old_handlers
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate

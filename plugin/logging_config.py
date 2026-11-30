@@ -141,6 +141,24 @@ def _redact_extra_mapping(extra: dict[str, Any]) -> dict[str, Any]:
     return redacted
 
 
+def _args_may_contain_sensitive(args: Any) -> bool:
+    """Inspect percent-format args without calling str() on arbitrary objects."""
+    if isinstance(args, Mapping):
+        for key, value in args.items():
+            if isinstance(key, str) and _is_sensitive_extra_key(key):
+                return True
+            if isinstance(value, str) and _redact_sensitive(value) != value:
+                return True
+        return False
+    if isinstance(args, (tuple, list)):
+        for item in args:
+            if isinstance(item, str) and _redact_sensitive(item) != item:
+                return True
+            if isinstance(item, Mapping) and _args_may_contain_sensitive(item):
+                return True
+    return False
+
+
 class _RedactingLogFilter(logging.Filter):
     """Redact formatted messages, args, and tracebacks before any handler formats them."""
 
@@ -148,21 +166,33 @@ class _RedactingLogFilter(logging.Filter):
         if isinstance(record.msg, str):
             if record.args:
                 try:
-                    record.msg = _redact_sensitive(record.getMessage())
-                    record.args = ()
+                    rendered = record.getMessage()
                 except Exception:
-                    record.msg = _redact_sensitive(record.msg)
+                    redacted_msg = _redact_sensitive(record.msg)
+                    if redacted_msg != record.msg or _args_may_contain_sensitive(record.args):
+                        record.msg = redacted_msg
+                        record.args = ()
+                else:
+                    redacted = _redact_sensitive(rendered)
+                    if redacted != rendered:
+                        record.msg = redacted
+                        record.args = ()
             else:
-                record.msg = _redact_sensitive(record.msg)
+                redacted_msg = _redact_sensitive(record.msg)
+                if redacted_msg != record.msg:
+                    record.msg = redacted_msg
         if record.exc_info and not record.exc_text:
             try:
-                record.exc_text = _redact_sensitive(
-                    "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
-                )
+                formatted_exc = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+                redacted_exc = _redact_sensitive(formatted_exc)
+                if redacted_exc != formatted_exc:
+                    record.exc_text = redacted_exc
             except Exception:
                 pass
         elif isinstance(record.exc_text, str):
-            record.exc_text = _redact_sensitive(record.exc_text)
+            redacted_exc = _redact_sensitive(record.exc_text)
+            if redacted_exc != record.exc_text:
+                record.exc_text = redacted_exc
         return True
 
 

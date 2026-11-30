@@ -659,3 +659,78 @@ async def test_audio_evidence_max_age_zero_falls_back_to_default(
     run_dirs = _wait_for_written_run_dir(target, expected_records=1)
     assert recent_run in run_dirs
     assert len(run_dirs) == 2
+
+
+async def test_audio_evidence_enforces_root_total_budget_with_protected_sibling_run(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    sibling_run = target / ("1" * 32)
+    sibling_run.mkdir(parents=True)
+    sibling_wav = sibling_run / "turn-0001.wav"
+    sibling_index = sibling_run / "index.jsonl"
+    sibling_wav.write_bytes(b"\x00" * 800)
+    sibling_index.write_text('{"file":"turn-0001.wav"}\n'.ljust(200, " "), encoding="utf-8")
+    future_ts = time.time() + 10.0
+    for item in (sibling_run, sibling_wav, sibling_index):
+        os.utime(item, (future_ts, future_ts))
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1300",
+        },
+        repo_root=tmp_path,
+    )
+    # Single turn fits under 1300 bytes alone, but exceeds 1300 combined with protected 1000-byte sibling.
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    assert sibling_wav.exists()
+    total_over = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
+    assert total_over <= 1300
+    own_wavs = [
+        p for d in target.iterdir() if d.is_dir() and d != sibling_run for p in d.glob("turn-*.wav")
+    ]
+    assert own_wavs == []
+
+    target_ok = tmp_path / "data" / "smart_turn" / "audio-evidence-ok"
+    small_sibling = target_ok / ("2" * 32)
+    small_sibling.mkdir(parents=True)
+    small_wav = small_sibling / "turn-0001.wav"
+    small_index = small_sibling / "index.jsonl"
+    small_wav.write_bytes(b"\x00" * 150)
+    small_index.write_text('{"file":"turn-0001.wav"}\n', encoding="utf-8")
+    for item in (small_sibling, small_wav, small_index):
+        os.utime(item, (future_ts, future_ts))
+
+    recorder_ok = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target_ok),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1300",
+        },
+        repo_root=tmp_path,
+    )
+    recorder_ok.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder_ok.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder_ok.close()
+
+    assert small_wav.exists()
+    own_dirs_ok = [
+        d for d in target_ok.iterdir() if d.is_dir() and d != small_sibling and (d / "turn-0001.wav").exists()
+    ]
+    assert len(own_dirs_ok) == 1
+    assert sum(p.stat().st_size for p in target_ok.rglob("*") if p.is_file()) <= 1300

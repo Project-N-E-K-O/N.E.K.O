@@ -716,7 +716,7 @@ def _enforce_total_bytes_budget(
         )
         if (
             current_wav_path.exists()
-            and _run_evidence_size_bytes(current_run_dir) > max_total_bytes
+            and _evidence_total_bytes(target_root) > max_total_bytes
         ):
             if on_before_index_rewrite is not None:
                 on_before_index_rewrite()
@@ -725,11 +725,16 @@ def _enforce_total_bytes_budget(
             except OSError:
                 pass
             surviving = {p.name for p in current_run_dir.glob("turn-*.wav") if not p.is_symlink()}
+            non_index_bytes = max(
+                0,
+                _evidence_total_bytes(target_root) - _file_size_bytes(index_path),
+            )
+            max_index_bytes = max(0, max_total_bytes - non_index_bytes)
             _compact_index_file(
                 current_run_dir,
                 keep_wav_names=surviving,
                 current_wav_name=None,
-                max_index_bytes=max_total_bytes,
+                max_index_bytes=max_index_bytes,
             )
 
 
