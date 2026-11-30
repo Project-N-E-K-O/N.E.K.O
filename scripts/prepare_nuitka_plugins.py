@@ -184,6 +184,7 @@ def _copy_plugin_tree(
     staged_files: list[str] = []
     excluded_paths: list[str] = []
     excluded_modules: set[str] = set()
+    untracked_excluded_modules: set[str] = set()
     plugin_dir_name = source_dir.name
 
     tracked_dirs: set[str] | None = None
@@ -213,7 +214,7 @@ def _copy_plugin_tree(
                 excluded_paths.append(rel_posix + "/")
                 module = _module_name(plugin_dir_name, relative, is_dir=True)
                 if module is not None:
-                    excluded_modules.add(module)
+                    untracked_excluded_modules.add(module)
                 continue
             kept_dirs.append(dir_name)
             (destination_dir / relative).mkdir(parents=True, exist_ok=True)
@@ -234,7 +235,7 @@ def _copy_plugin_tree(
                     excluded_paths.append(rel_posix)
                     module = _module_name(plugin_dir_name, relative, is_dir=False)
                     if module is not None:
-                        excluded_modules.add(module)
+                        untracked_excluded_modules.add(module)
                     continue
             elif _is_sensitive_non_git_file(relative):
                 excluded_paths.append(rel_posix)
@@ -246,6 +247,16 @@ def _copy_plugin_tree(
             destination_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, destination_path)
             staged_files.append(rel_posix)
+
+    staged_protected_modules: set[str] = set()
+    for rel_posix in staged_files:
+        module = _module_name(plugin_dir_name, Path(rel_posix), is_dir=False)
+        if module is None:
+            continue
+        parts = module.split(".")
+        for depth in range(1, len(parts) + 1):
+            staged_protected_modules.add(".".join(parts[:depth]))
+    excluded_modules.update(untracked_excluded_modules - staged_protected_modules)
 
     return staged_files, excluded_paths, excluded_modules
 

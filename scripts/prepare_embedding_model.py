@@ -212,13 +212,10 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_DEFAULT_URLOPEN = urllib.request.urlopen
 _HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
 
 
 def _open_url(request: urllib.request.Request, *, timeout: int = 120):
-    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
-        return urllib.request.urlopen(request, timeout=timeout)
     return _HTTPS_OPENER.open(request, timeout=timeout)
 
 

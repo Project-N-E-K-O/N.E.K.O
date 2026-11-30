@@ -184,7 +184,7 @@ def test_entrypoint_setup_configuration_and_migration_enforce_0600_mode(tmp_path
 
 
 def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_path: Path) -> None:
-    """F0106: under UID 0 (including custom NEKO_STORAGE_SELECTED_ROOT), chown 1000:1000 must precede chmod 600."""
+    """F0106: under UID 0 (including custom NEKO_STORAGE_SELECTED_ROOT), chown -h 1000:1000 must precede chmod 600."""
     storage_root = tmp_path / "custom-root"
     core_config = storage_root / "config" / "core_config.json"
     call_log = tmp_path / "calls.log"
@@ -209,7 +209,7 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
         'chmod() { printf "chmod %s\\n" "$*" >> "$MOCK_CALL_LOG"; [ "${MOCK_CHMOD_FAIL:-0}" != "1" ] && command chmod "$@"; }\n'
     )
 
-    # 1. Fresh creation, force update, and existing-file update all chown 1000:1000 before chmod 600.
+    # 1. Fresh creation, force update, and existing-file update all chown -h 1000:1000 before chmod 600.
     for extra_env in (
         {},
         {"NEKO_FORCE_ENV_UPDATE": "1", "NEKO_CORE_API_KEY": "rotated-key"},
@@ -219,7 +219,7 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
         _run_entrypoint_bash(mock_prelude + "setup_configuration", {**base_env, **extra_env})
         calls = call_log.read_text(encoding="utf-8").splitlines()
         assert len(calls) == 2, calls
-        assert calls[0].startswith("chown 1000:1000 "), calls
+        assert calls[0].startswith("chown -h 1000:1000 "), calls
         assert calls[1].startswith("chmod 600 "), calls
     assert core_config.is_file()
     assert json.loads(core_config.read_text(encoding="utf-8"))["coreApiKey"] == "rotated-key"
@@ -232,7 +232,7 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
         {**base_env, "MOCK_CHOWN_FAIL": "1"},
     )
     calls = call_log.read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 1 and calls[0].startswith("chown 1000:1000 "), calls
+    assert len(calls) == 1 and calls[0].startswith("chown -h 1000:1000 "), calls
     chown_fail_output = res_existing_chown_fail.stdout + res_existing_chown_fail.stderr
     assert "Failed to set ownership on existing configuration file" in chown_fail_output
     assert core_config.as_posix() in chown_fail_output
@@ -244,7 +244,7 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
         {**base_env, "MOCK_CHMOD_FAIL": "1"},
     )
     calls = call_log.read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 2 and calls[0].startswith("chown 1000:1000 ") and calls[1].startswith("chmod 600 "), calls
+    assert len(calls) == 2 and calls[0].startswith("chown -h 1000:1000 ") and calls[1].startswith("chmod 600 "), calls
     chmod_fail_output = res_existing_chmod_fail.stdout + res_existing_chmod_fail.stderr
     assert "Failed to tighten permissions to 600 on existing configuration file" in chmod_fail_output
     assert core_config.as_posix() in chmod_fail_output
@@ -261,9 +261,9 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
     assert not (fail_root / "config" / "core_config.json").exists()
     assert not list((fail_root / "config").glob(".core_config.json.*"))
     calls = call_log.read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 1 and calls[0].startswith("chown 1000:1000 "), calls
+    assert len(calls) == 1 and calls[0].startswith("chown -h 1000:1000 "), calls
 
-    # 4. Legacy migration under root: chown 1000:1000 precedes chmod 600, and chown failure cleans temp file.
+    # 4. Legacy migration under root: chown -h 1000:1000 precedes chmod 600, and chown failure cleans temp file.
     legacy_file = tmp_path / "legacy-root" / "core_config.json"
     legacy_file.parent.mkdir(parents=True)
     legacy_file.write_text('{"coreApiKey": "legacy-key"}\n', encoding="utf-8")
@@ -278,7 +278,7 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
         },
     )
     calls = call_log.read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 2 and calls[0].startswith("chown 1000:1000 ") and calls[1].startswith("chmod 600 "), calls
+    assert len(calls) == 2 and calls[0].startswith("chown -h 1000:1000 ") and calls[1].startswith("chmod 600 "), calls
     assert (migrated_root / "config" / "core_config.json").is_file()
 
     migrated_fail_root = tmp_path / "migrated-fail-root"

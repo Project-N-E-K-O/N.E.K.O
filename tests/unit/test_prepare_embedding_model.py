@@ -65,7 +65,7 @@ def _http_error(url, code):
 
 
 def _install_urlopen(monkeypatch, prep, behavior, *, record=None):
-    """Patch the module's urlopen with a callable mapping url -> bytes | _FakeResp | Exception."""
+    """Patch _open_url with a callable mapping url -> bytes | _FakeResp | Exception."""
 
     def fake_urlopen(request, timeout=120):
         url = request.full_url if hasattr(request, "full_url") else request
@@ -78,7 +78,7 @@ def _install_urlopen(monkeypatch, prep, behavior, *, record=None):
             return result
         return _FakeResp(result, url=url)
 
-    monkeypatch.setattr(prep.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(prep, "_open_url", fake_urlopen)
 
 
 # --- endpoint resolution ---------------------------------------------------
@@ -176,7 +176,7 @@ def test_sends_stable_user_agent(prep, monkeypatch, tmp_path):
         captured["ua"] = request.get_header("User-agent")
         return _FakeResp(b"data")
 
-    monkeypatch.setattr(prep.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(prep, "_open_url", fake_urlopen)
     prep._download_one("https://huggingface.co/r/m/resolve/abc/x", tmp_path / "x")
     assert captured["ua"] == prep._USER_AGENT
 
@@ -320,6 +320,13 @@ def test_https_redirect_handler_blocks_http_downgrade_hop_before_request(prep, m
         _FakeHTTPHandler(),
     )
     monkeypatch.setattr(prep, "_HTTPS_OPENER", opener)
+    monkeypatch.setattr(
+        prep.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("urlopen wrapper must not bypass _HTTPS_OPENER")
+        ),
+    )
 
     dest = tmp_path / "downgrade.onnx"
     with pytest.raises(prep.UnverifiedSourceError, match="non-HTTPS"):
