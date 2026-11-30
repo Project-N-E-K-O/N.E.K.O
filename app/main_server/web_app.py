@@ -254,6 +254,9 @@ class AvatarToolStaticFiles(CustomStaticFiles):
         return response
 
 
+# 小剧场 GAL 幕布：生成服务接口 + 生成的背景 / 插图目录（媒体目录挂在 /static/vn/assets/ 下，必须先于 /static 挂载）。
+from main_routers.gal_theater_router import register_gal_theater  # noqa: E402
+register_gal_theater(app)
 # Determine the static directory with _get_app_root.
 static_dir = os.path.join(_get_app_root(), "static")
 

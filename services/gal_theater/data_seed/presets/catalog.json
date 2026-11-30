@@ -1,0 +1,3593 @@
+{
+  "version": 2,
+  "doc": "小剧场预设目录：AI 与剧本只能引用这里的 id。impl=css 为 CSS 滤镜串（作用于背景+立绘舞台层），impl=particles 为 canvas 粒子参数，impl=demofx 引用已有 DemoFX 效果。",
+  "categories": {
+    "filter": [
+      {
+        "id": "none",
+        "name": "清除滤镜",
+        "tags": [
+          "正常",
+          "清除",
+          "恢复"
+        ],
+        "css": "none"
+      },
+      {
+        "id": "memory",
+        "name": "回忆",
+        "tags": [
+          "回忆",
+          "过去",
+          "从前",
+          "那时候",
+          "往事"
+        ],
+        "css": "sepia(0.55) contrast(0.92) brightness(1.04) saturate(0.85)",
+        "vignette": 0.45
+      },
+      {
+        "id": "dream",
+        "name": "梦境",
+        "tags": [
+          "梦",
+          "梦境",
+          "恍惚",
+          "幻想",
+          "朦胧"
+        ],
+        "css": "blur(1px) brightness(1.1) saturate(1.15)",
+        "vignette": 0.25,
+        "glow": 0.35
+      },
+      {
+        "id": "night",
+        "name": "夜晚",
+        "tags": [
+          "夜",
+          "夜晚",
+          "深夜",
+          "月光",
+          "晚上"
+        ],
+        "css": "brightness(0.78) saturate(0.8) contrast(1.05)",
+        "tint": "rgba(30,50,130,0.26)"
+      },
+      {
+        "id": "dusk",
+        "name": "黄昏",
+        "tags": [
+          "黄昏",
+          "傍晚",
+          "夕阳",
+          "落日"
+        ],
+        "css": "sepia(0.25) saturate(1.25) brightness(0.98)",
+        "tint": "rgba(255,140,60,0.18)"
+      },
+      {
+        "id": "mono",
+        "name": "黑白",
+        "tags": [
+          "黑白",
+          "褪色",
+          "无声",
+          "停滞"
+        ],
+        "css": "grayscale(1) contrast(1.1)"
+      },
+      {
+        "id": "tension",
+        "name": "紧张",
+        "tags": [
+          "紧张",
+          "压迫",
+          "危机",
+          "心慌",
+          "不安"
+        ],
+        "css": "contrast(1.25) saturate(0.7) brightness(0.88)",
+        "vignette": 0.7
+      },
+      {
+        "id": "sad",
+        "name": "悲伤",
+        "tags": [
+          "悲伤",
+          "难过",
+          "失落",
+          "哭",
+          "寂寞"
+        ],
+        "css": "saturate(0.55) brightness(0.93)",
+        "tint": "rgba(60,80,120,0.16)",
+        "vignette": 0.35
+      },
+      {
+        "id": "sweet",
+        "name": "甜蜜",
+        "tags": [
+          "甜蜜",
+          "心动",
+          "喜欢",
+          "恋爱",
+          "害羞"
+        ],
+        "css": "brightness(1.08) saturate(1.15)",
+        "tint": "rgba(255,150,190,0.16)",
+        "glow": 0.3
+      },
+      {
+        "id": "horror",
+        "name": "恐怖",
+        "tags": [
+          "恐怖",
+          "诡异",
+          "阴森",
+          "鬼"
+        ],
+        "css": "saturate(0.4) contrast(1.3) brightness(0.72)",
+        "vignette": 0.8,
+        "tint": "rgba(20,70,60,0.22)"
+      },
+      {
+        "id": "bright",
+        "name": "高光",
+        "tags": [
+          "耀眼",
+          "阳光",
+          "希望",
+          "明亮",
+          "白光"
+        ],
+        "css": "brightness(1.28) contrast(0.9) saturate(1.1)",
+        "glow": 0.45
+      },
+      {
+        "id": "oldtv",
+        "name": "旧电视",
+        "tags": [
+          "录像",
+          "监控",
+          "旧电视",
+          "老照片"
+        ],
+        "css": "sepia(0.3) contrast(1.2) saturate(0.6)",
+        "scanlines": true,
+        "vignette": 0.5
+      }
+    ],
+    "particles": [
+      {
+        "id": "none",
+        "name": "无粒子",
+        "tags": [
+          "停",
+          "清除"
+        ]
+      },
+      {
+        "id": "rain",
+        "name": "雨",
+        "tags": [
+          "雨",
+          "下雨",
+          "小雨",
+          "雨天"
+        ],
+        "kind": "streak",
+        "count": 140,
+        "speed": [
+          14,
+          20
+        ],
+        "angle": 12,
+        "color": "rgba(190,210,255,0.55)",
+        "len": [
+          10,
+          18
+        ]
+      },
+      {
+        "id": "heavy_rain",
+        "name": "大雨",
+        "tags": [
+          "大雨",
+          "暴雨",
+          "倾盆"
+        ],
+        "kind": "streak",
+        "count": 320,
+        "speed": [
+          22,
+          30
+        ],
+        "angle": 18,
+        "color": "rgba(200,215,255,0.6)",
+        "len": [
+          16,
+          28
+        ]
+      },
+      {
+        "id": "snow",
+        "name": "雪",
+        "tags": [
+          "雪",
+          "下雪",
+          "冬天",
+          "雪花"
+        ],
+        "kind": "dot",
+        "count": 120,
+        "speed": [
+          0.6,
+          1.6
+        ],
+        "drift": 0.8,
+        "color": "rgba(255,255,255,0.9)",
+        "size": [
+          1.5,
+          4
+        ]
+      },
+      {
+        "id": "sakura",
+        "name": "樱花",
+        "tags": [
+          "樱花",
+          "花瓣",
+          "春天"
+        ],
+        "kind": "petal",
+        "count": 45,
+        "speed": [
+          0.8,
+          1.8
+        ],
+        "drift": 1.4,
+        "color": "rgba(255,183,205,0.9)",
+        "size": [
+          5,
+          9
+        ]
+      },
+      {
+        "id": "leaves",
+        "name": "落叶",
+        "tags": [
+          "落叶",
+          "秋天",
+          "枫叶"
+        ],
+        "kind": "petal",
+        "count": 30,
+        "speed": [
+          1.0,
+          2.0
+        ],
+        "drift": 1.6,
+        "color": "rgba(226,128,58,0.9)",
+        "size": [
+          6,
+          11
+        ]
+      },
+      {
+        "id": "fireflies",
+        "name": "萤火",
+        "tags": [
+          "萤火虫",
+          "萤火",
+          "夏夜"
+        ],
+        "kind": "glow",
+        "count": 40,
+        "speed": [
+          0.2,
+          0.6
+        ],
+        "drift": 0.6,
+        "color": "rgba(255,240,140,0.9)",
+        "size": [
+          2,
+          4
+        ]
+      },
+      {
+        "id": "dust",
+        "name": "光斑",
+        "tags": [
+          "光斑",
+          "灰尘",
+          "阳光",
+          "午后"
+        ],
+        "kind": "glow",
+        "count": 50,
+        "speed": [
+          0.1,
+          0.35
+        ],
+        "drift": 0.3,
+        "color": "rgba(255,245,220,0.55)",
+        "size": [
+          1.5,
+          3.5
+        ]
+      },
+      {
+        "id": "bubbles",
+        "name": "泡泡",
+        "tags": [
+          "泡泡",
+          "梦幻",
+          "水下"
+        ],
+        "kind": "ring",
+        "count": 28,
+        "speed": [
+          -1.2,
+          -0.5
+        ],
+        "drift": 0.5,
+        "color": "rgba(200,235,255,0.6)",
+        "size": [
+          6,
+          16
+        ]
+      }
+    ],
+    "transition": [
+      {
+        "id": "fade_black",
+        "name": "黑场淡入淡出",
+        "tags": [
+          "转场",
+          "时间流逝",
+          "之后"
+        ],
+        "ms": 900
+      },
+      {
+        "id": "fade_white",
+        "name": "白场",
+        "tags": [
+          "回忆",
+          "闪回",
+          "梦醒"
+        ],
+        "ms": 900
+      },
+      {
+        "id": "dissolve",
+        "name": "交叉溶解",
+        "tags": [
+          "溶解",
+          "渐变"
+        ],
+        "ms": 700
+      },
+      {
+        "id": "wipe_left",
+        "name": "横向擦除",
+        "tags": [
+          "换场",
+          "另一边"
+        ],
+        "ms": 700
+      },
+      {
+        "id": "wipe_down",
+        "name": "纵向擦除",
+        "tags": [
+          "落下",
+          "幕布"
+        ],
+        "ms": 700
+      },
+      {
+        "id": "iris",
+        "name": "圆形收缩",
+        "tags": [
+          "结束",
+          "收尾",
+          "落幕"
+        ],
+        "ms": 900
+      },
+      {
+        "id": "pixelate",
+        "name": "马赛克",
+        "tags": [
+          "故障",
+          "失真",
+          "电子"
+        ],
+        "ms": 700
+      },
+      {
+        "id": "flash_cut",
+        "name": "闪光切",
+        "tags": [
+          "冲击",
+          "突然",
+          "瞬间"
+        ],
+        "ms": 260
+      }
+    ],
+    "screen_fx": [
+      {
+        "id": "flash_white",
+        "name": "白闪",
+        "tags": [
+          "震惊",
+          "灵光",
+          "闪"
+        ],
+        "ms": 260
+      },
+      {
+        "id": "flash_red",
+        "name": "红闪",
+        "tags": [
+          "受伤",
+          "愤怒",
+          "疼"
+        ],
+        "ms": 320
+      },
+      {
+        "id": "shake",
+        "name": "屏幕震动",
+        "tags": [
+          "震动",
+          "撞",
+          "冲击",
+          "地震"
+        ],
+        "ms": 500
+      },
+      {
+        "id": "heartbeat",
+        "name": "心跳脉冲",
+        "tags": [
+          "心跳",
+          "心动",
+          "怦怦"
+        ],
+        "ms": 1400
+      },
+      {
+        "id": "focus_blur",
+        "name": "聚焦模糊",
+        "tags": [
+          "头晕",
+          "失神",
+          "恍惚"
+        ],
+        "ms": 1200
+      },
+      {
+        "id": "cinema",
+        "name": "电影黑边",
+        "tags": [
+          "电影",
+          "严肃",
+          "重要时刻"
+        ],
+        "toggle": true
+      }
+    ],
+    "camera": [
+      {
+        "id": "W",
+        "name": "远景（空镜）",
+        "tags": [
+          "远景",
+          "空镜",
+          "环境"
+        ]
+      },
+      {
+        "id": "MS",
+        "name": "中景",
+        "tags": [
+          "中景",
+          "对话"
+        ]
+      },
+      {
+        "id": "MCU",
+        "name": "近景",
+        "tags": [
+          "近景",
+          "靠近"
+        ]
+      },
+      {
+        "id": "CU",
+        "name": "特写",
+        "tags": [
+          "特写",
+          "情绪顶点"
+        ]
+      }
+    ],
+    "bg": [
+      {
+        "id": "bg_classroom_dusk",
+        "name": "黄昏教室",
+        "tags": [
+          "教室",
+          "放学",
+          "黄昏",
+          "学校"
+        ],
+        "asset": "bg_classroom_dusk"
+      },
+      {
+        "id": "bg_classroom_rain",
+        "name": "雨天教室",
+        "tags": [
+          "教室",
+          "雨",
+          "学校",
+          "雨天"
+        ],
+        "asset": "bg_classroom_rain"
+      },
+      {
+        "id": "bg_classroom_afterrain",
+        "name": "雨过天晴",
+        "tags": [
+          "雨停",
+          "晴天",
+          "教室"
+        ],
+        "asset": "bg_classroom_afterrain",
+        "placeholder": true
+      }
+    ],
+    "bgm": [
+      {
+        "id": "bgm_gentle",
+        "name": "温柔日常",
+        "tags": [
+          "日常",
+          "温柔",
+          "轻松"
+        ],
+        "asset": "bgm_gentle"
+      },
+      {
+        "id": "bgm_rain",
+        "name": "雨",
+        "tags": [
+          "雨",
+          "安静",
+          "伤感"
+        ],
+        "asset": "bgm_rain"
+      }
+    ],
+    "sfx": [
+      {
+        "id": "sfx_rain_loop",
+        "name": "雨声环境音",
+        "tags": [
+          "雨声",
+          "下雨"
+        ],
+        "asset": "sfx_rain_loop"
+      },
+      {
+        "id": "sfx_click",
+        "name": "点击音",
+        "tags": [
+          "点击"
+        ],
+        "asset": "sfx_click"
+      }
+    ],
+    "camera_moves": [
+      {
+        "id": "push_slow",
+        "name": "缓推",
+        "tags": [
+          "缓推",
+          "靠近",
+          "心动"
+        ],
+        "use": "情绪慢慢升温，观众不知不觉被拉近",
+        "ms": 1600,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 1600,
+                "ease": "inout"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_fast",
+        "name": "急推",
+        "tags": [
+          "急推",
+          "震惊",
+          "突然"
+        ],
+        "use": "突发的冲击，模仿心跳一跳",
+        "ms": 220,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "CU",
+              {
+                "duration": 220,
+                "ease": "out"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_creep",
+        "name": "蠕推",
+        "tags": [
+          "逼近",
+          "压迫",
+          "悬疑"
+        ],
+        "use": "几乎察觉不到的缓慢逼近，制造不安",
+        "ms": 4000,
+        "steps": [
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 4000,
+                "amount": 0.12
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_two_stage",
+        "name": "两段推",
+        "tags": [
+          "推进",
+          "强调",
+          "逐步"
+        ],
+        "use": "先推一级、停半拍再推一级，强调第二层情绪",
+        "ms": 1700,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 600,
+                "ease": "out"
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "CU",
+              {
+                "duration": 700,
+                "ease": "inout"
+              }
+            ],
+            "at": 1000
+          }
+        ]
+      },
+      {
+        "id": "push_ecu_slow",
+        "name": "慢推大特写",
+        "tags": [
+          "大特写",
+          "告白",
+          "凝视"
+        ],
+        "use": "最重要的一句：慢推到只剩眼睛",
+        "ms": 1400,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "ECU",
+              {
+                "duration": 1400,
+                "ease": "slow"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_bounce",
+        "name": "推镜回弹",
+        "tags": [
+          "弹",
+          "活泼",
+          "可爱"
+        ],
+        "use": "推过头再弹回，用于活泼、俏皮的瞬间",
+        "ms": 700,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 700,
+                "ease": "back"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_elastic",
+        "name": "弹性推",
+        "tags": [
+          "弹性",
+          "惊喜",
+          "跳"
+        ],
+        "use": "带弹性的推进，表现惊喜",
+        "ms": 900,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 900,
+                "ease": "elastic"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_left_lead",
+        "name": "推近偏左",
+        "tags": [
+          "留白",
+          "看向右",
+          "期待"
+        ],
+        "use": "推近同时人物偏左，右边留出视线空间",
+        "ms": 1100,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 1100,
+                "ease": "inout",
+                "dx": -0.1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_right_lead",
+        "name": "推近偏右",
+        "tags": [
+          "留白",
+          "看向左",
+          "回望"
+        ],
+        "use": "推近同时人物偏右，左边留出视线空间",
+        "ms": 1100,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 1100,
+                "ease": "inout",
+                "dx": 0.08
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "push_tilt_down",
+        "name": "推近下压",
+        "tags": [
+          "低头",
+          "压抑",
+          "审视"
+        ],
+        "use": "推近并把人物压低，像从上往下看",
+        "ms": 1200,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MCU",
+              {
+                "duration": 1200,
+                "ease": "inout",
+                "dy": 0.06
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_slow",
+        "name": "缓拉",
+        "tags": [
+          "缓拉",
+          "离别",
+          "释然"
+        ],
+        "use": "情绪退潮，慢慢拉开距离",
+        "ms": 1600,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 1600,
+                "ease": "inout"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_fast",
+        "name": "急拉",
+        "tags": [
+          "急拉",
+          "被推开",
+          "震惊"
+        ],
+        "use": "被拒绝或吓退的一瞬，猛地拉开",
+        "ms": 260,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 260,
+                "ease": "out"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_wide_lonely",
+        "name": "拉成全景",
+        "tags": [
+          "孤单",
+          "空旷",
+          "寂寞"
+        ],
+        "use": "拉到全景并偏左，右侧大片留白",
+        "ms": 1400,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "FS",
+              {
+                "duration": 1400,
+                "ease": "inout",
+                "dx": -0.14
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_reveal",
+        "name": "揭示式后拉",
+        "tags": [
+          "揭示",
+          "原来",
+          "发现"
+        ],
+        "use": "从脸拉开到全身，揭示她所处的环境",
+        "ms": 2000,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "CU",
+              {
+                "duration": 0
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "FS",
+              {
+                "duration": 1900,
+                "ease": "slow"
+              }
+            ],
+            "at": 100
+          }
+        ]
+      },
+      {
+        "id": "pull_drift_away",
+        "name": "漂离",
+        "tags": [
+          "远去",
+          "回忆",
+          "消散"
+        ],
+        "use": "缓缓拉远并漂移，像记忆在远去",
+        "ms": 3600,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 1400,
+                "ease": "inout"
+              }
+            ]
+          },
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 2200,
+                "amount": -0.08,
+                "dx": -0.04
+              }
+            ],
+            "at": 1400
+          }
+        ]
+      },
+      {
+        "id": "pull_back_bounce",
+        "name": "后拉回弹",
+        "tags": [
+          "退开",
+          "尴尬",
+          "缩"
+        ],
+        "use": "拉开后轻轻回弹，像下意识退了半步",
+        "ms": 700,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 700,
+                "ease": "back"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_up_tilt",
+        "name": "拉开上抬",
+        "tags": [
+          "仰望",
+          "希望",
+          "抬头"
+        ],
+        "use": "拉开同时人物上移，镜头像在往下看她仰头",
+        "ms": 1300,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 1300,
+                "ease": "inout",
+                "dy": -0.05
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_to_empty",
+        "name": "拉至空镜",
+        "tags": [
+          "离开",
+          "消失",
+          "空"
+        ],
+        "use": "人物淡出成空镜，只留下场景",
+        "ms": 900,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "W",
+              {
+                "duration": 900
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pull_two_stage",
+        "name": "两段拉",
+        "tags": [
+          "退",
+          "冷静",
+          "疏远"
+        ],
+        "use": "先退一级停顿，再退到全景，距离逐步疏远",
+        "ms": 1800,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 600,
+                "ease": "out"
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "FS",
+              {
+                "duration": 700,
+                "ease": "inout"
+              }
+            ],
+            "at": 1100
+          }
+        ]
+      },
+      {
+        "id": "pan_left",
+        "name": "左移",
+        "tags": [
+          "看向",
+          "转移",
+          "另一边"
+        ],
+        "use": "构图左移，引导视线去画面右侧",
+        "ms": 900,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 900,
+                "ease": "inout",
+                "dx": -0.12
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pan_right",
+        "name": "右移",
+        "tags": [
+          "看向",
+          "转移",
+          "回来"
+        ],
+        "use": "构图右移，引导视线去画面左侧",
+        "ms": 900,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 900,
+                "ease": "inout",
+                "dx": 0.1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pan_center",
+        "name": "回中",
+        "tags": [
+          "回正",
+          "直视",
+          "面对"
+        ],
+        "use": "回到正中构图，直面观众",
+        "ms": 700,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 700,
+                "ease": "inout",
+                "dx": 0
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "tilt_up_reveal",
+        "name": "上摇揭示",
+        "tags": [
+          "抬头",
+          "仰视",
+          "高大"
+        ],
+        "use": "从下往上揭示，人物显得更有存在感",
+        "ms": 1400,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 0,
+                "dy": 0.12
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 1300,
+                "ease": "inout",
+                "dy": 0
+              }
+            ],
+            "at": 100
+          }
+        ]
+      },
+      {
+        "id": "tilt_down_reveal",
+        "name": "下摇揭示",
+        "tags": [
+          "低头",
+          "落寞",
+          "俯视"
+        ],
+        "use": "从上往下移，人物渐渐落入画面下方",
+        "ms": 1400,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 1400,
+                "ease": "inout",
+                "dy": 0.08
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "whip_left",
+        "name": "甩镜左",
+        "tags": [
+          "甩",
+          "转身",
+          "突然"
+        ],
+        "use": "快速甩到一侧再回来，模拟猛转头",
+        "ms": 500,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 160,
+                "ease": "in",
+                "dx": -0.3
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 300,
+                "ease": "out",
+                "dx": 0
+              }
+            ],
+            "at": 200
+          }
+        ]
+      },
+      {
+        "id": "whip_right",
+        "name": "甩镜右",
+        "tags": [
+          "甩",
+          "回头",
+          "惊觉"
+        ],
+        "use": "快速甩向另一侧再回来",
+        "ms": 500,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 160,
+                "ease": "in",
+                "dx": 0.3
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 300,
+                "ease": "out",
+                "dx": 0
+              }
+            ],
+            "at": 200
+          }
+        ]
+      },
+      {
+        "id": "truck_slide",
+        "name": "平移滑过",
+        "tags": [
+          "走过",
+          "经过",
+          "路过"
+        ],
+        "use": "缓慢平移，像镜头跟着她走",
+        "ms": 2400,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 0,
+                "dx": 0.12
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 2300,
+                "ease": "linear",
+                "dx": -0.12
+              }
+            ],
+            "at": 100
+          }
+        ]
+      },
+      {
+        "id": "frame_low_third",
+        "name": "下三分构图",
+        "tags": [
+          "压抑",
+          "渺小",
+          "无力"
+        ],
+        "use": "人物落在画面下三分之一，头顶空间压着她",
+        "ms": 1000,
+        "steps": [
+          {
+            "fn": "shot",
+            "args": [
+              "MS",
+              {
+                "duration": 1000,
+                "ease": "inout",
+                "dy": 0.1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dutch_left",
+        "name": "左倾",
+        "tags": [
+          "失衡",
+          "不安",
+          "诡异"
+        ],
+        "use": "画面向左倾斜，世界失去平衡",
+        "ms": 700,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              -6,
+              {
+                "duration": 700
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dutch_right",
+        "name": "右倾",
+        "tags": [
+          "失衡",
+          "错乱",
+          "心乱"
+        ],
+        "use": "画面向右倾斜",
+        "ms": 700,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              6,
+              {
+                "duration": 700
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dutch_strong",
+        "name": "强倾",
+        "tags": [
+          "崩溃",
+          "眩晕",
+          "混乱"
+        ],
+        "use": "大角度倾斜，用于崩溃、眩晕",
+        "ms": 600,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              -12,
+              {
+                "duration": 600
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dutch_reset",
+        "name": "回正",
+        "tags": [
+          "恢复",
+          "冷静",
+          "平静"
+        ],
+        "use": "画面慢慢回正，情绪恢复",
+        "ms": 800,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              0,
+              {
+                "duration": 800
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "dutch_swing",
+        "name": "摇摆",
+        "tags": [
+          "晃",
+          "醉",
+          "头晕"
+        ],
+        "use": "左右来回摆动，像头晕或喝醉",
+        "ms": 2400,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              -5,
+              {
+                "duration": 600
+              }
+            ]
+          },
+          {
+            "fn": "dutch",
+            "args": [
+              5,
+              {
+                "duration": 800
+              }
+            ],
+            "at": 600
+          },
+          {
+            "fn": "dutch",
+            "args": [
+              -3,
+              {
+                "duration": 600
+              }
+            ],
+            "at": 1400
+          },
+          {
+            "fn": "dutch",
+            "args": [
+              0,
+              {
+                "duration": 400
+              }
+            ],
+            "at": 2000
+          }
+        ]
+      },
+      {
+        "id": "roll_snap",
+        "name": "旋转急停",
+        "tags": [
+          "冲击",
+          "撞",
+          "翻转"
+        ],
+        "use": "猛地一斜再弹回，表现撞击或冲击",
+        "ms": 500,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              9,
+              {
+                "duration": 120
+              }
+            ]
+          },
+          {
+            "fn": "dutch",
+            "args": [
+              0,
+              {
+                "duration": 360
+              }
+            ],
+            "at": 140
+          }
+        ]
+      },
+      {
+        "id": "dutch_push",
+        "name": "倾斜推进",
+        "tags": [
+          "恐惧",
+          "逼近",
+          "危机"
+        ],
+        "use": "一边倾斜一边逼近，恐惧感最强的组合",
+        "ms": 1200,
+        "steps": [
+          {
+            "fn": "dutch",
+            "args": [
+              -7,
+              {
+                "duration": 1100
+              }
+            ]
+          },
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 1200,
+                "amount": 0.08
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "handheld_soft",
+        "name": "轻手持",
+        "tags": [
+          "真实",
+          "日常",
+          "纪录"
+        ],
+        "use": "轻微手持感，让平静的画面有生命",
+        "ms": 2500,
+        "steps": [
+          {
+            "fn": "handheld",
+            "args": [
+              {
+                "duration": 2500,
+                "amp": 0.0018
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "handheld_nervous",
+        "name": "紧张手持",
+        "tags": [
+          "紧张",
+          "不安",
+          "心慌"
+        ],
+        "use": "明显的手持晃动，紧张感",
+        "ms": 1800,
+        "steps": [
+          {
+            "fn": "handheld",
+            "args": [
+              {
+                "duration": 1800,
+                "amp": 0.0045
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "handheld_run",
+        "name": "奔跑手持",
+        "tags": [
+          "奔跑",
+          "追",
+          "喘"
+        ],
+        "use": "大幅手持，像在跑",
+        "ms": 1500,
+        "steps": [
+          {
+            "fn": "handheld",
+            "args": [
+              {
+                "duration": 1500,
+                "amp": 0.009
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "breath_in",
+        "name": "呼吸推",
+        "tags": [
+          "呼吸",
+          "静",
+          "长台词"
+        ],
+        "use": "缓慢推近 3%，长台词时让画面「活着」",
+        "ms": 3500,
+        "steps": [
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 3500,
+                "amount": 0.03
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "breath_out",
+        "name": "呼吸拉",
+        "tags": [
+          "呼吸",
+          "放松",
+          "舒缓"
+        ],
+        "use": "缓慢拉远 3%",
+        "ms": 3500,
+        "steps": [
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 3500,
+                "amount": -0.03
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "float_dream",
+        "name": "梦境漂浮",
+        "tags": [
+          "梦",
+          "漂浮",
+          "恍惚"
+        ],
+        "use": "缓慢漂移加轻微倾斜，梦境感",
+        "ms": 4000,
+        "steps": [
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 4000,
+                "amount": 0.04,
+                "dx": 0.03
+              }
+            ]
+          },
+          {
+            "fn": "dutch",
+            "args": [
+              2,
+              {
+                "duration": 2000
+              }
+            ]
+          },
+          {
+            "fn": "dutch",
+            "args": [
+              0,
+              {
+                "duration": 2000
+              }
+            ],
+            "at": 2000
+          }
+        ]
+      },
+      {
+        "id": "heartbeat_pulse",
+        "name": "心跳脉冲",
+        "tags": [
+          "心跳",
+          "心动",
+          "怦怦"
+        ],
+        "use": "两次小幅推拉，跟着心跳节奏",
+        "ms": 1200,
+        "steps": [
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 180,
+                "amount": 0.025
+              }
+            ]
+          },
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 220,
+                "amount": -0.024
+              }
+            ],
+            "at": 200
+          },
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 180,
+                "amount": 0.025
+              }
+            ],
+            "at": 600
+          },
+          {
+            "fn": "drift",
+            "args": [
+              {
+                "duration": 220,
+                "amount": -0.024
+              }
+            ],
+            "at": 800
+          }
+        ]
+      },
+      {
+        "id": "recoil_small",
+        "name": "小后缩",
+        "tags": [
+          "缩",
+          "害羞",
+          "吓"
+        ],
+        "use": "她下意识往后缩一点",
+        "ms": 400,
+        "steps": [
+          {
+            "fn": "recoil",
+            "args": [
+              {
+                "duration": 380,
+                "depth": 0.95
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "recoil_big",
+        "name": "大后缩",
+        "tags": [
+          "害怕",
+          "退",
+          "躲"
+        ],
+        "use": "明显后退，害怕或抗拒",
+        "ms": 600,
+        "steps": [
+          {
+            "fn": "recoil",
+            "args": [
+              {
+                "duration": 560,
+                "depth": 0.86
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "peek_front",
+        "name": "凑近",
+        "tags": [
+          "凑近",
+          "好奇",
+          "盯"
+        ],
+        "use": "她凑到镜头前",
+        "ms": 800,
+        "steps": [
+          {
+            "fn": "peek",
+            "args": [
+              {
+                "dir": "front",
+                "shot": "MCU",
+                "duration": 800
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "peek_left",
+        "name": "左侧探出",
+        "tags": [
+          "探头",
+          "偷看",
+          "左"
+        ],
+        "use": "从左边探出头",
+        "ms": 800,
+        "steps": [
+          {
+            "fn": "peek",
+            "args": [
+              {
+                "dir": "left",
+                "shot": "MCU",
+                "duration": 800
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "peek_right",
+        "name": "右侧探出",
+        "tags": [
+          "探头",
+          "偷看",
+          "右"
+        ],
+        "use": "从右边探出头",
+        "ms": 800,
+        "steps": [
+          {
+            "fn": "peek",
+            "args": [
+              {
+                "dir": "right",
+                "shot": "MCU",
+                "duration": 800
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "unpeek",
+        "name": "收回",
+        "tags": [
+          "退回",
+          "恢复",
+          "站好"
+        ],
+        "use": "收回探身，回到中景",
+        "ms": 600,
+        "steps": [
+          {
+            "fn": "unpeek",
+            "args": [
+              {
+                "shot": "MS",
+                "duration": 600
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "lean_in_close",
+        "name": "贴近特写",
+        "tags": [
+          "贴近",
+          "亲密",
+          "耳语"
+        ],
+        "use": "凑近到特写，像在耳边说话",
+        "ms": 1000,
+        "steps": [
+          {
+            "fn": "peek",
+            "args": [
+              {
+                "dir": "front",
+                "shot": "CU",
+                "duration": 1000
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "step_back_wide",
+        "name": "退到全景",
+        "tags": [
+          "退开",
+          "拉开距离",
+          "冷淡"
+        ],
+        "use": "她退开，画面变成全景",
+        "ms": 1000,
+        "steps": [
+          {
+            "fn": "recoil",
+            "args": [
+              {
+                "duration": 500,
+                "depth": 0.92
+              }
+            ]
+          },
+          {
+            "fn": "shot",
+            "args": [
+              "FS",
+              {
+                "duration": 600,
+                "ease": "out"
+              }
+            ],
+            "at": 500
+          }
+        ]
+      }
+    ],
+    "camera_fx": [
+      {
+        "id": "flash_white",
+        "name": "白闪",
+        "tags": [
+          "震惊",
+          "灵光",
+          "闪"
+        ],
+        "use": "震惊、顿悟的一瞬",
+        "kind": "flash",
+        "ms": 260,
+        "color": "#ffffff",
+        "peak": 0.95
+      },
+      {
+        "id": "flash_red",
+        "name": "红闪",
+        "tags": [
+          "受伤",
+          "愤怒",
+          "疼"
+        ],
+        "use": "受伤、愤怒",
+        "kind": "flash",
+        "ms": 320,
+        "color": "#e0202a",
+        "peak": 0.85
+      },
+      {
+        "id": "flash_black",
+        "name": "黑闪",
+        "tags": [
+          "昏迷",
+          "眨眼",
+          "断片"
+        ],
+        "use": "一瞬间的黑，像眨眼或断片",
+        "kind": "flash",
+        "ms": 300,
+        "color": "#000000",
+        "peak": 1
+      },
+      {
+        "id": "flash_gold",
+        "name": "金闪",
+        "tags": [
+          "奇迹",
+          "幸运",
+          "光"
+        ],
+        "use": "温暖的光，奇迹或幸福",
+        "kind": "flash",
+        "ms": 500,
+        "color": "#ffd98a",
+        "peak": 0.7
+      },
+      {
+        "id": "flash_pink",
+        "name": "粉闪",
+        "tags": [
+          "心动",
+          "告白",
+          "甜"
+        ],
+        "use": "心动瞬间",
+        "kind": "flash",
+        "ms": 450,
+        "color": "#ff9ec4",
+        "peak": 0.6
+      },
+      {
+        "id": "flash_blue",
+        "name": "蓝闪",
+        "tags": [
+          "冷",
+          "寒意",
+          "惊觉"
+        ],
+        "use": "寒意、惊觉",
+        "kind": "flash",
+        "ms": 380,
+        "color": "#7fb2ff",
+        "peak": 0.6
+      },
+      {
+        "id": "flash_double",
+        "name": "双闪",
+        "tags": [
+          "闪电",
+          "雷",
+          "强调"
+        ],
+        "use": "连续两次闪白，像闪电",
+        "kind": "flash2",
+        "ms": 600,
+        "color": "#ffffff",
+        "peak": 0.9
+      },
+      {
+        "id": "flash_camera",
+        "name": "快门闪",
+        "tags": [
+          "拍照",
+          "快门",
+          "记录"
+        ],
+        "use": "相机快门：白闪加短暂黑边",
+        "kind": "flash",
+        "ms": 180,
+        "color": "#ffffff",
+        "peak": 1
+      },
+      {
+        "id": "vignette_soft",
+        "name": "柔暗角",
+        "tags": [
+          "专注",
+          "安静",
+          "聚焦"
+        ],
+        "use": "四周轻轻变暗，把视线收到人物",
+        "kind": "vignette",
+        "ms": 900,
+        "strength": 0.45,
+        "hold": true
+      },
+      {
+        "id": "vignette_hard",
+        "name": "重暗角",
+        "tags": [
+          "压抑",
+          "孤立",
+          "黑暗"
+        ],
+        "use": "浓重的暗角，人物被黑暗包围",
+        "kind": "vignette",
+        "ms": 900,
+        "strength": 0.8,
+        "hold": true
+      },
+      {
+        "id": "vignette_red",
+        "name": "红色暗角",
+        "tags": [
+          "危险",
+          "受伤",
+          "愤怒"
+        ],
+        "use": "边缘泛红，危险或疼痛",
+        "kind": "vignette",
+        "ms": 900,
+        "strength": 0.6,
+        "color": "120,0,20",
+        "hold": true
+      },
+      {
+        "id": "vignette_pulse",
+        "name": "暗角脉动",
+        "tags": [
+          "心跳",
+          "紧张",
+          "心慌"
+        ],
+        "use": "暗角随心跳收缩",
+        "kind": "vignette_pulse",
+        "ms": 1400,
+        "strength": 0.55,
+        "color": "120,0,30"
+      },
+      {
+        "id": "tunnel",
+        "name": "隧道视野",
+        "tags": [
+          "眩晕",
+          "昏迷",
+          "窒息"
+        ],
+        "use": "视野收窄成隧道",
+        "kind": "vignette",
+        "ms": 1200,
+        "strength": 0.95,
+        "size": 0.25,
+        "hold": true
+      },
+      {
+        "id": "spotlight",
+        "name": "聚光",
+        "tags": [
+          "独白",
+          "舞台",
+          "注视"
+        ],
+        "use": "只留人物一圈光",
+        "kind": "spotlight",
+        "ms": 900,
+        "hold": true
+      },
+      {
+        "id": "letterbox_in",
+        "name": "电影黑边",
+        "tags": [
+          "电影",
+          "严肃",
+          "重要"
+        ],
+        "use": "上下黑边收入",
+        "kind": "bars",
+        "ms": 600,
+        "on": true
+      },
+      {
+        "id": "letterbox_out",
+        "name": "收起黑边",
+        "tags": [
+          "恢复",
+          "日常",
+          "放松"
+        ],
+        "use": "黑边退出",
+        "kind": "bars",
+        "ms": 600,
+        "on": false
+      },
+      {
+        "id": "focus_blur",
+        "name": "聚焦模糊",
+        "tags": [
+          "头晕",
+          "失神",
+          "恍惚"
+        ],
+        "use": "短暂失焦再恢复",
+        "kind": "blur_pulse",
+        "ms": 1200,
+        "amount": 6
+      },
+      {
+        "id": "blur_in",
+        "name": "渐入模糊",
+        "tags": [
+          "睡着",
+          "昏迷",
+          "意识模糊"
+        ],
+        "use": "画面慢慢糊掉",
+        "kind": "blur_hold",
+        "ms": 1400,
+        "amount": 8
+      },
+      {
+        "id": "blur_out",
+        "name": "模糊恢复",
+        "tags": [
+          "醒来",
+          "回神",
+          "清醒"
+        ],
+        "use": "从模糊恢复清晰",
+        "kind": "blur_release",
+        "ms": 1000
+      },
+      {
+        "id": "dream_glow",
+        "name": "梦境柔光",
+        "tags": [
+          "梦",
+          "回忆",
+          "朦胧"
+        ],
+        "use": "柔光晕开",
+        "kind": "glow",
+        "ms": 1200,
+        "strength": 0.5,
+        "hold": true
+      },
+      {
+        "id": "bloom_bright",
+        "name": "高光溢出",
+        "tags": [
+          "阳光",
+          "希望",
+          "耀眼"
+        ],
+        "use": "亮部溢出的光",
+        "kind": "glow",
+        "ms": 900,
+        "strength": 0.8,
+        "hold": true
+      },
+      {
+        "id": "tilt_shift",
+        "name": "移轴",
+        "tags": [
+          "微缩",
+          "远观",
+          "旁观"
+        ],
+        "use": "上下模糊，像在远处旁观",
+        "kind": "tiltshift",
+        "ms": 900,
+        "hold": true
+      },
+      {
+        "id": "double_vision",
+        "name": "重影",
+        "tags": [
+          "头晕",
+          "醉",
+          "恍惚"
+        ],
+        "use": "画面出现重影",
+        "kind": "ghost",
+        "ms": 1600
+      },
+      {
+        "id": "desaturate",
+        "name": "褪色",
+        "tags": [
+          "失落",
+          "空虚",
+          "绝望"
+        ],
+        "use": "颜色渐渐褪去",
+        "kind": "css_hold",
+        "ms": 1200,
+        "css": "saturate(0.15)"
+      },
+      {
+        "id": "mono_flash",
+        "name": "瞬间黑白",
+        "tags": [
+          "冲击",
+          "时间停止",
+          "定格"
+        ],
+        "use": "一瞬间变黑白再恢复",
+        "kind": "css_pulse",
+        "ms": 900,
+        "css": "grayscale(1) contrast(1.2)"
+      },
+      {
+        "id": "sepia_memory",
+        "name": "回忆泛黄",
+        "tags": [
+          "回忆",
+          "从前",
+          "旧照片"
+        ],
+        "use": "画面泛黄",
+        "kind": "css_hold",
+        "ms": 1200,
+        "css": "sepia(0.6) contrast(0.95)"
+      },
+      {
+        "id": "invert_flash",
+        "name": "反色",
+        "tags": [
+          "恐怖",
+          "异常",
+          "冲击"
+        ],
+        "use": "瞬间反色",
+        "kind": "css_pulse",
+        "ms": 260,
+        "css": "invert(1)"
+      },
+      {
+        "id": "hue_shift",
+        "name": "色相偏移",
+        "tags": [
+          "诡异",
+          "梦",
+          "不真实"
+        ],
+        "use": "颜色缓慢漂移",
+        "kind": "css_pulse",
+        "ms": 2400,
+        "css": "hue-rotate(60deg)"
+      },
+      {
+        "id": "warm_tint",
+        "name": "暖色",
+        "tags": [
+          "温暖",
+          "幸福",
+          "傍晚"
+        ],
+        "use": "整体变暖",
+        "kind": "tint",
+        "ms": 1200,
+        "color": "255,150,60",
+        "alpha": 0.18,
+        "hold": true
+      },
+      {
+        "id": "cold_tint",
+        "name": "冷色",
+        "tags": [
+          "冷",
+          "孤独",
+          "夜"
+        ],
+        "use": "整体变冷",
+        "kind": "tint",
+        "ms": 1200,
+        "color": "60,90,180",
+        "alpha": 0.2,
+        "hold": true
+      },
+      {
+        "id": "blush_tint",
+        "name": "粉色氛围",
+        "tags": [
+          "害羞",
+          "心动",
+          "甜"
+        ],
+        "use": "画面泛粉",
+        "kind": "tint",
+        "ms": 1000,
+        "color": "255,140,180",
+        "alpha": 0.15,
+        "hold": true
+      },
+      {
+        "id": "blood_tint",
+        "name": "血色",
+        "tags": [
+          "危险",
+          "愤怒",
+          "恐怖"
+        ],
+        "use": "画面泛红",
+        "kind": "tint",
+        "ms": 900,
+        "color": "160,0,20",
+        "alpha": 0.25,
+        "hold": true
+      },
+      {
+        "id": "chroma_split",
+        "name": "色差",
+        "tags": [
+          "冲击",
+          "故障",
+          "眩晕"
+        ],
+        "use": "红蓝分离",
+        "kind": "chroma",
+        "ms": 600,
+        "amount": 6
+      },
+      {
+        "id": "glitch",
+        "name": "故障",
+        "tags": [
+          "故障",
+          "异常",
+          "电子"
+        ],
+        "use": "画面撕裂错位",
+        "kind": "glitch",
+        "ms": 700
+      },
+      {
+        "id": "glitch_long",
+        "name": "持续故障",
+        "tags": [
+          "崩溃",
+          "系统",
+          "失控"
+        ],
+        "use": "持续的故障干扰",
+        "kind": "glitch",
+        "ms": 1800
+      },
+      {
+        "id": "scanlines",
+        "name": "扫描线",
+        "tags": [
+          "录像",
+          "监控",
+          "旧电视"
+        ],
+        "use": "扫描线",
+        "kind": "scan",
+        "ms": 1000,
+        "hold": true
+      },
+      {
+        "id": "noise",
+        "name": "噪点",
+        "tags": [
+          "老电影",
+          "粗糙",
+          "回忆"
+        ],
+        "use": "胶片噪点",
+        "kind": "noise",
+        "ms": 1200,
+        "hold": true
+      },
+      {
+        "id": "pixelate_flash",
+        "name": "马赛克闪",
+        "tags": [
+          "数字",
+          "游戏",
+          "失真"
+        ],
+        "use": "瞬间像素化",
+        "kind": "pixel",
+        "ms": 400
+      },
+      {
+        "id": "wave_distort",
+        "name": "波纹扭曲",
+        "tags": [
+          "梦",
+          "回忆",
+          "水"
+        ],
+        "use": "画面波动",
+        "kind": "wave",
+        "ms": 1600
+      },
+      {
+        "id": "zoom_blur",
+        "name": "冲击放射",
+        "tags": [
+          "冲击",
+          "速度",
+          "震撼"
+        ],
+        "use": "放射状冲击",
+        "kind": "radial",
+        "ms": 500
+      },
+      {
+        "id": "light_leak",
+        "name": "漏光",
+        "tags": [
+          "回忆",
+          "温柔",
+          "胶片"
+        ],
+        "use": "一道暖光从边上漏进来",
+        "kind": "leak",
+        "ms": 2200
+      },
+      {
+        "id": "lens_flare",
+        "name": "镜头光斑",
+        "tags": [
+          "阳光",
+          "逆光",
+          "希望"
+        ],
+        "use": "逆光光斑",
+        "kind": "flare",
+        "ms": 1800,
+        "hold": true
+      },
+      {
+        "id": "god_rays",
+        "name": "光束",
+        "tags": [
+          "神圣",
+          "希望",
+          "天光"
+        ],
+        "use": "从上方照下的光束",
+        "kind": "rays",
+        "ms": 2000,
+        "hold": true
+      },
+      {
+        "id": "sparkle_burst",
+        "name": "闪光点",
+        "tags": [
+          "惊喜",
+          "亮晶晶",
+          "开心"
+        ],
+        "use": "一瞬间亮晶晶",
+        "kind": "sparkle",
+        "ms": 1200
+      },
+      {
+        "id": "heart_burst",
+        "name": "爱心飘出",
+        "tags": [
+          "喜欢",
+          "心动",
+          "爱"
+        ],
+        "use": "爱心飘起",
+        "kind": "hearts",
+        "ms": 1800
+      },
+      {
+        "id": "speed_lines",
+        "name": "集中线",
+        "tags": [
+          "震惊",
+          "冲击",
+          "漫画"
+        ],
+        "use": "漫画集中线",
+        "kind": "speedlines",
+        "ms": 800
+      },
+      {
+        "id": "rain_on_lens",
+        "name": "镜头雨滴",
+        "tags": [
+          "雨",
+          "哭",
+          "模糊"
+        ],
+        "use": "镜头上挂着雨滴",
+        "kind": "raindrops",
+        "ms": 2500,
+        "hold": true
+      },
+      {
+        "id": "frost_edges",
+        "name": "边缘结霜",
+        "tags": [
+          "冷",
+          "冬",
+          "冻"
+        ],
+        "use": "画面边缘结霜",
+        "kind": "frost",
+        "ms": 1500,
+        "hold": true
+      },
+      {
+        "id": "fade_to_white",
+        "name": "渐白",
+        "tags": [
+          "昏倒",
+          "天堂",
+          "结束"
+        ],
+        "use": "画面慢慢变白",
+        "kind": "fade",
+        "ms": 1500,
+        "color": "#ffffff"
+      },
+      {
+        "id": "fade_to_black",
+        "name": "渐黑",
+        "tags": [
+          "昏倒",
+          "结束",
+          "沉睡"
+        ],
+        "use": "画面慢慢变黑",
+        "kind": "fade",
+        "ms": 1500,
+        "color": "#000000"
+      }
+    ],
+    "shakes": [
+      {
+        "id": "impact_light",
+        "name": "轻冲击",
+        "tags": [
+          "碰",
+          "小震",
+          "敲"
+        ],
+        "use": "轻轻一碰",
+        "ms": 300,
+        "amp": 4,
+        "freq": 30,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "impact_medium",
+        "name": "中冲击",
+        "tags": [
+          "撞",
+          "冲击",
+          "摔"
+        ],
+        "use": "撞到东西",
+        "ms": 450,
+        "amp": 9,
+        "freq": 26,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "impact_heavy",
+        "name": "重冲击",
+        "tags": [
+          "重击",
+          "爆炸",
+          "巨响"
+        ],
+        "use": "巨大的冲击",
+        "ms": 700,
+        "amp": 18,
+        "freq": 22,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "impact_down",
+        "name": "下砸",
+        "tags": [
+          "落地",
+          "摔倒",
+          "砸"
+        ],
+        "use": "垂直方向的砸落",
+        "ms": 450,
+        "amp": 12,
+        "freq": 24,
+        "decay": "exp",
+        "axis": "y",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "impact_side",
+        "name": "侧撞",
+        "tags": [
+          "撞",
+          "推",
+          "侧面"
+        ],
+        "use": "水平方向的撞击",
+        "ms": 450,
+        "amp": 12,
+        "freq": 24,
+        "decay": "exp",
+        "axis": "x",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "slam_door",
+        "name": "摔门",
+        "tags": [
+          "摔门",
+          "关门",
+          "愤怒"
+        ],
+        "use": "摔门的震动",
+        "ms": 380,
+        "amp": 8,
+        "freq": 34,
+        "decay": "exp",
+        "axis": "x",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "punch",
+        "name": "拳击",
+        "tags": [
+          "打",
+          "拳",
+          "揍"
+        ],
+        "use": "一拳打中",
+        "ms": 260,
+        "amp": 14,
+        "freq": 40,
+        "decay": "fast",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "stomp",
+        "name": "跺脚",
+        "tags": [
+          "跺脚",
+          "生气",
+          "踩"
+        ],
+        "use": "跺脚",
+        "ms": 320,
+        "amp": 7,
+        "freq": 20,
+        "decay": "exp",
+        "axis": "y",
+        "wave": "square",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "fall_land",
+        "name": "跌落",
+        "tags": [
+          "跌倒",
+          "落",
+          "坠"
+        ],
+        "use": "跌落着地",
+        "ms": 600,
+        "amp": 14,
+        "freq": 18,
+        "decay": "bounce",
+        "axis": "y",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "explosion",
+        "name": "爆炸",
+        "tags": [
+          "爆炸",
+          "轰",
+          "崩"
+        ],
+        "use": "爆炸的强烈震动加缩放",
+        "ms": 1000,
+        "amp": 22,
+        "freq": 20,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0.04
+      },
+      {
+        "id": "tremble_fear",
+        "name": "恐惧颤抖",
+        "tags": [
+          "发抖",
+          "害怕",
+          "颤"
+        ],
+        "use": "因恐惧而发抖",
+        "ms": 1600,
+        "amp": 2.5,
+        "freq": 40,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "tremble_cold",
+        "name": "冷得发抖",
+        "tags": [
+          "冷",
+          "哆嗦",
+          "寒"
+        ],
+        "use": "冷得哆嗦",
+        "ms": 1600,
+        "amp": 2,
+        "freq": 50,
+        "decay": "none",
+        "axis": "x",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "tremble_anger",
+        "name": "气得发抖",
+        "tags": [
+          "气",
+          "愤怒",
+          "握拳"
+        ],
+        "use": "气到发抖",
+        "ms": 1200,
+        "amp": 3,
+        "freq": 36,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "sob_shake",
+        "name": "抽泣",
+        "tags": [
+          "哭",
+          "抽泣",
+          "哽咽"
+        ],
+        "use": "抽泣时的起伏",
+        "ms": 1800,
+        "amp": 3,
+        "freq": 6,
+        "decay": "none",
+        "axis": "y",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "heartbeat",
+        "name": "心跳",
+        "tags": [
+          "心跳",
+          "怦怦",
+          "紧张"
+        ],
+        "use": "两下心跳的缩放震动",
+        "ms": 1200,
+        "amp": 0,
+        "freq": 0,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "beat",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0.02
+      },
+      {
+        "id": "heartbeat_fast",
+        "name": "急促心跳",
+        "tags": [
+          "心慌",
+          "心跳加速",
+          "慌"
+        ],
+        "use": "快速心跳",
+        "ms": 1400,
+        "amp": 0,
+        "freq": 0,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "beat_fast",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0.018
+      },
+      {
+        "id": "shock_jolt",
+        "name": "一惊",
+        "tags": [
+          "吓",
+          "惊",
+          "一跳"
+        ],
+        "use": "被吓到的一下",
+        "ms": 300,
+        "amp": 6,
+        "freq": 30,
+        "decay": "fast",
+        "axis": "y",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "laugh_shake",
+        "name": "笑到发抖",
+        "tags": [
+          "大笑",
+          "笑",
+          "前仰后合"
+        ],
+        "use": "笑得前仰后合",
+        "ms": 1400,
+        "amp": 3,
+        "freq": 10,
+        "decay": "none",
+        "axis": "y",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "nervous_jitter",
+        "name": "坐立不安",
+        "tags": [
+          "紧张",
+          "不安",
+          "抖腿"
+        ],
+        "use": "细碎的紧张抖动",
+        "ms": 1600,
+        "amp": 1.5,
+        "freq": 22,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "dizzy_sway",
+        "name": "头晕摇晃",
+        "tags": [
+          "头晕",
+          "晕",
+          "摇"
+        ],
+        "use": "晕乎乎地摇晃",
+        "ms": 2400,
+        "amp": 6,
+        "freq": 1.2,
+        "decay": "none",
+        "axis": "x",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 1.5,
+        "zoom": 0
+      },
+      {
+        "id": "earthquake_small",
+        "name": "小地震",
+        "tags": [
+          "地震",
+          "摇晃",
+          "震"
+        ],
+        "use": "轻微地震",
+        "ms": 2500,
+        "amp": 4,
+        "freq": 14,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "earthquake_big",
+        "name": "大地震",
+        "tags": [
+          "地震",
+          "剧烈",
+          "崩塌"
+        ],
+        "use": "剧烈地震",
+        "ms": 3000,
+        "amp": 14,
+        "freq": 12,
+        "decay": "slow",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "thunder",
+        "name": "雷声",
+        "tags": [
+          "打雷",
+          "雷",
+          "轰隆"
+        ],
+        "use": "远处雷声的低频震动",
+        "ms": 1200,
+        "amp": 6,
+        "freq": 8,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "train_rumble",
+        "name": "列车",
+        "tags": [
+          "火车",
+          "电车",
+          "经过"
+        ],
+        "use": "列车经过的持续震动",
+        "ms": 2600,
+        "amp": 2,
+        "freq": 18,
+        "decay": "none",
+        "axis": "y",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "car_ride",
+        "name": "车内颠簸",
+        "tags": [
+          "坐车",
+          "颠簸",
+          "路上"
+        ],
+        "use": "车里的颠簸",
+        "ms": 2600,
+        "amp": 3,
+        "freq": 4,
+        "decay": "none",
+        "axis": "y",
+        "wave": "bump",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "boat_rock",
+        "name": "船摇",
+        "tags": [
+          "船",
+          "海",
+          "摇晃"
+        ],
+        "use": "船的摇晃",
+        "ms": 3200,
+        "amp": 8,
+        "freq": 0.5,
+        "decay": "none",
+        "axis": "x",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 2,
+        "zoom": 0
+      },
+      {
+        "id": "wind_buffet",
+        "name": "风吹",
+        "tags": [
+          "大风",
+          "狂风",
+          "吹"
+        ],
+        "use": "大风吹得画面晃",
+        "ms": 2200,
+        "amp": 4,
+        "freq": 3,
+        "decay": "none",
+        "axis": "x",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "footsteps_heavy",
+        "name": "沉重脚步",
+        "tags": [
+          "脚步",
+          "走近",
+          "逼近"
+        ],
+        "use": "沉重的脚步一下一下",
+        "ms": 2000,
+        "amp": 4,
+        "freq": 2,
+        "decay": "none",
+        "axis": "y",
+        "wave": "step",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "running",
+        "name": "奔跑",
+        "tags": [
+          "跑",
+          "追",
+          "冲"
+        ],
+        "use": "奔跑时的上下颠",
+        "ms": 1600,
+        "amp": 5,
+        "freq": 5,
+        "decay": "none",
+        "axis": "y",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "elevator_stop",
+        "name": "电梯急停",
+        "tags": [
+          "电梯",
+          "急停",
+          "一顿"
+        ],
+        "use": "电梯一顿",
+        "ms": 500,
+        "amp": 8,
+        "freq": 20,
+        "decay": "bounce",
+        "axis": "y",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "camera_bump",
+        "name": "镜头一顿",
+        "tags": [
+          "顿",
+          "停",
+          "强调"
+        ],
+        "use": "镜头轻轻一顿，强调一句话",
+        "ms": 220,
+        "amp": 3,
+        "freq": 20,
+        "decay": "fast",
+        "axis": "y",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "zoom_punch",
+        "name": "缩放冲击",
+        "tags": [
+          "冲击",
+          "强调",
+          "震"
+        ],
+        "use": "画面一放一收",
+        "ms": 300,
+        "amp": 0,
+        "freq": 0,
+        "decay": "fast",
+        "axis": "xy",
+        "wave": "punch",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0.05
+      },
+      {
+        "id": "zoom_punch_out",
+        "name": "缩放回弹",
+        "tags": [
+          "退",
+          "惊",
+          "弹开"
+        ],
+        "use": "画面一缩一回",
+        "ms": 300,
+        "amp": 0,
+        "freq": 0,
+        "decay": "fast",
+        "axis": "xy",
+        "wave": "punch",
+        "target": "stage",
+        "rot": 0,
+        "zoom": -0.04
+      },
+      {
+        "id": "roll_hit",
+        "name": "旋转冲击",
+        "tags": [
+          "冲击",
+          "倒",
+          "撞"
+        ],
+        "use": "带旋转的冲击",
+        "ms": 500,
+        "amp": 8,
+        "freq": 18,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "stage",
+        "rot": 3,
+        "zoom": 0
+      },
+      {
+        "id": "whip_shake",
+        "name": "甩动",
+        "tags": [
+          "甩",
+          "转",
+          "猛"
+        ],
+        "use": "水平甩动一下",
+        "ms": 300,
+        "amp": 18,
+        "freq": 8,
+        "decay": "fast",
+        "axis": "x",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "glitch_shake",
+        "name": "故障抖",
+        "tags": [
+          "故障",
+          "错位",
+          "异常"
+        ],
+        "use": "数字故障般的跳动",
+        "ms": 700,
+        "amp": 10,
+        "freq": 12,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "step",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "drunk_cam",
+        "name": "醉镜",
+        "tags": [
+          "醉",
+          "迷糊",
+          "晕"
+        ],
+        "use": "醉酒般的缓慢摇晃",
+        "ms": 3000,
+        "amp": 7,
+        "freq": 0.6,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 2.5,
+        "zoom": 0
+      },
+      {
+        "id": "slow_float",
+        "name": "漂浮",
+        "tags": [
+          "梦",
+          "飘",
+          "轻"
+        ],
+        "use": "缓慢上下漂浮",
+        "ms": 3000,
+        "amp": 4,
+        "freq": 0.4,
+        "decay": "none",
+        "axis": "y",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "pulse_beat",
+        "name": "节拍",
+        "tags": [
+          "音乐",
+          "节奏",
+          "跳"
+        ],
+        "use": "跟着节拍一跳一跳",
+        "ms": 2000,
+        "amp": 0,
+        "freq": 0,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "beat",
+        "target": "stage",
+        "rot": 0,
+        "zoom": 0.015
+      },
+      {
+        "id": "vertigo",
+        "name": "眩晕",
+        "tags": [
+          "眩晕",
+          "恐高",
+          "坠落感"
+        ],
+        "use": "缩放加旋转的眩晕感",
+        "ms": 1600,
+        "amp": 3,
+        "freq": 2,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "sine",
+        "target": "stage",
+        "rot": 2,
+        "zoom": 0.03
+      },
+      {
+        "id": "page_shake_light",
+        "name": "全屏轻震",
+        "tags": [
+          "震",
+          "全屏",
+          "一下"
+        ],
+        "use": "连同对话框一起轻震",
+        "ms": 300,
+        "amp": 4,
+        "freq": 30,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "page_shake_heavy",
+        "name": "全屏重震",
+        "tags": [
+          "剧震",
+          "全屏",
+          "大"
+        ],
+        "use": "连同对话框一起剧震",
+        "ms": 600,
+        "amp": 12,
+        "freq": 24,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "text_jolt",
+        "name": "台词一跳",
+        "tags": [
+          "喊",
+          "大叫",
+          "惊叫"
+        ],
+        "use": "大声喊出的那一下",
+        "ms": 260,
+        "amp": 6,
+        "freq": 30,
+        "decay": "fast",
+        "axis": "y",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "scream",
+        "name": "尖叫",
+        "tags": [
+          "尖叫",
+          "啊",
+          "惨叫"
+        ],
+        "use": "尖叫时的剧烈震动",
+        "ms": 900,
+        "amp": 10,
+        "freq": 34,
+        "decay": "exp",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "whisper_still",
+        "name": "屏息",
+        "tags": [
+          "屏息",
+          "安静",
+          "嘘"
+        ],
+        "use": "极轻的颤动，屏住呼吸",
+        "ms": 1600,
+        "amp": 0.8,
+        "freq": 10,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "knock",
+        "name": "敲门",
+        "tags": [
+          "敲门",
+          "咚咚",
+          "敲"
+        ],
+        "use": "咚咚两下",
+        "ms": 900,
+        "amp": 4,
+        "freq": 0,
+        "decay": "none",
+        "axis": "x",
+        "wave": "knock",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "phone_buzz",
+        "name": "手机震动",
+        "tags": [
+          "手机",
+          "震动",
+          "来电"
+        ],
+        "use": "手机震动的嗡嗡",
+        "ms": 1200,
+        "amp": 1.5,
+        "freq": 60,
+        "decay": "none",
+        "axis": "x",
+        "wave": "buzz",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "alarm",
+        "name": "警报",
+        "tags": [
+          "警报",
+          "紧急",
+          "危险"
+        ],
+        "use": "警报般的持续震动",
+        "ms": 2000,
+        "amp": 3,
+        "freq": 16,
+        "decay": "none",
+        "axis": "xy",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "gasp",
+        "name": "倒吸气",
+        "tags": [
+          "倒吸",
+          "惊",
+          "吸气"
+        ],
+        "use": "倒吸一口气的上提",
+        "ms": 400,
+        "amp": 5,
+        "freq": 10,
+        "decay": "exp",
+        "axis": "y",
+        "wave": "sine",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      },
+      {
+        "id": "collapse",
+        "name": "瘫倒",
+        "tags": [
+          "倒下",
+          "崩溃",
+          "昏"
+        ],
+        "use": "整页下沉一下",
+        "ms": 700,
+        "amp": 16,
+        "freq": 4,
+        "decay": "bounce",
+        "axis": "y",
+        "wave": "noise",
+        "target": "page",
+        "rot": 0,
+        "zoom": 0
+      }
+    ]
+  },
+  "wanted_assets": {
+    "doc": "还缺的素材（交给用户用 AI 出图 / 找音乐）。登记后把 placeholder 去掉即可被 AI 使用。",
+    "bg": [
+      "教室·白天",
+      "走廊",
+      "天台",
+      "便利店",
+      "卧室·夜",
+      "街道·雨夜",
+      "神社祭典",
+      "海边",
+      "车站月台",
+      "咖啡店",
+      "公园长椅",
+      "图书馆"
+    ],
+    "bgm": [
+      "欢快",
+      "悲伤",
+      "紧张",
+      "浪漫",
+      "神秘",
+      "感动高潮"
+    ],
+    "sfx": [
+      "开门",
+      "脚步",
+      "心跳",
+      "电话铃",
+      "风声",
+      "蝉鸣",
+      "烟花",
+      "钟声"
+    ]
+  }
+}

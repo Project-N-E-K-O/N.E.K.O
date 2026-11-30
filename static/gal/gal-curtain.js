@@ -1,0 +1,332 @@
+/*!
+ * gal-curtain.js — 小剧场 GAL 幕布（v0.01）
+ *
+ * 主程序自己的小剧场照常演（剧情、她的回应、语音、输入都是主程序的）；这里只在桌面上的她「身后」铺一块幕布：
+ *   · 背景：每到一个新场景，按场景文字（地点 / 时间 / 天气 / 氛围）找图——官方素材库 / 生成过的同类背景；
+ *           素材来源允许生成时，请生成服务现画（画好再换上，不让画面空着）；
+ *   · 插图（CG）：叙述里出现立绘做不到的动作（牵手、拥抱、递伞……）或情绪高点时，铺一张整幅插图，停留几句；
+ *   · 特写：画面一角的小框（递过来的东西、手机上的一行字……），她不退场；
+ *   · 配乐：按场景氛围换曲。
+ * 她本人：就是主程序桌面上的那个模型，原封不动——可以拖、可以点、表情和动作照常；幕布在她后面（z-index 低于 live2d-container）。
+ * 字幕：主程序的毛球对话框（app-theater-runtime.js 在幕布开着时只显示台词，不显示旁白和动作描写）。
+ * 点击：幕布不接鼠标——点到她以外的地方照旧点穿到桌面，和平时一样。
+ *
+ * 事件来源：app-theater-runtime.js 发的 window 'neko:theater-stage'（snapshot / performance / line / end）。
+ * 接口：/theater-gen/*（gal_theater_router 转给生成服务）。诊断：window.nekoGalCurtain.state()
+ */
+(function (global) {
+  'use strict';
+  if (global.nekoGalCurtain) return;
+  var API = '/theater-gen';
+  var KEY_ON = 'neko.galCurtain.enabled';
+
+  function enabled() { try { return localStorage.getItem(KEY_ON) !== 'off'; } catch (e) { return true; } }
+  function safe(fn, d) { try { var r = fn(); return r === undefined ? d : r; } catch (e) { return d; } }
+  function log() { try { var a = [].slice.call(arguments); a.unshift('[gal-curtain]'); console.log.apply(console, a); } catch (e) { } }
+
+  var S = { active: false, storyId: '', scene: null, sceneKey: '', bg: '', bgm: '', cg: null, cgLeft: 0, cgCount: 0, cgShown: {},
+            lines: [], sources: null, lastError: '' };
+  var root = null, bgA = null, bgB = null, cgEl = null, cutEl = null, styleEl = null, audio = null;
+
+  // ---------------------------------------------------------------- 画面
+  function ensure() {
+    if (root) return;
+    styleEl = document.createElement('style');
+    styleEl.id = 'neko-gal-curtain-style';
+    styleEl.textContent = [
+      // 幕布在她身后：live2d-container 是 z-index 10；幕布 5，所有层都不接鼠标
+      '#neko-gal-curtain{position:fixed;inset:0;z-index:5;pointer-events:none;opacity:0;transition:opacity .8s ease;background:#0b0d14;}',
+      '#neko-gal-curtain.on{opacity:1;}',
+      '#neko-gal-curtain .ngc-bg{position:absolute;inset:0;background:center/cover no-repeat;opacity:0;transition:opacity 1.2s ease;}',
+      '#neko-gal-curtain .ngc-bg.show{opacity:1;}',
+      '#neko-gal-curtain .ngc-cg{position:absolute;inset:0;background:center/cover no-repeat #0b0d14;opacity:0;transition:opacity .7s ease;}',
+      '#neko-gal-curtain .ngc-cg.show{opacity:1;}',
+      '#neko-gal-curtain .ngc-cg.memory{filter:sepia(.35) saturate(.85) brightness(1.04);}',
+      '#neko-gal-curtain .ngc-cut{position:absolute;right:4vw;top:8vh;width:34vw;height:22vw;border-radius:12px;background:center/cover no-repeat #111;',
+      'box-shadow:0 18px 50px rgba(0,0,0,.45);border:2px solid rgba(255,255,255,.75);opacity:0;transform:translateY(-8px) scale(.98);transition:all .5s ease;}',
+      '#neko-gal-curtain .ngc-cut.show{opacity:1;transform:none;}',
+      // 整幅插图时她退到幕后（插图本身画的就是她），特写时她留着
+      'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}'
+    ].join('');
+    document.head.appendChild(styleEl);
+    root = document.createElement('div');
+    root.id = 'neko-gal-curtain';
+    root.setAttribute('aria-hidden', 'true');
+    bgA = div('ngc-bg'); bgB = div('ngc-bg'); cgEl = div('ngc-cg'); cutEl = div('ngc-cut');
+    root.appendChild(bgA); root.appendChild(bgB); root.appendChild(cgEl); root.appendChild(cutEl);
+    document.body.appendChild(root);
+  }
+  function div(cls) { var d = document.createElement('div'); d.className = cls; return d; }
+
+  function preload(url) {
+    return new Promise(function (res) { var i = new Image(); i.onload = function () { res(true); }; i.onerror = function () { res(false); }; i.src = url; });
+  }
+  function setBg(url) {
+    if (!url || url === S.bg) return;
+    S.bg = url;
+    preload(url).then(function (ok) {
+      if (!ok || S.bg !== url) return;
+      var cur = bgA.classList.contains('show') ? bgA : bgB, next = cur === bgA ? bgB : bgA;
+      next.style.backgroundImage = 'url("' + url + '")';
+      next.classList.add('show'); cur.classList.remove('show');
+    });
+  }
+  function setBgm(url) {
+    if (!url || url === S.bgm) return;
+    S.bgm = url;
+    if (!audio) { audio = new Audio(); audio.loop = true; audio.volume = 0; }
+    var target = 0.32;
+    fade(audio, 0, 600, function () {
+      audio.src = url;
+      audio.play().then(function () { fade(audio, target, 1500); }).catch(function () { /* 自动播放被拦：下一次用户点击后再放 */ });
+    });
+  }
+  function fade(a, to, ms, done) {
+    var from = a.volume, t0 = performance.now();
+    (function step(t) {
+      var k = Math.min(1, (t - t0) / ms);
+      a.volume = Math.max(0, Math.min(1, from + (to - from) * k));
+      if (k < 1) requestAnimationFrame(step); else if (done) done();
+    })(t0);
+  }
+  function showCg(kind, url) {
+    if (kind === 'cutin' || kind === 'item') {
+      cutEl.style.backgroundImage = 'url("' + url + '")';
+      cutEl.classList.add('show');
+    } else {
+      cgEl.style.backgroundImage = 'url("' + url + '")';
+      cgEl.className = 'ngc-cg show' + (kind === 'memory' ? ' memory' : '');
+      document.body.classList.add('neko-gal-cg-full');
+    }
+  }
+  function hideCg() {
+    cgEl.classList.remove('show'); cutEl.classList.remove('show');
+    document.body.classList.remove('neko-gal-cg-full');
+    S.cg = null; S.cgLeft = 0;
+  }
+
+  // ---------------------------------------------------------------- 素材来源（设置里选的）
+  function loadSources() {
+    return fetch(API + '/sources', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (b) { S.sources = b && b.ok ? b : null; return S.sources; }).catch(function () { return null; });
+  }
+  function canGenImage() { return !!(S.sources && S.sources.effective && S.sources.effective.image); }
+  function canGenMusic() { return !!(S.sources && S.sources.effective && S.sources.effective.music); }
+
+  // ---------------------------------------------------------------- 场景：从文字里读出 地点 / 时间 / 天气 / 氛围
+  var PLACES = ['教室', '天台', '图书馆', '车站', '站台', '便利店', '咖啡馆', '咖啡店', '书店', '花店', '面包店', '店里', '河边', '河堤', '海边', '沙滩',
+                '公园', '神社', '游乐园', '摩天轮', '街', '巷', '桥', '房间', '卧室', '客厅', '家', '走廊', '操场', '校门', '鞋柜', '校园', '屋檐', '医院', '码头', '小镇', '书房', '阳台', '沙发', '书桌'];
+  function readScene(text) {
+    text = String(text || '');
+    var where = '', best = -1;
+    PLACES.forEach(function (p) {
+      var i = text.indexOf(p);
+      if (p === '家') { var mm = /(?:回|在|到|她|我|你|他)家/.exec(text); i = mm ? mm.index + mm[0].length - 1 : -1; }
+      if (i >= 0 && (best < 0 || i < best || (i === best && p.length > where.length))) { best = i; where = p; }
+    });
+    var time = (/(深夜|凌晨|夜里|晚上|夜晚)/.exec(text) || /(黄昏|傍晚|夕阳)/.exec(text) || /(清晨|早上|早晨)/.exec(text) || /(中午|午后|下午|白天)/.exec(text) || [])[1] || '';
+    var weather = (/(大雨|暴雨|小雨|下雨|雨)/.exec(text) || /(下雪|雪)/.exec(text) || /(晴|阳光|阴天)/.exec(text) || [])[1] || '';
+    var mood = (/(紧张|不安|害怕)/.exec(text) || /(伤感|难过|离别|寂寞)/.exec(text) || /(回忆|小时候|从前)/.exec(text) ||
+                /(甜蜜|心动|告白)/.exec(text) || /(温暖|温柔|热闹|轻松)/.exec(text) || [])[1] || '日常';
+    return { setting: where, time: time, weather: weather, mood: mood };
+  }
+  function describe(sc) {
+    var p = [];
+    if (sc.setting) p.push('地点：' + sc.setting);
+    if (sc.time) p.push('时间：' + sc.time);
+    if (sc.weather) p.push('天气：' + sc.weather);
+    if (sc.mood) p.push('氛围：' + sc.mood);
+    return p.join('；');
+  }
+
+  // ---------------------------------------------------------------- 找图 / 要图
+  var lib = { bg: [], bgm: [], at: 0 };
+  function loadLibrary() {
+    if (Date.now() - lib.at < 60000) return Promise.resolve(lib);
+    return Promise.all([
+      fetch(API + '/media', { cache: 'no-store' }).then(function (r) { return r.json(); }).catch(function () { return {}; }),
+      fetch(API + '/library', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; })
+    ]).then(function (r) {
+      var items = (r[0] && r[0].items) || [];
+      lib.bg = items.filter(function (x) { return x.bg && x.bg.url; }).map(function (x) { return { url: x.bg.url, text: x.text || '' }; });
+      lib.bgm = items.filter(function (x) { return x.bgm && x.bgm.url; }).map(function (x) { return { url: x.bgm.url, text: (x.text || '') + ' ' + (x.bgm.mood || '') }; });
+      // 官方素材库（有的话）排在前面
+      var off = (r[1] && r[1].items) || [];
+      lib.bg = off.filter(function (x) { return x.type === 'bg'; }).map(function (x) { return { url: x.url, text: (x.tags || []).join(' ') + ' ' + (x.title || '') }; }).concat(lib.bg);
+      lib.bgm = off.filter(function (x) { return x.type === 'bgm'; }).map(function (x) { return { url: x.url, text: (x.tags || []).join(' ') + ' ' + (x.title || '') }; }).concat(lib.bgm);
+      lib.at = Date.now();
+      return lib;
+    });
+  }
+  var PLACE_CLASS = [['room', /房间|卧室|客厅|书房|沙发|书桌|家/], ['shop', /店|咖啡|超市/], ['clinic', /医院|诊所/], ['classroom', /教室/], ['library', /图书馆/],
+                     ['roof', /天台|屋顶|阳台/], ['station', /车站|站台/], ['sea', /海|沙滩|堤|码头/], ['shrine', /神社/], ['amuse', /游乐|摩天轮/],
+                     ['campus', /校园|操场|校门|走廊|鞋柜/], ['park', /公园/], ['river', /河/], ['street', /街|路|巷|桥|镇|屋檐/]];
+  // 只看「地点：」那一段（场景名、氛围里的字不算——「回家」的场景名不该把天台归成房间）
+  function classOf(t) {
+    var m = /地点：([^；]*)/.exec(t); t = m ? m[1] : t;
+    for (var i = 0; i < PLACE_CLASS.length; i++) if (PLACE_CLASS[i][1].test(t)) return PLACE_CLASS[i][0];
+    return null;
+  }
+  function pick(list, desc, sameClass) {
+    var want = classOf(desc), best = null, score = 0;
+    if (sameClass && !want) return null;   // 认不出是什么地方：不借别处的图（宁可留着上一张）
+    list.forEach(function (x, i) {
+      if (sameClass && classOf(x.text) !== want) return;
+      var s = 0.5;   // 同一类地点本身就算匹配
+      for (var k = 0; k < desc.length - 1; k++) { var bi = desc.substr(k, 2); if (/[^\s：；]{2}/.test(bi) && x.text.indexOf(bi) >= 0) s += 1; }
+      s -= i * 0.0001;
+      if (s > score) { score = s; best = x; }
+    });
+    return best;
+  }
+  function requestMedia(desc, want) {
+    return fetch(API + '/media', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: desc, lines: 6, want: want }) })
+      .then(function (r) { return r.json(); }).then(function (b) {
+        if (!b.ok) return null;
+        if (b.cached) return b.result;
+        return poll('/media/' + b.media_id, 90);
+      }).catch(function () { return null; });
+  }
+  function poll(path, tries) {
+    return new Promise(function (res) {
+      (function tick(n) {
+        fetch(API + path, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (b) {
+          if (b.state === 'done' || b.state === 'failed' || n <= 0) { res(b.result || null); return; }
+          setTimeout(function () { tick(n - 1); }, 4000);
+        }).catch(function () { if (n <= 0) res(null); else setTimeout(function () { tick(n - 1); }, 6000); });
+      })(tries);
+    });
+  }
+
+  function applyScene(text) {
+    var sc = readScene(text);
+    var desc = describe(sc);
+    // 认不出地名（镖局、古宅、飞船……）：直接用这段场景文字本身去要图，不让幕布空着
+    if (!sc.setting && String(text || '').trim()) desc = '场景：' + String(text).trim().slice(0, 120) + (desc ? '；' + desc : '');
+    if (!desc || desc === S.sceneKey) return;
+    S.sceneKey = desc;
+    loadLibrary().then(function () {
+      var b = pick(lib.bg, desc, true);
+      if (b) setBg(b.url);
+      var m = pick(lib.bgm, desc, false);
+      if (m) setBgm(m.url);
+      var want = [];
+      if (!b && canGenImage()) want.push('bg');
+      if (!m && canGenMusic()) want.push('bgm');
+      if (!want.length) return;
+      requestMedia(desc, want).then(function (r) {
+        if (!r || S.sceneKey !== desc) return;
+        if (r.bg && r.bg.url) setBg(r.bg.url);
+        if (r.bgm && r.bgm.url) setBgm(r.bgm.url);
+        lib.at = 0;
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- 插图：立绘做不到的动作 / 情绪高点
+  var CG_ACT = /牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去)|蹲(下|在)|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|戴上|围上/;
+  var CG_ITEM = /(手机|屏幕|信|照片|礼物|戒指|钥匙|车票|便当|花束|发卡|围巾)/;
+  var CG_PEAK = /喜欢你|告白|对不起|哭了|眼泪|泪水|笑着哭/;
+  function maybeCg(line) {
+    if (S.cg) {
+      S.cgLeft -= 1;
+      if (S.cgLeft <= 0) hideCg();
+      return;
+    }
+    if (S.cgCount >= 6 || !canGenImage()) return;
+    var text = line.text || '';
+    var act = CG_ACT.test(text), peak = CG_PEAK.test(text), item = !act && line.type === 'narration' && CG_ITEM.test(text);
+    if (!act && !peak && !item) return;
+    var key = text.replace(/\s+/g, '').slice(0, 30);
+    if (S.cgShown[key]) return;
+    S.cgShown[key] = 1;
+    S.cgCount += 1;
+    var kind = item ? 'item' : (act ? 'event' : 'memory');
+    var before = S.lines.slice(-3, -1).map(function (x) { return x.text; });
+    var body = { scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
+                 cg: { kind: kind, show: text.slice(0, 110), because: (before[before.length - 1] || '这一刻').slice(0, 110) } };
+    S.cg = { kind: kind, pending: true };
+    S.cgLeft = kind === 'item' ? 2 : 3;
+    fetch(API + '/cg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); }).then(function (b) {
+        if (!b.ok) return null;
+        if (b.cached) return b.result;
+        return poll('/media/' + b.media_id, 60);
+      }).then(function (r) {
+        var url = r && r.cg && r.cg.url;
+        // 图来得太晚（那几句已经过去了）就不出，免得画面和台词对不上
+        if (!url || !S.cg || !S.cg.pending) { if (S.cg && S.cg.pending) hideCg(); return; }
+        S.cg.pending = false;
+        preload(url).then(function () { if (S.cg) showCg(kind, url); });
+      }).catch(function () { if (S.cg && S.cg.pending) hideCg(); });
+  }
+
+  // ---------------------------------------------------------------- 接主程序剧场
+  function start() {
+    if (S.active || !enabled()) return;
+    ensure();
+    S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = '';
+    root.classList.add('on');
+    document.body.classList.add('neko-gal-curtain-on');
+    loadSources();
+    log('start', S.storyId);
+  }
+  function stop(reason) {
+    if (!S.active) return;
+    S.active = false;
+    hideCg();
+    if (root) root.classList.remove('on');
+    document.body.classList.remove('neko-gal-curtain-on');
+    if (audio) fade(audio, 0, 900, function () { try { audio.pause(); } catch (e) { } });
+    log('stop', reason || '');
+  }
+
+  // 同一页面里的剧场（网页版）发 window 事件；桌面版剧场在独立聊天窗口，经 BroadcastChannel 过来。
+  // 两条都会收到时（剧场和幕布在同一页），按 kind+revision+index 去重。
+  var seen = {};
+  function onStage(d) {
+    var k = [d.kind, d.sessionId || '', d.revision || '', d.index === undefined ? '' : d.index, (d.text || '').slice(0, 20)].join('|');
+    if (seen[k] && Date.now() - seen[k] < 1500) return;
+    seen[k] = Date.now();
+    handle(d);
+  }
+  global.addEventListener('neko:theater-stage', function (ev) { onStage((ev && ev.detail) || {}); });
+  try { var bc = new BroadcastChannel('neko-gal-curtain'); bc.onmessage = function (ev) { onStage((ev && ev.data) || {}); }; } catch (e) { }
+  // 幕布只在有她的那个窗口（桌宠 / 网页首页）铺；独立聊天窗口里只负责「隐藏旁白」的判断
+  var HOST = !!document.getElementById('live2d-container');
+
+  function handle(d) {
+    if (!HOST) { if (d.kind === 'snapshot' || d.kind === 'performance') S.active = enabled(); else if (d.kind === 'end') S.active = false; return; }
+    try {
+      if (d.kind === 'snapshot') {
+        S.storyId = d.storyId || S.storyId;
+        S.scene = d.scene || S.scene;
+        start();
+        if (d.scene && d.scene.summary) applyScene(d.scene.summary);
+        if (d.scene && d.scene.terminal) hideCg();
+      } else if (d.kind === 'performance') {
+        start();
+        // 换场：这一段的场景旁白（没有就用节点梗概）决定背景
+        var narr = (d.groups || []).filter(function (g) { return g.type === 'narration'; }).map(function (g) { return g.text; }).join('。');
+        applyScene(narr || (d.scene && d.scene.summary) || '');
+      } else if (d.kind === 'line') {
+        if (!S.active) return;
+        S.lines.push({ type: d.type, text: d.text });
+        if (S.lines.length > 40) S.lines.shift();
+        maybeCg({ type: d.type, text: d.text });
+      } else if (d.kind === 'end') {
+        stop(d.reason);
+      }
+    } catch (e) {
+      S.lastError = String(e && e.message || e);
+    }
+  }
+
+  global.nekoGalCurtain = {
+    hidesNarration: function () { return S.active; },
+    enabled: enabled,
+    setEnabled: function (on) { try { localStorage.setItem(KEY_ON, on ? 'on' : 'off'); } catch (e) { } if (!on) stop('disabled'); return enabled(); },
+    state: function () { return { active: S.active, storyId: S.storyId, scene: S.sceneKey, bg: S.bg, bgm: S.bgm, cg: S.cg, cgCount: S.cgCount, sources: !!S.sources, lastError: S.lastError }; },
+    _debug: { readScene: readScene, start: start, stop: stop, applyScene: applyScene, maybeCg: maybeCg }
+  };
+})(window);

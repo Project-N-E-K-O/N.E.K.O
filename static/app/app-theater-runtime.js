@@ -609,13 +609,39 @@
         }
         return suggestions.slice(0, 3);
     }
+    // GAL 幕布开着时：画面已经由背景 / 插图演出来了，对话框里只留说出口的话——
+    // 旁白、场景描写、括号里的动作都不显示（语音本来就只读台词）。
+    function curtainHidesNarration() {
+        var c = window.nekoGalCurtain;
+        return !!(c && typeof c.hidesNarration === 'function' && c.hidesNarration());
+    }
+    function visibleHistory() {
+        if (!curtainHidesNarration()) return state.history.slice();
+        return state.history.filter(function (entry) { return entry.type !== 'narration'; }).map(function (entry) {
+            if (entry.type !== 'dialogue') return entry;
+            var text = String(entry.text || '').replace(/[（(][^（()）]*[)）]/g, '').replace(/[（(][^（()）]*$/, '').replace(/[ 	]{2,}/g, ' ').trim();
+            return Object.assign({}, entry, { text: text });
+        }).filter(function (entry) { return entry.type !== 'dialogue' || entry.text || entry.status === 'streaming'; });
+    }
+    // 幕布开着时选项按钮也只显示要说的话（点下去提交的仍是原文，见 submitSuggestedFromHost）
+    var suggestionOriginals = Object.create(null);
+    function visibleSuggestions() {
+        var list = presentationSuggestedInputs();
+        if (!curtainHidesNarration()) return list;
+        suggestionOriginals = Object.create(null);
+        return list.map(function (text) {
+            var shown = String(text || '').replace(/[（(][^（()）]*[)）]/g, '').trim() || String(text || '');
+            suggestionOriginals[shown] = text;
+            return shown;
+        });
+    }
     function presentation() {
         return {
             active: state.active,
             phase: state.phase,
             storyTitle: state.storyTitle,
-            history: state.history.slice(),
-            suggestedInputs: presentationSuggestedInputs(),
+            history: visibleHistory(),
+            suggestedInputs: visibleSuggestions(),
             busy: ['loading', 'evaluating', 'ending', 'returning_selector'].indexOf(state.phase) >= 0,
             sessionEnded: state.sessionStatus === 'ended',
             errorMessage: state.errorMessage,
@@ -656,6 +682,7 @@
         });
     }
     function submitSuggestedFromHost(text) {
+        if (suggestionOriginals[text]) text = suggestionOriginals[text];
         if (state.phase === 'performing' && presentationSuggestedInputs().indexOf(text) >= 0) skipPlayback();
         // 只有建议按钮回调加当前服务端能力态才能选中控制；手动输入同名文案仍走普通演绎。
         var source = state.invitationAcceptanceAvailable && text === t('theater.acceptInvitation', '接受邀请')
@@ -711,6 +738,8 @@
         // 服务端剧场信号按响应里的原始猫娘名登记；退出时只释放这一个角色，不回退到展示占位名。
         state.activityCatgirlName = String(participants.catgirl_name || '').trim();
         state.scene = snapshot.scene || null;
+        emitStage('snapshot', { storyId: state.storyId, sessionId: state.sessionId, storyTitle: String(snapshot.story_title || state.storyTitle || ''),
+                                scene: state.scene, catgirlName: String(participants.catgirl_name || '') });
         state.storyTitle = String(snapshot.story_title || state.storyTitle || state.storyId);
         state.suggestedInputs = Array.isArray(snapshot.suggested_inputs) ? snapshot.suggested_inputs.map(String) : [];
         state.invitationAcceptanceAvailable = snapshot.invitation_acceptance_available === true;
@@ -830,10 +859,25 @@
         render();
         return true;
     }
+    // GAL 幕布（static/gal/gal-curtain.js）：剧场演出时在她身后铺背景 / 插图 / 特写。
+    // 只发事件、不等回复；没加载幕布时没有任何效果。
+    // 桌面版剧场跑在独立聊天窗口里、她在桌宠窗口里：同源 BroadcastChannel 把事件也送过去。
+    var stageChannel = null;
+    try { stageChannel = new BroadcastChannel('neko-gal-curtain'); } catch (_) { stageChannel = null; }
+    function emitStage(kind, detail) {
+        var payload = Object.assign({ kind: kind }, detail || {});
+        try { window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: payload })); } catch (_) {}
+        if (stageChannel) { try { stageChannel.postMessage(payload); } catch (_) {} }
+    }
     async function playPerformance(performance, revision, options) {
         var token = ++state.queueToken;
         publishSpeechAllowlist();
         var groups = performanceHistoryGroups(performance, options && options.displayPhase || 'ordinary');
+        emitStage('performance', {
+            storyId: state.storyId, sessionId: state.sessionId, revision: revision, scene: state.scene,
+            phase: options && options.displayPhase || 'ordinary', catgirlName: state.catgirlName,
+            groups: groups.map(function (g) { return { type: g.type, text: historyGroupText(g) }; })
+        });
         var nextSuggestedInputs = state.suggestedInputs.slice();
         state.phase = 'performing'; state.suggestedInputs = []; render();
         if (options && options.playerInput && !options.playerAlreadyShown) {
@@ -855,6 +899,7 @@
                 'streaming'
             ));
             render();
+            emitStage('line', { revision: revision, index: groupIndex, type: group.type, text: historyGroupText(group) });
             var speechPromise = null;
             for (var itemIndex = 0; itemIndex < group.blocks.length; itemIndex += 1) {
                 var item = group.blocks[itemIndex];
@@ -1332,6 +1377,7 @@
         }
         if (state.active && state.phase !== 'loading') claimAudioPlayback();
         state.queueToken += 1;
+        if (state.active) emitStage('end', { reason: reason || 'clear' });
         state.active = false; state.phase = 'inactive'; state.history = []; state.suggestedInputs = [];
         state.invitationAcceptanceAvailable = false;
         state.playerName = ''; state.catgirlName = ''; state.activityCatgirlName = ''; state.activityClaimId = ''; state.windowClaimed = false;
