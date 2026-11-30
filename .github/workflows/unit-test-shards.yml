@@ -400,7 +400,13 @@ jobs:
       - name: Install fixed Playwright test runtime and Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
-          "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium
+          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
+            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
+            sleep 30
+          done
 
       - name: Run actual enrollment page and AudioWorklet with fixed quiet speech
         env:
