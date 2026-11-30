@@ -16,7 +16,7 @@
 """Deterministic guard for hypothetical and role-play fact candidates.
 
 The extraction prompt asks the model to ignore made-up content, but a model
-can still turn "假设我讨厌咖啡" or "角色扮演里我是猫" into a normal fact.
+can still turn a hypothetical line or a role-play line into a normal fact.
 Facts feed reflections and the persona, so a leaked hypothetical is not just
 noise: it becomes a durable claim about the user or the character.
 
@@ -94,8 +94,9 @@ def is_hypothetical_statement(text: str) -> bool:
 
     The check is intentionally conservative.  It only looks at the start of
     the fact (after optional quotes) and leaves a conditional clause in the
-    middle of the sentence untouched.  That keeps real constraints such as
-    "用户对花生过敏，如果在外吃饭需要提醒" from being discarded.
+    middle of the sentence untouched.  That keeps a real constraint such as
+    "the user is allergic to peanuts; if eating out, remind them" from being
+    discarded.
     """
     if not isinstance(text, str):
         return False
