@@ -256,9 +256,12 @@ def _invoke_quota_notifier(notifier: Any, used: int, limit: int, reason: str) ->
     Inspects the callback signature first (without calling ``notifier`` inside the
     inspection ``try`` block so exceptions raised by the callback itself never
     trigger a duplicate retry). Passes ``reason`` only when the callback explicitly
-    declares a ``reason`` parameter, accepts ``**kwargs``, or requires at least 3
-    positional arguments; legacy callbacks with an optional 3rd parameter (such as
-    ``notify(used, limit, schedule=enqueue)``) receive ``(used, limit)``.
+    declares a non-varargs ``reason`` parameter (keyword/positional-or-keyword as
+    ``reason=...``, positional-only as 3rd positional arg), accepts ``**kwargs``, or
+    requires at least 3 positional arguments; legacy callbacks with an optional 3rd
+    parameter (such as ``notify(used, limit, schedule=enqueue)``) or a
+    ``VAR_POSITIONAL`` parameter named ``*reason`` without ``**kwargs`` receive the
+    legacy 2-arg ``(used, limit)`` call.
     """
     call_mode = "pos2"
     try:

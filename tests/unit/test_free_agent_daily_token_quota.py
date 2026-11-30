@@ -622,11 +622,16 @@ def test_all_eight_locales_have_unified_quota_copy_and_translate_status_message(
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is required to validate static/i18n-i18next.js")
-    script = r"""
+    from tests.node_harness import run_node_script
+
+    locales_dir_js = json.dumps(str(LOCALES_DIR))
+    bootstrap_path_js = json.dumps(str(REPO_ROOT / "static" / "i18n-i18next.js"))
+    script = (
+        f"const localesDir = {locales_dir_js};\n"
+        f"const bootstrapPath = {bootstrap_path_js};\n"
+        + r"""
 const fs = require('fs');
 const vm = require('vm');
-const localesDir = process.argv[1];
-const bootstrapPath = process.argv[2];
 const source = fs.readFileSync(bootstrapPath, 'utf8');
 const start = source.indexOf('function looksLikeApiKeyRejected(');
 const end = source.lastIndexOf('})();');
@@ -668,11 +673,12 @@ for (const lang of allLangs) {
 }
 process.stdout.write(JSON.stringify({ perLocale }));
 """
-    proc = subprocess.run(
-        [node, "-e", script, str(LOCALES_DIR), str(REPO_ROOT / "static" / "i18n-i18next.js")],
+    )
+    proc = run_node_script(
+        node,
+        script,
+        rerun_safe=True,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
     )
     rendered = json.loads(proc.stdout)
