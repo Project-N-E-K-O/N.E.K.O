@@ -1988,3 +1988,185 @@ test('schedule preview only promises a switch when the selected theme is availab
   panel.renderSchedule();
   assert.match(now.textContent, /到点会切到「Amber」/);
 });
+
+test('loader self-upgrade reload defers on React streaming/sending and compact preview streaming markers', async () => {
+  let fakeNow = 100000;
+  let pollFn = null;
+  let reloadCalls = 0;
+  const sessionMap = new Map();
+  let activeNodes = [];
+
+  const matchesSimpleSelector = (node, sel) => {
+    const trimmed = sel.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('#')) return node.id === trimmed.slice(1);
+    if (trimmed.startsWith('.')) return (node.classes || []).includes(trimmed.slice(1));
+    const attrMatch = /^\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i.exec(trimmed);
+    if (attrMatch) {
+      const attrs = node.attrs || {};
+      if (!Object.prototype.hasOwnProperty.call(attrs, attrMatch[1])) return false;
+      return attrMatch[2] === undefined ? true : attrs[attrMatch[1]] === attrMatch[2];
+    }
+    return false;
+  };
+
+  const head = {
+    children: [],
+    appendChild(node) { this.children.push(node); return node; },
+  };
+  const docEl = {
+    attributes: new Map([['data-theme', 'light']]),
+    style: { setProperty() {}, removeProperty() {} },
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; },
+    setAttribute(name, val) { this.attributes.set(name, String(val)); },
+    removeAttribute(name) { this.attributes.delete(name); },
+  };
+  const doc = {
+    documentElement: docEl,
+    head,
+    body: { classList: { contains() { return false; } } },
+    visibilityState: 'visible',
+    readyState: 'complete',
+    getElementById() { return null; },
+    querySelector(selector) {
+      const parts = String(selector || '').split(',');
+      for (const node of activeNodes) {
+        if (parts.some((part) => matchesSimpleSelector(node, part))) return node;
+      }
+      return null;
+    },
+    querySelectorAll() { return []; },
+    createElement(tag) {
+      return { tagName: String(tag).toUpperCase(), id: '', textContent: '', setAttribute() {}, getAttribute() { return null; } };
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const win = {
+    location: {
+      origin: 'http://127.0.0.1:48911',
+      href: 'http://127.0.0.1:48911/chat',
+      pathname: '/chat',
+      reload() { reloadCalls += 1; },
+    },
+    innerWidth: 800,
+    innerHeight: 600,
+    matchMedia() { return { matches: false, addEventListener() {} }; },
+    getComputedStyle() { return { getPropertyValue() { return ''; } }; },
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout() { return 1; },
+    clearTimeout() {},
+    setInterval(fn, delay) { if (delay === 1500) pollFn = fn; return 1; },
+    clearInterval() {},
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    sessionStorage: {
+      getItem(k) { return sessionMap.has(k) ? sessionMap.get(k) : null; },
+      setItem(k, v) { sessionMap.set(k, String(v)); },
+      removeItem(k) { sessionMap.delete(k); },
+    },
+    fetch() {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json() {
+          return Promise.resolve({
+            schema: 1,
+            enabled: true,
+            name: 'UpgradeCheck',
+            vars: {},
+            dark_vars: {},
+            loader_version: '9.9.9',
+          });
+        },
+      });
+    },
+  };
+  win.window = win;
+  win.top = win;
+  win.self = win;
+
+  class FakeDate extends Date {
+    static now() { return fakeNow; }
+  }
+
+  const context = vm.createContext({
+    window: win,
+    self: win,
+    document: doc,
+    navigator: { userAgent: 'node-test' },
+    location: win.location,
+    localStorage: win.localStorage,
+    sessionStorage: win.sessionStorage,
+    fetch: win.fetch,
+    setTimeout: win.setTimeout,
+    clearTimeout: win.clearTimeout,
+    setInterval: win.setInterval,
+    clearInterval: win.clearInterval,
+    console: { info() {}, warn() {}, log() {}, error() {} },
+    Promise,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Date: FakeDate,
+    RegExp,
+    Error,
+    isNaN,
+    isFinite,
+    parseFloat,
+    parseInt,
+    encodeURIComponent,
+  });
+
+  // Start with a streaming message mounted so boot's initial fetchPalette() populates
+  // assetMeta.loaderVersion='9.9.9' without triggering an immediate boot reload.
+  activeNodes = [
+    { id: 'react-chat-window-root' },
+    { attrs: { 'data-message-status': 'streaming' } },
+  ];
+  vm.runInContext(loaderSource, context, { filename: 'static/theme-studio/loader/neko-theme-studio.js' });
+  assert.ok(typeof pollFn === 'function', 'expected loader to register polling callback');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // 1. Full chat streaming reply (MessageBubble.tsx data-message-status="streaming") defers reload.
+  fakeNow += 61000;
+  pollFn();
+  assert.equal(reloadCalls, 0);
+  assert.equal(sessionMap.size, 0);
+
+  // 2. User message currently sending (data-message-status="sending") defers reload.
+  activeNodes = [
+    { id: 'react-chat-window-root' },
+    { attrs: { 'data-message-status': 'sending' } },
+  ];
+  fakeNow += 61000;
+  pollFn();
+  assert.equal(reloadCalls, 0);
+  assert.equal(sessionMap.size, 0);
+
+  // 3. Compact capsule live streaming preview (data-compact-preview-streaming="true") defers reload.
+  activeNodes = [
+    { id: 'react-chat-window-root' },
+    { attrs: { 'data-compact-preview-streaming': 'true' } },
+  ];
+  fakeNow += 61000;
+  pollFn();
+  assert.equal(reloadCalls, 0);
+  assert.equal(sessionMap.size, 0);
+
+  // 4. Once messages are settled (sent / preview false), the next tick reloads and records the guard.
+  activeNodes = [
+    { id: 'react-chat-window-root' },
+    { attrs: { 'data-message-status': 'sent' } },
+    { attrs: { 'data-compact-preview-streaming': 'false' } },
+  ];
+  fakeNow += 61000;
+  pollFn();
+  assert.equal(reloadCalls, 1);
+  assert.equal(sessionMap.size, 1);
+});

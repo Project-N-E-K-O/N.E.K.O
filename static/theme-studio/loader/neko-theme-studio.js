@@ -203,7 +203,9 @@
   //          will-change via --nts-mt-will-change.
   //   1.6.59 Keep window dye in the static no-blur fallback and disable discrete
   //          capsule drift in engines without typed custom properties.
-  var SCRIPT_VERSION = '1.6.59';
+  //   1.6.60 Defer self-upgrade reloads when React chat bubbles are streaming/sending
+  //          (data-message-status) or the compact capsule preview is streaming.
+  var SCRIPT_VERSION = '1.6.60';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -2555,7 +2557,14 @@
             return;
           }
         }
-        if (document.querySelector('.message-block-status, [data-streaming="true"]')) {
+        // Match the actual React full-chat / history message status markers
+        // (MessageBubble.tsx, CompactExportHistoryPanel.tsx) and the compact
+        // capsule live preview marker (App.tsx, FullChatSurface.tsx), alongside
+        // status blocks and legacy [data-streaming="true"].
+        if (document.querySelector(
+          '[data-message-status="streaming"], [data-message-status="sending"], ' +
+          '[data-compact-preview-streaming="true"], .message-block-status, [data-streaming="true"]'
+        )) {
           log('self-upgrade deferred: a reply is in flight');
           return;
         }
