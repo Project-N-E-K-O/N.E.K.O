@@ -143,7 +143,11 @@ def _asking_run_over(host: Any, commission_id: str) -> bool:
     return bool(getattr(host.task_agents._sessions.get(commission_id), "run_ended", False))
 
 
-async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_report_once_that_is_back(hosts, tmp_path):
+_MEANWHILE = ("nothing", "the user answers as the question is taken back", "that it was taken back cannot be put on record")
+
+
+@pytest.mark.parametrize("meanwhile", _MEANWHILE)
+async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_report_once_that_is_back(hosts, tmp_path, monkeypatch, meanwhile):
     go, wait = _gate()
     parent = ScriptedLLM([
         [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
@@ -162,18 +166,41 @@ async def test_a_session_that_said_it_waits_for_what_it_started_is_done_by_its_r
     assert (waiting.question() or {}).get("question") == "waiting for the count"
     assert "not reported" not in _said_to(parent)
     await wait_until(lambda: _asking_run_over(host, receipt.commission_id), what="the asking run ending")
+    answered: list[bool] = []
+    if meanwhile == "the user answers as the question is taken back":
+        transition = host.ledger.transition
+
+        async def answered_meanwhile(commission_id: str, status: str, **kwargs: Any) -> Any:
+            if kwargs.get("reason") == "the task agent went on without the answer":
+                answered.append(await host.answer(commission_id, "never mind"))
+            return await transition(commission_id, status, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "transition", answered_meanwhile)
+    if meanwhile == "that it was taken back cannot be put on record":
+        append_event = host.ledger.append_event
+
+        async def not_this_one(commission_id: str, kind: str, payload: Any = None) -> Any:
+            if kind == "question_withdrawn":
+                raise RuntimeError("the ledger is locked")
+            return await append_event(commission_id, kind, payload)
+
+        monkeypatch.setattr(host.ledger, "append_event", not_this_one)
 
     go.set()
     # The commission does not stay at a question nobody needs answered: the report takes the
     # question back, and stands.
     done = await wait_status(host, receipt.commission_id, "done")
+    # An answer that comes in that very moment is turned away: taken, it would be kept for
+    # the end of a run whose commission is over by then, and reach nobody.
+    assert answered == ([False] if meanwhile == _MEANWHILE[1] else [])
     assert done.result_summary == "there are 3 files" and done.question() is None
     brought = json.dumps(parent.requests[2])
     assert "[child task agent agent-1 finished: completed]" in brought
     # Told, with what was handed back, that it is no answer to what it asked.
     assert "this is not the answer" in brought and "withdraws your question" in brought
     events = await host.ledger.events(receipt.commission_id)
-    assert [event.payload["report"] for event in events if event.type == "question_withdrawn"] == ["ready"]
+    withdrawn = [event.payload["report"] for event in events if event.type == "question_withdrawn"]
+    assert withdrawn == ([] if meanwhile == _MEANWHILE[2] else ["ready"])
     assert "transition_refused" not in [event.type for event in events]
 
 
@@ -481,6 +508,8 @@ async def test_a_member_opens_another_for_a_piece_of_work_of_its_own_and_is_woke
     # What the one that opened it is told: who it is, and that it is woken with what comes of it.
     told = _said_to(member)
     assert f"Opened {opened.name} and gave it its brief." in told and "you are woken once" in told
+    # One that only reads is in nobody's way in the project's directory: it starts at once.
+    assert "it starts once your turn is over" not in told
     # Its work is the brief, as a note of the session that opened it: no word of the user's.
     brief = json.dumps([message for message in scout.requests[0] if message.get("role") == "user"])
     assert "Find which fonts the shop site uses. PART-FONTS" in brief and opener.name in brief
@@ -547,7 +576,7 @@ async def test_a_session_that_waits_for_a_member_it_opened_is_not_told_that_all_
     assert "two fonts: Inter and Lora" in json.dumps(member.requests[-1])
 
 
-@pytest.mark.parametrize("why", ["declined", "no brief", "too long", "no project", "full", "no place beside the caller"])
+@pytest.mark.parametrize("why", ["declined", "no brief", "too long", "no project", "full"])
 async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypatch, why):
     arguments = dict(OPEN)
     if why == "no brief":
@@ -556,19 +585,12 @@ async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypa
         arguments["brief"] = "word " * (settings.SESSION_MESSAGE_MAX_TOKENS + 50)
     if why == "full":
         monkeypatch.setattr(settings, "PROJECT_MEMBERS_MAX", 1)
-    if why == "no place beside the caller":
-        # One that changes files, opened by one that changes files in the project's directory.
-        arguments["preset"] = "worker"
     member = ScriptedLLM([[more("open", arguments), finish("tool_calls")], _report("the header is fixed")])
     if why == "no project":
         host = _host(hosts, tmp_path, lambda spec: member)
     else:
         lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
-        host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, member))
-        if why == "no place beside the caller":
-            # No worktree can be made here: it would work in the project's directory too, one at
-            # a time, and so start once the caller is done, which would be waiting for it.
-            trees.unusable = "not a git repository"
+        host, _trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, member))
     if why == "declined":
         # Asked as for any new member, and the user says no. (The first member was allowed.)
         allowed: list[str] = []
@@ -595,7 +617,6 @@ async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypa
         "too long": "tokens long and",
         "no project": "this is for the lead or a member of a project",
         "full": "which is as many as it may have",
-        "no place beside the caller": "it would wait for your commission to be over while you wait for it",
     }[why]
     assert expected in refused
     if why != "no project":
@@ -605,27 +626,119 @@ async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypa
         assert allowed == ["hand_over", "open"]
 
 
-async def test_no_member_that_changes_files_is_opened_by_one_that_had_to_do_without_a_worktree(hosts, tmp_path):
+class _ReadsOnlyByNow:
+    """A preset as it is read after it was changed to one that changes no files, for a session opened before that."""
+
+    changes_files = False
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+_AFTER = "it starts once your turn is over"
+
+
+@pytest.mark.parametrize("place", ["none of its own", "none, and its opener's preset reads only by now", "a worktree of its own"])
+async def test_a_member_that_changes_files_where_its_opener_does_starts_once_the_openers_turn_is_over(hosts, tmp_path, monkeypatch, place):
+    holder: dict[str, Any] = {}
+
+    async def preset_changed() -> None:
+        # The opener's preset was changed while this run goes on, to one that changes no files.
+        # The run has the tools it was opened with, and changes files all the same.
+        manager = holder["host"].task_agents
+        real = manager._template_of
+
+        async def as_it_reads_now(session: Any) -> Any:
+            found = await real(session)
+            return _ReadsOnlyByNow(found) if session.kind == "line" else found
+
+        monkeypatch.setattr(manager, "_template_of", as_it_reads_now)
+
+    opening = [more("open", {**OPEN, "preset": "worker"}), finish("tool_calls")]
+    lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
+    member = ScriptedLLM([
+        [preset_changed, *opening] if "reads only" in place else opening,
+        # Only waiting for it remains: the turn ends, with no report.
+        END,
+        _report("the header is fixed, with the two fonts the site uses"),
+    ])
+    opened = ScriptedLLM([_report("two fonts: Inter and Lora")])
+    host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, {"PART-FONTS": opened, "header": member}))
+    holder["host"] = host
+    if place != "a worktree of its own":
+        # No worktree can be made in this project: both change files in its directory, one at a time.
+        trees.unusable = "not a git repository"
+
+    receipt = await _dispatch(host, "fix the header of the shop site")
+    done = await wait_status(host, receipt.commission_id, "done")
+
+    # Opened all the same, and told when it starts where it cannot work beside its opener.
+    told = _said_to(member)
+    assert "and gave it its brief" in told
+    assert (_AFTER in told) is (place != "a worktree of its own")
+    # Neither waited for the other in vain. The opener's commission rested once its turn was
+    # over, and held no place in the directory; the member did its work, and what came of it
+    # woke the opener, which reported then.
+    assert done.result_summary == "the header is fixed, with the two fonts the site uses"
+    assert "two fonts: Inter and Lora" in json.dumps(member.requests[-1])
+    assert len(member.requests) == 3 and len(opened.requests) == 1
+
+
+async def test_a_member_opened_by_one_that_had_to_do_without_a_worktree_starts_after_its_turn_as_well(hosts, tmp_path):
     lead = ScriptedLLM([
         *_hand_over(description="fixes the footer", brief="Fix it. PART-FOOTER"),
         *_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"),
     ])
     first = ScriptedLLM([_report("the footer is fixed")])
-    second = ScriptedLLM([[more("open", {**OPEN, "preset": "worker"}), finish("tool_calls")], _report("the header is fixed")])
-    host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, {"PART-FOOTER": first, "PART-HEADER": second}))
+    second = ScriptedLLM([
+        [more("open", {**OPEN, "preset": "worker"}), finish("tool_calls")],
+        END,
+        _report("the header is fixed, with the two fonts the site uses"),
+    ])
+    opened = ScriptedLLM([_report("two fonts: Inter and Lora")])
+    scripts = {"PART-FONTS": opened, "PART-FOOTER": first, "PART-HEADER": second}
+    host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, scripts))
     trees.unusable = "not a git repository"
 
     for part in ("footer", "header"):
         receipt = await _dispatch(host, f"fix the {part} of the shop site")
-        await wait_status(host, receipt.commission_id, "done")
+        done = await wait_status(host, receipt.commission_id, "done")
 
     # The second member is one that is to work in a worktree of its own, beside the first. None
     # could be made for this commission: it changed files in the project's directory, as the
-    # first does, and whoever starts there waits for it. So would one it opens, which it waits for.
-    members = sorted(await host.ledger.members("Lan", "Shop site"), key=lambda member: member.seat)
-    assert [(member.preset, member.seat) for member in members] == [("worker", ""), ("worker", "tree")]
-    refused = next(message["content"] for message in second.requests[1] if message.get("role") == "tool")
-    assert "it would wait for your commission to be over while you wait for it" in refused
+    # first does. So does the one it opens: told so by where it works now, not by its seat.
+    seats = sorted((member.preset, member.seat) for member in await host.ledger.members("Lan", "Shop site"))
+    assert seats == [("worker", ""), ("worker", "tree"), ("worker", "tree")]
+    assert _AFTER in _said_to(second)
+    assert done.result_summary == "the header is fixed, with the two fonts the site uses"
+    assert "two fonts: Inter and Lora" in json.dumps(second.requests[-1])
+
+
+async def test_a_member_whose_brief_could_not_be_handed_to_it_is_there_and_the_call_counts_as_failed(hosts, tmp_path, monkeypatch):
+    lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
+    member = ScriptedLLM([[more("open", OPEN), finish("tool_calls")], _report("the header is fixed")])
+    host, _trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, member))
+
+    async def refuses(session_id: str, payload: dict[str, Any], action: Any = None) -> dict[str, Any]:
+        raise RuntimeError("you wrote 30 notes this hour")
+
+    monkeypatch.setattr(host.task_agents, "_cb_session_send", refuses)
+
+    receipt = await _dispatch(host, "fix the header of the shop site")
+    await wait_status(host, receipt.commission_id, "done")
+
+    # It is a member now, with no work; its opener is told so, and why.
+    assert sorted(item.preset for item in await host.ledger.members("Lan", "Shop site")) == ["scout", "worker"]
+    said = next(message["content"] for message in member.requests[1] if message.get("role") == "tool")
+    assert "but its brief could not be handed to it (you wrote 30 notes this hour)" in said
+    # As a call that failed: nothing was set going that could be waited for, so a turn that
+    # ended with nothing said after it would be one that came to nothing (the runtime looks
+    # past calls that failed when it tells whether only waiting remains).
+    ends = [event.payload for event in await host.ledger.events(receipt.commission_id) if event.type == "tool_end"]
+    assert [end["is_error"] for end in ends if end["tool_name"] == "more_tools"] == [True]
 
 
 # ---------------------------------------------------------------------------
@@ -743,6 +856,9 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
     # What is added to a result brought to a session that stands at a question to the user
     # (only then). Measured: 40.
     assert count_tokens(words.NOT_THE_USERS_ANSWER) <= 42
+    # What is added to what an opener is told where the member it opened starts after its
+    # turn (only then). Measured: 28.
+    assert count_tokens(texts.STAFF_OPENED_AFTER_YOUR_TURN) <= 30
     assert settings.RELATED_SESSIONS_SHOWN == 2 and settings.RELATED_SESSIONS_MAX_TOKENS <= 120
 
 

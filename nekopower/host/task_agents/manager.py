@@ -4127,14 +4127,28 @@ class TaskAgentManager(
         if not session.awaiting_prompt or session.held_answer is not None or session.untaken_answer is not None:
             return
         commission_id = session.commission_id
-        moved = await self._ledger.transition(
-            commission_id, "working", reason="the task agent went on without the answer", only_from=("waiting_user",)
-        )
-        if not moved.applied:
-            return
+        # Before anything is awaited: an answer that comes in while the ledger is written is
+        # not taken for a question that is being taken back (``answer`` turns it away, and what
+        # the user said in chat is said to the commission as anything else is). Taken, it
+        # would be kept for the end of a run whose commission is over by then, and reach nobody.
         asked, session.question_id = session.question_id, ""
         session.awaiting_prompt = False
-        await self._ledger.append_event(commission_id, "question_withdrawn", {"question": asked, "report": status})
+        try:
+            moved = await self._ledger.transition(
+                commission_id, "working", reason="the task agent went on without the answer", only_from=("waiting_user",)
+            )
+        except BaseException:
+            session.awaiting_prompt, session.question_id = True, asked
+            raise
+        if not moved.applied:
+            # Not at a question by the ledger: nothing to take back, and the report is acted on as it would be.
+            return
+        try:
+            await self._ledger.append_event(commission_id, "question_withdrawn", {"question": asked, "report": status})
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - for the record; the report is acted on all the same
+            logger.warning("noting that commission %s took its question back failed", commission_id, exc_info=True)
 
     async def _run_over(self, commission_id: str) -> None:
         """A commission's run is over: what lasted for the run ends with it.

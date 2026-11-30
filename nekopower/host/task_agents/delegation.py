@@ -254,11 +254,12 @@ class DelegationMixin:
           the user's to allow (``OPEN_SESSION``, asked first as shipped);
           no more than a project may have; where it changes files, with
           a place of its own to do so beside the others where one can be
-          made (``seat_of_new_member``), and else one at a time. Not
-          opened where that would have it wait for the caller: one that
-          changes files, by a caller that changes files in the project's
-          directory (by its seat, or having had to do without a worktree),
-          with no worktree of its own to be had (``tree_possible``);
+          made (``seat_of_new_member``), and else one at a time. One
+          at a time with a caller that changes files in the project's
+          directory itself (by its seat, or having had to do without a
+          worktree), it starts once the caller's turn is over: a
+          commission whose run ended to wait holds no place there. The
+          caller is told so;
         * its work is the brief, written to it as a note
           (``_cb_session_send``): a commission of its own is filed for
           it, which it reports on as on any, and the note is framed as
@@ -307,19 +308,21 @@ class DelegationMixin:
 
         await room()
         seat = await self.seat_of_new_member(project) if template.changes_files else ""
-        if template.changes_files and not leads and (await self._template_of(caller)).changes_files:
-            # Both change files, and the caller is about to wait for this one. A caller that
-            # works in a worktree of its own is in nobody's way. One that changes files in the
-            # project's directory is (its seat, or it had to do without a worktree for this
-            # commission: told as where it is noted as one that writes there, ``_works_in_tree``):
-            # with a worktree of its own the new member works beside it; without one (it is to
-            # be the directory's own, or none would be made) it works there as well, one at a
-            # time, and would start once the caller's commission is over, which waits for it.
-            # (Handed a commission whole, such a member waits its turn and nobody waits for it.)
-            if not await self._works_in_tree(caller) and not (
-                seat == "tree" and await self.tree_possible(project, await self._project_workdir(caller))
-            ):
-                raise RuntimeError(texts.STAFF_OPEN_NO_PLACE)
+        # Whether it is to change files where the caller does, and so after the caller's turn.
+        # A caller that works in a worktree of its own is in nobody's way. One that changes
+        # files in the project's directory is (its seat, or it had to do without a worktree for
+        # this commission: told as where it is noted as one that writes there,
+        # ``_works_in_tree``): with a worktree of its own the new member works beside it;
+        # without one (it is to be the directory's own, or none would be made) it works there
+        # as well, one at a time. That is no reason not to open it: the caller ends its turn to
+        # wait, its commission rests and holds no place, and the member starts. It is told.
+        after_the_caller = (
+            template.changes_files
+            and not leads
+            and await self._changes_files_at_work(caller, commission.id)
+            and not await self._works_in_tree(caller)
+            and not (seat == "tree" and await self.tree_possible(project, await self._project_workdir(caller)))
+        )
         detail = {"tool": "open", "title": f"{duty} <- {commission.title}", "preset": preset, "by": caller.name}
         decision = await self._may_open(commission.id, detail, ahead=ahead)
         if not decision.allow:
@@ -363,12 +366,20 @@ class DelegationMixin:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the member is there; its opener is told why it has no work
-            return {"message": texts.STAFF_OPENED_NOT_BRIEFED.format(name=target.name, reason=exc)}
-        return {
-            "message": texts.STAFF_OPENED.format(
-                name=target.name, hours=round(settings.SESSION_NOTICE_WAIT_SECONDS / 3600)
-            )
-        }
+            # As a call that failed: nothing was set going that the caller could wait for, and a
+            # turn that ends with nothing said after it came to nothing (``_only_waiting_remains``
+            # of the runtime looks past calls that failed).
+            raise RuntimeError(texts.STAFF_OPENED_NOT_BRIEFED.format(name=target.name, reason=exc)) from exc
+        said = texts.STAFF_OPENED.format(name=target.name, hours=round(settings.SESSION_NOTICE_WAIT_SECONDS / 3600))
+        return {"message": said + (texts.STAFF_OPENED_AFTER_YOUR_TURN if after_the_caller else "")}
+
+    async def _changes_files_at_work(self, caller: Session, commission_id: str) -> bool:
+        """Whether a session can change files in the run it is at: by the tools that run was opened with, whatever its preset says by now."""
+        live = self._sessions.get(commission_id)
+        opened = live.changes_files if live is not None and live.session_id == caller.id else None
+        if opened is not None:
+            return bool(opened)
+        return bool((await self._template_of(caller)).changes_files)
 
     def _in_project(self, caller: Session) -> str:
         """Return the project a session leads or is a member of; raises for one of none."""
