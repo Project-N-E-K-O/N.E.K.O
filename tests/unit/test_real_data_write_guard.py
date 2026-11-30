@@ -522,6 +522,59 @@ def test_a_child_given_child_process_env_is_still_guarded(stand_in_root, tmp_pat
 
 
 # Imports nothing itself, so whatever the hook pulled in shows.
+def test_child_process_env_carries_the_guard_whatever_the_base_holds(stand_in_root, tmp_path):
+    # A caller's own PYTHONPATH used to replace the entry that arms the child.
+    site_dir = Path(real_data_write_guard.__file__).resolve().parent / "real_data_write_guard_site"
+    own_path = dict(os.environ, PYTHONPATH=str(tmp_path))
+    from_scratch = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME") if key in os.environ}
+
+    for base in (own_path, from_scratch):
+        before = dict(base)
+        env = process_isolation.child_process_env(tmp_path / "runtime", base)
+
+        assert base == before  # the caller's mapping is left as it was
+        assert core.decode_roots(env[core.ROOTS_ENV]) == list(core.roots())
+        assert env[core.REPORT_DIR_ENV] == os.environ[core.REPORT_DIR_ENV]
+        entries = env["PYTHONPATH"].split(os.pathsep)
+        assert os.path.samefile(entries[0], site_dir)
+        assert entries[1:] == [entry for entry in base.get("PYTHONPATH", "").split(os.pathsep) if entry]
+
+    env = process_isolation.child_process_env(tmp_path / "runtime", own_path)
+    env[core.ROOTS_ENV] = core.encode_roots([core.normalize(stand_in_root)])
+    verdict, _ = _child(_CHILD_WRITE, str(stand_in_root / "child.txt"), env=env, cwd=tmp_path)
+
+    assert verdict == "refused"
+    assert _one_record()["in_test_process"] is False
+
+
+_ARMED_WITHOUT_PYTEST = """
+import sys
+import neko_real_data_write_hook as hook  # loaded by sitecustomize already
+
+hook.install_in_pytest()  # what tests.process_isolation.isolate_test_process() does
+try:
+    open(sys.argv[1], "w").close()
+except OSError:
+    pass  # the product swallowing it
+print(hook._in_pytest, len(hook._recorded))
+"""
+
+
+def test_a_child_armed_as_a_test_process_that_never_runs_pytest_hands_its_refusals_on(stand_in_root, tmp_path):
+    # A probe that calls isolate_test_process() has no test phase and no
+    # session end to judge what it was refused: it would keep it to itself.
+    env = dict(os.environ)
+    env[core.ROOTS_ENV] = core.encode_roots([core.normalize(stand_in_root)])
+    target = stand_in_root / "probe.txt"
+
+    assert _child(_ARMED_WITHOUT_PYTEST, str(target), env=env, cwd=tmp_path) == ["True", "1"]
+
+    assert not target.exists()
+    record = _one_record()
+    assert record["path"] == core.normalize(target)
+    assert record["pid"] != os.getpid()
+
+
 _CHILD_MODULES = "import sys; print(' '.join(sorted(sys.modules)))"
 
 

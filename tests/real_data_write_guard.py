@@ -52,18 +52,24 @@ phase that passed fails; a phase that already failed keeps its own reason and
 gets the refusals as a report section. A refusal outside any test (import,
 collection, a background thread a test left running) is judged with the next
 phase to end and says so; what is left when the session ends turns the exit
-status to "tests failed". An xfail test still reports as xfailed.
+status to "tests failed". What nobody judged by the time the process exits (a
+write refused after the session ended, or a process that armed the guard and
+never ran pytest, such as a probe calling ``isolate_test_process()``) is
+handed to the parent process when there is one, and printed to stderr
+otherwise. An xfail test still reports as xfailed.
 
 Child processes: the pytest process puts ``tests/real_data_write_guard_site``
 first on ``PYTHONPATH``; its ``sitecustomize`` arms the same hook in every
 Python child, which leaves each refusal as a file the parent reads. So a child
-is guarded when it inherits the environment or is given one built from
-``os.environ`` -- but not when the test replaces ``PYTHONPATH``, starts it with
-``-I`` / ``-E`` / ``-S``, puts a ``sitecustomize`` of its own first, or the
-child is not Python. Writes made by native code without an audited Python
-call are not seen either. ``tests.process_isolation.child_process_env`` is
-still how a child is pointed at a temporary root; this only catches the child
-that was not.
+is guarded when it inherits the environment, is given one built from
+``os.environ``, or is given one from
+``tests.process_isolation.child_process_env`` (which carries the guard
+whatever it is based on) -- but not when the test builds an environment by
+hand that replaces ``PYTHONPATH``, starts the child with ``-I`` / ``-E`` /
+``-S``, puts a ``sitecustomize`` of its own first, or the child is not Python.
+Writes made by native code without an audited Python call are not seen
+either. ``child_process_env`` is still how a child is pointed at a temporary
+root; the guard only catches the child that was not.
 
 Registered from ``pytest_configure`` of ``tests/conftest.py``,
 ``plugin/tests/conftest.py`` and ``plugin/conftest.py`` as a plugin object of

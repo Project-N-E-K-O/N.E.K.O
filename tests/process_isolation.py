@@ -175,11 +175,20 @@ def child_process_env(runtime_root: Path, base: dict[str, str] | None = None) ->
     per-test directory redirects those loggers and any ConfigManager the
     child builds. Set them in the child's environment only -- the test
     process itself must not carry them (tests/storage_root_env_guard.py).
+
+    The guard is put into the result as well, whatever ``base`` holds: a
+    ``base`` built from scratch, or one with a ``PYTHONPATH`` of its own, would
+    otherwise start the child without it. An environment a test builds by
+    hand and does not pass through here carries the guard only if it keeps
+    the inherited ``PYTHONPATH`` entry and the two ``NEKO_TEST_REAL_DATA_*``
+    variables.
     """
     from utils.storage.layout import NEKO_STORAGE_ANCHOR_ROOT_ENV, NEKO_STORAGE_SELECTED_ROOT_ENV
+
+    from tests import real_data_write_guard
 
     env = dict(os.environ if base is None else base)
     env[NEKO_STORAGE_SELECTED_ROOT_ENV] = str(runtime_root)
     env[NEKO_STORAGE_ANCHOR_ROOT_ENV] = str(runtime_root)
     env[TELEMETRY_OPT_OUT_ENV] = "1"
-    return env
+    return real_data_write_guard.core.carry_into(env)

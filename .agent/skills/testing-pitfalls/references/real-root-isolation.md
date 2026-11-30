@@ -22,8 +22,8 @@
 - `tests/storage_root_env_guard.py`：会话开始时丢掉继承值并给出警告；每条用例前后快照并还原那几个变量，改了没还原的用例直接报错并点名。
 - `tests/real_data_write_guard.py`：兜底的总闸。上面几条各堵一条「怎么找到真实目录」的路，没人发现的路照样会写；这一条不看路，只看落点。它在改道之前算出这台机器的真实数据目录（应用数据目录、文档目录、日志的两个兜底目录下的 `N.E.K.O`，加上存储策略文件里用户选定的根），用审计钩子在写发生之前拦下落在这些目录里的新建、修改、删除，抛 `PermissionError`，并在那条用例的 setup / call / teardown 结束时判它失败，报出路径和调用栈。只拦写，不拦读。
   - 光拦不够：产品代码把「目录写不了」当成平常事处理（日志处理器吞掉、ConfigManager 换下一个候选），用例照样通过，所以要记下来再判。
-  - 用例已经失败时不盖掉原来的原因，拦截记录作为一段附在失败报告里。不在任何用例里发生的（导入、收集阶段，后台线程），算到下一个结束的阶段头上并注明；会话结束时还剩下的，把退出码改成失败。
-  - 测试起的 Python 子进程也带：测试进程把 `tests/real_data_write_guard_site` 放在 `PYTHONPATH` 最前面，里面的 `sitecustomize.py` 给子进程装同一个钩子，子进程被拦的记录写成文件交回测试进程。管不到的：用例自己重设了 `PYTHONPATH`、用 `-I` / `-E` / `-S` 起的、自带 `sitecustomize` 的子进程，不是 Python 的子进程，以及原生库不经过 Python 直接写的文件。
+  - 用例已经失败时不盖掉原来的原因，拦截记录作为一段附在失败报告里。不在任何用例里发生的（导入、收集阶段，后台线程），算到下一个结束的阶段头上并注明；会话结束时还剩下的，把退出码改成失败。到进程退出都没人判过的（会话结束之后才被拦的写，或者装了守卫却不跑 pytest 的进程，比如自己调 `isolate_test_process()` 的探测脚本），有父进程就交给父进程去判，没有就打到标准错误。
+  - 测试起的 Python 子进程也带：测试进程把 `tests/real_data_write_guard_site` 放在 `PYTHONPATH` 最前面，里面的 `sitecustomize.py` 给子进程装同一个钩子，子进程被拦的记录写成文件交回测试进程。`child_process_env()` 给出的环境不管以什么为底都带着守卫。管不到的：用例手工拼环境时把 `PYTHONPATH` 换掉了的、用 `-I` / `-E` / `-S` 起的、自带 `sitecustomize` 的子进程，不是 Python 的子进程，以及原生库不经过 Python 直接写的文件。
   - `plugin/conftest.py` 也装了它，`plugin/plugins/<name>/tests` 那几棵树没有任何改道，只有这一道。
 - `tests/unit/test_pytest_process_isolation.py`、`plugin/tests/unit/test_suite_isolation.py`：守这套隔离本身。其中一条断言 `PRODUCT_MODULES_BEFORE_ISOLATION == ()`，即隔离安装之前没有任何产品模块被导入。
 

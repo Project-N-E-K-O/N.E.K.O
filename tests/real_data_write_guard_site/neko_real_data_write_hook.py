@@ -513,12 +513,55 @@ def install_in_pytest() -> None:
             shutil.rmtree(directory, ignore_errors=True)
 
     atexit.register(discard_reports)
-
-    os.environ[ROOTS_ENV] = encode_roots(guarded)
-    os.environ[REPORT_DIR_ENV] = _report_dir
-    paths = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
-    if _SITE_DIR not in paths:
-        os.environ["PYTHONPATH"] = os.pathsep.join([_SITE_DIR] + paths)
+    # Registered second, so it runs first: the report directory is still there to be read.
+    atexit.register(_hand_on_what_nobody_judged)
 
     _in_pytest = True
+    carry_into(os.environ)
     _add_hook()
+
+
+def carry_into(environ):
+    """Put what arms the guard in a Python child into ``environ``; returns it.
+
+    The roots, the directory the child reports to, and this directory first
+    on ``PYTHONPATH`` ahead of whatever is there. For the environment of the
+    pytest process itself, and for one a test builds for a child from scratch
+    or with a ``PYTHONPATH`` of its own (``tests.process_isolation.child_process_env``).
+    """
+    if not _in_pytest:
+        return environ
+    environ[ROOTS_ENV] = encode_roots(_roots)
+    environ[REPORT_DIR_ENV] = _report_dir
+    paths = [entry for entry in environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
+    if _SITE_DIR not in paths:
+        environ["PYTHONPATH"] = os.pathsep.join([_SITE_DIR] + paths)
+    return environ
+
+
+def _hand_on_what_nobody_judged() -> None:
+    """At exit: refusals no test phase and no session end took.
+
+    A process that armed the guard as a test process and never ran pytest (a
+    probe calling ``isolate_test_process()``), or writes refused after the
+    session ended. They go to the parent's report directory when there is a
+    parent to judge them, and to stderr otherwise.
+    """
+    if os.getpid() != _pytest_pid:
+        return
+    records = take_recorded()
+    if not records:
+        return
+    if _parent_report_dir:
+        for record in records:
+            try:
+                write_report(_parent_report_dir, record)
+            except OSError:
+                break  # the parent is gone and took its directory with it
+        return
+    lines = ["real-data write guard: refused after the test session ended, so no test failed for it:"]
+    lines.extend("  %s  %s" % (record.get("event"), record.get("path")) for record in records)
+    try:
+        sys.stderr.write(chr(10).join(lines) + chr(10))
+    except Exception:
+        pass  # stderr is closed this late in some runners; nothing else is left to tell
