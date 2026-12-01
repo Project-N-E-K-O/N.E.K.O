@@ -103,6 +103,7 @@ const screenshotLocalSaveState = {
     enabled: false,
     hydrated: false,
     saving: false,
+    pendingRefreshAfterSave: false,
     mutationSeq: 0,
     refreshSeq: 0,
     refreshPromise: null
@@ -159,14 +160,14 @@ function notifyScreenshotLocalSaveChanged(enabled) {
             }));
         } catch (_) { /* ignore */ }
     }
-    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
-        try {
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
             localStorage.setItem(
                 SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
                 JSON.stringify({ enabled: normalized, ts: Date.now() })
             );
-        } catch (_) { /* ignore storage quota or privacy restrictions */ }
-    }
+        }
+    } catch (_) { /* ignore storage quota or privacy restrictions */ }
 }
 
 function refreshScreenshotLocalSaveToggles(options) {
@@ -174,6 +175,7 @@ function refreshScreenshotLocalSaveToggles(options) {
         return Promise.resolve(screenshotLocalSaveState);
     }
     if (screenshotLocalSaveState.saving) {
+        screenshotLocalSaveState.pendingRefreshAfterSave = true;
         return Promise.resolve(screenshotLocalSaveState);
     }
     const force = !!(options && options.force === true);
@@ -242,6 +244,7 @@ function updateScreenshotLocalSaveSetting(nextEnabled) {
     const targetEnabled = nextEnabled === true;
     const previousEnabled = screenshotLocalSaveState.enabled;
     screenshotLocalSaveState.mutationSeq += 1;
+    screenshotLocalSaveState.pendingRefreshAfterSave = false;
     screenshotLocalSaveState.saving = true;
     screenshotLocalSaveState.enabled = targetEnabled;
     syncScreenshotLocalSaveEntries();
@@ -288,8 +291,13 @@ function updateScreenshotLocalSaveSetting(nextEnabled) {
         })
         .finally(() => {
             if (timer) clearTimeout(timer);
+            const shouldRefresh = screenshotLocalSaveState.pendingRefreshAfterSave === true;
+            screenshotLocalSaveState.pendingRefreshAfterSave = false;
             screenshotLocalSaveState.saving = false;
             syncScreenshotLocalSaveEntries();
+            if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+                void refreshScreenshotLocalSaveToggles({ force: true });
+            }
         });
 }
 

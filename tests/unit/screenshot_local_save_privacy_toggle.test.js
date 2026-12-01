@@ -159,7 +159,7 @@ function createFakeElement(tagName) {
     return el;
 }
 
-function bootPopupHarness(fetchImpl) {
+function bootPopupHarness(fetchImpl, options = {}) {
     const documentRoot = createFakeElement('html');
     documentRoot.isConnected = true;
     const head = createFakeElement('head');
@@ -241,7 +241,6 @@ function bootPopupHarness(fetchImpl) {
     const sandbox = {
         window: win,
         document: doc,
-        localStorage: storage,
         fetch: fetchImpl,
         AbortController,
         CustomEvent: FakeCustomEvent,
@@ -252,6 +251,18 @@ function bootPopupHarness(fetchImpl) {
         requestAnimationFrame: (fn) => setTimeout(fn, 0),
         cancelAnimationFrame: clearTimeout,
     };
+    if (options.throwOnLocalStorageAccess) {
+        Object.defineProperty(sandbox, 'localStorage', {
+            configurable: true,
+            get() {
+                const err = new Error('Storage access denied');
+                err.name = 'SecurityError';
+                throw err;
+            },
+        });
+    } else {
+        sandbox.localStorage = storage;
+    }
 
     vm.runInNewContext(POPUP_SOURCE, sandbox, { filename: POPUP_PATH });
 
@@ -472,4 +483,87 @@ test('app-buttons invalidates screenshot availability cache on same-window and c
     const fourth = await mod.saveScreenshotToDisk('data:image/png;base64,DDDD');
     assert.equal(fourth.status, 'saved');
     assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 3);
+});
+
+test('localStorage SecurityError on access does not roll back a persisted toggle', async () => {
+    const env = bootPopupHarness(
+        async (url) => {
+            if (url === '/api/screenshot/available') {
+                return { ok: true, status: 200, json: async () => ({ available: true, enabled: false }) };
+            }
+            if (url === '/api/screenshot/settings') {
+                return { ok: true, status: 200, json: async () => ({ success: true, enabled: true }) };
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        },
+        { throwOnLocalStorageAccess: true }
+    );
+    await flushMicrotasks();
+
+    env.getEntry().click();
+    await flushMicrotasks();
+
+    assert.equal(env.getCheckbox().checked, true);
+    assert.equal(env.getEntry().getAttribute('aria-checked'), 'true');
+    assert.equal(env.toasts.length, 0);
+});
+
+test('cross-window storage event during in-flight save triggers reconciliation refresh in finally', async () => {
+    let getCount = 0;
+    let postDeferred = null;
+    const env = bootPopupHarness((url) => {
+        if (url === '/api/screenshot/available') {
+            getCount += 1;
+            const enabled = getCount === 1 ? false : false;
+            return Promise.resolve({ ok: true, status: 200, json: async () => ({ available: true, enabled }) });
+        }
+        if (url === '/api/screenshot/settings') {
+            postDeferred = deferred();
+            return postDeferred.promise;
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+    });
+    await flushMicrotasks();
+    assert.equal(getCount, 1);
+
+    // User toggles ON in Window A, and while POST is in flight Window B turns it OFF.
+    env.getEntry().click();
+    assert.equal(env.getCheckbox().checked, true);
+    assert.equal(env.getCheckbox().disabled, true);
+    env.win.dispatchEvent({ type: 'storage', key: 'nekoScreenshotLocalSaveSync', newValue: '{"enabled":false}' });
+    assert.equal(getCount, 1, 'refresh must wait until in-flight save settles');
+
+    postDeferred.resolve({ ok: true, status: 200, json: async () => ({ success: true, enabled: true }) });
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    assert.equal(getCount, 2, 'finally must reconcile with server after deferred cross-window storage event');
+    assert.equal(env.getCheckbox().checked, false);
+    assert.equal(env.getEntry().getAttribute('aria-checked'), 'false');
+    assert.equal(env.getCheckbox().disabled, false);
+});
+
+test('app-buttons skips /api/screenshot/save upload when probe generation changes mid-flight', async () => {
+    const probe = deferred();
+    const saveCalls = [];
+    const { win, mod } = bootAppButtonsHarness((url) => {
+        if (url === '/api/screenshot/available') {
+            return probe.promise;
+        }
+        if (url === '/api/screenshot/save') {
+            saveCalls.push(url);
+            return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, path: '/tmp/shot.png' }) });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const pendingSave = mod.saveScreenshotToDisk('data:image/png;base64,EEEE');
+    // User disables screenshot saving while /api/screenshot/available is still in flight.
+    win.dispatchEvent({ type: 'neko-screenshot-local-save-changed', detail: { enabled: false } });
+    probe.resolve({ ok: true, status: 200, json: async () => ({ available: true, enabled: true }) });
+
+    const result = await pendingSave;
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.reason, 'stale_probe');
+    assert.equal(saveCalls.length, 0, 'superseded probe must not upload screenshot');
 });

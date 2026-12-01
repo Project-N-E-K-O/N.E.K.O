@@ -830,8 +830,11 @@
                 })
             : Promise.resolve(screenshotSaveAvailable);
         return availability.then(function (available) {
-            if (!available) {
-                return { status: 'unavailable', reason: 'remote_client' };
+            if (!available || probeSeq !== screenshotSaveProbeSeq) {
+                return {
+                    status: 'unavailable',
+                    reason: probeSeq !== screenshotSaveProbeSeq ? 'stale_probe' : 'remote_client'
+                };
             }
             var controller = typeof AbortController === 'function' ? new AbortController() : null;
             var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
