@@ -63,6 +63,19 @@ async function run() {
     await capture(full,'invite-full-card.png');
     await capture(compact,'invite-compact-bubble.png');
     for(const win of windows) assert.deepEqual(await win.webContents.executeJavaScript('window.guideTargets()'),['accept','later','decline'],'tutorial finds all invitation choices in either layout');
+    stage = 'equal-width-buttons';
+    // Three equal-width buttons in one row, nothing overflowing, in both layouts and in a wide full window
+    // (where the assistant column is capped at 320px).
+    const buttonRow = "(() => { const bs=[...document.querySelectorAll('.mini-game-invite .mini-game-invite-action')].map(b=>b.getBoundingClientRect());"
+        + " const inv=document.querySelector('.mini-game-invite');"
+        + " return {n:bs.length, sameTop:bs.every(r=>Math.abs(r.top-bs[0].top)<1), sameWidth:bs.every(r=>Math.abs(r.width-bs[0].width)<1),"
+        + " fits:inv.scrollWidth<=inv.clientWidth+1}; })()";
+    for(const win of windows) assert.deepEqual(await win.webContents.executeJavaScript(buttonRow),{n:3,sameTop:true,sameWidth:true,fits:true},'equal-width row');
+    full.setSize(1000,680);
+    await waitFor(full,"innerWidth>900");
+    assert.deepEqual(await full.webContents.executeJavaScript(buttonRow),{n:3,sameTop:true,sameWidth:true,fits:true},'equal-width row in a wide window');
+    full.setSize(460,680);
+    await waitFor(full,"innerWidth<500");
     stage = 'native-click-geometry';
     const geometry = await compact.webContents.executeJavaScript("({g:window.inviteGeometry(),r:document.querySelector('.mini-game-invite').getBoundingClientRect().toJSON()})");
     fs.writeFileSync(path.join(output,'compact-geometry.json'),JSON.stringify(geometry,null,2));
@@ -100,6 +113,8 @@ async function run() {
     full.setSize(340,680);
     await full.webContents.executeJavaScript("document.documentElement.dataset.theme='dark';window.offerInvite('narrow-test')");
     await waitFor(full,"document.querySelector('.mini-game-invite').getBoundingClientRect().width<340");
+    // Too narrow for one row: the full card stacks the same equal-width buttons.
+    assert.deepEqual(await full.webContents.executeJavaScript("(() => { const bs=[...document.querySelectorAll('.mini-game-invite .mini-game-invite-action')].map(b=>b.getBoundingClientRect()); return {n:bs.length, sameLeft:bs.every(r=>Math.abs(r.left-bs[0].left)<1), sameWidth:bs.every(r=>Math.abs(r.width-bs[0].width)<1)}; })()"),{n:3,sameLeft:true,sameWidth:true},'stacked equal-width buttons');
     assert.equal(await full.webContents.executeJavaScript("document.querySelector('.mini-game-invite').scrollWidth>document.querySelector('.mini-game-invite').clientWidth+1"),false);
     await capture(full,'invite-full-narrow-dark.png');
     const decisions=await full.webContents.executeJavaScript("fetch('/decisions').then(r=>r.json())");

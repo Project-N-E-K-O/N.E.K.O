@@ -211,7 +211,9 @@ describe('mini-game invitation layout', () => {
     };
     expect(rule('.mini-game-invite-actions')).toMatch(/display: grid;.*grid-auto-flow: column;.*grid-auto-columns: minmax\(0, 1fr\)/);
     expect(rule('.mini-game-invite-action')).toMatch(/width: 100%/);
-    expect(styles).toMatch(/@container \(max-width: 299px\) \{\s*\.mini-game-invite-actions \{ grid-auto-flow: row;/);
+    // Only the full card may stack (narrow window); the compact bubble's slot has a height cap.
+    expect(styles).toMatch(/\.mini-game-invite-card \{ container-type: inline-size; \}\s*@container \(max-width: 239px\) \{\s*\.mini-game-invite-card \.mini-game-invite-actions \{ grid-auto-flow: row;/);
+    expect(styles).not.toMatch(/\.mini-game-invite \{ container-type/);
   });
 
   it('turns off every invite transition under prefers-reduced-motion', () => {

@@ -11245,18 +11245,18 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 /* Equal-width buttons filling one row; a long label wraps inside its own
    button and every button in the row keeps the same height. */
 .mini-game-invite-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; margin-top: 12px; }
-.mini-game-invite-action { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid #bfcde2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; font: inherit; font-size: 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; transition: opacity 120ms ease-out, box-shadow 120ms ease-out, background-color 120ms ease-out; }
+.mini-game-invite-action { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px; min-width: 0; width: 100%; padding: 6px; border: 1px solid #bfcde2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; font: inherit; font-size: 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; transition: opacity 120ms ease-out, box-shadow 120ms ease-out, background-color 120ms ease-out; }
 .mini-game-invite-choice-icon { display: block; flex: none; width: 14px; height: 14px; color: currentColor; }
 /* A label too long to sit beside its icon drops under it as a whole, so long
    words (ru/pt/es) are not split mid-word in a narrow button. */
 .mini-game-invite-action { flex-wrap: wrap; row-gap: 2px; }
 .mini-game-invite-action-label { min-width: 0; max-width: 100%; }
-/* Too narrow for three labels side by side (narrow window, small compact
-   bubble): stack the same equal-width buttons instead of breaking CJK labels
-   mid-word. */
-.mini-game-invite { container-type: inline-size; }
-@container (max-width: 299px) {
-  .mini-game-invite-actions { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); }
+/* Full card only: when the message column is too narrow for three buttons
+   (very narrow chat window), stack the same equal-width buttons. The compact
+   bubble keeps one row because its slot has a fixed height cap. */
+.mini-game-invite-card { container-type: inline-size; }
+@container (max-width: 239px) {
+  .mini-game-invite-card .mini-game-invite-actions { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); }
 }
 .mini-game-invite-action[data-invite-choice="accept"] { background: #4169bd; border-color: #4169bd; color: #fff; }
 .mini-game-invite-action:hover:not(:disabled) { filter: brightness(.94); }
