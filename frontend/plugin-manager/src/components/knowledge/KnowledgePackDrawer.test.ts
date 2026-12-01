@@ -153,6 +153,31 @@ describe('pack documents, versions and publication', () => {
     expect(api.publish).not.toHaveBeenCalled()
   })
 
+  it('keeps the new market session when a previous publication returns an authentication error', async () => {
+    let rejectUpload!: (reason: KnowledgeApiError) => void
+    api.publish.mockReturnValueOnce(new Promise((_, reject) => { rejectUpload = reject }))
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    buttons('Publish to market').at(-1)!.click()
+    await flush()
+    expect(api.publish).toHaveBeenCalledOnce()
+
+    const newSession = mockMarketSession(true)
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(newSession).toHaveBeenCalledWith('/market/oauth/status', expect.anything())
+    rejectUpload(new KnowledgeApiError('market_auth_required'))
+    await flush()
+
+    expect(buttons(enUS.knowledge.loginToMarket)).toHaveLength(0)
+    expect(document.querySelector('[data-testid="knowledge-publish-confirm"]')).not.toBeNull()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+  })
+
   it.each([null, { pack_id: 'imp.other', source: { name: 'Other' }, sources_managed: true } as KnowledgePack])('does not delete a document after the confirmation target changes (%s)', async nextPack => {
     let confirm!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
     vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(new Promise(resolve => { confirm = resolve }))

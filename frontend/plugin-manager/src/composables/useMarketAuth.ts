@@ -505,7 +505,9 @@ export function useMarketAuth() {
       }
     } catch (error) {
       if (pendingLoginWindow === target) {
-        ElMessage.error(error instanceof Error ? error.message : t('market.loginFailed'))
+        const message = error instanceof Error && error.name !== 'TimeoutError' && error.name !== 'AbortError'
+          ? error.message : t('market.loginFailed')
+        ElMessage.error(message)
       }
     } finally {
       if (pendingLoginWindow === target) stopMarketAuthPolling()

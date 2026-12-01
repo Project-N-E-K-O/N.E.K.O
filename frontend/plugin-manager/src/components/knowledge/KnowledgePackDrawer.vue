@@ -173,6 +173,7 @@ const publishing = ref(false)
 const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey,
   loadMarketAuthStatus, startMarketLogin, onExternalAccountChange } = useMarketAuth()
 const publicationMarketReady = computed(() => authCheck.value === 'ready' && marketAuth.value.authenticated && !marketAuthStateMessageKey.value)
+let marketAccountGeneration = 0
 let publicationId = ''
 // Keep uncertain requests per immutable artifact, even after opening another form.
 const publicationRequests = new Map<string, { id: string; title: string; description: string }>()
@@ -196,6 +197,7 @@ watch(requiresAcknowledgment, () => { acknowledged.value = false })
 watch(publicationOpen, (open, _, onCleanup) => {
   if (!open) return
   onCleanup(onExternalAccountChange(() => {
+    marketAccountGeneration += 1
     publicationConfirmed.value = false
     void loadMarketAuthStatus()
   }))
@@ -372,6 +374,7 @@ function preparePublication(job: KnowledgePackJob) {
 async function publish() {
   const job = publicationJob.value
   if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
+  const accountGeneration = marketAccountGeneration
   publishing.value = true
   publicationStarted.value = true
   const frozen = publicationRequests.get(job.result.artifact_id) ?? {
@@ -389,6 +392,8 @@ async function publish() {
     publicationOpen.value = false
   } catch (error) {
     if (knowledgeFailureReason(error) === 'market_auth_required') {
+      // An account change already triggered a status check for the new session.
+      if (accountGeneration !== marketAccountGeneration) return
       marketAuth.value = { authenticated: false }
       publicationConfirmed.value = false
     } else failure(error)

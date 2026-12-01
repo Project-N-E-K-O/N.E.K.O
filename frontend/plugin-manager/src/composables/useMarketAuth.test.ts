@@ -118,6 +118,15 @@ describe('useMarketAuth', () => {
     expect(ElMessage.error).toHaveBeenCalledWith('knowledge.marketPopupBlocked')
   })
 
+  it.each(['TimeoutError', 'AbortError'])('localizes a login request interrupted by %s', async name => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('The operation timed out', name)))
+    const auth = useMarketAuth()
+    await auth.startMarketLogin()
+    expect(ElMessage.error).toHaveBeenCalledWith('market.loginFailed')
+    expect(popup.cancel).toHaveBeenCalledOnce()
+    expect(auth.marketAuthBusy.value).toBe(false)
+  })
+
   it('closes the reserved window and ignores a login response received after cancellation', async () => {
     const start = deferred<Response>()
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ bridge_token: 'bridge' }))
