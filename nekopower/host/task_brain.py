@@ -794,8 +794,7 @@ class TaskBrain:
         input_mode: str = "",
         raw_user_text: str = "",
     ) -> Receipt:
-        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
-        from utils.tokenize import truncate_to_tokens
+        from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
         if generation is None:
             generation = self._dispatch_generation
@@ -850,15 +849,19 @@ class TaskBrain:
                     extract_permission_note,
                     extract_verbatim_also_new_text,
                     is_also_new_grounded,
+                    within_grounding_budget,
                 )
 
-                if anchor_text and is_also_new_grounded(triage.also_new, anchor_text):
+                grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
+                if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
+                    also_new_rejected = True
+                elif is_also_new_grounded(triage.also_new, anchor_text):
                     verbatim_also = extract_verbatim_also_new_text(anchor_text, triage.also_new)
-                    if verbatim_also and truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS) == verbatim_also:
+                    if verbatim_also and within_grounding_budget(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS):
                         also_new = verbatim_also
                     else:
                         also_new_rejected = True
-                elif not anchor_text or not is_permission or (
+                elif not is_permission or (
                     bool(extract_permission_note(anchor_text, denied=False))
                     and bool(extract_permission_note(anchor_text, denied=True))
                 ):
@@ -901,7 +904,10 @@ class TaskBrain:
                 if is_permission:
                     answer_kwargs["also_new"] = also_new
                 else:
-                    from nekopower.host.task_agents.types import strip_also_new_clause_with_match
+                    from nekopower.host.task_agents.types import (
+                        strip_also_new_clause_with_match,
+                        within_grounding_budget,
+                    )
 
                     stripped, matched = strip_also_new_clause_with_match(anchor_text, also_new)
                     if not matched or not stripped:
@@ -914,8 +920,7 @@ class TaskBrain:
                             model_calls=calls,
                             also_new_not_dispatched=True,
                         )
-                    truncated_answer = truncate_to_tokens(stripped, DISPATCH_USER_TEXT_MAX_TOKENS)
-                    if truncated_answer != stripped:
+                    if not within_grounding_budget(stripped, DISPATCH_USER_TEXT_MAX_TOKENS):
                         return Receipt(
                             kind="ambiguous",
                             commissions=[target],
@@ -1182,18 +1187,16 @@ class TaskBrain:
     ) -> Receipt:
         """Dispatch an unrelated ``also_new`` task, routing stop/control intents against all live active work."""
         from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
-        from nekopower.host.task_agents.types import extract_verbatim_also_new_text
+        from nekopower.host.task_agents.types import extract_verbatim_also_new_text, within_grounding_budget
         from utils.tokenize import truncate_to_tokens
 
         anchor_text = base_request.grounding_user_text
-        if not anchor_text:
+        if not anchor_text or not within_grounding_budget(anchor_text, DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64):
             return Receipt(kind="nothing_active")
         verbatim = extract_verbatim_also_new_text(anchor_text, str(also_text))
-        if not verbatim:
+        if not verbatim or not within_grounding_budget(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS):
             return Receipt(kind="nothing_active")
-        also_user_text = truncate_to_tokens(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS)
-        if also_user_text != verbatim:
-            return Receipt(kind="nothing_active")
+        also_user_text = verbatim
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         if generation != self._dispatch_generation:
@@ -2140,13 +2143,14 @@ class TaskBrain:
         now: float,
     ) -> tuple[list[Commission], list[Commission]]:
         """Return ``(active, recent)`` top-level commissions within the query visibility window."""
-        from config.nekopower_settings import QUERY_RECENT_SECONDS
+        from config.nekopower_settings import QUERY_LEDGER_ROWS, QUERY_RECENT_SECONDS
 
         active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
         recent = await self._ledger.select(
             lanlan_name=lanlan_name,
             statuses=ENDED_STATUSES - {"blocked"},
             updated_since=now - QUERY_RECENT_SECONDS,
+            limit=max(512, QUERY_LEDGER_ROWS * 32),
         )
         # Task agents started by task agents are their parents' business.
         active = [item for item in active if item.parent_id is None]

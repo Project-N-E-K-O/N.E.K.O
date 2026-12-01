@@ -1324,7 +1324,6 @@ class LexicalDecisionModel:
         """
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS, UNDER_WAY_READ_SECONDS
         from config.prompts.prompts_nekopower_brain import TASK_BRAIN_UNDER_WAY_PROMPT, build_under_way_request
-        from utils.tokenize import truncate_to_tokens
 
         sections, numbered = _shown(request)
         if not numbered:
@@ -1386,17 +1385,20 @@ class LexicalDecisionModel:
                 extract_permission_note,
                 extract_verbatim_also_new_text,
                 is_also_new_grounded,
+                within_grounding_budget,
             )
 
             anchor_text = request.grounding_user_text
-            if anchor_text and is_also_new_grounded(raw_also_new, anchor_text):
+            grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
+            if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
+                ungrounded_also_new = True
+            elif is_also_new_grounded(raw_also_new, anchor_text):
                 verbatim_also = extract_verbatim_also_new_text(anchor_text, raw_also_new)
-                truncated_also = truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS)
-                if verbatim_also and truncated_also == verbatim_also:
+                if verbatim_also and within_grounding_budget(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS):
                     also_new = verbatim_also
                 else:
                     ungrounded_also_new = True
-            elif not anchor_text or (
+            elif (
                 bool(extract_permission_note(anchor_text, denied=False))
                 and bool(extract_permission_note(anchor_text, denied=True))
             ):
@@ -1545,6 +1547,10 @@ class LexicalDecisionModel:
                         DISPATCH_TEXT_MAX_TOKENS,
                         DISPATCH_USER_TEXT_MAX_TOKENS,
                     )
+                    from nekopower.host.task_agents.types import (
+                        strip_also_new_clause_with_match,
+                        within_grounding_budget,
+                    )
                     from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
                     choice_request = request
@@ -1554,15 +1560,13 @@ class LexicalDecisionModel:
                         else request.user_text
                     )
                     if also_new:
-                        from nekopower.host.task_agents.types import strip_also_new_clause_with_match
-
                         choice_updates: dict[str, str] = {}
                         if primary_user_source.strip():
                             stripped_user, matched_user = strip_also_new_clause_with_match(
                                 primary_user_source, also_new
                             )
                             if matched_user and stripped_user.strip():
-                                if count_tokens(stripped_user) > DISPATCH_USER_TEXT_MAX_TOKENS:
+                                if not within_grounding_budget(stripped_user, DISPATCH_USER_TEXT_MAX_TOKENS):
                                     return answered(
                                         target,
                                         None,
@@ -1594,7 +1598,7 @@ class LexicalDecisionModel:
                                             aligned_task = truncate_to_tokens(aligned_task, DISPATCH_TEXT_MAX_TOKENS)
                                 if aligned_task.strip():
                                     choice_updates["dispatch_text"] = aligned_task
-                            elif count_tokens(primary_user_source) > DISPATCH_USER_TEXT_MAX_TOKENS:
+                            elif not within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS):
                                 return answered(
                                     target,
                                     None,
@@ -1607,7 +1611,7 @@ class LexicalDecisionModel:
                                 request.dispatch_text, also_new
                             )
                             if matched_d and stripped_d.strip():
-                                if count_tokens(stripped_d) > DISPATCH_TEXT_MAX_TOKENS:
+                                if not within_grounding_budget(stripped_d, DISPATCH_TEXT_MAX_TOKENS):
                                     return answered(
                                         target,
                                         None,
@@ -1616,7 +1620,7 @@ class LexicalDecisionModel:
                                         also_new_deferred=True,
                                     )
                                 choice_updates["dispatch_text"] = stripped_d
-                            elif count_tokens(request.dispatch_text) > DISPATCH_TEXT_MAX_TOKENS:
+                            elif not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
                                 return answered(
                                     target,
                                     None,
@@ -1628,7 +1632,7 @@ class LexicalDecisionModel:
                             choice_request = replace(request, **choice_updates)
                     else:
                         if primary_user_source.strip():
-                            if count_tokens(primary_user_source) > DISPATCH_USER_TEXT_MAX_TOKENS:
+                            if not within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS):
                                 return answered(
                                     target,
                                     None,
@@ -1639,7 +1643,7 @@ class LexicalDecisionModel:
                             if not request.user_text.strip() and request.raw_user_text.strip():
                                 choice_request = replace(request, user_text=request.raw_user_text)
                         elif request.dispatch_text.strip():
-                            if count_tokens(request.dispatch_text) > DISPATCH_TEXT_MAX_TOKENS:
+                            if not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
                                 return answered(
                                     target,
                                     None,

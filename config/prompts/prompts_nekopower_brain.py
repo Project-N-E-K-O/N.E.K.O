@@ -811,7 +811,12 @@ PERMISSION_APPROVAL_PHRASES = {
 PERMISSION_SCOPE_ONLY_PHRASES = {
     'zh': ("仅这一次", "只这一次", "仅本次", "仅此次", "只这次", "这一次", "这次", "本次", "仅本会话", "本会话", "始终", "总是", "一直", "永远"),
     'zh-TW': ("僅這一次", "只這一次", "僅本次", "僅此次", "只這次", "這一次", "這次", "本次", "僅本會話", "本會話", "始終", "總是", "一直", "永遠"),
-    'en': ("just this once", "only this once", "this once", "just once", "only once", "only for this session", "for this session", "this session", "always", "once", "session"),
+    'en': (
+        "just this once", "only this once", "this once", "just once", "only once",
+        "only for this session", "for this session", "this session", "always", "once", "session",
+        "go ahead and run it", "go ahead and do it", "please do it", "please run it",
+        "do it", "run it", "y",
+    ),
     'ja': ("このセッションだけ", "今回だけ", "一度だけ", "今回のみ", "常に", "いつも"),
     'ko': ("이번 세션만", "이번만", "한 번만", "항상", "늘"),
     'ru': ("только в этот раз", "на эту сессию", "один раз", "всегда"),

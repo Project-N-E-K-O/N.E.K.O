@@ -7270,4 +7270,194 @@ async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_fin
     assert len(await host5.ledger.select(lanlan_name="Lan")) == 2
 
 
+async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_round_and_callbacks(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+    import time
+
+    from nekopower.host.decision import DecisionRequest, Triage
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents import callbacks as task_agent_callbacks
+    from nekopower.host.task_agents import types as task_agent_types
+    from nekopower.host.task_agents.types import _Session
+    from utils.tokenize import count_tokens
+
+    _ = count_tokens("warmup")
+    log_line = "2026-12-01 10:00:00 INFO worker.task_runner step=42 status=ok latency_ms=13 msg=processed batch\n"
+    paste_32k = "Yes, allow it.\n" + (log_line * 350) + "\nAlso check the weather in Tokyo."
+    assert len(paste_32k.encode("utf-8")) >= 32 * 1024
+
+    heavy_calls: list[str] = []
+
+    def forbid_grounded(*_args, **_kwargs):
+        heavy_calls.append("is_also_new_grounded")
+        raise AssertionError("is_also_new_grounded must be skipped for >budget paste")
+
+    def forbid_verbatim(*_args, **_kwargs):
+        heavy_calls.append("extract_verbatim_also_new_text")
+        raise AssertionError("extract_verbatim_also_new_text must be skipped for >budget paste")
+
+    def forbid_note(*_args, **_kwargs):
+        heavy_calls.append("extract_permission_note")
+        raise AssertionError("extract_permission_note must be skipped for >budget paste")
+
+    monkeypatch.setattr(task_agent_types, "is_also_new_grounded", forbid_grounded)
+    monkeypatch.setattr(task_agent_types, "extract_verbatim_also_new_text", forbid_verbatim)
+    monkeypatch.setattr(task_agent_types, "extract_permission_note", forbid_note)
+    monkeypatch.setattr(task_agent_callbacks, "extract_permission_note", forbid_note)
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    mgr = host.task_agents
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="run build", dispatch_text="run build", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    perm_q = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "npm run build"},
+        "options": ["once", "deny"],
+        "id": "q-32k",
+    }
+    await host.ledger.transition(commission.id, "waiting_user", pending_question=_json.dumps(perm_q))
+
+    # 1. _first_round secondary grounding rejects 32KB paste before heavy text scanning.
+    answered: list[Any] = []
+
+    async def fake_answer(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered.append((commission_id, text, kwargs))
+        return True
+
+    async def fake_triage(_req: DecisionRequest) -> Triage:
+        return Triage(
+            kind="answer",
+            targets=[commission.id],
+            choice="once",
+            also_new="check the weather in Tokyo",
+            model_calls=2,
+        )
+
+    monkeypatch.setattr(host.brain._decision, "triage", fake_triage)
+    monkeypatch.setattr(host.brain, "answer", fake_answer)
+
+    t_dispatch_start = time.perf_counter()
+    receipt = await host.brain.dispatch(
+        "yes, also check the weather in Tokyo",
+        lanlan_name="Lan",
+        user_text=paste_32k,
+        lang="en",
+    )
+    t_dispatch = time.perf_counter() - t_dispatch_start
+
+    # 2. _dispatch_new_directly also fast-rejects 32KB paste before verbatim extraction.
+    t_direct_start = time.perf_counter()
+    direct_receipt = await host.brain._dispatch_new_directly(
+        "check the weather in Tokyo",
+        lanlan_name="Lan",
+        conversation_id=None,
+        lang="en",
+        source="dispatch",
+        generation=host.brain._dispatch_generation,
+        source_message_ref=None,
+        input_mode="text",
+        base_request=DecisionRequest(
+            dispatch_text="check the weather in Tokyo",
+            user_text=paste_32k,
+            raw_user_text=paste_32k,
+        ),
+    )
+    t_direct = time.perf_counter() - t_direct_start
+
+    # 3. callbacks.ask_permission skips extract_permission_note on 32KB paste (with & without also_new).
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(
+        category="run_command", key="npm run build", detail={"command": "npm run build"}, options=("once", "deny")
+    )
+    told: list[tuple[str, str]] = []
+
+    async def spy_tell(commission_id: str, text: str, **_kwargs: Any) -> bool:
+        told.append((commission_id, text))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", spy_tell)
+
+    t_callbacks = 0.0
+    for also_val in ("check the weather in Tokyo", ""):
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
+        t_cb_start = time.perf_counter()
+        assert (
+            await mgr.answer(
+                commission.id,
+                "user approved",
+                "once",
+                user_text=paste_32k,
+                also_new=also_val,
+            )
+            is True
+        )
+        assert await asyncio.wait_for(asking, 5) == "once"
+        t_callbacks += time.perf_counter() - t_cb_start
+
+    assert heavy_calls == []
+    assert t_dispatch < 0.1
+    assert t_direct < 0.1
+    assert t_callbacks < 0.1
+    assert len(answered) == 1 and answered[0][0] == commission.id
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    assert direct_receipt.kind == "nothing_active"
+    assert told == []
+
+
+def test_extract_permission_note_english_scope_only_phrases_and_spanish_y_preservation():
+    from nekopower.host.task_agents.types import extract_permission_note
+
+    for pure in (
+        "Yes, do it.",
+        "yes go ahead and run it",
+        "y",
+        "Y.",
+        "ok, run it",
+        "yes, go ahead and do it",
+        "please do it",
+        "yes, please run it",
+    ):
+        assert extract_permission_note(pure) == "", f"expected empty note for pure reply {pure!r}"
+
+    assert extract_permission_note("Yes, do it on staging only") == "do it on staging only"
+    assert extract_permission_note("Yes, run it in dry-run mode") == "run it in dry-run mode"
+    assert extract_permission_note("sí, y solo en modo lectura") == "y solo en modo lectura"
+    assert extract_permission_note("si, y no borres respaldos") == "y no borres respaldos"
+
+
+async def test_visible_query_commissions_caps_recent_select_limit(server, hosts, tmp_path, monkeypatch):
+    from config.nekopower_settings import QUERY_LEDGER_ROWS
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    orig_select = host.ledger.select
+    seen_calls: list[dict[str, Any]] = []
+
+    async def spy_select(**criteria: Any):
+        seen_calls.append(dict(criteria))
+        return await orig_select(**criteria)
+
+    monkeypatch.setattr(host.ledger, "select", spy_select)
+
+    await host.query("", lanlan_name="Lan", lang="en")
+    await host.query("", lanlan_name="Lan", lang="en", commission_id="abcdef")
+
+    expected_limit = max(512, QUERY_LEDGER_ROWS * 32)
+    recent_calls = [call for call in seen_calls if call.get("lanlan_name") == "Lan" and "updated_since" in call]
+    active_calls = [call for call in seen_calls if call.get("lanlan_name") == "Lan" and "updated_since" not in call]
+    assert len(recent_calls) == 2
+    assert all(call.get("limit") == expected_limit for call in recent_calls)
+    assert len(active_calls) == 2
+    assert all("limit" not in call for call in active_calls)
+
+
+
 

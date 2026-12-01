@@ -3201,3 +3201,132 @@ async def test_read_choice_also_new_budget_fail_closed_and_head_tail(monkeypatch
     assert llm_d.choice_calls == []
 
 
+async def test_read_under_way_pre_grounding_budget_skips_heavy_checks_on_32kb_paste(monkeypatch):
+    import time
+
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from nekopower.host.task_agents import types as task_agent_types
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    # Warm up tiktoken encoder so the < 0.1s latency assertion measures only steady-state work.
+    _ = count_tokens("warmup")
+
+    # Direct unit checks on within_grounding_budget including O(1) fast-reject on multi-MB input.
+    assert task_agent_types.within_grounding_budget("", 10) is True
+    assert task_agent_types.within_grounding_budget("hi", 0) is False
+    count_calls = 0
+    orig_count_tokens = count_tokens
+
+    def spy_count_tokens(text: str, *args, **kwargs) -> int:
+        nonlocal count_calls
+        count_calls += 1
+        return orig_count_tokens(text, *args, **kwargs)
+
+    monkeypatch.setattr("utils.tokenize.count_tokens", spy_count_tokens)
+    huge_paste = "x" * (DISPATCH_USER_TEXT_MAX_TOKENS * 2 * 64 + 10_000)
+    t_huge = time.perf_counter()
+    assert task_agent_types.within_grounding_budget(huge_paste, DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64) is False
+    assert time.perf_counter() - t_huge < 0.05
+    assert count_calls == 0
+    monkeypatch.setattr("utils.tokenize.count_tokens", orig_count_tokens)
+
+    log_line = "2026-12-01 10:00:00 INFO worker.task_runner step=42 status=ok latency_ms=13 msg=processed batch\n"
+    paste_32k = "Yes, allow it.\n" + (log_line * 350) + "\nAlso check the weather in Tokyo."
+    assert len(paste_32k.encode("utf-8")) >= 32 * 1024
+
+    heavy_calls: list[str] = []
+
+    def forbid_grounded(*_args, **_kwargs):
+        heavy_calls.append("is_also_new_grounded")
+        raise AssertionError("is_also_new_grounded must be skipped for >budget paste")
+
+    def forbid_verbatim(*_args, **_kwargs):
+        heavy_calls.append("extract_verbatim_also_new_text")
+        raise AssertionError("extract_verbatim_also_new_text must be skipped for >budget paste")
+
+    def forbid_note(*_args, **_kwargs):
+        heavy_calls.append("extract_permission_note")
+        raise AssertionError("extract_permission_note must be skipped for >budget paste")
+
+    monkeypatch.setattr(task_agent_types, "is_also_new_grounded", forbid_grounded)
+    monkeypatch.setattr(task_agent_types, "extract_verbatim_also_new_text", forbid_verbatim)
+    monkeypatch.setattr(task_agent_types, "extract_permission_note", forbid_note)
+
+    build = _waiting("c1", "run build", _BUILD)
+    non_perm = _waiting(
+        "c2",
+        "export report",
+        {"kind": "free", "id": "q-free", "prompt": "Which format?", "options": []},
+    )
+    trunc_user = truncate_to_tokens(paste_32k, DISPATCH_USER_TEXT_MAX_TOKENS)
+
+    t0 = time.perf_counter()
+    # 1. Permission reply carrying 32KB paste + model-proposed also_new.
+    llm1 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather in Tokyo"})
+    llm1.choices = [{"answers": 1, "choice": "once"}]
+    req1 = DecisionRequest(
+        dispatch_text="yes, also check the weather in Tokyo",
+        user_text=trunc_user,
+        raw_user_text=paste_32k,
+        active=[build],
+        task_agent_available=True,
+    )
+    t1, c1, u1 = await LexicalDecisionModel(llm1).read_under_way(req1)
+
+    # 2. Non-permission reply carrying 32KB paste + model-proposed also_new.
+    llm2 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather in Tokyo"})
+    req2 = DecisionRequest(
+        dispatch_text="use CSV, also check the weather in Tokyo",
+        user_text=trunc_user,
+        raw_user_text=paste_32k,
+        active=[non_perm],
+        task_agent_available=True,
+    )
+    t2, c2, u2 = await LexicalDecisionModel(llm2).read_under_way(req2)
+
+    # 3. Plain permission reply carrying 32KB paste WITHOUT also_new.
+    llm3 = _reading({"does": "answer", "items": [1], "named": False})
+    llm3.choices = [{"answers": 1, "choice": "once"}]
+    req3 = DecisionRequest(
+        dispatch_text="yes",
+        user_text=trunc_user,
+        raw_user_text=paste_32k,
+        active=[build],
+        task_agent_available=True,
+    )
+    t3, c3, u3 = await LexicalDecisionModel(llm3).read_under_way(req3)
+    elapsed = time.perf_counter() - t0
+
+    assert heavy_calls == []
+    assert elapsed < 0.1
+    assert t1 is not None
+    assert (t1.kind, t1.choice, t1.also_new, t1.also_new_deferred, c1, u1) == (
+        "answer",
+        None,
+        "",
+        True,
+        1,
+        False,
+    )
+    assert llm1.choice_calls == []
+    assert t2 is not None
+    assert (t2.kind, t2.also_new, t2.also_new_deferred, c2, u2) == (
+        "answer",
+        "",
+        True,
+        1,
+        False,
+    )
+    assert t3 is not None
+    assert (t3.kind, t3.choice, t3.also_new, t3.also_new_deferred, c3, u3) == (
+        "answer",
+        None,
+        "",
+        False,
+        1,
+        False,
+    )
+    assert llm3.choice_calls == []
+
+
+

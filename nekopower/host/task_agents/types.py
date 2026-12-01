@@ -21,12 +21,13 @@ compatibility.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 import threading
 import unicodedata
 from bisect import bisect_left
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -1283,13 +1284,15 @@ def _trim_splice_right(text: str) -> str:
 
 def _is_cjk_text(text: str) -> bool:
     """Return whether ``text`` contains any CJK or Japanese kana character."""
+    if text.isascii():
+        return False
     return any(
         "\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff"
         for ch in text
     )
 
 
-def _casefold_with_map(text: str) -> tuple[str, list[int], list[int]]:
+def _casefold_with_map(text: str) -> tuple[str, Sequence[int], Sequence[int]]:
     """Casefold ``text`` (normalizing curly apostrophes for matching) and map indices back to ``text``.
 
     Characters whose casefold expands (such as ``ß`` -> ``ss`` or ``İ`` -> ``i\\u0307``)
@@ -1299,6 +1302,10 @@ def _casefold_with_map(text: str) -> tuple[str, list[int], list[int]]:
     before ``_enclosure_depths``) so phrase matching recognizes contractions like
     ``don’t`` while keeping paired ``‘…’`` quotes enclosed.
     """
+    folded = text.translate(_APOSTROPHE_TRANSLATION).casefold()
+    if len(folded) == len(text):
+        length = len(text)
+        return folded, range(length), range(1, length + 1)
     folded_parts: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
@@ -1311,7 +1318,9 @@ def _casefold_with_map(text: str) -> tuple[str, list[int], list[int]]:
     return "".join(folded_parts), starts, ends
 
 
-def _folded_span_to_raw(f_start: int, f_end: int, starts: list[int], ends: list[int]) -> tuple[int, int] | None:
+def _folded_span_to_raw(
+    f_start: int, f_end: int, starts: Sequence[int], ends: Sequence[int]
+) -> tuple[int, int] | None:
     """Convert a folded-string slice ``[f_start, f_end)`` to original indices, or ``None`` if mid-char."""
     if f_start < 0 or f_end > len(starts) or f_start >= f_end:
         return None
@@ -1332,8 +1341,8 @@ def _find_word_bounded_spans(
     needle_lower: str,
     *,
     folded_text: str | None = None,
-    starts: list[int] | None = None,
-    ends: list[int] | None = None,
+    starts: Sequence[int] | None = None,
+    ends: Sequence[int] | None = None,
 ) -> list[tuple[int, int]]:
     """Find all raw ``(start, end)`` spans of ``needle_lower`` using pure ``str.find``.
 
@@ -2600,6 +2609,7 @@ def _is_blockquote_span(text: str, start: int, end: int) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=1)
 def _permission_bridge_prefixes() -> tuple[str, ...]:
     """Return casefolded ``also_new`` bridge prefixes sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_BRIDGE_PREFIXES
@@ -2612,6 +2622,7 @@ def _permission_bridge_prefixes() -> tuple[str, ...]:
     )
 
 
+@functools.lru_cache(maxsize=1)
 def _permission_embedded_bridges() -> tuple[str, ...]:
     """Return casefolded unambiguous embedded bridge phrases sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_EMBEDDED_BRIDGE_PHRASES
@@ -2624,6 +2635,13 @@ def _permission_embedded_bridges() -> tuple[str, ...]:
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _permission_embedded_bridges_set() -> frozenset[str]:
+    """Return casefolded unambiguous embedded bridge phrases as a frozenset."""
+    return frozenset(_permission_embedded_bridges())
+
+
+@functools.lru_cache(maxsize=1)
 def _permission_additive_bridges() -> frozenset[str]:
     """Return casefolded explicit additive bridge phrases."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_ADDITIVE_BRIDGE_PHRASES
@@ -2755,7 +2773,7 @@ def _strip_trailing_bridge_detailed(
         return "", text.rstrip(" \t"), False, False, False
     bridges = _permission_bridge_prefixes()
     additive = _permission_additive_bridges()
-    embedded = frozenset(_permission_embedded_bridges())
+    embedded = _permission_embedded_bridges_set()
     stripped_any = False
     stripped_additive = False
     stripped_embedded = False
@@ -2795,17 +2813,25 @@ def _strip_trailing_bridge(text: str, *, edge_punct: str = _ALSO_NEW_CONNECTING_
     return cleaned, stripped_any
 
 
-def _has_negation_or_limit_prefix(clause: str) -> bool:
-    """Return whether ``clause`` begins with a negation or restrictive constraint starter."""
+@functools.lru_cache(maxsize=1)
+def _permission_negation_or_limit_prefixes() -> tuple[str, ...]:
+    """Return casefolded negation and limit starters sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_NEGATION_OR_LIMIT_PREFIXES
 
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_NEGATION_OR_LIMIT_PREFIXES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _has_negation_or_limit_prefix(clause: str) -> bool:
+    """Return whether ``clause`` begins with a negation or restrictive constraint starter."""
     cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_NEGATION_OR_LIMIT_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    prefixes = _permission_negation_or_limit_prefixes()
     lowered, starts, ends = _casefold_with_map(cleaned)
     for prefix in prefixes:
         if not lowered.startswith(prefix):
@@ -2875,8 +2901,9 @@ def _advance_past_approval_sep(text: str, pos: int) -> int:
     return pos
 
 
-def _strip_approval_prefix_offset(clause: str) -> int | None:
-    """Return start offset in ``clause`` after stripping leading approval phrases, or ``None`` if pure noise."""
+@functools.lru_cache(maxsize=1)
+def _permission_approval_lexicon() -> tuple[tuple[str, ...], frozenset[str], tuple[str, ...], str]:
+    """Return cached approval prefix phrases, whole-clause pure set, constraint prefixes, and trailing particles."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_APPROVAL_PHRASES,
         PERMISSION_CONSTRAINT_PREFIXES,
@@ -2885,12 +2912,11 @@ def _strip_approval_prefix_offset(clause: str) -> int | None:
         PERMISSION_TRAILING_PARTICLES,
     )
 
-    if not clause.strip(_PERMISSION_EDGE_PUNCT):
-        return None
-
-    phrases = sorted(
-        {phrase.casefold() for values in PERMISSION_APPROVAL_PHRASES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
+    phrases = tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_APPROVAL_PHRASES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
     )
     phrase_set = frozenset(phrases)
     option_allow_labels = {
@@ -2904,6 +2930,15 @@ def _strip_approval_prefix_offset(clause: str) -> int | None:
         | option_allow_labels
         | frozenset(phrase.casefold() for values in PERMISSION_SCOPE_ONLY_PHRASES.values() for phrase in values)
     )
+    return phrases, whole_clause_set, PERMISSION_CONSTRAINT_PREFIXES, PERMISSION_TRAILING_PARTICLES
+
+
+def _strip_approval_prefix_offset(clause: str) -> int | None:
+    """Return start offset in ``clause`` after stripping leading approval phrases, or ``None`` if pure noise."""
+    if not clause.strip(_PERMISSION_EDGE_PUNCT):
+        return None
+
+    phrases, whole_clause_set, constraint_prefixes, trailing_particles = _permission_approval_lexicon()
 
     pos = 0
     length = len(clause)
@@ -2915,7 +2950,7 @@ def _strip_approval_prefix_offset(clause: str) -> int | None:
         norm_lower = normalized.translate(_APOSTROPHE_TRANSLATION).casefold()
         if norm_lower in whole_clause_set:
             return None
-        if _is_cjk_text(normalized) and norm_lower.rstrip(PERMISSION_TRAILING_PARTICLES) in whole_clause_set:
+        if _is_cjk_text(normalized) and norm_lower.rstrip(trailing_particles) in whole_clause_set:
             return None
 
         ws_pos = pos
@@ -2942,11 +2977,11 @@ def _strip_approval_prefix_offset(clause: str) -> int | None:
                     break
             if _is_cjk_text(phrase) and len(phrase) >= 2:
                 particle_pos = after_pos
-                while particle_pos < length and clause[particle_pos] in PERMISSION_TRAILING_PARTICLES:
+                while particle_pos < length and clause[particle_pos] in trailing_particles:
                     particle_pos += 1
                 rest_no_particle = clause[particle_pos:]
                 if (
-                    rest_no_particle.startswith(PERMISSION_CONSTRAINT_PREFIXES)
+                    rest_no_particle.startswith(constraint_prefixes)
                     or not rest_no_particle.strip(_PERMISSION_EDGE_PUNCT)
                 ):
                     pos = _advance_past_approval_sep(clause, particle_pos)
@@ -2965,30 +3000,37 @@ def _strip_approval_words(clause: str) -> str:
     return clause[offset:].strip(_PERMISSION_EDGE_PUNCT)
 
 
-def _strip_denial_words(clause: str) -> str:
-    """Clear a clause only when the whole clause is a bare denial phrase.
-
-    Whole-clause matching avoids stripping negation words from substantive
-    instructions (e.g. ``"don't delete tmp"`` must never become ``"delete tmp"``).
-    """
+@functools.lru_cache(maxsize=1)
+def _permission_denial_lexicon() -> tuple[frozenset[str], str]:
+    """Return cached whole-clause denial set and trailing CJK modal particles."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_DENIAL_PHRASES,
         PERMISSION_OPTION_NAMES,
         PERMISSION_TRAILING_PARTICLES,
     )
 
-    current = clause.strip(_PERMISSION_EDGE_PUNCT)
-    if not current:
-        return ""
     denial_set = frozenset(
         phrase.casefold() for values in PERMISSION_DENIAL_PHRASES.values() for phrase in values
     ) | frozenset(
         names["deny"].casefold() for names in PERMISSION_OPTION_NAMES.values() if "deny" in names
     )
+    return denial_set, PERMISSION_TRAILING_PARTICLES
+
+
+def _strip_denial_words(clause: str) -> str:
+    """Clear a clause only when the whole clause is a bare denial phrase.
+
+    Whole-clause matching avoids stripping negation words from substantive
+    instructions (e.g. ``"don't delete tmp"`` must never become ``"delete tmp"``).
+    """
+    current = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not current:
+        return ""
+    denial_set, trailing_particles = _permission_denial_lexicon()
     lowered = current.translate(_APOSTROPHE_TRANSLATION).casefold()
     if lowered in denial_set:
         return ""
-    if _is_cjk_text(current) and lowered.rstrip(PERMISSION_TRAILING_PARTICLES) in denial_set:
+    if _is_cjk_text(current) and lowered.rstrip(trailing_particles) in denial_set:
         return ""
     return current
 
@@ -3023,17 +3065,25 @@ def _strip_non_additive_and_approval_prefixes(text: str) -> str:
     return current
 
 
-def _is_reminder_allow_prefix(clause: str) -> bool:
-    """Return whether ``clause`` begins with an explicit reminder starter (e.g. ``don't forget``)."""
+@functools.lru_cache(maxsize=1)
+def _permission_reminder_allow_prefixes() -> tuple[str, ...]:
+    """Return casefolded explicit reminder starters sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_REMINDER_ALLOW_PREFIXES
 
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_REMINDER_ALLOW_PREFIXES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _is_reminder_allow_prefix(clause: str) -> bool:
+    """Return whether ``clause`` begins with an explicit reminder starter (e.g. ``don't forget``)."""
     cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_REMINDER_ALLOW_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    prefixes = _permission_reminder_allow_prefixes()
     lowered, starts, ends = _casefold_with_map(cleaned)
     for prefix in prefixes:
         if not lowered.startswith(prefix):
@@ -3049,17 +3099,25 @@ def _is_reminder_allow_prefix(clause: str) -> bool:
     return False
 
 
-def _has_retraction_prefix(clause: str) -> bool:
-    """Return whether ``clause`` begins with a retraction or self-correction starter."""
+@functools.lru_cache(maxsize=1)
+def _permission_retraction_prefixes() -> tuple[str, ...]:
+    """Return casefolded retraction starters sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_RETRACTION_PREFIXES
 
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_RETRACTION_PREFIXES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _has_retraction_prefix(clause: str) -> bool:
+    """Return whether ``clause`` begins with a retraction or self-correction starter."""
     cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_RETRACTION_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    prefixes = _permission_retraction_prefixes()
     lowered, starts, ends = _casefold_with_map(cleaned)
     for prefix in prefixes:
         if not lowered.startswith(prefix):
@@ -3208,14 +3266,22 @@ def _unwrap_bracket_and_prefix_layers(clause: str, *, split_leading_groups: bool
 
 def _is_hangul_text(text: str) -> bool:
     """Return whether ``text`` contains any Korean Hangul syllable character."""
+    if text.isascii():
+        return False
     return any("\uac00" <= ch <= "\ud7a3" for ch in text)
+
+
+@functools.lru_cache(maxsize=1)
+def _permission_stop_suffix_fillers() -> tuple[str, ...]:
+    """Return SOV stop/cancel trailing polite fillers sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS
+
+    return tuple(sorted(PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS, key=lambda item: (-len(item), item)))
 
 
 def _strip_stop_suffix_fillers(text: str) -> str:
     """Strip optional trailing polite/modal suffixes before matching SOV stop/cancel stems."""
-    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS
-
-    fillers = sorted(PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS, key=lambda item: (-len(item), item))
+    fillers = _permission_stop_suffix_fillers()
     current = text.strip(_PERMISSION_EDGE_PUNCT)
     while current:
         matched = False
@@ -3232,18 +3298,24 @@ def _strip_stop_suffix_fillers(text: str) -> str:
 _COORDINATOR_PATH_JOINERS = frozenset({".", "/", "\\", "_", "-"})
 
 
+@functools.lru_cache(maxsize=8)
+def _permission_stop_coordinators(extra_coordinators: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    """Return casefolded coordinating conjunctions sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_COORDINATORS
+
+    coord_set = {phrase.casefold() for values in PERMISSION_STOP_COORDINATORS.values() for phrase in values}
+    if extra_coordinators:
+        coord_set |= {phrase.casefold() for phrase in extra_coordinators}
+    return tuple(sorted(coord_set, key=lambda item: (-len(item), item)))
+
+
 def _split_coordinated_clauses_with_sep(
     text: str,
     *,
     extra_coordinators: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str]]:
     """Split ``text`` on top-level unquoted coordinating conjunctions, keeping each leading coordinator."""
-    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_COORDINATORS
-
-    coord_set = {phrase.casefold() for values in PERMISSION_STOP_COORDINATORS.values() for phrase in values}
-    if extra_coordinators:
-        coord_set |= {phrase.casefold() for phrase in extra_coordinators}
-    coordinators = tuple(sorted(coord_set, key=lambda item: (-len(item), item)))
+    coordinators = _permission_stop_coordinators(extra_coordinators)
     out: list[tuple[str, str]] = []
     cur = text.strip(_PERMISSION_EDGE_PUNCT)
     pending_sep = ""
@@ -3286,11 +3358,23 @@ def _split_stop_coordinated_clauses(text: str) -> list[str]:
     return [part for _sep, part in _split_coordinated_clauses_with_sep(text)]
 
 
+@functools.lru_cache(maxsize=1)
+def _permission_stop_or_cancel_prefixes() -> tuple[str, ...]:
+    """Return casefolded stop/cancel starters sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_OR_CANCEL_PREFIXES
+
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_STOP_OR_CANCEL_PREFIXES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
 def _has_single_stop_or_cancel_clause(clause: str) -> bool:
     """Return whether a single coordinated ``clause`` is a stop, cancel, pause, or abort directive."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS,
-        PERMISSION_STOP_OR_CANCEL_PREFIXES,
         PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES,
         PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_PREFIXES,
         PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES,
@@ -3311,10 +3395,7 @@ def _has_single_stop_or_cancel_clause(clause: str) -> bool:
         if body == before:
             break
 
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_STOP_OR_CANCEL_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    prefixes = _permission_stop_or_cancel_prefixes()
     lowered, starts, ends = _casefold_with_map(body)
     for prefix in prefixes:
         if not lowered.startswith(prefix):
@@ -3355,17 +3436,25 @@ def _has_stop_or_cancel_clause(clause: str) -> bool:
     return any(_has_single_stop_or_cancel_clause(part) for part in parts)
 
 
-def _has_conditional_prefix(clause: str) -> bool:
-    """Return whether ``clause`` begins with a conditional or temporal gating starter."""
+@functools.lru_cache(maxsize=1)
+def _permission_conditional_prefixes() -> tuple[str, ...]:
+    """Return casefolded conditional/temporal gating starters sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_CONDITIONAL_PREFIXES
 
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_CONDITIONAL_PREFIXES.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _has_conditional_prefix(clause: str) -> bool:
+    """Return whether ``clause`` begins with a conditional or temporal gating starter."""
     cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_CONDITIONAL_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    prefixes = _permission_conditional_prefixes()
     lowered, starts, ends = _casefold_with_map(cleaned)
     for prefix in prefixes:
         if not lowered.startswith(prefix):
@@ -3429,15 +3518,16 @@ def _has_unbridged_left_modifier(clause: str) -> bool:
     return False
 
 
-def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = False) -> bool:
-    """Return whether ``clause`` is a dangling bare negation, limit, retraction, or adversative without an object."""
+@functools.lru_cache(maxsize=1)
+def _permission_bare_negation_starters() -> frozenset[str]:
+    """Return casefolded bare negation, limit, retraction, and adversative starters."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_ADVERSATIVE_COORDINATORS,
         PERMISSION_NEGATION_OR_LIMIT_PREFIXES,
         PERMISSION_RETRACTION_PREFIXES,
     )
 
-    bare_starters = frozenset(
+    return frozenset(
         phrase.casefold()
         for table in (
             PERMISSION_ADVERSATIVE_COORDINATORS,
@@ -3447,6 +3537,11 @@ def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = Fa
         for values in table.values()
         for phrase in values
     )
+
+
+def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = False) -> bool:
+    """Return whether ``clause`` is a dangling bare negation, limit, retraction, or adversative without an object."""
+    bare_starters = _permission_bare_negation_starters()
     for item in _unwrap_bracket_and_prefix_layers(clause):
         body = _strip_non_additive_and_approval_prefixes(item)
         if not body:
@@ -3461,6 +3556,7 @@ def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = Fa
     return False
 
 
+@functools.lru_cache(maxsize=1)
 def _permission_trailing_fillers() -> tuple[str, ...]:
     """Return casefolded trailing polite/modal fillers sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_ALSO_NEW_TRAILING_FILLERS
@@ -4022,8 +4118,6 @@ def _preceded_by_inquiry_verb(prefix_before_word: str, inquiry_verbs: tuple[str,
 
 def _strip_leading_reminder_allow_prefix(text: str) -> str:
     """Strip a whitelisted leading reminder starter (after optional bridge/approval prefix), else return ``text``."""
-    from config.prompts.prompts_nekopower_brain import PERMISSION_REMINDER_ALLOW_PREFIXES
-
     cleaned = text.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return text
@@ -4035,10 +4129,7 @@ def _strip_leading_reminder_allow_prefix(text: str) -> str:
     if stripped and stripped not in candidates:
         candidates.append(stripped)
 
-    prefixes = sorted(
-        {phrase.casefold() for values in PERMISSION_REMINDER_ALLOW_PREFIXES.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    prefixes = _permission_reminder_allow_prefixes()
     for candidate in candidates:
         lowered, starts, ends = _casefold_with_map(candidate)
         for prefix in prefixes:
@@ -4055,20 +4146,27 @@ def _strip_leading_reminder_allow_prefix(text: str) -> str:
     return text
 
 
+@functools.lru_cache(maxsize=1)
+def _permission_adversative_retention_verbs() -> tuple[str, ...]:
+    """Return casefolded adversative retention/exclusion verbs sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_ADVERSATIVE_RETENTION_VERBS
+
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_ADVERSATIVE_RETENTION_VERBS.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
 def _has_adversative_retention_clause(clause: str) -> bool:
     """Return whether ``clause`` (following an adversative conjunction) begins or ends with a retention/exclusion verb."""
-    from config.prompts.prompts_nekopower_brain import (
-        PERMISSION_ADVERSATIVE_RETENTION_VERBS,
-        PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES,
-    )
+    from config.prompts.prompts_nekopower_brain import PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES
 
     cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
-    verbs = sorted(
-        {phrase.casefold() for values in PERMISSION_ADVERSATIVE_RETENTION_VERBS.values() for phrase in values},
-        key=lambda item: (-len(item), item),
-    )
+    verbs = _permission_adversative_retention_verbs()
     lowered, starts, ends = _casefold_with_map(cleaned)
     for verb in verbs:
         if not lowered.startswith(verb):
@@ -4107,14 +4205,21 @@ def _strip_leading_adversative_coordinator(clause: str, adversative: tuple[str, 
     return None
 
 
-def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
-    """Return whether any sub-clause after a coordinator carries negation, limit, denial, retraction, or adversative retention."""
+@functools.lru_cache(maxsize=1)
+def _permission_adversative_coordinators() -> tuple[frozenset[str], tuple[str, ...]]:
+    """Return cached adversative coordinators as ``(frozenset, longest-first tuple)``."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_ADVERSATIVE_COORDINATORS
 
     adversative_set = frozenset(
         phrase.casefold() for values in PERMISSION_ADVERSATIVE_COORDINATORS.values() for phrase in values
     )
     adversative_ordered = tuple(sorted(adversative_set, key=lambda item: (-len(item), item)))
+    return adversative_set, adversative_ordered
+
+
+def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
+    """Return whether any sub-clause after a coordinator carries negation, limit, denial, retraction, or adversative retention."""
+    adversative_set, adversative_ordered = _permission_adversative_coordinators()
     additive_bridges = _permission_additive_bridges()
 
     def _is_blocked_sub(sep: str, sub: str) -> bool:
@@ -4151,13 +4256,11 @@ def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
 _SUBORDINATE_PUNCT_BOUNDARIES = frozenset({",", "，", "、", ";", "；", "—", "–", "(", "（"})
 
 
-def _has_subordinate_retention_clause(
-    unquoted: str,
-    folded: str,
-    starts: list[int],
-    ends: list[int],
-) -> bool:
-    """Return whether ``unquoted`` carries a subordinate or participial retention/exclusion qualifier."""
+@functools.lru_cache(maxsize=1)
+def _permission_subordinate_retention_lexicon() -> tuple[
+    tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]
+]:
+    """Return cached subordinate/participial retention phrases, participles, introducers, and fillers."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES,
         PERMISSION_ALSO_NEW_SUBORDINATE_FILLERS,
@@ -4165,25 +4268,25 @@ def _has_subordinate_retention_clause(
         PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES,
     )
 
-    direct_phrases = sorted(
-        {
-            phrase.casefold()
-            for values in PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES.values()
-            for phrase in values
-        },
-        key=lambda item: (-len(item), item),
+    direct_phrases = tuple(
+        sorted(
+            {
+                phrase.casefold()
+                for values in PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES.values()
+                for phrase in values
+            },
+            key=lambda item: (-len(item), item),
+        )
     )
-    for phrase in direct_phrases:
-        if _find_word_bounded_spans(unquoted, phrase, folded_text=folded, starts=starts, ends=ends):
-            return True
-
-    participles = sorted(
-        {
-            word.casefold()
-            for values in PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES.values()
-            for word in values
-        },
-        key=lambda item: (-len(item), item),
+    participles = tuple(
+        sorted(
+            {
+                word.casefold()
+                for values in PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES.values()
+                for word in values
+            },
+            key=lambda item: (-len(item), item),
+        )
     )
     introducers = tuple(
         sorted(
@@ -4205,6 +4308,20 @@ def _has_subordinate_retention_clause(
             key=lambda item: (-len(item), item),
         )
     )
+    return direct_phrases, participles, introducers, fillers
+
+
+def _has_subordinate_retention_clause(
+    unquoted: str,
+    folded: str,
+    starts: Sequence[int],
+    ends: Sequence[int],
+) -> bool:
+    """Return whether ``unquoted`` carries a subordinate or participial retention/exclusion qualifier."""
+    direct_phrases, participles, introducers, fillers = _permission_subordinate_retention_lexicon()
+    for phrase in direct_phrases:
+        if _find_word_bounded_spans(unquoted, phrase, folded_text=folded, starts=starts, ends=ends):
+            return True
 
     def _strip_trailing_word(prefix: str, words: tuple[str, ...]) -> str | None:
         if not prefix or not words:
@@ -4271,12 +4388,51 @@ def _has_subordinate_retention_in_clause(clause: str) -> bool:
     return _has_subordinate_retention_clause(unquoted, folded, starts, ends)
 
 
-def _has_conditional_or_modal_clause(clause: str) -> bool:
-    """Return whether ``clause`` contains an unquoted conditional, exception, or uncertain-modal marker."""
+@functools.lru_cache(maxsize=1)
+def _permission_conditional_or_modal_lexicon() -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Return cached conditional/modal markers, gated conditional words, and inquiry verbs."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+    )
+
+    markers = tuple(
+        sorted(
+            {
+                phrase.casefold()
+                for values in PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS.values()
+                for phrase in values
+            },
+            key=lambda item: (-len(item), item),
+        )
+    )
+    gated_words = tuple(
+        sorted(
+            {
+                word.casefold()
+                for values in PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS.values()
+                for word in values
+            },
+            key=lambda item: (-len(item), item),
+        )
+    )
+    inquiry_verbs = tuple(
+        sorted(
+            {
+                verb.casefold()
+                for values in PERMISSION_ALSO_NEW_INQUIRY_VERBS.values()
+                for verb in values
+            },
+            key=lambda item: (-len(item), item),
+        )
+    )
+    return markers, gated_words, inquiry_verbs
+
+
+def _has_conditional_or_modal_clause(clause: str) -> bool:
+    """Return whether ``clause`` contains an unquoted conditional, exception, or uncertain-modal marker."""
+    from config.prompts.prompts_nekopower_brain import (
         PERMISSION_ALSO_NEW_JA_SHIDAI_CONDITIONAL_STEMS,
         PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_BOUNDARIES,
         PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX,
@@ -4292,14 +4448,7 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         return False
     folded, starts, ends = _casefold_with_map(unquoted)
 
-    markers = sorted(
-        {
-            phrase.casefold()
-            for values in PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS.values()
-            for phrase in values
-        },
-        key=lambda item: (-len(item), item),
-    )
+    markers, gated_words, inquiry_verbs = _permission_conditional_or_modal_lexicon()
     for marker in markers:
         if _find_word_bounded_spans(unquoted, marker, folded_text=folded, starts=starts, ends=ends):
             return True
@@ -4359,24 +4508,6 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
                 return True
             pos = idx + 1
 
-    gated_words = sorted(
-        {
-            word.casefold()
-            for values in PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS.values()
-            for word in values
-        },
-        key=lambda item: (-len(item), item),
-    )
-    inquiry_verbs = tuple(
-        sorted(
-            {
-                verb.casefold()
-                for values in PERMISSION_ALSO_NEW_INQUIRY_VERBS.values()
-                for verb in values
-            },
-            key=lambda item: (-len(item), item),
-        )
-    )
     for word in gated_words:
         for raw_s, _raw_e in _find_word_bounded_spans(
             unquoted, word, folded_text=folded, starts=starts, ends=ends
@@ -4560,6 +4691,19 @@ def _strip_permission_clauses_verbatim(raw: str, *, denied: bool) -> str:
             return ""
         first_s += prefix_offset
     return _slice_raw_from_norm(raw, starts, ends, first_s, last_e)
+
+
+def within_grounding_budget(text: str, max_tokens: int) -> bool:
+    """Return whether ``text`` fits within ``max_tokens``, fast-rejecting huge pastes in O(1)."""
+    if not text:
+        return True
+    if max_tokens <= 0:
+        return False
+    if len(text) > max_tokens * 64:
+        return False
+    from utils.tokenize import count_tokens
+
+    return count_tokens(text) <= max_tokens
 
 
 def strip_also_new_clause_with_match(text: str, also_new: str) -> tuple[str, bool]:
