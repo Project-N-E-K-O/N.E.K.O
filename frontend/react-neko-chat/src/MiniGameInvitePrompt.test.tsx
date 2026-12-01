@@ -1,6 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import App from './App';
-import type { ChoicePrompt } from './message-schema';
+import { parseChatMessage, type ChatMessage, type ChoicePrompt } from './message-schema';
+import { MINI_GAME_INVITE_COLLAPSE_MS, MINI_GAME_INVITE_SELECT_MS } from './MiniGameInvitePrompt';
+import { resetMiniGameInviteResolutionsForTests } from './miniGameInviteResolutions';
+import styles from './styles.css?raw';
 
 const prompt: NonNullable<ChoicePrompt> = {
   source: 'mini_game_invite', sessionId: 'invite-test', gameType: 'soccer',
@@ -12,7 +16,10 @@ const prompt: NonNullable<ChoicePrompt> = {
 };
 
 describe('mini-game invitation surfaces', () => {
-  beforeEach(() => window.localStorage.clear());
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetMiniGameInviteResolutionsForTests();
+  });
 
   it('places one full card in the conversation, outside the composer, even without messages', () => {
     const { container } = render(<App chatSurfaceMode="full" messages={[]} choicePrompt={prompt} />);
@@ -124,5 +131,200 @@ describe('mini-game invitation surfaces', () => {
       if (origT === undefined) delete (window as unknown as Record<string, unknown>).t;
       else (window as unknown as Record<string, unknown>).t = origT;
     }
+  });
+});
+
+const inviteLine = parseChatMessage({
+  id: 'assistant-invite-line', role: 'assistant', author: 'Neko', time: '10:01',
+  blocks: [{ type: 'text', text: 'Want to play a round of soccer with me?' }],
+}) as ChatMessage;
+const laterLine = parseChatMessage({
+  id: 'assistant-later-line', role: 'assistant', author: 'Neko', time: '10:05',
+  blocks: [{ type: 'text', text: 'Something else entirely.' }],
+}) as ChatMessage;
+
+function mockReducedMotion(reduce: boolean) {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: reduce && query.includes('prefers-reduced-motion: reduce'),
+    media: query, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  return () => { window.matchMedia = original; };
+}
+
+// Mirrors the host: a taken choice clears the prompt right away.
+function HostHarness({ mode = 'full', initialMessages = [inviteLine], hostTakesChoice = true }: {
+  mode?: 'full' | 'compact';
+  initialMessages?: ChatMessage[];
+  hostTakesChoice?: boolean;
+}) {
+  const [choicePrompt, setChoicePrompt] = useState<ChoicePrompt | null>(prompt);
+  const [messages, setMessages] = useState(initialMessages);
+  const [surface, setSurface] = useState(mode);
+  return (
+    <>
+      <button type="button" data-testid="restore-prompt" onClick={() => setChoicePrompt(prompt)} />
+      <button type="button" data-testid="clear-prompt" onClick={() => setChoicePrompt(null)} />
+      <button type="button" data-testid="add-message" onClick={() => setMessages(prev => [...prev, laterLine])} />
+      <button type="button" data-testid="to-full" onClick={() => setSurface('full')} />
+      <button type="button" data-testid="to-compact" onClick={() => setSurface('compact')} />
+      <App chatSurfaceMode={surface} messages={messages} choicePrompt={choicePrompt}
+        onChoiceSelect={() => { if (hostTakesChoice) setChoicePrompt(null); }} />
+    </>
+  );
+}
+
+function inviteRow() {
+  return document.body.querySelector<HTMLElement>('.mini-game-invite-row[data-invite-session-id="invite-test"]');
+}
+
+describe('mini-game invitation layout', () => {
+  beforeEach(() => resetMiniGameInviteResolutionsForTests());
+
+  it('lays the full card out in the assistant message column, like the bubble above it', () => {
+    const { container } = render(<App chatSurfaceMode="full" messages={[inviteLine]} choicePrompt={prompt} />);
+    const card = container.querySelector('.mini-game-invite-card');
+    const stack = card?.parentElement;
+    expect(stack).toHaveClass('message-stack', 'mini-game-invite-stack');
+    expect(stack?.parentElement).toHaveClass('message-row', 'message-row-assistant', 'mini-game-invite-row');
+    expect(stack?.previousElementSibling).toHaveClass('avatar', 'avatar-placeholder');
+  });
+
+  it.each(['full', 'compact'] as const)('orders the %s buttons accept / later / decline with one icon each', mode => {
+    render(<App chatSurfaceMode={mode} messages={[]} choicePrompt={prompt} />);
+    const buttons = [...document.body.querySelectorAll<HTMLElement>('.mini-game-invite-actions .mini-game-invite-action')];
+    expect(buttons.map(button => button.dataset.inviteChoice)).toEqual(['accept', 'later', 'decline']);
+    for (const button of buttons) {
+      const icons = button.querySelectorAll('svg.mini-game-invite-choice-icon');
+      expect(icons).toHaveLength(1);
+      expect(icons[0]).toHaveAttribute('data-choice-icon', button.dataset.inviteChoice);
+      expect(button.querySelector('.mini-game-invite-action-label')).not.toBeNull();
+    }
+  });
+
+  it('gives the three buttons equal columns in one row, stacking only when the card is narrow', () => {
+    const rule = (selector: string) => {
+      const match = styles.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`));
+      return match?.[1] || '';
+    };
+    expect(rule('.mini-game-invite-actions')).toMatch(/display: grid;.*grid-auto-flow: column;.*grid-auto-columns: minmax\(0, 1fr\)/);
+    expect(rule('.mini-game-invite-action')).toMatch(/width: 100%/);
+    expect(styles).toMatch(/@container \(max-width: 299px\) \{\s*\.mini-game-invite-actions \{ grid-auto-flow: row;/);
+  });
+
+  it('turns off every invite transition under prefers-reduced-motion', () => {
+    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.mini-game-invite-action,\s*\.mini-game-invite-collapse,\s*\.mini-game-invite-collapse > \.mini-game-invite \{ transition: none; \}/);
+  });
+});
+
+describe('mini-game invitation collapse after a choice', () => {
+  let restoreMotion: () => void = () => {};
+  beforeEach(() => {
+    resetMiniGameInviteResolutionsForTests();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    restoreMotion();
+  });
+
+  it('highlights the pick, collapses the card, then leaves one line after the invitation message', () => {
+    restoreMotion = mockReducedMotion(false);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'selecting');
+    const picked = inviteRow()?.querySelector('.mini-game-invite-action.is-selected');
+    expect(picked).toHaveAttribute('data-invite-choice', 'later');
+    expect(inviteRow()?.querySelectorAll('.mini-game-invite-action.is-selected')).toHaveLength(1);
+
+    act(() => { vi.advanceTimersByTime(MINI_GAME_INVITE_SELECT_MS); });
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsing');
+    expect(inviteRow()?.querySelector<HTMLElement>('.mini-game-invite-collapse')?.style.height)
+      .toBe('var(--mini-game-invite-resolved-height)');
+
+    act(() => { vi.advanceTimersByTime(MINI_GAME_INVITE_COLLAPSE_MS); });
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsed');
+    expect(inviteRow()?.querySelector('.mini-game-invite')).toBeNull();
+    const line = inviteRow()?.querySelector('.mini-game-invite-resolved');
+    expect(line).toHaveTextContent('Later');
+    expect(line?.querySelector('svg[data-choice-icon="later"]')).not.toBeNull();
+    expect(inviteRow()?.previousElementSibling).toHaveAttribute('data-message-id', 'assistant-invite-line');
+  });
+
+  it('keeps the line under its message when the conversation moves on', () => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    fireEvent.click(screen.getByTestId('add-message'));
+    expect(inviteRow()?.previousElementSibling).toHaveAttribute('data-message-id', 'assistant-invite-line');
+    expect(inviteRow()?.nextElementSibling).toHaveAttribute('data-message-id', 'assistant-later-line');
+  });
+
+  it('switches straight to the collapsed line with reduced motion', () => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsed');
+    expect(inviteRow()?.querySelector('.mini-game-invite-collapse')).toBeNull();
+    expect(inviteRow()?.querySelector('.mini-game-invite-resolved')).toHaveTextContent('Skip');
+  });
+
+  it('shows an already answered invitation collapsed when the history is drawn again', () => {
+    restoreMotion = mockReducedMotion(false);
+    const { unmount } = render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    act(() => { vi.advanceTimersByTime(MINI_GAME_INVITE_SELECT_MS + MINI_GAME_INVITE_COLLAPSE_MS); });
+    fireEvent.click(screen.getByTestId('to-compact'));
+    fireEvent.click(screen.getByTestId('to-full'));
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsed');
+    unmount();
+    render(<App chatSurfaceMode="full" messages={[inviteLine]} choicePrompt={null} />);
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsed');
+    expect(inviteRow()?.querySelector('.mini-game-invite-resolved')).toHaveTextContent('Play now');
+  });
+
+  it('does not replay the animation when the surface switches mid-collapse', () => {
+    restoreMotion = mockReducedMotion(false);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    fireEvent.click(screen.getByTestId('to-compact'));
+    fireEvent.click(screen.getByTestId('to-full'));
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsed');
+  });
+
+  it('shows a choice made in the compact bubble collapsed in the full history', () => {
+    restoreMotion = mockReducedMotion(false);
+    render(<HostHarness mode="compact" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    act(() => { vi.advanceTimersByTime(16); });
+    fireEvent.click(screen.getByTestId('to-full'));
+    expect(inviteRow()).toHaveAttribute('data-invite-phase', 'collapsed');
+    expect(inviteRow()?.querySelector('.mini-game-invite-resolved')).toHaveTextContent('Skip');
+  });
+
+  it('leaves no trace when the host keeps the prompt (click ignored)', () => {
+    restoreMotion = mockReducedMotion(false);
+    render(<HostHarness hostTakesChoice={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(document.body.querySelector('.mini-game-invite-resolved')).toBeNull();
+    expect(document.body.querySelectorAll('.mini-game-invite-row')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Play now' })).toBeEnabled();
+    // Dismissed later by another window: no choice was taken here, so no trace.
+    fireEvent.click(screen.getByTestId('clear-prompt'));
+    expect(document.body.querySelector('.mini-game-invite-row')).toBeNull();
+  });
+
+  it('brings the live card back and drops the line when the host rolls the prompt back', () => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    expect(document.body.querySelector('.mini-game-invite-resolved')).not.toBeNull();
+    fireEvent.click(screen.getByTestId('restore-prompt'));
+    expect(document.body.querySelector('.mini-game-invite-resolved')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Play now' })).toBeEnabled();
   });
 });

@@ -11230,19 +11230,55 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
-.mini-game-invite-card { max-width: 420px; margin: 10px 0 12px 42px; width: calc(100% - 42px); border-radius: 16px; }
+/* Full surface: the card sits in the assistant message column (same avatar
+   gutter and max width as the bubble above), and its content inset matches the
+   bubble's text inset (11px padding = 1px border + 10px). */
+.mini-game-invite-row { --mini-game-invite-resolved-height: 22px; animation: none; }
+.mini-game-invite-stack { flex: 1 1 auto; }
+.mini-game-invite-card { padding: 14px 10px; border-radius: 16px; }
 .mini-game-invite-bubble { width: min(100%, 340px); border-radius: 18px 18px 18px 4px; padding: 12px; }
 .mini-game-invite-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .mini-game-invite-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .mini-game-invite-heading strong { font-size: 14px; }
 .mini-game-invite-heading p { margin: 4px 0 0; font-size: 12px; opacity: .75; }
 .mini-game-invite-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 12px; background: #e2ebff; font-size: 23px; }
-.mini-game-invite-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
-.mini-game-invite-action { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; min-width: 0; max-width: 100%; padding: 6px 10px; border: 1px solid #bfcde2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; font: inherit; font-size: 12px; overflow-wrap: anywhere; }
+/* Equal-width buttons filling one row; a long label wraps inside its own
+   button and every button in the row keeps the same height. */
+.mini-game-invite-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 7px; margin-top: 12px; }
+.mini-game-invite-action { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid #bfcde2; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; font: inherit; font-size: 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; transition: opacity 120ms ease-out, box-shadow 120ms ease-out, background-color 120ms ease-out; }
+.mini-game-invite-choice-icon { display: block; flex: none; width: 14px; height: 14px; color: currentColor; }
+/* A label too long to sit beside its icon drops under it as a whole, so long
+   words (ru/pt/es) are not split mid-word in a narrow button. */
+.mini-game-invite-action { flex-wrap: wrap; row-gap: 2px; }
+.mini-game-invite-action-label { min-width: 0; max-width: 100%; }
+/* Too narrow for three labels side by side (narrow window, small compact
+   bubble): stack the same equal-width buttons instead of breaking CJK labels
+   mid-word. */
+.mini-game-invite { container-type: inline-size; }
+@container (max-width: 299px) {
+  .mini-game-invite-actions { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); }
+}
 .mini-game-invite-action[data-invite-choice="accept"] { background: #4169bd; border-color: #4169bd; color: #fff; }
 .mini-game-invite-action:hover:not(:disabled) { filter: brightness(.94); }
 .mini-game-invite-action:focus-visible { outline: 2px solid #6b9aff; outline-offset: 2px; }
 .mini-game-invite-action:disabled { opacity: .5; cursor: default; }
+/* After a choice: the picked button stays lit, the others fade out, then the
+   card height eases out into the one-line trace (no overshoot). */
+.mini-game-invite[data-invite-selected] .mini-game-invite-action:disabled { cursor: default; }
+.mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected { opacity: 1; box-shadow: 0 0 0 2px rgba(65, 105, 189, .35); }
+.mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected:not([data-invite-choice="accept"]) { background: #e6eeff; border-color: #4169bd; }
+.mini-game-invite[data-invite-selected] .mini-game-invite-action:not(.is-selected) { opacity: 0; }
+.mini-game-invite-collapse { overflow: hidden; transition: height 220ms ease-out; }
+.mini-game-invite-collapse > .mini-game-invite { transition: opacity 220ms ease-out; }
+.mini-game-invite-row[data-invite-phase="collapsing"] .mini-game-invite-collapse > .mini-game-invite { opacity: 0; }
+.mini-game-invite-resolved { display: flex; align-items: center; gap: 5px; min-height: var(--mini-game-invite-resolved-height); padding: 0 11px; color: #6f7d91; font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+[data-theme="dark"] .mini-game-invite-resolved { color: #9aa8bc; }
+[data-theme="dark"] .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected:not([data-invite-choice="accept"]) { background: #3c4d6c; border-color: #8fb0f0; }
+@media (prefers-reduced-motion: reduce) {
+  .mini-game-invite-action,
+  .mini-game-invite-collapse,
+  .mini-game-invite-collapse > .mini-game-invite { transition: none; }
+}
 [data-theme="dark"] .mini-game-invite { background: #252d3d; border-color: #48566d; color: #e6ebf2; }
 [data-theme="dark"] .mini-game-invite-icon { background: #354664; }
 [data-theme="dark"] .mini-game-invite-action:not([data-invite-choice="accept"]) { background: #343f53; border-color: #53627e; }

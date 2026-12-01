@@ -62,7 +62,7 @@ async function run() {
     await waitFor(compact,"document.querySelectorAll('.compact-chat-choice-anchor .mini-game-invite-bubble button').length===3");
     await capture(full,'invite-full-card.png');
     await capture(compact,'invite-compact-bubble.png');
-    for(const win of windows) assert.deepEqual(await win.webContents.executeJavaScript('window.guideTargets()'),['accept','decline','later'],'tutorial finds all invitation choices in either layout');
+    for(const win of windows) assert.deepEqual(await win.webContents.executeJavaScript('window.guideTargets()'),['accept','later','decline'],'tutorial finds all invitation choices in either layout');
     stage = 'native-click-geometry';
     const geometry = await compact.webContents.executeJavaScript("({g:window.inviteGeometry(),r:document.querySelector('.mini-game-invite').getBoundingClientRect().toJSON()})");
     fs.writeFileSync(path.join(output,'compact-geometry.json'),JSON.stringify(geometry,null,2));

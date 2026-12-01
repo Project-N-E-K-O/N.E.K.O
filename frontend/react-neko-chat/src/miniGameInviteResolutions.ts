@@ -1,0 +1,109 @@
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { hasVisibleMessageContent, type ChatMessage, type ChoiceOption, type ChoicePrompt } from './message-schema';
+
+// In-memory record of mini-game invitations the user answered in this window.
+// The host clears the choice prompt as soon as a choice is sent, so the chat
+// keeps this record to leave a one-line trace ("✓ Play") under the message the
+// invitation followed. Nothing here is persisted: the decision itself is still
+// owned and stored by the host/backend.
+export type MiniGameInviteResolution = {
+  sessionId: string;
+  choice: string;
+  gameType: string;
+  /** Option label sent by the backend; fallback when no localized label exists. */
+  label: string;
+  /** Message the invitation was shown after; null when the list was empty. */
+  anchorMessageId: string | null;
+  /** Prompt snapshot, used to play the collapse animation from the full card. */
+  prompt: NonNullable<ChoicePrompt>;
+  /** True once the collapse animation has played (or must not play). */
+  settled: boolean;
+};
+
+const MAX_RESOLUTIONS = 20;
+let resolutions: readonly MiniGameInviteResolution[] = [];
+const listeners = new Set<() => void>();
+
+function emit(next: readonly MiniGameInviteResolution[]) {
+  resolutions = next;
+  listeners.forEach(listener => listener());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function getSnapshot() {
+  return resolutions;
+}
+
+export function recordMiniGameInviteResolution(resolution: MiniGameInviteResolution) {
+  if (!resolution.sessionId) return;
+  const rest = resolutions.filter(item => item.sessionId !== resolution.sessionId);
+  emit([...rest, resolution].slice(-MAX_RESOLUTIONS));
+}
+
+export function settleMiniGameInviteResolution(sessionId: string) {
+  if (!resolutions.some(item => item.sessionId === sessionId && !item.settled)) return;
+  emit(resolutions.map(item => (item.sessionId === sessionId ? { ...item, settled: true } : item)));
+}
+
+export function dropMiniGameInviteResolution(sessionId: string) {
+  if (!resolutions.some(item => item.sessionId === sessionId)) return;
+  emit(resolutions.filter(item => item.sessionId !== sessionId));
+}
+
+export function useMiniGameInviteResolutions() {
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** The card is drawn after the last visible message, so that is its anchor. */
+export function findInviteAnchorMessageId(messages: readonly ChatMessage[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message && hasVisibleMessageContent(message)) return message.id;
+  }
+  return null;
+}
+
+/**
+ * Shared by the full card and the compact bubble. Returns a recorder to call
+ * from the option click. The record only survives if the host really took the
+ * choice: when the prompt is still shown on the next frame (host ignored the
+ * click) or comes back later (request failed and was rolled back), it is
+ * dropped so the live card is the only thing on screen.
+ */
+export function useMiniGameInviteResolutionRecorder(activeSessionId: string | null) {
+  const activeSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = activeSessionRef.current;
+    activeSessionRef.current = activeSessionId;
+    if (activeSessionId && activeSessionId !== previous) dropMiniGameInviteResolution(activeSessionId);
+  }, [activeSessionId]);
+  return useCallback((options: {
+    prompt: NonNullable<ChoicePrompt>;
+    option: ChoiceOption;
+    messages: readonly ChatMessage[];
+    settled: boolean;
+  }) => {
+    const sessionId = options.prompt.sessionId || '';
+    if (!sessionId) return;
+    recordMiniGameInviteResolution({
+      sessionId,
+      choice: options.option.choice,
+      gameType: options.prompt.gameType || '',
+      label: options.option.label,
+      anchorMessageId: findInviteAnchorMessageId(options.messages),
+      prompt: options.prompt,
+      settled: options.settled,
+    });
+    requestAnimationFrame(() => {
+      if (activeSessionRef.current === sessionId) dropMiniGameInviteResolution(sessionId);
+    });
+  }, []);
+}
+
+export function resetMiniGameInviteResolutionsForTests() {
+  emit([]);
+}
