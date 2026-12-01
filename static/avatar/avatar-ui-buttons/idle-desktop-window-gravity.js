@@ -169,6 +169,41 @@
         return [Math.min(a, b), Math.max(a, b)];
     }
 
+    function closestUncoveredPosition(position, obstacles, bounds) {
+        // Between vertical edges the same windows block the column. A closest
+        // point must lie at the cat's current x, a window edge, or a screen edge.
+        const columns = new Set([
+            Math.max(bounds.left, Math.min(bounds.right, position.x)), bounds.left, bounds.right,
+        ]);
+        for (const { left, right } of obstacles) {
+            if (left > bounds.left && left < bounds.right) columns.add(left);
+            if (right > bounds.left && right < bounds.right) columns.add(right);
+        }
+        const y = Math.max(bounds.top, Math.min(bounds.bottom, position.y));
+        let closest = null;
+        let bestDistance = Infinity;
+        for (const x of columns) {
+            if (Math.abs(x - position.x) >= bestDistance) continue;
+            const spans = obstacles.filter(r => x > r.left && x < r.right)
+                .map(r => [r.top, r.bottom]).sort((a, b) => a[0] - b[0]);
+            const covered = [];
+            for (const [top, bottom] of spans) {
+                const last = covered[covered.length - 1];
+                if (last && top < last[1]) last[1] = Math.max(last[1], bottom);
+                else covered.push([top, bottom]);
+            }
+            const blocking = covered.find(([top, bottom]) => y > top && y < bottom);
+            for (const targetY of blocking || [y]) {
+                if (targetY < bounds.top || targetY > bounds.bottom) continue;
+                const distance = Math.hypot(x - position.x, targetY - position.y);
+                if (distance >= bestDistance) continue;
+                closest = { x, y: targetY };
+                bestDistance = distance;
+            }
+        }
+        return closest;
+    }
+
     function pinnedWindowExit(state, scene, origin) {
         const { x, y, size, hull } = state;
         const obstacles = [];
@@ -214,7 +249,7 @@
             if (target.x < bounds.left || target.x > bounds.right || target.y < bounds.top || target.y > bounds.bottom) {
                 return null;
             }
-            return { ...target, dx, dy, distance, bounds };
+            return { ...target, dx, dy, bounds };
         }
 
         const dx = x - (covered.left + covered.right) / 2;
@@ -222,9 +257,11 @@
         const length = Math.hypot(dx, dy);
         const outward = length > CONTACT_EPSILON && exitAlong(dx / length, dy / length);
         if (outward) return outward;
-        // On the center or against the screen edge, use the nearest reachable side.
-        return [exitAlong(-1, 0), exitAlong(1, 0), exitAlong(0, -1), exitAlong(0, 1)]
-            .filter(Boolean).sort((a, b) => a.distance - b.distance)[0] || null;
+        // Overlapping windows can leave a clear corner while blocking every straight exit.
+        const closest = closestUncoveredPosition(state, obstacles, bounds);
+        if (!closest) return null;
+        const distance = Math.hypot(closest.x - x, closest.y - y);
+        return { ...closest, dx: (closest.x - x) / distance, dy: (closest.y - y) / distance, bounds };
     }
 
     function ejectFromPinnedWindow(state, scene, exit = pinnedWindowExit(state, scene, screenOrigin())) {

@@ -1397,6 +1397,20 @@ test('overlapping pinned app windows eject a desktop cat beyond both painted reg
   for (const key of Object.keys(position)) assert.equal(body[key], position[key], key);
 });
 
+test('crossing pinned windows eject the cat through an open corner', () => {
+  const r = runtime();
+  const body = attachPlaygroundBody(r, {
+    x: 580, y: 420, width: 40, height: 40, grounded: true,
+    visibleInsetRatios: { left: 0, right: 0, top: 0, bottom: 0 },
+  });
+  const vertical = { ...sceneWindow(1, { x: 500, y: 0, width: 200, height: 900 }, 'app'), collisionOnly: true };
+  const horizontal = { ...sceneWindow(2, { x: 0, y: 380, width: 1200, height: 120 }, 'app'), collisionOnly: true };
+  r.rawSample(vertical.rect, { windows: [vertical, horizontal] });
+  assert.ok(body.x + body.width <= 500 || body.x >= 700);
+  assert.ok(body.y + body.height <= 380 || body.y >= 500);
+  assert.ok(body.vx && body.vy, 'the cat leaves diagonally when all four straight exits are covered');
+});
+
 test('a pinned window that covers a held cat uses an on-screen exit on release', () => {
   const r = runtime();
   const body = attachPlaygroundBody(r, { width: 122, height: 122, dragging: true });
