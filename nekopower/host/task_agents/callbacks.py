@@ -324,8 +324,11 @@ class CallbacksMixin:
             # (``resolved == "deny"``), any substantive reason or alternative
             # direction (after stripping bare denial phrases) is also forwarded
             # via ``tell()`` so the task agent knows how to adjust its plan.
-            raw_user_text = str(answer.get("user_text") or "")
-            note_source = raw_user_text if raw_user_text.strip() else str(answer.get("text") or "")
+            note_source = (
+                str(answer.get("user_text") or "")
+                if "user_text" in answer
+                else str(answer.get("text") or "")
+            )
             note = extract_permission_note(
                 note_source,
                 also_new=str(answer.get("also_new") or ""),
@@ -335,13 +338,14 @@ class CallbacksMixin:
                 from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
                 from utils.tokenize import truncate_to_tokens
 
-                note = truncate_to_tokens(note, DISPATCH_USER_TEXT_MAX_TOKENS)
-                try:
-                    await self.tell(commission_id, note)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - the permission decision itself already stands
-                    logger.warning("passing permission note to commission %s failed", commission_id, exc_info=True)
+                truncated_note = truncate_to_tokens(note, DISPATCH_USER_TEXT_MAX_TOKENS)
+                if truncated_note == note:
+                    try:
+                        await self.tell(commission_id, note)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - the permission decision itself already stands
+                        logger.warning("passing permission note to commission %s failed", commission_id, exc_info=True)
         return resolved
 
     # -- host callbacks ---------------------------------------------------

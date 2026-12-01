@@ -1099,7 +1099,7 @@ PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
         "を除いて", "た途端", "だ途端", "以外は", "除いて", "を除き", "ただし",
         "たぶん", "ならば", "したら", "ったら", "んだら", "いたら", "見たら",
         "来たら", "出たら", "のなら", "たなら", "るなら", "抜きで", "但し",
-        "以外", "もし", "場合", "限り", "多分", "次第",
+        "以外", "もし", "場合", "限り", "多分",
     ),
     'ko': (
         "제외하고는", "경우에는", "경우에만", "혹시라도", "않는 한", "제외하고", "제외한",
@@ -1132,6 +1132,14 @@ PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
 PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS = (
     "자마자", "면 바로", "는 즉시",
 )
+
+# Japanese conditional "as soon as" suffix ``次第`` (e.g. ``届き次第``,
+# ``完了次第``, ``確認次第``) paired with noun-compound prefixes (``式次第``,
+# ``議事次第``) and noun-case particles/suffixes (``を``/``の``/``が``/``書``/``表``)
+# so ordinary noun tasks such as ``式次第を確認して`` never false-match.
+PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER = "次第"
+PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES = ("式", "議事", "お", "ご")
+PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS = ("を", "の", "が", "書", "表")
 
 # In-clause conditional words that reject ``also_new`` unless immediately
 # preceded by an inquiry/inspection verb introducing an indirect question
@@ -1198,30 +1206,53 @@ PERMISSION_CONDITIONAL_SUFFIXES = (
 # task). Deliberately omits bare Spanish/Portuguese ``para`` so prepositional
 # phrases like "para el informe prepara un resumen" never false-match.
 PERMISSION_STOP_OR_CANCEL_PREFIXES = {
-    'zh': ("不要再", "不用再", "别再", "停止", "叫停", "取消", "中止", "终止", "中断", "暂停", "停下", "停掉", "关掉", "算了"),
-    'zh-TW': ("不要再", "不用再", "別再", "停止", "叫停", "取消", "中止", "終止", "中斷", "暫停", "停下", "停掉", "關掉", "算了"),
-    'en': ("call off", "shut down", "stop", "cancel", "abort", "halt", "kill", "terminate", "pause", "suspend"),
-    'ja': ("一時停止", "キャンセル", "取り消", "停止", "中止", "中断", "やめ", "止め"),
-    'ko': ("일시정지", "중지", "중단", "취소", "멈춰", "멈추", "그만", "종료"),
+    'zh': (
+        "不要再", "不用再", "别再", "停止", "叫停", "取消", "中止", "终止", "中断", "暂停",
+        "停下", "停掉", "关掉", "结束", "撤掉", "撤销", "放弃", "作废", "干掉", "杀掉", "算了",
+    ),
+    'zh-TW': (
+        "不要再", "不用再", "別再", "停止", "叫停", "取消", "中止", "終止", "中斷", "暫停",
+        "停下", "停掉", "關掉", "結束", "撤掉", "撤銷", "放棄", "作廢", "幹掉", "殺掉", "算了",
+    ),
+    'en': (
+        "call off", "shut down", "terminate", "suspend", "dismiss", "withdraw", "abandon",
+        "discard", "cancel", "revoke", "abort", "pause", "stop", "halt", "kill", "quit",
+        "drop", "end",
+    ),
+    'ja': ("一時停止", "強制終了", "キャンセル", "取り消", "取りやめ", "打ち切", "停止", "中止", "中断", "終了", "やめ", "止め"),
+    'ko': ("일시정지", "강제종료", "중지", "중단", "취소", "멈춰", "멈추", "그만", "종료", "끝내", "포기", "철회"),
     'ru': (
         "приостановите", "приостановить", "приостанови",
         "остановите", "остановить", "останови",
         "прекратите", "прекратить", "прекрати",
         "отмените", "отменить", "отмени",
         "прервите", "прервать", "прерви",
+        "выключите", "выключить", "выключи",
+        "закончите", "закончить", "закончи",
+        "сверните", "свернуть", "сверни",
         "завершить", "заверши",
+        "бросьте", "бросить", "брось",
         "стоп", "убей",
     ),
     'es': (
         "interrumpir", "interrumpe", "suspender", "suspende",
+        "abandonar", "abandona", "abandone",
+        "finalizar", "finaliza", "finalice",
+        "terminar", "termina", "termine",
         "cancelar", "cancela", "cancele", "detener", "detenga",
         "abortar", "aborta", "aborte", "pausar", "pausa", "pause",
+        "dejar de", "deja de", "deje de",
         "frenar", "frena", "parar", "para de", "detén", "deten", "pare",
     ),
     'pt': (
         "interromper", "interrompa", "suspender", "suspende",
+        "abandonar", "abandona", "abandone",
+        "finalizar", "finaliza", "finalice",
+        "terminar", "termina", "termine",
         "cancelar", "cancela", "cancele", "encerrar", "encerra",
         "abortar", "aborta", "aborte", "pausar", "pausa", "pause",
+        "deixar de", "deixa de", "deixe de",
+        "largar", "larga", "largue",
         "parar", "para de", "pare",
     ),
 }
@@ -1249,22 +1280,24 @@ PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS = (
 # false-match Chinese diagnostic queries such as "查一下为什么服务停止".
 PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES = (
     # Japanese
-    "一時停止して", "キャンセルして", "取り消して", "中止して", "停止して", "中断して",
-    "止めて", "やめて",
-    "一時停止します", "キャンセルします", "取り消します", "中止します", "停止します", "中断します",
-    "止めます", "やめます",
-    "一時停止する", "キャンセルする", "取り消す", "中止する", "停止する", "中断する",
-    "止める", "やめる",
+    "一時停止して", "強制終了して", "キャンセルして", "取り消して", "取りやめて", "打ち切って",
+    "中止して", "停止して", "中断して", "終了して", "止めて", "やめて",
+    "一時停止します", "強制終了します", "キャンセルします", "取り消します", "取りやめます", "打ち切ります",
+    "中止します", "停止します", "中断します", "終了します", "止めます", "やめます",
+    "一時停止する", "強制終了する", "キャンセルする", "取り消す", "取りやめる", "打ち切る",
+    "中止する", "停止する", "中断する", "終了する", "止める", "やめる",
     "停止しろ", "中止しろ", "止めろ", "やめろ", "取り消せ",
     "キャンセル", "取り消し",
     # Korean
     "일시정지해", "일시정지하", "일시정지",
+    "강제종료해", "강제종료하", "강제종료",
     "중지해", "중지하", "중지",
     "중단해", "중단하", "중단",
     "취소해", "취소하", "취소",
     "멈춰", "멈추",
     "그만해", "그만하", "그만둬", "그만두", "그만",
     "종료해", "종료하", "종료",
+    "끝내줘", "끝내", "포기해", "포기하", "철회해", "철회하",
 )
 
 # Chinese object-fronting prefixes ("把..." / "将...") paired with clause-final

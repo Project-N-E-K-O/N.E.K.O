@@ -25,6 +25,7 @@ import logging
 import re
 import threading
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -1470,6 +1471,7 @@ class _RawLineInfo(NamedTuple):
     fence_action: str = ""  # "open" | "close" | ""
     fence_mark_end: int = 0  # absolute char offset of opening mark start or closing mark end
     container_indent_cols: int = 0  # active enclosing list container content column (0 at root)
+    is_block_boundary: bool = False  # True for leaf ATX headings and thematic breaks
 
 
 def _leading_indent_cols(line: str) -> tuple[int, int]:
@@ -1684,6 +1686,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
         is_blank = not line.strip()
         fence_action = ""
         fence_mark_end = line_end
+        is_block_boundary = False
 
         if in_fence is not None:
             fence_ch, fence_len, min_indent = in_fence
@@ -1823,6 +1826,9 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                         kind = "indented_code"
                     else:
                         kind = "normal"
+                        leaf_line = inner_line if list_indents else line
+                        if _is_atx_heading(leaf_line) or _is_thematic_break(leaf_line):
+                            is_block_boundary = True
 
         lines.append(
             _RawLineInfo(
@@ -1833,6 +1839,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 fence_action=fence_action,
                 fence_mark_end=fence_mark_end,
                 container_indent_cols=line_container_indent,
+                is_block_boundary=is_block_boundary,
             )
         )
         prev_kind = kind
@@ -1960,7 +1967,12 @@ def _scan_enclosure_and_strike(
                 inline_eligible_mask[pos] = True
             if info.end < length:
                 inline_eligible_mask[info.end] = True
-                if line_idx + 1 < len(lines) and lines[line_idx + 1].kind == "normal":
+                if (
+                    not info.is_block_boundary
+                    and line_idx + 1 < len(lines)
+                    and lines[line_idx + 1].kind == "normal"
+                    and not lines[line_idx + 1].is_block_boundary
+                ):
                     normal_mask[info.end] = True
         elif info.kind == "blank":
             for pos in range(info.start, info.end):
@@ -1973,21 +1985,6 @@ def _scan_enclosure_and_strike(
         while end_idx < length and text[end_idx] == ch:
             end_idx += 1
         return end_idx - start_idx
-
-    def find_exact_closing_backticks(backtick_len: int, start_idx: int) -> int | None:
-        scan = start_idx
-        while scan < length and normal_mask[scan]:
-            if text[scan] == "`":
-                rl = run_length("`", scan)
-                if rl == backtick_len:
-                    return scan + rl
-                scan += rl
-                continue
-            scan += 1
-        return None
-
-    def has_exact_closing_backticks(backtick_len: int, start_idx: int) -> bool:
-        return find_exact_closing_backticks(backtick_len, start_idx) is not None
 
     def _is_gfm_whitespace(ch: str) -> bool:
         return not ch or ch.isspace()
@@ -2015,9 +2012,52 @@ def _scan_enclosure_and_strike(
         after_ch = text[end_idx] if end_idx < length and normal_mask[end_idx] else ""
         return _is_gfm_whitespace(after_ch) or _is_gfm_punctuation(after_ch)
 
-    def has_exact_closing_tilde(expected_len: int, start_idx: int) -> bool:
-        scan = start_idx
-        while scan < length and normal_mask[scan]:
+    block_id_by_pos = [-1] * length
+    block_ranges: list[tuple[int, int]] = []
+    cur_bid = -1
+    cur_bstart = -1
+    for pos in range(length):
+        if normal_mask[pos]:
+            if cur_bid < 0:
+                cur_bid = len(block_ranges)
+                cur_bstart = pos
+            block_id_by_pos[pos] = cur_bid
+        elif cur_bid >= 0:
+            block_ranges.append((cur_bstart, pos))
+            cur_bid = -1
+    if cur_bid >= 0:
+        block_ranges.append((cur_bstart, length))
+
+    backtick_runs_by_block: dict[tuple[int, int], list[int]] = {}
+    for bid, (b_start, b_end) in enumerate(block_ranges):
+        scan = b_start
+        while scan < b_end:
+            if text[scan] == "`":
+                rl = run_length("`", scan)
+                backtick_runs_by_block.setdefault((bid, rl), []).append(scan)
+                scan += rl
+                continue
+            scan += 1
+
+    def find_exact_closing_backticks(backtick_len: int, start_idx: int) -> int | None:
+        bid = block_id_by_pos[start_idx] if start_idx < length else -1
+        if bid < 0:
+            return None
+        runs = backtick_runs_by_block.get((bid, backtick_len))
+        if not runs:
+            return None
+        run_idx = bisect_left(runs, start_idx)
+        if run_idx < len(runs):
+            return runs[run_idx] + backtick_len
+        return None
+
+    def has_exact_closing_backticks(backtick_len: int, start_idx: int) -> bool:
+        return find_exact_closing_backticks(backtick_len, start_idx) is not None
+
+    closing_tildes_by_block: dict[tuple[int, int], list[int]] = {}
+    for bid, (b_start, b_end) in enumerate(block_ranges):
+        scan = b_start
+        while scan < b_end:
             ch_s = text[scan]
             if ch_s == "`" and not _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
                 rl = run_length("`", scan)
@@ -2029,12 +2069,20 @@ def _scan_enclosure_and_strike(
                     scan += 1
                     continue
                 rl = run_length("~", scan)
-                if rl == expected_len and is_right_flanking_tilde(scan, rl):
-                    return True
+                if rl in (1, 2) and is_right_flanking_tilde(scan, rl):
+                    closing_tildes_by_block.setdefault((bid, rl), []).append(scan)
                 scan += rl
                 continue
             scan += 1
-        return False
+
+    def has_exact_closing_tilde(expected_len: int, start_idx: int) -> bool:
+        bid = block_id_by_pos[start_idx] if start_idx < length else -1
+        if bid < 0:
+            return False
+        positions = closing_tildes_by_block.get((bid, expected_len))
+        if not positions:
+            return False
+        return bisect_left(positions, start_idx) < len(positions)
 
     def has_closing_html_strike(tag_lower: str, start_idx: int) -> bool:
         scan = start_idx
@@ -3094,6 +3142,9 @@ def _strip_stop_suffix_fillers(text: str) -> str:
     return current
 
 
+_COORDINATOR_PATH_JOINERS = frozenset({".", "/", "\\", "_", "-"})
+
+
 def _split_coordinated_clauses_with_sep(
     text: str,
     *,
@@ -3114,12 +3165,17 @@ def _split_coordinated_clauses_with_sep(
         folded, starts, ends = _casefold_with_map(cur)
         best: tuple[int, int, str] | None = None
         for coord in coordinators:
+            is_cjk = _is_cjk_text(coord)
             for raw_s, raw_e in _find_word_bounded_spans(
                 cur, coord, folded_text=folded, starts=starts, ends=ends
             ):
                 if raw_s == 0 or raw_e >= len(cur):
                     continue
                 if depths[raw_s] != 0 or depths[raw_e] != 0:
+                    continue
+                if not is_cjk and (
+                    cur[raw_s - 1] in _COORDINATOR_PATH_JOINERS or cur[raw_e] in _COORDINATOR_PATH_JOINERS
+                ):
                     continue
                 if best is None or raw_s < best[0] or (raw_s == best[0] and raw_e > best[1]):
                     best = (raw_s, raw_e, coord)
@@ -3240,12 +3296,24 @@ def _has_conditional_prefix(clause: str) -> bool:
 
 def _has_conditional_suffix(clause: str) -> bool:
     """Return whether ``clause`` ends with an unambiguous clause-final conditional suffix."""
-    from config.prompts.prompts_nekopower_brain import PERMISSION_CONDITIONAL_SUFFIXES
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES,
+        PERMISSION_CONDITIONAL_SUFFIXES,
+    )
 
     cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
-    return any(cleaned.endswith(suffix) for suffix in PERMISSION_CONDITIONAL_SUFFIXES)
+    for suffix in PERMISSION_CONDITIONAL_SUFFIXES:
+        if not cleaned.endswith(suffix):
+            continue
+        if suffix == PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER:
+            stem = cleaned[: -len(suffix)]
+            if not stem or not _is_cjk_text(stem[-1]) or stem.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES):
+                continue
+        return True
+    return False
 
 
 def _has_conditional_clause(clause: str) -> bool:
@@ -3993,6 +4061,9 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES,
         PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS,
     )
 
@@ -4013,6 +4084,26 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
     for marker in markers:
         if _find_word_bounded_spans(unquoted, marker, folded_text=folded, starts=starts, ends=ends):
             return True
+
+    # Japanese conditional "as soon as" suffix (e.g. todoki-shidai, kanryou-shidai)
+    # excluding ordinary noun uses (shiki-shidai, giji-shidai, noun-case followers).
+    shidai = PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER
+    shidai_len = len(shidai)
+    pos = 0
+    while True:
+        idx = unquoted.find(shidai, pos)
+        if idx < 0:
+            break
+        prefix = unquoted[:idx]
+        follower = unquoted[idx + shidai_len :]
+        if (
+            idx > 0
+            and _is_cjk_text(unquoted[idx - 1])
+            and not prefix.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES)
+            and not follower.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS)
+        ):
+            return True
+        pos = idx + 1
 
     for ko_suffix in PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS:
         pos = 0

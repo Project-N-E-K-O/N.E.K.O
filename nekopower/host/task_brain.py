@@ -831,70 +831,13 @@ class TaskBrain:
         if triage.kind == "duplicate" and targets:
             return Receipt(kind="duplicate", commissions=targets, model_calls=calls, unread=triage.unread)
         if triage.kind == "stop" and targets:
-            # Every one it means: "stop everything on the shop site" may be several.
-            # Each is stopped on its own: one that cannot be does not keep the
-            # others going. Only what this stop ends is said to be stopped (not
-            # one that ended meanwhile or was stopped from the board, nor one
-            # that is gone); one it could not stop is said to be so.
-            stopped: list[Commission] = []
-            # Stopped, though what was running could not all be told to end.
-            unconfirmed: list[Commission] = []
-            not_stopped: list[Commission] = []
-            # Over already (ended meanwhile, or stopped from the board).
-            over: list[Commission] = []
-            for target in targets:
-                if self._closed:
-                    # Closing ends what is under way with the host; nothing
-                    # more is begun after it.
-                    break
-                try:
-                    after, moved, failed = await self._stop(target.id, reason="stopped through a dispatch", notify=False)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - the others are stopped all the same
-                    # Its status was not written: it goes on as it was.
-                    logger.warning("stopping commission %s through a dispatch failed", target.id, exc_info=True)
-                    not_stopped.append(target)
-                    continue
-                if failed is not None:
-                    logger.warning("ending what commission %s was running failed", target.id, exc_info=failed)
-                if moved and after is not None:
-                    (stopped if failed is None else unconfirmed).append(after)
-                elif failed is not None and after is not None:
-                    # Over already, and what it ran could not be told to end
-                    # again: not said to be nothing.
-                    unconfirmed.append(after)
-                elif after is not None:
-                    over.append(after)
-            # What of their project's work goes on, not meant by the stop ("the
-            # footer one" of the shop site's): as it is now, so not one that
-            # ended meanwhile or went with the stop. Read at once, in one look
-            # at her work under way. Not once the host is closing: it ends
-            # all of it.
-            left_running: list[Commission] = []
-            if triage.left_running and not self._closed:
-                try:
-                    under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - said as it was read: under way
-                    logger.warning("reading her work under way after a stop failed", exc_info=True)
-                    under_way = [by_id[item] for item in triage.left_running if item in by_id]
-                now = {item.id: item for item in under_way}
-                left_running = [now[item] for item in triage.left_running if item in now]
-            if not_stopped or unconfirmed:
-                return Receipt(
-                    kind="stop_failed", commissions=not_stopped, stopped=stopped, unconfirmed=unconfirmed,
-                    left_running=left_running, model_calls=calls,
-                )
-            if not stopped:
-                if left_running:
-                    # What it names was over already (with how it ended), while
-                    # more of its project goes on: that may be what was meant.
-                    # Which, the user is asked.
-                    return Receipt(kind="ambiguous", commissions=[*over, *left_running], model_calls=calls)
-                return Receipt(kind="nothing_active", model_calls=calls)
-            return Receipt(kind="stopped", commissions=stopped, left_running=left_running, model_calls=calls)
+            return await self._execute_stop_triage(
+                triage=triage,
+                targets=targets,
+                by_id=by_id,
+                lanlan_name=lanlan_name,
+                calls=calls,
+            )
         if triage.kind == "answer" and targets:
             target = targets[0]
             is_permission = (target.question() or {}).get("kind") == "permission"
@@ -951,7 +894,7 @@ class TaskBrain:
                 "choice": triage.choice,
                 "question_id": (target.question() or {}).get("id"),
             }
-            if is_permission and anchor_text:
+            if is_permission:
                 answer_kwargs["user_text"] = anchor_text
             if also_new:
                 if is_permission:
@@ -970,7 +913,15 @@ class TaskBrain:
                             model_calls=calls,
                             also_new_not_dispatched=True,
                         )
-                    answer_text = truncate_to_tokens(stripped, DISPATCH_USER_TEXT_MAX_TOKENS)
+                    truncated_answer = truncate_to_tokens(stripped, DISPATCH_USER_TEXT_MAX_TOKENS)
+                    if truncated_answer != stripped:
+                        return Receipt(
+                            kind="ambiguous",
+                            commissions=[target],
+                            model_calls=calls,
+                            also_new_not_dispatched=True,
+                        )
+                    answer_text = stripped
             delivered = await self.answer(target.id, answer_text, **answer_kwargs)
             if not delivered:
                 return Receipt(
@@ -993,6 +944,7 @@ class TaskBrain:
                         source_message_ref=source_message_ref,
                         input_mode=input_mode,
                         base_request=request,
+                        answered_commission_id=target.id,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -1140,6 +1092,81 @@ class TaskBrain:
         self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)
 
+    async def _execute_stop_triage(
+        self,
+        *,
+        triage: Triage,
+        targets: list[Commission],
+        by_id: dict[str, Commission],
+        lanlan_name: str,
+        calls: int,
+    ) -> Receipt:
+        """Stop every targeted commission and build the resulting stop/ambiguous receipt."""
+        # Every one it means: "stop everything on the shop site" may be several.
+        # Each is stopped on its own: one that cannot be does not keep the
+        # others going. Only what this stop ends is said to be stopped (not
+        # one that ended meanwhile or was stopped from the board, nor one
+        # that is gone); one it could not stop is said to be so.
+        stopped: list[Commission] = []
+        # Stopped, though what was running could not all be told to end.
+        unconfirmed: list[Commission] = []
+        not_stopped: list[Commission] = []
+        # Over already (ended meanwhile, or stopped from the board).
+        over: list[Commission] = []
+        for target in targets:
+            if self._closed:
+                # Closing ends what is under way with the host; nothing
+                # more is begun after it.
+                break
+            try:
+                after, moved, failed = await self._stop(target.id, reason="stopped through a dispatch", notify=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the others are stopped all the same
+                # Its status was not written: it goes on as it was.
+                logger.warning("stopping commission %s through a dispatch failed", target.id, exc_info=True)
+                not_stopped.append(target)
+                continue
+            if failed is not None:
+                logger.warning("ending what commission %s was running failed", target.id, exc_info=failed)
+            if moved and after is not None:
+                (stopped if failed is None else unconfirmed).append(after)
+            elif failed is not None and after is not None:
+                # Over already, and what it ran could not be told to end
+                # again: not said to be nothing.
+                unconfirmed.append(after)
+            elif after is not None:
+                over.append(after)
+        # What of their project's work goes on, not meant by the stop ("the
+        # footer one" of the shop site's): as it is now, so not one that
+        # ended meanwhile or went with the stop. Read at once, in one look
+        # at her work under way. Not once the host is closing: it ends
+        # all of it.
+        left_running: list[Commission] = []
+        if triage.left_running and not self._closed:
+            try:
+                under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - said as it was read: under way
+                logger.warning("reading her work under way after a stop failed", exc_info=True)
+                under_way = [by_id[item] for item in triage.left_running if item in by_id]
+            now = {item.id: item for item in under_way}
+            left_running = [now[item] for item in triage.left_running if item in now]
+        if not_stopped or unconfirmed:
+            return Receipt(
+                kind="stop_failed", commissions=not_stopped, stopped=stopped, unconfirmed=unconfirmed,
+                left_running=left_running, model_calls=calls,
+            )
+        if not stopped:
+            if left_running:
+                # What it names was over already (with how it ended), while
+                # more of its project goes on: that may be what was meant.
+                # Which, the user is asked.
+                return Receipt(kind="ambiguous", commissions=[*over, *left_running], model_calls=calls)
+            return Receipt(kind="nothing_active", model_calls=calls)
+        return Receipt(kind="stopped", commissions=stopped, left_running=left_running, model_calls=calls)
+
     async def _dispatch_new_directly(
         self,
         also_text: str,
@@ -1152,8 +1179,9 @@ class TaskBrain:
         source_message_ref: str | None,
         input_mode: str,
         base_request: DecisionRequest,
+        answered_commission_id: str | None = None,
     ) -> Receipt:
-        """Dispatch an unrelated ``also_new`` task without re-running under-way triage."""
+        """Dispatch an unrelated ``also_new`` task, routing stop/control intents when other work is active."""
         from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
         from nekopower.host.task_agents.types import extract_verbatim_also_new_text
         from utils.tokenize import truncate_to_tokens
@@ -1190,13 +1218,57 @@ class TaskBrain:
         duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
         if duplicate is not None:
             return Receipt(kind="duplicate", commissions=[duplicate])
-        probed = await self._decision.probe(also_request)
-        if probed.kind == "none":
-            return Receipt(
-                kind="no_capability",
-                reason=await self._no_capability_reason(),
-                model_calls=probed.model_calls,
+
+        other_active = [item for item in live_active if item.id != answered_commission_id]
+        if other_active:
+            other_active_ids = {item.id for item in other_active}
+            also_triage_request = replace(
+                also_request,
+                active=other_active,
+                answerable=[],
+                recent=[],
+                children=[child for child in under_way if child.parent_id in other_active_ids],
             )
+            also_triage = await self._decision.triage(also_triage_request)
+            other_by_id = {item.id: item for item in other_active}
+            if also_triage.kind == "stop":
+                stop_targets = [other_by_id[tid] for tid in also_triage.targets if tid in other_by_id]
+                if stop_targets:
+                    return await self._execute_stop_triage(
+                        triage=also_triage,
+                        targets=stop_targets,
+                        by_id=other_by_id,
+                        lanlan_name=lanlan_name,
+                        calls=also_triage.model_calls,
+                    )
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            if also_triage.kind == "duplicate":
+                dup_targets = [other_by_id[tid] for tid in also_triage.targets if tid in other_by_id]
+                if dup_targets:
+                    return Receipt(
+                        kind="duplicate",
+                        commissions=dup_targets,
+                        model_calls=also_triage.model_calls,
+                        unread=also_triage.unread,
+                    )
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            if also_triage.kind in ("ambiguous", "add", "tell", "answer", "nothing_active", "continue"):
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            if also_triage.kind == "none":
+                return Receipt(
+                    kind="no_capability",
+                    reason=await self._no_capability_reason(),
+                    model_calls=also_triage.model_calls,
+                )
+            probed = also_triage
+        else:
+            probed = await self._decision.probe(also_request)
+            if probed.kind == "none":
+                return Receipt(
+                    kind="no_capability",
+                    reason=await self._no_capability_reason(),
+                    model_calls=probed.model_calls,
+                )
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled", model_calls=probed.model_calls)
         if generation != self._dispatch_generation:
@@ -1828,7 +1900,7 @@ class TaskBrain:
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         also_new: str = "",
-        user_text: str = "",
+        user_text: str | None = None,
     ) -> bool:
         """Give the user's answer to a commission that waits for one.
 
@@ -1841,7 +1913,7 @@ class TaskBrain:
         kwargs: dict[str, Any] = {"question_id": question_id, "selected": selected}
         if also_new:
             kwargs["also_new"] = also_new
-        if user_text:
+        if user_text is not None:
             kwargs["user_text"] = user_text
         return await self._task_agents.answer(commission_id, text, choice, **kwargs)
 
