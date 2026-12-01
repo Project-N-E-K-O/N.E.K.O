@@ -3271,15 +3271,20 @@ def _has_unbridged_left_modifier(clause: str) -> bool:
 
 
 def _is_bare_negation_or_retraction(clause: str, *, allow_bare_denial: bool = False) -> bool:
-    """Return whether ``clause`` is a dangling bare negation, limit, or retraction without an object."""
+    """Return whether ``clause`` is a dangling bare negation, limit, retraction, or adversative without an object."""
     from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ADVERSATIVE_COORDINATORS,
         PERMISSION_NEGATION_OR_LIMIT_PREFIXES,
         PERMISSION_RETRACTION_PREFIXES,
     )
 
     bare_starters = frozenset(
         phrase.casefold()
-        for table in (PERMISSION_NEGATION_OR_LIMIT_PREFIXES, PERMISSION_RETRACTION_PREFIXES)
+        for table in (
+            PERMISSION_ADVERSATIVE_COORDINATORS,
+            PERMISSION_NEGATION_OR_LIMIT_PREFIXES,
+            PERMISSION_RETRACTION_PREFIXES,
+        )
         for values in table.values()
         for phrase in values
     )
@@ -3551,6 +3556,8 @@ def _validate_also_new_span(
     # export format"). Only an explicit reminder starter ("don't forget ...")
     # introduced by an additive bridge on that clause is whitelisted.
     if _has_stop_or_cancel_clause(clause_body):
+        return None
+    if _has_coordinated_negation_or_limit_clause(clause_body):
         return None
     if not _has_unquoted_substantive_text(clause_body):
         return None
@@ -3919,18 +3926,39 @@ def _has_adversative_retention_clause(clause: str) -> bool:
     return False
 
 
+def _strip_leading_adversative_coordinator(clause: str, adversative: tuple[str, ...]) -> str | None:
+    """Strip a leading adversative coordinator from ``clause`` and return the remainder, or ``None``."""
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return None
+    lowered, starts, ends = _casefold_with_map(cleaned)
+    for coord in adversative:
+        if not lowered.startswith(coord):
+            continue
+        raw_span = _folded_span_to_raw(0, len(coord), starts, ends)
+        if raw_span is None:
+            continue
+        rest = cleaned[raw_span[1] :]
+        if not rest:
+            return ""
+        if _is_cjk_text(coord) or not _is_word_char(rest[0]):
+            return rest.lstrip(_PERMISSION_EDGE_PUNCT)
+    return None
+
+
 def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
     """Return whether any sub-clause after a coordinator carries negation, limit, denial, retraction, or adversative retention."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_ADVERSATIVE_COORDINATORS
 
-    adversative = frozenset(
+    adversative_set = frozenset(
         phrase.casefold() for values in PERMISSION_ADVERSATIVE_COORDINATORS.values() for phrase in values
     )
-    parts = _split_coordinated_clauses_with_sep(clause, extra_coordinators=adversative)
-    if len(parts) <= 1:
-        return False
-    for sep, sub in parts[1:]:
+    adversative_ordered = tuple(sorted(adversative_set, key=lambda item: (-len(item), item)))
+    additive_bridges = _permission_additive_bridges()
+
+    def _is_blocked_sub(sep: str, sub: str) -> bool:
         sub_unbridged, _bridged, sub_has_additive = _strip_bridge_prefix_detailed(sub)
+        sub_has_additive = sub_has_additive or (sep in additive_bridges)
         if not sub_unbridged or not _strip_denial_words(sub_unbridged):
             return True
         sub_check = _strip_non_additive_and_approval_prefixes(sub_unbridged)
@@ -3944,9 +3972,19 @@ def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
         if _has_sov_negation_or_hesitation_suffix(sub_check):
             if not (sub_has_additive and _is_sov_reminder_allow_suffix(sub_check)):
                 return True
-        if sep in adversative and _has_adversative_retention_clause(sub_check):
+        if sep in adversative_set and _has_adversative_retention_clause(sub_check):
             return True
-    return False
+        return False
+
+    leading_rest = _strip_leading_adversative_coordinator(clause, adversative_ordered)
+    if leading_rest is not None:
+        if not leading_rest or _is_blocked_sub(adversative_ordered[0], leading_rest):
+            return True
+
+    parts = _split_coordinated_clauses_with_sep(clause, extra_coordinators=adversative_set)
+    if len(parts) <= 1:
+        return False
+    return any(_is_blocked_sub(sep, sub) for sep, sub in parts[1:])
 
 
 def _has_conditional_or_modal_clause(clause: str) -> bool:
@@ -4059,7 +4097,7 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
     spans = _expanded_top_level_clauses(norm, depths=norm_depths)
 
     analyzed: list[tuple[int, int, float, bool]] = []
-    for s, e in spans:
+    for span_idx, (s, e) in enumerate(spans):
         if norm_depths[s] != 0 or norm_depths[e] != 0:
             continue
         raw_s = starts[s]
@@ -4078,6 +4116,10 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(norm_clause)
         if not unbridged:
             continue
+        if span_idx > 0:
+            prev_s, prev_e = spans[span_idx - 1]
+            if _is_bare_negation_or_retraction(norm[prev_s:prev_e], allow_bare_denial=had_additive):
+                continue
         check_body = _strip_non_additive_and_approval_prefixes(unbridged)
         if not check_body:
             continue

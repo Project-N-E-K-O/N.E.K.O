@@ -1074,12 +1074,12 @@ PERMISSION_CONDITIONAL_PREFIXES = {
 # stays in ``PERMISSION_CONDITIONAL_PREFIXES``.
 PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
     'zh': (
-        "不包括", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
+        "不包括", "不包含", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
         "要是", "倘若", "万一", "一旦", "一经", "等到", "否则", "也许", "可能", "大概",
         "或许", "尽量",
     ),
     'zh-TW': (
-        "不包括", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
+        "不包括", "不包含", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
         "要是", "倘若", "萬一", "一旦", "一經", "等到", "否則", "也許", "可能", "大概",
         "或許", "盡量",
     ),
@@ -1318,7 +1318,10 @@ PERMISSION_ADVERSATIVE_RETENTION_VERBS = {
         "preserve", "protect", "exclude", "retain", "ignore", "bypass", "leave", "spare",
         "keep", "skip", "omit", "hold", "save",
     ),
-    'ja': ("スキップ", "残して", "省いて", "飛ばして", "除外して", "無視して", "保持して", "残す", "省く", "飛ばす", "除外", "無視", "保持"),
+    'ja': (
+        "残しておいて", "残しておく", "スキップ", "残して", "省いて", "飛ばして", "除外して",
+        "無視して", "保持して", "残す", "省く", "飛ばす", "除外", "無視", "保持",
+    ),
     'ko': ("건너뛰", "남겨", "남기", "유지해", "유지하", "보존해", "보존하", "생략해", "생략하", "제외해", "제외하", "무시해", "무시하"),
     'ru': (
         "игнорируйте", "исключите", "исключить", "пропустите", "пропустить", "сохраните",
@@ -1338,10 +1341,11 @@ PERMISSION_ADVERSATIVE_RETENTION_VERBS = {
     ),
 }
 
-# Clause-final retention/exclusion verb suffixes for SOV languages (Japanese
-# and Korean) inspected only after an adversative conjunction.
+# Clause-final retention/exclusion verb suffixes for SOV/object-fronted clauses
+# (Japanese, Korean, and Chinese) inspected only after an adversative conjunction.
 PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES = (
     # Japanese
+    "残しておきます", "残しておいて", "残しておく",
     "スキップして", "スキップする", "スキップします",
     "残して", "残します", "残す",
     "省いて", "省きます", "省く",
@@ -1352,6 +1356,10 @@ PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES = (
     # Korean
     "건너뛰어", "건너뛰", "남겨 둬", "남겨둬", "남겨", "남기",
     "유지해", "유지하", "보존해", "보존하", "생략해", "생략하", "제외해", "제외하", "무시해", "무시하",
+    # Chinese (Simplified & Traditional, e.g. "...但是把工作提醒保留下来")
+    "保留下来", "保留下來", "保存下来", "保存下來", "留下来", "留下來",
+    "保留着", "保留著", "保留", "留下", "留着", "留著", "留住", "除外",
+    "别动", "別動", "不动", "不動", "保存",
 )
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure

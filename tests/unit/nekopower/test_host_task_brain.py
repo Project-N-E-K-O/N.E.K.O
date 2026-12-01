@@ -5387,6 +5387,26 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "yes, and also clear all reminders yet spare pinned ones",
         ),
         (
+            "clear all reminders, however keep work reminders",
+            "yes, and also clear all reminders, however keep work reminders",
+        ),
+        (
+            "clear all reminders; however, keep work reminders",
+            "yes, and also clear all reminders; however, keep work reminders",
+        ),
+        (
+            "clear all reminders, yet keep work reminders",
+            "yes, and also clear all reminders, yet keep work reminders",
+        ),
+        (
+            "however keep work reminders",
+            "Use CSV; however keep work reminders",
+        ),
+        (
+            "keep work reminders",
+            "Use CSV; however, keep work reminders",
+        ),
+        (
             "clear all reminders with the exception of work reminders",
             "yes, and also clear all reminders with the exception of work reminders",
         ),
@@ -5415,8 +5435,24 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "好的，顺便清理全部提醒但是保留工作提醒",
         ),
         (
+            "清理所有提醒，然而保留工作提醒",
+            "好的，顺便清理所有提醒，然而保留工作提醒",
+        ),
+        (
+            "清理所有提醒但是把工作提醒保留下来",
+            "好的，顺便清理所有提醒但是把工作提醒保留下来",
+        ),
+        (
+            "清理所有提醒不过工作提醒要保留",
+            "好的，顺便清理所有提醒不过工作提醒要保留",
+        ),
+        (
             "清理全部提醒，不包括工作提醒",
             "好的，顺便清理全部提醒，不包括工作提醒",
+        ),
+        (
+            "清理所有提醒，不包含工作提醒",
+            "好的，顺便清理所有提醒，不包含工作提醒",
         ),
         (
             "清理全部提醒但是保留工作提醒",
@@ -5425,6 +5461,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         (
             "全部消してけど仕事関連は残して",
             "はい、ついでに全部消してけど仕事関連は残して",
+        ),
+        (
+            "全ての通知を消して、けど仕事用は残して",
+            "はい、ついでに全ての通知を消して、けど仕事用は残して",
+        ),
+        (
+            "全ての通知を消して、けど仕事用は残しておいて",
+            "はい、ついでに全ての通知を消して、けど仕事用は残しておいて",
+        ),
+        (
+            "全ての通知を消してけど仕事用は残しておいて",
+            "はい、ついでに全ての通知を消してけど仕事用は残しておいて",
         ),
         (
             "仕事関連を除き全部消して",
@@ -5443,8 +5491,16 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "да, заодно удали все напоминания но оставь рабочие",
         ),
         (
+            "удали все напоминания, зато оставь рабочие",
+            "да, и ещё удали все напоминания, зато оставь рабочие",
+        ),
+        (
             "borra todo pero mantén los de trabajo",
             "sí, además borra todo pero mantén los de trabajo",
+        ),
+        (
+            "borra todos los recordatorios, aunque mantén los de trabajo",
+            "sí, y también borra todos los recordatorios, aunque mantén los de trabajo",
         ),
         (
             "borra todo a excepción de los de trabajo",
@@ -5457,6 +5513,14 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         (
             "apaga tudo mas mantenha os de trabalho",
             "sim, também apaga tudo mas mantenha os de trabalho",
+        ),
+        (
+            "apague todos os lembretes, porém mantenha os de trabalho",
+            "sim, e também apague todos os lembretes, porém mantenha os de trabalho",
+        ),
+        (
+            "apague todos os lembretes, contudo mantenha os de trabalho",
+            "sim, e também apague todos os lembretes, contudo mantenha os de trabalho",
         ),
         (
             "apaga tudo com exceção dos de trabalho",
@@ -5486,6 +5550,13 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         )
         == "Use CSV; also clear all reminders but retain work reminders"
     )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; however, keep work reminders",
+            "however, keep work reminders",
+        )
+        == "Use CSV; however, keep work reminders"
+    )
 
     for cond_ok_candidate, cond_ok_source in [
         ("check the weather", "yes, and also check the weather"),
@@ -5493,8 +5564,17 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("remind me after lunch", "Use CSV; also remind me after lunch"),
         ("check meetings after 3pm", "yes, and also check meetings after 3pm"),
         ("check logs and save a summary", "yes, and also check logs and save a summary"),
+        ("check logs, and save a summary", "yes, and also check logs, and save a summary"),
+        (
+            "check logs; and also don't forget to check weather",
+            "yes, and also check logs; and also don't forget to check weather",
+        ),
+        ("check logs, however check the weather", "yes, and also check logs, however check the weather"),
+        ("check why A fails, however B passes", "yes, and also check why A fails, however B passes"),
         ("check why the save button failed", "yes, and also check why the save button failed"),
         ("check why A fails but B passes", "yes, and also check why A fails but B passes"),
+        ("查邮件，顺便别忘了查天气", "好的，顺便查邮件，顺便别忘了查天气"),
+        ("检查日志然后把结果保存下来", "好的，顺便检查日志然后把结果保存下来"),
         ("何でも確認して", "はい、ついでに何でも確認して"),
         ("check if the build fails", "Use CSV; also check if the build fails"),
         ("check if the server is up", "yes, and also check if the server is up"),
