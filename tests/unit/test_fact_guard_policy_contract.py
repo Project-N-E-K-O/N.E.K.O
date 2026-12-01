@@ -198,6 +198,10 @@ DROP_CASES = [
 
 KEEP_CASES = [
     ("cjk_work_assertion", "假装是哥哥最喜欢的歌"),
+    ("cjk_habit_anchor_yizhi", "假装睡觉是小明的习惯之一"),
+    ("cjk_habit_anchor_yizhi_play", "扮演公主是小明的爱好之一"),
+    ("cjk_habit_anchor_le", "装作没听见是小明的老毛病了"),
+    ("cjk_habit_anchor_ascii_period", "假装睡觉是小明的习惯."),
     ("cjk_title_shaped_preference", "假如爱有天意是用户最喜欢的电影"),
     ("cjk_care_instruction", "如果小明感到焦虑，提醒他深呼吸"),
     ("cjk_care_possessive", "如果你的猫生病了，提醒用户带它去医院。"),

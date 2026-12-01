@@ -191,7 +191,7 @@ _CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
     rf"(?:是|成|为|為|做|当|當)?[^，。；;！？]{{0,20}}?是[^，。；;！？]{{0,16}}?"
     r"(?:习惯|習慣|日常|爱好|愛好|兴趣|興趣|癖好|毛病|特点|特點|风格|風格)"
-    r"(?=$|[，。；;！？])"
+    r"(?:之一|了)?(?=$|[，。；;！？.,!?])"
 )
 # "能扮演很多角色是小明的优势" is an ability assertion, not a polite request.
 # Only keep it when the modal role-play phrase is followed by a statement
