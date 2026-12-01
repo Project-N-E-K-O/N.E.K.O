@@ -27,6 +27,7 @@
     const PNGTUBER_LAYERED_CANVAS_MAX_RENDER_EDGE = 1024;
     const PNGTUBER_EDGE_SNAP_MIN_VISIBLE_PX = 200;
     const PNGTUBER_EDGE_SNAP_DURATION_MS = 260;
+    const PNGTUBER_DISPLAY_RESIZE_SETTLE_MS = 120;
     const REMIX_MESH_DEFORM_STRENGTH = 0.28;
     const PNGTUBER_PLUS_VISIBLE_VALUES = new Set([0, 10, 20, 30, 1, 21, 12, 32, 3, 13, 4, 15, 26, 36, 27, 38]);
     // 空闲低频驱动（对齐 live2d-core.js round-2 模式）：呼吸是 0.32Hz 正弦、
@@ -4462,13 +4463,62 @@
             return true;
         }
 
+        setupViewportRecovery() {
+            if (this._teardownViewportRecovery || window.pngtuberManager !== this || isModelManagerPage()) return;
+
+            let timer = null;
+            const recoverPlacement = () => {
+                timer = null;
+                if (window.pngtuberManager !== this || !canInteractWithAvatar() || !this.image
+                    || this.container?.style.display === 'none' || this._goodbyeClicked || this._isInReturnState
+                    || window.isNekoModelCatTransitionActive?.()
+                    || this._dragState || this._touchZoomState || this._edgeSnapAnimationFrame !== null) return;
+
+                this.applyTransform();
+                const target = this.getEdgeSnapTarget({ rect: this.getStableAnchorRect() });
+                if (target) this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
+            };
+            const scheduleRecovery = () => {
+                clearTimeout(timer);
+                timer = setTimeout(recoverPlacement, PNGTUBER_DISPLAY_RESIZE_SETTLE_MS);
+            };
+            const onResize = () => {
+                // Electron 也会为宠物裁剪或回归球调整窗口大小。只有显示器变化时才检查整屏摆放。
+                if (!window.electronScreen || timer !== null) scheduleRecovery();
+            };
+            const onDisplayChanged = (event) => {
+                // 主进程仅在拖拽主动换屏时传 previousScaleFactor，落点由拖拽链路结算。
+                if (event.detail?.previousScaleFactor != null) {
+                    clearTimeout(timer);
+                    timer = null;
+                    return;
+                }
+                scheduleRecovery();
+            };
+
+            window.addEventListener('resize', onResize);
+            window.addEventListener('electron-display-changed', onDisplayChanged);
+            // 首次显示时也检查已有摆放。图片尚未加载时，在尺寸可读后再检查一次。
+            const pendingImage = this.image && this.image === this.imageElement && !this.imageElement.complete
+                ? this.imageElement : null;
+            pendingImage?.addEventListener('load', scheduleRecovery, { once: true });
+            scheduleRecovery();
+
+            this._teardownViewportRecovery = () => {
+                clearTimeout(timer);
+                pendingImage?.removeEventListener('load', scheduleRecovery);
+                window.removeEventListener('resize', onResize);
+                window.removeEventListener('electron-display-changed', onDisplayChanged);
+                this._teardownViewportRecovery = null;
+            };
+        }
+
         getEdgeSnapTarget({
+            rect = this.image?.getBoundingClientRect?.(),
             minVisiblePixels = PNGTUBER_EDGE_SNAP_MIN_VISIBLE_PX,
             horizontalDirection = 0,
             verticalDirection = 0
         } = {}) {
-            if (!this.image || typeof this.image.getBoundingClientRect !== 'function') return null;
-            const rect = this.image.getBoundingClientRect();
             const left = Number(rect?.left);
             const top = Number(rect?.top);
             const width = Number(rect?.width);
@@ -5411,6 +5461,7 @@
                 && (!loadToken || loadToken === this._latestLifecycleLoadToken)
                 && (typeof options.isCurrent !== 'function' || options.isCurrent())
             );
+            this._teardownViewportRecovery?.();
             this.detachDragListeners();
             this.clearEmotion({ render: false });
             this._modelManagerUseCurrentPlacement = false;
@@ -6447,9 +6498,11 @@
                 this.attachLayeredPlayEvent();
                 this.attachLayeredPointerTracking();
             }
+            this.setupViewportRecovery();
         }
 
         hide() {
+            this._teardownViewportRecovery?.();
             this.freezeReviewedBodyClock();
             if (!this._reviewedHidden && !this._renderingPaused && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
             this._reviewedHidden = true;
