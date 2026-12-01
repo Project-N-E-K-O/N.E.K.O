@@ -6473,6 +6473,72 @@ for (const variant of ['changed asset', 'same asset', 'newer owner']) {
     });
 }
 
+for (const variant of ['changed asset', 'same asset', 'newer owner']) {
+    test('queued named MMD snapshot participates after the exact positive commit: ' + variant,
+        {timeout:5000}, async () => {
+        const h = harness(), w = h.window;
+        const read = deferred(), page = deferred(), downloading = deferred(), mount = deferred();
+        const old = '/static/mmd/A/old.pmx';
+        const saved = variant === 'same asset' ? old : '/static/mmd/A/saved.pmx';
+        const b = '/static/mmd/B/model.pmx';
+        function role(name, path) {
+            return {model_type:'live3d', live3d_sub_type:'mmd', mmd:path,
+                _reserved:{character_uid:name==='A' ? UID_A : UID_B}};
+        }
+        const boot = startDesktopAvatarBootstrap(h, undefined, async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                assert.equal(new URL(String(url), w.location.href).searchParams.get('lanlan_name'),'A');
+                read.resolve(); await page.promise;
+                return {ok:true, json:async () => desktopAvatarConfig('A','mmd',0,saved)};
+            }
+            if (url === '/api/characters') return {ok:true,json:async () => ({'猫娘':{
+                A:role('A',old), B:role('B',b),
+            }})};
+            return {ok:true,json:async () => ({})};
+        }, false, {
+            async mmdLoadModel({url, loads}) {
+                if (url === old && loads.length === 1) {
+                    downloading.resolve(); await mount.promise;
+                }
+            },
+        });
+        w.location = {pathname:'/A', search:'', href:'https://example.test/A'};
+        w.__NEKO_MULTI_WINDOW__ = false;
+        Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+        await read.promise;
+        const positive = w.handleCatgirlSwitch('A','',{switchRevision:83});
+        try {
+            await downloading.promise;
+            const attempt = w.appState._currentSwitchAttemptId;
+            page.resolve();
+            for (let i=0;i<5 && !w.appState._pendingCatgirlSwitch;i++) await new Promise(setImmediate);
+            assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl,'A');
+            assert.equal(w.appState._pendingCatgirlSwitch?.switchRevision,0);
+            assert.ok(!w.mmdManager.currentModel,'named config arrives before A/83 finishes loading');
+            if (variant==='newer owner') assert.equal(await w.handleCatgirlSwitch('B','A',{switchRevision:84}),false);
+            mount.resolve();
+            assert.equal(await positive,variant!=='newer owner');
+            for (let i=0;i<15;i++) {
+                if ([...h.timers.values()].some(t=>t.delay===50)) await advanceModelBootTimer(h,50);
+                else await new Promise(setImmediate);
+            }
+            assert.equal(await boot.ready,variant!=='newer owner');
+            await boot.vrmBoot;
+            if (variant==='newer owner') {
+                assert.deepEqual([w.lanlan_config.lanlan_name,w.lanlan_config.switch_revision],['B',84]);
+                assert.deepEqual(boot.loads,[old,b]);
+                assert.equal(w.mmdManager.currentModel.url,b);
+            } else {
+                assert.equal(w.appCharacter.committedPageModelAttempt(),attempt);
+                assert.equal(w.getPageSwitchRevision(),83,'named revision zero does not lower global ordering');
+                assert.deepEqual([w.lanlan_config.lanlan_name,w.lanlan_config.switch_revision],['A',0]);
+                assert.equal(w.mmdManager.currentModel.url,saved);
+                assert.deepEqual(boot.loads, saved===old ? [old] : [old,saved]);
+            }
+        } finally {page.resolve();mount.resolve();}
+    });
+}
+
 for (const variant of ['after pngtuber commit', 'before pngtuber commit', 'rollback', 'vrm successor']) {
     test('pinned VRM download observes the committed renderer boundary: ' + variant, {timeout: 5000}, async () => {
         const h = setupReviewWindow('/A'), w = h.window;
