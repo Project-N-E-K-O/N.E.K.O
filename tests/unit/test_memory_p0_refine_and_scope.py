@@ -158,6 +158,18 @@ def _stamp_vec(entry: dict, vec: list[float]) -> dict:
             'Ref [0] and [1]:\n```json\n[]\n```',
             [],
         ),
+        (
+            'Example:\n```json\n[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}]\n```\nFinal:\n````json\n[]\n````',
+            [],
+        ),
+        (
+            "~~~json\n[]\n~~~",
+            [],
+        ),
+        (
+            '````json\n[{"action": "modify", "source_id": "r1", "produce": {"text": "uses ```py\\nx=1\\n``` blocks"}}]\n````',
+            [{"action": "modify", "source_id": "r1", "produce": {"text": "uses ```py\nx=1\n``` blocks"}}],
+        ),
     ],
 )
 def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
@@ -167,25 +179,51 @@ def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
 
 
 @pytest.mark.parametrize(
-    "ambiguous_raw",
+    ("rejected_raw", "expected_match"),
     [
-        'Example: [{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}]\nFinal answer: []',
-        '[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}] Note: return [] when nothing to do.',
-        'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```\nFinal answer: []',
-        'Example: [{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```json\n[]\n```',
+        (
+            'Example: [{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}]\nFinal answer: []',
+            "ambiguous",
+        ),
+        (
+            '[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}] Note: return [] when nothing to do.',
+            "ambiguous",
+        ),
+        (
+            'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```\nFinal answer: []',
+            "ambiguous",
+        ),
+        (
+            'Example: [{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```json\n[]\n```',
+            "ambiguous",
+        ),
+        (
+            'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ex"}}]\n```\n```text\nFinal answer: []\n```',
+            "ambiguous",
+        ),
+        (
+            'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ex"}}]\n```\n'
+            + " ".join("[0]" for _ in range(65))
+            + "\nFinal answer: []",
+            "scan budget exhausted",
+        ),
+        (
+            "Notes " + " ".join("[0]" for _ in range(65)) + " Final answer: []",
+            "scan budget exhausted",
+        ),
     ],
 )
 @pytest.mark.asyncio
 async def test_parse_refine_json_rejects_ambiguous_prose_action_and_empty_array(
-    ambiguous_raw, monkeypatch,
+    rejected_raw, expected_match, monkeypatch,
 ):
     from memory import thinking_llm
     from memory.refine import MemoryRefineEngine, annotate_entry, parse_refine_json
 
-    with pytest.raises(json.JSONDecodeError, match="ambiguous"):
-        parse_refine_json(ambiguous_raw)
+    with pytest.raises(json.JSONDecodeError, match=expected_match):
+        parse_refine_json(rejected_raw)
 
-    # End-to-end: _resolve_cluster treats ambiguous prose as parse failure and never calls apply_fn.
+    # End-to-end: _resolve_cluster treats ambiguous/unbounded prose as parse failure and never calls apply_fn.
     cm = MagicMock()
     cm.aget_model_api_config = AsyncMock(return_value={
         "model": "m", "api_key": "k", "base_url": "https://x",
@@ -196,7 +234,7 @@ async def test_parse_refine_json_rejects_ambiguous_prose_action_and_empty_array(
     monkeypatch.setattr(
         thinking_llm,
         "ainvoke_thinking",
-        AsyncMock(return_value=(SimpleNamespace(content=ambiguous_raw), None)),
+        AsyncMock(return_value=(SimpleNamespace(content=rejected_raw), None)),
     )
     apply_fn = AsyncMock()
     cluster = [

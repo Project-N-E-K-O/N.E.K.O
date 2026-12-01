@@ -88,16 +88,81 @@ REFINE_ENTITY_KEY = '_refine_entity'  # 'master' | 'neko' | 'relationship'
 # Valid four-action set; apply rejects actions outside this set.
 VALID_REFINE_ACTIONS = frozenset({'split', 'merge', 'modify', 'discard'})
 
-_OUTER_FENCE_OPEN_RE = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\r?\n?")
-_OUTER_FENCE_CLOSE_RE = re.compile(r"\r?\n?[ \t]*```\s*$")
-_FENCED_BLOCK_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\r?\n?([\s\S]*?)```")
+_FENCE_OPEN_RE = re.compile(r"(`{3,}|~{3,})([A-Za-z0-9_-]*)[ \t]*\r?\n?")
+
+
+def _find_closing_fence(
+    text: str, start: int, fence_char: str, min_len: int,
+) -> tuple[int, int] | None:
+    """Find the earliest run of at least ``min_len`` consecutive ``fence_char`` from ``start``."""
+    n = len(text)
+    i = start
+    while i < n:
+        idx = text.find(fence_char, i)
+        if idx == -1:
+            return None
+        end = idx + 1
+        while end < n and text[end] == fence_char:
+            end += 1
+        if end - idx >= min_len:
+            return idx, end
+        i = end
+    return None
+
+
+def _iter_fenced_blocks(text: str) -> list[tuple[int, int, str]]:
+    """Return ``(start, end, body)`` for closed CommonMark-style fenced blocks.
+
+    Matches runs of 3+ identical fence characters (`` ` `` or ``~``) and closes
+    each block only at the earliest subsequent run of the same character with
+    length ``>= len(open_fence)``, consuming the full closing run.
+    """
+    blocks: list[tuple[int, int, str]] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        open_match = _FENCE_OPEN_RE.search(text, pos)
+        if open_match is None:
+            break
+        open_start = open_match.start()
+        fence = open_match.group(1)
+        fence_char = fence[0]
+        if open_start > 0 and text[open_start - 1] == fence_char:
+            pos = open_match.end()
+            continue
+        body_start = open_match.end()
+        closed = _find_closing_fence(text, body_start, fence_char, len(fence))
+        if closed is None:
+            pos = body_start
+            continue
+        close_start, close_end = closed
+        blocks.append((open_start, close_end, text[body_start:close_start]))
+        pos = close_end
+    return blocks
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """Replace half-open ``(start, end)`` spans in ``text`` with spaces."""
+    if not spans:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start > cursor:
+            parts.append(text[cursor:start])
+        parts.append(" ")
+        cursor = max(cursor, end)
+    if cursor < len(text):
+        parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
     """Scan ``fragment`` for balanced JSON action arrays (non-empty list of dicts or ``[]``).
 
     Ignores prose index citations such as ``[0]`` by requiring action-array
-    shape (empty list or list of dicts).
+    shape (empty list or list of dicts). Raises ``json.JSONDecodeError`` if the
+    scan attempt budget is exhausted while unscanned ``[`` characters remain.
     """
     dict_list_candidates: list[list] = []
     empty_list_seen = False
@@ -147,6 +212,10 @@ def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
                 empty_list_seen = True
             elif all(isinstance(item, dict) for item in parsed):
                 dict_list_candidates.append(parsed)
+    if i < n and fragment.find("[", i) != -1:
+        raise json.JSONDecodeError(
+            "refine action array scan budget exhausted", fragment, i,
+        )
     return dict_list_candidates, empty_list_seen
 
 
@@ -154,10 +223,11 @@ def parse_refine_json(raw: str):
     """Parse LLM refine output tolerating markdown fences, prose wrappers, and JSON quirks.
 
     Tries ``robust_json_loads`` directly first so valid JSON strings containing
-    triple backticks are never corrupted, then falls back to case-insensitive
-    markdown fence extraction and balanced JSON array extraction from prose.
-    Raises ``json.JSONDecodeError`` when no valid payload can be extracted or
-    when fenced and unfenced action arrays conflict ambiguously.
+    triple backticks are never corrupted, then falls back to CommonMark-style
+    markdown fence extraction (3+ backticks or tildes, case-insensitive tag)
+    and balanced JSON array extraction from prose. Raises ``json.JSONDecodeError``
+    when no valid payload can be extracted, when the scan budget is exhausted,
+    or when fenced and unfenced action arrays conflict ambiguously.
     """
     text = raw.strip()
     try:
@@ -168,10 +238,17 @@ def parse_refine_json(raw: str):
     non_list_fallback = None
     has_non_list_fallback = False
 
-    # 1. Strip an outer markdown fence (case-insensitive language tag, e.g. ```JSON).
-    if text.startswith("```"):
-        inner = _OUTER_FENCE_OPEN_RE.sub("", text, count=1)
-        inner = _OUTER_FENCE_CLOSE_RE.sub("", inner, count=1).strip()
+    # 1. Strip a single outer markdown fence covering the whole stripped text
+    #    (3+ backticks or tildes, case-insensitive tag, matching close >= open).
+    outer_open = _FENCE_OPEN_RE.match(text)
+    if outer_open is not None:
+        fence = outer_open.group(1)
+        fence_char = fence[0]
+        body = text[outer_open.end():]
+        close_re = re.compile(
+            rf"\r?\n?[ \t]*{re.escape(fence_char)}{{{len(fence)},}}[ \t]*$"
+        )
+        inner = close_re.sub("", body, count=1).strip()
         if inner:
             try:
                 parsed = robust_json_loads(inner)
@@ -185,25 +262,28 @@ def parse_refine_json(raw: str):
 
     # 2. Extract fenced code blocks embedded inside surrounding prose.
     #    Collect all fenced list blocks and take the LAST one so an illustrative
-    #    example block followed by a final fenced ``[]`` returns ``[]``. Fail
-    #    closed if outside-fence prose also contains action arrays (``[]`` or
+    #    example block followed by a final fenced ``[]`` returns ``[]``. Mask
+    #    ONLY blocks that parsed as a list (never unparsed/failed blocks) and
+    #    fail closed if outside text still contains action arrays (``[]`` or
     #    lists of dicts), while ignoring prose index citations like ``[0]``.
     fenced_lists: list[list] = []
-    for match in _FENCED_BLOCK_RE.finditer(text):
-        inner = match.group(1).strip()
+    parsed_list_spans: list[tuple[int, int]] = []
+    for start, end, body in _iter_fenced_blocks(text):
+        inner = body.strip()
         if not inner:
             continue
         try:
             parsed = robust_json_loads(inner)
             if isinstance(parsed, list):
                 fenced_lists.append(parsed)
+                parsed_list_spans.append((start, end))
             elif not has_non_list_fallback:
                 non_list_fallback = parsed
                 has_non_list_fallback = True
         except json.JSONDecodeError:
             continue
     if fenced_lists:
-        outside_text = _FENCED_BLOCK_RE.sub(" ", text)
+        outside_text = _mask_spans(text, parsed_list_spans)
         outside_dict_lists, outside_empty_seen = _scan_unfenced_action_arrays(outside_text)
         if outside_dict_lists or outside_empty_seen:
             raise json.JSONDecodeError(
