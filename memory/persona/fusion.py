@@ -81,6 +81,7 @@ from config.prompts.prompts_memory import (
     get_persona_fusion_prompt,
 )
 from memory.evidence import initial_reinforcement_from_importance
+from memory.introspection import is_permanently_suppressed
 from utils.file_utils import robust_json_loads
 from utils.language_utils import (
     detect_prompt_language_with_ascii_fallback,
@@ -164,7 +165,7 @@ class ExternalFusionMixin:
             persona = await self._aensure_persona_locked(name)
             existing_external = [
                 f for f in self._get_section_facts(persona, entity)
-                if isinstance(f, dict) and f.get("source") == "external_import"
+                if self._is_mutable_external_entry(f)
             ]
             base_folded = self._collect_folded_fingerprints(existing_external)
             if fingerprint in base_folded:
@@ -214,7 +215,7 @@ class ExternalFusionMixin:
             section_facts = self._get_section_facts(persona, entity)
             current_external = [
                 f for f in section_facts
-                if isinstance(f, dict) and f.get("source") == "external_import"
+                if self._is_mutable_external_entry(f)
             ]
             # CAS: Phase 2 fused against a base_folded snapshot. If a concurrent import changes the external bucket
             # (the folded set changes), this result is stale (it would lose the other import's additions) → raise a retryable error,
@@ -228,7 +229,7 @@ class ExternalFusionMixin:
             # the decision); reuse the same lightweight guard as aadd_fact (Codex P2).
             non_external = [
                 f for f in section_facts
-                if not (isinstance(f, dict) and f.get("source") == "external_import")
+                if not self._is_mutable_external_entry(f)
             ]
             stop_names = await self._aget_entity_stop_names(name)
             survivors: list[dict] = []
@@ -263,6 +264,21 @@ class ExternalFusionMixin:
         return {"added": added, "skipped": 0, "fused": True}
 
     # ── helpers ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def _is_mutable_external_entry(entry: object) -> bool:
+        """True for live, non-protected external-import entries in the fusion bucket.
+
+        Permanently suppressed tombstones and protected entries are excluded so
+        fusion never feeds them back to the LLM and never deletes them when
+        rewriting the external bucket.
+        """
+        return (
+            isinstance(entry, dict)
+            and entry.get("source") == "external_import"
+            and not is_permanently_suppressed(entry)
+            and not entry.get("protected")
+        )
 
     @staticmethod
     def _fusion_fingerprint(candidates: list[dict]) -> str:

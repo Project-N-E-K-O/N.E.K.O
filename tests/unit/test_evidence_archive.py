@@ -1204,20 +1204,24 @@ async def test_archive_handler_self_heals_missing_shard(tmp_path):
 
 @pytest.mark.asyncio
 async def test_archive_handler_corrupt_shard_keeps_active_view(tmp_path):
-    """Round-3 Major: when the named target shard is corrupt, the
-    archive handler MUST NOT remove the entry from the active view.
+    """Round-3 Major + P0 sentinel hardening: when the named target shard is
+    corrupt, the archive handler MUST NOT remove the entry from the active view
+    AND MUST re-raise ``ShardCorruptError`` so ``EventLog.apply_and_advance``
+    does not advance the sentinel.
 
-    Prior bug: ``ensure_entry_in_named_shard_sync`` returned False on
-    corruption (same as "already present"), the handler treated it as
-    "shard ok, skip", and proceeded to drop the entry from the active
-    view. If this replay was the very recovery from a "event committed
-    but shard never written" crash window, the entry would now be
-    gone from BOTH the view AND every shard — pure data loss.
+    Prior bugs:
+    1. ``ensure_entry_in_named_shard_sync`` returned False on corruption (same
+       as "already present"), causing the handler to drop the entry from the
+       active view — pure data loss.
+    2. Catching ``ShardCorruptError`` and returning False left the view intact
+       but let ``EventLog.apply_and_advance`` treat the event as an idempotent
+       no-op and advance ``events_applied.json``, skipping replay forever even
+       after operator repair.
 
-    Fix: the helper raises ``ShardCorruptError``; both reflection and
-    persona handlers catch it, log, leave the active view untouched,
-    and return False. Operator can repair the shard and the next
-    reconciler boot will retry.
+    Fix: the helper raises ``ShardCorruptError``; both reflection and persona
+    handlers log, leave the active view untouched, and re-raise
+    ``ShardCorruptError`` so ``Reconciler`` pauses replay with the sentinel
+    unmoved until the operator repairs the shard.
     """
     from unittest.mock import patch
     from memory.archive_shards import ShardCorruptError
@@ -1285,12 +1289,10 @@ async def test_archive_handler_corrupt_shard_keeps_active_view(tmp_path):
     with open(corrupt_shard_path, "w", encoding="utf-8") as f:
         f.write(corrupt_payload)
 
-    # Replay → handler must abort (return False), NOT touch view.
+    # Replay → handler must re-raise ShardCorruptError, NOT touch view.
     handler = make_reflection_archive_handler(re)
-    changed = handler("小天", archive_evt["payload"])
-    assert changed is False, (
-        "handler must report no change when target shard is corrupt"
-    )
+    with pytest.raises(ShardCorruptError):
+        handler("小天", archive_evt["payload"])
 
     # Active view intact.
     after_replay = await re.aload_reflections("小天", include_archived=True)
@@ -1349,10 +1351,8 @@ async def test_archive_handler_corrupt_shard_keeps_active_view(tmp_path):
         f.write(corrupt_payload)
 
     p_handler = make_persona_archive_handler(pm)
-    p_changed = p_handler("小天", p_archive_evt["payload"])
-    assert p_changed is False, (
-        "persona handler must report no change when target shard is corrupt"
-    )
+    with pytest.raises(ShardCorruptError):
+        p_handler("小天", p_archive_evt["payload"])
 
     persona_after = await pm.aensure_persona("小天")
     facts_after = persona_after.get("master", {}).get("facts", [])
@@ -1364,6 +1364,139 @@ async def test_archive_handler_corrupt_shard_keeps_active_view(tmp_path):
         assert f.read() == corrupt_payload, (
             "corrupt persona shard must NOT be overwritten"
         )
+
+
+@pytest.mark.asyncio
+async def test_reconciler_does_not_advance_sentinel_on_corrupt_shard_and_replays_after_repair(
+    tmp_path,
+):
+    """End-to-end Reconciler check: ShardCorruptError pauses replay without
+    advancing events_applied.json, and repairing the shard allows the next
+    Reconciler.areconcile() pass to self-heal the shard, remove the entry from
+    the active view, and advance the sentinel (symmetric for reflection and
+    persona archive handlers)."""
+    from memory.event_log import (
+        EVT_PERSONA_FACT_ADDED,
+        EVT_REFLECTION_STATE_CHANGED,
+    )
+
+    # ── reflection archive end-to-end ────────────────────────────────
+    ev, _fs, _pm, re_eng, rec, _cm = _install(str(tmp_path / "refl"))
+    rid = "ref_corrupt_reconcile"
+    refl_entry = {
+        "id": rid, "text": "reflection waiting on shard repair", "entity": "master",
+        "status": "confirmed", "source_fact_ids": [],
+        "created_at": "2026-04-22T10:00:00",
+        "feedback": None, "next_eligible_at": "2026-04-22T10:00:00",
+    }
+    await re_eng.asave_reflections("小天", [refl_entry])
+
+    # Baseline sentinel prior to the unapplied archive event.
+    prior_evt_id = ev.append("小天", EVT_PERSONA_FACT_ADDED, {"entry_id": "noop_prior"})
+    ev.advance_sentinel("小天", prior_evt_id)
+
+    shard_basename = "2026-04-22_deadbeef.json"
+    archived_snapshot = {
+        **refl_entry,
+        "status": "archived",
+        "archived_at": "2026-04-22T12:00:00",
+        "archive_shard_path": shard_basename,
+    }
+    archive_evt_id = ev.append("小天", EVT_REFLECTION_STATE_CHANGED, {
+        "reflection_id": rid,
+        "from": "confirmed",
+        "to": "archived",
+        "archive_shard_path": shard_basename,
+        "entry_snapshot": archived_snapshot,
+    })
+
+    archive_dir = re_eng._reflections_archive_dir("小天")
+    os.makedirs(archive_dir, exist_ok=True)
+    shard_path = os.path.join(archive_dir, shard_basename)
+    with open(shard_path, "w", encoding="utf-8") as f:
+        f.write("{ corrupt json [[")
+
+    # Round 1: corrupt shard -> handler re-raises -> Reconciler pauses with sentinel unmoved.
+    applied_before = await rec.areconcile("小天")
+    assert applied_before == 0
+    assert ev.read_sentinel("小天") == prior_evt_id
+    assert ev.replay_paused_in_process("小天") is True
+    remaining = await re_eng.aload_reflections("小天", include_archived=True)
+    assert any(r.get("id") == rid for r in remaining)
+
+    # Operator repairs the corrupt shard (valid empty JSON array).
+    with open(shard_path, "w", encoding="utf-8") as f:
+        json.dump([], f)
+
+    # Round 2: Reconciler replays the archive event cleanly and advances sentinel.
+    applied_after = await rec.areconcile("小天")
+    assert applied_after == 1
+    assert ev.read_sentinel("小天") == archive_evt_id
+    remaining_after = await re_eng.aload_reflections("小天", include_archived=True)
+    assert all(r.get("id") != rid for r in remaining_after)
+    with open(shard_path, encoding="utf-8") as f:
+        repaired_shard = json.load(f)
+    assert any(e.get("id") == rid for e in repaired_shard)
+
+    # ── persona archive end-to-end (symmetric) ───────────────────────
+    p_ev, _p_fs, pm, _p_re, p_rec, _p_cm = _install(str(tmp_path / "persona"))
+    persona = await pm.aensure_persona("小天")
+    p_entry = {
+        "id": "p_corrupt_reconcile", "text": "persona waiting on shard repair",
+        "source": "manual", "source_id": None, "protected": False,
+    }
+    persona.setdefault("master", {}).setdefault("facts", []).append(p_entry)
+    await pm.asave_persona("小天", persona)
+
+    p_prior_evt_id = p_ev.append("小天", EVT_PERSONA_FACT_ADDED, {"entry_id": "noop_prior"})
+    p_ev.advance_sentinel("小天", p_prior_evt_id)
+
+    p_shard_basename = "2026-04-22_cafebabe.json"
+    p_archive_evt_id = p_ev.append("小天", EVT_PERSONA_FACT_ADDED, {
+        "entity_key": "master",
+        "entry_id": "p_corrupt_reconcile",
+        "archive_shard_path": p_shard_basename,
+        "archived_at": "2026-04-22T12:00:00",
+        "entry_snapshot": {
+            **p_entry,
+            "archived_at": "2026-04-22T12:00:00",
+            "archive_shard_path": p_shard_basename,
+        },
+    })
+
+    p_archive_dir = pm._persona_archive_dir("小天")
+    os.makedirs(p_archive_dir, exist_ok=True)
+    p_shard_path = os.path.join(p_archive_dir, p_shard_basename)
+    with open(p_shard_path, "w", encoding="utf-8") as f:
+        f.write("{ corrupt json [[")
+
+    # Round 1: corrupt shard -> sentinel stays at p_prior_evt_id, view intact.
+    p_applied_before = await p_rec.areconcile("小天")
+    assert p_applied_before == 0
+    assert p_ev.read_sentinel("小天") == p_prior_evt_id
+    assert p_ev.replay_paused_in_process("小天") is True
+    p_view_before = await pm.aensure_persona("小天")
+    assert any(
+        f.get("id") == "p_corrupt_reconcile"
+        for f in p_view_before.get("master", {}).get("facts", [])
+    )
+
+    # Operator repairs the corrupt persona shard.
+    with open(p_shard_path, "w", encoding="utf-8") as f:
+        json.dump([], f)
+
+    # Round 2: Reconciler replays cleanly and advances sentinel.
+    p_applied_after = await p_rec.areconcile("小天")
+    assert p_applied_after == 1
+    assert p_ev.read_sentinel("小天") == p_archive_evt_id
+    p_view_after = await pm.aensure_persona("小天")
+    assert all(
+        f.get("id") != "p_corrupt_reconcile"
+        for f in p_view_after.get("master", {}).get("facts", [])
+    )
+    with open(p_shard_path, encoding="utf-8") as f:
+        p_repaired_shard = json.load(f)
+    assert any(e.get("id") == "p_corrupt_reconcile" for e in p_repaired_shard)
 
 
 def test_archive_stamper_cross_day_retry_realigns_archived_at(tmp_path):

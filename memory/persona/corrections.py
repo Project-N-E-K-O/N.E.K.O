@@ -945,6 +945,7 @@ class CorrectionsMixin:
                 MemoryScopeError,
                 MemorySubject,
                 entry_matches_subject,
+                is_legacy_private_entry,
                 subject_from_entry,
             )
 
@@ -968,7 +969,9 @@ class CorrectionsMixin:
 
             def _entry_in_scope(entry, _subj=item_subject) -> bool:
                 if _subj is None:
-                    return True
+                    if isinstance(entry, dict):
+                        return is_legacy_private_entry(entry)
+                    return isinstance(entry, str)
                 return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
 
             if preference is not None:
@@ -1381,31 +1384,34 @@ class CorrectionsMixin:
                 ]
                 live_new_match = _find_live_entry(new_text)
                 if live_new_match is None:
-                    replacement = _stamped_new_entry(new_text)
-                    from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                    if preference == 'new':
-                        prior_history = (
-                            list(old_entries[0].get('version_history') or [])
-                            if old_entries and isinstance(old_entries[0], dict)
-                            else []
+                    if not _is_blocked_by_retirement(new_text):
+                        replacement = _stamped_new_entry(new_text)
+                        from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                        if preference == 'new':
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if old_entries and isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            replacement['version_history'] = (
+                                prior_history
+                                + list(replacement.get('version_history') or [])
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                    for _ in old_entries[:1]
+                                ]
+                            )[-_VH_MAX:]
+                        _stamp_applied_cid(
+                            replacement,
+                            item_cid,
+                            inherited=inherited_cids,
                         )
-                        replacement['version_history'] = (
-                            prior_history
-                            + list(replacement.get('version_history') or [])
-                            + [
-                                _history_snapshot(
-                                    old_text, 'old', 'trust_superseded',
-                                )
-                                for _ in old_entries[:1]
-                            ]
-                        )[-_VH_MAX:]
-                    _stamp_applied_cid(
-                        replacement,
-                        item_cid,
-                        inherited=inherited_cids,
-                    )
-                    section_facts.append(replacement)
-                    target_entry = replacement
+                        section_facts.append(replacement)
+                        target_entry = replacement
+                    else:
+                        target_entry = None
                 else:
                     existing_idx, existing = live_new_match
                     if not isinstance(existing, dict):
@@ -1691,6 +1697,7 @@ class CorrectionsMixin:
             MemoryScopeError,
             MemorySubject,
             entry_matches_subject,
+            is_legacy_private_entry,
             subject_from_entry,
         )
 
@@ -1789,7 +1796,9 @@ class CorrectionsMixin:
 
                 def _matches_scope(entry_obj: object) -> bool:
                     if item_subject is None:
-                        return not (isinstance(entry_obj, dict) and subject_from_entry(entry_obj) is not None)
+                        if isinstance(entry_obj, dict):
+                            return is_legacy_private_entry(entry_obj)
+                        return isinstance(entry_obj, str)
                     return isinstance(entry_obj, dict) and entry_matches_subject(entry_obj, item_subject)
 
                 _SPEAKER_PROVENANCE_KEYS = (
@@ -1890,6 +1899,7 @@ class CorrectionsMixin:
                     text_to_add = final_text or new_text
                     if text_to_add and not any(
                         _matches_scope(e)
+                        and not is_permanently_suppressed(e)
                         and (e.get("text") if isinstance(e, dict) else str(e)) == text_to_add
                         for e in section_facts
                     ):
@@ -1904,7 +1914,7 @@ class CorrectionsMixin:
                         raise ValueError("Resolved text cannot be empty")
                     replaced = False
                     for idx, existing in enumerate(section_facts):
-                        if not _matches_scope(existing):
+                        if not _matches_scope(existing) or is_permanently_suppressed(existing):
                             continue
                         et = (
                             existing.get("text", "")
@@ -1943,6 +1953,7 @@ class CorrectionsMixin:
                             break
                     if not replaced and not any(
                         _matches_scope(e)
+                        and not is_permanently_suppressed(e)
                         and (e.get("text") if isinstance(e, dict) else str(e)) == replacement_text
                         for e in section_facts
                     ):

@@ -122,6 +122,7 @@ class RenderingMixin:
         """Return a shallow, scope-authorized persona view for rendering."""
         from memory.scopes import (
             SCOPED_PERSONA_PREFIX,
+            is_legacy_private_entry,
             normalize_subjects,
             persona_subject_from_section,
             subject_from_entry,
@@ -141,7 +142,18 @@ class RenderingMixin:
                     # legacy-private; fail closed so corrupt metadata cannot leak.
                     continue
                 if include_legacy_private:
-                    view[section_key] = section
+                    facts = section.get('facts')
+                    if isinstance(facts, list):
+                        legacy_facts = [
+                            entry for entry in facts
+                            if isinstance(entry, str)
+                            or (isinstance(entry, dict) and is_legacy_private_entry(entry))
+                        ]
+                        filtered = dict(section)
+                        filtered['facts'] = legacy_facts
+                        view[section_key] = filtered
+                    else:
+                        view[section_key] = section
                 continue
             # Authorize entries individually, not whole sections by metadata: section keys contain
             # kind:subject_id without scope. Same kind/ID under distinct custom scopes
@@ -670,16 +682,37 @@ class RenderingMixin:
         (``_suppressed_text_set``). The render, the pre-synthesis dedup pool
         and promotion all ask this one predicate.
         """
-        from memory.scopes import subject_from_entry
+        from memory.scopes import (
+            SCOPED_PERSONA_PREFIX,
+            is_legacy_private_entry,
+            subject_from_entry,
+        )
 
-        def _subject(entry: dict):
+        _LEGACY_PRIVATE = object()
+
+        def _subject(entry: dict, *, allow_legacy: bool = True):
+            if not isinstance(entry, dict):
+                return None
             subject = subject_from_entry(entry)
-            return None if subject is None else (subject.scope, subject.key)
+            if subject is not None:
+                return (subject.scope, subject.key)
+            if allow_legacy and is_legacy_private_entry(entry):
+                return _LEGACY_PRIVATE
+            return None
 
         retired_by_subject: dict = {}
-        for entry in self._collect_all_entries(persona):
-            if isinstance(entry, dict) and is_permanently_suppressed(entry):
-                retired_by_subject.setdefault(_subject(entry), []).append(entry)
+        for section_key, section in (persona or {}).items():
+            if not isinstance(section, dict):
+                continue
+            in_scoped_section = (
+                isinstance(section_key, str)
+                and section_key.startswith(SCOPED_PERSONA_PREFIX)
+            )
+            for entry in section.get('facts', []):
+                if isinstance(entry, dict) and is_permanently_suppressed(entry):
+                    bucket = _subject(entry, allow_legacy=not in_scoped_section)
+                    if bucket is not None:
+                        retired_by_subject.setdefault(bucket, []).append(entry)
         rules = {
             subject: (
                 {e.get('text', '') for e in entries if retirement_blocks_restatement(e)},
@@ -689,7 +722,10 @@ class RenderingMixin:
         }
 
         def hides(reflection: dict) -> bool:
-            rule = rules.get(_subject(reflection))
+            bucket = _subject(reflection)
+            if bucket is None:
+                return False
+            rule = rules.get(bucket)
             if rule is None:
                 return False
             wording, cutoffs = rule

@@ -1,0 +1,865 @@
+# -*- coding: utf-8 -*-
+"""Targeted unit tests for P0 memory refine & scope hardening fixes.
+
+Covers:
+1. MemoryRefineEngine & ScopedLiteRefineEngine JSON parsing (robust_json_loads,
+   case-insensitive markdown fences, prose wrappers, redacted error logging)
+   and applied == 0 failure signaling to stop infinite thinking-LLM retry storms.
+2. app/memory_server/refine_loops.py returning applied counts, filtering
+   private persona candidates via is_legacy_private_entry, and excluding
+   protected reflections.
+3. ReflectionEngine.apply_refine_actions & aapply_introspection_actions
+   guarding protected reflections under lock without falsely stamping.
+4. memory/_reflection/refine.py preserving scope descriptors, speaker
+   provenance, and confirmed_at across split/merge (blocking cross-scope leaks).
+5. memory/cold_store.py & memory/long_term_sync.py enforcing the three-state
+   scope invariant (rejecting subject_id-only and empty-string corrupt rows).
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+import pytest
+
+from memory.embeddings import stamp_embedding_fields
+from memory.scopes import (
+    MemoryScopeError,
+    MemorySubject,
+    filter_entries_for_subjects,
+    is_legacy_private_entry,
+    subject_from_entry,
+)
+
+
+GROUP_A = MemorySubject.group_chat("qq", "111")
+GROUP_B = MemorySubject.group_chat("qq", "222")
+MODEL_ID = "test-p0-embed-model"
+
+
+def _mock_cm(tmpdir: str):
+    cm = MagicMock()
+    cm.memory_dir = tmpdir
+    cm.aget_character_data = AsyncMock(return_value=(
+        "主人", "小天", {}, {}, {"human": "主人", "system": "SYS"}, {}, {}, {}, {},
+    ))
+    cm.get_character_data = MagicMock(return_value=(
+        "主人", "小天", {}, {}, {"human": "主人", "system": "SYS"}, {}, {}, {}, {},
+    ))
+    cm.get_model_api_config = MagicMock(return_value={
+        "model": "fake-memory",
+        "base_url": "http://fake",
+        "api_key": "sk-fake",
+        "provider_type": None,
+    })
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "fake-memory",
+        "base_url": "http://fake",
+        "api_key": "sk-fake",
+        "provider_type": None,
+    })
+    return cm
+
+
+def _install_stores(tmpdir: str):
+    from memory.event_log import EventLog
+    from memory.facts import FactStore
+    from memory.persona import PersonaManager
+    from memory.reflection import ReflectionEngine
+
+    cm = _mock_cm(tmpdir)
+    with patch("memory.event_log.get_config_manager", return_value=cm), \
+         patch("memory.persona.manager.get_config_manager", return_value=cm), \
+         patch("memory.facts.get_config_manager", return_value=cm), \
+         patch("memory.reflection.manager.get_config_manager", return_value=cm):
+        event_log = EventLog()
+        fact_store = FactStore()
+        pm = PersonaManager(event_log=event_log)
+        refl_engine = ReflectionEngine(fact_store=fact_store, persona_manager=pm)
+        event_log._config_manager = cm
+        fact_store._config_manager = cm
+        pm._config_manager = cm
+        refl_engine._config_manager = cm
+    return cm, pm, refl_engine, fact_store
+
+
+class _EmbedStub:
+    def is_disabled(self):
+        return False
+
+    def is_available(self):
+        return True
+
+    def model_id(self):
+        return MODEL_ID
+
+
+def _stamp_vec(entry: dict, vec: list[float]) -> dict:
+    stamp_embedding_fields(
+        entry,
+        np.asarray(vec, dtype=np.float32),
+        entry.get("text", ""),
+        MODEL_ID,
+    )
+    return entry
+
+
+# ── 1. JSON parsing & applied == 0 failure signaling ─────────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            '```JSON\n[{"action": "discard", "source_id": "r1"}]\n```',
+            [{"action": "discard", "source_id": "r1"}],
+        ),
+        (
+            "```json\n[{'action': 'discard', 'source_id': 'r1',}]\n```",
+            [{"action": "discard", "source_id": "r1"}],
+        ),
+        (
+            'Here is my decision:\n```JSON\n[{"action": "discard", "source_id": "r1"}]\n```\nAll set.',
+            [{"action": "discard", "source_id": "r1"}],
+        ),
+        (
+            'Considering [0] and [1], merge them:\n[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "merged"}}]\nDone.',
+            [{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "merged"}}],
+        ),
+        (
+            "After checking [0] and [1], no changes needed: []",
+            [],
+        ),
+        (
+            '[{"action": "modify", "source_id": "r1", "produce": {"text": "uses ```py\\nx=1\\n``` blocks"}}]',
+            [{"action": "modify", "source_id": "r1", "produce": {"text": "uses ```py\nx=1\n``` blocks"}}],
+        ),
+        (
+            '```JSON\n[{"action": "discard", "source_id": "r1"}]',
+            [{"action": "discard", "source_id": "r1"}],
+        ),
+    ],
+)
+def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
+    from memory.refine import parse_refine_json
+
+    assert parse_refine_json(raw) == expected
+
+
+def test_parse_refine_json_raises_json_decode_error_on_garbage():
+    from memory.refine import parse_refine_json
+
+    with pytest.raises(json.JSONDecodeError):
+        parse_refine_json("not json at all SECRET_DATA")
+
+
+@pytest.mark.asyncio
+async def test_refine_engine_zero_applied_for_nonempty_actions_triggers_failure_fn(
+    monkeypatch, caplog,
+):
+    from memory import thinking_llm
+    from memory.refine import MemoryRefineEngine, annotate_entry
+
+    cm = MagicMock()
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "m", "api_key": "k", "base_url": "https://x",
+    })
+    with patch("memory.refine.get_embedding_service", return_value=_EmbedStub()):
+        engine = MemoryRefineEngine(cm)
+
+    c1 = annotate_entry({"id": "r1", "text": "likes tea"}, type_="reflection", entity="master")
+    c2 = annotate_entry({"id": "r2", "text": "drinks tea"}, type_="reflection", entity="master")
+    cluster = [c1, c2]
+    monkeypatch.setattr(engine, "_compute_clusters", lambda _entries: [cluster])
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(
+            SimpleNamespace(content='Sure:\n```JSON\n[{"action": "bogus", "source_id": "r1",}]\n```'),
+            None,
+        )),
+    )
+
+    apply_calls = []
+    failure_calls = []
+
+    async def _apply(cl, actions, chash):
+        apply_calls.append((cl, actions, chash))
+        return 0
+
+    async def _failure(cl, chash):
+        failure_calls.append((cl, chash))
+
+    with caplog.at_level(logging.WARNING):
+        result = await engine.refine_pass(
+            {"master": cluster},
+            apply_fn=_apply,
+            scope_label="reflection/test",
+            failure_fn=_failure,
+        )
+
+    assert len(apply_calls) == 1
+    assert apply_calls[0][1] == [{"action": "bogus", "source_id": "r1"}]
+    assert result["clusters_resolved"] == 0
+    assert result["clusters_failed"] == 1
+    assert len(failure_calls) == 1
+    assert "全部无效" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_refine_engine_empty_actions_noop_succeeds_without_failure_fn(monkeypatch):
+    from memory import thinking_llm
+    from memory.refine import MemoryRefineEngine, annotate_entry
+
+    cm = MagicMock()
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "m", "api_key": "k", "base_url": "https://x",
+    })
+    with patch("memory.refine.get_embedding_service", return_value=_EmbedStub()):
+        engine = MemoryRefineEngine(cm)
+
+    cluster = [
+        annotate_entry({"id": "r1", "text": "likes tea"}, type_="reflection", entity="master"),
+        annotate_entry({"id": "r2", "text": "drinks tea"}, type_="reflection", entity="master"),
+    ]
+    monkeypatch.setattr(engine, "_compute_clusters", lambda _entries: [cluster])
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(SimpleNamespace(content="No changes needed: []"), None)),
+    )
+
+    failure_fn = AsyncMock()
+    apply_fn = AsyncMock(return_value=0)
+    result = await engine.refine_pass(
+        {"master": cluster},
+        apply_fn=apply_fn,
+        scope_label="reflection/test",
+        failure_fn=failure_fn,
+    )
+
+    assert result["clusters_resolved"] == 1
+    assert result["clusters_failed"] == 0
+    apply_fn.assert_awaited_once()
+    failure_fn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_refine_engine_legacy_stub_returning_none_remains_compatible(monkeypatch):
+    from memory import thinking_llm
+    from memory.refine import MemoryRefineEngine, annotate_entry
+
+    cm = MagicMock()
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "m", "api_key": "k", "base_url": "https://x",
+    })
+    with patch("memory.refine.get_embedding_service", return_value=_EmbedStub()):
+        engine = MemoryRefineEngine(cm)
+
+    cluster = [
+        annotate_entry({"id": "r1", "text": "likes tea"}, type_="reflection", entity="master"),
+        annotate_entry({"id": "r2", "text": "drinks tea"}, type_="reflection", entity="master"),
+    ]
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(
+            SimpleNamespace(content='[{"action": "discard", "source_id": "r1"}]'),
+            None,
+        )),
+    )
+
+    ok = await engine._resolve_cluster(
+        "master", cluster, "h_compat", AsyncMock(return_value=None),
+    )
+    assert ok is True
+
+
+@pytest.mark.asyncio
+async def test_scoped_refine_parses_prose_fences_and_redacts_json_errors(caplog):
+    from memory.scoped_refine import STORE_REFLECTION, ScopedLiteRefineEngine, ScopedRefineBucket
+
+    cm = MagicMock()
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "fake-summary", "base_url": "http://fake",
+        "api_key": "sk-fake", "provider_type": None,
+    })
+    with patch("memory.scoped_refine.get_embedding_service", return_value=_EmbedStub()):
+        engine = ScopedLiteRefineEngine(cm)
+
+    bucket = ScopedRefineBucket(subject=GROUP_A, store=STORE_REFLECTION, entries=[])
+    cluster = [
+        {"id": "a1", "text": "likes coffee"},
+        {"id": "a2", "text": "drinks coffee daily"},
+    ]
+
+    # 1) Prose + uppercase ```JSON + trailing comma succeeds
+    resp_ok = SimpleNamespace(
+        content='Decision:\n```JSON\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"},}]\n```'
+    )
+    llm_ok = MagicMock(ainvoke=AsyncMock(return_value=resp_ok), aclose=AsyncMock())
+    apply_ok = AsyncMock(return_value=1)
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=llm_ok)):
+        ok = await engine._resolve_cluster(bucket, cluster, "h_scoped_ok", apply_ok, None)
+    assert ok is True
+    assert apply_ok.await_args.args[2] == [
+        {"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}},
+    ]
+
+    # 2) Malformed output is logged with redacted sha1/len only (no raw text leak)
+    secret = "not-json SCOPED_SECRET_MEMORY_TEXT"
+    llm_bad = MagicMock(
+        ainvoke=AsyncMock(return_value=SimpleNamespace(content=secret)),
+        aclose=AsyncMock(),
+    )
+    with caplog.at_level(logging.WARNING), \
+         patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=llm_bad)):
+        bad = await engine._resolve_cluster(bucket, cluster, "h_scoped_bad", AsyncMock(), None)
+
+    assert bad is False
+    assert "SCOPED_SECRET_MEMORY_TEXT" not in caplog.text
+    assert "cluster_hash=h_scoped_bad" in caplog.text
+    assert "JSONDecodeError" in caplog.text
+    assert f"len={len(secret)}" in caplog.text
+    assert "sha1=" in caplog.text
+
+
+# ── 2. refine_loops.py return propagation & candidate filtering ──────
+
+
+@pytest.mark.asyncio
+async def test_persona_refine_loop_bumps_attempts_when_all_actions_rejected(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import refine_loops, runtime
+    from memory import thinking_llm
+
+    cm, pm, refl_engine, fs = _install_stores(str(tmp_path))
+    persona = await pm.aensure_persona("小天")
+    e1 = _stamp_vec(pm._normalize_entry("主人喜欢咖啡"), [1.0, 0.0, 0.0, 0.0])
+    e1["id"] = "p1"
+    e2 = _stamp_vec(pm._normalize_entry("主人每天早上喝咖啡"), [0.99, 0.14, 0.0, 0.0])
+    e2["id"] = "p2"
+    pm._get_section_facts(persona, "master").extend([e1, e2])
+    await pm.asave_persona("小天", persona)
+
+    monkeypatch.setattr(runtime, "_config_manager", cm, raising=False)
+    monkeypatch.setattr(runtime, "persona_manager", pm, raising=False)
+    monkeypatch.setattr(runtime, "reflection_engine", refl_engine, raising=False)
+    monkeypatch.setattr(runtime, "fact_store", fs, raising=False)
+    monkeypatch.setattr("memory.organizer._gate", None)
+    monkeypatch.setattr("memory.refine.get_embedding_service", lambda: _EmbedStub())
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(
+            SimpleNamespace(content='[{"action": "discard", "source_id": "does_not_exist"}]'),
+            None,
+        )),
+    )
+
+    await refine_loops._run_persona_refine_for_character("小天")
+
+    reloaded = await pm.aensure_persona("小天")
+    by_id = {e["id"]: e for e in pm._get_section_facts(reloaded, "master") if isinstance(e, dict)}
+    assert by_id["p1"]["refine_attempts"] == 1
+    assert by_id["p2"]["refine_attempts"] == 1
+    assert by_id["p1"].get("last_refine_cluster_hash") is None
+    assert by_id["p2"].get("last_refine_cluster_hash") is None
+
+
+@pytest.mark.asyncio
+async def test_reflection_refine_loop_bumps_attempts_when_all_actions_rejected(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import refine_loops, runtime
+    from memory import thinking_llm
+
+    cm, pm, refl_engine, fs = _install_stores(str(tmp_path))
+    r1 = _stamp_vec(
+        refl_engine._normalize_reflection({
+            "id": "r1", "text": "主人喜欢喝绿茶", "entity": "master",
+            "status": "pending", "source_fact_ids": ["f1"],
+            "created_at": datetime.now().isoformat(),
+        }),
+        [1.0, 0.0, 0.0, 0.0],
+    )
+    r2 = _stamp_vec(
+        refl_engine._normalize_reflection({
+            "id": "r2", "text": "主人每天泡绿茶", "entity": "master",
+            "status": "pending", "source_fact_ids": ["f2"],
+            "created_at": datetime.now().isoformat(),
+        }),
+        [0.99, 0.14, 0.0, 0.0],
+    )
+    await refl_engine.asave_reflections("小天", [r1, r2])
+
+    monkeypatch.setattr(runtime, "_config_manager", cm, raising=False)
+    monkeypatch.setattr(runtime, "persona_manager", pm, raising=False)
+    monkeypatch.setattr(runtime, "reflection_engine", refl_engine, raising=False)
+    monkeypatch.setattr(runtime, "fact_store", fs, raising=False)
+    monkeypatch.setattr("memory.organizer._gate", None)
+    monkeypatch.setattr("memory.refine.get_embedding_service", lambda: _EmbedStub())
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(
+            SimpleNamespace(content='[{"action": "discard", "source_id": "nonexistent"}]'),
+            None,
+        )),
+    )
+
+    attempts = await refine_loops._run_reflection_refine_for_character("小天")
+    assert attempts == 1
+
+    reloaded = await refl_engine.aload_reflections("小天")
+    by_id = {r["id"]: r for r in reloaded}
+    assert by_id["r1"]["refine_attempts"] == 1
+    assert by_id["r2"]["refine_attempts"] == 1
+    assert by_id["r1"].get("last_refine_cluster_hash") is None
+    assert by_id["r2"].get("last_refine_cluster_hash") is None
+
+
+@pytest.mark.asyncio
+async def test_persona_refine_loop_excludes_scoped_and_partial_scope_rows(
+    tmp_path, monkeypatch,
+):
+    from app.memory_server import refine_loops, runtime
+    from memory.refine import MemoryRefineEngine
+
+    cm, pm, refl_engine, fs = _install_stores(str(tmp_path))
+    persona = await pm.aensure_persona("小天")
+    pm._get_section_facts(persona, "master").extend([
+        {"id": "p_priv", "text": "private entry"},
+        {"id": "p_scoped", "text": "scoped entry", **GROUP_A.as_entry_fields()},
+        {"id": "p_subid_only", "text": "corrupt entry", "subject_id": "qq:111"},
+        {"id": "p_empty_scope", "text": "corrupt empty scope", "scope": ""},
+    ])
+    await pm.asave_persona("小天", persona)
+
+    monkeypatch.setattr(runtime, "_config_manager", cm, raising=False)
+    monkeypatch.setattr(runtime, "persona_manager", pm, raising=False)
+    monkeypatch.setattr("memory.organizer._gate", None)
+
+    captured = []
+
+    async def _capture(self, candidates_by_entity, **_kwargs):
+        captured.append(candidates_by_entity)
+        return {
+            "clusters_seen": 0, "clusters_skipped": 0,
+            "clusters_resolved": 0, "clusters_failed": 0,
+        }
+
+    monkeypatch.setattr(MemoryRefineEngine, "__init__", lambda self, _cm: None)
+    monkeypatch.setattr(MemoryRefineEngine, "refine_pass", _capture)
+
+    await refine_loops._run_persona_refine_for_character("小天")
+
+    assert len(captured) == 1
+    assert [e["id"] for e in captured[0]["master"]] == ["p_priv"]
+
+
+@pytest.mark.asyncio
+async def test_reflection_refine_loop_skips_protected_reflections(tmp_path, monkeypatch):
+    from app.memory_server import refine_loops, runtime
+    from memory.refine import MemoryRefineEngine
+
+    cm, pm, refl_engine, fs = _install_stores(str(tmp_path))
+    await refl_engine.asave_reflections("小天", [
+        refl_engine._normalize_reflection({
+            "id": "r_ok", "text": "normal reflection", "entity": "master",
+            "status": "pending", "source_fact_ids": ["f1"],
+            "created_at": datetime.now().isoformat(),
+        }),
+        refl_engine._normalize_reflection({
+            "id": "r_prot", "text": "protected reflection", "entity": "master",
+            "status": "confirmed", "protected": True, "source_fact_ids": ["f2"],
+            "created_at": datetime.now().isoformat(),
+            "confirmed_at": datetime.now().isoformat(),
+        }),
+    ])
+
+    monkeypatch.setattr(runtime, "_config_manager", cm, raising=False)
+    monkeypatch.setattr(runtime, "reflection_engine", refl_engine, raising=False)
+    monkeypatch.setattr(runtime, "fact_store", fs, raising=False)
+    monkeypatch.setattr("memory.organizer._gate", None)
+
+    captured = []
+
+    async def _capture(self, candidates_by_entity, **_kwargs):
+        captured.append(candidates_by_entity)
+        return {
+            "clusters_seen": 0, "clusters_skipped": 0,
+            "clusters_resolved": 0, "clusters_failed": 0,
+        }
+
+    monkeypatch.setattr(MemoryRefineEngine, "__init__", lambda self, _cm: None)
+    monkeypatch.setattr(MemoryRefineEngine, "refine_pass", _capture)
+
+    await refine_loops._run_reflection_refine_for_character("小天")
+
+    assert len(captured) == 1
+    assert [r["id"] for r in captured[0]["master"]] == ["r_ok"]
+
+
+# ── 3. ReflectionEngine apply-lock protected guards ──────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actions",
+    [
+        [{"action": "split", "source_id": "r_prot", "produce": [{"text": "a"}, {"text": "b"}]}],
+        [{"action": "merge", "source_ids": ["r1", "r_prot"], "produce": {"text": "merged"}}],
+        [{"action": "merge", "source_ids": ["r1", "r2", "r_prot"], "produce": {"text": "merged 3"}}],
+        [{"action": "modify", "source_id": "r_prot", "produce": {"text": "rewritten"}, "reason": "x"}],
+        [{"action": "discard", "source_id": "r_prot", "reason": "noise"}],
+    ],
+)
+async def test_reflection_apply_refine_rejects_protected_without_stamping(tmp_path, actions):
+    from memory.refine import annotate_entry
+
+    _, _, refl_engine, _ = _install_stores(str(tmp_path))
+    now_iso = datetime.now().isoformat()
+    r1 = refl_engine._normalize_reflection({
+        "id": "r1", "text": "one", "entity": "master",
+        "status": "pending", "source_fact_ids": ["f1"], "created_at": now_iso,
+    })
+    r2 = refl_engine._normalize_reflection({
+        "id": "r2", "text": "two", "entity": "master",
+        "status": "pending", "source_fact_ids": ["f2"], "created_at": now_iso,
+    })
+    r_prot = refl_engine._normalize_reflection({
+        "id": "r_prot", "text": "do not touch", "entity": "master",
+        "status": "confirmed", "protected": True, "source_fact_ids": ["f3"],
+        "created_at": now_iso, "confirmed_at": now_iso,
+    })
+    await refl_engine.asave_reflections("小天", [r1, r2, r_prot])
+
+    cluster = [
+        annotate_entry(r, type_="reflection", entity="master")
+        for r in (r1, r2, r_prot)
+    ]
+    applied = await refl_engine.apply_refine_actions(
+        "小天", "master", cluster, actions, "h_prot",
+    )
+    assert applied == 0
+
+    reloaded = {r["id"]: r for r in await refl_engine.aload_reflections("小天")}
+    assert set(reloaded) == {"r1", "r2", "r_prot"}
+    assert reloaded["r_prot"]["text"] == "do not touch"
+    for row in reloaded.values():
+        assert row.get("last_refine_cluster_hash") is None
+        assert row.get("last_refine_at") is None
+
+
+@pytest.mark.asyncio
+async def test_reflection_introspection_apply_skips_protected_target(tmp_path):
+    from memory.introspection import ACTION_SUPPRESS
+
+    _, _, refl_engine, _ = _install_stores(str(tmp_path))
+    r_prot = refl_engine._normalize_reflection({
+        "id": "r_prot", "text": "protected line", "entity": "master",
+        "status": "confirmed", "protected": True, "source_fact_ids": ["f1"],
+        "created_at": datetime.now().isoformat(),
+        "confirmed_at": datetime.now().isoformat(),
+    })
+    await refl_engine.asave_reflections("小天", [r_prot])
+
+    res = await refl_engine.aapply_introspection_actions("小天", [{
+        "action": ACTION_SUPPRESS,
+        "targets": [("r_prot", "protected line")],
+        "entity": "master",
+        "reason": "test",
+    }])
+    assert res == {"applied": 0, "stale": 1}
+
+
+# ── 4. Scoped reflection split/merge preserves scope, provenance, confirmed_at ──
+
+
+def test_build_split_reflection_preserves_scope_provenance_and_confirmed_at():
+    from memory._reflection.refine import build_split_reflection
+
+    now = datetime(2026, 6, 15, 12, 0, 0)
+    kwargs = {"id_factory": lambda text: f"ref_{text}", "normalizer": lambda e: e}
+    src = {
+        "id": "r_scoped",
+        "text": "Alice likes coffee and tea",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-05-01T10:00:00",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f1"],
+        "observed_days": ["2026-05-01"],
+        "speaker_id": "qq:1001",
+        "speaker_label": "Alice",
+        "speaker_trust": 0.85,
+        "speaker_entity_id": "ent_alice",
+        **GROUP_A.as_entry_fields(),
+    }
+
+    piece = build_split_reflection(
+        src, {"text": "Alice likes coffee"}, "master", now, split_count=2, **kwargs,
+    )
+    assert subject_from_entry(piece) == GROUP_A
+    assert is_legacy_private_entry(piece) is False
+    assert filter_entries_for_subjects([piece], None) == []
+    assert filter_entries_for_subjects([piece], [GROUP_A]) == [piece]
+    assert piece["speaker_id"] == "qq:1001"
+    assert piece["speaker_label"] == "Alice"
+    assert piece["speaker_trust"] == pytest.approx(0.85)
+    assert piece["speaker_entity_id"] == "ent_alice"
+    assert piece["confirmed_at"] == "2026-05-01T10:00:00"
+    assert piece["auto_confirmed"] is True
+
+    # Missing confirmed_at on a confirmed source falls back to now.isoformat().
+    src_no_ts = {k: v for k, v in src.items() if k != "confirmed_at"}
+    piece_now = build_split_reflection(
+        src_no_ts, {"text": "Alice likes tea"}, "master", now, split_count=2, **kwargs,
+    )
+    assert piece_now["confirmed_at"] == now.isoformat()
+
+    # Partial corrupt scope stays fail-closed (never becomes legacy_private).
+    partial_src = {
+        "id": "r_partial", "text": "x and y", "status": "pending",
+        "subject_id": "qq:111",
+    }
+    partial_piece = build_split_reflection(
+        partial_src, {"text": "x"}, "master", now, split_count=2, **kwargs,
+    )
+    assert partial_piece.get("subject_id") == "qq:111"
+    assert is_legacy_private_entry(partial_piece) is False
+
+    # Label/trust-only source without speaker_id still retains label & trust.
+    label_only_src = {
+        "id": "r_label_only", "text": "x and y", "status": "confirmed",
+        "speaker_label": "Bob", "speaker_trust": 0.6,
+        **GROUP_A.as_entry_fields(),
+    }
+    label_piece = build_split_reflection(
+        label_only_src, {"text": "x"}, "master", now, split_count=2, **kwargs,
+    )
+    assert label_piece["speaker_label"] == "Bob"
+    assert label_piece["speaker_trust"] == pytest.approx(0.6)
+
+
+def test_build_merge_reflection_preserves_scope_provenance_confirmed_at_and_blocks_cross_scope():
+    from memory._reflection.refine import build_merge_reflection
+
+    now = datetime(2026, 6, 15, 12, 0, 0)
+    kwargs = {"id_factory": lambda text: f"ref_{text}", "normalizer": lambda e: e}
+    s1 = {
+        "id": "r1",
+        "text": "Alice likes coffee",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-05-01T10:00:00",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f1"],
+        "speaker_id": "qq:1001",
+        "speaker_label": "Alice",
+        "speaker_trust": 0.9,
+        **GROUP_A.as_entry_fields(),
+    }
+    s2 = {
+        "id": "r2",
+        "text": "Alice drinks espresso",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-05-10T10:00:00",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f2"],
+        "speaker_id": "qq:1001",
+        "speaker_label": "Alice",
+        "speaker_trust": 0.7,
+        **GROUP_A.as_entry_fields(),
+    }
+
+    merged = build_merge_reflection(
+        [s1, s2], [], {"text": "Alice loves espresso coffee"}, "master", now, **kwargs,
+    )
+    assert subject_from_entry(merged) == GROUP_A
+    assert is_legacy_private_entry(merged) is False
+    assert filter_entries_for_subjects([merged], None) == []
+    assert merged["speaker_id"] == "qq:1001"
+    assert merged["speaker_label"] == "Alice"
+    assert merged["speaker_trust"] == pytest.approx(0.7)
+    assert merged["confirmed_at"] == "2026-05-01T10:00:00"
+    assert merged["auto_confirmed"] is True
+
+    # Different speakers in the same scope fold to speaker_provenance_mixed.
+    s_other_speaker = {
+        **s2, "speaker_id": "qq:2002", "speaker_label": "Bob", "speaker_trust": 0.5,
+    }
+    merged_mixed = build_merge_reflection(
+        [s1, s_other_speaker], [], {"text": "coffee habit"}, "master", now, **kwargs,
+    )
+    assert subject_from_entry(merged_mixed) == GROUP_A
+    assert merged_mixed.get("speaker_provenance_mixed") is True
+
+    # Cross-scope merge (group A + group B or group A + private) raises MemoryScopeError.
+    s_group_b = {**s2, **GROUP_B.as_entry_fields()}
+    s_private = {k: v for k, v in s2.items() if k not in ("subject_kind", "subject_id", "scope")}
+    with pytest.raises(MemoryScopeError):
+        build_merge_reflection([s1, s_group_b], [], {"text": "leak"}, "master", now, **kwargs)
+    with pytest.raises(MemoryScopeError):
+        build_merge_reflection([s1, s_private], [], {"text": "leak"}, "master", now, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_reflection_apply_refine_scoped_split_and_merge_never_leak_to_private(tmp_path):
+    from memory.refine import annotate_entry
+
+    _, _, refl_engine, _ = _install_stores(str(tmp_path))
+    r1 = refl_engine._normalize_reflection({
+        "id": "r_sc_1", "text": "group coffee and tea", "entity": "master",
+        "status": "confirmed", "confirmed_at": "2026-05-01T08:00:00",
+        "auto_confirmed": True, "source_fact_ids": ["f1"],
+        "created_at": "2026-05-01T08:00:00",
+        "speaker_id": "qq:1001", "speaker_label": "Alice", "speaker_trust": 0.8,
+        **GROUP_A.as_entry_fields(),
+    })
+    r2 = refl_engine._normalize_reflection({
+        "id": "r_sc_2", "text": "group tea daily", "entity": "master",
+        "status": "confirmed", "confirmed_at": "2026-05-02T08:00:00",
+        "auto_confirmed": True, "source_fact_ids": ["f2"],
+        "created_at": "2026-05-02T08:00:00",
+        "speaker_id": "qq:1001", "speaker_label": "Alice", "speaker_trust": 0.8,
+        **GROUP_A.as_entry_fields(),
+    })
+    r_other = refl_engine._normalize_reflection({
+        "id": "r_other_group", "text": "other group note", "entity": "master",
+        "status": "confirmed", "confirmed_at": "2026-05-03T08:00:00",
+        "source_fact_ids": ["f3"], "created_at": "2026-05-03T08:00:00",
+        **GROUP_B.as_entry_fields(),
+    })
+    await refl_engine.asave_reflections("小天", [r1, r2, r_other])
+
+    # Split r1 -> both pieces must stay in GROUP_A and stay invisible to private chat.
+    cluster = [annotate_entry(r1, type_="reflection", entity="master")]
+    applied = await refl_engine.apply_refine_actions(
+        "小天", "master", cluster,
+        [{"action": "split", "source_id": "r_sc_1", "produce": [{"text": "pA"}, {"text": "pB"}]}],
+        "h_sc_split",
+    )
+    assert applied == 1
+    all_refls = await refl_engine.aload_reflections("小天")
+    assert filter_entries_for_subjects(all_refls, None) == []
+    split_pieces = [r for r in all_refls if r["text"] in ("pA", "pB")]
+    assert len(split_pieces) == 2
+    for piece in split_pieces:
+        assert subject_from_entry(piece) == GROUP_A
+        assert piece["speaker_id"] == "qq:1001"
+        assert piece["confirmed_at"] == "2026-05-01T08:00:00"
+
+    # Cross-scope merge attempt inside apply_refine_actions is rejected cleanly (applied == 0).
+    cross_cluster = [
+        annotate_entry(r2, type_="reflection", entity="master"),
+        annotate_entry(r_other, type_="reflection", entity="master"),
+    ]
+    cross_applied = await refl_engine.apply_refine_actions(
+        "小天", "master", cross_cluster,
+        [{"action": "merge", "source_ids": ["r_sc_2", "r_other_group"], "produce": {"text": "bad"}}],
+        "h_sc_cross",
+    )
+    assert cross_applied == 0
+
+
+# ── 5. Three-state scope invariant in cold_store & long_term_sync ────
+
+
+def test_cold_store_rejects_subject_id_only_corrupt_rows(tmp_path):
+    from memory import cold_store
+    from memory.archive_shards import append_to_shard_sync
+
+    assert cold_store._private({"id": "p_ok", "text": "private"}) is True
+    assert cold_store._private({"id": "p_subid", "subject_id": "qq:111"}) is False
+    assert cold_store._private({"id": "p_empty_scope", "scope": ""}) is False
+    assert cold_store._private({"id": "p_scoped", **GROUP_A.as_entry_fields()}) is False
+
+    char_dir = tmp_path / "小天"
+    append_to_shard_sync(
+        cold_store.cold_dir(str(char_dir), "persona"),
+        [
+            {"id": "p_priv", "text": "private archived", "entity_key": "master"},
+            # Corrupt subject_id-only row without entity_key must NOT be treated
+            # as private (neither returned in private_keys nor breaking sync_stubs).
+            {"id": "p_corrupt", "text": "corrupt scoped archived", "subject_id": "qq:111"},
+        ],
+    )
+
+    assert cold_store.private_keys(str(char_dir), "persona") == {("master", "p_priv")}
+    stubs = cold_store.sync_stubs(str(char_dir))
+    assert any(s["id"] == "p_priv" for s in stubs["persona"])
+
+
+def test_long_term_sync_rejects_subject_id_only_corrupt_rows_and_keeps_bare_strings():
+    from memory import long_term_sync
+
+    # Legacy bare strings remain private; corrupt subject_id-only / empty-scope rows do not.
+    assert long_term_sync.private("legacy bare string") is True
+    assert long_term_sync.private({"id": "f_priv", "text": "private"}) is True
+    assert long_term_sync.private({"id": "f_subid", "subject_id": "qq:111"}) is False
+    assert long_term_sync.private({"id": "f_empty_scope", "scope": ""}) is False
+    assert long_term_sync.private({"id": "f_scoped", **GROUP_A.as_entry_fields()}) is False
+
+    now_iso = "2026-06-01T10:00:00"
+    completed_at = int(datetime(2026, 6, 2, 10, 0, 0).timestamp() * 1000)
+    views = {
+        "persona": {
+            "master": {
+                "facts": [
+                    "legacy bare string",
+                    {"id": "p_priv", "text": "private persona", "created_at": now_iso},
+                    {"id": "p_corrupt", "text": "corrupt persona", "subject_id": "qq:111", "created_at": now_iso},
+                ],
+            },
+        },
+        "facts": [
+            {"id": "f_priv", "entity": "master", "text": "private fact", "created_at": now_iso},
+            {"id": "f_corrupt", "entity": "master", "text": "corrupt fact", "subject_id": "qq:111", "created_at": now_iso},
+        ],
+        "archive": [],
+        "reflections": [
+            {
+                "id": "r_priv", "entity": "master", "text": "private refl",
+                "status": "confirmed", "created_at": now_iso, "confirmed_at": now_iso,
+            },
+            {
+                "id": "r_corrupt", "entity": "master", "text": "corrupt refl",
+                "status": "confirmed", "subject_id": "qq:111",
+                "created_at": now_iso, "confirmed_at": now_iso,
+            },
+        ],
+        "sync": {},
+        "coldStubs": {},
+        "coldShardNames": [],
+    }
+
+    exported = long_term_sync.export_document(views, completed_at)
+    exported_ids = {entry["id"] for entry in exported["entries"]}
+    assert "p_priv" in exported_ids
+    assert "f_priv" in exported_ids
+    assert "r_priv" in exported_ids
+    assert "p_corrupt" not in exported_ids
+    assert "f_corrupt" not in exported_ids
+    assert "r_corrupt" not in exported_ids
+
+    # Importing an empty snapshot keeps local corrupt/scoped rows untouched
+    # (never treats them as private rows to wipe).
+    empty_doc = long_term_sync.export_document(
+        {
+            "persona": {}, "facts": [], "archive": [], "reflections": [],
+            "sync": {}, "coldStubs": {}, "coldShardNames": [],
+        },
+        completed_at,
+    )
+    imported = long_term_sync.import_document(empty_doc, views)
+    assert [r["id"] for r in imported["persona"]["master"]["facts"] if isinstance(r, dict)] == ["p_corrupt"]
+    assert [r["id"] for r in imported["facts"]] == ["f_corrupt"]
+    assert [r["id"] for r in imported["reflections"]] == ["r_corrupt"]

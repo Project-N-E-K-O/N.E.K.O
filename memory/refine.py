@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable
 
@@ -72,6 +73,7 @@ except ImportError:
     )
     _warn_once(__name__)
 from memory._embeddings.ranking import cosine_clusters, run_clusters_off_loop
+from utils.file_utils import robust_json_loads
 from utils.logger_config import get_module_logger
 from utils.token_tracker import set_call_type
 
@@ -85,6 +87,117 @@ REFINE_ENTITY_KEY = '_refine_entity'  # 'master' | 'neko' | 'relationship'
 
 # Valid four-action set; apply rejects actions outside this set.
 VALID_REFINE_ACTIONS = frozenset({'split', 'merge', 'modify', 'discard'})
+
+_OUTER_FENCE_OPEN_RE = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\r?\n?")
+_OUTER_FENCE_CLOSE_RE = re.compile(r"\r?\n?[ \t]*```\s*$")
+_FENCED_BLOCK_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\r?\n?([\s\S]*?)```")
+
+
+def parse_refine_json(raw: str):
+    """Parse LLM refine output tolerating markdown fences, prose wrappers, and JSON quirks.
+
+    Tries ``robust_json_loads`` directly first so valid JSON strings containing
+    triple backticks are never corrupted, then falls back to case-insensitive
+    markdown fence extraction and balanced JSON array extraction from prose.
+    Raises ``json.JSONDecodeError`` when no valid payload can be extracted.
+    """
+    text = raw.strip()
+    try:
+        return robust_json_loads(text)
+    except json.JSONDecodeError as first_err:
+        last_err = first_err
+
+    non_list_fallback = None
+    has_non_list_fallback = False
+
+    # 1. Strip an outer markdown fence (case-insensitive language tag, e.g. ```JSON).
+    if text.startswith("```"):
+        inner = _OUTER_FENCE_OPEN_RE.sub("", text, count=1)
+        inner = _OUTER_FENCE_CLOSE_RE.sub("", inner, count=1).strip()
+        if inner:
+            try:
+                parsed = robust_json_loads(inner)
+                if isinstance(parsed, list):
+                    return parsed
+                non_list_fallback = parsed
+                has_non_list_fallback = True
+            except json.JSONDecodeError:
+                pass
+
+    # 2. Extract fenced code blocks embedded inside surrounding prose.
+    for match in _FENCED_BLOCK_RE.finditer(text):
+        inner = match.group(1).strip()
+        if not inner:
+            continue
+        try:
+            parsed = robust_json_loads(inner)
+            if isinstance(parsed, list):
+                return parsed
+            if not has_non_list_fallback:
+                non_list_fallback = parsed
+                has_non_list_fallback = True
+        except json.JSONDecodeError:
+            continue
+
+    # 3. Extract balanced JSON action arrays embedded in prose without fences.
+    #    Ignore prose index citations such as ``[0]`` by requiring action-array
+    #    shape (empty list or list of dicts).
+    dict_list_candidates: list[list] = []
+    empty_list_seen = False
+    n = len(text)
+    i = 0
+    attempts = 0
+    while i < n and attempts < 64:
+        start = text.find("[", i)
+        if start == -1:
+            break
+        attempts += 1
+        depth = 0
+        in_string = False
+        escape = False
+        end = -1
+        for j in range(start, n):
+            ch = text[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        if end == -1:
+            i = start + 1
+            continue
+        candidate = text[start : end + 1]
+        try:
+            parsed = robust_json_loads(candidate)
+        except json.JSONDecodeError:
+            i = start + 1
+            continue
+        i = end + 1
+        if isinstance(parsed, list):
+            if not parsed:
+                empty_list_seen = True
+            elif all(isinstance(item, dict) for item in parsed):
+                dict_list_candidates.append(parsed)
+
+    if dict_list_candidates:
+        return dict_list_candidates[-1]
+    if empty_list_seen:
+        return []
+    if has_non_list_fallback:
+        return non_list_fallback
+    raise last_err
 
 
 def _detect_refine_prompt_language(text: str) -> str:
@@ -127,10 +240,9 @@ def strip_refine_metadata(entry: dict) -> dict:
 
 # Manager-supplied apply callback signature.
 # Args: cluster (annotated entries), actions (parsed LLM JSON), cluster_hash.
-# Returns: set of entry ids that survived (kept or produced) so the engine
-# can confirm the action ran. Manager is responsible for lock / save /
-# stamp internally; engine doesn't touch storage.
-ApplyFn = Callable[[list[dict], list[dict], str], Awaitable[set[str]]]
+# Returns: number of successfully applied actions (int), or None in legacy stubs.
+# Manager is responsible for lock / save / stamp internally; engine doesn't touch storage.
+ApplyFn = Callable[[list[dict], list[dict], str], Awaitable[int | set[str] | None]]
 
 # Manager-supplied failure callback signature.
 # Args: cluster (annotated entries), cluster_hash.
@@ -396,9 +508,13 @@ class MemoryRefineEngine:
         cluster_hash: str,
         apply_fn: ApplyFn,
     ) -> bool:
-        """Render cluster → call LLM → parse JSON → hand off to apply_fn.
-        Returns True if the apply call ran (even if it produced 0
-        surviving changes); False on any prep / LLM / parse failure."""
+        """Render cluster, call LLM, parse JSON, and hand off to ``apply_fn``.
+
+        Returns ``True`` when the apply call succeeded (including explicit
+        ``[]`` no-ops stamped by ``apply_fn``); ``False`` on any prep / LLM /
+        parse failure or when non-empty actions all fail apply validation
+        (``applied == 0``), so ``failure_fn`` increments ``refine_attempts``.
+        """
         cluster_text = self._render_cluster(cluster)
         if not cluster_text:
             return False
@@ -428,14 +544,13 @@ class MemoryRefineEngine:
             call_label=f"memory_refine cluster_hash={cluster_hash}",
         )
 
-        raw = (resp.content or "").strip()
-        if raw.startswith("```"):
-            raw = raw.replace("```json", "").replace("```", "").strip()
+        content = resp.content
+        raw = (content if isinstance(content, str) else str(content or "")).strip()
         if not raw:
             logger.warning(f"[Refine] LLM 返回空 (cluster_hash={cluster_hash})")
             return False
         try:
-            actions = json.loads(raw)
+            actions = parse_refine_json(raw)
         except json.JSONDecodeError as e:
             raw_digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
             logger.warning(
@@ -450,7 +565,20 @@ class MemoryRefineEngine:
             return False
 
         # Manager owns lock / apply / stamp / save.
-        await apply_fn(cluster, actions, cluster_hash)
+        applied = await apply_fn(cluster, actions, cluster_hash)
+        if actions and applied == 0:
+            # Non-empty actions where apply rejected every single one mean
+            # semantic garbage (or stale/protected targets). apply_fn deliberately
+            # refrains from stamping so the cluster is not skipped for 30 days;
+            # returning False here bumps refine_attempts via failure_fn and stops
+            # an infinite 30-min thinking-LLM retry storm (mirrors scoped_refine).
+            # Explicit `applied == 0` stays backwards-compatible with legacy test
+            # stubs returning None, while `actions == []` (valid no-op) returns True.
+            logger.warning(
+                f"[Refine] LLM 输出 {len(actions)} 条 action 全部无效 "
+                f"(cluster_hash={cluster_hash})，按失败计入 refine_attempts"
+            )
+            return False
         return True
 
     @staticmethod

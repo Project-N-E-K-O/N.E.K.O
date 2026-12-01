@@ -111,6 +111,7 @@ except ImportError:
 from memory._embeddings.ranking import cosine_clusters, run_clusters_off_loop
 from memory._reflection.schema import normalize_reflection, refine_reflection_id
 from memory.introspection import is_permanently_suppressed
+from memory.refine import parse_refine_json
 from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
 from memory.temporal import explicit_event_window, to_naive_local
 from utils.language_utils import language_context
@@ -622,19 +623,20 @@ class ScopedLiteRefineEngine:
         finally:
             await llm.aclose()
 
-        raw = (resp.content or "").strip()
-        if raw.startswith("```"):
-            raw = raw.replace("```json", "").replace("```", "").strip()
+        content = resp.content
+        raw = (content if isinstance(content, str) else str(content or "")).strip()
         if not raw:
             logger.warning(
                 f"[ScopedRefine] LLM 返回空 (cluster_hash={cluster_hash})"
             )
             return False
         try:
-            actions = json.loads(raw)
+            actions = parse_refine_json(raw)
         except json.JSONDecodeError as e:
+            raw_digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
             logger.warning(
-                f"[ScopedRefine] LLM JSON 解析失败 (cluster_hash={cluster_hash}): {e}"
+                f"[ScopedRefine] LLM JSON 解析失败 (cluster_hash={cluster_hash}): "
+                f"{type(e).__name__}; len={len(raw)}; sha1={raw_digest}"
             )
             return False
         if not isinstance(actions, list):
