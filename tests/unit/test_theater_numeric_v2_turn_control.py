@@ -233,3 +233,65 @@ async def test_program_checkpoint_offer_restores_and_exact_acceptance_needs_no_m
         turn=TurnRequestV2("accept", 2, accept, "suggestion"), ensure_current_binding=lambda _: _binding())
     assert accepted.stored.session.current_node_id == "work"
     assert accepted.diagnostics["evaluator_skip_reason"] == "program_progress_acceptance"
+
+
+def test_player_authority_crop_removes_only_the_cited_passage():
+    rule = wf._PLAYER_AUTHORITY_RULE
+    candidate = {"performance": "（你双手捧起剑匣，走向门口）路上小心。（她点点头）",
+                 "scene_narration": "风雪更紧了。", "suggested_inputs": ["走吧"], "fact_candidates": [{"key": "k"}],
+                 "transition_offered": True, "_published_transition_offer": "出发？"}
+    findings = [{"rule": rule, "quote": "你双手捧起剑匣，走向门口"}]
+    cropped = wf._cited_player_authority_crop(candidate, findings, rules={rule}, dialogue_policy="required")
+    assert cropped["performance"] == "路上小心。（她点点头）"
+    assert cropped["scene_narration"] == "风雪更紧了。"
+    assert cropped["suggested_inputs"] == [] and cropped["fact_candidates"] == []
+    assert cropped["transition_offered"] is False and "_published_transition_offer" not in cropped
+
+
+@pytest.mark.parametrize("findings", [
+    [{"rule": "other", "quote": "路上小心"}],
+    [{"rule": "PA", "quote": "不存在"}],
+    [{"rule": "PA", "quote": "小心"}],
+])
+def test_player_authority_crop_refuses_unsafe_or_ambiguous_findings(findings):
+    candidate = {"performance": "小心。（你转身离开）路上小心。"}
+    for row in findings:
+        if row["rule"] == "PA":
+            row["rule"] = wf._PLAYER_AUTHORITY_RULE
+    assert wf._cited_player_authority_crop(candidate, findings, rules={wf._PLAYER_AUTHORITY_RULE},
+                                           dialogue_policy="required") is None
+
+
+def test_player_authority_crop_keeps_dialogue_policy():
+    rule = wf._PLAYER_AUTHORITY_RULE
+    candidate = {"performance": "你决定出发。"}
+    assert wf._cited_player_authority_crop(candidate, [{"rule": rule, "quote": "你决定出发。"}], rules={rule},
+                                           dialogue_policy="required") is None
+
+
+def test_crop_handles_two_rules_citing_overlapping_passages():
+    pa, other = wf._PLAYER_AUTHORITY_RULE, "未授权换幕"
+    candidate = {"performance": "好。（她点头）出了门你先骑，我们已经上路了。"}
+    findings = [{"rule": other, "quote": "出了门你先骑，我们已经上路了。"}, {"rule": pa, "quote": "你先骑"}]
+    cropped = wf._cited_player_authority_crop(candidate, findings, rules={pa, other}, dialogue_policy="required")
+    assert cropped["performance"] == "好。（她点头）"
+
+
+def test_crop_refuses_when_a_remaining_problem_has_no_citation():
+    pa = wf._PLAYER_AUTHORITY_RULE
+    candidate = {"performance": "好。（你转身离开）"}
+    assert wf._cited_player_authority_crop(candidate, [{"rule": pa, "quote": "你转身离开"}],
+        rules={pa, "无引文的问题"}, dialogue_policy="required") is None
+
+
+def test_unclosed_micro_action_is_closed_before_the_next_one():
+    from services.theater.numeric_v2_actor_output import _parse_mixed_performance
+    text = "(听到门内的话。(对着门扉，低声自语) 成了。(转身靠着院墙) 任务完成了。"
+    fixed = _parse_mixed_performance(text, require_narration=False)
+    assert fixed == "(听到门内的话。)(对着门扉，低声自语) 成了。(转身靠着院墙) 任务完成了。"
+
+
+def test_stray_closer_still_rejects_the_draft():
+    from services.theater.numeric_v2_actor_output import NumericV2ActorOutputError, _parse_mixed_performance
+    with pytest.raises(NumericV2ActorOutputError):
+        _parse_mixed_performance("好的）再见", require_narration=False)

@@ -11,9 +11,10 @@ class NumericV2ModelCallLimitError(RuntimeError):
     """No further model call belongs to this turn's allowance."""
 
 
-# evaluator + actor + contract, then one rewrite with its own contract check (+ one evidence lookup).
-# With 4 the rewrite could never be checked and every flagged draft fell back to the safe pause.
-MODEL_CALLS_PER_TURN = 6
+# evaluator + actor + contract, then one rewrite with its own contract check, one audit of a
+# cropped draft (+ one evidence lookup). With 4 the rewrite could never be checked and every
+# flagged draft fell back to the safe pause.
+MODEL_CALLS_PER_TURN = 7
 
 
 @dataclass
