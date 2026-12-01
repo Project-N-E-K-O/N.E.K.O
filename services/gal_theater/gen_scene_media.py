@@ -446,7 +446,7 @@ class SceneMediaMixin(object):
         return (img2, sc2, p2) if IQ.better(sc2, sc) is sc2 else (img, sc, prompt)
 
     @staticmethod
-    def _compact(img):
+    def _compact_image(img):
         """-> (bytes, ext). Backgrounds / CGs are stored as JPEG: about 1/8 the size, so the opening no longer waits on images."""
         try:
             import io
@@ -468,7 +468,7 @@ class SceneMediaMixin(object):
         # M22：文本模型写的提示词只取核心（地点 / 道具 / 光线），画风和禁止项统一由这里给
         prompt, mk = IQ.build_bg_prompt(card['bg']['prompt'], card['bg'].get('summary') or card.get('title') or '')
         img, sc, prompt = self._gen_checked(cfg, prompt)
-        img, ext = self._compact(img)
+        img, ext = self._compact_image(img)
         os.makedirs(GEN_DIR, exist_ok=True)
         name = 'bg_%s_%s.%s' % (key, uuid.uuid4().hex[:6], ext)   # 每次新文件名：重生成后浏览器不会用旧缓存
         with open(os.path.join(GEN_DIR, name), 'wb') as f:
@@ -681,7 +681,7 @@ class SceneCGMixin(object):
             cfg = self._image_config()
             # 差分用的是原图的分辨率；原图是 IMAGE_SIZE 出的，这里同样用 IMAGE_SIZE，构图才对得上
             img = IQ.image_edit_call(cfg, prompt, path, IMAGE_SIZE)
-            img, ext = self._compact(img)
+            img, ext = self._compact_image(img)
             os.makedirs(GEN_DIR, exist_ok=True)
             name = '%s_%s.%s' % (job['key'], uuid.uuid4().hex[:6], ext)
             with open(os.path.join(GEN_DIR, name), 'wb') as f:
@@ -745,7 +745,7 @@ class SceneCGMixin(object):
         job['result']['prompt'] = prompt
         job['result']['quality'] = sc
         job['result']['ref'] = os.path.basename(ref) if ref else None
-        img, ext = self._compact(img)
+        img, ext = self._compact_image(img)
         os.makedirs(GEN_DIR, exist_ok=True)
         name = '%s_%s.%s' % (job['key'], uuid.uuid4().hex[:6], ext)
         with open(os.path.join(GEN_DIR, name), 'wb') as f:

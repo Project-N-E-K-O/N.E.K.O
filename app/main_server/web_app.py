@@ -254,9 +254,39 @@ class AvatarToolStaticFiles(CustomStaticFiles):
         return response
 
 
-# 小剧场 GAL 幕布：生成服务接口 + 生成的背景 / 插图目录（媒体目录挂在 /static/vn/assets/ 下，必须先于 /static 挂载）。
-from main_routers.gal_theater_router import register_gal_theater  # noqa: E402
-register_gal_theater(app)
+# GAL curtain: generation-service routes and generated-media mounts. The media dirs
+# live under /static/vn/assets/, so this must run before the /static mount.
+# Main process only; a failure only disables the curtain, never the server.
+if _IS_MAIN_PROCESS:
+    async def _gal_theater_say(text: str):
+        """Let the character voice a line through the proactive-message path plugins use."""
+        import time as _time
+
+        from app.main_server.character_runtime import (
+            _get_session_manager, _handle_agent_event, _select_fallback_session_manager,
+        )
+        name, mgr = _select_fallback_session_manager()
+        if mgr is None:
+            # More than one window is connected: use the current character.
+            characters = await asyncio.to_thread(_config_manager.load_characters)
+            name = (characters or {}).get('当前猫娘')
+            mgr = _get_session_manager(name) if name else None
+        if mgr is None:
+            return None
+        await _handle_agent_event({
+            'event_type': 'proactive_message', 'lanlan_name': name, 'text': text, 'summary': text, 'detail': text,
+            'channel': 'plugin:gal_theater', 'task_id': '', 'success': True, 'status': 'completed',
+            'delivery_mode': 'proactive', 'source_kind': 'plugin', 'source_name': 'gal_theater',
+            'timestamp': _time.time(), 'metadata': {}, 'parts': [{'type': 'text', 'text': text}],
+            'visibility': [], 'ai_behavior': 'respond', 'priority': 2, 'coalesce_key': 'gal_theater_her',
+        })
+        return name
+
+    try:
+        from main_routers.gal_theater_router import register_gal_theater  # noqa: E402
+        register_gal_theater(app, say=_gal_theater_say)
+    except Exception as _gal_exc:  # noqa: BLE001
+        logger.warning("GAL curtain disabled: %s", _gal_exc)
 # Determine the static directory with _get_app_root.
 static_dir = os.path.join(_get_app_root(), "static")
 

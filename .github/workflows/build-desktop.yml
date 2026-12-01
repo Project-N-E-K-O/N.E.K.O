@@ -456,6 +456,8 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=config/surveys=config/surveys"
           # 主题工坊内置预设（JSON + 预览图）同理是纯数据，--include-package=theme_studio 不带。
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=theme_studio/presets=theme_studio/presets"
+          # GAL curtain generation service: seed data (action library / presets) is plain data.
+          NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=services/gal_theater/data_seed=services/gal_theater/data_seed"
 
           # Data directories
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=assets=assets"
@@ -630,6 +632,7 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=config/surveys=config/surveys
           rem 主题工坊内置预设（JSON + 预览图）同理是纯数据，--include-package=theme_studio 不带
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=theme_studio/presets=theme_studio/presets
+          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=services/gal_theater/data_seed=services/gal_theater/data_seed
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=assets=assets
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=templates=templates
           rem Agent kit staged by prepare_nuitka_plugins.py prepare; the frozen

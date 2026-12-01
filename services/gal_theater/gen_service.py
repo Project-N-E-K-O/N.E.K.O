@@ -38,7 +38,35 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# The service modules import each other as top-level names (gen_story, gal_paths ...).
+# In a packaged build they live in the compiled ``services.gal_theater`` package, so
+# alias those names before the sibling imports below; from source the directory is
+# simply put on sys.path.
+if '__compiled__' in globals() or getattr(sys, 'frozen', False):
+    import importlib.abc as _iabc
+    import importlib.util as _iutil
+
+    _SIBLINGS = frozenset(('gal_paths', 'gen_image_quality', 'gen_memory', 'gen_story', 'gen_saved',
+                           'gen_progress', 'gen_scene_media', 'gen_expr_binding', 'gen_story_assets',
+                           'gen_talk', 'gen_sources', 'gen_her_works', 'gen_cast', 'action_match',
+                           'capture_fullbody'))
+
+    class _SiblingAlias(_iabc.MetaPathFinder, _iabc.Loader):
+        """Resolve a bare sibling name to the compiled services.gal_theater module."""
+
+        def find_spec(self, name, path=None, target=None):
+            return _iutil.spec_from_loader(name, self) if name in _SIBLINGS else None
+
+        def create_module(self, spec):
+            import importlib
+            return importlib.import_module('services.gal_theater.' + spec.name)
+
+        def exec_module(self, module):
+            pass
+
+    sys.meta_path.insert(0, _SiblingAlias())
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gen_story import StoryGenMixin  # noqa: E402  M5 剧情图生成
 try:  # M16 口型：在启动时导入（运行中会切到隔离存储根，之后再 import 可能失败）
     from pypinyin import pinyin as _py, Style as _Style  # noqa: E402
@@ -56,8 +84,8 @@ from gen_her_works import HerWorksMixin  # noqa: E402  M54 她自己写的剧本
 from gen_cast import CastMixin  # noqa: E402  M25 角色卡（主程序数据 + 三视图）  # noqa: E402  M10 场景背景图 + BGM
 
 BIND_HOST = '127.0.0.1'
-DEFAULT_PORT = 3210
-DEFAULT_UPSTREAM = 'http://127.0.0.1:48911'
+DEFAULT_PORT = 0   # 0 = let the OS pick a free port (written to --port-file)
+DEFAULT_UPSTREAM = os.environ.get('NEKO_GAL_UPSTREAM') or 'http://127.0.0.1:48911'
 DEFAULT_MAX_CALLS = 20
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MAX_INPUT_TOKENS = 24000
@@ -1691,12 +1719,33 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
 
 # ---------------------------------------------------------------- HTTP
 
+# Only the main process that spawned this service knows the token (passed via
+# NEKO_GAL_HOST_TOKEN); every request must carry it. Without it any web page could
+# drive the service through simple cross-origin requests to 127.0.0.1.
+SERVICE_TOKEN = os.environ.get('NEKO_GAL_HOST_TOKEN', '')
+TOKEN_HEADER = 'X-Gal-Service-Token'
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'NekoGenService/1'
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, fmt, *args):
         pass
+
+    def _authorized(self):
+        import hmac
+        if not SERVICE_TOKEN or not hmac.compare_digest(self.headers.get(TOKEN_HEADER, ''), SERVICE_TOKEN):
+            self._json(403, {'ok': False, 'reason': 'forbidden'})
+            return False
+        return True
+
+    def _json_post(self):
+        ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+        if ctype != 'application/json':
+            self._json(415, {'ok': False, 'reason': 'json_required'})
+            return False
+        return True
 
     @property
     def svc(self):
@@ -1737,6 +1786,8 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self._authorized():
+            return
         path = self.path.split('?', 1)[0]
         if path == API_PREFIX + '/health':
             self._json(200, self.svc.health())
@@ -1815,7 +1866,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {'ok': False, 'reason': 'gen_route_not_allowed'})
 
     def do_POST(self):
+        if not self._authorized():
+            return
         path = self.path.split('?', 1)[0]
+        if path != API_PREFIX + '/upload' and not self._json_post():
+            return
         if path == API_PREFIX + '/jobs':
             self._json(*self.svc.create_job(self._body()))
             return
@@ -1940,6 +1995,7 @@ def build_parser():
     ap.add_argument('--root', default=gal_paths.USER_ROOT,
                     help='用户存储根（只读：记忆与 config）')
     ap.add_argument('--upstream', default=DEFAULT_UPSTREAM)
+    ap.add_argument('--port-file', default='', help='write the bound port here (use with --port 0)')
     ap.add_argument('--allow-model-calls', action='store_true',
                     help='允许真实调用模型（缺省一律拒绝）')
     ap.add_argument('--max-output-tokens', type=int,
@@ -1999,6 +2055,10 @@ def main(argv=None):
     server = GenServer((BIND_HOST, args.port), service,
                        log_sink=None if args.quiet else (lambda l: None))
     host, port = server.server_address[:2]
+    if args.port_file:
+        # Port 0 asks the OS for a free port; the parent reads it from here.
+        with open(args.port_file, 'w', encoding='utf-8') as f:
+            f.write(str(port))
     mode = ('fake-model' if args.fake_model else
             ('allowed' if args.allow_model_calls else 'blocked'))
     print('gen_service 监听 http://%s:%d  model_calls=%s  max_calls=%d'

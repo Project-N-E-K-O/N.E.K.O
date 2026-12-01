@@ -35,7 +35,7 @@ CAST_DIR = gal_paths.CAST_IMG
 CAST_URL = '/static/vn/assets/cast/'
 PYENV = gal_paths.PYENV
 CAPTURE = os.path.join(gal_paths.TOOLS, 'capture_fullbody.py')
-UPSTREAM = 'http://127.0.0.1:48911'
+UPSTREAM = gal_paths.UPSTREAM
 # 剧场里一直在用的 Yui（yui-sister）是独立的演示模型，不在主程序角色卡里；保留为内置卡
 BUILTIN = {'yui': {'name': 'Yui', 'model': '/static/yui-sister/yui-sister.model3.json', 'builtin': True}}
 

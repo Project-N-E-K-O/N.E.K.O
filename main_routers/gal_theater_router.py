@@ -1,18 +1,22 @@
 # -*- coding: utf-8 -*-
-"""小剧场 GAL 幕布：主程序内置部分（同源接口、媒体目录、生成服务托管）。
+"""GAL curtain for the built-in theater: generation-service host and media mounts.
 
-主程序的小剧场（Numeric v2：剧本、会话、输入框、记忆归档）是底层，这里一行不改它的判定，只在旁边加：
-  · 媒体  /static/vn/assets/gen|cast/ 生成的背景、插图（实际存在用户数据目录 <存储根>/theater/gal/images，不进程序目录）
-  · 接口  /theater-gen/*              转给生成服务（场景背景 / 插图 / 配乐、素材来源）
-          /theater-bridge/*           转给主程序自己的 /api/theater-numeric/*（同源，令牌由服务端补，不下发给页面）
-  · 页面  GET /gal                    独立 GAL 工作台页面（本 PR 不带页面文件，访问返回 404）
-桌宠页面里的幕布（static/gal/gal-curtain.js）和走位（static/gal/gal-stage.js）通过 /theater-gen/* 取素材。
-生成服务（services/gal_theater/gen_service.py）运行时会改自己进程的存储根环境变量，所以单独一个子进程、只听 127.0.0.1；
-第一次有人访问 /theater-gen/* 时才拉起，主程序退出时一起结束。
+The numeric theater itself (stories, sessions, input, memory archive) is unchanged.
+This module only adds, next to it:
 
-在 web_app.py 里只需要：
-    from main_routers.gal_theater_router import register_gal_theater
-    register_gal_theater(app)        # 必须放在 app.mount('/static', …) 之前：两个媒体目录挂在 /static/vn/assets/ 下面
+* media: ``/static/vn/assets/gen`` and ``/static/vn/assets/cast`` (stored under the
+  user's theater data root, not the program directory);
+* ``/theater-gen/*``: forwarded to the generation service (scene backgrounds,
+  illustrations, music, asset sources);
+* ``/gal-host/say``: lets the generation service ask the character to say a line.
+
+The generation service changes its own storage-root environment at runtime, so it
+runs as a separate child process bound to 127.0.0.1 on an OS-assigned port. It is
+started on the first ``/theater-gen/*`` request, every request to it carries a
+per-run token only this process knows, and it stops when the main process exits.
+In packaged builds the child is the launcher itself with ``--neko-gal-gen-service``.
+
+Register with ``register_gal_theater(app)`` before ``app.mount('/static', ...)``.
 """
 from __future__ import annotations
 
@@ -30,18 +34,18 @@ from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 logger = logging.getLogger(__name__)
 
-GEN_PORT = int(os.environ.get('NEKO_GAL_GEN_PORT') or 3210)
-# 生成服务回调主程序用的口令（每次启动随机；只给子进程，页面拿不到）
-_HOST_TOKEN = os.environ.get('NEKO_GAL_HOST_TOKEN') or __import__('secrets').token_hex(16)
-GEN_BASE = 'http://127.0.0.1:%d' % GEN_PORT
+# Per-run token shared only with the child process: it authenticates both
+# directions (requests to the service, and its /gal-host/say callback).
+_HOST_TOKEN = __import__('secrets').token_hex(16)
+_TOKEN_HEADER = 'X-Gal-Service-Token'
+_gen_port = 0
 _REPO = Path(__file__).resolve().parent.parent
 _SERVICE_DIR = _REPO / 'services' / 'gal_theater'
-_PAGE = _REPO / 'static' / 'gal' / 'index.html'
 
 router = APIRouter(tags=['gal-theater'])
 
@@ -66,9 +70,12 @@ def _user_root() -> str:
 
 
 def _music_synth_env() -> dict:
-    """「为她而唱」插件（music_synth）装了的话，把它的 ACE-Step 环境告诉生成服务（场景配乐用）。
-    插件目录在用户存储根的 .neko-plugin-installations/plugins/music_synth，路径设置在它自己的 data/config.json
-    （compute_root / envs_dir）；没装、没设好就什么也不传，生成服务会把配乐来源标成不可用。"""
+    """Pass the music_synth plugin's ACE-Step environment to the service (scene music).
+
+    The plugin lives under the user storage root in .neko-plugin-installations/plugins/music_synth;
+    its paths come from its own data/config.json (compute_root / envs_dir). When the plugin is
+    missing or not configured nothing is passed and the service marks music as unavailable.
+    """
     root = _user_root()
     if not root:
         return {}
@@ -94,6 +101,26 @@ def _music_synth_env() -> dict:
     return {'NEKO_GAL_ACE_PLUGIN': str(plugin), 'NEKO_GAL_ACE_PY': str(py), 'NEKO_GAL_ACE_ROOT': ace.as_posix()}
 
 
+def _main_port() -> int:
+    try:
+        from config import MAIN_SERVER_PORT
+        return int(MAIN_SERVER_PORT)
+    except Exception:  # noqa: BLE001
+        return 48911
+
+
+def _is_packaged() -> bool:
+    return bool(getattr(sys, 'frozen', False)) or '__compiled__' in globals()
+
+
+def _service_command(port_file: Path) -> list[str]:
+    args = ['--port', '0', '--port-file', str(port_file), '--allow-model-calls', '--quiet']
+    if _is_packaged():
+        # The packaged launcher dispatches this flag to gen_service.main (see launcher.py).
+        return [sys.executable, '--neko-gal-gen-service', *args]
+    return [sys.executable, '-I', str(_SERVICE_DIR / 'gen_service.py'), *args]
+
+
 def _dirs():
     root = _data_root()
     d = {'root': root, 'home': root / 'home', 'work': root / 'workspace',
@@ -103,13 +130,13 @@ def _dirs():
     seed = _SERVICE_DIR / 'data_seed'
     for sub in ('actions', 'presets'):
         if (seed / sub).is_dir() and not (d['home'] / sub).is_dir():
-            shutil.copytree(seed / sub, d['home'] / sub)
+            shutil.copytree(seed / sub, d['home'] / sub, dirs_exist_ok=True)
     # 内置角色卡（Yui）随程序带，第一次拷进用户的角色卡目录
     builtin = _REPO / 'static' / 'vn' / 'cast_builtin'
     if builtin.is_dir():
         for c in builtin.iterdir():
             if c.is_dir() and not (d['cast'] / c.name).exists():
-                shutil.copytree(c, d['cast'] / c.name)
+                shutil.copytree(c, d['cast'] / c.name, dirs_exist_ok=True)
     return d
 
 
@@ -139,20 +166,23 @@ def _stop_service():
 
 
 def ensure_service():
-    """生成服务没在跑就拉起来；端口已有人（例如开发时手动起的）就直接用。"""
-    global _proc
-    if _port_open(GEN_PORT):
-        return True
+    """Start the generation service if this process has not started it yet."""
+    global _proc, _gen_port
     with _proc_lock:
-        if _proc is not None and _proc.poll() is None:
+        if _proc is not None and _proc.poll() is None and _gen_port:
             return True
-        if not (_SERVICE_DIR / 'gen_service.py').is_file():
+        if not _is_packaged() and not (_SERVICE_DIR / 'gen_service.py').is_file():
             logger.warning('gal theater: services/gal_theater/gen_service.py missing')
             return False
-        d = _dirs()
+        try:
+            d = _dirs()
+        except OSError as e:
+            logger.warning('gal theater: data dirs unavailable: %s', e)
+            return False
         static_vn = _REPO / 'static' / 'vn'
+        port = _main_port()
         env = dict(os.environ)
-        env.pop('NEKO_STORAGE_SELECTED_ROOT', None)   # 生成服务先读用户默认根的模型配置，再自己切到隔离根
+        env.pop('NEKO_STORAGE_SELECTED_ROOT', None)   # the service reads the default root first, then isolates itself
         env.update({
             'NEKO_GAL_HOME': str(d['home']),
             'NEKO_GAL_APP': str(_REPO),
@@ -162,25 +192,39 @@ def ensure_service():
             'NEKO_GAL_TEMPLATES': str(static_vn / 'scripts' / 'templates.json'),
             'NEKO_GAL_NEKO_SRC': str(_REPO),
             'NEKO_GAL_USER_ROOT': _user_root(),
-            'NEKO_GAL_PAGE': 'http://127.0.0.1:%s/gal' % (os.environ.get('MAIN_SERVER_PORT') or '48911'),
+            'NEKO_GAL_PAGE': 'http://127.0.0.1:%d/' % port,
             'PYTHONIOENCODING': 'utf-8',
             'NEKO_GAL_HOST_TOKEN': _HOST_TOKEN,
-            'NEKO_GAL_UPSTREAM': 'http://127.0.0.1:%s' % (os.environ.get('MAIN_SERVER_PORT') or '48911'),
+            'NEKO_GAL_UPSTREAM': 'http://127.0.0.1:%d' % port,
         })
         env.update(_music_synth_env())
-        log = open(d['root'] / 'gen_service.log', 'ab')
+        port_file = d['root'] / ('gen_service.%d.port' % os.getpid())
+        try:
+            port_file.unlink()
+        except OSError:
+            pass
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-        _proc = subprocess.Popen([sys.executable, '-I', str(_SERVICE_DIR / 'gen_service.py'), '--port', str(GEN_PORT),
-                                  '--allow-model-calls', '--quiet'],
-                                 cwd=str(_SERVICE_DIR), env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
-        logger.info('gal theater: gen service started pid=%s', _proc.pid)
-    for _ in range(60):
-        if _port_open(GEN_PORT):
-            return True
-        if _proc is None or _proc.poll() is not None:
+        try:
+            log = open(d['root'] / 'gen_service.log', 'ab')
+            cwd = _SERVICE_DIR if _SERVICE_DIR.is_dir() else d['root']
+            _proc = subprocess.Popen(_service_command(port_file), cwd=str(cwd), env=env,
+                                     stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+        except OSError as e:
+            logger.warning('gal theater: gen service failed to start: %s', e)
             return False
-        time.sleep(0.25)
-    return _port_open(GEN_PORT)
+        logger.info('gal theater: gen service started pid=%s', _proc.pid)
+        _gen_port = 0
+        for _ in range(80):
+            if _proc.poll() is not None:
+                return False
+            try:
+                _gen_port = int(port_file.read_text(encoding='utf-8').strip() or 0)
+            except (OSError, ValueError):
+                _gen_port = 0
+            if _gen_port and _port_open(_gen_port):
+                return True
+            time.sleep(0.25)
+        return False
 
 
 atexit.register(_stop_service)
@@ -214,15 +258,6 @@ def _relay(resp):
 
 
 # ---------------------------------------------------------------- 页面
-@router.get('/gal')
-async def gal_page():
-    await _run(ensure_service)
-    if not _PAGE.is_file():   # v0.01 只带幕布，不带独立的 GAL 页面
-        return JSONResponse({'ok': False, 'reason': 'gal_page_not_included'}, status_code=404)
-    return FileResponse(str(_PAGE), media_type='text/html; charset=utf-8',
-                        headers={'Cache-Control': 'no-store'})
-
-
 async def _run(fn):
     import asyncio
     return await asyncio.to_thread(fn)
@@ -240,55 +275,25 @@ async def theater_gen(rest: str, request: Request):
         return JSONResponse({'ok': False, 'reason': 'gen_unavailable'}, status_code=503)
     body = await request.body() if request.method == 'POST' else None
     timeout = 200.0 if _LONG.match(path) else (130.0 if path.endswith('/tts') else 30.0)
-    url = GEN_BASE + path + (('?' + request.url.query) if request.url.query else '')
+    url = 'http://127.0.0.1:%d' % _gen_port + path + (('?' + request.url.query) if request.url.query else '')
     try:
-        resp = await _forward(request.method, url, body, {'Content-Type': 'application/json', 'Accept': '*/*'}, timeout)
+        resp = await _forward(request.method, url, body, {'Content-Type': 'application/json', 'Accept': '*/*',
+                                                          _TOKEN_HEADER: _HOST_TOKEN}, timeout)
     except httpx.HTTPError:
         return JSONResponse({'ok': False, 'reason': 'gen_unavailable'}, status_code=503)
-    return _relay(resp)
-
-
-# ---------------------------------------------------------------- 小剧场接口转发（同一个主程序，补上令牌）
-_BRIDGE_GET = re.compile(r'^(stories|session/active|session/[^/]+)$')
-_BRIDGE_POST = {'session/start', 'session/input', 'session/end', 'session/release', 'session/speak-block',
-                'session/archive', 'session/archive/skip'}
-
-
-@router.api_route('/theater-bridge/{rest:path}', methods=['GET', 'POST'])
-async def theater_bridge(rest: str, request: Request):
-    if rest == 'health':
-        return JSONResponse({'ok': True, 'upstream': 'ok', 'app': 'N.E.K.O'})
-    if request.method == 'GET' and not _BRIDGE_GET.match(rest):
-        return JSONResponse({'ok': False, 'reason': 'bridge_route_not_allowed'}, status_code=404)
-    if request.method == 'POST':
-        if rest not in _BRIDGE_POST:
-            return JSONResponse({'ok': False, 'reason': 'bridge_route_not_allowed'}, status_code=404)
-        if not _origin_ok(request):
-            return JSONResponse({'ok': False, 'reason': 'csrf_validation_failed'}, status_code=403)
-    from config import AUTOSTART_CSRF_TOKEN
-    base = str(request.base_url).rstrip('/')
-    url = base + '/api/theater-numeric/' + rest + (('?' + request.url.query) if request.url.query else '')
-    headers = {'Accept': 'application/json', 'Origin': base, 'Referer': base + '/'}
-    if request.method == 'POST':
-        headers['Content-Type'] = 'application/json; charset=utf-8'
-        headers['X-CSRF-Token'] = AUTOSTART_CSRF_TOKEN
-    act = request.headers.get('X-Neko-Theater-Activity')
-    if act:
-        headers['X-Neko-Theater-Activity'] = act
-    timeout = 670.0 if rest == 'session/input' else (190.0 if rest == 'session/start' else 60.0)
-    try:
-        resp = await _forward(request.method, url, await request.body() if request.method == 'POST' else None, headers, timeout)
-    except httpx.HTTPError:
-        return JSONResponse({'ok': False, 'reason': 'runtime_unavailable'}, status_code=503)
     return _relay(resp)
 
 
 # ---------------------------------------------------------------- 她自己说一句（M54：她写的剧本好了 / 想问能不能写）
 @router.post('/gal-host/say')
 async def gal_host_say(request: Request):
-    """只给生成服务用（口令 + 本机）。和插件 push_message(ai_behavior='respond') 走同一条主动消息通道：
-    text 是给她的提示，她用自己的话在聊天里说出来。"""
-    if request.headers.get('X-Gal-Host-Token') != _HOST_TOKEN or (request.client and request.client.host not in ('127.0.0.1', '::1')):
+    """Generation-service callback (token + loopback only): the character voices a hint.
+
+    Goes through the same proactive-message path as plugin push_message(ai_behavior='respond').
+    """
+    import hmac
+    if (not hmac.compare_digest(request.headers.get('X-Gal-Host-Token', ''), _HOST_TOKEN)
+            or (request.client and request.client.host not in ('127.0.0.1', '::1'))):
         return JSONResponse({'ok': False, 'reason': 'forbidden'}, status_code=403)
     try:
         body = await request.json()
@@ -297,27 +302,12 @@ async def gal_host_say(request: Request):
     text = str((body or {}).get('text') or '').strip()[:800]
     if not text:
         return JSONResponse({'ok': False, 'reason': 'text_required'}, status_code=400)
+    if _say_hook is None:
+        return JSONResponse({'ok': False, 'reason': 'no_session'}, status_code=409)
     try:
-        from app.main_server.character_runtime import _handle_agent_event, _select_fallback_session_manager, _get_session_manager
-        name, mgr = _select_fallback_session_manager()
-        if mgr is None:
-            # 不止一个窗口连着：给当前角色（characters.json「当前猫娘」）
-            try:
-                from utils.config_manager import get_config_manager
-                cur = (get_config_manager().load_characters() or {}).get('当前猫娘')
-            except Exception:  # noqa: BLE001
-                cur = None
-            mgr = _get_session_manager(cur) if cur else None
-            name = cur
-        if mgr is None:
+        name = await _say_hook(text)
+        if not name:
             return JSONResponse({'ok': False, 'reason': 'no_session'}, status_code=409)
-        await _handle_agent_event({
-            'event_type': 'proactive_message', 'lanlan_name': name, 'text': text, 'summary': text, 'detail': text,
-            'channel': 'plugin:gal_theater', 'task_id': '', 'success': True, 'status': 'completed',
-            'delivery_mode': 'proactive', 'source_kind': 'plugin', 'source_name': 'gal_theater',
-            'timestamp': time.time(), 'metadata': {}, 'parts': [{'type': 'text', 'text': text}],
-            'visibility': [], 'ai_behavior': 'respond', 'priority': 2, 'coalesce_key': 'gal_theater_her',
-        })
         return JSONResponse({'ok': True, 'lanlan': name})
     except Exception as e:  # noqa: BLE001
         logger.warning('gal theater: say failed: %s', e)
@@ -325,11 +315,25 @@ async def gal_host_say(request: Request):
 
 
 # ---------------------------------------------------------------- 接到主程序
-def register_gal_theater(app):
-    """把 /gal 页面、两个媒体目录、两个转发接口挂到主程序（要在 /static 挂载之前调用）。"""
-    d = _dirs()
-    app.mount('/static/vn/assets/gen', StaticFiles(directory=str(d['gen'])), name='gal_media_gen')
-    app.mount('/static/vn/assets/cast', StaticFiles(directory=str(d['cast'])), name='gal_media_cast')
+# Set by the app layer (web_app.py): async (text) -> character name or None.
+# The router must not import app.* itself (module layering).
+_say_hook = None
+
+
+def register_gal_theater(app, *, say=None):
+    """Mount the media dirs and routes; never raises (the curtain is optional)."""
+    global _say_hook
+    _say_hook = say
+    try:
+        root = _data_root()
+        for sub in (('images', 'gen'), ('images', 'cast')):
+            root.joinpath(*sub).mkdir(parents=True, exist_ok=True)
+        app.mount('/static/vn/assets/gen', StaticFiles(directory=str(root / 'images' / 'gen'), check_dir=False),
+                  name='gal_media_gen')
+        app.mount('/static/vn/assets/cast', StaticFiles(directory=str(root / 'images' / 'cast'), check_dir=False),
+                  name='gal_media_cast')
+    except Exception as e:  # noqa: BLE001
+        logger.warning('gal theater: media dirs unavailable, curtain media disabled: %s', e)
     app.include_router(router)
 
 

@@ -60,7 +60,7 @@ def sniff(data):
 
 
 class SourcesMixin(object):
-    """Mixin for GenService: depends on SceneMediaMixin's _image_config / _compact."""
+    """Mixin for GenService: depends on SceneMediaMixin's _image_config / _compact_image."""
 
     def _sources_prefs(self):
         try:
@@ -151,7 +151,7 @@ class SourcesMixin(object):
         if len(data) > MAX_BYTES[want]:
             return 413, {'ok': False, 'reason': 'too_large', 'max_mb': MAX_BYTES[want] // (1024 * 1024)}
         if want == 'image':
-            data, ext = self._compact(data)   # 背景 / 插图统一转 JPEG，开场不等图
+            data, ext = self._compact_image(data)   # 背景 / 插图统一转 JPEG，开场不等图
         name = 'up_%s_%s.%s' % (kind, hashlib.sha1(data).hexdigest()[:16], ext)
         os.makedirs(GSM.GEN_DIR, exist_ok=True)
         path = os.path.join(GSM.GEN_DIR, name)
