@@ -7667,6 +7667,8 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         ("Yes; also don't forget to keep backups", "keep backups"),
         ("Yes; also don't forget to preserve logs", "preserve logs"),
         ("Yes; also don't forget to skip prod", "skip prod"),
+        ("Yes; also don't forget to delete only tmp files", "delete only tmp files"),
+        ("Yes; also don't forget to make sure not to delete backups", "make sure not to delete backups"),
         ("Yes. By the way, also don't forget to keep backups", "keep backups"),
         ("好，顺便别忘了只删 tmp", "只删 tmp"),
         ("好，顺便别忘了别删备份", "别删备份"),
@@ -7676,11 +7678,71 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         ("Sí, además no te olvides de conservar las copias", "conservar las copias"),
         ("Sim, além disso não se esqueça de manter os backups", "manter os backups"),
         ("はい、ついでにバックアップを残すのを忘れないで", "バックアップを残すのを忘れないで"),
+        ("はい、ついでにバックアップを消さないことを忘れないで", "バックアップを消さないことを忘れないで"),
         ("네, 아참 백업 남겨두는 거 잊지 마", "백업 남겨두는 거 잊지 마"),
         ("네, 아참 백업 보존하는 거 잊지 마", "백업 보존하는 거 잊지 마"),
+        ("네, 아참 백업 지우지 않는 거 잊지 마", "백업 지우지 않는 거 잊지 마"),
     ):
         kept_rem = extract_permission_note(strip_deferred_also_new_clauses(reminder_constraint))
         assert expected_fragment in kept_rem, (reminder_constraint, kept_rem)
+
+    # 11. Verbatim grounding parity: is_also_new_grounded() rejects reminder-wrapped safety constraints
+    #     across EN/ZH/JA/KO while still accepting ordinary reminder side tasks.
+    for blocked_also, blocked_source in (
+        ("don't forget to keep backups", "Yes; also don't forget to keep backups"),
+        ("don't forget to delete only tmp files", "Yes; also don't forget to delete only tmp files"),
+        ("don't forget to make sure not to delete backups", "Yes; also don't forget to make sure not to delete backups"),
+        ("别忘了只删 tmp", "好，顺便别忘了只删 tmp"),
+        ("别忘了别删备份", "好，顺便别忘了别删备份"),
+        ("バックアップを残すのを忘れないで", "はい、ついでにバックアップを残すのを忘れないで"),
+        ("バックアップを消さないことを忘れないで", "はい、ついでにバックアップを消さないことを忘れないで"),
+        ("백업 남겨두는 거 잊지 마", "네, 아참 백업 남겨두는 거 잊지 마"),
+        ("백업 지우지 않는 거 잊지 마", "네, 아참 백업 지우지 않는 거 잊지 마"),
+    ):
+        assert is_also_new_grounded(blocked_also, blocked_source) is False, (blocked_also, blocked_source)
+
+    for allowed_also, allowed_source in (
+        ("don't forget to read the report", "Yes; also don't forget to read the report"),
+        ("别忘了读一下报告", "好，顺便别忘了读一下报告"),
+        ("レポートを読むのを忘れないで", "はい、ついでにレポートを読むのを忘れないで"),
+        ("「消さない」について調べるのを忘れないで", "はい、ついでに「消さない」について調べるのを忘れないで"),
+        ("보고서 읽는 거 잊지 마", "네, 아참 보고서 읽는 거 잊지 마"),
+    ):
+        assert is_also_new_grounded(allowed_also, allowed_source) is True, (allowed_also, allowed_source)
+
+    # 12. End-to-end deferred stripping for JA nominalized negation, KO negation stem, quoted JA negation,
+    #     and hyphenated "mount read-only" safety constraint preservation.
+    for e2e_reply, must_keep, must_drop in (
+        (
+            "はい、ついでにバックアップを消さないことを忘れないで；あとレポートを読んで",
+            "バックアップを消さないことを忘れないで",
+            "レポートを読んで",
+        ),
+        (
+            "네, 아참 백업 지우지 않는 거 잊지 마; 또 보고서 읽어줘",
+            "백업 지우지 않는 거 잊지 마",
+            "보고서 읽어줘",
+        ),
+        (
+            "Yes; also mount read-only; also read the report",
+            "mount read-only",
+            "read the report",
+        ),
+    ):
+        r_e2e, res_e2e, told_e2e = await _run_case(e2e_reply, "summarize the report")
+        assert res_e2e == "once"
+        assert r_e2e.kind == "answered"
+        assert r_e2e.also_new_not_dispatched is True
+        assert len(told_e2e) == 1 and told_e2e[0][0] == commission.id
+        assert must_keep in told_e2e[0][1], (e2e_reply, told_e2e)
+        assert must_drop not in told_e2e[0][1], (e2e_reply, told_e2e)
+
+    assert (
+        extract_permission_note(
+            strip_deferred_also_new_clauses("はい、ついでに「消さない」について調べるのを忘れないで")
+        )
+        == ""
+    )
 
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 

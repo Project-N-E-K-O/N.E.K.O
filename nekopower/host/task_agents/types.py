@@ -3874,10 +3874,10 @@ def _validate_also_new_span(
         if _has_retraction_prefix(check_part):
             return None
         if _has_negation_or_limit_prefix(check_part):
-            if not (clause_has_additive and _is_reminder_allow_prefix(check_part)):
+            if not (clause_has_additive and _is_unconstrained_reminder_allow_prefix(check_part)):
                 return None
         if _has_sov_negation_or_hesitation_suffix(check_part):
-            if not (clause_has_additive and _is_sov_reminder_allow_suffix(check_part)):
+            if not (clause_has_additive and _is_unconstrained_sov_reminder_allow_suffix(check_part)):
                 return None
 
     return stripped_any_bridge, has_additive_bridge
@@ -4255,10 +4255,10 @@ def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
         if _has_retraction_prefix(sub_check):
             return True
         if _has_negation_or_limit_prefix(sub_check):
-            if not (sub_has_additive and _is_reminder_allow_prefix(sub_check)):
+            if not (sub_has_additive and _is_unconstrained_reminder_allow_prefix(sub_check)):
                 return True
         if _has_sov_negation_or_hesitation_suffix(sub_check):
-            if not (sub_has_additive and _is_sov_reminder_allow_suffix(sub_check)):
+            if not (sub_has_additive and _is_unconstrained_sov_reminder_allow_suffix(sub_check)):
                 return True
         if sep in adversative_set and _has_adversative_retention_clause(sub_check):
             return True
@@ -4629,10 +4629,10 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         if _starts_with_blockquote_marker(unbridged) or _starts_with_blockquote_marker(check_body):
             continue
         if _has_negation_or_limit_prefix(check_body):
-            if not (had_additive and _is_reminder_allow_prefix(check_body)):
+            if not (had_additive and _is_unconstrained_reminder_allow_prefix(check_body)):
                 continue
         if _has_sov_negation_or_hesitation_suffix(check_body):
-            if not (had_additive and _is_sov_reminder_allow_suffix(check_body)):
+            if not (had_additive and _is_unconstrained_sov_reminder_allow_suffix(check_body)):
                 continue
         if _has_stop_or_cancel_clause(check_body):
             continue
@@ -4875,6 +4875,25 @@ def _strip_sov_reminder_allow_suffix(clause: str) -> str:
     return cleaned
 
 
+_JA_NOMINALIZER_SUFFIXES: tuple[str, ...] = (
+    "\u3053\u3068\u3092",
+    "\u3053\u3068\u306f",
+    "\u3053\u3068\u3082",
+    "\u3088\u3046\u306b",
+    "\u306e\u3092",
+    "\u306e\u306f",
+    "\u306e\u3082",
+    "\u3053\u3068",
+    "\u306e",
+)
+_KO_EMBEDDED_NEGATION_STEMS: tuple[str, ...] = (
+    "\uc9c0 \uc54a",
+    "\uc9c0\uc54a",
+    "\uc9c0 \ub9d0",
+    "\uc9c0\ub9d0",
+)
+
+
 def _has_reminder_body_constraint(candidate: str) -> bool:
     """Return whether a reminder-prefixed ``candidate`` still carries a protected constraint after stripping the reminder."""
     rem = _strip_leading_reminder_allow_prefix(candidate).strip(_PERMISSION_EDGE_PUNCT)
@@ -4896,13 +4915,15 @@ def _has_reminder_body_constraint(candidate: str) -> bool:
             or _has_conditional_suffix(item)
             or _has_sov_negation_or_hesitation_suffix(item)
             or _has_adversative_retention_clause(item)
+            or _has_sov_restrictive_particle(item)
+            or _has_embedded_negation_or_limit(item)
         ):
             return True
     return False
 
 
 def _has_sov_reminder_prefix_constraint(candidate: str) -> bool:
-    """Return whether an SOV-reminder-suffixed ``candidate`` contains an unquoted CJK/Hangul retention verb."""
+    """Return whether an SOV-reminder-suffixed ``candidate`` carries an unquoted retention, limit, or negation constraint."""
     prefix = _strip_sov_reminder_allow_suffix(candidate)
     if not prefix:
         return True
@@ -4910,7 +4931,32 @@ def _has_sov_reminder_prefix_constraint(candidate: str) -> bool:
     if not unquoted.strip():
         return False
     folded = unquoted.casefold()
-    return any(verb in folded for verb in _permission_cjk_retention_verbs())
+    if any(verb in folded for verb in _permission_cjk_retention_verbs()):
+        return True
+    if _has_sov_restrictive_particle(prefix) or _has_embedded_negation_or_limit(prefix):
+        return True
+    if any(marker in folded for marker in _KO_EMBEDDED_NEGATION_STEMS):
+        return True
+    trimmed = unquoted.strip(_PERMISSION_EDGE_PUNCT)
+    if _has_sov_negation_or_hesitation_suffix(trimmed):
+        return True
+    for nom in _JA_NOMINALIZER_SUFFIXES:
+        if trimmed.endswith(nom):
+            stem = trimmed[: -len(nom)].strip(_PERMISSION_EDGE_PUNCT)
+            if stem and _has_sov_negation_or_hesitation_suffix(stem):
+                return True
+            break
+    return False
+
+
+def _is_unconstrained_reminder_allow_prefix(clause: str) -> bool:
+    """Return whether ``clause`` is an explicit reminder prefix whose body carries no safety constraint."""
+    return _is_reminder_allow_prefix(clause) and not _has_reminder_body_constraint(clause)
+
+
+def _is_unconstrained_sov_reminder_allow_suffix(clause: str) -> bool:
+    """Return whether ``clause`` is an explicit SOV reminder suffix whose prefix carries no safety constraint."""
+    return _is_sov_reminder_allow_suffix(clause) and not _has_sov_reminder_prefix_constraint(clause)
 
 
 def _is_protected_permission_constraint(body: str) -> bool:
@@ -4931,10 +4977,10 @@ def _is_protected_permission_constraint(body: str) -> bool:
         if not _strip_denial_words(candidate):
             return True
         if _has_negation_or_limit_prefix(candidate):
-            if not _is_reminder_allow_prefix(candidate) or _has_reminder_body_constraint(candidate):
+            if not _is_unconstrained_reminder_allow_prefix(candidate):
                 return True
         if _has_sov_negation_or_hesitation_suffix(candidate):
-            if not _is_sov_reminder_allow_suffix(candidate) or _has_sov_reminder_prefix_constraint(candidate):
+            if not _is_unconstrained_sov_reminder_allow_suffix(candidate):
                 return True
         if (
             _has_retraction_prefix(candidate)
