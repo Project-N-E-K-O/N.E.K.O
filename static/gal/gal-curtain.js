@@ -53,7 +53,8 @@
       // 演出期间：她旁边的浮动按钮、锁、返回按钮都收起来，点不到（她本人照样能拖、能点）
       'body.neko-gal-curtain-on [id$="-floating-buttons"],body.neko-gal-curtain-on [id$="-lock-icon"],',
       'body.neko-gal-curtain-on [id$="-return-button-container"],body.neko-gal-curtain-on #agent-task-hud,',
-      'body.neko-gal-curtain-on #status-toast{display:none!important;visibility:hidden!important;pointer-events:none!important;}',
+      'body.neko-gal-curtain-on #status-toast{display:none!important;visibility:hidden!important;pointer-events:none!important;clip-path:inset(50%)!important;}',
+      // 主程序请她回来后会给浮动按钮写内联 display/visibility/opacity !important（内联优先于样式表），只有 clip-path 它不写，靠它把按钮剪没
       // 整幅插图时她退到幕后（插图本身画的就是她），特写时她留着
       'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}'
     ].join('');
@@ -330,7 +331,12 @@
     });
   }
 
-  function applyScene(text) {
+  // 一幕（剧本的 chapter）只定一次背景：同一幕里每段旁白都去要图，会把兵器房换成书房、又换回来
+  function applyScene(text, chapter) {
+    if (chapter) {
+      if (chapter === S.chapter) return;
+      S.chapter = chapter;
+    }
     var sc = readScene(text);
     var desc = describe(sc);
     // 认不出地名（镖局、古宅、飞船……）：直接用这段场景文字本身去要图，不让幕布空着
@@ -434,7 +440,7 @@
   function start() {
     if (S.active || !enabled()) return;
     ensure();
-    S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = ''; S.quiet = CG_QUIET_LINES - 2;
+    S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
     stageEv('begin');
@@ -448,7 +454,7 @@
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
     if (audio) fade(audio, 0, 900, function () { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { } });
-    S.bgm = ''; S.sceneKey = '';
+    S.bgm = ''; S.sceneKey = ''; S.chapter = '';
     stageEv('end');
     log('stop', reason || '');
   }
@@ -492,13 +498,15 @@
         S.storyId = d.storyId || S.storyId;
         S.scene = d.scene || S.scene;
         start();
-        if (d.scene && d.scene.summary) applyScene(d.scene.summary);
+        if (d.scene && d.scene.summary) applyScene(d.scene.summary, d.scene.chapter);
         if (d.scene && d.scene.terminal) hideCg();
       } else if (d.kind === 'performance') {
         start();
         // 换场：这一段的场景旁白（没有就用节点梗概）决定背景
         var narr = (d.groups || []).filter(function (g) { return g.type === 'narration'; }).map(function (g) { return g.text; }).join('。');
-        applyScene(narr || (d.scene && d.scene.summary) || '');
+        // 有幕名时按幕换景，背景用这一幕的梗概（比单段旁白完整）；没有幕名才看旁白
+        if (d.scene && d.scene.chapter) applyScene(d.scene.summary || narr || '', d.scene.chapter);
+        else applyScene(narr || (d.scene && d.scene.summary) || '');
       } else if (d.kind === 'line') {
         if (!S.active) return;
         S.lines.push({ type: d.type, text: d.text });

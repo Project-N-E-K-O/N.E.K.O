@@ -31,6 +31,22 @@
   var SHOT = 'FS';
   function emotionOf(text) { return safe(function () { return D().inferEmotion(text); }, null) || 'neutral'; }
 
+  // 她在「请她离开」状态（主程序闲置久了会自动进入）：开演前先请她回来——走主程序自己的「回来」按钮，
+  // 和用户亲手点一样（会话状态、工具栏、锁都由主程序自己恢复）。否则整场只有背景，看不到她。
+  function summon() {
+    var m = global.live2dManager;
+    if (!m || !m._goodbyeClicked) return Promise.resolve(false);
+    var btn = document.getElementById('live2d-btn-return');
+    if (btn) { try { btn.click(); } catch (e) { } }
+    return new Promise(function (res) {
+      var n = 0;
+      (function wait() {
+        if (!m._goodbyeClicked || ++n > 30) { res(true); return; }
+        setTimeout(wait, 100);
+      })();
+    });
+  }
+
   var beginP = null;
   function begin() {
     if (S.began) return beginP || Promise.resolve(true);
@@ -38,7 +54,7 @@
     S.visible = false;
     // 开演前她先不在画面上：第一句话时按氛围挑一种方式出场。
     // 先把她藏好、再放行台词——否则台词先到、她刚出场又被这里藏回去（以前她会整场看不见）
-    beginP = Promise.resolve(safe(function () { return M().begin(); }, false)).then(function (ok) {
+    beginP = summon().then(function () { return safe(function () { return M().begin(); }, false); }).then(function (ok) {
       return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () { return ok; });
     });
     return beginP;
