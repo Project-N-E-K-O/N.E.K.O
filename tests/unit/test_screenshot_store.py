@@ -251,6 +251,7 @@ async def test_router_offloads_setting_reads_to_worker_thread(tmp_path: Path, mo
     manager = _ConfigManager(tmp_path / "live2d")
 
     monkeypatch.setattr(screenshot_router.asyncio, "to_thread", _recording_to_thread)
+    monkeypatch.setattr(screenshot_router, "_is_remote_backend_deployment", lambda: False)
     monkeypatch.setattr(screenshot_router, "_is_loopback_request", lambda _req: True)
     monkeypatch.setattr(screenshot_router, "_is_same_origin_browser", lambda _req: True)
     monkeypatch.setattr(screenshot_router, "is_local_save_enabled", lambda: enabled_state["value"])
@@ -292,9 +293,48 @@ async def test_router_available_skips_setting_read_when_unavailable(monkeypatch)
     def _unexpected_read() -> bool:
         raise AssertionError("unavailable probe must not read local screenshot settings")
 
+    monkeypatch.setattr(screenshot_router, "_is_remote_backend_deployment", lambda: False)
     monkeypatch.setattr(screenshot_router, "_is_loopback_request", lambda _req: False)
     monkeypatch.setattr(screenshot_router, "_is_same_origin_browser", lambda _req: True)
     monkeypatch.setattr(screenshot_router, "is_local_save_enabled", _unexpected_read)
 
     result = await screenshot_router.screenshot_available(object())
     assert result == {"available": False, "enabled": False}
+
+
+@pytest.mark.asyncio
+async def test_router_rejects_declared_remote_backend_deployment(monkeypatch) -> None:
+    from main_routers import screenshot_router
+
+    def _unexpected_io(*_args, **_kwargs):
+        raise AssertionError("declared remote backend must not read or write local screenshots")
+
+    monkeypatch.setattr(screenshot_router, "_is_remote_backend_deployment", lambda: True)
+    monkeypatch.setattr(screenshot_router, "_is_loopback_request", lambda _req: True)
+    monkeypatch.setattr(screenshot_router, "_is_same_origin_browser", lambda _req: True)
+    monkeypatch.setattr(screenshot_router, "is_local_save_enabled", _unexpected_io)
+    monkeypatch.setattr(screenshot_router, "set_local_save_enabled", _unexpected_io)
+    monkeypatch.setattr(screenshot_router, "save_data_url_image", _unexpected_io)
+
+    fake_request = object()
+
+    avail = await screenshot_router.screenshot_available(fake_request)
+    assert avail == {"available": False, "enabled": False}
+
+    get_resp = await screenshot_router.get_screenshot_settings(fake_request)
+    assert get_resp.status_code == 403
+    assert json.loads(get_resp.body) == {"success": False, "error": "local_access_required"}
+
+    post_settings_resp = await screenshot_router.update_screenshot_settings(
+        screenshot_router.ScreenshotSettingsRequest(enabled=True),
+        fake_request,
+    )
+    assert post_settings_resp.status_code == 403
+    assert json.loads(post_settings_resp.body) == {"success": False, "error": "local_access_required"}
+
+    save_resp = await screenshot_router.save_screenshot(
+        screenshot_router.SaveScreenshotRequest(data=_PNG_DATA_URL),
+        fake_request,
+    )
+    assert save_resp.status_code == 403
+    assert json.loads(save_resp.body) == {"success": False, "error": "local_access_required"}

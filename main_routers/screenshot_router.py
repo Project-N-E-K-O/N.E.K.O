@@ -40,6 +40,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from main_logic.activity.system_signals import (
+    is_remote_backend_deployment as _is_remote_backend_deployment,
+)
 from main_routers.local_access import (
     is_direct_loopback_request as _is_loopback_request,
     is_same_origin_browser_request as _is_same_origin_browser,
@@ -74,17 +77,22 @@ class ScreenshotSettingsRequest(BaseModel):
     enabled: bool
 
 
+def _is_local_host_request(request: Request) -> bool:
+    """Require a direct loopback peer on a non-remote backend deployment."""
+    return not _is_remote_backend_deployment() and _is_loopback_request(request)
+
+
 @router.get("/available")
 async def screenshot_available(request: Request):
     """Whether this client can write screenshots to the server's local disk."""
-    available = bool(_is_loopback_request(request) and _is_same_origin_browser(request))
+    available = bool(_is_local_host_request(request) and _is_same_origin_browser(request))
     enabled = await asyncio.to_thread(is_local_save_enabled) if available else False
     return {"available": available, "enabled": enabled}
 
 
 @router.get("/settings")
 async def get_screenshot_settings(request: Request):
-    if not _is_loopback_request(request):
+    if not _is_local_host_request(request):
         return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
     enabled = await asyncio.to_thread(is_local_save_enabled)
     return {"success": True, "enabled": enabled}
@@ -92,7 +100,7 @@ async def get_screenshot_settings(request: Request):
 
 @router.post("/settings")
 async def update_screenshot_settings(payload: ScreenshotSettingsRequest, request: Request):
-    if not _is_loopback_request(request):
+    if not _is_local_host_request(request):
         return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
     if not _is_same_origin_browser(request):
         return JSONResponse({"success": False, "error": "cross_origin_request_rejected"}, status_code=403)
@@ -102,7 +110,7 @@ async def update_screenshot_settings(payload: ScreenshotSettingsRequest, request
 
 @router.post("/save")
 async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
-    if not _is_loopback_request(request):
+    if not _is_local_host_request(request):
         return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
     if not _is_same_origin_browser(request):
         return JSONResponse({"success": False, "error": "cross_origin_request_rejected"}, status_code=403)
