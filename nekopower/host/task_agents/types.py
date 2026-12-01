@@ -4763,7 +4763,10 @@ def _has_sov_restrictive_particle(clause: str) -> bool:
             if idx < 0:
                 break
             end = idx + p_len
-            if idx > 0 and _is_word_char(unquoted[idx - 1]):
+            if idx > 0 and (
+                _is_word_char(unquoted[idx - 1])
+                or (unquoted[idx - 1] == " " and not clause[idx - 1].isspace())
+            ):
                 if not is_hangul or end == u_len or not _is_word_char(unquoted[end]):
                     return True
             pos = idx + 1

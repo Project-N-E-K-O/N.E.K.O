@@ -7544,6 +7544,7 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
 
     # 5. Multiple deferred additive clauses strip in one pass while keeping trailing/interleaved constraints.
     from nekopower.host.task_agents.types import (
+        _has_sov_restrictive_particle,
         extract_permission_note,
         is_also_new_grounded,
         strip_deferred_also_new_clauses,
@@ -7584,10 +7585,31 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
     assert is_also_new_grounded("rm='rm -i'", "Yes; alias rm='rm -i'") is False
     assert extract_permission_note(strip_deferred_also_new_clauses("Yes; alias rm='rm -i'")) == "alias rm='rm -i'"
 
+    # 8. Quoted targets immediately preceding Japanese/Korean restrictive particles ("だけ"/"のみ"/"만")
+    #    are recognized identically to bare targets, while particles inside quotes or after spaces stay ignored.
+    for quoted_restrictive in (
+        "tmpだけ消して",
+        "「tmp」だけ消して",
+        "「tmp」のみ残して",
+        '"tmp"だけ消して',
+        "'tmp'만 삭제해",
+        "`tmp`だけ消して",
+    ):
+        assert _has_sov_restrictive_particle(quoted_restrictive) is True, quoted_restrictive
+    assert _has_sov_restrictive_particle("「tmpだけ消して」") is False
+    assert _has_sov_restrictive_particle("「tmp」 だけ") is False
+    for ja_quoted_reply in (
+        "はい、ついでに「tmp」だけ消して",
+        "はい。ちなみに、あと「tmp」だけ消して",
+    ):
+        kept_ja = extract_permission_note(strip_deferred_also_new_clauses(ja_quoted_reply))
+        assert "「tmp」だけ消して" in kept_ja, (ja_quoted_reply, kept_ja)
+
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 
 
-def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_many_ands():
+def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_many_ands(monkeypatch):
+    from nekopower.host.task_agents import types as task_agent_types
     from nekopower.host.task_agents.types import _split_coordinated_clauses_with_sep
 
     # Longest coordinator wins at the same start offset ("and then" over "and", "y después" over "y").
@@ -7622,9 +7644,19 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
         ("and", "and bar"),
     ]
 
-    # Many-coordinator input (180 "and"s) splits cleanly in a single pass.
+    # Many-coordinator input (180 "and"s) splits cleanly in a single pass with exactly 1 depth scan.
+    depth_calls = 0
+    orig_enclosure_depths = task_agent_types._enclosure_depths
+
+    def spy_enclosure_depths(*args, **kwargs):
+        nonlocal depth_calls
+        depth_calls += 1
+        return orig_enclosure_depths(*args, **kwargs)
+
+    monkeypatch.setattr(task_agent_types, "_enclosure_depths", spy_enclosure_depths)
     cand = "inspect " + " and ".join(f"f{i}.txt" for i in range(180))
     parts = _split_coordinated_clauses_with_sep(cand)
+    assert depth_calls == 1
     assert len(parts) == 180
     assert parts[0] == ("", "inspect f0.txt")
     assert parts[1] == ("and", "f1.txt")
