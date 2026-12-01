@@ -98,8 +98,16 @@ def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
     assert plugin_tests["needs"] == "release"
     assert plugin_tests["permissions"] == {"contents": "read"}
     assert plugin_tests["outputs"]["neko-commit"] == "${{ steps.neko.outputs.commit }}"
-    assert "Sync plugin dependencies" in [s.get("name") for s in plugin_tests["steps"]]
-    assert "Run plugin tests" in [s.get("name") for s in plugin_tests["steps"]]
+    assert plugin_tests["env"]["MARKET_PACKAGE_NAME"] == "${{ needs.release.outputs.package-name }}"
+    plugin_test_step_names = [s.get("name") for s in plugin_tests["steps"]]
+    assert "Sync plugin dependencies" not in plugin_test_step_names
+    download_release = _step(plugin_tests, "Download exact release build output")
+    assert download_release["with"]["artifact-ids"] == "${{ needs.release.outputs.artifact-id }}"
+    assert (
+        plugin_test_step_names.index("Download exact release build output")
+        < plugin_test_step_names.index("Restore release vendor payload")
+        < plugin_test_step_names.index("Run plugin tests")
+    )
     assert jobs["evidence"]["needs"] == ["release", "plugin-tests"]
     assert jobs["evidence"]["env"]["PLUGIN_TESTS_NEKO_COMMIT"] == "${{ needs.plugin-tests.outputs.neko-commit }}"
     assert "PLUGIN_TESTS_NEKO_COMMIT" in evidence_script

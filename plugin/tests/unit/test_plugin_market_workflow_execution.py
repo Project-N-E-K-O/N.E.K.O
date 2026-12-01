@@ -9,6 +9,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import zipfile
@@ -264,8 +266,14 @@ def test_selected_directory_is_validated_before_lint_and_dependency_execution(mo
         assert steps.index("Sync plugin dependencies") < steps.index("Market release check")
         assert "Run plugin tests" not in steps
         test_steps = [step["name"] for step in workflow(mode, "plugin-tests")["steps"]]
+        assert "Sync plugin dependencies" not in test_steps
         assert test_steps.index("Mount plugin into N.E.K.O tree") < test_steps.index("Ruff check")
-        assert test_steps.index("Ruff check") < test_steps.index("Sync plugin dependencies")
+        assert test_steps.index("Ruff check") < test_steps.index("Download exact release build output")
+        assert (
+            test_steps.index("Download exact release build output")
+            < test_steps.index("Restore release vendor payload")
+            < test_steps.index("Run plugin tests")
+        )
 
 
 @pytest.mark.parametrize("mode", ["verify", "release"])
@@ -382,3 +390,142 @@ def test_plugin_owned_invalid_tooling_is_preserved_and_still_blocks_sdk_check(tm
     assert ".vscode/settings.json" in checked.stderr
     assert not (target / "voice_bridge.neko-plugin").exists()
     assert not (target / "market-evidence.json").exists()
+
+
+def _build_release_fixture(workspace: Path, *, vendor_files: dict[str, str] | None = None) -> tuple[dict[str, str], Path, Path]:
+    """Build a release package fixture plus release-build-output/ and mounted plugin/ tree."""
+    env = environment(workspace, "release")
+    neko = workspace / "neko"
+    plugins = neko / "plugin/plugins"
+    plugin_dir = plugins / "voice_bridge"
+    plugin_dir.parent.mkdir(parents=True, exist_ok=True)
+    cli("init", "voice_bridge", "--output", str(plugin_dir), cwd=ROOT, env=env)
+    shutil.rmtree(plugin_dir / ".git", ignore_errors=True)
+    config = plugin_dir / "plugin.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace('version = "0.1.0"', 'version = "0.7.1"'),
+        encoding="utf-8",
+    )
+    if vendor_files:
+        for rel_path, content in vendor_files.items():
+            file_path = plugin_dir / "vendor" / rel_path
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(content, encoding="utf-8")
+
+    target = neko / "plugin/neko_plugin_cli/target"
+    checked = cli(
+        "check",
+        "-r",
+        "voice_bridge",
+        "--skip-tests",
+        "--plugins-root",
+        str(plugins),
+        "-t",
+        str(target),
+        cwd=neko,
+        env=env,
+    )
+    assert "payload_hash_verified=True" in checked.stdout
+
+    release_output = workspace / "release-build-output"
+    release_output.mkdir()
+    package_path = release_output / "voice_bridge.neko-plugin"
+    package_path.write_bytes((target / "voice_bridge.neko-plugin").read_bytes())
+    (release_output / "voice_bridge.market-release-check.txt").write_text(checked.stdout, encoding="utf-8")
+    return {**env, "MARKET_PACKAGE_NAME": "voice_bridge.neko-plugin"}, plugin_dir, release_output
+
+
+def test_plugin_tests_restores_exact_release_vendor_payload_and_replaces_stale_vendor(tmp_path):
+    """Restoring vendor/ from the release archive replaces divergent local vendor files and cleans stray dirs."""
+    with_vendor = tmp_path / "with-vendor"
+    with_vendor.mkdir()
+    env, plugin_dir, _release_output = _build_release_fixture(
+        with_vendor,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.2.3'\n"},
+    )
+    shutil.rmtree(plugin_dir / "vendor")
+    (plugin_dir / "vendor/demo_pkg").mkdir(parents=True)
+    (plugin_dir / "vendor/demo_pkg/__init__.py").write_text("VERSION = '9.9.9'\n", encoding="utf-8")
+    (plugin_dir / "vendor/stale.py").write_text("STALE = True\n", encoding="utf-8")
+
+    result = execute("release", "Restore release vendor payload", with_vendor, env, "plugin-tests")
+    assert result.returncode == 0, result.stderr
+    assert not (plugin_dir / "vendor/stale.py").exists()
+    assert (plugin_dir / "vendor/demo_pkg/__init__.py").read_text(encoding="utf-8") == "VERSION = '1.2.3'\n"
+
+    without_vendor = tmp_path / "without-vendor"
+    without_vendor.mkdir()
+    env_no_vendor, plugin_dir_no_vendor, _ = _build_release_fixture(without_vendor, vendor_files=None)
+    (plugin_dir_no_vendor / "vendor").mkdir()
+    (plugin_dir_no_vendor / "vendor/stale.py").write_text("STALE = True\n", encoding="utf-8")
+
+    result_no_vendor = execute("release", "Restore release vendor payload", without_vendor, env_no_vendor, "plugin-tests")
+    assert result_no_vendor.returncode == 0, result_no_vendor.stderr
+    assert not (plugin_dir_no_vendor / "vendor").exists()
+
+
+def test_plugin_tests_restore_vendor_rejects_tampered_or_unsafe_archive(tmp_path):
+    """Restore step must reject digest mismatches, path traversal entries, and symlink entries in vendor/."""
+    tampered = tmp_path / "tampered-digest"
+    tampered.mkdir()
+    env_t, _plugin_t, output_t = _build_release_fixture(
+        tampered,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.0.0'\n"},
+    )
+    pkg_t = output_t / "voice_bridge.neko-plugin"
+    pkg_t.write_bytes(pkg_t.read_bytes() + b"tamper")
+    res_t = execute("release", "Restore release vendor payload", tampered, env_t, "plugin-tests")
+    assert res_t.returncode != 0
+    assert "passed the release check" in res_t.stderr
+
+    traversal = tmp_path / "traversal"
+    traversal.mkdir()
+    env_tr, plugin_tr, output_tr = _build_release_fixture(
+        traversal,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.0.0'\n"},
+    )
+    pkg_tr = output_tr / "voice_bridge.neko-plugin"
+    rewritten_tr = output_tr / "rewritten.neko-plugin"
+    with zipfile.ZipFile(pkg_tr, "r") as src_zip, zipfile.ZipFile(rewritten_tr, "w") as dst_zip:
+        for item in src_zip.infolist():
+            dst_zip.writestr(item, src_zip.read(item.filename))
+        dst_zip.writestr("payload/plugins/voice_bridge/vendor/../escape.py", b"ESCAPE = True\n")
+    rewritten_tr.replace(pkg_tr)
+    report_tr = output_tr / "voice_bridge.market-release-check.txt"
+    new_sha_tr = hashlib.sha256(pkg_tr.read_bytes()).hexdigest()
+    report_tr.write_text(
+        re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha_tr}", report_tr.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    res_tr = execute("release", "Restore release vendor payload", traversal, env_tr, "plugin-tests")
+    assert res_tr.returncode != 0
+    assert "traversal" in res_tr.stderr.lower()
+    assert not (plugin_tr / "escape.py").exists()
+
+    symlink_case = tmp_path / "symlink"
+    symlink_case.mkdir()
+    env_sl, plugin_sl, output_sl = _build_release_fixture(
+        symlink_case,
+        vendor_files={"demo_pkg/__init__.py": "VERSION = '1.0.0'\n"},
+    )
+    pkg_sl = output_sl / "voice_bridge.neko-plugin"
+    rewritten_sl = output_sl / "rewritten.neko-plugin"
+    with zipfile.ZipFile(pkg_sl, "r") as src_zip, zipfile.ZipFile(rewritten_sl, "w") as dst_zip:
+        for item in src_zip.infolist():
+            dst_zip.writestr(item, src_zip.read(item.filename))
+        link_info = zipfile.ZipInfo("payload/plugins/voice_bridge/vendor/link.py")
+        link_info.create_system = 3
+        link_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        dst_zip.writestr(link_info, b"/etc/passwd")
+    rewritten_sl.replace(pkg_sl)
+    report_sl = output_sl / "voice_bridge.market-release-check.txt"
+    new_sha_sl = hashlib.sha256(pkg_sl.read_bytes()).hexdigest()
+    report_sl.write_text(
+        re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha_sl}", report_sl.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    res_sl = execute("release", "Restore release vendor payload", symlink_case, env_sl, "plugin-tests")
+    assert res_sl.returncode != 0
+    assert "Symbolic link" in res_sl.stderr
+    assert not (plugin_sl / "vendor/link.py").exists()
+    assert not (plugin_sl / "vendor/link.py").is_symlink()

@@ -30,6 +30,7 @@ def test_only_the_isolated_signing_job_can_request_an_identity():
     assert sign['needs'] == 'evidence'
     assert all('run' not in step for step in sign['steps'])
     assert not any('upload-artifact' in step.get('uses', '') for step in plugin_tests['steps'])
+    assert all(PINNED.fullmatch(step['uses']) for step in plugin_tests['steps'] if 'uses' in step)
     for job in (evidence, sign):
         assert not any('checkout' in step.get('uses', '') for step in job['steps'])
         assert all(PINNED.fullmatch(step['uses']) for step in job['steps'] if 'uses' in step)
@@ -54,10 +55,20 @@ def test_evidence_is_written_outside_the_job_that_runs_plugin_code():
     assert outputs['plugin-directory'] == '${{ steps.mount.outputs.plugin-directory }}'
     assert outputs['package-name'] == '${{ steps.mount.outputs.package-name }}'
     assert jobs['plugin-tests']['outputs']['neko-commit'] == '${{ steps.neko.outputs.commit }}'
-    first_plugin_code = test_steps.index('Sync plugin dependencies')
-    assert test_steps.index('Checkout N.E.K.O') < first_plugin_code
-    assert test_steps.index('Mount plugin into N.E.K.O tree') < first_plugin_code
-    assert 'Run plugin tests' in test_steps
+    assert jobs['plugin-tests']['env']['MARKET_PACKAGE_NAME'] == '${{ needs.release.outputs.package-name }}'
+    assert 'Sync plugin dependencies' not in test_steps
+    download_release = next(
+        s for s in jobs['plugin-tests']['steps'] if s.get('name') == 'Download exact release build output'
+    )
+    assert download_release['with']['artifact-ids'] == '${{ needs.release.outputs.artifact-id }}'
+    assert 'name' not in download_release['with']
+    assert test_steps.index('Checkout N.E.K.O') < test_steps.index('Mount plugin into N.E.K.O tree')
+    assert (
+        test_steps.index('Mount plugin into N.E.K.O tree')
+        < test_steps.index('Download exact release build output')
+        < test_steps.index('Restore release vendor payload')
+        < test_steps.index('Run plugin tests')
+    )
     env = jobs['evidence']['env']
     assert env['NEKO_COMMIT'] == '${{ needs.release.outputs.neko-commit }}'
     assert env['PLUGIN_TESTS_NEKO_COMMIT'] == '${{ needs.plugin-tests.outputs.neko-commit }}'
