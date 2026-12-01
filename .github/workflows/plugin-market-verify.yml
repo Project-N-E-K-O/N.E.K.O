@@ -227,13 +227,13 @@ jobs:
           PY
 
       - name: Upload Market evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PLUGIN_ID }}-market-evidence
           path: neko/plugin/neko_plugin_cli/target/market-evidence.json
 
       - name: Upload verification artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.PLUGIN_ID }}-verification
           path: |

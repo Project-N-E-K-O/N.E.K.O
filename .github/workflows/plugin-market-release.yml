@@ -238,7 +238,7 @@ jobs:
 
       - name: Upload build output for isolated evidence
         id: build-output
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: market-build-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -696,7 +696,7 @@ jobs:
 
       - name: Upload signing input
         id: signing-input
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: market-signing-input-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -728,7 +728,7 @@ jobs:
             signed-output/market-evidence.json
 
       - name: Upload Market evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ inputs.plugin-id }}-market-evidence
           overwrite: true
