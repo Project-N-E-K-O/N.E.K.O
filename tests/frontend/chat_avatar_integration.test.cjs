@@ -2936,14 +2936,124 @@ for (const changePath of [true, false]) {
         await started.promise;
         assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision: 83}), true);
         assert.equal(w.vrmManager.currentModel.url, old);
+        const owner = w.appCharacter.committedPageModelAttempt();
+        assert.equal(w.appCharacter.hasCommittedPageModel('A', 83), true);
         page.resolve();
         assert.equal(await ready, true);
         await boot;
         assert.equal(w.vrmModel, desired);
         assert.equal(w.vrmManager.currentModel.url, desired, 'do not leave the old asset mounted beside the new path');
         assert.deepEqual(loads, changePath ? [old, desired] : [old]);
+        assert.equal(w.appCharacter.hasCommittedPageModel('A', 83), true, 'the installed asset still belongs to A/83');
+        assert.equal(w.appCharacter.committedPageModelAttempt(), owner);
     });
 }
+
+for (const fails of [false, true]) {
+    test('same-revision MMD ownership tracks the requested refresh but not a fallback: ' + fails,
+        {timeout:5000}, async () => {
+            const h = harness(), w = h.window, reading = deferred(), release = deferred();
+            const old = '/static/mmd/A/old.pmx', next = '/static/mmd/A/saved.pmx',
+                fallback = '/static/mmd/Miku/Miku.pmx';
+            const model = path => ({...desktopAvatarConfig('A','mmd',83,path),mmd:path});
+            const boot = startDesktopAvatarBootstrap(h, undefined, async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    reading.resolve(); await release.promise;
+                    return {ok:true,json:async () => model(next)};
+                }
+                if (url === '/api/characters') return {ok:true,json:async () => ({'猫娘':{A:model(old)}})};
+                return {ok:true,json:async () => ({})};
+            }, false, {
+                async mmdLoadModel({url,manager}) {
+                    if (url===next && fails) return (manager.currentModel={url:fallback,mesh:{}});
+                },
+            });
+            w.location={pathname:'/',search:'',href:'https://example.test/'};
+            w.__NEKO_MULTI_WINDOW__=false;
+            Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+            await reading.promise;
+            assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
+            const attempt=w.appCharacter.committedPageModelAttempt();
+            assert.equal(w.appCharacter.hasCommittedPageModel('A',83),true);
+            release.resolve();
+            assert.equal(await boot.ready,true);
+            await boot.vrmBoot;
+            for (let i=0;i<8;i++) await new Promise(setImmediate);
+            assert.equal(w.mmdManager.currentModel.url,fails?fallback:next);
+            assert.equal(w.appCharacter.hasCommittedPageModel('A',83),!fails);
+            assert.equal(w.appCharacter.committedPageModelAttempt(),attempt);
+        });
+}
+
+test('the same desktop IPC revision reuses an already refreshed local VRM and publishes its avatar', {timeout: 5000}, async () => {
+    const h = setupReviewWindow('/'), w = h.window, pageRequested = deferred(), respond = deferred();
+    const old = '/static/vrm/A-old.vrm', desired = '/static/vrm/A-saved.vrm';
+    w.__NEKO_MULTI_WINDOW__ = false;
+    Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
+    let reads = 0;
+    h.context.fetch = async url => {
+        if (String(url).startsWith('/api/config/page_config')) {
+            reads++;
+            pageRequested.resolve();
+            await respond.promise;
+            return {ok:true, json:async () => desktopAvatarConfig('A','vrm',83,desired)};
+        }
+        if (url === '/api/characters') return {ok:true,json:async () => ({'猫娘':{
+            A:{model_type:'vrm',vrm:old,_reserved:{character_uid:UID_A}},
+        }})};
+        return {ok:true,json:async () => ({})};
+    };
+    const loads = reviewFbAttachVrm(h);
+    const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+    await pageRequested.promise;
+    assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
+    respond.resolve();
+    assert.equal(await ready,true);
+    await boot;
+    assert.deepEqual(loads,[old,desired]);
+    const published = [];
+    w.appChatAvatar = Object.assign(w.appChatAvatar || {}, {
+        async setExternalAvatar(dataUrl, type, options) { published.push([dataUrl,type,options?.displayOnly]); },
+    });
+    w.__nekoInjectedConfig = {lanlan_name:'A', switch_revision:83,
+        avatarDataUrl:'data:image/png;base64,fixture', avatarModelType:'vrm'};
+    assert.equal(await vm.runInContext('startMultiWindowPageConfigLoad()',h.context),true);
+    assert.deepEqual(published,[['data:image/png;base64,fixture','vrm',true]]);
+    assert.equal(reads,1,'matching IPC reuses ownership instead of scheduling another full model read');
+    assert.deepEqual(loads,[old,desired]);
+});
+
+test('renderer refresh cannot register a stale manager, token, owner or unproven mount', {timeout: 5000}, async () => {
+    const h = setupReviewWindow('/'), w = h.window;
+    w.__NEKO_MULTI_WINDOW__ = false;
+    Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
+    h.context.fetch = async url => url === '/api/characters'
+        ? {ok:true,json:async () => ({'猫娘':{A:{model_type:'vrm',vrm:'/A.vrm'}}})}
+        : {ok:true,json:async () => ({})};
+    reviewFbAttachVrm(h);
+    assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
+    const manager = w.vrmManager, previous = manager.currentModel.vrm;
+    const attempt = w.appCharacter.committedPageModelAttempt();
+    const mounted = {};
+    const token = ++manager._activeLoadToken;
+    manager.currentModel = {url:'/new-A.vrm',vrm:mounted};
+    const valid = {attempt,manager,token,previous,mounted};
+    for (const stale of [
+        {manager:{_activeLoadToken:token}}, {token:token-1}, {attempt:attempt+1},
+        {previous:{}}, {mounted:{}},
+    ]) {
+        w.appCharacter.recordCommittedRendererRefresh('A','vrm',{...valid,...stale});
+        assert.equal(w.appCharacter.hasCommittedPageModel('A',83),false);
+    }
+    w.appState.isSwitchingCatgirl = true;
+    w.appCharacter.recordCommittedRendererRefresh('A','vrm',valid);
+    w.appState.isSwitchingCatgirl = false;
+    assert.equal(w.appCharacter.hasCommittedPageModel('A',83),false);
+    w.appCharacter.recordCommittedRendererRefresh('A','vrm',valid);
+    assert.equal(w.appCharacter.hasCommittedPageModel('A',83),true);
+    assert.equal(w.appCharacter.committedPageModelAttempt(),attempt);
+    assert.equal(w.lanlan_config.switch_revision,83);
+});
 
 test('same-character HTTP refresh still fills a cold VRM model path without a switch attempt', async () => {
     const h = harness(), calls = avatarCalls(h);
@@ -4633,7 +4743,7 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
         c.document.getElementById = id => id === 'live2d-canvas' ? {style:{}} : null;
         c.document.addEventListener = (event, fn) => { if (event === 'DOMContentLoaded') domReady.push(fn); };
         c.Live2DManager = class {
-            currentModel = null; pixi_app = {renderer:{}};
+            currentModel = null; pixi_app = {renderer:{}}; _activeLoadToken = 0;
             getCurrentModel() { return this.currentModel; }
             removeModel() { this.currentModel = null; this._lastLoadedModelPath = null; }
             async ensurePIXIReady() {}
@@ -4647,6 +4757,7 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
             getEmotionMapping() { return {}; }
             setupUnloadCleanup() {}
             async loadModel(input, options) {
+                this._activeLoadToken++;
                 const url = typeof input === 'string' ? input : input.url;
                 loads.push(url);
                 if (url === desired && desired !== old) {
@@ -4683,6 +4794,8 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
         await requested.promise;
         assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
         assert.equal(w.live2dManager.currentModel.url,old,'initial switch actually mounted the old asset');
+        const originalAttempt = w.appCharacter.committedPageModelAttempt();
+        assert.equal(w.appCharacter.hasCommittedPageModel('A',83),true);
         if (scenario === 'newer committed role') {
             assert.equal(await w.handleCatgirlSwitch('B','A',{switchRevision:84}),true);
             assert.equal(w.live2dManager.currentModel.url,other,'higher receipt actually mounted its replacement');
@@ -4712,6 +4825,8 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
             const expected = scenario === 'replacement asset fails' ? old : desired;
             assert.equal(w.live2dManager.currentModel.url,expected,'on success mount the accepted asset; on a fetch error keep the prior renderer');
             assert.deepEqual(loads,scenario === 'same asset' ? [old] : [old,desired]);
+            assert.equal(w.appCharacter.hasCommittedPageModel('A',83),true, 'retain original owner after an accepted refresh');
+            assert.equal(w.appCharacter.committedPageModelAttempt(),originalAttempt);
             if (scenario === 'changed asset') {
                 assert.equal(await w.handleCatgirlSwitch('A','A',{switchRevision:83}),true);
                 assert.deepEqual(loads,[old,desired],'a same-revision replay does not restore the superseded asset');
@@ -4863,8 +4978,15 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
         assert.deepEqual(mounts,recover ? [old,newPath] : [old]);
         assert.deepEqual(requests,recover ? [old,newPath,newPath] : [old,newPath],
             'retry the retired candidate once only while its original owner survives');
-        if (commit) assert.equal(manager.currentModel,null);
-        else assert.equal(w.live2dManager.currentModel?.url,recover ? newPath : old);
+        if (commit) {
+            assert.equal(manager.currentModel,null);
+            assert.equal(w.appCharacter.hasCommittedPageModel('A',84,{olderThan:true}),false);
+        } else {
+            assert.equal(w.live2dManager.currentModel?.url,recover ? newPath : old);
+            assert.equal(w.appCharacter.committedPageModelAttempt(),owner);
+            assert.equal(w.appCharacter.hasCommittedPageModel('A',84,{olderThan:true}),true,
+                'accepted retry retains A/83 even though the failed B receipt raised the high-water mark');
+        }
         assert.equal(released.filter(value => value===newPath).length,1,'discard the stale decoded candidate');
     });
 }
@@ -5014,6 +5136,7 @@ for (const [kind, mountedRevision, named] of [['vrm', 83], ['mmd', 83], ['mmd', 
             assert.equal(owner.currentModel.url, old);
             assert.equal(w.lanlan_config.switch_revision, mountedRevision);
             const originalModel = owner.currentModel;
+            const originalAttempt = w.appCharacter.committedPageModelAttempt();
             const token = owner._activeLoadToken;
             if (kind === 'vrm') {
                 let pending = true;
@@ -5055,7 +5178,15 @@ for (const [kind, mountedRevision, named] of [['vrm', 83], ['mmd', 83], ['mmd', 
             assert.equal(w[kind + 'Manager'].currentModel.url, newerCommits ? next : desired,
                 'the mounted asset must match the committed owner after settlement');
             assert.deepEqual(files.loads, [old, newerCommits ? next : desired]);
-            if (!newerCommits) assert.equal(w[kind + 'Manager'], owner, 'successful refresh reused original manager');
+            if (!newerCommits) {
+                assert.equal(w[kind + 'Manager'], owner, 'successful refresh reused original manager');
+                assert.equal(w.appCharacter.committedPageModelAttempt(),originalAttempt);
+                assert.equal(w.appCharacter.hasCommittedPageModel('A',84,{olderThan:true}),true,
+                    'the displayed refresh is associated with the original positive owner');
+            } else {
+                assert.equal(w.appCharacter.hasCommittedPageModel('A',84,{olderThan:true}),false);
+                assert.equal(w.appCharacter.hasCommittedPageModel('B',84),true);
+            }
         });
     }
 }

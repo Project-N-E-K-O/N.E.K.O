@@ -939,9 +939,10 @@ async function _initLive2DModelInner(replacement) {
             };
             const switchAttempt = window.appState?._switchAttemptCounter || 0;
             const loading = startupManager.loadModel(targetModelPath, loadOptions);
-            const loadToken = startupManager._activeLoadToken;
+            let loadToken = startupManager._activeLoadToken;
+            let loadedModel;
             try {
-                await loading;
+                loadedModel = await loading;
             } catch (error) {
                 if (!loadOptions.preservePreviousUntilLoaded || error?.name !== 'LoadSuperseded') throw error;
                 // A failed switch can retire the decoded candidate without
@@ -952,7 +953,15 @@ async function _initLive2DModelInner(replacement) {
                     || !await ownsInitialLive2DStartupAfterSwitchSettlement()
                     || !stillOwnsInitialLive2DStartup() || !stillOwnsMountedReplacement()
                     || startupManager._activeLoadToken !== loadToken) return;
-                await startupManager.loadModel(targetModelPath, loadOptions);
+                const retry = startupManager.loadModel(targetModelPath, loadOptions);
+                loadToken = startupManager._activeLoadToken;
+                loadedModel = await retry;
+            }
+            if (loadOptions.preservePreviousUntilLoaded) {
+                window.appCharacter?.recordCommittedRendererRefresh?.(startupName, 'live2d', {
+                    attempt: startupOwner, manager: startupManager, token: loadToken,
+                    previous: replacement.mounted, mounted: loadedModel,
+                });
             }
 
         // 模型已成功加载：关闭路径缺失自愈，避免后续重试与正常态打架。

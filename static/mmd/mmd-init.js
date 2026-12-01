@@ -716,7 +716,8 @@ async function autoInitMMDOnMainPage() {
             const loading = manager.loadModel(resolvedPath, { loadingSessionId });
             loadToken = manager._activeLoadToken;
             loadStarted = true;
-            await loading;
+            const loaded = await loading;
+            const loadedModel = manager.currentModel;
             loadCompleted = true;
             if (!await ownsStartupAfterSwitchSettlement()) return;
 
@@ -769,6 +770,12 @@ async function autoInitMMDOnMainPage() {
             if (mmdCanvas) {
                 mmdCanvas.style.visibility = 'visible';
                 mmdCanvas.style.pointerEvents = 'auto';
+            }
+            if (refreshAttempt != null && loaded && loadedModel?.url === resolvedPath) {
+                window.appCharacter?.recordCommittedRendererRefresh?.(catgirlName, 'mmd', {
+                    attempt: refreshAttempt, manager, token: loadToken,
+                    previous: mounted.mesh, mounted: loadedModel.mesh,
+                });
             }
             window.appCharacter?.confirmRestoredRenderer?.(catgirlName, 'mmd', manager.currentModel?.mesh);
             console.log('[MMD Init] MMD 模型自动加载完成');

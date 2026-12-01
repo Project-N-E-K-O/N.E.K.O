@@ -310,6 +310,19 @@
         return null;
     }
 
+    function recordCommittedRendererRefresh(name, type, { attempt, manager, token, previous, mounted }) {
+        const owner = committedRenderer;
+        const config = window.lanlan_config;
+        if (!owner || owner.attemptId !== attempt || owner.name !== name || owner.type !== type
+            || S.isSwitchingCatgirl || config?.lanlan_name !== name || configuredRenderer(config) !== type
+            || !ownsLocalRenderer() || !owner.objects.has(previous)
+            || !manager || window[type + 'Manager'] !== manager || manager._isDisposed
+            || token == null || manager._activeLoadToken !== token
+            || !mounted || mounted === previous || mounted.destroyed || getMountedRenderer(type) !== mounted) return;
+        // This is the same committed switch, not another revision or attempt.
+        owner.objects.add(mounted);
+    }
+
     function configuredRenderer(config) {
         const type = String(config?.model_type || '').trim().toLowerCase();
         return type === 'live3d' ? String(config.live3d_sub_type || '').trim().toLowerCase() : type;
@@ -2558,6 +2571,7 @@
     mod.isRetiredColdVrmLoad = (manager, token) => token != null && window.vrmManager === manager
         && manager?._activeLoadToken === token && retiredColdVrmLoads.get(manager) === token;
     mod.hasCommittedPageModel = hasCommittedPageModel;
+    mod.recordCommittedRendererRefresh = recordCommittedRendererRefresh;
     mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;
     mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;
 

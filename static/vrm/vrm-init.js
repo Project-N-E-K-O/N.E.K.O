@@ -741,8 +741,8 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const loading = startupManager.loadModel(modelUrl);
         loadToken = startupManager._activeLoadToken;
         loadStarted = true;
-        let failed = false, loadError;
-        try { await loading; }
+        let failed = false, loadError, loadedModel;
+        try { loadedModel = await loading; }
         catch (error) { failed = true; loadError = error; }
         // A same-revision asset save can arrive during the actual download,
         // not just during Three.js initialization. Never confirm the old path.
@@ -755,6 +755,12 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         }
         if (retryIfPathChanged()) return;
         if (failed) throw loadError;
+        if (mountedPathRefresh && loadedModel?.url === modelUrl) {
+            window.appCharacter?.recordCommittedRendererRefresh?.(startupName, 'vrm', {
+                attempt: mountedPathRefresh.attempt, manager: startupManager, token: loadToken,
+                previous: mountedPathRefresh.model.vrm, mounted: loadedModel.vrm,
+            });
+        }
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'vrm', startupManager.currentModel?.vrm);
 
         // 启动主页面待机动作轮换（loadModel 已播放第一个，这里只调度后续切换）
