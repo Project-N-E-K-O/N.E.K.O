@@ -1203,7 +1203,7 @@ test('a background model capture keeps the upload cropper title and its status s
     assert.match(h.dom.chatAvatarPreviewStatus.textContent, /^chat\.avatarPreviewReady/);
 });
 
-for (const lateResult of ['older', 'http-error', 'network-error']) {
+for (const lateResult of ['older', 'http-error', 'application-error', 'network-error']) {
     test('delayed page config cannot undo a completed character switch: ' + lateResult, async () => {
         const h = harness(); const calls = avatarCalls(h);
         h.context.URLSearchParams = URLSearchParams;
@@ -1226,13 +1226,19 @@ for (const lateResult of ['older', 'http-error', 'network-error']) {
             h.window.lanlan_config.model_type, h.window.cubism4Model, h.window.vrmModel];
         const committed = snapshot();
         assert.deepEqual(committed.slice(0, 2), ['B', 902]);
+        let httpErrorBodyReads = 0;
         if (lateResult === 'network-error') reply.reject(new Error('late read failed'));
-        else if (lateResult === 'http-error') reply.resolve({ json: async () => ({ success: false }) });
+        else if (lateResult === 'http-error') reply.resolve({
+            ok: false, status: 503,
+            json: async () => { httpErrorBodyReads++; return { success: false }; },
+        });
+        else if (lateResult === 'application-error') reply.resolve({ ok: true, json: async () => ({ success: false }) });
         else reply.resolve({ json: async () => ({
             success: true, lanlan_name: 'A', switch_revision: 901,
             model_type: 'live2d', model_path: '/A/A.model3.json'
         }) });
-        await loading;
+        assert.equal(await loading, false);
+        assert.equal(httpErrorBodyReads, 0, 'a failed HTTP response is rejected before reading its body');
         assert.deepEqual(snapshot(), committed);
         assert.equal(h.window.appState._latestCatgirlSwitchRevision, 902);
     });
@@ -3132,7 +3138,8 @@ for (const [priorCommits, latest] of [[false, 'D'], [true, 'D'], [true, 'C']]) {
         }
         assert.ok([...h.timers.values()].some(t => t.delay === 600), 'a failed replay must return ownership to the bounded bootstrap retry');
         await advanceModelBootTimer(h, 600);
-        await startup.ready; await startup.vrmBoot; await new Promise(setImmediate);
+        assert.equal(await startup.ready, true, 'the recovered bootstrap publishes readiness, not just a visible model');
+        await startup.vrmBoot; await new Promise(setImmediate);
         assert.equal(pageReads, 2);
         assert.equal(h.window.__nekoPageModelConfigPending, null);
         assert.equal(h.window.lanlan_config.lanlan_name, latest);
@@ -4940,6 +4947,17 @@ for (const scenario of ['rollback', 'stale refresh then fresh authority', 'B com
         assert.equal(w.appState.isSwitchingCatgirl,false);
         const shouldRead = ['rollback','stale refresh then fresh authority','authority remains unavailable'].includes(scenario);
         assert.equal(reads,shouldRead?8:7,'one bounded reread only while the original unmounted owner survives');
+        if (scenario === 'authority remains unavailable') {
+            // Drain any backoff/watchdog that could start a ninth read.
+            const retryDelays = new Set([600, 1200, 1500, 1800, 2400, 3000, 3600, 4000, 8000]);
+            for (let i = 0; i < 10; i++) {
+                const timer = [...h.timers.values()].find(entry => retryDelays.has(entry.delay));
+                if (!timer) break;
+                await advanceModelBootTimer(h, timer.delay);
+            }
+            assert.ok(![...h.timers.values()].some(timer => retryDelays.has(timer.delay)));
+            assert.equal(reads, 8, 'permanent failure does not schedule another config read');
+        }
         const visible = ['rollback','stale refresh then fresh authority'].includes(scenario);
         assert.deepEqual(loads,visible?[asset]:[]);
         assert.equal(w.lanlan_config.lanlan_name,scenario.endsWith('commits')?scenario[0]:'A');
