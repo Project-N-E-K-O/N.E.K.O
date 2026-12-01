@@ -785,6 +785,21 @@
      * @returns {Promise<{status: 'saved'|'unavailable'|'failed', path?: string, reason?: string}>}
      */
     var screenshotSaveAvailable = null;
+    var screenshotSaveProbeSeq = 0;
+
+    mod.resetScreenshotSaveAvailability = function resetScreenshotSaveAvailability() {
+        screenshotSaveProbeSeq += 1;
+        screenshotSaveAvailable = null;
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
+        window.addEventListener('storage', function (event) {
+            if (event && event.key === 'nekoScreenshotLocalSaveSync') {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
+    }
 
     mod.saveScreenshotToDisk = function saveScreenshotToDisk(dataUrl) {
         if (!dataUrl || typeof dataUrl !== 'string') {
@@ -792,8 +807,9 @@
         }
         // Ask once per page whether this client may write to the server's
         // Pictures folder, so remote clients never upload an unsent capture.
+        var probeSeq = screenshotSaveProbeSeq;
         var availability = screenshotSaveAvailable === null
-            ? fetch('/api/screenshot/available', { credentials: 'same-origin' })
+            ? fetch('/api/screenshot/available', { credentials: 'same-origin', cache: 'no-store' })
                 .then(function (response) {
                     return response.json().catch(function () { return null; });
                 })
@@ -801,11 +817,15 @@
                     var usable = !!(parsed && parsed.available && parsed.enabled);
                     // Keep only the positive result; re-probe after the user
                     // enables the setting instead of caching "off" forever.
-                    screenshotSaveAvailable = usable ? true : null;
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = usable ? true : null;
+                    }
                     return usable;
                 })
                 .catch(function () {
-                    screenshotSaveAvailable = null;
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = null;
+                    }
                     return false;
                 })
             : Promise.resolve(screenshotSaveAvailable);

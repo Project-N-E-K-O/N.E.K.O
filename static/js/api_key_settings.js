@@ -3094,10 +3094,6 @@ async function loadCurrentApiKey() {
 
     syncProviderSelectDropdowns();
 
-    // Bind before the core-config GET: the loading overlay blocks the mouse
-    // but keyboard toggles still reach the checkbox.
-    bindScreenshotToggleListener();
-
     try {
         const response = await fetch('/api/config/core_api');
         if (response.ok) {
@@ -3406,32 +3402,6 @@ async function loadCurrentApiKey() {
                 document.getElementById('disableTts').checked = data.disableTts;
             }
 
-            // 加载本地截图保存开关
-            const screenshotSaveCheckbox = document.getElementById('screenshotSaveEnabled');
-            const screenshotSettingsController = typeof AbortController === 'function' ? new AbortController() : null;
-            const screenshotSettingsTimer = screenshotSettingsController
-                ? setTimeout(() => screenshotSettingsController.abort(), 15000)
-                : null;
-            try {
-                const screenshotSettingsResp = await fetch('/api/screenshot/settings', {
-                    cache: 'no-store',
-                    signal: screenshotSettingsController ? screenshotSettingsController.signal : undefined
-                });
-                const screenshotSettings = await screenshotSettingsResp.json();
-                if (screenshotSettingsResp.ok
-                    && screenshotSettings
-                    && typeof screenshotSettings.enabled === 'boolean'
-                    && screenshotSaveCheckbox) {
-                    if (!screenshotSettingsDirty) {
-                        screenshotSaveCheckbox.checked = screenshotSettings.enabled;
-                    }
-                }
-            } catch (screenshotSettingsError) {
-                console.warn('load screenshot settings failed:', screenshotSettingsError);
-            } finally {
-                if (screenshotSettingsTimer) clearTimeout(screenshotSettingsTimer);
-            }
-
         } else {
             showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed') : '获取当前API Key失败', '', false);
         }
@@ -3447,20 +3417,6 @@ async function loadCurrentApiKey() {
 
 // 全局变量存储待保存的API Key
 let pendingApiKey = null;
-
-// 截图保存开关：只有用户主动改过，保存时才提交，避免把本页的旧值
-// 或模板默认值写回服务器（另一个设置窗口可能刚改过）。
-let screenshotSettingsDirty = false;
-
-function bindScreenshotToggleListener() {
-    const checkbox = document.getElementById('screenshotSaveEnabled');
-    if (checkbox && !checkbox.dataset.dirtyBound) {
-        checkbox.addEventListener('change', () => {
-            screenshotSettingsDirty = true;
-        });
-        checkbox.dataset.dirtyBound = '1';
-    }
-}
 
 // ==================== GPT-SoVITS v3 配置相关函数 ====================
 
@@ -4341,8 +4297,6 @@ async function save_button_down(e) {
         payload.disableTts = disableTtsEl.checked;
     }
 
-    // 截图保存开关在核心设置确认保存成功后再提交（见 saveApiKey）。
-
     // 检查是否已有API Key，如果有则显示警告
     const currentApiKeyDiv = document.getElementById('current-api-key');
     if (currentApiKeyDiv && currentApiKeyDiv.dataset.hasKey === 'true') {
@@ -4517,38 +4471,6 @@ function refreshAutoResolvedModelUrlsForSave(params) {
 }
 
 
-async function saveScreenshotSettingsAfterConfirmation() {
-    const checkbox = document.getElementById('screenshotSaveEnabled');
-    if (!checkbox) return true;
-    // Only an explicit user change is submitted: another settings window may
-    // have changed the stored value since this page loaded.
-    if (!screenshotSettingsDirty) return true;
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
-    try {
-        const response = await fetch('/api/screenshot/settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: checkbox.checked }),
-            signal: controller ? controller.signal : undefined
-        });
-        const result = await response.json().catch(() => null);
-        if (!response.ok || !result || result.success !== true) {
-            // Keep the dirty flag so the next save retries this setting.
-            showStatus(window.t ? window.t('api.screenshotSaveSettingFailed') : '核心设置已保存，但截图设置保存失败', 'error');
-            return false;
-        }
-        screenshotSettingsDirty = false;
-        return true;
-    } catch (error) {
-        console.warn('save screenshot settings failed:', error);
-        showStatus(window.t ? window.t('api.screenshotSaveSettingFailed') : '核心设置已保存，但截图设置保存失败', 'error');
-        return false;
-    } finally {
-        if (timer) clearTimeout(timer);
-    }
-}
-
 async function saveApiKey(params) {
     if (_apiSaveInProgress) return;
     const { apiKey, coreApi, assistApi, enableCustomApi } = params;
@@ -4623,9 +4545,6 @@ async function saveApiKey(params) {
                     statusMessage = window.t ? window.t('api.saveSuccessReload') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
                 }
                 showStatus(statusMessage, 'success');
-                // Only reached after the user confirmed the save, so the
-                // screenshot switch cannot take effect before confirmation.
-                await saveScreenshotSettingsAfterConfirmation();
                 // The subscriptions panel marks which features a subscription took; a
                 // feature's own setting saved just now may win over it.
                 if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
