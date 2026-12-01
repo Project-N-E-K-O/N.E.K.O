@@ -406,6 +406,7 @@ from main_routers.model_market_router import router as model_market_router  # no
 from main_routers.music_router import router as music_router  # noqa
 from main_routers.pages_router import router as pages_router  # noqa
 from main_routers.pngtuber_router import router as pngtuber_router  # noqa
+from main_routers.screenshot_router import router as screenshot_router  # noqa
 from main_routers.public_knowledge_router import router as public_knowledge_router  # noqa
 from main_routers.numeric_theater_router import router as numeric_theater_router  # noqa
 from main_routers.storage_location_router import router as storage_location_router  # noqa
@@ -1098,6 +1099,7 @@ app.include_router(watch_together_router)
 app.include_router(drawing_guess_router)
 app.include_router(card_assist_router)
 app.include_router(capture_router)
+app.include_router(screenshot_router)
 app.include_router(numeric_theater_router)
 from main_routers.theater_market_router import router as theater_market_router
 app.include_router(theater_market_router)
