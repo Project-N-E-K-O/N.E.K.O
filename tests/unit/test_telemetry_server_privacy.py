@@ -16,6 +16,20 @@ from fastapi.testclient import TestClient
 _SRV_DIR = Path(__file__).resolve().parents[2] / "local_server" / "telemetry_server"
 
 
+@pytest.fixture(autouse=True)
+def _restore_uvicorn_access_logger():
+    access_logger = logging.getLogger("uvicorn.access")
+    orig_handlers = list(access_logger.handlers)
+    orig_propagate = access_logger.propagate
+    orig_disabled = access_logger.disabled
+    try:
+        yield
+    finally:
+        access_logger.handlers = list(orig_handlers)
+        access_logger.propagate = orig_propagate
+        access_logger.disabled = orig_disabled
+
+
 def _load_telemetry_server(tmp_path: Path, monkeypatch):
     db_path = tmp_path / "telemetry.db"
     monkeypatch.setenv("TELEMETRY_DB_PATH", str(db_path))
@@ -99,22 +113,14 @@ def test_admin_canonical_denylist_requires_json_body_and_redacts_payload(tmp_pat
 def test_startup_disables_uvicorn_access_and_main_sets_access_log_false(tmp_path, monkeypatch):
     srv = _load_telemetry_server(tmp_path, monkeypatch)
     access_logger = logging.getLogger("uvicorn.access")
-    orig_handlers = list(access_logger.handlers)
-    orig_propagate = access_logger.propagate
-    orig_disabled = access_logger.disabled
-    try:
-        access_logger.handlers = [logging.NullHandler()]
-        access_logger.propagate = True
-        access_logger.disabled = False
+    access_logger.handlers = [logging.NullHandler()]
+    access_logger.propagate = True
+    access_logger.disabled = False
 
-        with TestClient(srv.app):
-            assert access_logger.handlers == []
-            assert access_logger.propagate is False
-            assert access_logger.disabled is True
-    finally:
-        access_logger.handlers = orig_handlers
-        access_logger.propagate = orig_propagate
-        access_logger.disabled = orig_disabled
+    with TestClient(srv.app):
+        assert access_logger.handlers == []
+        assert access_logger.propagate is False
+        assert access_logger.disabled is True
 
     server_src = (_SRV_DIR / "server.py").read_text(encoding="utf-8")
     assert "access_log=False" in server_src
