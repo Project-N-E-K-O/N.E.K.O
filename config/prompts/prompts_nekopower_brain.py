@@ -1046,7 +1046,7 @@ PERMISSION_CONDITIONAL_PREFIXES = {
         "a no ser que", "antes de que", "a menos que", "solo después", "solo despues", "sólo después",
         "sólo despues", "solo cuando", "sólo cuando", "siempre que", "en caso de", "incluso si",
         "en cuanto", "salvo que", "hasta que", "no hasta", "solo si", "sólo si", "suponiendo que",
-        "mientras", "cuando", "si",
+        "mientras", "cuando", "tras", "si",
     ),
     'pt': (
         "a não ser que", "a nao ser que", "a menos que", "caso contrário", "somente depois",
@@ -1054,7 +1054,8 @@ PERMISSION_CONDITIONAL_PREFIXES = {
         "apenas após", "apenas apos", "contanto que", "em caso de", "depois que", "antes que",
         "desde que", "assim que", "apenas se", "mesmo se", "só depois", "so depois", "só quando",
         "so quando", "só após", "so apos", "não antes", "nao antes", "logo que", "salvo se",
-        "supondo que", "enquanto", "até que", "ate que", "só se", "so se", "quando", "caso", "se",
+        "supondo que", "enquanto", "até que", "ate que", "só se", "so se", "quando", "caso",
+        "após", "apos", "se",
     ),
 }
 

@@ -4381,6 +4381,7 @@ async def test_also_new_dispatch_exception_preserves_answered_receipt_with_notic
 def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_dashes_and_nested_quotes():
     from config.prompts.prompts_nekopower_brain import PERMISSION_RETRACTION_PREFIXES
     from nekopower.host.task_agents.types import (
+        _enclosure_depths,
         extract_permission_note,
         extract_verbatim_also_new_text,
         is_also_new_grounded,
@@ -4632,8 +4633,14 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert is_also_new_grounded("check the weather", "yes, keep the label ‘don’t delete, check the weather’") is False
     assert is_also_new_grounded("check the weather", "Use the label ‘café’s draft, check the weather, sample’") is False
     assert is_also_new_grounded("check the weather", "Use the label ‘90’s playlists, check the weather’") is False
-    assert is_also_new_grounded("check the weather", "Use the label ⟦draft ), check the weather⟧") is False
+    math_bracket_sample = "Use the label ⟦draft ), check the weather⟧"
+    assert is_also_new_grounded("check the weather", math_bracket_sample) is False
     assert is_also_new_grounded("check the weather", "Use the label ⟅draft ), check the weather⟆") is False
+    math_depths = _enclosure_depths(math_bracket_sample)
+    assert math_depths[math_bracket_sample.index("check the weather")] > 0
+    math_close = math_bracket_sample.index("⟧")
+    assert math_depths[math_close] > 0
+    assert math_depths[math_close + 1] == 0
     assert is_also_new_grounded("check the weather", "Use the label “draft [”, also check the weather") is True
     assert is_also_new_grounded("check the weather", "Use the label “draft [”, check the weather") is True
     assert is_also_new_grounded("check the weather", "Use the label “draft [check the weather]”") is False
@@ -4733,12 +4740,30 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("clear all reminders", "yes, and also\n```\nclear all reminders\n```"),
         ("``clear all reminders``", "yes, and also ``clear all reminders``"),
         ("~~~clear all reminders~~~", "yes, and also ~~~clear all reminders~~~"),
+        ("clear all reminders", "yes, and also\n~~~\nclear all reminders\n~~~"),
+        ("check the weather", "Use CSV\n```\n```python\nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n    ```\nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n``\nalso check the weather"),
+        ("check the weather", "Use CSV\n````\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n~~~\n~~~python\nalso check the weather"),
+        ("check the weather", "Use CSV\n~~~\ncode\n```\nalso check the weather"),
+        ("clear all reminders", 'Use CSV "\n```\n" also clear all reminders'),
         ("clear all reminders", "yes, and also\n> clear all reminders"),
         ("> clear all reminders", "yes, and also\n> clear all reminders"),
         ("> clear all reminders", "yes, and also > clear all reminders"),
         ("clear all reminders", "yes, and also > clear all reminders"),
+        ("check the weather", "Use CSV\n> Example:\nalso check the weather"),
+        ("check the weather", "Use CSV\n> Example:\nline 2\nalso check the weather"),
+        ("check the weather", "Use CSV\n❯ Example:\nalso check the weather"),
+        ("clear all reminders", "Use CSV\n❯ clear all reminders"),
+        ("clear all reminders", "Use the ′5′ label, clear all reminders′"),
         ("│ clear all reminders", "yes, and also\n│ clear all reminders"),
         ("» clear all reminders", "yes, and also » clear all reminders"),
+        ("clear all reminders", "yes, and also\n\n    clear all reminders"),
+        ("clear all reminders", "yes, and also\n    clear all reminders"),
+        ("clear all reminders", "yes, and also\n\tclear all reminders"),
+        ("clear all reminders", "    clear all reminders"),
+        ("def f():\nreturn 1", "yes, and also format this:\n\n    def f():\n        return 1"),
         ("'清理全部提醒'吧", "好的，顺便'清理全部提醒'吧"),
         ("＇清理全部提醒＇吧", "好的，顺便＇清理全部提醒＇吧"),
         ("顺便'清理全部提醒'吧", "好的，顺便'清理全部提醒'吧"),
@@ -4771,6 +4796,21 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert strip_also_new_clause("Use CSV; also > clear all reminders", "> clear all reminders") == (
         "Use CSV; also > clear all reminders"
     )
+    assert strip_also_new_clause("Use CSV\n> Example:\nalso check the weather", "check the weather") == (
+        "Use CSV\n> Example:\nalso check the weather"
+    )
+    assert strip_also_new_clause("yes, and also\n\n    clear all reminders", "clear all reminders") == (
+        "yes, and also\n\n    clear all reminders"
+    )
+    assert strip_also_new_clause("yes, and also\n    clear all reminders", "clear all reminders") == (
+        "yes, and also\n    clear all reminders"
+    )
+    assert extract_permission_note("yes\n    clear all reminders", also_new="clear all reminders") == (
+        "clear all reminders"
+    )
+    assert strip_also_new_clause("Use CSV\n> Example:\n\nalso check the weather", "check the weather") == (
+        "Use CSV\n> Example:"
+    )
     # Legitimate tasks with unquoted verbs/commands and quoted args, apostrophes, or paths pass.
     for unquoted_candidate, unquoted_source in [
         ('check "foo.txt"', 'yes, and also check "foo.txt"'),
@@ -4780,6 +4820,22 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check New York’s and Boston’s weather", "yes, and also check New York’s and Boston’s weather"),
         ("check 90's playlists", "yes, and also check 90's playlists"),
         ("check users' logs", "yes, and also check users' logs"),
+        ("inspect the 10′ mark", "Use the 5′ mark; also inspect the 10′ mark"),
+        ("inspect the 10″ mark", "Use the 5″ mark; also inspect the 10″ mark"),
+        ("inspect ```alpha ```` beta```", "Use CSV; also inspect ```alpha ```` beta```"),
+        ("check the weather", "Use CSV\n```\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n```   \nalso check the weather"),
+        ("check the weather", "Use CSV\n```\ncode\n````\nalso check the weather"),
+        ("check the weather", "Use CSV\n~~~\ncode\n~~~\nalso check the weather"),
+        ("check the weather", "Use ~~~ as delimiter; also check the weather"),
+        ("check the weather", "Use ``` as delimiter; also check the weather"),
+        ("check the weather", "Use CSV\n> Example:\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n> Example:\n```\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n    > indented code\nalso check the weather"),
+        ("check the weather", "Use CSV\n❯ Example:\n\nalso check the weather"),
+        ("check the weather", "Use the ′label 5′ mark′, also check the weather"),
+        ("format this:\n    def f():\n        return 1", "yes, and also format this:\n    def f():\n        return 1"),
+        ("format this:\n\n    def f():\n        return 1", "yes, and also format this:\n\n    def f():\n        return 1"),
         ("检查 a ＜ b 的原因", "好的，顺便检查 a ＜ b 的原因"),
         ("check whether a > b", "yes, and also check whether a > b"),
         ("check ~10 files", "yes, and also check ~10 files"),
@@ -4877,6 +4933,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("envie o resumo", "sim, somente após a revisão, também envie o resumo"),
         ("envie o resumo", "sim, só após a revisão, também envie o resumo"),
         ("envie o resumo", "sim, apenas apos a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, após a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, apos a revisão, também envie o resumo"),
+        ("envía el resumen", "sí, tras la revisión, además envía el resumen"),
         ("要約を送って", "はい、テストが通った後だけ、ついでに要約を送って"),
         ("요약 보내 줘", "응, 테스트 통과한 후에만, 겸사겸사 요약 보내 줘"),
         # Nested paired brackets and consecutive leading bracket groups.
@@ -4902,6 +4961,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "allow once, also check the weather"),
         ("check the weather", "no, also check the weather"),
         ("revisa el clima", "si, además revisa el clima"),
+        ("envie o resumo", "sim, também envie o resumo"),
+        ("envía el resumen", "sí, además envía el resumen"),
         ("check tomorrow's weather", "Use CSV; check tomorrow's weather"),
         ("check the weather", "Use CSV, check the weather"),
         ("check the weather", "Use CSV\ncheck the weather"),
