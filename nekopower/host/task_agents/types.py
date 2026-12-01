@@ -3284,8 +3284,6 @@ def _validate_also_new_span(
     # introduced by an additive bridge on that clause is whitelisted.
     if _has_stop_or_cancel_clause(clause_body):
         return None
-    if _has_conditional_or_modal_clause(clause_body):
-        return None
     if not _has_unquoted_substantive_text(clause_body):
         return None
     body_clauses = _expanded_top_level_clauses(clause_body, depths=depths[start : end + 1])
@@ -3294,6 +3292,8 @@ def _validate_also_new_span(
     for idx, (part_s, part_e) in enumerate(body_clauses):
         part = clause_body[part_s:part_e]
         if not _has_unquoted_substantive_text(part):
+            return None
+        if _has_conditional_or_modal_clause(part):
             return None
         if not _strip_approval_words(part) or not _strip_denial_words(part):
             return None
@@ -3581,6 +3581,41 @@ def _preceded_by_inquiry_verb(prefix_before_word: str, inquiry_verbs: tuple[str,
     return False
 
 
+def _strip_leading_reminder_allow_prefix(text: str) -> str:
+    """Strip a whitelisted leading reminder starter (after optional bridge/approval prefix), else return ``text``."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_REMINDER_ALLOW_PREFIXES
+
+    cleaned = text.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return text
+    candidates = [cleaned]
+    bridged = _strip_bridge_prefix(cleaned)[0]
+    if bridged and bridged != cleaned:
+        candidates.append(bridged)
+    stripped = _strip_non_additive_and_approval_prefixes(bridged or cleaned)
+    if stripped and stripped not in candidates:
+        candidates.append(stripped)
+
+    prefixes = sorted(
+        {phrase.casefold() for values in PERMISSION_REMINDER_ALLOW_PREFIXES.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    for candidate in candidates:
+        lowered, starts, ends = _casefold_with_map(candidate)
+        for prefix in prefixes:
+            if not lowered.startswith(prefix):
+                continue
+            raw_span = _folded_span_to_raw(0, len(prefix), starts, ends)
+            if raw_span is None:
+                continue
+            rest = candidate[raw_span[1] :]
+            if not rest:
+                continue
+            if _is_cjk_text(prefix) or not _is_word_char(rest[0]):
+                return rest
+    return text
+
+
 def _has_conditional_or_modal_clause(clause: str) -> bool:
     """Return whether ``clause`` contains an unquoted conditional, exception, or uncertain-modal marker."""
     from config.prompts.prompts_nekopower_brain import (
@@ -3589,7 +3624,7 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
     )
 
-    unquoted = _strip_quoted_text(clause)
+    unquoted = _strip_leading_reminder_allow_prefix(_strip_quoted_text(clause))
     if not unquoted.strip():
         return False
     folded, starts, ends = _casefold_with_map(unquoted)

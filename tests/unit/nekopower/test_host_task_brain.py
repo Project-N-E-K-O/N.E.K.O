@@ -5167,6 +5167,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "apague todos os lembretes se forem antigos",
             "sim, também apague todos os lembretes se forem antigos",
         ),
+        (
+            "잊지 말고 업무 관련 말고 알림 전부 지워",
+            "응, 겸사겸사 잊지 말고 업무 관련 말고 알림 전부 지워",
+        ),
+        (
+            "não se esqueça de apagar tudo se falhar",
+            "sim, também não se esqueça de apagar tudo se falhar",
+        ),
+        (
+            "maybe don't forget to check the weather",
+            "yes, and also maybe don't forget to check the weather",
+        ),
     ]:
         assert is_also_new_grounded(cond_candidate, cond_source) is False, (cond_candidate, cond_source)
 
@@ -5198,6 +5210,12 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("revisa si el servidor funciona", "sí, además revisa si el servidor funciona"),
         ("verifique se o servidor está online", "sim, também verifique se o servidor está online"),
         ("lembre-se de enviar o resumo", "sim, também lembre-se de enviar o resumo"),
+        ("잊지 말고 날씨 확인해 줘", "응, 겸사겸사 잊지 말고 날씨 확인해 줘"),
+        ("não se esqueça de verificar o tempo", "sim, também não se esqueça de verificar o tempo"),
+        (
+            "confira o email, também não se esqueça de verificar o tempo",
+            "sim, também confira o email, também não se esqueça de verificar o tempo",
+        ),
     ]:
         assert is_also_new_grounded(cond_ok_candidate, cond_ok_source) is True, (
             cond_ok_candidate,
