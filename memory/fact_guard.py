@@ -288,7 +288,7 @@ _ENGLISH_RE = re.compile(
     r"i\s+suppose\b"
     r"|suppose\b|supposing\b"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being|today|tomorrow|yesterday|tonight)\b"
-    r"|imagining\b"
+    r"|imagining\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|being)\b"
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"

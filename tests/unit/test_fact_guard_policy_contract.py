@@ -32,6 +32,7 @@ DROP_CASES = [
     ("english_as_if", "Act as if I were a cat."),
     ("english_third_person_roleplay", "He roleplays as a cat."),
     ("english_subjunctive", "Were I a cat, I would sleep all day."),
+    ("english_imagining_clause", "Imagining that I am a cat is fun."),
     ("english_if_only", "If only I were a cat."),
     ("english_polite_request", "Can you pretend to be a cat?"),
     ("english_mind_request", "Would you mind pretending to be a cat?"),
@@ -169,6 +170,10 @@ KEEP_CASES = [
     ("cjk_ordinary_preference", "用户喜欢喝咖啡"),
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
+    (
+        "english_imagining_activity_assertion",
+        "Imagining a cat helps Alex relax.",
+    ),
     (
         "english_activity_then_genre_preference",
         "Roleplay as a cat is fun. Role-playing games are Alex's favorite genre.",
