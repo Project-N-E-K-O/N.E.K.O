@@ -1524,12 +1524,126 @@ def _match_block_fence_close(line: str, fence_ch: str, fence_len: int) -> int | 
     return end_pos
 
 
-def _is_blockquote_line_start(line: str) -> bool:
-    """Return whether ``line`` begins a blockquote with ``<= 3`` leading indentation columns."""
+def _strip_indent_cols(line: str, cols_to_strip: int) -> tuple[str, int, int]:
+    """Strip ``cols_to_strip`` leading columns using 4-column tab stops.
+
+    Returns ``(remainder, char_offset, synthetic_spaces)`` where ``remainder``
+    starts with ``synthetic_spaces`` spaces if a tab straddles the boundary.
+    """
+    cols = 0
+    pos = 0
+    length = len(line)
+    while pos < length and cols < cols_to_strip:
+        ch = line[pos]
+        if ch == " ":
+            cols += 1
+            pos += 1
+        elif ch == "\t":
+            next_cols = cols + (4 - (cols % 4))
+            if next_cols > cols_to_strip:
+                synth = next_cols - cols_to_strip
+                return (" " * synth) + line[pos + 1 :], pos + 1, synth
+            cols = next_cols
+            pos += 1
+        else:
+            break
+    return line[pos:], pos, 0
+
+
+def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
+    """Return ``(content_col, content_pos)`` if ``line`` opens a CommonMark list item at ``<= 3`` cols."""
+    indent_cols, pos = _leading_indent_cols(line)
+    if indent_cols > 3 or pos >= len(line):
+        return None
+    length = len(line)
+    ch = line[pos]
+    if ch in ("-", "*", "+"):
+        marker_end = pos + 1
+    elif ch.isascii() and ch.isdigit():
+        d_end = pos + 1
+        while d_end < length and line[d_end].isascii() and line[d_end].isdigit() and (d_end - pos) < 9:
+            d_end += 1
+        if d_end >= length or line[d_end] not in (".", ")"):
+            return None
+        marker_end = d_end + 1
+    else:
+        return None
+
+    if marker_end >= length or line[marker_end] not in (" ", "\t"):
+        return None
+    marker_col_end = indent_cols + (marker_end - pos)
+    col = marker_col_end
+    scan = marker_end
+    while scan < length and line[scan] in (" ", "\t"):
+        if line[scan] == " ":
+            col += 1
+        else:
+            col += 4 - (col % 4)
+        scan += 1
+    ws_cols = col - marker_col_end
+    if scan >= length or ws_cols > 4:
+        return None
+    return col, scan
+
+
+def _is_atx_heading(line: str) -> bool:
+    """Return whether ``line`` is a CommonMark ATX heading (1-6 ``#`` followed by space/tab/EOL)."""
+    indent_cols, pos = _leading_indent_cols(line)
+    if indent_cols > 3 or pos >= len(line) or line[pos] != "#":
+        return False
+    end_pos = pos + 1
+    while end_pos < len(line) and line[end_pos] == "#":
+        end_pos += 1
+    if end_pos - pos > 6:
+        return False
+    return end_pos == len(line) or line[end_pos] in (" ", "\t", "\r")
+
+
+def _is_thematic_break(line: str) -> bool:
+    """Return whether ``line`` is a CommonMark thematic break (``---`` / ``***`` / ``___``)."""
     indent_cols, pos = _leading_indent_cols(line)
     if indent_cols > 3 or pos >= len(line):
         return False
-    return line[pos] in _BLOCKQUOTE_LINE_LEAD_CHARS
+    marker = line[pos]
+    if marker not in ("-", "*", "_"):
+        return False
+    count = 0
+    for ch in line[pos:]:
+        if ch == marker:
+            count += 1
+        elif ch not in (" ", "\t", "\r"):
+            return False
+    return count >= 3
+
+
+def _strip_blockquote_prefixes(line: str) -> str | None:
+    """Strip one or more leading blockquote markers (and optional single space/tab) from ``line``."""
+    current = line
+    stripped_any = False
+    while True:
+        indent_cols, pos = _leading_indent_cols(current)
+        if indent_cols > 3 or pos >= len(current) or current[pos] not in _BLOCKQUOTE_LINE_LEAD_CHARS:
+            break
+        stripped_any = True
+        after = pos + 1
+        if after < len(current) and current[after] == " ":
+            after += 1
+        elif after < len(current) and current[after] == "\t":
+            # CommonMark 5.1: a tab after '>' expands to 3 spaces, consuming 1 as the optional space.
+            current = "  " + current[after + 1 :]
+            continue
+        current = current[after:]
+    return current if stripped_any else None
+
+
+def _is_backslash_escaped(text: str, idx: int, line_start: int) -> bool:
+    """Return whether ``text[idx]`` is preceded by an odd run of backslashes on the same line."""
+    bs = 0
+    pos = idx - 1
+    while pos >= line_start and text[pos] == "\\":
+        bs += 1
+        pos -= 1
+    return (bs % 2) == 1
 
 
 def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
@@ -1537,8 +1651,10 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
     lines: list[_RawLineInfo] = []
     if not raw:
         return lines
-    in_fence: tuple[str, int] | None = None
-    in_blockquote = False
+    # (fence_ch, fence_len, container_min_indent)
+    in_fence: tuple[str, int, int] | None = None
+    bq_in_paragraph = False
+    bq_in_fence: tuple[str, int] | None = None
     prev_kind = "start"
 
     line_start = 0
@@ -1548,37 +1664,118 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
         line_end = length if nl_idx < 0 else nl_idx
         line = raw[line_start:line_end]
         indent_cols, _pos = _leading_indent_cols(line)
+        is_blank = not line.strip()
         fence_action = ""
         fence_mark_end = line_end
 
         if in_fence is not None:
-            kind = "fenced"
-            close_end = _match_block_fence_close(line, in_fence[0], in_fence[1])
-            if close_end is not None:
+            fence_ch, fence_len, min_indent = in_fence
+            if min_indent > 0 and not is_blank and indent_cols < min_indent:
+                # Leaving the list container implicitly closes its unclosed fenced block.
                 in_fence = None
-                fence_action = "close"
-                fence_mark_end = line_start + close_end
-        elif not line.strip():
+                back = len(lines) - 1
+                while (
+                    back >= 0
+                    and lines[back].kind == "fenced"
+                    and not raw[lines[back].start : lines[back].end].strip()
+                ):
+                    b_info = lines[back]
+                    lines[back] = _RawLineInfo(
+                        start=b_info.start,
+                        end=b_info.end,
+                        kind="blank",
+                        indent_cols=b_info.indent_cols,
+                    )
+                    back -= 1
+                prev_kind = lines[-1].kind if lines else "start"
+            else:
+                kind = "fenced"
+                if not is_blank:
+                    if min_indent > 0:
+                        inner_line, char_off, synth = _strip_indent_cols(line, min_indent)
+                    else:
+                        inner_line, char_off, synth = line, 0, 0
+                    close_end = _match_block_fence_close(inner_line, fence_ch, fence_len)
+                    if close_end is not None:
+                        in_fence = None
+                        fence_action = "close"
+                        fence_mark_end = line_start + char_off + max(0, close_end - synth)
+                lines.append(
+                    _RawLineInfo(
+                        start=line_start,
+                        end=line_end,
+                        kind=kind,
+                        indent_cols=indent_cols,
+                        fence_action=fence_action,
+                        fence_mark_end=fence_mark_end,
+                    )
+                )
+                prev_kind = kind
+                if nl_idx < 0:
+                    break
+                line_start = nl_idx + 1
+                continue
+
+        if is_blank:
             kind = "blank"
-            in_blockquote = False
+            bq_in_paragraph = False
+            bq_in_fence = None
         else:
             fence_open = _parse_block_fence_open(line)
+            list_fence: tuple[str, int, int, int] | None = None
+            if fence_open is None:
+                list_start = _parse_list_item_content_start(line)
+                if list_start is not None:
+                    content_col, content_pos = list_start
+                    inner_fence = _parse_block_fence_open(line[content_pos:])
+                    if inner_fence is not None:
+                        list_fence = (inner_fence[0], inner_fence[1], content_col, content_pos + inner_fence[2])
+
             if fence_open is not None:
                 kind = "fenced"
-                in_fence = (fence_open[0], fence_open[1])
-                in_blockquote = False
+                in_fence = (fence_open[0], fence_open[1], 0)
+                bq_in_paragraph = False
+                bq_in_fence = None
                 fence_action = "open"
                 fence_mark_end = line_start + fence_open[2]
-            elif _is_blockquote_line_start(line):
-                kind = "blockquote"
-                in_blockquote = True
-            elif in_blockquote:
-                # CommonMark lazy continuation line inside an open blockquote paragraph.
-                kind = "blockquote"
-            elif indent_cols >= 4 and prev_kind in ("start", "blank", "indented_code", "fenced"):
-                kind = "indented_code"
+            elif list_fence is not None:
+                kind = "fenced"
+                in_fence = (list_fence[0], list_fence[1], list_fence[2])
+                bq_in_paragraph = False
+                bq_in_fence = None
+                fence_action = "open"
+                fence_mark_end = line_start + list_fence[3]
             else:
-                kind = "normal"
+                bq_inner = _strip_blockquote_prefixes(line)
+                if bq_inner is not None:
+                    kind = "blockquote"
+                    if bq_in_fence is not None:
+                        bq_in_paragraph = False
+                        if _match_block_fence_close(bq_inner, bq_in_fence[0], bq_in_fence[1]) is not None:
+                            bq_in_fence = None
+                    elif not bq_inner.strip():
+                        bq_in_paragraph = False
+                    else:
+                        inner_open = _parse_block_fence_open(bq_inner)
+                        if inner_open is not None:
+                            bq_in_fence = (inner_open[0], inner_open[1])
+                            bq_in_paragraph = False
+                        elif _is_atx_heading(bq_inner) or _is_thematic_break(bq_inner):
+                            bq_in_paragraph = False
+                        elif not bq_in_paragraph and _leading_indent_cols(bq_inner)[0] >= 4:
+                            bq_in_paragraph = False
+                        else:
+                            bq_in_paragraph = True
+                elif bq_in_paragraph and not _is_atx_heading(line) and not _is_thematic_break(line):
+                    # CommonMark lazy continuation line inside an open blockquote paragraph.
+                    kind = "blockquote"
+                else:
+                    bq_in_paragraph = False
+                    bq_in_fence = None
+                    if indent_cols >= 4 and prev_kind in ("start", "blank", "indented_code", "fenced"):
+                        kind = "indented_code"
+                    else:
+                        kind = "normal"
 
         lines.append(
             _RawLineInfo(
@@ -1680,17 +1877,25 @@ def _is_inline_ascii_apostrophe(text: str, idx: int) -> bool:
     )
 
 
-def _enclosure_depths(text: str, *, _lines: list[_RawLineInfo] | None = None) -> list[int]:
+def _enclosure_depths(
+    text: str,
+    *,
+    _lines: list[_RawLineInfo] | None = None,
+    quotes_only: bool = False,
+) -> list[int]:
     """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
 
-    Applies CommonMark block-level parsing first (block code fences ```` ``` ```` /
-    ``~~~`` with standalone closing lines, blockquote paragraphs with lazy
-    continuation, and indented code blocks) and then tracks inline backtick code
-    spans (exact-length matching per CommonMark 6.1) plus ASCII, fullwidth, CJK,
-    ornamental, and general Unicode paired brackets and quotes (``Ps``/``Pe``,
+    Applies CommonMark block-level parsing first (top-level and list-contained
+    code fences ```` ``` ```` / ``~~~`` with standalone closing lines, blockquote
+    paragraphs with lazy continuation, and indented code blocks) and then tracks
+    inline backtick code spans (exact-length matching per CommonMark 6.1, skipping
+    backslash-escaped opening backticks outside code spans) plus ASCII, fullwidth,
+    CJK, ornamental, and general Unicode paired brackets and quotes (``Ps``/``Pe``,
     ``Pi``/``Pf``, and named ``QUOTATION MARK`` symbols) while ignoring inline
     apostrophes (``don't``, ``90’s``), digit-preceded prime units (``5′``, ``5″``),
-    and literal brackets inside paired quotes.
+    and literal brackets inside paired quotes. When ``quotes_only`` is ``True``,
+    only quote, code-span, and Markdown block depths are reported so parenthetical
+    caveats remain visible for conditional/modal checks.
     """
     length = len(text)
     depths = [0] * (length + 1)
@@ -1778,6 +1983,9 @@ def _enclosure_depths(text: str, *, _lines: list[_RawLineInfo] | None = None) ->
     quote_depth = 0
     in_open_fence = False
 
+    def current_depth() -> int:
+        return quote_depth if quotes_only else len(stack)
+
     def push_frame(kind: str, expected: Any, *, is_quote: bool) -> None:
         nonlocal quote_depth
         stack.append((kind, expected, is_quote))
@@ -1792,52 +2000,61 @@ def _enclosure_depths(text: str, *, _lines: list[_RawLineInfo] | None = None) ->
 
     for line_idx, info in enumerate(lines):
         if info.kind == "fenced":
+            base = current_depth()
             if info.fence_action == "open":
                 for pos in range(info.start, info.fence_mark_end + 1):
-                    depths[pos] = len(stack)
+                    depths[pos] = base
                 in_open_fence = True
                 for pos in range(info.fence_mark_end + 1, info.end):
-                    depths[pos] = len(stack) + 1
+                    depths[pos] = base + 1
             elif info.fence_action == "close":
                 for pos in range(info.start, info.fence_mark_end):
-                    depths[pos] = len(stack) + 1
+                    depths[pos] = base + 1
                 in_open_fence = False
                 for pos in range(info.fence_mark_end, info.end):
-                    depths[pos] = len(stack)
+                    depths[pos] = base
             else:
                 for pos in range(info.start, info.end):
-                    depths[pos] = len(stack) + 1
+                    depths[pos] = base + 1
             if info.end < length:
-                depths[info.end] = len(stack) + (1 if in_open_fence else 0)
+                next_is_fenced = line_idx + 1 < len(lines) and lines[line_idx + 1].kind == "fenced"
+                if not next_is_fenced:
+                    in_open_fence = False
+                depths[info.end] = base + (1 if in_open_fence else 0)
             continue
 
+        in_open_fence = False
+
         if info.kind in ("blockquote", "indented_code"):
+            base = current_depth()
             for pos in range(info.start, info.end):
-                depths[pos] = len(stack) + 1
+                depths[pos] = base + 1
             if info.end < length:
                 continues_same = line_idx + 1 < len(lines) and lines[line_idx + 1].kind == info.kind
-                depths[info.end] = len(stack) + (1 if continues_same else 0)
+                depths[info.end] = base + (1 if continues_same else 0)
             continue
 
         if info.kind == "blank":
+            base = current_depth()
             for pos in range(info.start, info.end):
-                depths[pos] = len(stack)
+                depths[pos] = base
             if info.end < length:
-                depths[info.end] = len(stack)
+                depths[info.end] = base
             continue
 
         idx = info.start
         line_end = info.end
         while idx < line_end:
-            depths[idx] = len(stack)
+            depths[idx] = current_depth()
             ch = text[idx]
 
             if stack and stack[-1][0] == "inline_code":
                 expected_len = stack[-1][1]
                 if ch == "`":
                     rl = run_length("`", idx)
+                    cur = current_depth()
                     for offset in range(rl):
-                        depths[idx + offset] = len(stack)
+                        depths[idx + offset] = cur
                     if rl == expected_len:
                         pop_frame()
                     idx += rl
@@ -1848,7 +2065,7 @@ def _enclosure_depths(text: str, *, _lines: list[_RawLineInfo] | None = None) ->
             if stack and stack[-1][0] == "sym":
                 q = stack[-1][1]
                 if q in _ESCAPE_SYM_QUOTES and ch == "\\" and idx + 1 < line_end:
-                    depths[idx + 1] = len(stack)
+                    depths[idx + 1] = current_depth()
                     idx += 2
                     continue
                 if (
@@ -1885,15 +2102,21 @@ def _enclosure_depths(text: str, *, _lines: list[_RawLineInfo] | None = None) ->
                         continue
 
             if ch == "`":
+                if _is_backslash_escaped(text, idx, info.start):
+                    # CommonMark backslash-escaped backtick outside code spans is literal text.
+                    idx += 1
+                    continue
                 rl = run_length("`", idx)
                 if has_exact_closing_backticks(rl, idx + rl):
-                    depths[idx] = len(stack)
+                    depths[idx] = current_depth()
                     push_frame("inline_code", rl, is_quote=True)
+                    inner_depth = current_depth()
                     for offset in range(1, rl):
-                        depths[idx + offset] = len(stack)
+                        depths[idx + offset] = inner_depth
                 else:
+                    cur = current_depth()
                     for offset in range(rl):
-                        depths[idx + offset] = len(stack)
+                        depths[idx + offset] = cur
                 idx += rl
                 continue
 
@@ -1962,9 +2185,9 @@ def _enclosure_depths(text: str, *, _lines: list[_RawLineInfo] | None = None) ->
             idx += 1
 
         if line_end < length:
-            depths[line_end] = len(stack)
+            depths[line_end] = current_depth()
 
-    depths[length] = len(stack) + (1 if in_open_fence else 0)
+    depths[length] = current_depth() + (1 if in_open_fence else 0)
     return depths
 
 
@@ -3061,6 +3284,8 @@ def _validate_also_new_span(
     # introduced by an additive bridge on that clause is whitelisted.
     if _has_stop_or_cancel_clause(clause_body):
         return None
+    if _has_conditional_or_modal_clause(clause_body):
+        return None
     if not _has_unquoted_substantive_text(clause_body):
         return None
     body_clauses = _expanded_top_level_clauses(clause_body, depths=depths[start : end + 1])
@@ -3087,6 +3312,8 @@ def _validate_also_new_span(
         if not _has_unquoted_substantive_text(check_part):
             return None
         if _has_stop_or_cancel_clause(check_part):
+            return None
+        if _has_conditional_or_modal_clause(check_part):
             return None
         if _has_retraction_prefix(check_part):
             return None
@@ -3330,6 +3557,85 @@ def _strip_enclosed_text(text: str) -> str:
     return "".join(ch if depths[i] == 0 and depths[i + 1] == 0 else " " for i, ch in enumerate(text))
 
 
+def _strip_quoted_text(text: str) -> str:
+    """Return ``text`` with characters inside quotes, code spans, or Markdown blocks replaced by spaces."""
+    depths = _enclosure_depths(text, quotes_only=True)
+    return "".join(ch if depths[i] == 0 and depths[i + 1] == 0 else " " for i, ch in enumerate(text))
+
+
+def _preceded_by_inquiry_verb(prefix_before_word: str, inquiry_verbs: tuple[str, ...]) -> bool:
+    """Return whether ``prefix_before_word`` ends immediately with an inquiry verb (spaces/tabs only)."""
+    trimmed = prefix_before_word.rstrip(" \t")
+    if not trimmed:
+        return False
+    lowered, starts, ends = _casefold_with_map(trimmed)
+    for verb in inquiry_verbs:
+        if not lowered.endswith(verb):
+            continue
+        raw_span = _folded_span_to_raw(len(lowered) - len(verb), len(lowered), starts, ends)
+        if raw_span is None:
+            continue
+        cut = raw_span[0]
+        if cut == 0 or _is_cjk_text(verb) or not _is_word_char(trimmed[cut - 1]):
+            return True
+    return False
+
+
+def _has_conditional_or_modal_clause(clause: str) -> bool:
+    """Return whether ``clause`` contains an unquoted conditional, exception, or uncertain-modal marker."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
+        PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
+        PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+    )
+
+    unquoted = _strip_quoted_text(clause)
+    if not unquoted.strip():
+        return False
+    folded, starts, ends = _casefold_with_map(unquoted)
+
+    markers = sorted(
+        {
+            phrase.casefold()
+            for values in PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS.values()
+            for phrase in values
+        },
+        key=lambda item: (-len(item), item),
+    )
+    for marker in markers:
+        if _find_word_bounded_spans(unquoted, marker, folded_text=folded, starts=starts, ends=ends):
+            return True
+
+    gated_words = sorted(
+        {
+            word.casefold()
+            for values in PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS.values()
+            for word in values
+        },
+        key=lambda item: (-len(item), item),
+    )
+    inquiry_verbs = tuple(
+        sorted(
+            {
+                verb.casefold()
+                for values in PERMISSION_ALSO_NEW_INQUIRY_VERBS.values()
+                for verb in values
+            },
+            key=lambda item: (-len(item), item),
+        )
+    )
+    for word in gated_words:
+        for raw_s, _raw_e in _find_word_bounded_spans(
+            unquoted, word, folded_text=folded, starts=starts, ends=ends
+        ):
+            # Portuguese hyphenated enclitic reflexive ``-se`` (e.g. ``lembre-se``, ``certifique-se``).
+            if word == "se" and raw_s > 0 and unquoted[raw_s - 1] == "-":
+                continue
+            if not _preceded_by_inquiry_verb(unquoted[:raw_s], inquiry_verbs):
+                return True
+    return False
+
+
 def _has_unquoted_substantive_text(text: str) -> bool:
     """Return whether ``text`` contains substantive wording outside paired quotes or brackets."""
     visible = _strip_enclosed_text(text)
@@ -3377,6 +3683,8 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         norm_clause = norm[s:e]
         if not _has_unquoted_substantive_text(norm_clause):
             continue
+        if _has_conditional_or_modal_clause(norm_clause):
+            continue
         unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(norm_clause)
         if not unbridged:
             continue
@@ -3392,6 +3700,8 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
             if not (had_additive and _is_sov_reminder_allow_suffix(check_body)):
                 continue
         if _has_stop_or_cancel_clause(check_body):
+            continue
+        if _has_conditional_or_modal_clause(check_body):
             continue
         if not _has_unquoted_substantive_text(check_body):
             continue

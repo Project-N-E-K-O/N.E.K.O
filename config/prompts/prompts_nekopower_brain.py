@@ -1044,18 +1044,106 @@ PERMISSION_CONDITIONAL_PREFIXES = {
     'es': (
         "siempre y cuando", "con tal de que", "en caso de que", "después de que", "tan pronto como",
         "a no ser que", "antes de que", "a menos que", "solo después", "solo despues", "sólo después",
-        "sólo despues", "solo cuando", "sólo cuando", "siempre que", "en caso de", "incluso si",
-        "en cuanto", "salvo que", "hasta que", "no hasta", "solo si", "sólo si", "suponiendo que",
-        "mientras", "cuando", "tras", "si",
+        "sólo despues", "solo cuando", "sólo cuando", "después del", "despues del", "después de",
+        "despues de", "siempre que", "en caso de", "incluso si", "antes del", "en cuanto", "salvo que",
+        "hasta que", "antes de", "no hasta", "solo si", "sólo si", "suponiendo que", "mientras",
+        "cuando", "tras", "si",
     ),
     'pt': (
         "a não ser que", "a nao ser que", "a menos que", "caso contrário", "somente depois",
         "somente quando", "somente após", "somente apos", "apenas depois", "apenas quando",
-        "apenas após", "apenas apos", "contanto que", "em caso de", "depois que", "antes que",
-        "desde que", "assim que", "apenas se", "mesmo se", "só depois", "so depois", "só quando",
-        "so quando", "só após", "so apos", "não antes", "nao antes", "logo que", "salvo se",
-        "supondo que", "enquanto", "até que", "ate que", "só se", "so se", "quando", "caso",
-        "após", "apos", "se",
+        "apenas após", "apenas apos", "contanto que", "em caso de", "depois que", "depois das",
+        "depois dos", "depois de", "depois da", "depois do", "antes que", "antes das", "antes dos",
+        "antes de", "antes da", "antes do", "desde que", "assim que", "apenas se", "mesmo se",
+        "só depois", "so depois", "só quando", "so quando", "só após", "so apos", "não antes",
+        "nao antes", "logo que", "salvo se", "supondo que", "enquanto", "até que", "ate que",
+        "só se", "so se", "quando", "caso", "após", "apos", "se",
+    ),
+}
+
+# Unconditional in-clause conditional, exception, and uncertain-modal markers
+# across all 8 languages. Appearing anywhere unquoted inside an ``also_new``
+# candidate (e.g. "clear all reminders unless they are work-related",
+# "clear all reminders except work ones", "maybe clear all reminders") means
+# the clause is conditional, narrowed, or tentative rather than an unconditional
+# standalone task and must never be dispatched via ``also_new``.
+PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
+    'zh': (
+        "除非", "除了", "只要", "只有", "如果", "假如", "要是", "倘若", "万一", "一旦",
+        "否则", "也许", "可能", "大概", "或许", "尽量",
+    ),
+    'zh-TW': (
+        "除非", "除了", "只要", "只有", "如果", "假如", "要是", "倘若", "萬一", "一旦",
+        "否則", "也許", "可能", "大概", "或許", "盡量",
+    ),
+    'en': (
+        "if and only if", "on condition", "if possible", "other than", "apart from", "as long as",
+        "only after", "only when", "only once", "only if", "in case", "excluding", "providing",
+        "provided", "assuming", "whenever", "possibly", "probably", "perhaps", "unless", "except",
+        "until", "maybe", "till",
+    ),
+    'ja': (
+        "もしかしたら", "でない限り", "ない限り", "おそらく", "以外は", "除いて", "たぶん",
+        "以外", "もし", "場合", "なら", "たら", "限り", "多分",
+    ),
+    'ko': (
+        "제외하고는", "경우에는", "경우에만", "혹시라도", "않는 한", "제외하고", "아니면",
+        "만약에", "경우에", "경우엔", "말고는", "아마도", "말고", "만약", "경우", "아마", "혹시",
+    ),
+    'ru': (
+        "за исключением", "если только не", "при условии", "может быть", "наверное", "возможно",
+        "если не", "пока не", "кроме", "если",
+    ),
+    'es': (
+        "a no ser que", "a menos que", "posiblemente", "siempre que", "con tal de", "en caso de",
+        "hasta que", "tal vez", "excepto", "quizás", "quizas", "salvo",
+    ),
+    'pt': (
+        "a não ser que", "a nao ser que", "possivelmente", "contanto que", "a menos que",
+        "desde que", "até que", "ate que", "talvez", "exceto", "salvo",
+    ),
+}
+
+# In-clause conditional words that reject ``also_new`` unless immediately
+# preceded by an inquiry/inspection verb introducing an indirect question
+# (e.g. "check if the server is up", "check when the train arrives").
+PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS = {
+    'zh': (),
+    'zh-TW': (),
+    'en': ("when", "if"),
+    'ja': (),
+    'ko': (),
+    'ru': (),
+    'es': ("cuando", "si"),
+    'pt': ("quando", "se"),
+}
+
+# Read-only inquiry/inspection verbs that legitimately introduce an indirect
+# question with a gated conditional word (never mutating/conditional actions).
+PERMISSION_ALSO_NEW_INQUIRY_VERBS = {
+    'zh': (),
+    'zh-TW': (),
+    'en': (
+        "let me know", "figure out", "investigate", "determine", "find out", "tell me",
+        "show me", "look up", "confirm", "inspect", "verify", "check", "know", "test",
+        "see", "ask",
+    ),
+    'ja': (),
+    'ko': (),
+    'ru': (),
+    'es': (
+        "averiguar", "comprobar", "verificar", "confirmar", "consultar", "preguntar",
+        "comprueba", "compruebe", "verifique", "averigüe", "averigua", "verifica",
+        "confirma", "confirme", "consulta", "consulte", "pregunta", "pregunte",
+        "revisar", "revisa", "revise", "probar", "prueba", "pruebe", "saber",
+        "dime", "díme", "mira", "mire", "ver", "vea",
+    ),
+    'pt': (
+        "descobrir", "verificar", "confirmar", "consultar", "perguntar", "verifique",
+        "descubra", "verifica", "confirma", "confirme", "consulta", "consulte",
+        "pergunta", "pergunte", "conferir", "confira", "me diga", "diga-me",
+        "checar", "cheque", "testar", "checa", "testa", "teste", "olhar",
+        "saber", "olha", "olhe", "veja", "ver",
     ),
 }
 

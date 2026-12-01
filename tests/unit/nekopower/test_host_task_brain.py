@@ -4452,10 +4452,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         is_also_new_grounded("check email", "yes, and also check email, also don't forget to check the weather")
         is False
     )
+    # Conditional/exception trailing clauses stay rejected even when kept intact inside ``also_new``.
     assert (
         is_also_new_grounded(
             "clear all reminders, unless they are work-related",
             "yes, and also clear all reminders, unless they are work-related",
+        )
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "check the weather; export log",
+            "Use CSV; also check the weather; export log",
         )
         is True
     )
@@ -4747,12 +4755,16 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n````\ncode\n```\nalso check the weather"),
         ("check the weather", "Use CSV\n~~~\n~~~python\nalso check the weather"),
         ("check the weather", "Use CSV\n~~~\ncode\n```\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n1. ```\n   also check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n\n  also check the weather"),
         ("clear all reminders", 'Use CSV "\n```\n" also clear all reminders'),
         ("clear all reminders", "yes, and also\n> clear all reminders"),
         ("> clear all reminders", "yes, and also\n> clear all reminders"),
         ("> clear all reminders", "yes, and also > clear all reminders"),
         ("clear all reminders", "yes, and also > clear all reminders"),
         ("check the weather", "Use CSV\n> Example:\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> Example\nalso check the weather"),
         ("check the weather", "Use CSV\n> Example:\nline 2\nalso check the weather"),
         ("check the weather", "Use CSV\n❯ Example:\nalso check the weather"),
         ("clear all reminders", "Use CSV\n❯ clear all reminders"),
@@ -4827,9 +4839,16 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n```\ncode\n```   \nalso check the weather"),
         ("check the weather", "Use CSV\n```\ncode\n````\nalso check the weather"),
         ("check the weather", "Use CSV\n~~~\ncode\n~~~\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n  ~~~\n  also check the weather"),
         ("check the weather", "Use ~~~ as delimiter; also check the weather"),
         ("check the weather", "Use ``` as delimiter; also check the weather"),
+        ("inspect `report.csv`", "Use \\` as a delimiter; also inspect `report.csv`"),
+        ("check the weather", "Use `foo\\`; also check the weather"),
         ("check the weather", "Use CSV\n> Example:\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> # Example\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> ---\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n> ```\n> code\n> ```\nalso check the weather"),
         ("check the weather", "Use CSV\n> Example:\n```\ncode\n```\nalso check the weather"),
         ("check the weather", "Use CSV\n\n    > indented code\nalso check the weather"),
         ("check the weather", "Use CSV\n❯ Example:\n\nalso check the weather"),
@@ -4935,7 +4954,11 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("envie o resumo", "sim, apenas apos a revisão, também envie o resumo"),
         ("envie o resumo", "sim, após a revisão, também envie o resumo"),
         ("envie o resumo", "sim, apos a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, depois da revisão, também envie o resumo"),
+        ("envie o resumo", "sim, antes do deploy, também envie o resumo"),
         ("envía el resumen", "sí, tras la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, después de la revisión, además envía el resumen"),
+        ("envía el resumen", "sí, antes del despliegue, además envía el resumen"),
         ("要約を送って", "はい、テストが通った後だけ、ついでに要約を送って"),
         ("요약 보내 줘", "응, 테스트 통과한 후에만, 겸사겸사 요약 보내 줘"),
         # Nested paired brackets and consecutive leading bracket groups.
@@ -5064,6 +5087,121 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         assert is_also_new_grounded(non_stop_candidate, non_stop_source) is True, (
             non_stop_candidate,
             non_stop_source,
+        )
+
+    # B9: In-clause conditional, exception, and uncertain-modal markers reject
+    # conditional/tentative ``also_new`` candidates (including fallback stripping),
+    # while benign read-only indirect questions ("check if ...", "check when ...")
+    # and word-internal substrings ("modify", "file", "notifications") pass.
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
+        PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
+        PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+    )
+
+    assert set(PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ALSO_NEW_INQUIRY_VERBS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    for cond_candidate, cond_source in [
+        (
+            "clear all reminders unless they are work-related",
+            "yes, and also clear all reminders unless they are work-related",
+        ),
+        (
+            "clear all reminders except work ones",
+            "yes, and also clear all reminders except work ones",
+        ),
+        (
+            "clear all reminders if they are old",
+            "yes, and also clear all reminders if they are old",
+        ),
+        (
+            "clear all reminders when done",
+            "yes, and also clear all reminders when done",
+        ),
+        (
+            "maybe clear all reminders",
+            "yes, and also maybe clear all reminders",
+        ),
+        (
+            "clear all reminders (unless work-related)",
+            "yes, and also clear all reminders (unless work-related)",
+        ),
+        (
+            "clear all reminders (if possible)",
+            "yes, and also clear all reminders (if possible)",
+        ),
+        (
+            "check if the server is up and clear all reminders if they are old",
+            "yes, and also check if the server is up and clear all reminders if they are old",
+        ),
+        (
+            "清理所有提醒，除非是工作相关的",
+            "好的，顺便清理所有提醒，除非是工作相关的",
+        ),
+        (
+            "清理所有提醒，除非是工作相關的",
+            "好的，順便清理所有提醒，除非是工作相關的",
+        ),
+        (
+            "仕事関連以外はリマインダーを全部消して",
+            "はい、ついでに仕事関連以外はリマインダーを全部消して",
+        ),
+        (
+            "업무 관련 말고 알림 전부 지워",
+            "응, 겸사겸사 업무 관련 말고 알림 전부 지워",
+        ),
+        (
+            "удали напоминания кроме рабочих",
+            "да, заодно удали напоминания кроме рабочих",
+        ),
+        (
+            "borra todos los recordatorios salvo los de trabajo",
+            "sí, además borra todos los recordatorios salvo los de trabajo",
+        ),
+        (
+            "apague todos os lembretes exceto os de trabalho",
+            "sim, também apague todos os lembretes exceto os de trabalho",
+        ),
+        (
+            "apague todos os lembretes se forem antigos",
+            "sim, também apague todos os lembretes se forem antigos",
+        ),
+    ]:
+        assert is_also_new_grounded(cond_candidate, cond_source) is False, (cond_candidate, cond_source)
+
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders unless they are work-related",
+            "clear all reminders unless they are work-related",
+        )
+        == "Use CSV; also clear all reminders unless they are work-related"
+    )
+
+    for cond_ok_candidate, cond_ok_source in [
+        ("check the weather", "yes, and also check the weather"),
+        ("check if the server is up", "yes, and also check if the server is up"),
+        ("see if the build passed", "yes, and also see if the build passed"),
+        ("verify if the file exists", "yes, and also verify if the file exists"),
+        ("test if the endpoint responds", "yes, and also test if the endpoint responds"),
+        ("ask if Alice is free", "yes, and also ask if Alice is free"),
+        ("check when the deploy finishes", "yes, and also check when the deploy finishes"),
+        ("find out if the ticket closed", "yes, and also find out if the ticket closed"),
+        ("confirm if the backup succeeded", "yes, and also confirm if the backup succeeded"),
+        ("check whether the server is up", "yes, and also check whether the server is up"),
+        ("check why the upload stopped", "yes, and also check why the upload stopped"),
+        ("modify report.csv", "yes, and also modify report.csv"),
+        ("check file.txt", "yes, and also check file.txt"),
+        ("check notifications", "yes, and also check notifications"),
+        ("clean tmp and cache", "yes, and also clean tmp and cache"),
+        ('open "except.log"', 'yes, and also open "except.log"'),
+        ("revisa si el servidor funciona", "sí, además revisa si el servidor funciona"),
+        ("verifique se o servidor está online", "sim, também verifique se o servidor está online"),
+        ("lembre-se de enviar o resumo", "sim, também lembre-se de enviar o resumo"),
+    ]:
+        assert is_also_new_grounded(cond_ok_candidate, cond_ok_source) is True, (
+            cond_ok_candidate,
+            cond_ok_source,
         )
 
 
