@@ -895,10 +895,10 @@ class TaskBrain:
             if triage.also_new:
                 from nekopower.host.task_agents.types import extract_permission_note, is_also_new_grounded
 
-                anchor_text = request.user_text if request.user_text.strip() else text
-                if is_also_new_grounded(triage.also_new, anchor_text):
+                anchor_text = request.user_text if request.user_text.strip() else ""
+                if anchor_text and is_also_new_grounded(triage.also_new, anchor_text):
                     also_new = triage.also_new
-                elif not is_permission or (
+                elif not anchor_text or not is_permission or (
                     bool(extract_permission_note(anchor_text, denied=False))
                     and bool(extract_permission_note(anchor_text, denied=True))
                 ):
@@ -943,8 +943,7 @@ class TaskBrain:
                 else:
                     from nekopower.host.task_agents.types import strip_also_new_clause_with_match
 
-                    answer_source = request.user_text if request.user_text.strip() else text
-                    stripped, matched = strip_also_new_clause_with_match(answer_source, also_new)
+                    stripped, matched = strip_also_new_clause_with_match(request.user_text, also_new)
                     if not matched or not stripped:
                         # Never deliver an unmatched dispatch paraphrase or the ``also_new``
                         # task text as the answer to the waiting question when no actual
@@ -990,6 +989,9 @@ class TaskBrain:
                     also_new_failed = True
                 else:
                     calls += also_receipt.model_calls
+                    if also_receipt.kind == "nothing_active":
+                        also_receipt = None
+                        also_new_failed = True
             return Receipt(
                 kind="answered",
                 commissions=[target],
@@ -1140,7 +1142,9 @@ class TaskBrain:
         from nekopower.host.task_agents.types import extract_verbatim_also_new_text
         from utils.tokenize import truncate_to_tokens
 
-        anchor_text = base_request.user_text if base_request.user_text.strip() else base_request.dispatch_text
+        anchor_text = base_request.user_text
+        if not anchor_text.strip():
+            return Receipt(kind="nothing_active")
         verbatim = extract_verbatim_also_new_text(anchor_text, str(also_text))
         if not verbatim:
             return Receipt(kind="nothing_active")
@@ -2073,19 +2077,27 @@ class TaskBrain:
             self._status_answered_at.pop(lanlan_name, None)
             shorts = _short_ids(matches, min_len=max(_MIN_SHORT_ID_LEN, len(target_id) + 1))
             shown = matches[:QUERY_LEDGER_ROWS]
-            lines = [words["id_ambiguous"].format(id=target_id)]
-            for item in shown:
-                row = f"- [{shorts[item.id]}] {item.title} ({status_word(item.status, lang)})"
-                lines.append(truncate_to_tokens(row, QUERY_ROW_MAX_TOKENS))
+            row_lines = [
+                truncate_to_tokens(
+                    f"- [{shorts[item.id]}] {item.title} ({status_word(item.status, lang)})",
+                    QUERY_ROW_MAX_TOKENS,
+                )
+                for item in shown
+            ]
+            lines = [words["id_ambiguous"].format(id=target_id), *row_lines]
             fitted = whole_lines_within(
                 lines,
                 QUERY_RESULT_MAX_TOKENS,
                 words["more"],
                 extra_omitted=len(matches) - len(shown),
             )
+            kept_rows = 0
+            for line in fitted:
+                if kept_rows < len(row_lines) and line == row_lines[kept_rows]:
+                    kept_rows += 1
             return QueryAnswer(
                 text=truncate_to_tokens("\n".join(fitted), QUERY_RESULT_MAX_TOKENS),
-                commissions=shown,
+                commissions=shown[:kept_rows],
             )
 
         item = matches[0]

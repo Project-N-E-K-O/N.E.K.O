@@ -2808,6 +2808,7 @@ async def test_answer_with_also_new_answers_waiting_and_dispatches_new_directly(
     async def request(*_args: Any, **_kwargs: Any) -> DecisionRequest:
         return DecisionRequest(
             dispatch_text="好的，顺便查一下上海的天气",
+            user_text="好的，顺便查一下上海的天气",
             active=[waiting],
             plugins=await host.registry.plugins(),
             task_agent_available=True,
@@ -2827,7 +2828,16 @@ async def test_answer_with_also_new_answers_waiting_and_dispatches_new_directly(
     # Under-way triage ran ONCE (never re-run for also_new!).
     assert under_way_calls == ["好的，顺便查一下上海的天气"]
     assert answered == [
-        ("c1", "好的，顺便查一下上海的天气", {"choice": "once", "question_id": "q1", "also_new": "查一下上海的天气"})
+        (
+            "c1",
+            "好的，顺便查一下上海的天气",
+            {
+                "choice": "once",
+                "question_id": "q1",
+                "user_text": "好的，顺便查一下上海的天气",
+                "also_new": "查一下上海的天气",
+            },
+        )
     ]
     assert receipt.kind == "answered"
     assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
@@ -3789,10 +3799,10 @@ async def test_query_by_id_resolves_within_window_beyond_list_row_limit(server, 
         assert "目标详细结论" not in blocked.text
 
 
-def test_short_ids_and_short_id_for_scale_without_quadratic_blowup():
-    import time
+def test_short_ids_and_short_id_for_scale_without_quadratic_blowup(monkeypatch):
     from types import SimpleNamespace
 
+    import nekopower.host.task_brain as task_brain_mod
     from nekopower.host.task_brain import _short_id_for, _short_ids
 
     # Exact equivalence against naive O(N^2) reference on tricky collision/prefix/case sets.
@@ -3831,26 +3841,36 @@ def test_short_ids_and_short_id_for_scale_without_quadratic_blowup():
     for cid in tricky_ids:
         assert _short_id_for(cid, tricky_items) == expected[cid]
 
-    # Scale regression: 5,000 IDs (including dense shared-prefix clusters) complete in milliseconds.
+    # Scale regression: 5,000 IDs (including dense shared-prefix clusters) stay non-quadratic.
     large_ids = [f"{i:06x}cafe{i:06x}" for i in range(4900)]
     large_ids.extend(f"ff00aa1122{i:04x}" for i in range(100))
     large_items = [SimpleNamespace(id=cid) for cid in large_ids]
 
-    t0 = time.perf_counter()
-    large_map = _short_ids(large_items)
-    batch_elapsed = time.perf_counter() - t0
+    lcp_calls = 0
+    orig_lcp = task_brain_mod._common_prefix_len
 
-    t1 = time.perf_counter()
+    def counting_lcp(first: str, second: str) -> int:
+        nonlocal lcp_calls
+        lcp_calls += 1
+        return orig_lcp(first, second)
+
+    monkeypatch.setattr(task_brain_mod, "_common_prefix_len", counting_lcp)
+    large_map = _short_ids(large_items)
+    batch_lcp_calls = lcp_calls
+
+    lcp_calls = 0
     one_short = _short_id_for("ff00aa1122002a", large_items)
-    single_elapsed = time.perf_counter() - t1
+    single_lcp_calls = lcp_calls
 
     assert len(large_map) == len(large_ids)
     assert len(set(v.casefold() for v in large_map.values())) == len(large_ids)
     assert large_map["ff00aa1122002a"] == "ff00aa1122002a"
     assert one_short == large_map["ff00aa1122002a"]
     assert large_map["000000cafe000000"] == "000000"
-    assert batch_elapsed < 0.5, f"_short_ids took too long: {batch_elapsed:.3f}s"
-    assert single_elapsed < 0.1, f"_short_id_for took too long: {single_elapsed:.3f}s"
+    # Deterministic complexity bounds: _short_ids compares adjacent sorted neighbors at most
+    # 2*(N-1) times and _short_id_for scans N-1 peers once (vs O(N^2) pairwise checks).
+    assert batch_lcp_calls <= 2 * (len(large_ids) - 1)
+    assert single_lcp_calls <= len(large_ids) - 1
 
 
 async def test_first_round_passes_user_text_and_drops_ungrounded_also_new_preserving_constraint(
@@ -4758,6 +4778,26 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n\n- ~~~\n  also check the weather"),
         ("check the weather", "Use CSV\n\n1. ```\n   also check the weather"),
         ("check the weather", "Use CSV\n\n- ~~~\n  code\n\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n  \t\t~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    also check the weather"),
+        ("clear all reminders", "Use CSV\n\n- Example\n\n      clear all reminders"),
+        ("check the weather", "Use CSV\n\n- Example\n~~~\nsample\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- - -\n  ~~~\nsample\n\nalso check the weather"),
+        ("~~clear all reminders~~", "Use CSV; ~~clear all reminders~~"),
+        ("clear all reminders", "Use CSV; also ~~clear all reminders~~"),
+        ("clear all reminders", "Use CSV; ~~also clear all reminders~~"),
+        (
+            "check the weather ~~clear all reminders~~",
+            "Use CSV; also check the weather ~~clear all reminders~~",
+        ),
+        ("<del>clear all reminders</del>", "Use CSV; also <del>clear all reminders</del>"),
+        ("clear all reminders", "Use CSV; also <del>clear all reminders</del>"),
+        ("clear all reminders", 'Use CSV; also <del class="old">clear all reminders</del>'),
+        ("clear all reminders", "Use CSV; also <DEL>clear all reminders</DEL>"),
+        ("clear all reminders", "Use CSV; also <del>a <del>b</del> clear all reminders</del>"),
+        ("clear all reminders", "Use CSV; also <s>clear all reminders</s>"),
+        ("clear all reminders", "Use CSV; also <strike>clear all reminders</strike>"),
         ("clear all reminders", 'Use CSV "\n```\n" also clear all reminders'),
         ("clear all reminders", "yes, and also\n> clear all reminders"),
         ("> clear all reminders", "yes, and also\n> clear all reminders"),
@@ -4823,6 +4863,12 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert strip_also_new_clause("Use CSV\n> Example:\n\nalso check the weather", "check the weather") == (
         "Use CSV\n> Example:"
     )
+    assert strip_also_new_clause("Use CSV; also ~~clear all reminders~~", "clear all reminders") == (
+        "Use CSV; also ~~clear all reminders~~"
+    )
+    assert strip_also_new_clause("Use CSV; also <del>clear all reminders</del>", "clear all reminders") == (
+        "Use CSV; also <del>clear all reminders</del>"
+    )
     # Legitimate tasks with unquoted verbs/commands and quoted args, apostrophes, or paths pass.
     for unquoted_candidate, unquoted_source in [
         ('check "foo.txt"', 'yes, and also check "foo.txt"'),
@@ -4841,10 +4887,24 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n~~~\ncode\n~~~\nalso check the weather"),
         ("check the weather", "Use CSV\n\n- ~~~\n  code\n\nalso check the weather"),
         ("check the weather", "Use CSV\n\n- ~~~\n  code\n  ~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- ~~~\n  code\n  \t~~~\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  sample\n\nalso check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    sample\n\n  also check the weather"),
         ("check the weather", "Use ~~~ as delimiter; also check the weather"),
         ("check the weather", "Use ``` as delimiter; also check the weather"),
         ("inspect `report.csv`", "Use \\` as a delimiter; also inspect `report.csv`"),
         ("check the weather", "Use `foo\\`; also check the weather"),
+        ("check the weather", "Use CSV; ~~clear all reminders~~; also check the weather"),
+        ('check "foo.txt"', 'Use CSV; ~~clear "all~~; also check "foo.txt"'),
+        ('check "foo.txt"', 'Use CSV; <del>clear "all</del>; also check "foo.txt"'),
+        ("check the weather", "Use CSV; <del>a <del>b</del> c</del>; also check the weather"),
+        ("check the weather", "Use CSV; <del>a <del>b</del>; also check the weather"),
+        ("inspect `~~foo~~`", "Use CSV; also inspect `~~foo~~`"),
+        ('check "~~foo~~"', 'Use CSV; also check "~~foo~~"'),
+        ("check ~/tmp", "yes, and also check ~/tmp"),
+        ("set a timer for ~5 minutes", "yes, and also set a timer for ~5 minutes"),
+        ("check 1~2 items", "yes, and also check 1~2 items"),
+        ("check whether a < b and c > d", "yes, and also check whether a < b and c > d"),
         ("check the weather", "Use CSV\n> Example:\n\nalso check the weather"),
         ("check the weather", "Use CSV\n\n> # Example\nalso check the weather"),
         ("check the weather", "Use CSV\n\n> ---\nalso check the weather"),
@@ -5179,6 +5239,109 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "maybe don't forget to check the weather",
             "yes, and also maybe don't forget to check the weather",
         ),
+        # In-body "as soon as" and 8-language temporal-conditional equivalents.
+        (
+            "send the summary as soon as the review is complete",
+            "Use CSV; also send the summary as soon as the review is complete",
+        ),
+        (
+            "等到评审结束再发送总结",
+            "好的，顺便等到评审结束再发送总结",
+        ),
+        (
+            "レビュー完了次第要約を送って",
+            "はい、ついでにレビュー完了次第要約を送って",
+        ),
+        (
+            "ビルドが失敗したら要約を送って",
+            "はい、ついでにビルドが失敗したら要約を送って",
+        ),
+        (
+            "終わったら送って",
+            "はい、ついでに終わったら送って",
+        ),
+        (
+            "리뷰 끝나자마자 요약 보내줘",
+            "응, 겸사겸사 리뷰 끝나자마자 요약 보내줘",
+        ),
+        (
+            "отправь итог как только проверка завершится",
+            "да, заодно отправь итог как только проверка завершится",
+        ),
+        (
+            "envía el resumen tan pronto como termine la revisión",
+            "sí, además envía el resumen tan pronto como termine la revisión",
+        ),
+        (
+            "envie o resumo assim que a revisão terminar",
+            "sim, também envie o resumo assim que a revisão terminar",
+        ),
+        # Quoted argument between inquiry verb and conditional "if" must NOT appear adjacent.
+        (
+            'check "status.json" if the build fails',
+            'Use CSV; also check "status.json" if the build fails',
+        ),
+        # Plain coordinator followed by negation/limit sub-clause must be rejected across languages.
+        (
+            "check the weather and do not change the export format",
+            "Use CSV; also check the weather and do not change the export format",
+        ),
+        (
+            "check the weather and don't delete backups",
+            "Use CSV; also check the weather and don't delete backups",
+        ),
+        (
+            "check the weather and only keep tmp",
+            "Use CSV; also check the weather and only keep tmp",
+        ),
+        (
+            "check the weather but don't delete backups",
+            "Use CSV; also check the weather but don't delete backups",
+        ),
+        (
+            "check the weather but only today",
+            "Use CSV; also check the weather but only today",
+        ),
+        (
+            "查一下天气并且不要改导出格式",
+            "好的，顺便查一下天气并且不要改导出格式",
+        ),
+        (
+            "查一下天气但是不要删备份",
+            "好的，顺便查一下天气但是不要删备份",
+        ),
+        (
+            "天気を見てそしてバックアップは消さないで",
+            "はい、ついでに天気を見てそしてバックアップは消さないで",
+        ),
+        (
+            "날씨 확인하고 그리고 백업은 지우지 마",
+            "응, 겸사겸사 날씨 확인하고 그리고 백업은 지우지 마",
+        ),
+        (
+            "проверь погоду и не меняй формат",
+            "да, заодно проверь погоду и не меняй формат",
+        ),
+        (
+            "проверь погоду но не удаляй бэкапы",
+            "да, заодно проверь погоду но не удаляй бэкапы",
+        ),
+        (
+            "revisa el clima y no cambies el formato",
+            "sí, además revisa el clima y no cambies el formato",
+        ),
+        (
+            "revisa el clima pero no borres respaldos",
+            "sí, además revisa el clima pero no borres respaldos",
+        ),
+        (
+            "veja o clima e não mude o formato",
+            "sim, também veja o clima e não mude o formato",
+        ),
+        (
+            "veja o clima mas não apague backups",
+            "sim, também veja o clima mas não apague backups",
+        ),
     ]:
         assert is_also_new_grounded(cond_candidate, cond_source) is False, (cond_candidate, cond_source)
 
@@ -5189,9 +5352,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         )
         == "Use CSV; also clear all reminders unless they are work-related"
     )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also check the weather and do not change the export format",
+            "check the weather and do not change the export format",
+        )
+        == "Use CSV; also check the weather and do not change the export format"
+    )
 
     for cond_ok_candidate, cond_ok_source in [
         ("check the weather", "yes, and also check the weather"),
+        ("send the summary", "Use CSV; also send the summary"),
+        ("check if the build fails", "Use CSV; also check if the build fails"),
         ("check if the server is up", "yes, and also check if the server is up"),
         ("see if the build passed", "yes, and also see if the build passed"),
         ("verify if the file exists", "yes, and also verify if the file exists"),
@@ -5206,6 +5378,13 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check file.txt", "yes, and also check file.txt"),
         ("check notifications", "yes, and also check notifications"),
         ("clean tmp and cache", "yes, and also clean tmp and cache"),
+        ("check weather and calendar", "Use CSV; also check weather and calendar"),
+        ("あたらしいファイルを開いて", "はい、ついでにあたらしいファイルを開いて"),
+        ("はたらき方を調べて", "はい、ついでにはたらき方を調べて"),
+        ("ならび順を確認して", "はい、ついでにならび順を確認して"),
+        ("화면 확인해 줘", "응, 겸사겸사 화면 확인해 줘"),
+        ("설명 확인해 줘", "응, 겸사겸사 설명 확인해 줘"),
+        ("라면 주문해 줘", "응, 겸사겸사 라면 주문해 줘"),
         ('open "except.log"', 'yes, and also open "except.log"'),
         ("revisa si el servidor funciona", "sí, además revisa si el servidor funciona"),
         ("verifique se o servidor está online", "sim, também verifique se o servidor está online"),
@@ -5413,8 +5592,10 @@ async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_t
     opening3 = await host.task_agents._opening(comm3, cleared=False)
     assert "save:\n  foo: 1\n    bar: 2" in opening3
 
-    # Case 4: When base_request.user_text is empty, _dispatch_new_directly falls back to base_request.dispatch_text.
-    fallback_base = DecisionRequest(
+    # Case 4: When base_request.user_text is empty, _dispatch_new_directly must NEVER fall back
+    # to model-written base_request.dispatch_text — returns nothing_active and creates no commission.
+    before_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+    empty_user_base = DecisionRequest(
         dispatch_text="yes, and also inspect /tmp/Q2  report.csv",
         user_text="",
         active=[waiting],
@@ -5430,14 +5611,43 @@ async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_t
         generation=host.brain._dispatch_generation,
         source_message_ref=None,
         input_mode="",
-        base_request=fallback_base,
+        base_request=empty_user_base,
     )
     await host.brain.settle()
-    assert receipt4.kind == "accepted" and receipt4.commission_id is not None
-    comm4 = await host.ledger.get(receipt4.commission_id)
-    assert comm4 is not None
-    assert comm4.dispatch_text == "inspect /tmp/Q2  report.csv"
-    assert comm4.user_text == "inspect /tmp/Q2  report.csv"
+    assert receipt4.kind == "nothing_active"
+    assert receipt4.commission_id is None
+    assert {item.id for item in await host.ledger.select(lanlan_name="Lan")} == before_ids
+
+    # Case 5: TaskBrain._first_round with empty user_text must reject triage.also_new (never falling
+    # back to dispatch text) and surface also_new_not_dispatched=True without dispatching a new task.
+    from nekopower.host.decision import Triage as _Triage
+
+    async def req_empty_user(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and also inspect /tmp/Q3 report.csv",
+            user_text="",
+            active=[waiting],
+            plugins=[],
+            task_agent_available=True,
+        )
+
+    async def fake_read_under_way(*_args: Any, **_kwargs: Any):
+        return (
+            _Triage(kind="answer", targets=[waiting.id], choice="once", also_new="inspect /tmp/Q3 report.csv"),
+            2,
+            False,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_empty_user)
+    monkeypatch.setattr(host.brain._decision, "read_under_way", fake_read_under_way)
+    receipt5 = await host.brain._first_round(
+        "yes, and also inspect /tmp/Q3 report.csv", "", "Lan", None, "en", "dispatch"
+    )
+    await host.brain.settle()
+    assert receipt5.kind == "answered"
+    assert receipt5.also_receipt is None
+    assert receipt5.also_new_not_dispatched is True
+    assert {item.id for item in await host.ledger.select(lanlan_name="Lan")} == before_ids
 
 
 async def test_non_permission_answer_with_ungrounded_also_new_never_delivers_rewritten_text(
@@ -5579,6 +5789,7 @@ async def test_query_by_id_ambiguous_more_count_combines_pre_and_budget_omission
     server, hosts, tmp_path, monkeypatch
 ):
     from config import nekopower_settings as settings
+    from config.prompts.prompts_nekopower_brain import QUERY_TEXTS
     from nekopower.host.task_brain import whole_lines_within
 
     # Direct unit test of whole_lines_within with extra_omitted: fits all vs budget-truncated.
@@ -5593,7 +5804,8 @@ async def test_query_by_id_ambiguous_more_count_combines_pre_and_budget_omission
 
     # End-to-end _query_by_id: 9 matching commissions (> QUERY_LEDGER_ROWS=8 => 1 pre-omitted)
     # under a tight QUERY_RESULT_MAX_TOKENS budget that drops additional rows must preserve the
-    # ambiguity header and report the combined omitted count (pre-omitted + budget-dropped).
+    # ambiguity header, keep QueryAnswer.commissions aligned with rendered rows, and report the
+    # exact combined omitted line.
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
     for idx in range(9):
         await host.ledger.create(
@@ -5611,10 +5823,20 @@ async def test_query_by_id_ambiguous_more_count_combines_pre_and_budget_omission
     lines = [line for line in answer.text.splitlines() if line.strip()]
     shown_rows = [line for line in lines if line.startswith("- ")]
     assert 1 <= len(shown_rows) < 8
+    assert len(answer.commissions) == len(shown_rows)
     assert "abc123" in lines[0]
     expected_omitted = 9 - len(shown_rows)
-    assert lines[-1].endswith(f"{expected_omitted} more.") or f"{expected_omitted}" in lines[-1]
+    assert lines[-1] == QUERY_TEXTS["en"]["more"].format(count=expected_omitted)
     assert len(answer.text.splitlines()) == len(shown_rows) + 2
+
+    # With sufficient budget, all 8 capped rows render and QueryAnswer.commissions returns all 8.
+    monkeypatch.setattr(settings, "QUERY_RESULT_MAX_TOKENS", 600)
+    full_answer = await host.brain.query("", lanlan_name="Lan", lang="en", commission_id="abc123")
+    full_lines = [line for line in full_answer.text.splitlines() if line.strip()]
+    full_rows = [line for line in full_lines if line.startswith("- ")]
+    assert len(full_rows) == 8
+    assert len(full_answer.commissions) == 8
+    assert full_lines[-1] == QUERY_TEXTS["en"]["more"].format(count=1)
 
 
 async def test_a_plugin_in_development_is_not_offered_but_the_gateway_keeps_it(server, hosts, tmp_path):

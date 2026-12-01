@@ -1070,39 +1070,54 @@ PERMISSION_CONDITIONAL_PREFIXES = {
 PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
     'zh': (
         "除非", "除了", "只要", "只有", "如果", "假如", "要是", "倘若", "万一", "一旦",
-        "否则", "也许", "可能", "大概", "或许", "尽量",
+        "一经", "等到", "否则", "也许", "可能", "大概", "或许", "尽量",
     ),
     'zh-TW': (
         "除非", "除了", "只要", "只有", "如果", "假如", "要是", "倘若", "萬一", "一旦",
-        "否則", "也許", "可能", "大概", "或許", "盡量",
+        "一經", "等到", "否則", "也許", "可能", "大概", "或許", "盡量",
     ),
     'en': (
         "if and only if", "on condition", "if possible", "other than", "apart from", "as long as",
-        "only after", "only when", "only once", "only if", "in case", "excluding", "providing",
-        "provided", "assuming", "whenever", "possibly", "probably", "perhaps", "unless", "except",
-        "until", "maybe", "till",
+        "as soon as", "only after", "only when", "only once", "only if", "in case", "excluding",
+        "providing", "provided", "assuming", "whenever", "possibly", "probably", "perhaps",
+        "unless", "except", "until", "maybe", "till",
     ),
     'ja': (
-        "もしかしたら", "でない限り", "ない限り", "おそらく", "以外は", "除いて", "たぶん",
-        "以外", "もし", "場合", "なら", "たら", "限り", "多分",
+        "もしかしたら", "でない限り", "ない限り", "たらすぐに", "だらすぐに", "おそらく",
+        "たらすぐ", "だらすぐ", "た途端に", "だ途端に", "完了したら", "失敗したら",
+        "成功したら", "終わったら", "済んだら", "閉じたら", "開いたら", "届いたら",
+        "書いたら", "動いたら", "着いたら", "過ぎたら", "消えたら", "増えたら",
+        "減ったら", "落ちたら", "できたら", "かったら", "ないなら", "それなら",
+        "た途端", "だ途端", "以外は", "除いて", "たぶん", "ならば", "したら",
+        "ったら", "んだら", "いたら", "見たら", "来たら", "出たら", "のなら",
+        "たなら", "るなら", "以外", "もし", "場合", "限り", "多分", "次第",
     ),
     'ko': (
         "제외하고는", "경우에는", "경우에만", "혹시라도", "않는 한", "제외하고", "아니면",
         "만약에", "경우에", "경우엔", "말고는", "아마도", "말고", "만약", "경우", "아마", "혹시",
     ),
     'ru': (
-        "за исключением", "если только не", "при условии", "может быть", "наверное", "возможно",
-        "если не", "пока не", "кроме", "если",
+        "за исключением", "если только не", "при условии", "может быть", "как только",
+        "наверное", "возможно", "если не", "пока не", "кроме", "если",
     ),
     'es': (
-        "a no ser que", "a menos que", "posiblemente", "siempre que", "con tal de", "en caso de",
-        "hasta que", "tal vez", "excepto", "quizás", "quizas", "salvo",
+        "tan pronto como", "a no ser que", "a menos que", "posiblemente", "siempre que",
+        "con tal de", "en caso de", "en cuanto", "hasta que", "tal vez", "excepto",
+        "quizás", "quizas", "salvo",
     ),
     'pt': (
         "a não ser que", "a nao ser que", "possivelmente", "contanto que", "a menos que",
-        "desde que", "até que", "ate que", "talvez", "exceto", "salvo",
+        "assim que", "desde que", "logo que", "até que", "ate que", "talvez", "exceto", "salvo",
     ),
 }
+
+# Korean verb-stem-attached temporal-conditional suffixes (e.g. "끝나자마자",
+# "완료되면 바로", "완료되는 즉시") matched only when directly preceded by a
+# Hangul syllable and followed by a word boundary so unrelated nouns such as
+# "화면", "설명", and "라면" never false-match.
+PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS = (
+    "자마자", "면 바로", "는 즉시",
+)
 
 # In-clause conditional words that reject ``also_new`` unless immediately
 # preceded by an inquiry/inspection verb introducing an indirect question
@@ -1247,19 +1262,20 @@ PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES = (
 )
 
 # Coordinating conjunctions across all 8 languages used only inside
-# ``_has_stop_or_cancel_clause`` to inspect coordinated sub-clauses (e.g.
-# "check the weather and stop uploading files") without adding plain
+# ``_has_stop_or_cancel_clause`` and ``_has_coordinated_negation_or_limit_clause``
+# to inspect coordinated sub-clauses (e.g. "check the weather and stop uploading
+# files", "check the weather and/but don't delete backups") without adding plain
 # coordinators like "and" to embedded bridge splitters (so phrases like
 # "clean tmp and cache" stay whole during grounding).
 PERMISSION_STOP_COORDINATORS = {
-    'zh': ("并且", "然后", "以及", "同时", "顺便", "顺带", "另外", "还有", "再", "并"),
-    'zh-TW': ("並且", "然後", "以及", "同時", "順便", "順帶", "另外", "還有", "再", "並"),
-    'en': ("and then", "and", "then", "or"),
+    'zh': ("并且", "然后", "以及", "同时", "但是", "不过", "顺便", "顺带", "另外", "还有", "再", "并"),
+    'zh-TW': ("並且", "然後", "以及", "同時", "但是", "不過", "順便", "順帶", "另外", "還有", "再", "並"),
+    'en': ("and then", "and", "then", "but", "or"),
     'ja': ("それから", "そして", "あと"),
-    'ko': ("그다음에", "그다음", "다음에", "그리고"),
-    'ru': ("а потом", "а затем", "затем", "потом", "и"),
-    'es': ("y después", "y despues", "y luego", "después", "despues", "luego", "y", "e"),
-    'pt': ("e depois", "e então", "e entao", "depois", "então", "entao", "e"),
+    'ko': ("그다음에", "그다음", "다음에", "그리고", "하지만"),
+    'ru': ("а потом", "а затем", "затем", "потом", "но", "и"),
+    'es': ("y después", "y despues", "y luego", "después", "despues", "luego", "pero", "y", "e"),
+    'pt': ("e depois", "e então", "e entao", "depois", "então", "entao", "mas", "e"),
 }
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure

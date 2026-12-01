@@ -2306,7 +2306,7 @@ async def test_answer_with_also_new_carries_unrelated_task_and_preserves_choice_
     llm = _reading({"does": "answer", "items": [1], "named": False, "also_new": "  查一下上海天气  "})
     llm.choices = [{"answers": 1, "choice": "once"}]
     triage, calls, unread = await LexicalDecisionModel(llm).read_under_way(
-        request("好的，顺便查一下上海天气", active=[build], task_agent_available=True)
+        request("好的，顺便查一下上海天气", user_text="好的，顺便查一下上海天气", active=[build], task_agent_available=True)
     )
     assert (triage.kind, triage.targets, triage.choice, triage.also_new, calls, unread) == (
         "answer",
@@ -2327,7 +2327,7 @@ async def test_unclear_permission_answer_never_carries_also_new():
     llm = _reading({"does": "answer", "items": [1], "named": False, "also_new": "查一下上海天气"})
     llm.choices = [{"answers": 1, "choice": "unclear"}]
     triage, calls, unread = await LexicalDecisionModel(llm).read_under_way(
-        request("再看看，顺便查一下上海天气", active=[build], task_agent_available=True)
+        request("再看看，顺便查一下上海天气", user_text="再看看，顺便查一下上海天气", active=[build], task_agent_available=True)
     )
     assert (triage.kind, triage.targets, triage.choice, triage.also_new, triage.also_new_deferred, calls, unread) == (
         "answer",
@@ -2344,7 +2344,7 @@ async def test_ambiguous_or_multiple_approvals_never_carry_also_new():
     approvals = [_waiting(f"c{n}", f"build {n}", {**_BUILD, "id": f"q{n}"}) for n in (1, 2)]
     llm = _reading({"does": "answer", "items": [1], "named": True, "also_new": "查一下上海天气"})
     triage, calls, unread = await LexicalDecisionModel(llm).read_under_way(
-        request("同意第一个，顺便查一下上海天气", active=approvals, task_agent_available=True)
+        request("同意第一个，顺便查一下上海天气", user_text="同意第一个，顺便查一下上海天气", active=approvals, task_agent_available=True)
     )
     assert (triage.kind, triage.also_new, triage.also_new_deferred, triage.by_buttons, calls, unread) == (
         "ambiguous",
@@ -2361,7 +2361,12 @@ async def test_non_permission_answer_carries_also_new():
     waiting = _waiting("c1", "write a post", question)
     llm = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
     triage, calls, unread = await LexicalDecisionModel(llm).read_under_way(
-        request("Cats, and also check the weather", active=[waiting], task_agent_available=True)
+        request(
+            "Cats, and also check the weather",
+            user_text="Cats, and also check the weather",
+            active=[waiting],
+            task_agent_available=True,
+        )
     )
     assert (triage.kind, triage.targets, triage.choice, triage.also_new, calls, unread) == (
         "answer",
@@ -2714,6 +2719,35 @@ async def test_shared_option_disambiguation_ignores_option_labels_inside_also_ne
         False,
     )
 
+    # When user_text matched and stripped ``also_new`` to the shared option "JSON",
+    # a rewritten dispatch_text containing unique option "CSV" must NOT leak into ``mentioned``
+    # and break shared-option ambiguity detection.
+    llm_rewritten = _reading({"does": "answer", "items": [1], "named": True, "also_new": "check the weather"})
+    triage_rewritten, calls_rw, unread_rw = await LexicalDecisionModel(llm_rewritten).read_under_way(
+        request(
+            "CSV; also check the weather",
+            user_text="JSON; also check the weather",
+            active=[w1, w2],
+            task_agent_available=True,
+        )
+    )
+    assert triage_rewritten is not None
+    assert (
+        triage_rewritten.kind,
+        triage_rewritten.by_buttons,
+        triage_rewritten.also_new,
+        triage_rewritten.also_new_deferred,
+        calls_rw,
+        unread_rw,
+    ) == (
+        "ambiguous",
+        True,
+        "",
+        True,
+        1,
+        False,
+    )
+
     # Genuine unique option answer ("CSV") with unrelated also_new still disambiguates cleanly to c1.
     llm3 = _reading({"does": "answer", "items": [1], "named": True, "also_new": "check weather"})
     triage3, calls3, unread3 = await LexicalDecisionModel(llm3).read_under_way(
@@ -2733,3 +2767,70 @@ async def test_shared_option_disambiguation_ignores_option_labels_inside_also_ne
         1,
         False,
     )
+
+
+async def test_empty_user_text_never_falls_back_to_dispatch_text_for_also_new():
+    build = _waiting("c1", "run build", _BUILD)
+    question = {"kind": "question", "question": "Which format?", "id": "q1"}
+    waiting_q = _waiting("c2", "write report", question)
+    approvals = [_waiting(f"a{n}", f"build {n}", {**_BUILD, "id": f"qa{n}"}) for n in (1, 2)]
+
+    for empty_user in ("", "   "):
+        # Permission branch: must not ground also_new against dispatch_text; marks deferred=True.
+        llm_perm = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+        llm_perm.choices = [{"answers": 1, "choice": "once"}]
+        t_perm, c_perm, u_perm = await LexicalDecisionModel(llm_perm).read_under_way(
+            request(
+                "yes, and also check the weather",
+                user_text=empty_user,
+                active=[build],
+                task_agent_available=True,
+            )
+        )
+        assert t_perm is not None
+        assert (t_perm.kind, t_perm.choice, t_perm.also_new, t_perm.also_new_deferred, c_perm, u_perm) == (
+            "answer",
+            "once",
+            "",
+            True,
+            2,
+            False,
+        )
+
+        # Non-permission branch: must not ground also_new against dispatch_text; marks deferred=True.
+        llm_q = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+        t_q, c_q, u_q = await LexicalDecisionModel(llm_q).read_under_way(
+            request(
+                "Use CSV; also check the weather",
+                user_text=empty_user,
+                active=[waiting_q],
+                task_agent_available=True,
+            )
+        )
+        assert t_q is not None
+        assert (t_q.kind, t_q.also_new, t_q.also_new_deferred, c_q, u_q) == (
+            "answer",
+            "",
+            True,
+            1,
+            False,
+        )
+
+        # Ambiguous which() branch: preserves also_new_deferred=True without carrying also_new.
+        llm_amb = _reading({"does": "answer", "items": [1], "named": True, "also_new": "check the weather"})
+        t_amb, c_amb, u_amb = await LexicalDecisionModel(llm_amb).read_under_way(
+            request(
+                "allow first; also check the weather",
+                user_text=empty_user,
+                active=approvals,
+                task_agent_available=True,
+            )
+        )
+        assert t_amb is not None
+        assert (t_amb.kind, t_amb.also_new, t_amb.also_new_deferred, c_amb, u_amb) == (
+            "ambiguous",
+            "",
+            True,
+            1,
+            False,
+        )

@@ -1373,11 +1373,11 @@ class LexicalDecisionModel:
                 is_also_new_grounded,
             )
 
-            anchor_text = request.user_text if request.user_text.strip() else request.dispatch_text
-            if is_also_new_grounded(raw_also_new, anchor_text):
+            anchor_text = request.user_text if request.user_text.strip() else ""
+            if anchor_text and is_also_new_grounded(raw_also_new, anchor_text):
                 verbatim_also = extract_verbatim_also_new_text(anchor_text, raw_also_new)
                 also_new = truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS)
-            elif (
+            elif not anchor_text or (
                 bool(extract_permission_note(anchor_text, denied=False))
                 and bool(extract_permission_note(anchor_text, denied=True))
             ):
@@ -1477,19 +1477,18 @@ class LexicalDecisionModel:
                         if request.user_text.strip()
                         else ("", False)
                     )
-                    dispatch_stripped, dispatch_matched = (
-                        strip_also_new_clause_with_match(request.dispatch_text, also_new)
-                        if request.dispatch_text.strip()
-                        else ("", False)
-                    )
                     if user_matched:
-                        spoken = (
-                            f"{user_stripped} {dispatch_stripped}" if dispatch_matched else user_stripped
-                        ).casefold()
-                    elif dispatch_matched:
-                        spoken = dispatch_stripped.casefold()
+                        spoken = user_stripped.casefold()
                     else:
-                        spoken = f"{request.user_text} {request.dispatch_text}".casefold()
+                        dispatch_stripped, dispatch_matched = (
+                            strip_also_new_clause_with_match(request.dispatch_text, also_new)
+                            if request.dispatch_text.strip()
+                            else ("", False)
+                        )
+                        if dispatch_matched:
+                            spoken = dispatch_stripped.casefold()
+                        else:
+                            spoken = f"{request.user_text} {request.dispatch_text}".casefold()
                 else:
                     spoken = f"{request.user_text} {request.dispatch_text}".casefold()
                 mentioned = {label for label in offered if _said(label, spoken)}

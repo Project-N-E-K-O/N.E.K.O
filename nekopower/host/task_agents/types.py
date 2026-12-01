@@ -1524,11 +1524,16 @@ def _match_block_fence_close(line: str, fence_ch: str, fence_len: int) -> int | 
     return end_pos
 
 
+_HTML_STRIKE_OPEN_RE = re.compile(r"<(del|s|strike)(?:\s[^<>]*)?>", re.IGNORECASE)
+_HTML_STRIKE_CLOSE_RE = re.compile(r"</(del|s|strike)\s*>", re.IGNORECASE)
+
+
 def _strip_indent_cols(line: str, cols_to_strip: int) -> tuple[str, int, int]:
     """Strip ``cols_to_strip`` leading columns using 4-column tab stops.
 
     Returns ``(remainder, char_offset, synthetic_spaces)`` where ``remainder``
-    starts with ``synthetic_spaces`` spaces if a tab straddles the boundary.
+    starts with ``synthetic_spaces`` spaces if a tab straddles or sits at an
+    unaligned column on the container boundary.
     """
     cols = 0
     pos = 0
@@ -1547,11 +1552,17 @@ def _strip_indent_cols(line: str, cols_to_strip: int) -> tuple[str, int, int]:
             pos += 1
         else:
             break
+    if pos < length and line[pos] == "\t" and (cols % 4) != 0:
+        next_cols = cols + (4 - (cols % 4))
+        synth = next_cols - cols_to_strip
+        return (" " * synth) + line[pos + 1 :], pos + 1, synth
     return line[pos:], pos, 0
 
 
 def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
     """Return ``(content_col, content_pos)`` if ``line`` opens a CommonMark list item at ``<= 3`` cols."""
+    if _is_thematic_break(line):
+        return None
     indent_cols, pos = _leading_indent_cols(line)
     if indent_cols > 3 or pos >= len(line):
         return None
@@ -1569,9 +1580,11 @@ def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
     else:
         return None
 
-    if marker_end >= length or line[marker_end] not in (" ", "\t"):
-        return None
     marker_col_end = indent_cols + (marker_end - pos)
+    if marker_end >= length:
+        return marker_col_end + 1, length
+    if line[marker_end] not in (" ", "\t"):
+        return None
     col = marker_col_end
     scan = marker_end
     while scan < length and line[scan] in (" ", "\t"):
@@ -1581,7 +1594,9 @@ def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
             col += 4 - (col % 4)
         scan += 1
     ws_cols = col - marker_col_end
-    if scan >= length or ws_cols > 4:
+    if scan >= length:
+        return marker_col_end + 1, length
+    if ws_cols > 4:
         return None
     return col, scan
 
@@ -1653,6 +1668,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
         return lines
     # (fence_ch, fence_len, container_min_indent)
     in_fence: tuple[str, int, int] | None = None
+    list_indents: list[int] = []
     bq_in_paragraph = False
     bq_in_fence: tuple[str, int] | None = None
     prev_kind = "start"
@@ -1673,6 +1689,8 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
             if min_indent > 0 and not is_blank and indent_cols < min_indent:
                 # Leaving the list container implicitly closes its unclosed fenced block.
                 in_fence = None
+                while list_indents and indent_cols < list_indents[-1]:
+                    list_indents.pop()
                 back = len(lines) - 1
                 while (
                     back >= 0
@@ -1721,19 +1739,44 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
             bq_in_paragraph = False
             bq_in_fence = None
         else:
-            fence_open = _parse_block_fence_open(line)
+            while list_indents and indent_cols < list_indents[-1]:
+                list_indents.pop()
+
             list_fence: tuple[str, int, int, int] | None = None
+            fence_open: tuple[str, int, int] | None = None
+
+            if list_indents:
+                inner_line, char_off, synth = _strip_indent_cols(line, list_indents[-1])
+            else:
+                inner_line, char_off, synth = line, 0, 0
+                fence_open = _parse_block_fence_open(line)
+
             if fence_open is None:
-                list_start = _parse_list_item_content_start(line)
-                if list_start is not None:
-                    content_col, content_pos = list_start
-                    inner_fence = _parse_block_fence_open(line[content_pos:])
-                    if inner_fence is not None:
-                        list_fence = (inner_fence[0], inner_fence[1], content_col, content_pos + inner_fence[2])
+                while inner_line:
+                    if list_indents:
+                        inner_fence = _parse_block_fence_open(inner_line)
+                        if inner_fence is not None:
+                            list_fence = (
+                                inner_fence[0],
+                                inner_fence[1],
+                                list_indents[-1],
+                                char_off + max(0, inner_fence[2] - synth),
+                            )
+                            break
+                    list_start = _parse_list_item_content_start(inner_line)
+                    if list_start is None:
+                        break
+                    sub_col, sub_pos = list_start
+                    base_col = list_indents[-1] if list_indents else 0
+                    list_indents.append(base_col + sub_col)
+                    char_off += max(0, sub_pos - synth)
+                    synth = max(0, synth - sub_pos)
+                    inner_line = inner_line[sub_pos:]
 
             if fence_open is not None:
                 kind = "fenced"
                 in_fence = (fence_open[0], fence_open[1], 0)
+                list_indents.clear()
                 bq_in_paragraph = False
                 bq_in_fence = None
                 fence_action = "open"
@@ -1746,7 +1789,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 fence_action = "open"
                 fence_mark_end = line_start + list_fence[3]
             else:
-                bq_inner = _strip_blockquote_prefixes(line)
+                bq_inner = _strip_blockquote_prefixes(inner_line if list_indents else line)
                 if bq_inner is not None:
                     kind = "blockquote"
                     if bq_in_fence is not None:
@@ -1772,7 +1815,8 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 else:
                     bq_in_paragraph = False
                     bq_in_fence = None
-                    if indent_cols >= 4 and prev_kind in ("start", "blank", "indented_code", "fenced"):
+                    code_base = list_indents[-1] if list_indents else 0
+                    if indent_cols >= code_base + 4 and prev_kind in ("start", "blank", "indented_code", "fenced"):
                         kind = "indented_code"
                     else:
                         kind = "normal"
@@ -1877,35 +1921,34 @@ def _is_inline_ascii_apostrophe(text: str, idx: int) -> bool:
     )
 
 
-def _enclosure_depths(
+def _scan_enclosure_and_strike(
     text: str,
     *,
     _lines: list[_RawLineInfo] | None = None,
     quotes_only: bool = False,
-) -> list[int]:
-    """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
+) -> tuple[list[int], list[bool]]:
+    """Return ``(depths, strike_mask)`` over ``text``.
 
-    Applies CommonMark block-level parsing first (top-level and list-contained
-    code fences ```` ``` ```` / ``~~~`` with standalone closing lines, blockquote
-    paragraphs with lazy continuation, and indented code blocks) and then tracks
-    inline backtick code spans (exact-length matching per CommonMark 6.1, skipping
-    backslash-escaped opening backticks outside code spans) plus ASCII, fullwidth,
-    CJK, ornamental, and general Unicode paired brackets and quotes (``Ps``/``Pe``,
-    ``Pi``/``Pf``, and named ``QUOTATION MARK`` symbols) while ignoring inline
-    apostrophes (``don't``, ``90’s``), digit-preceded prime units (``5′``, ``5″``),
-    and literal brackets inside paired quotes. When ``quotes_only`` is ``True``,
-    only quote, code-span, and Markdown block depths are reported so parenthetical
-    caveats remain visible for conditional/modal checks.
+    ``depths`` has length ``len(text) + 1`` (nesting depth before each index) and
+    ``strike_mask`` has length ``len(text)`` marking every character belonging to
+    matched GFM strikethrough (``~~...~~``, excluding single ``~``, ``~~~``+, and
+    code spans/blocks) or HTML deletion tags (``<del>``, ``<s>``, ``<strike>``).
     """
     length = len(text)
     depths = [0] * (length + 1)
+    strike_mask = [False] * length
     if length == 0:
-        return depths
+        return depths, strike_mask
 
     lines = _lines if _lines is not None else _scan_raw_markdown_lines(text)
     normal_mask = [False] * length
     inline_eligible_mask = [False] * length
+    line_start_by_pos = [0] * length
     for line_idx, info in enumerate(lines):
+        for pos in range(info.start, info.end):
+            line_start_by_pos[pos] = info.start
+        if info.end < length:
+            line_start_by_pos[info.end] = info.start
         if info.kind == "normal":
             for pos in range(info.start, info.end):
                 normal_mask[pos] = True
@@ -1926,15 +1969,68 @@ def _enclosure_depths(
             end_idx += 1
         return end_idx - start_idx
 
-    def has_exact_closing_backticks(backtick_len: int, start_idx: int) -> bool:
+    def find_exact_closing_backticks(backtick_len: int, start_idx: int) -> int | None:
         scan = start_idx
         while scan < length and normal_mask[scan]:
             if text[scan] == "`":
                 rl = run_length("`", scan)
                 if rl == backtick_len:
+                    return scan + rl
+                scan += rl
+                continue
+            scan += 1
+        return None
+
+    def has_exact_closing_backticks(backtick_len: int, start_idx: int) -> bool:
+        return find_exact_closing_backticks(backtick_len, start_idx) is not None
+
+    def has_exact_closing_double_tilde(start_idx: int) -> bool:
+        scan = start_idx
+        while scan < length and normal_mask[scan]:
+            ch_s = text[scan]
+            if ch_s == "`" and not _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
+                rl = run_length("`", scan)
+                close_end = find_exact_closing_backticks(rl, scan + rl)
+                scan = close_end if close_end is not None else scan + rl
+                continue
+            if ch_s == "~":
+                if _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
+                    scan += 1
+                    continue
+                rl = run_length("~", scan)
+                if rl == 2:
                     return True
                 scan += rl
                 continue
+            scan += 1
+        return False
+
+    def has_closing_html_strike(tag_lower: str, start_idx: int) -> bool:
+        scan = start_idx
+        nested = 0
+        while scan < length:
+            if not inline_eligible_mask[scan]:
+                scan += 1
+                continue
+            ch_s = text[scan]
+            if ch_s == "`" and normal_mask[scan] and not _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
+                rl = run_length("`", scan)
+                close_end = find_exact_closing_backticks(rl, scan + rl)
+                scan = close_end if close_end is not None else scan + rl
+                continue
+            if ch_s == "<":
+                close_m = _HTML_STRIKE_CLOSE_RE.match(text, scan)
+                if close_m is not None and close_m.group(1).lower() == tag_lower:
+                    if nested == 0:
+                        return True
+                    nested -= 1
+                    scan = close_m.end()
+                    continue
+                open_m = _HTML_STRIKE_OPEN_RE.match(text, scan)
+                if open_m is not None and open_m.group(1).lower() == tag_lower:
+                    nested += 1
+                    scan = open_m.end()
+                    continue
             scan += 1
         return False
 
@@ -1978,25 +2074,30 @@ def _enclosure_depths(
             for scan in range(start_idx + 1, length)
         )
 
-    # Stack entries are (kind, expected, is_quote).
-    stack: list[tuple[str, Any, bool]] = []
+    # Stack entries are (kind, expected, is_quote, is_strike).
+    stack: list[tuple[str, Any, bool, bool]] = []
     quote_depth = 0
+    strike_depth = 0
     in_open_fence = False
 
     def current_depth() -> int:
         return quote_depth if quotes_only else len(stack)
 
-    def push_frame(kind: str, expected: Any, *, is_quote: bool) -> None:
-        nonlocal quote_depth
-        stack.append((kind, expected, is_quote))
+    def push_frame(kind: str, expected: Any, *, is_quote: bool, is_strike: bool = False) -> None:
+        nonlocal quote_depth, strike_depth
+        stack.append((kind, expected, is_quote, is_strike))
         if is_quote:
             quote_depth += 1
+        if is_strike:
+            strike_depth += 1
 
     def pop_frame() -> None:
-        nonlocal quote_depth
-        _k, _v, was_quote = stack.pop()
+        nonlocal quote_depth, strike_depth
+        _k, _v, was_quote, was_strike = stack.pop()
         if was_quote:
             quote_depth -= 1
+        if was_strike:
+            strike_depth -= 1
 
     for line_idx, info in enumerate(lines):
         if info.kind == "fenced":
@@ -2016,11 +2117,16 @@ def _enclosure_depths(
             else:
                 for pos in range(info.start, info.end):
                     depths[pos] = base + 1
+            if strike_depth > 0:
+                for pos in range(info.start, info.end):
+                    strike_mask[pos] = True
             if info.end < length:
                 next_is_fenced = line_idx + 1 < len(lines) and lines[line_idx + 1].kind == "fenced"
                 if not next_is_fenced:
                     in_open_fence = False
                 depths[info.end] = base + (1 if in_open_fence else 0)
+                if strike_depth > 0:
+                    strike_mask[info.end] = True
             continue
 
         in_open_fence = False
@@ -2029,23 +2135,33 @@ def _enclosure_depths(
             base = current_depth()
             for pos in range(info.start, info.end):
                 depths[pos] = base + 1
+                if strike_depth > 0:
+                    strike_mask[pos] = True
             if info.end < length:
                 continues_same = line_idx + 1 < len(lines) and lines[line_idx + 1].kind == info.kind
                 depths[info.end] = base + (1 if continues_same else 0)
+                if strike_depth > 0:
+                    strike_mask[info.end] = True
             continue
 
         if info.kind == "blank":
             base = current_depth()
             for pos in range(info.start, info.end):
                 depths[pos] = base
+                if strike_depth > 0:
+                    strike_mask[pos] = True
             if info.end < length:
                 depths[info.end] = base
+                if strike_depth > 0:
+                    strike_mask[info.end] = True
             continue
 
         idx = info.start
         line_end = info.end
         while idx < line_end:
             depths[idx] = current_depth()
+            if strike_depth > 0:
+                strike_mask[idx] = True
             ch = text[idx]
 
             if stack and stack[-1][0] == "inline_code":
@@ -2055,6 +2171,8 @@ def _enclosure_depths(
                     cur = current_depth()
                     for offset in range(rl):
                         depths[idx + offset] = cur
+                        if strike_depth > 0:
+                            strike_mask[idx + offset] = True
                     if rl == expected_len:
                         pop_frame()
                     idx += rl
@@ -2066,6 +2184,8 @@ def _enclosure_depths(
                 q = stack[-1][1]
                 if q in _ESCAPE_SYM_QUOTES and ch == "\\" and idx + 1 < line_end:
                     depths[idx + 1] = current_depth()
+                    if strike_depth > 0:
+                        strike_mask[idx + 1] = True
                     idx += 2
                     continue
                 if (
@@ -2082,7 +2202,31 @@ def _enclosure_depths(
                 continue
 
             if stack:
-                top_kind, top_val, top_is_quote = stack[-1]
+                top_kind, top_val, top_is_quote, _top_is_strike = stack[-1]
+                if top_kind == "strike_tilde" and ch == "~":
+                    if _is_backslash_escaped(text, idx, info.start):
+                        idx += 1
+                        continue
+                    rl = run_length("~", idx)
+                    cur = current_depth()
+                    for offset in range(rl):
+                        depths[idx + offset] = cur
+                        strike_mask[idx + offset] = True
+                    if rl == 2:
+                        pop_frame()
+                    idx += rl
+                    continue
+                if top_kind == "html_strike" and ch == "<":
+                    close_m = _HTML_STRIKE_CLOSE_RE.match(text, idx)
+                    if close_m is not None and close_m.group(1).lower() == top_val:
+                        close_len = close_m.end() - idx
+                        cur = current_depth()
+                        for offset in range(close_len):
+                            depths[idx + offset] = cur
+                            strike_mask[idx + offset] = True
+                        pop_frame()
+                        idx += close_len
+                        continue
                 if quote_depth == 0 or top_is_quote:
                     if top_kind == "set" and ch in top_val:
                         pop_frame()
@@ -2113,11 +2257,58 @@ def _enclosure_depths(
                     inner_depth = current_depth()
                     for offset in range(1, rl):
                         depths[idx + offset] = inner_depth
+                        if strike_depth > 0:
+                            strike_mask[idx + offset] = True
+                else:
+                    cur = current_depth()
+                    for offset in range(rl):
+                        depths[idx + offset] = cur
+                        if strike_depth > 0:
+                            strike_mask[idx + offset] = True
+                idx += rl
+                continue
+
+            if ch == "~" and strike_depth == 0:
+                if _is_backslash_escaped(text, idx, info.start):
+                    idx += 1
+                    continue
+                rl = run_length("~", idx)
+                if rl == 2 and has_exact_closing_double_tilde(idx + 2):
+                    depths[idx] = current_depth()
+                    push_frame("strike_tilde", None, is_quote=True, is_strike=True)
+                    depths[idx + 1] = current_depth()
+                    strike_mask[idx] = True
+                    strike_mask[idx + 1] = True
                 else:
                     cur = current_depth()
                     for offset in range(rl):
                         depths[idx + offset] = cur
                 idx += rl
+                continue
+
+            if ch == "<":
+                open_m = _HTML_STRIKE_OPEN_RE.match(text, idx)
+                if open_m is not None:
+                    tag_lower = open_m.group(1).lower()
+                    tag_len = open_m.end() - idx
+                    can_open_html = strike_depth == 0 or (
+                        bool(stack) and stack[-1][0] == "html_strike" and stack[-1][1] == tag_lower
+                    )
+                    if can_open_html and has_closing_html_strike(tag_lower, open_m.end()):
+                        depths[idx] = current_depth()
+                        push_frame("html_strike", tag_lower, is_quote=True, is_strike=True)
+                        inner_depth = current_depth()
+                        strike_mask[idx] = True
+                        for offset in range(1, tag_len):
+                            depths[idx + offset] = inner_depth
+                            strike_mask[idx + offset] = True
+                        idx += tag_len
+                        continue
+
+            if strike_depth > 0:
+                # Inside an active strikethrough span, quotes and brackets do not nest on
+                # top of the strike frame so unmatched quotes never swallow ``~~`` or ``</del>``.
+                idx += 1
                 continue
 
             if ch in _SYM_QUOTE_CHARS:
@@ -2186,8 +2377,36 @@ def _enclosure_depths(
 
         if line_end < length:
             depths[line_end] = current_depth()
+            if strike_depth > 0:
+                strike_mask[line_end] = True
 
     depths[length] = current_depth() + (1 if in_open_fence else 0)
+    return depths, strike_mask
+
+
+def _enclosure_depths(
+    text: str,
+    *,
+    _lines: list[_RawLineInfo] | None = None,
+    quotes_only: bool = False,
+) -> list[int]:
+    """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
+
+    Applies CommonMark block-level parsing first (top-level and list-contained
+    code fences ```` ``` ```` / ``~~~`` with standalone closing lines, blockquote
+    paragraphs with lazy continuation, and indented code blocks) and then tracks
+    inline backtick code spans (exact-length matching per CommonMark 6.1, skipping
+    backslash-escaped opening backticks outside code spans), GFM strikethrough
+    (``~~...~~``) and HTML deletion tags (``<del>``, ``<s>``, ``<strike>``), plus
+    ASCII, fullwidth, CJK, ornamental, and general Unicode paired brackets and
+    quotes (``Ps``/``Pe``, ``Pi``/``Pf``, and named ``QUOTATION MARK`` symbols)
+    while ignoring inline apostrophes (``don't``, ``90’s``), digit-preceded prime
+    units (``5′``, ``5″``), and literal brackets inside paired quotes. When
+    ``quotes_only`` is ``True``, only quote, code-span, strikethrough, and
+    Markdown block depths are reported so parenthetical caveats remain visible
+    for conditional/modal checks.
+    """
+    depths, _strike_mask = _scan_enclosure_and_strike(text, _lines=_lines, quotes_only=quotes_only)
     return depths
 
 
@@ -3137,6 +3356,7 @@ def _validate_also_new_span(
     raw_lines: list[_RawLineInfo] | None = None,
     raw_starts: list[int] | None = None,
     raw_ends: list[int] | None = None,
+    strike_mask: list[bool] | None = None,
 ) -> tuple[bool, bool] | None:
     """Validate that ``text[start:end]`` is a standalone, affirmative, unquoted ``also_new`` clause.
 
@@ -3145,8 +3365,14 @@ def _validate_also_new_span(
     if depths[start] != 0 or depths[end] != 0:
         return None
     if raw_lines is not None and raw_starts is not None and raw_ends is not None and start < end:
-        if _is_blocked_raw_markdown_span(raw_lines, raw_starts[start], raw_ends[end - 1]):
+        raw_s = raw_starts[start]
+        raw_e = raw_ends[end - 1]
+        if _is_blocked_raw_markdown_span(raw_lines, raw_s, raw_e):
             return None
+        if strike_mask is not None and any(strike_mask[raw_s:raw_e]):
+            return None
+    elif strike_mask is not None and start < end and any(strike_mask[start:end]):
+        return None
     if _is_blockquote_span(text, start, end):
         return None
 
@@ -3313,6 +3539,8 @@ def _validate_also_new_span(
             return None
         if _has_stop_or_cancel_clause(check_part):
             return None
+        if _has_coordinated_negation_or_limit_clause(check_part):
+            return None
         if _has_conditional_or_modal_clause(check_part):
             return None
         if _has_retraction_prefix(check_part):
@@ -3340,11 +3568,11 @@ def _find_grounded_also_new_span(
         return None
     if raw_text is not None and raw_starts is not None and raw_ends is not None:
         raw_lines = _scan_raw_markdown_lines(raw_text)
-        raw_depths = _enclosure_depths(raw_text, _lines=raw_lines)
+        raw_depths, strike_mask = _scan_enclosure_and_strike(raw_text, _lines=raw_lines)
         depths = _map_raw_depths_to_norm(raw_depths, raw_starts, raw_ends)
     else:
         raw_lines = None
-        depths = _enclosure_depths(text)
+        depths, strike_mask = _scan_enclosure_and_strike(text)
     folded_text, starts, ends = _casefold_with_map(text)
 
     also_unbridged, had_own_bridge, had_own_additive = _strip_bridge_prefix_detailed(also_clean)
@@ -3375,6 +3603,7 @@ def _find_grounded_also_new_span(
                 raw_lines=raw_lines,
                 raw_starts=raw_starts,
                 raw_ends=raw_ends,
+                strike_mask=strike_mask,
             )
             if checked is not None:
                 valid.append((span, checked[0]))
@@ -3616,15 +3845,40 @@ def _strip_leading_reminder_allow_prefix(text: str) -> str:
     return text
 
 
+def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
+    """Return whether any sub-clause after a plain coordinator begins with negation, limit, denial, or retraction."""
+    parts = _split_stop_coordinated_clauses(clause)
+    if len(parts) <= 1:
+        return False
+    for sub in parts[1:]:
+        sub_unbridged, _bridged, sub_has_additive = _strip_bridge_prefix_detailed(sub)
+        if not sub_unbridged or not _strip_denial_words(sub_unbridged):
+            return True
+        sub_check = _strip_non_additive_and_approval_prefixes(sub_unbridged)
+        if not sub_check or not _strip_denial_words(sub_check):
+            return True
+        if _has_retraction_prefix(sub_check):
+            return True
+        if _has_negation_or_limit_prefix(sub_check):
+            if not (sub_has_additive and _is_reminder_allow_prefix(sub_check)):
+                return True
+        if _has_sov_negation_or_hesitation_suffix(sub_check):
+            if not (sub_has_additive and _is_sov_reminder_allow_suffix(sub_check)):
+                return True
+    return False
+
+
 def _has_conditional_or_modal_clause(clause: str) -> bool:
     """Return whether ``clause`` contains an unquoted conditional, exception, or uncertain-modal marker."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+        PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS,
     )
 
-    unquoted = _strip_leading_reminder_allow_prefix(_strip_quoted_text(clause))
+    effective_clause = _strip_leading_reminder_allow_prefix(clause)
+    unquoted = _strip_quoted_text(effective_clause)
     if not unquoted.strip():
         return False
     folded, starts, ends = _casefold_with_map(unquoted)
@@ -3640,6 +3894,19 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
     for marker in markers:
         if _find_word_bounded_spans(unquoted, marker, folded_text=folded, starts=starts, ends=ends):
             return True
+
+    for ko_suffix in PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS:
+        pos = 0
+        s_len = len(ko_suffix)
+        u_len = len(unquoted)
+        while True:
+            idx = unquoted.find(ko_suffix, pos)
+            if idx < 0:
+                break
+            end = idx + s_len
+            if idx > 0 and _is_hangul_text(unquoted[idx - 1]) and (end == u_len or not _is_word_char(unquoted[end])):
+                return True
+            pos = idx + 1
 
     gated_words = sorted(
         {
@@ -3664,9 +3931,11 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
             unquoted, word, folded_text=folded, starts=starts, ends=ends
         ):
             # Portuguese hyphenated enclitic reflexive ``-se`` (e.g. ``lembre-se``, ``certifique-se``).
-            if word == "se" and raw_s > 0 and unquoted[raw_s - 1] == "-":
+            if word == "se" and raw_s > 0 and effective_clause[raw_s - 1] == "-":
                 continue
-            if not _preceded_by_inquiry_verb(unquoted[:raw_s], inquiry_verbs):
+            # Check adjacency on the unmasked ``effective_clause`` (same 1:1 char offsets as ``unquoted``)
+            # so quoted arguments like ``check "status.json" if ...`` never collapse into ``check if ...``.
+            if not _preceded_by_inquiry_verb(effective_clause[:raw_s], inquiry_verbs):
                 return True
     return False
 
@@ -3704,14 +3973,19 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         return "", False
 
     raw_lines = _scan_raw_markdown_lines(raw)
-    norm_depths = _map_raw_depths_to_norm(_enclosure_depths(raw, _lines=raw_lines), starts, ends)
+    raw_depths, strike_mask = _scan_enclosure_and_strike(raw, _lines=raw_lines)
+    norm_depths = _map_raw_depths_to_norm(raw_depths, starts, ends)
     spans = _expanded_top_level_clauses(norm, depths=norm_depths)
 
     analyzed: list[tuple[int, int, float, bool]] = []
     for s, e in spans:
         if norm_depths[s] != 0 or norm_depths[e] != 0:
             continue
-        if _is_blocked_raw_markdown_span(raw_lines, starts[s], ends[e - 1]):
+        raw_s = starts[s]
+        raw_e = ends[e - 1]
+        if _is_blocked_raw_markdown_span(raw_lines, raw_s, raw_e):
+            continue
+        if any(strike_mask[raw_s:raw_e]):
             continue
         if _is_blockquote_span(norm, s, e):
             continue
@@ -3735,6 +4009,8 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
             if not (had_additive and _is_sov_reminder_allow_suffix(check_body)):
                 continue
         if _has_stop_or_cancel_clause(check_body):
+            continue
+        if _has_coordinated_negation_or_limit_clause(check_body):
             continue
         if _has_conditional_or_modal_clause(check_body):
             continue
