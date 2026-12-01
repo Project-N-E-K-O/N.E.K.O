@@ -263,6 +263,7 @@ export default {
     exportFailed: "{name} 내보내기 실패: {reason}",
     exportCancelled: "{name} 내보내기가 취소되었습니다",
     publishMarket: "마켓에 공개",
+    loginToMarket: "마켓 계정으로 로그인",
     publishDisclosure: "공개하면 이 완성 팩의 모든 본문과 벡터를 다른 사용자가 받을 수 있습니다. 원본 첨부 파일과 이전 버전은 포함하지 않습니다. 내용을 공유할 권한을 확인하세요.",
     publishTitle: "제목",
     publishDescription: "설명",

@@ -263,6 +263,7 @@ export default {
     exportFailed: "No se pudo exportar {name}: {reason}",
     exportCancelled: "Se canceló la exportación de {name}",
     publishMarket: "Publicar en el mercado",
+    loginToMarket: "Iniciar sesión en el mercado",
     publishDisclosure: "Al publicar, otros usuarios podrán obtener todo el texto y los vectores del paquete. No incluye adjuntos originales ni versiones anteriores. Confirma que tienes permiso para compartir el contenido.",
     publishTitle: "Título",
     publishDescription: "Descripción",

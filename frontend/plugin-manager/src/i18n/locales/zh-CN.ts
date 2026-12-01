@@ -263,6 +263,7 @@ export default {
     exportFailed: "{name} 导出失败：{reason}",
     exportCancelled: "{name} 的导出已取消",
     publishMarket: "发布到市场",
+    loginToMarket: "登录市场账号",
     publishDisclosure: "发布后，该成品包的全部正文和向量可供其他用户获取，不包含原始附件和历史版本。请确认你有权分享这些内容。",
     publishTitle: "标题",
     publishDescription: "说明",

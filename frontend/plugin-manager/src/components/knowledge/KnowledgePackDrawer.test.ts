@@ -24,6 +24,17 @@ async function flushDialogTransition() {
 }
 function buttons(label: string) { return [...document.querySelectorAll<HTMLButtonElement>('button')].filter(row => row.textContent?.trim() === label) }
 
+function mockMarketSession(authenticated: boolean) {
+  const fetch = vi.fn(async (path: string) => {
+    const data = path === '/market/bridge-token' ? { bridge_token: 'test-bridge' }
+      : path === '/market/oauth/status' ? { authenticated, market_state: authenticated ? 'ready' : null }
+      : path === '/market/oauth/start' ? { auth_url: 'https://example.test/authorize' } : {}
+    return { ok: true, status: 200, json: async () => data }
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
 async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack> = {}) {
   const root = document.createElement('div')
   document.body.append(root)
@@ -41,6 +52,7 @@ async function mount(jobs: KnowledgePackJob[] = [], extra: Partial<KnowledgePack
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockMarketSession(true)
   vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
     constructor(callback: MutationCallback) { super(callback); markRaw(this) }
   })
@@ -65,6 +77,28 @@ afterEach(async () => {
 })
 
 describe('pack documents, versions and publication', () => {
+  it.each([false, true])('offers market login in the publication form (session expired on submit: %s)', async expired => {
+    const fetch = mockMarketSession(expired)
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    if (expired) {
+      api.publish.mockRejectedValueOnce(new KnowledgeApiError('market_auth_required'))
+      document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+      await flush()
+      buttons('Publish to market').at(-1)!.click()
+      await flush()
+    }
+    expect(document.querySelector('[data-testid="knowledge-publish-confirm"]')).toBeNull()
+    buttons(enUS.knowledge.loginToMarket)[0]!.click()
+    await flush()
+    expect(fetch.mock.calls.some(([url]) => url === '/market/oauth/start')).toBe(true)
+    expect(document.querySelector<HTMLInputElement>('.el-dialog input')!.value).toBe('My notes')
+    expect(api.publish).toHaveBeenCalledTimes(expired ? 1 : 0)
+  })
+
   it.each([null, { pack_id: 'imp.other', source: { name: 'Other' }, sources_managed: true } as KnowledgePack])('does not delete a document after the confirmation target changes (%s)', async nextPack => {
     let confirm!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
     vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(new Promise(resolve => { confirm = resolve }))
