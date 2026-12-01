@@ -7605,6 +7605,59 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         kept_ja = extract_permission_note(strip_deferred_also_new_clauses(ja_quoted_reply))
         assert "「tmp」だけ消して" in kept_ja, (ja_quoted_reply, kept_ja)
 
+    # 9. Mid-clause embedded negation/limit constraints inside an additive clause stay protected
+    #    while unrelated side tasks, quoted negations, benign CJK/Hangul words, and reminder side
+    #    tasks still strip cleanly.
+    r_emb1, res_emb1, told_emb1 = await _run_case(
+        "yes, also delete only tmp files; also read the report",
+        "summarize the report",
+    )
+    assert res_emb1 == "once"
+    assert r_emb1.kind == "answered"
+    assert r_emb1.also_new_not_dispatched is True
+    assert len(told_emb1) == 1 and told_emb1[0][0] == commission.id
+    assert "delete only tmp files" in told_emb1[0][1]
+    assert "read the report" not in told_emb1[0][1]
+
+    r_emb2, res_emb2, told_emb2 = await _run_case(
+        "yes, also make sure not to delete backups; also read the report",
+        "summarize the report",
+    )
+    assert res_emb2 == "once"
+    assert r_emb2.kind == "answered"
+    assert r_emb2.also_new_not_dispatched is True
+    assert len(told_emb2) == 1 and told_emb2[0][0] == commission.id
+    assert "make sure not to delete backups" in told_emb2[0][1]
+    assert "read the report" not in told_emb2[0][1]
+
+    for multi_reply, must_keep, must_drop in (
+        ("好，也确保不要删备份；另外顺便读一下报告", "不要删备份", "读一下报告"),
+        ("好，顺便确保不要删备份；另外读一下报告", "不要删备份", "读一下报告"),
+        ("好，也确保仅删除 tmp；顺便查一下天气", "仅删除 tmp", "查一下天气"),
+        ("好，顺便确保仅删除 tmp；另外查一下天气", "仅删除 tmp", "查一下天气"),
+        ("はい、あと絶対にバックアップを消さないで；ついでにレポートを読んで", "バックアップを消さないで", "レポートを読んで"),
+        ("はい、あと削除しないで確認して；ついでにレポートを読んで", "削除しないで確認して", "レポートを読んで"),
+        ("네, 그리고 백업은 절대 삭제하지 마; 아참 보고서 읽어줘", "삭제하지 마", "보고서 읽어줘"),
+        ("네, 아참 백업은 안 지워도 돼; 또 보고서 읽어줘", "안 지워도 돼", "보고서 읽어줘"),
+    ):
+        kept_multi = extract_permission_note(strip_deferred_also_new_clauses(multi_reply))
+        assert must_keep in kept_multi, (multi_reply, kept_multi)
+        assert must_drop not in kept_multi, (multi_reply, kept_multi)
+
+    for benign_side_task in (
+        "Yes; also read the report",
+        "Yes; also read the 'not found' report",
+        "Yes; also don't forget to read the report",
+        "好，顺便画一只猫",
+        "好，顺便识别这张图",
+        "네, 아참 안내서 읽어줘",
+    ):
+        r_benign, res_benign, told_benign = await _run_case(benign_side_task, "summarize the report")
+        assert res_benign == "once"
+        assert r_benign.kind == "answered"
+        assert r_benign.also_new_not_dispatched is True
+        assert told_benign == [], (benign_side_task, told_benign)
+
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 
 

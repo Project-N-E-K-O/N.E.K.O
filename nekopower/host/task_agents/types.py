@@ -4773,6 +4773,81 @@ def _has_sov_restrictive_particle(clause: str) -> bool:
     return False
 
 
+_EMBEDDED_SAFE_SINGLE_CJK = frozenset({"\u52ff", "\u4ec5", "\u50c5"})
+_EMBEDDED_SKIP_CJK = frozenset({"\u3067\u3082"})
+
+
+@functools.lru_cache(maxsize=1)
+def _permission_embedded_negation_or_limit_lexicon() -> tuple[
+    tuple[str, ...], tuple[str, ...], tuple[str, ...]
+]:
+    """Return cached ``(word_bounded, cjk_substrings, hangul_bounded)`` markers for embedded constraint checks."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_NEGATION_OR_LIMIT_PREFIXES,
+        PERMISSION_SOV_RESTRICTIVE_PARTICLES,
+    )
+
+    sov_particles = frozenset(PERMISSION_SOV_RESTRICTIVE_PARTICLES)
+    word_bounded: set[str] = set()
+    cjk_substrings: set[str] = set()
+    hangul_bounded: set[str] = set()
+    for values in PERMISSION_NEGATION_OR_LIMIT_PREFIXES.values():
+        for raw_phrase in values:
+            phrase = raw_phrase.casefold()
+            if phrase in sov_particles:
+                continue
+            if _is_cjk_text(phrase):
+                if phrase in _EMBEDDED_SKIP_CJK:
+                    continue
+                if len(phrase) >= 2 or phrase in _EMBEDDED_SAFE_SINGLE_CJK:
+                    cjk_substrings.add(phrase)
+            elif _is_hangul_text(phrase):
+                if len(phrase) >= 2:
+                    cjk_substrings.add(phrase)
+                else:
+                    hangul_bounded.add(phrase)
+            else:
+                word_bounded.add(phrase)
+    return (
+        tuple(sorted(word_bounded, key=lambda item: (-len(item), item))),
+        tuple(sorted(cjk_substrings, key=lambda item: (-len(item), item))),
+        tuple(sorted(hangul_bounded, key=lambda item: (-len(item), item))),
+    )
+
+
+def _has_embedded_negation_or_limit(clause: str) -> bool:
+    """Return whether ``clause`` contains an unquoted mid-clause negation or limit modifier."""
+    effective = _strip_leading_reminder_allow_prefix(clause)
+    unquoted = _strip_quoted_text(effective)
+    if not unquoted.strip():
+        return False
+    word_bounded, cjk_substrings, hangul_bounded = _permission_embedded_negation_or_limit_lexicon()
+    folded, starts, ends = _casefold_with_map(unquoted)
+    for marker in word_bounded:
+        if _find_word_bounded_spans(unquoted, marker, folded_text=folded, starts=starts, ends=ends):
+            return True
+    if not unquoted.isascii():
+        for marker in cjk_substrings:
+            if marker in folded:
+                return True
+        if hangul_bounded:
+            u_len = len(unquoted)
+            for marker in hangul_bounded:
+                m_len = len(marker)
+                pos = 0
+                while True:
+                    idx = unquoted.find(marker, pos)
+                    if idx < 0:
+                        break
+                    end = idx + m_len
+                    if (idx == 0 or not _is_hangul_text(unquoted[idx - 1])) and (
+                        end == u_len or not _is_hangul_text(unquoted[end])
+                    ):
+                        return True
+                    pos = idx + 1
+    return False
+
+
 def _is_protected_permission_constraint(body: str) -> bool:
     """Return whether ``body`` carries a safety/constraint modifier that must stay on the permission reply."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_CONSTRAINT_LEADING_ADVERBS
@@ -4790,12 +4865,14 @@ def _is_protected_permission_constraint(body: str) -> bool:
     for candidate in candidates:
         if not _strip_denial_words(candidate):
             return True
+        if _has_negation_or_limit_prefix(candidate) and not _is_reminder_allow_prefix(candidate):
+            return True
+        if _has_sov_negation_or_hesitation_suffix(candidate) and not _is_sov_reminder_allow_suffix(candidate):
+            return True
         if (
-            _has_negation_or_limit_prefix(candidate)
-            or _has_retraction_prefix(candidate)
+            _has_retraction_prefix(candidate)
             or _has_conditional_prefix(candidate)
             or _has_conditional_suffix(candidate)
-            or _has_sov_negation_or_hesitation_suffix(candidate)
             or _has_adversative_retention_clause(candidate)
         ):
             return True
@@ -4804,6 +4881,7 @@ def _is_protected_permission_constraint(body: str) -> bool:
         or _has_conditional_or_modal_clause(cleaned)
         or _has_coordinated_negation_or_limit_clause(cleaned)
         or _has_sov_restrictive_particle(cleaned)
+        or _has_embedded_negation_or_limit(cleaned)
     )
 
 
