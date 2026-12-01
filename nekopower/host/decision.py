@@ -170,6 +170,10 @@ class DecisionRequest:
     # grounding, clause stripping, and verbatim ``also_new`` extraction (never
     # placed directly into LLM prompts).
     raw_user_text: str = ""
+    # When True, ``triage()`` skips ``probe()`` if ``read_under_way()`` failed
+    # (``unread=True``) and no live duplicate matched, avoiding wasted coarse
+    # screen calls when the caller refuses to file on unreadable secondary triage.
+    skip_probe_on_unread: bool = False
 
     @property
     def grounding_user_text(self) -> str:
@@ -1537,21 +1541,22 @@ class LexicalDecisionModel:
                     # a non-answer, while keeping permission constraints intact.
                     # Never carry ``also_new`` when the permission answer itself
                     # was unclear (``choice is None``).
+                    from config.nekopower_settings import (
+                        DISPATCH_TEXT_MAX_TOKENS,
+                        DISPATCH_USER_TEXT_MAX_TOKENS,
+                    )
+                    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
+
                     choice_request = request
+                    primary_user_source = (
+                        request.raw_user_text
+                        if request.raw_user_text.strip()
+                        else request.user_text
+                    )
                     if also_new:
-                        from config.nekopower_settings import (
-                            DISPATCH_TEXT_MAX_TOKENS,
-                            DISPATCH_USER_TEXT_MAX_TOKENS,
-                        )
                         from nekopower.host.task_agents.types import strip_also_new_clause_with_match
-                        from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
                         choice_updates: dict[str, str] = {}
-                        primary_user_source = (
-                            request.raw_user_text
-                            if request.raw_user_text.strip()
-                            else request.user_text
-                        )
                         if primary_user_source.strip():
                             stripped_user, matched_user = strip_also_new_clause_with_match(
                                 primary_user_source, also_new
@@ -1621,6 +1626,27 @@ class LexicalDecisionModel:
                                 )
                         if choice_updates:
                             choice_request = replace(request, **choice_updates)
+                    else:
+                        if primary_user_source.strip():
+                            if count_tokens(primary_user_source) > DISPATCH_USER_TEXT_MAX_TOKENS:
+                                return answered(
+                                    target,
+                                    None,
+                                    calls=1,
+                                    also_new="",
+                                    also_new_deferred=ungrounded_also_new,
+                                )
+                            if not request.user_text.strip() and request.raw_user_text.strip():
+                                choice_request = replace(request, user_text=request.raw_user_text)
+                        elif request.dispatch_text.strip():
+                            if count_tokens(request.dispatch_text) > DISPATCH_TEXT_MAX_TOKENS:
+                                return answered(
+                                    target,
+                                    None,
+                                    calls=1,
+                                    also_new="",
+                                    also_new_deferred=ungrounded_also_new,
+                                )
                     choice = await self._read_choice(choice_request, target)
                     return answered(
                         target,
@@ -1795,6 +1821,8 @@ class LexicalDecisionModel:
         best = find_duplicate(request.dispatch_text, request.user_text, request.active)
         if best is not None:
             return Triage(kind="duplicate", targets=[best.id], model_calls=calls, unread=unread)
+        if unread and request.skip_probe_on_unread:
+            return Triage(kind="new", model_calls=calls, unread=True)
         probed = await self.probe(request)
         probed.model_calls += calls
         probed.unread = unread

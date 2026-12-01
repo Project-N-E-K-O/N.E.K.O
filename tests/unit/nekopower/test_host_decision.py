@@ -2893,16 +2893,20 @@ async def test_read_under_way_grounds_also_new_against_raw_user_text_and_rejects
     )
     t_tail, c_tail, u_tail = await LexicalDecisionModel(llm_tail).read_under_way(req_tail)
     assert t_tail is not None
+    # Because also_new was rejected and raw_cond_tail itself exceeds DISPATCH_USER_TEXT_MAX_TOKENS,
+    # the permission answer also fails closed without invoking _read_choice.
     assert (t_tail.kind, t_tail.choice, t_tail.also_new, t_tail.also_new_deferred, c_tail, u_tail) == (
         "answer",
-        "once",
+        None,
         "",
         True,
-        2,
+        1,
         False,
     )
+    assert llm_tail.choice_calls == []
 
-    # 3. An also_new clause that itself exceeds DISPATCH_USER_TEXT_MAX_TOKENS must not be dispatched truncated.
+    # 3. An also_new clause that itself exceeds DISPATCH_USER_TEXT_MAX_TOKENS must not be dispatched truncated,
+    #    and the oversized raw permission reply fails closed without invoking _read_choice.
     huge_also = "inspect " + ("x" * (DISPATCH_USER_TEXT_MAX_TOKENS + 50))
     assert truncate_to_tokens(huge_also, DISPATCH_USER_TEXT_MAX_TOKENS) != huge_also
     raw_huge = f"yes; also {huge_also}"
@@ -2919,12 +2923,13 @@ async def test_read_under_way_grounds_also_new_against_raw_user_text_and_rejects
     assert t_huge is not None
     assert (t_huge.kind, t_huge.choice, t_huge.also_new, t_huge.also_new_deferred, c_huge, u_huge) == (
         "answer",
-        "once",
+        None,
         "",
         True,
-        2,
+        1,
         False,
     )
+    assert llm_huge.choice_calls == []
 
 
 async def test_read_choice_strips_grounded_also_new_and_preserves_permission_constraint(monkeypatch):
@@ -3169,5 +3174,30 @@ async def test_read_choice_also_new_budget_fail_closed_and_head_tail(monkeypatch
         assert " ... " in req_val
         assert said_val == stripped_mid
         assert said_val.endswith("actually no")
+
+    # (d) Oversized permission reply WITHOUT any also_new (>800 tokens ending with "actually no"):
+    #     must fail closed without invoking _read_choice so a truncated prefix is never approved.
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+    raw_plain_over = "yes, " + ("q" * (DISPATCH_USER_TEXT_MAX_TOKENS + 50)) + " actually no"
+    llm_d = _reading({"does": "answer", "items": [1], "named": False})
+    llm_d.choices = [{"answers": 1, "choice": "once"}]
+    req_d = DecisionRequest(
+        dispatch_text="yes",
+        user_text=truncate_to_tokens(raw_plain_over, DISPATCH_USER_TEXT_MAX_TOKENS),
+        raw_user_text=raw_plain_over,
+        active=[build],
+        task_agent_available=True,
+    )
+    t_d, c_d, u_d = await LexicalDecisionModel(llm_d).read_under_way(req_d)
+    assert t_d is not None
+    assert (t_d.kind, t_d.choice, t_d.also_new, t_d.also_new_deferred, c_d, u_d) == (
+        "answer",
+        None,
+        "",
+        False,
+        1,
+        False,
+    )
+    assert llm_d.choice_calls == []
 
 

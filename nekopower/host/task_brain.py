@@ -1222,6 +1222,7 @@ class TaskBrain:
                 answerable=[],
                 recent=[],
                 children=[child for child in under_way if child.parent_id in live_active_ids],
+                skip_probe_on_unread=True,
             )
             also_triage = await self._decision.triage(also_triage_request)
             live_by_id = {item.id: item for item in live_active}

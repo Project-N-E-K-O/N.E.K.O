@@ -1637,6 +1637,18 @@ def _is_thematic_break(line: str) -> bool:
     return count >= 3
 
 
+def _is_setext_heading_underline(line: str) -> bool:
+    """Return whether ``line`` is a CommonMark setext heading underline (0-3 spaces + ``=``+ or ``-``+)."""
+    indent_cols, pos = _leading_indent_cols(line)
+    if indent_cols > 3 or pos >= len(line):
+        return False
+    marker = line[pos]
+    if marker not in ("=", "-"):
+        return False
+    stripped = line[pos:].rstrip(" \t\r")
+    return bool(stripped) and all(ch == marker for ch in stripped)
+
+
 def _strip_blockquote_prefixes(line: str) -> str | None:
     """Strip one or more leading blockquote markers (and optional single space/tab) from ``line``."""
     current = line
@@ -1822,7 +1834,11 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                         if inner_open is not None:
                             bq_in_fence = (inner_open[0], inner_open[1])
                             bq_in_paragraph = False
-                        elif _is_atx_heading(bq_inner) or _is_thematic_break(bq_inner):
+                        elif (
+                            _is_atx_heading(bq_inner)
+                            or _is_thematic_break(bq_inner)
+                            or (bq_in_paragraph and _is_setext_heading_underline(bq_inner))
+                        ):
                             bq_in_paragraph = False
                         elif not bq_in_paragraph and _leading_indent_cols(bq_inner)[0] >= 4:
                             bq_in_paragraph = False
@@ -1842,7 +1858,16 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                     else:
                         kind = "normal"
                         leaf_line = inner_line if list_indents else line
-                        if _is_atx_heading(leaf_line) or _is_thematic_break(leaf_line):
+                        if (
+                            _is_atx_heading(leaf_line)
+                            or _is_thematic_break(leaf_line)
+                            or (
+                                in_paragraph
+                                and not popped_list
+                                and not starts_new_block
+                                and _is_setext_heading_underline(leaf_line)
+                            )
+                        ):
                             is_block_boundary = True
                             in_paragraph = False
                         else:
