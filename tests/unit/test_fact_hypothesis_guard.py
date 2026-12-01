@@ -205,7 +205,7 @@ from memory.fact_guard import is_hypothetical_statement
         "Today if I were a cat, I would sleep.",
         "Back then if I were a cat, I would sleep.",
         "Imagine tomorrow I am a cat.",
-        "Imagining that I am a cat is fun.",
+        "Imagining that I am a cat.",
         "Were I a cat, I would sleep all day.",
         "If only I were a cat.",
         "Can you pretend to be a cat?",

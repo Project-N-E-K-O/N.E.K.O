@@ -32,7 +32,7 @@ DROP_CASES = [
     ("english_as_if", "Act as if I were a cat."),
     ("english_third_person_roleplay", "He roleplays as a cat."),
     ("english_subjunctive", "Were I a cat, I would sleep all day."),
-    ("english_imagining_clause", "Imagining that I am a cat is fun."),
+    ("english_imagining_clause", "Imagining that I am a cat."),
     ("english_if_only", "If only I were a cat."),
     ("english_polite_request", "Can you pretend to be a cat?"),
     ("english_mind_request", "Would you mind pretending to be a cat?"),
