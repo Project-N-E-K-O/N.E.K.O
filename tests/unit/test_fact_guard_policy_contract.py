@@ -60,6 +60,7 @@ DROP_CASES = [
     ("cjk_modal_habit_question", "能扮演公主是小明的特点吗"),
     ("cjk_modal_request_purpose", "可以扮演公主让我看看。"),
     ("cjk_care_first_person_reject", "如果我明天有空，提醒我去图书馆"),
+    ("cjk_care_deque_reject", "如果我的确有空，提醒我去图书馆"),
     (
         "english_as_if_contrast_question",
         "Acting as if I were a cat, not a dog, can help Alex relax?",
@@ -181,6 +182,18 @@ KEEP_CASES = [
     ("cjk_care_instruction", "如果小明感到焦虑，提醒他深呼吸"),
     ("cjk_care_possessive", "如果你的猫生病了，提醒用户带它去医院。"),
     ("cjk_care_first_person_possessive", "我的猫生病了，提醒我带它去医院。"),
+    (
+        "cjk_care_plural_possessive_we",
+        "如果我们的猫生病了，提醒用户带它去医院。",
+    ),
+    (
+        "cjk_care_plural_possessive_you",
+        "如果你们的猫生病了，提醒用户带它去医院。",
+    ),
+    (
+        "cjk_care_plural_possessive_zanmen",
+        "如果咱们的猫生病了，提醒我们带它去医院。",
+    ),
     ("cjk_care_pet_illness", "如果她的猫生病了，小明会很担心"),
     ("cjk_care_apology", "如果妈妈生气了，小明会道歉"),
     ("cjk_care_child_fever", "如果孩子发烧了，用户会带他去医院"),
