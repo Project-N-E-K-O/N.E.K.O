@@ -1462,8 +1462,16 @@ def test_compact_below_stack_uses_event_driven_web_and_desktop_anchors():
     assert "window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);" in placement_effect
     assert "if (frameId !== null) return;" in placement_effect
     assert "new ResizeObserver(schedulePlacementUpdate)" in placement_effect
+    assert "appShellNode.style.setProperty('--compact-below-stack-offset'," in placement_effect
     assert "--compact-choice-stack-top" in styles
     assert "--compact-choice-available-block-size" in styles
+    for selector, end_selector in (
+        (".compact-export-history-anchor {", ".compact-export-history-anchor.controls-collapsed"),
+        ("#music-player-mount.compact-music-player-mount {", "#music-player-mount.compact-music-player-mount:has"),
+        (".app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor {", "/*"),
+    ):
+        overlay = css_block(styles, selector, end_selector)
+        assert re.search(r"bottom: calc\([^;]*- var\(--compact-below-stack-offset, 0px\)", overlay)
     visit_anchor = css_block(
         styles,
         'body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {',
@@ -2767,7 +2775,11 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
     assert "--compact-history-handle-line-width: clamp(38px, calc(var(--compact-history-handle-surface-width) * 0.102), 50px);" in history_handle_block
     assert ".compact-history-visibility-handle.is-open {" in history_handle_block
     assert "--compact-history-handle-line-width: 100%;" in history_handle_block
-    assert "top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 8px);" in history_handle_block
+    assert re.search(
+        r"top: calc\(\s*var\(--desktop-compact-surface-top, var\(--compact-surface-top, 68vh\)\)"
+        r"\s*\+ var\(--compact-below-stack-offset, 0px\) \+ 8px\s*\);",
+        history_handle_block,
+    )
     assert "bottom: auto;" in history_handle_block
     assert "bottom: calc(100vh - var(--desktop-compact-surface-top" not in history_handle_block
     assert "transform: translate(-50%, -50%);" in history_handle_block

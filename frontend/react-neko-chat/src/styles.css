@@ -4092,6 +4092,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   --compact-export-history-edge-gutter: 12px;
   bottom: calc(
     100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      - var(--compact-below-stack-offset, 0px)
       + 2px + var(--compact-visit-layer-reserved-block-size, 0px)
   );
   /* Geometry-critical: derive collapse compensation from control metrics; do not animate layout properties here. */
@@ -4205,7 +4206,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
     ),
     max(
       0px,
-      calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 612px)) - 76px)
+      calc(
+        var(--desktop-compact-surface-top, var(--compact-surface-top, 612px))
+          + var(--compact-below-stack-offset, 0px) - 76px
+      )
     )
   );
 }
@@ -4720,7 +4724,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   --compact-music-player-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-music-player-surface-width) / 2));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px));
+  bottom: calc(
+    100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      - var(--compact-below-stack-offset, 0px) + var(--compact-music-player-offset-y, 12px)
+  );
   box-sizing: border-box;
   display: block;
   width: min(calc(var(--compact-music-player-surface-width) - 16px), 360px, calc(100vw - 24px));
@@ -4775,6 +4782,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   bottom: calc(
     100vh
     - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+    - var(--compact-below-stack-offset, 0px)
     + var(--compact-music-player-offset-y, 12px)
     + var(--compact-music-player-reserved-block-size, 88px)
     + var(--compact-music-player-history-gap, 14px)
@@ -4959,7 +4967,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-history-visibility-handle {
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-history-handle-surface-width) / 2));
-  top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 8px);
+  top: calc(
+    var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      + var(--compact-below-stack-offset, 0px) + 8px
+  );
   bottom: auto;
   transform: translate(-50%, -50%);
   z-index: 100002;
@@ -11211,7 +11222,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .compact-music-recommendation-prompt {
   position: fixed;
   left: clamp(12px, var(--desktop-compact-surface-left, var(--compact-surface-left, 12px)), calc(100vw - min(300px, calc(100vw - 24px)) - 12px));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 16px);
+  bottom: calc(
+    100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      - var(--compact-below-stack-offset, 0px) + 16px
+  );
   width: min(300px, calc(100vw - 24px));
   max-height: min(60vh, 360px);
   overflow: auto;

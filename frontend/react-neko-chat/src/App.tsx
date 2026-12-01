@@ -2303,10 +2303,11 @@ function CompactChatApp({
   useLayoutEffect(() => {
     if (!isCompactSurface) return;
 
+    const appShellNode = appShellRef.current;
     const shellNode = compactInputShellRef.current;
     const layerNode = compactChoiceLayerRef.current;
     const visitNode = compactVisitLayerRef.current;
-    if (!shellNode) return;
+    if (!appShellNode || !shellNode) return;
 
     const gap = 10;
     const viewportInset = 8;
@@ -2391,7 +2392,7 @@ function CompactChatApp({
       previousGeometry = geometry;
       offset = nextOffset;
       shellNode.dataset.compactBelowStackHeight = String(reserve);
-      shellNode.style.setProperty('--compact-below-stack-offset', `${nextOffset}px`);
+      appShellNode.style.setProperty('--compact-below-stack-offset', `${nextOffset}px`);
       visitNode?.style.setProperty('--compact-below-stack-offset', `${nextOffset}px`);
 
       if (choiceOpen) {
@@ -2449,7 +2450,7 @@ function CompactChatApp({
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();
-      shellNode.style.removeProperty('--compact-below-stack-offset');
+      appShellNode.style.removeProperty('--compact-below-stack-offset');
       visitNode?.style.removeProperty('--compact-below-stack-offset');
       delete shellNode.dataset.compactBelowStackHeight;
       rowNode?.removeAttribute('data-compact-tool-row-awaiting-layout');
@@ -3308,6 +3309,44 @@ function CompactChatApp({
     cancelCompactToolOriginDrag('unmount');
   }, [cancelCompactToolOriginDrag]);
 
+  const audioMessageActiveRef = useRef(audioMessageActive);
+  useLayoutEffect(() => {
+    audioMessageActiveRef.current = audioMessageActive;
+  }, [audioMessageActive]);
+
+  const collapseCompactInputIfEmpty = useCallback((options?: { ignoreFocusedShell?: boolean }) => {
+    // A blur can queue this callback before the microphone click starts recording.
+    if (audioMessageActiveRef.current) return;
+    if (!isCompactSurface) return;
+    if (effectiveCompactChatState !== 'input') return;
+    if (compactInputToolFanOpenRef.current) return;
+    if (draftRef.current.trim().length > 0) return;
+    if (!theaterActive && composerAttachments.length > 0) return;
+    // Native guide controls live in another window, so focus cannot identify them.
+    if (!options?.ignoreFocusedShell && document.querySelector('.click-guide-layer.click-guide-native')) return;
+    const activeElement = document.activeElement;
+    if (
+      !options?.ignoreFocusedShell
+      && activeElement instanceof Node
+      && (
+        !!compactInputShellRef.current?.contains(activeElement)
+        || (
+          activeElement instanceof Element
+          && !!activeElement.closest('.compact-export-history-anchor, .compact-history-visibility-handle, .click-guide-layer, .click-guide-choice')
+        )
+      )
+    ) {
+      return;
+    }
+    requestCompactChatState('default');
+  }, [
+    composerAttachments.length,
+    effectiveCompactChatState,
+    isCompactSurface,
+    requestCompactChatState,
+    theaterActive,
+  ]);
+
   useEffect(() => {
     if (!isCompactSurface || composerHidden) {
       resetCompactInputToolFanHoverBlock();
@@ -3353,8 +3392,14 @@ function CompactChatApp({
       if (!point || !Number.isFinite(point.clientX) || !Number.isFinite(point.clientY)) return;
       if (isCompactInputToolPointerInHoverRegion(point.clientX, point.clientY)) {
         compactInputToolFanHoverInsideRef.current = true;
-      } else {
-        closeCompactToolRowAfterHoverExit();
+        return;
+      }
+      const outsideWindow = point.clientX < 0 || point.clientX >= window.innerWidth
+        || point.clientY < 0 || point.clientY >= window.innerHeight;
+      if (outsideWindow && document.querySelector('.click-guide-layer.click-guide-native')) return;
+      closeCompactToolRowAfterHoverExit();
+      if (outsideWindow) {
+        collapseCompactInputIfEmpty({ ignoreFocusedShell: true });
       }
     };
 
@@ -3367,6 +3412,7 @@ function CompactChatApp({
       window.removeEventListener('neko:desktop-compact-hover-pointer', handleDesktopHoverPointer);
     };
   }, [
+    collapseCompactInputIfEmpty,
     compactInputHasPayload,
     composerHidden,
     composerDisabled,
@@ -3377,44 +3423,6 @@ function CompactChatApp({
     resetCompactInputToolFanHoverBlock,
     closeCompactToolRowAfterHoverExit,
     shouldOpenCompactToolFanOnHover,
-  ]);
-
-  const audioMessageActiveRef = useRef(audioMessageActive);
-  useLayoutEffect(() => {
-    audioMessageActiveRef.current = audioMessageActive;
-  }, [audioMessageActive]);
-
-  const collapseCompactInputIfEmpty = useCallback((options?: { ignoreFocusedShell?: boolean }) => {
-    // A blur can queue this callback before the microphone click starts recording.
-    if (audioMessageActiveRef.current) return;
-    if (!isCompactSurface) return;
-    if (effectiveCompactChatState !== 'input') return;
-    if (compactInputToolFanOpenRef.current) return;
-    if (draftRef.current.trim().length > 0) return;
-    if (!theaterActive && composerAttachments.length > 0) return;
-    // Native guide controls live in another window, so focus cannot identify them.
-    if (!options?.ignoreFocusedShell && document.querySelector('.click-guide-layer.click-guide-native')) return;
-    const activeElement = document.activeElement;
-    if (
-      !options?.ignoreFocusedShell
-      && activeElement instanceof Node
-      && (
-        !!compactInputShellRef.current?.contains(activeElement)
-        || (
-          activeElement instanceof Element
-          && !!activeElement.closest('.compact-export-history-anchor, .compact-history-visibility-handle, .click-guide-layer, .click-guide-choice')
-        )
-      )
-    ) {
-      return;
-    }
-    requestCompactChatState('default');
-  }, [
-    composerAttachments.length,
-    effectiveCompactChatState,
-    isCompactSurface,
-    requestCompactChatState,
-    theaterActive,
   ]);
 
   const scheduleCompactInputCollapse = useCallback(() => {
@@ -3480,7 +3488,11 @@ function CompactChatApp({
         windowBlurCollapseTimerRef.current = 0;
         const focused = document.hasFocus();
         syncDesktopWindowFocus(focused);
-        if (focused) return;
+        if (focused || document.querySelector('.click-guide-layer.click-guide-native')) return;
+        if (desktopInputShell && compactInputToolFanOpenRef.current) {
+          resetCompactInputToolFanHoverBlock();
+          closeCompactInputToolFan();
+        }
         collapseCompactInputIfEmpty({ ignoreFocusedShell: true });
       }, 0);
     };
@@ -3505,7 +3517,14 @@ function CompactChatApp({
       document.removeEventListener('pointerdown', handlePointerDown, true);
       document.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [collapseCompactInputIfEmpty, effectiveCompactChatState, isCompactSurface, scheduleForcedCompactInputCollapse]);
+  }, [
+    closeCompactInputToolFan,
+    collapseCompactInputIfEmpty,
+    effectiveCompactChatState,
+    isCompactSurface,
+    resetCompactInputToolFanHoverBlock,
+    scheduleForcedCompactInputCollapse,
+  ]);
 
   useEffect(() => {
     if (!compactInputToolFanOpen) return;

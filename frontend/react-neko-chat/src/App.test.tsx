@@ -2729,7 +2729,8 @@ describe('App', () => {
 
   function mockCompactStackRect(element: Element, left: number, top: number, width: number, height: number) {
     vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() => {
-      const offset = Number.parseFloat((element as HTMLElement).style.getPropertyValue('--compact-below-stack-offset')) || 0;
+      const appShell = element.closest<HTMLElement>('.app-shell');
+      const offset = Number.parseFloat(appShell?.style.getPropertyValue('--compact-below-stack-offset') ?? '') || 0;
       return new DOMRect(left, top + offset, width, height);
     });
   }
@@ -2749,7 +2750,7 @@ describe('App', () => {
     const shell = rendered.container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
     const layer = document.body.querySelector<HTMLElement>('body > .compact-chat-choice-anchor')!;
     Object.defineProperty(layer, 'scrollHeight', { configurable: true, value: 112 });
-    return { ...rendered, shell, layer };
+    return { ...rendered, shell, layer, appShell: shell.closest<HTMLElement>('.app-shell')! };
   }
 
   it('renders one compact Galgame portal below the surface and pending attachments', async () => {
@@ -2797,19 +2798,22 @@ describe('App', () => {
     const originalHeight = window.innerHeight;
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 460 });
     try {
-      const { rerender, shell, layer } = renderCompactGalgameStack();
+      const { rerender, shell, layer, appShell } = renderCompactGalgameStack();
+      appShell.style.setProperty('--compact-surface-top', '322px');
       mockCompactStackRect(shell, 0, 322, 420, 58);
       fireEvent(window, new Event('resize'));
 
       await waitFor(() => {
-        expect(shell.style.getPropertyValue('--compact-below-stack-offset')).toBe('-50px');
+        expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('-50px');
+        expect(appShell.style.getPropertyValue('--compact-surface-top')).toBe('322px');
         expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
         expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('340px');
         expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('112px');
       });
 
       rerender(<App chatSurfaceMode="compact" />);
-      expect(shell.style.getPropertyValue('--compact-below-stack-offset')).toBe('0px');
+      expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('0px');
+      expect(appShell.style.getPropertyValue('--compact-surface-top')).toBe('322px');
     } finally {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
     }
@@ -2821,12 +2825,12 @@ describe('App', () => {
     Object.defineProperties(viewport, { offsetTop: { value: 100 }, height: { value: 140 } });
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
     try {
-      const { shell, layer } = renderCompactGalgameStack();
+      const { shell, layer, appShell } = renderCompactGalgameStack();
       mockCompactStackRect(shell, 10, 178, 180, 58);
       viewport.dispatchEvent(new Event('resize'));
 
       await waitFor(() => {
-        expect(shell.style.getPropertyValue('--compact-below-stack-offset')).toBe('-70px');
+        expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('-70px');
         expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('176px');
         expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('56px');
       });
@@ -2891,7 +2895,7 @@ describe('App', () => {
     const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
     const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
     try {
-      const { shell, layer } = renderCompactGalgameStack();
+      const { shell, layer, appShell } = renderCompactGalgameStack();
       mockCompactStackRect(shell, 10, 110, 430, 58);
       const layout = {
         compactToolLayout: 'row',
@@ -2903,7 +2907,7 @@ describe('App', () => {
       desktopWindow.__nekoDesktopCompactLayout = layout;
       fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
 
-      expect(shell.style.getPropertyValue('--compact-below-stack-offset')).toBe('0px');
+      expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('0px');
       expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
       expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('128px');
       expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('114px');
@@ -7572,8 +7576,9 @@ describe('App', () => {
     }
   });
 
-  function renderCompactToolHoverLayout(width: number) {
-    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+  function renderCompactToolHoverLayout(width: number, onCompactChatStateChange?: (state: string) => void) {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input"
+      onCompactChatStateChange={onCompactChatStateChange} />);
     const arrow = screen.getByRole('button', { name: '更多工具' });
     const shell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
     const frame = container.querySelector<HTMLElement>('.compact-chat-surface-frame')!;
@@ -7786,6 +7791,34 @@ describe('App', () => {
     expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
   });
 
+  it('folds empty compact input when a desktop sample takes hover-open tools outside the window', () => {
+    const onCompactChatStateChange = vi.fn();
+    const { fan, arrowCenterX, buttonRects, enterArrow } = renderCompactToolHoverLayout(651, onCompactChatStateChange);
+    const sample = (clientY: number) => fireEvent(window, new CustomEvent('neko:desktop-compact-hover-pointer', {
+      detail: { clientX: arrowCenterX, clientY },
+    }));
+
+    enterArrow();
+    sample(buttonRects[0]().bottom + 20);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+
+    const guide = document.createElement('div');
+    guide.className = 'click-guide-layer click-guide-native';
+    document.body.appendChild(guide);
+    try {
+      enterArrow();
+      sample(window.innerHeight + 1);
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+    } finally {
+      guide.remove();
+    }
+    sample(window.innerHeight + 1);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(onCompactChatStateChange).toHaveBeenCalledExactlyOnceWith('default');
+  });
+
   it('keeps compact input open with draft text when desktop compact pointer leaves native hit regions', () => {
     const onCompactChatStateChange = vi.fn();
     render(
@@ -7943,9 +7976,43 @@ describe('App', () => {
     }
   });
 
-  it.each([false, true])('preserves native guide input and tools across desktop outside events (wheel open: %s)', async (wheelOpen) => {
+  it.each(['click', 'hover'])('closes %s-opened desktop compact tools only after focus leaves the window', (intent) => {
     vi.useFakeTimers();
     const onCompactChatStateChange = vi.fn();
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const { arrow, fan, enterArrow } = renderCompactToolHoverLayout(651, onCompactChatStateChange);
+      if (intent === 'click') fireEvent.click(arrow);
+      else enterArrow();
+
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      hasFocus.mockReturnValue(true);
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(onCompactChatStateChange).toHaveBeenCalledExactlyOnceWith('default');
+    } finally {
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('preserves native guide input and tools across desktop outside events (tools open: %s)', async (toolsOpen) => {
+    vi.useFakeTimers();
+    const onCompactChatStateChange = vi.fn();
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const layer = document.createElement('div');
     layer.className = 'click-guide-layer click-guide-native';
     layer.style.visibility = 'hidden';
@@ -7955,21 +8022,25 @@ describe('App', () => {
         onCompactChatStateChange={onCompactChatStateChange} />);
       const input = screen.getByPlaceholderText('Type a message...');
       input.focus();
-      if (wheelOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      if (toolsOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       onCompactChatStateChange.mockClear();
       fireEvent.blur(input);
+      hasFocus.mockReturnValue(false);
       fireEvent(window, new Event('blur'));
       fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', String(wheelOpen));
+      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', String(toolsOpen));
       layer.remove();
-      fireEvent.pointerDown(document.body);
+      fireEvent(window, new Event('blur'));
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
       expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
     } finally {
       layer.remove();
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
       vi.useRealTimers();
     }
   });
