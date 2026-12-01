@@ -14,6 +14,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function fixture({ withAdapter = false, withPreview = false } = {}) {
   const calls = [];
   const events = [];
+  let header = null;
   const listeners = new Map();
   const timers = new Map();
   let timerId = 0;
@@ -60,18 +61,30 @@ function fixture({ withAdapter = false, withPreview = false } = {}) {
     for (const source of adapterSources) vm.runInContext(source, ctx);
   }
   if (withPreview) {
-    const shell = { classList: { contains: () => false }, toggleAttribute() {} };
+    const shell = { classList: { contains: () => false }, toggleAttribute() {}, dataset: {} };
+    const handlers = new Map();
+    header = {
+      handlers,
+      addEventListener(type, listener) { handlers.set(type, listener); },
+      matches: () => true,
+      contains: () => false,
+      setAttribute() {},
+      removeAttribute() {},
+    };
     Object.assign(I, {
       minimized: true,
       getShell: () => shell,
-      getHeader: () => null,
+      getHeader: () => header,
       getI18nText: (_, fallback) => fallback,
       isElectronChatWindow: () => true,
+      getOverlay: () => ({ hidden: false }),
+      isYuiGuideDragLocked: () => false,
       dispatchHostEvent: (type, detail) => events.push({ type, detail }),
     });
+    Object.assign(window, { setTimeout: ctx.setTimeout, clearTimeout: ctx.clearTimeout });
     vm.runInContext(fs.readFileSync(path.join(base, 'minimized-message-preview.js'), 'utf8'), ctx);
   }
-  return { I, window, calls, events, expire() { for (const fn of [...timers.values()]) fn(); } };
+  return { I, window, calls, events, header, expire() { for (const fn of [...timers.values()]) fn(); } };
 }
 
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
@@ -121,6 +134,52 @@ test('a restored reply replaces an existing preview without showing a new-messag
   assert.equal(events.at(-1).detail.message.unread, true);
   I.handleMinimizedChatMessageChange({ key: 'turn:saved-turn', text: 'Restored reply' });
   assert.equal(events.at(-1).detail.message.unread, false);
+});
+
+test('a withdrawn reply does not resurface the earlier read reply as new', () => {
+  const { I, window, events } = fixture({ withPreview: true });
+  const read = key => window.dispatchEvent({ type: 'react-chat-window:minimized-message-preview-read', detail: { key } });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Earlier reply' });
+  read('turn:W');
+  assert.equal(events.at(-1).detail.message.unread, false);
+  I.handleMinimizedChatMessageChange({ key: 'turn:X', text: 'Streaming reply' });
+  assert.equal(events.at(-1).detail.message.unread, true);
+  read('turn:X');
+  assert.equal(events.at(-1).detail.message.unread, false);
+  // response_discarded removes X; React reports W again.
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Earlier reply' });
+  assert.equal(events.at(-1).detail.message.unread, false);
+  I.handleMinimizedChatMessageChange({ key: 'turn:Y', text: 'Next reply' });
+  assert.equal(events.at(-1).detail.message.unread, true);
+});
+
+test('the read-reply memory keeps only the most recent replies', () => {
+  const { I, window, events } = fixture({ withPreview: true });
+  const show = key => I.handleMinimizedChatMessageChange({ key, text: key });
+  for (let index = 0; index <= 20; index += 1) {
+    show(`turn:${index}`);
+    window.dispatchEvent({ type: 'react-chat-window:minimized-message-preview-read', detail: { key: `turn:${index}` } });
+  }
+  show('turn:20');
+  assert.equal(events.at(-1).detail.message.unread, false);
+  show('turn:0');
+  assert.equal(events.at(-1).detail.message.unread, true);
+});
+
+test('a keyboard-pinned desktop preview ignores mouse leave and still dismisses on outside press', () => {
+  const { I, window, events, header } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  const gestures = () => events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
+  header.handlers.get('focus')();
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  assert.deepEqual(gestures(), ['pin', 'hover']);
+  window.dispatchEvent({ type: 'react-chat-window:closed' });
+  assert.deepEqual(gestures(), ['pin', 'hover', 'dismiss']);
+
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  assert.deepEqual(gestures(), ['pin', 'hover', 'dismiss', 'hover', 'leave']);
 });
 
 test('restoring the same preview keeps its existing unread state', () => {

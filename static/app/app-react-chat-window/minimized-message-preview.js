@@ -5,8 +5,10 @@
     const LONG_PRESS_MS = 500;
     const MOVE_TOLERANCE = 8;
     const HOVER_EXIT_MS = 100;
+    const READ_KEY_LIMIT = 20;
     let message = null;
-    let readKey = '';
+    // Recent read reply keys, so an older reply stays read when a newer one is withdrawn.
+    const readKeys = new Set();
     let restoredReplyKeys = null;
     let published = null;
     let handle;
@@ -17,6 +19,7 @@
     let suppressTouchEnd = false;
     let hovering = false;
     let desktopRequested = false;
+    let desktopPinned = false;
 
     function isYarnBall() {
         return I.minimized && !I.getShell()?.classList.contains('is-legacy-full-ball');
@@ -51,6 +54,7 @@
         }
         if (desktopRequested) {
             desktopRequested = false;
+            desktopPinned = false;
             sendGesture('dismiss');
         }
     }
@@ -59,6 +63,7 @@
         if (desktopRequested) {
             sendGesture('leave');
             desktopRequested = false;
+            desktopPinned = false;
             return;
         }
         if (I.isElectronChatWindow()) return;
@@ -66,9 +71,20 @@
         dismissTimer = window.setTimeout(closePreview, HOVER_EXIT_MS);
     }
 
+    function rememberRead(key) {
+        if (!key) return;
+        readKeys.delete(key);
+        readKeys.add(key);
+        if (readKeys.size > READ_KEY_LIMIT) readKeys.delete(readKeys.values().next().value);
+    }
+
+    function isPinned() {
+        return I.isElectronChatWindow() ? desktopPinned : panel?.dataset.pinned === 'true';
+    }
+
     function markRead(key) {
-        if (message?.key !== key || readKey === key) return;
-        readKey = key;
+        if (message?.key !== key || readKeys.has(key)) return;
+        rememberRead(key);
         I.syncMinimizedChatMessage();
     }
 
@@ -99,6 +115,7 @@
     function showPreview(gesture) {
         if (!canPreview() || !message) return false;
         if (I.isElectronChatWindow()) {
+            if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
             desktopRequested = true;
             sendGesture(gesture);
             return true;
@@ -144,7 +161,7 @@
         handle.addEventListener('pointerleave', event => {
             if (event.pointerType !== 'mouse') return;
             hovering = false;
-            if (panel?.dataset.pinned !== 'true') scheduleClose();
+            if (!isPinned()) scheduleClose();
         });
         handle.addEventListener('focus', () => {
             if (handle.matches(':focus-visible')) showPreview('pin');
@@ -216,14 +233,14 @@
         if (!shell) return;
         const minimized = isYarnBall();
         if (!minimized) {
-            readKey = message?.key || '';
+            rememberRead(message?.key);
             if (desktopRequested || view?.isOpen()) closePreview();
             hovering = false;
             clearTouch();
         } else {
             bindBall(I.getHeader());
         }
-        const unread = minimized && !!message && message.key !== readKey;
+        const unread = minimized && !!message && !readKeys.has(message.key);
         shell.toggleAttribute('data-minimized-message-unread', unread);
         shell.toggleAttribute('data-minimized-message-available', minimized && !!message);
         if (handle) {
@@ -259,7 +276,7 @@
     I.handleMinimizedChatMessageChange = function (next) {
         message = next;
         if (message && restoredReplyKeys?.has(message.key)) {
-            readKey = message.key;
+            rememberRead(message.key);
             restoredReplyKeys = null;
         }
         I.syncMinimizedChatMessage();
