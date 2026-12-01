@@ -35,7 +35,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from config.appearance import approved_theme_package_sha256
+from config.appearance import private_appearance_enabled
 
 from .local_access import is_direct_loopback_request
 from .shared_state import get_templates
@@ -237,7 +237,7 @@ def _static_assets_ctx() -> dict:
 
 def _appearance_ctx(request: Request) -> dict[str, bool]:
     return {
-        "private_appearance": approved_theme_package_sha256() is not None and is_direct_loopback_request(request),
+        "private_appearance": private_appearance_enabled() and is_direct_loopback_request(request),
     }
 
 

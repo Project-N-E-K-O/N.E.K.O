@@ -75,6 +75,44 @@ def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     assert script_positions == sorted(script_positions)
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_chat_theme_opacity_does_not_change_avatar_popup_background(page: Page, theme: str):
+    page.set_content("""
+        <div id="avatar-popup" style="background-color: var(--neko-popup-bg)"></div>
+        <section class="chat-window"></section>
+        <section class="chat-window chat-surface-mode-compact">
+            <div class="compact-chat-surface-frame"></div>
+        </section>
+    """)
+    page.add_style_tag(path=PROJECT_ROOT / "static/css/dark-mode.css")
+    page.evaluate("theme => { document.documentElement.dataset.theme = theme }", theme)
+    popup = page.locator("#avatar-popup")
+    native_background = popup.evaluate("element => getComputedStyle(element).backgroundColor")
+    assert native_background != "rgba(0, 0, 0, 0)"
+
+    page.evaluate("""() => {
+        const root = document.documentElement;
+        root.dataset.nekoAppearance = 'surface';
+        root.style.setProperty('--neko-appearance-surface', '#eeddcc');
+        root.style.setProperty('--neko-appearance-panel_opacity', '0%');
+    }""")
+
+    expect(popup).to_have_css("background-color", native_background)
+    chat_background_alphas = page.locator(
+        ".chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame"
+    ).evaluate_all("""elements => {
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        return elements.map(element => {
+            context.clearRect(0, 0, 1, 1);
+            context.fillStyle = getComputedStyle(element).backgroundColor;
+            context.fillRect(0, 0, 1, 1);
+            return context.getImageData(0, 0, 1, 1).data[3];
+        });
+    }""")
+    assert chat_background_alphas == [0, 0]
+
+
 @pytest.mark.parametrize("viewport", VIEWPORTS)
 @pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
 def test_avatar_button_parts_smoke_each_backend_and_layout(

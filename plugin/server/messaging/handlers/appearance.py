@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from config.appearance import approved_theme_package_sha256
+from config.appearance import approved_theme_market_id, approved_theme_package_sha256
 from plugin.core.image_store import get_image_store
 from plugin.core.rpc import RpcContext, RpcRemoteError
 from plugin.server.application.install_source import InstallSourceError, get_install_source_manager
@@ -65,8 +65,9 @@ router = APIRouter(include_in_schema=False)
 def _approved_digest(plugin_id: str) -> str | None:
     if plugin_id != _THEME_PLUGIN_ID:
         return None
-    expected = approved_theme_package_sha256()
-    if expected is None:
+    expected_digest = approved_theme_package_sha256()
+    expected_market_id = approved_theme_market_id()
+    if expected_digest is None and expected_market_id is None:
         return None
     manager = get_install_source_manager()
     if manager is None or manager.is_degraded:
@@ -80,12 +81,16 @@ def _approved_digest(plugin_id: str) -> str | None:
         return None
     detail = entry.source_detail
     if entry.channel == "market" and isinstance(detail, SourceDetailMarket):
+        # Market installs verify the package against the catalog before recording it.
+        # The digest still binds each snapshot to the package currently installed.
+        if detail.plugin_market_id == expected_market_id and detail.package_sha256:
+            return detail.package_sha256
         actual = detail.package_sha256
     elif entry.channel == "imported" and isinstance(detail, SourceDetailImported):
         actual = detail.package_sha256
     else:
         return None
-    return expected if actual == expected else None
+    return expected_digest if actual == expected_digest else None
 
 
 async def handle_private_appearance(ctx: RpcContext, request: dict[str, object]) -> object:

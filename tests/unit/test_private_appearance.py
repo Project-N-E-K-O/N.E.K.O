@@ -1,5 +1,6 @@
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from starlette.templating import Jinja2Templates
 from app.main_server import appearance_runtime
 from main_routers import pages_router
 from plugin.core.rpc import RpcContext, RpcRemoteError
-from plugin.server.application.install_source.models import SourceDetailImported
+from plugin.server.application.install_source.models import SourceDetailImported, SourceDetailMarket
 from plugin.server.messaging.handlers import appearance
 from plugin.server.messaging.handlers.registry import build_request_handlers
 
@@ -20,6 +21,7 @@ pytestmark = pytest.mark.unit
 
 _PLUGIN = "neko_theme_studio"
 _APPROVAL = "NEKO_THEME_STUDIO_APPROVED_PACKAGE_SHA256"
+_MARKET_APPROVAL = "NEKO_THEME_STUDIO_APPROVED_MARKET_ID"
 _DIGEST = "a" * 64
 _SNAPSHOT = {"version": 1, "light": {"accent": "#1155aa", "panel_opacity": 0.8}, "dark": {"tint": "#aa663355"}}
 _INTERNAL_ROUTE = "/_internal/appearance/snapshot"
@@ -34,6 +36,7 @@ def _caller(plugin_id):
 def _clear_state(monkeypatch):
     monkeypatch.setattr(appearance, "_publication", None)
     monkeypatch.delenv(_APPROVAL, raising=False)
+    monkeypatch.delenv(_MARKET_APPROVAL, raising=False)
 
 
 @pytest.fixture
@@ -56,6 +59,23 @@ def approved_install(monkeypatch, tmp_path):
     return entry
 
 
+@pytest.fixture
+def market_install(approved_install, monkeypatch):
+    monkeypatch.delenv(_APPROVAL)
+    monkeypatch.setenv(_MARKET_APPROVAL, "42")
+    approved_install.channel = "market"
+    approved_install.source_detail = SourceDetailMarket(
+        plugin_market_id="42",
+        version="1.0.0",
+        package_url="https://example.invalid/theme.neko-plugin",
+        package_sha256=_DIGEST,
+        payload_hash=None,
+        channel="stable",
+        published_at="2026-01-01T00:00:00Z",
+    )
+    return approved_install
+
+
 @pytest.mark.asyncio
 async def test_rpc_uses_transport_identity_and_requires_a_reviewed_install(approved_install, monkeypatch):
     publish = build_request_handlers()["PRIVATE_APPEARANCE_PUBLISH"]
@@ -75,12 +95,51 @@ async def test_rpc_uses_transport_identity_and_requires_a_reviewed_install(appro
     assert denied.value.code == "PERMISSION_DENIED"
     assert appearance._publication is None
 
+    monkeypatch.setenv(_MARKET_APPROVAL, "42")
+    with pytest.raises(RpcRemoteError) as denied:
+        await publish(_caller(_PLUGIN), request)
+    assert denied.value.code == "PERMISSION_DENIED"
+
     monkeypatch.setenv(_APPROVAL, _DIGEST)
     assert await publish(_caller(_PLUGIN), request) == {"ok": True}
     monkeypatch.setattr(appearance, "_resolve_registered_plugin_config_path", lambda _: Path("unapproved/plugin.toml"))
     with pytest.raises(RpcRemoteError) as denied:
         await publish(_caller(_PLUGIN), request)
     assert denied.value.code == "PERMISSION_DENIED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("listing_id", "digest"), [("43", _DIGEST), ("42", "")])
+async def test_market_approval_requires_the_approved_listing_and_a_package_digest(market_install, listing_id, digest):
+    market_install.source_detail = replace(market_install.source_detail, plugin_market_id=listing_id, package_sha256=digest)
+    with pytest.raises(RpcRemoteError) as denied:
+        await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
+    assert denied.value.code == "PERMISSION_DENIED"
+
+
+@pytest.mark.asyncio
+async def test_market_approval_survives_an_upgrade_without_serving_the_old_snapshot(market_install, monkeypatch):
+    plugin_server = FastAPI()
+    plugin_server.include_router(appearance.router)
+    host = FastAPI()
+    host.include_router(appearance_runtime.router)
+    loopback = ("127.0.0.1", 40000)
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=plugin_server, client=loopback),
+                          base_url="http://127.0.0.1") as upstream,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=host, client=loopback),
+                          base_url="http://127.0.0.1") as viewer,
+    ):
+        monkeypatch.setattr(appearance_runtime, "get_internal_http_client", lambda: upstream)
+        await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
+        assert (await viewer.get(_HOST_ROUTE)).json() == _SNAPSHOT
+
+        market_install.source_detail = replace(market_install.source_detail, version="1.1.0", package_sha256="b" * 64)
+        assert (await viewer.get(_HOST_ROUTE)).status_code == 204
+
+        latest = {**_SNAPSHOT, "light": {"accent": "#654321"}}
+        await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": latest})
+        assert (await viewer.get(_HOST_ROUTE)).json() == latest
 
 
 @pytest.mark.asyncio
@@ -168,7 +227,8 @@ async def test_snapshot_read_observes_publication_changed_during_approval(approv
         assert response.json() == latest
 
 
-def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch):
+@pytest.mark.parametrize(("approval", "value"), [(_APPROVAL, _DIGEST), (_MARKET_APPROVAL, "42")])
+def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch, approval, value):
     root = Path(__file__).resolve().parents[2]
     templates = Jinja2Templates(directory=root)
     monkeypatch.setattr(pages_router, "get_templates", lambda: templates)
@@ -177,7 +237,7 @@ def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch):
     asset = "/static/js/host-appearance.js"
     with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 40000)) as client:
         assert asset not in client.get("/").text
-        monkeypatch.setenv(_APPROVAL, _DIGEST)
+        monkeypatch.setenv(approval, value)
         for endpoint in ("/", "/chat", "/chat_full"):
             response = client.get(endpoint)
             assert response.status_code == 200

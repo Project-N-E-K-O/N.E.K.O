@@ -133,6 +133,24 @@ def test_document_parse_is_a_supported_explicit_permission() -> None:
     assert "warnings" not in manifest
 
 
+def test_static_panel_accepts_explicit_file_download_permission() -> None:
+    manifest = normalize_plugin_ui_manifest({
+        "plugin": {
+            "ui": {
+                "panel": [{
+                    "entry": "static/index.html",
+                    "permissions": ["state:read", "file:download"],
+                }],
+            },
+        },
+    })
+
+    assert manifest is not None
+    assert manifest["panel"][0]["mode"] == "static"
+    assert manifest["panel"][0]["permissions"] == ["state:read", "file:download"]
+    assert "warnings" not in manifest
+
+
 def test_surfaces_and_actions_use_manifest_and_static_compat(tmp_path: Path) -> None:
     plugin_dir = tmp_path / "demo"
     static_dir = plugin_dir / "static"

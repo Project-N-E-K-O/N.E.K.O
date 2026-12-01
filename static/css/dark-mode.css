@@ -3049,12 +3049,8 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: var(--neko-appearance-text);
 }
 
-:root[data-neko-appearance~="surface"] {
-  --neko-popup-bg: color-mix(in srgb, var(--neko-appearance-surface) var(--neko-appearance-panel_opacity, 100%), transparent);
-}
-
 :root[data-neko-appearance~="surface"] :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
-  background-color: var(--neko-popup-bg);
+  background-color: color-mix(in srgb, var(--neko-appearance-surface) var(--neko-appearance-panel_opacity, 100%), transparent);
 }
 
 /* Let the themed surface remain visible through the native paint layers. */
