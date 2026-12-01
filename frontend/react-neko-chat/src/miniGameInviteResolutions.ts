@@ -38,10 +38,23 @@ function getSnapshot() {
   return resolutions;
 }
 
+// A fresh record is provisional until the host is seen to have taken the
+// choice, so it must not evict older traces; the cap is applied on confirm.
 export function recordMiniGameInviteResolution(resolution: MiniGameInviteResolution) {
   if (!resolution.sessionId) return;
   const rest = resolutions.filter(item => item.sessionId !== resolution.sessionId);
-  emit([...rest, resolution].slice(-MAX_RESOLUTIONS));
+  emit([...rest, resolution]);
+}
+
+export function confirmMiniGameInviteResolution(sessionId: string) {
+  if (!resolutions.some(item => item.sessionId === sessionId) || resolutions.length <= MAX_RESOLUTIONS) return;
+  emit(resolutions.slice(-MAX_RESOLUTIONS));
+}
+
+export const MAX_MINI_GAME_INVITE_RESOLUTIONS = MAX_RESOLUTIONS;
+
+export function getMiniGameInviteResolutionsForTests() {
+  return resolutions;
 }
 
 export function settleMiniGameInviteResolution(sessionId: string) {
@@ -100,6 +113,7 @@ export function useMiniGameInviteResolutionRecorder(activeSessionId: string | nu
     });
     requestAnimationFrame(() => {
       if (activeSessionRef.current === sessionId) dropMiniGameInviteResolution(sessionId);
+      else confirmMiniGameInviteResolution(sessionId);
     });
   }, []);
 }

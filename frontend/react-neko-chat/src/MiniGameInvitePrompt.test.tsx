@@ -3,7 +3,12 @@ import { useState } from 'react';
 import App from './App';
 import { parseChatMessage, type ChatMessage, type ChoicePrompt } from './message-schema';
 import { MINI_GAME_INVITE_COLLAPSE_MS, MINI_GAME_INVITE_SELECT_MS } from './MiniGameInvitePrompt';
-import { resetMiniGameInviteResolutionsForTests } from './miniGameInviteResolutions';
+import {
+  getMiniGameInviteResolutionsForTests,
+  MAX_MINI_GAME_INVITE_RESOLUTIONS,
+  recordMiniGameInviteResolution,
+  resetMiniGameInviteResolutionsForTests,
+} from './miniGameInviteResolutions';
 import styles from './styles.css?raw';
 
 const prompt: NonNullable<ChoicePrompt> = {
@@ -318,6 +323,28 @@ describe('mini-game invitation collapse after a choice', () => {
     // Dismissed later by another window: no choice was taken here, so no trace.
     fireEvent.click(screen.getByTestId('clear-prompt'));
     expect(document.body.querySelector('.mini-game-invite-row')).toBeNull();
+  });
+
+  it('keeps a full set of older traces when an ignored click would have been the 21st', () => {
+    restoreMotion = mockReducedMotion(true);
+    const older = Array.from({ length: MAX_MINI_GAME_INVITE_RESOLUTIONS }, (_, index) => `older-${index}`);
+    for (const sessionId of older) {
+      recordMiniGameInviteResolution({ sessionId, choice: 'later', gameType: 'soccer', label: 'Later',
+        anchorMessageId: inviteLine.id, prompt: { ...prompt, sessionId }, settled: true });
+    }
+    const ids = () => getMiniGameInviteResolutionsForTests().map(item => item.sessionId);
+    const { unmount } = render(<HostHarness hostTakesChoice={false} />);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+      act(() => { vi.advanceTimersByTime(16); });
+    }
+    expect(ids()).toEqual(older);
+    unmount();
+    // A choice the host takes is the 21st record: the oldest one goes.
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(ids()).toEqual([...older.slice(1), 'invite-test']);
   });
 
   it('brings the live card back and drops the line when the host rolls the prompt back', () => {
