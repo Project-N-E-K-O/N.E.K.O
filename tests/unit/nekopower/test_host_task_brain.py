@@ -7648,6 +7648,9 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         "Yes; also read the report",
         "Yes; also read the 'not found' report",
         "Yes; also don't forget to read the report",
+        "好，顺便别忘了读一下报告",
+        "はい、ついでにレポートを読むのを忘れないで",
+        "네, 아참 보고서 읽는 거 잊지 마",
         "好，顺便画一只猫",
         "好，顺便识别这张图",
         "네, 아참 안내서 읽어줘",
@@ -7657,6 +7660,27 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         assert r_benign.kind == "answered"
         assert r_benign.also_new_not_dispatched is True
         assert told_benign == [], (benign_side_task, told_benign)
+
+    # 10. Reminder-wrapped safety constraints ("don't forget to keep/preserve/skip/only/don't ...")
+    #     remain protected across all 8 languages while pure reminder side tasks above strip cleanly.
+    for reminder_constraint, expected_fragment in (
+        ("Yes; also don't forget to keep backups", "keep backups"),
+        ("Yes; also don't forget to preserve logs", "preserve logs"),
+        ("Yes; also don't forget to skip prod", "skip prod"),
+        ("Yes. By the way, also don't forget to keep backups", "keep backups"),
+        ("好，顺便别忘了只删 tmp", "只删 tmp"),
+        ("好，顺便别忘了别删备份", "别删备份"),
+        ("好，顺便别忘了保留备份", "保留备份"),
+        ("好，顺便別忘了別刪備份", "別刪備份"),
+        ("Да, заодно не забудь сохранить бэкапы", "сохранить бэкапы"),
+        ("Sí, además no te olvides de conservar las copias", "conservar las copias"),
+        ("Sim, além disso não se esqueça de manter os backups", "manter os backups"),
+        ("はい、ついでにバックアップを残すのを忘れないで", "バックアップを残すのを忘れないで"),
+        ("네, 아참 백업 남겨두는 거 잊지 마", "백업 남겨두는 거 잊지 마"),
+        ("네, 아참 백업 보존하는 거 잊지 마", "백업 보존하는 거 잊지 마"),
+    ):
+        kept_rem = extract_permission_note(strip_deferred_also_new_clauses(reminder_constraint))
+        assert expected_fragment in kept_rem, (reminder_constraint, kept_rem)
 
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 

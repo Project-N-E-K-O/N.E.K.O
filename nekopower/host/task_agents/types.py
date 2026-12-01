@@ -4848,6 +4848,71 @@ def _has_embedded_negation_or_limit(clause: str) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=1)
+def _permission_sov_reminder_allow_suffixes() -> tuple[str, ...]:
+    """Return Japanese/Korean reminder suffixes sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES
+
+    return tuple(sorted(PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES, key=lambda item: (-len(item), item)))
+
+
+@functools.lru_cache(maxsize=1)
+def _permission_cjk_retention_verbs() -> tuple[str, ...]:
+    """Return cached CJK/Hangul retention verbs sorted longest-first."""
+    return tuple(
+        verb
+        for verb in _permission_adversative_retention_verbs()
+        if _is_cjk_text(verb) or _is_hangul_text(verb)
+    )
+
+
+def _strip_sov_reminder_allow_suffix(clause: str) -> str:
+    """Strip the longest matching Japanese/Korean reminder suffix from ``clause``."""
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    for suffix in _permission_sov_reminder_allow_suffixes():
+        if cleaned.endswith(suffix):
+            return cleaned[: -len(suffix)].strip(_PERMISSION_EDGE_PUNCT)
+    return cleaned
+
+
+def _has_reminder_body_constraint(candidate: str) -> bool:
+    """Return whether a reminder-prefixed ``candidate`` still carries a protected constraint after stripping the reminder."""
+    rem = _strip_leading_reminder_allow_prefix(candidate).strip(_PERMISSION_EDGE_PUNCT)
+    if not rem:
+        return True
+    rem_bodies = [rem]
+    rem_folded = rem.casefold()
+    for prep in ("to", "de"):
+        if rem_folded.startswith(prep) and len(rem) > len(prep) and rem[len(prep)].isspace():
+            stripped_rem = rem[len(prep) :].strip(_PERMISSION_EDGE_PUNCT)
+            if stripped_rem and stripped_rem not in rem_bodies:
+                rem_bodies.append(stripped_rem)
+    for item in rem_bodies:
+        if (
+            not _strip_denial_words(item)
+            or _has_negation_or_limit_prefix(item)
+            or _has_retraction_prefix(item)
+            or _has_conditional_prefix(item)
+            or _has_conditional_suffix(item)
+            or _has_sov_negation_or_hesitation_suffix(item)
+            or _has_adversative_retention_clause(item)
+        ):
+            return True
+    return False
+
+
+def _has_sov_reminder_prefix_constraint(candidate: str) -> bool:
+    """Return whether an SOV-reminder-suffixed ``candidate`` contains an unquoted CJK/Hangul retention verb."""
+    prefix = _strip_sov_reminder_allow_suffix(candidate)
+    if not prefix:
+        return True
+    unquoted = _strip_quoted_text(prefix)
+    if not unquoted.strip():
+        return False
+    folded = unquoted.casefold()
+    return any(verb in folded for verb in _permission_cjk_retention_verbs())
+
+
 def _is_protected_permission_constraint(body: str) -> bool:
     """Return whether ``body`` carries a safety/constraint modifier that must stay on the permission reply."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_CONSTRAINT_LEADING_ADVERBS
@@ -4865,10 +4930,12 @@ def _is_protected_permission_constraint(body: str) -> bool:
     for candidate in candidates:
         if not _strip_denial_words(candidate):
             return True
-        if _has_negation_or_limit_prefix(candidate) and not _is_reminder_allow_prefix(candidate):
-            return True
-        if _has_sov_negation_or_hesitation_suffix(candidate) and not _is_sov_reminder_allow_suffix(candidate):
-            return True
+        if _has_negation_or_limit_prefix(candidate):
+            if not _is_reminder_allow_prefix(candidate) or _has_reminder_body_constraint(candidate):
+                return True
+        if _has_sov_negation_or_hesitation_suffix(candidate):
+            if not _is_sov_reminder_allow_suffix(candidate) or _has_sov_reminder_prefix_constraint(candidate):
+                return True
         if (
             _has_retraction_prefix(candidate)
             or _has_conditional_prefix(candidate)
