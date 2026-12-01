@@ -2949,23 +2949,25 @@ for (const changePath of [true, false]) {
     });
 }
 
-for (const fails of [false, true]) {
-    test('same-revision MMD ownership tracks the requested refresh but not a fallback: ' + fails,
+for (const [resaved, fails] of [[false, false], [false, true], [true, false], [true, true]]) {
+    test(`same-revision MMD tracks its requested refresh (resave at frame=${resaved}, fallback=${fails})`,
         {timeout:5000}, async () => {
             const h = harness(), w = h.window, reading = deferred(), release = deferred();
             const old = '/static/mmd/A/old.pmx', next = '/static/mmd/A/saved.pmx',
                 fallback = '/static/mmd/Miku/Miku.pmx';
+            const latest = '/static/mmd/A/latest.pmx', atFrame = deferred(), releaseFrame = deferred();
+            let accepted = next, reads = 0;
             const model = path => ({...desktopAvatarConfig('A','mmd',83,path),mmd:path});
             const boot = startDesktopAvatarBootstrap(h, undefined, async url => {
                 if (String(url).startsWith('/api/config/page_config')) {
-                    reading.resolve(); await release.promise;
-                    return {ok:true,json:async () => model(next)};
+                    ++reads; reading.resolve(); await release.promise;
+                    return {ok:true,json:async () => model(accepted)};
                 }
                 if (url === '/api/characters') return {ok:true,json:async () => ({'猫娘':{A:model(old)}})};
                 return {ok:true,json:async () => ({})};
             }, false, {
                 async mmdLoadModel({url,manager}) {
-                    if (url===next && fails) return (manager.currentModel={url:fallback,mesh:{}});
+                    if (url===(resaved ? latest : next) && fails) return (manager.currentModel={url:fallback,mesh:{}});
                 },
             });
             w.location={pathname:'/',search:'',href:'https://example.test/'};
@@ -2975,28 +2977,50 @@ for (const fails of [false, true]) {
             assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
             const attempt=w.appCharacter.committedPageModelAttempt();
             assert.equal(w.appCharacter.hasCommittedPageModel('A',83),true);
+            const frame = w._waitForMMDRenderFrame;
+            if (resaved) w._waitForMMDRenderFrame = async manager => {
+                if (manager.currentModel?.url === next) { atFrame.resolve(); await releaseFrame.promise; }
+                return frame(manager);
+            };
             release.resolve();
             assert.equal(await boot.ready,true);
+            if (resaved) {
+                await atFrame.promise;
+                assert.equal(w.appCharacter.hasCommittedPageModel('A',83),false,
+                    'a normal mount is not marked complete before its render frame');
+                accepted = latest;
+                assert.equal(await w.reloadPageConfig(),true);
+                assert.equal(w.mmdModel,latest);
+                releaseFrame.resolve();
+            }
             await boot.vrmBoot;
             for (let i=0;i<8;i++) await new Promise(setImmediate);
-            assert.equal(w.mmdManager.currentModel.url,fails?fallback:next);
+            assert.equal(w.mmdManager.currentModel.url,fails?fallback:accepted);
             assert.equal(w.appCharacter.hasCommittedPageModel('A',83),!fails);
             assert.equal(w.appCharacter.committedPageModelAttempt(),attempt);
+            if (!fails) {
+                const before = reads, mounted = w.mmdManager.currentModel;
+                w.__nekoInjectedConfig = {lanlan_name:'A',switch_revision:83,model_type:'live3d',live3d_sub_type:'mmd'};
+                assert.equal(await vm.runInContext('startMultiWindowPageConfigLoad()',h.context),true);
+                assert.equal(reads,before);
+                assert.equal(w.mmdManager.currentModel,mounted);
+            }
         });
 }
 
-test('the same desktop IPC revision reuses an already refreshed local VRM and publishes its avatar', {timeout: 5000}, async () => {
+for (const resave of [false, true]) test('same desktop IPC reuses a refreshed VRM and its avatar: resaved=' + resave, {timeout: 5000}, async () => {
     const h = setupReviewWindow('/'), w = h.window, pageRequested = deferred(), respond = deferred();
     const old = '/static/vrm/A-old.vrm', desired = '/static/vrm/A-saved.vrm';
     w.__NEKO_MULTI_WINDOW__ = false;
     Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
-    let reads = 0;
+    const latest = '/static/vrm/A-latest.vrm', downloading = deferred(), release = deferred();
+    let accepted = desired, reads = 0;
     h.context.fetch = async url => {
         if (String(url).startsWith('/api/config/page_config')) {
             reads++;
             pageRequested.resolve();
             await respond.promise;
-            return {ok:true, json:async () => desktopAvatarConfig('A','vrm',83,desired)};
+            return {ok:true, json:async () => desktopAvatarConfig('A','vrm',83,accepted)};
         }
         if (url === '/api/characters') return {ok:true,json:async () => ({'猫娘':{
             A:{model_type:'vrm',vrm:old,_reserved:{character_uid:UID_A}},
@@ -3004,13 +3028,30 @@ test('the same desktop IPC revision reuses an already refreshed local VRM and pu
         return {ok:true,json:async () => ({})};
     };
     const loads = reviewFbAttachVrm(h);
+    if (resave) {
+        const load = w.vrmManager._loadModelInternal;
+        w.vrmManager._loadModelInternal = async function(url,...args) {
+            if (url === desired) { downloading.resolve(); await release.promise; }
+            return load.call(this,url,...args);
+        };
+    }
     const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
     await pageRequested.promise;
     assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
     respond.resolve();
     assert.equal(await ready,true);
-    await boot;
-    assert.deepEqual(loads,[old,desired]);
+    if (resave) {
+        await downloading.promise;
+        accepted = latest;
+        assert.equal(await w.reloadPageConfig(),true);
+        assert.equal(w.vrmModel,latest);
+        release.resolve();
+    }
+    await boot; await new Promise(setImmediate);
+    const expected = resave ? [old,desired,latest] : [old,desired];
+    assert.deepEqual(loads,expected);
+    const before = reads, mounted = w.vrmManager.currentModel;
+    assert.equal(mounted.url,accepted);
     const published = [];
     w.appChatAvatar = Object.assign(w.appChatAvatar || {}, {
         async setExternalAvatar(dataUrl, type, options) { published.push([dataUrl,type,options?.displayOnly]); },
@@ -3019,8 +3060,9 @@ test('the same desktop IPC revision reuses an already refreshed local VRM and pu
         avatarDataUrl:'data:image/png;base64,fixture', avatarModelType:'vrm'};
     assert.equal(await vm.runInContext('startMultiWindowPageConfigLoad()',h.context),true);
     assert.deepEqual(published,[['data:image/png;base64,fixture','vrm',true]]);
-    assert.equal(reads,1,'matching IPC reuses ownership instead of scheduling another full model read');
-    assert.deepEqual(loads,[old,desired]);
+    assert.equal(reads,before,'matching IPC reuses ownership instead of scheduling another full model read');
+    assert.deepEqual(loads,expected);
+    assert.equal(w.vrmManager.currentModel,mounted);
 });
 
 test('renderer refresh cannot register a stale manager, token, owner or unproven mount', {timeout: 5000}, async () => {
@@ -3049,7 +3091,12 @@ test('renderer refresh cannot register a stale manager, token, owner or unproven
     w.appCharacter.recordCommittedRendererRefresh('A','vrm',valid);
     w.appState.isSwitchingCatgirl = false;
     assert.equal(w.appCharacter.hasCommittedPageModel('A',83),false);
-    w.appCharacter.recordCommittedRendererRefresh('A','vrm',valid);
+    // A new token invalidates the previously valid proof while it waits for settlement.
+    ++manager._activeLoadToken;
+    w.dispatchEvent(new h.context.Event('neko-character-switch-settled'));
+    await new Promise(setImmediate);
+    assert.equal(w.appCharacter.hasCommittedPageModel('A',83),false);
+    w.appCharacter.recordCommittedRendererRefresh('A','vrm',{...valid,token:manager._activeLoadToken});
     assert.equal(w.appCharacter.hasCommittedPageModel('A',83),true);
     assert.equal(w.appCharacter.committedPageModelAttempt(),attempt);
     assert.equal(w.lanlan_config.switch_revision,83);
@@ -4835,13 +4882,15 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
     });
 }
 
-for (const outcome of ['rollback', 'download finishes before rollback', 'B commits', 'C commits', 'a newer load owns the token', 'the token changes during settlement']) {
+for (const outcome of ['rollback', 'download finishes before rollback', 'already mounted while B rolls back', 'B commits', 'C commits', 'a newer load owns the token', 'the token changes during settlement']) {
     test('an accepted Live2D download follows its committed startup owner: ' + outcome, {timeout: 5000}, async () => {
         const h = setupReviewWindow('/'), w = h.window, c = h.context;
         const pageRequested = deferred(), pageReply = deferred(), modelRequested = deferred();
         const modelReply = deferred(), bRequested = deferred(), bReply = deferred();
         const old = '/static/mao_pro/old.model3.json', newPath = '/static/mao_pro/accepted.model3.json';
         const requests = [], mounts = [], released = [], domReady = [];
+        const alreadyMounted = outcome === 'already mounted while B rolls back';
+        let reads = 0;
         w.__NEKO_MULTI_WINDOW__ = false;
         w.requestAnimationFrame = () => 0;
         c.document.body.classList.contains = () => false;
@@ -4861,7 +4910,7 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
             async from(input) {
                 const url = typeof input === 'string' ? input : input.url;
                 requests.push(url);
-                if (url === newPath) {
+                if (url === newPath && !alreadyMounted) {
                     modelRequested.resolve();
                     await modelReply.promise;
                 }
@@ -4876,7 +4925,7 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
             const uri = new URL(String(url),w.location.href);
             if (uri.pathname === '/api/config/page_config') {
                 assert.equal(uri.searchParams.get('lanlan_name'), null);
-                pageRequested.resolve();
+                ++reads; pageRequested.resolve();
                 await pageReply.promise;
                 return {ok:true,json:async()=>desktopAvatarConfig('A','live2d',83,newPath)};
             }
@@ -4912,6 +4961,9 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
                 this._lastLoadedModelPath = typeof input === 'string' ? input : input.url;
                 this._modelLoadState = 'ready';
                 mounts.push(model.url);
+                if (model.url === newPath && alreadyMounted) {
+                    modelRequested.resolve(); await modelReply.promise;
+                }
             },
         });
         h.load('static/live2d/live2d-init.js');
@@ -4928,6 +4980,29 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
         assert.equal(await ready,true);
         await modelRequested.promise;
         assert.equal(w.cubism4Model,newPath);
+        if (alreadyMounted) {
+            // The loader has installed the object but is still waiting for visual settling.
+            assert.equal(manager.currentModel.url,newPath);
+            const mounted = manager.currentModel;
+            holdB = true;
+            const switching = w.handleCatgirlSwitch('B','A',{});
+            try {
+                await bRequested.promise;
+                modelReply.resolve();
+                await new Promise(setImmediate);
+                assert.equal(w.appState.isSwitchingCatgirl,true);
+            } finally { modelReply.resolve(); bReply.resolve(); }
+            assert.equal(await switching,false);
+            holdB = false;
+            await new Promise(setImmediate);
+            assert.equal(w.appCharacter.committedPageModelAttempt(),owner);
+            w.__nekoInjectedConfig = {lanlan_name:'A',switch_revision:83,model_type:'live2d'};
+            assert.equal(await vm.runInContext('startMultiWindowPageConfigLoad()',h.context),true);
+            assert.equal(reads,1);
+            assert.equal(manager.currentModel,mounted);
+            assert.deepEqual(requests,[old,newPath]);
+            return;
+        }
         assert.equal(manager.currentModel,original,'old A is kept until the replacement is ready');
         const loadToken = manager._activeLoadToken;
 

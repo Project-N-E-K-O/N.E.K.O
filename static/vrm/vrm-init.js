@@ -753,14 +753,15 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         while (!stillOwnsStartupNow()) {
             if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(postLoadDeadline)) return;
         }
-        if (retryIfPathChanged()) return;
-        if (failed) throw loadError;
-        if (mountedPathRefresh && loadedModel?.url === modelUrl) {
+        // A newer saved path may reuse this successful mount as its predecessor.
+        if (!failed && mountedPathRefresh && loadedModel?.url === modelUrl) {
             window.appCharacter?.recordCommittedRendererRefresh?.(startupName, 'vrm', {
                 attempt: mountedPathRefresh.attempt, manager: startupManager, token: loadToken,
                 previous: mountedPathRefresh.model.vrm, mounted: loadedModel.vrm,
             });
         }
+        if (retryIfPathChanged()) return;
+        if (failed) throw loadError;
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'vrm', startupManager.currentModel?.vrm);
 
         // 启动主页面待机动作轮换（loadModel 已播放第一个，这里只调度后续切换）

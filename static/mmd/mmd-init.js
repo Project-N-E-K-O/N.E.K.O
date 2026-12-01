@@ -513,6 +513,7 @@ async function autoInitMMDOnMainPage() {
     let loadStarted = false;
     let loadCompleted = false;
     let recoveryScheduled = false;
+    let recordLoadedRefresh;
     const currentStillTargetsMmd = () => window.lanlan_config?.lanlan_name === catgirlName
         && (window.lanlan_config?.model_type || '').toLowerCase() === 'live3d'
         && (window.lanlan_config?.live3d_sub_type || '').toLowerCase() === 'mmd';
@@ -609,6 +610,8 @@ async function autoInitMMDOnMainPage() {
         if (!owns && currentStillTargetsMmd()) {
             const activeManager = window.mmdManager;
             const pathChanged = currentMmdPath() !== startupMmdPath;
+            // Preserve a successful intermediate mesh only when handing off a new saved path.
+            if (pathChanged) recordLoadedRefresh?.();
             const managerReplaced = !!manager && (activeManager !== manager || manager._isDisposed);
             const startupManagerLost = !manager && startupAttemptChanged();
             const desiredResolvedPath = resolvedMmdPath(currentMmdPath());
@@ -719,6 +722,12 @@ async function autoInitMMDOnMainPage() {
             const loaded = await loading;
             const loadedModel = manager.currentModel;
             loadCompleted = true;
+            if (refreshAttempt != null && loaded && loadedModel?.url === resolvedPath) {
+                recordLoadedRefresh = () => window.appCharacter?.recordCommittedRendererRefresh?.(catgirlName, 'mmd', {
+                    attempt: refreshAttempt, manager, token: loadToken,
+                    previous: mounted.mesh, mounted: loadedModel.mesh,
+                });
+            }
             if (!await ownsStartupAfterSwitchSettlement()) return;
 
             // 加载完成后应用外观设置（光照/渲染/鼠标跟踪）
@@ -771,12 +780,7 @@ async function autoInitMMDOnMainPage() {
                 mmdCanvas.style.visibility = 'visible';
                 mmdCanvas.style.pointerEvents = 'auto';
             }
-            if (refreshAttempt != null && loaded && loadedModel?.url === resolvedPath) {
-                window.appCharacter?.recordCommittedRendererRefresh?.(catgirlName, 'mmd', {
-                    attempt: refreshAttempt, manager, token: loadToken,
-                    previous: mounted.mesh, mounted: loadedModel.mesh,
-                });
-            }
+            recordLoadedRefresh?.();
             window.appCharacter?.confirmRestoredRenderer?.(catgirlName, 'mmd', manager.currentModel?.mesh);
             console.log('[MMD Init] MMD 模型自动加载完成');
         }

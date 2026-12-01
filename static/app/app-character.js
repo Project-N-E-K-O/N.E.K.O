@@ -314,11 +314,19 @@
         const owner = committedRenderer;
         const config = window.lanlan_config;
         if (!owner || owner.attemptId !== attempt || owner.name !== name || owner.type !== type
-            || S.isSwitchingCatgirl || config?.lanlan_name !== name || configuredRenderer(config) !== type
-            || !ownsLocalRenderer() || !owner.objects.has(previous)
+            || !owner.objects.has(previous)
             || !manager || window[type + 'Manager'] !== manager || manager._isDisposed
             || token == null || manager._activeLoadToken !== token
             || !mounted || mounted === previous || mounted.destroyed || getMountedRenderer(type) !== mounted) return;
+        if (S.isSwitchingCatgirl) {
+            // The load may finish stabilizing an already-mounted model during a switch.
+            // Recheck the original proof after settlement, without blocking either renderer.
+            waitForSwitchSettlement().then(settled => {
+                if (settled) recordCommittedRendererRefresh(name, type, { attempt, manager, token, previous, mounted });
+            });
+            return;
+        }
+        if (config?.lanlan_name !== name || configuredRenderer(config) !== type || !ownsLocalRenderer()) return;
         // This is the same committed switch, not another revision or attempt.
         owner.objects.add(mounted);
     }
