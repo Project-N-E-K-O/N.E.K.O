@@ -1577,7 +1577,7 @@ async def test_the_board_and_the_timeline_tell_of_landings(hosts, tmp_path):
     card = cards[tree.session_id]
     assert card["state"] == "unlanded" and card["workdir"] == str(workdir)
     assert card["tree"] == {
-        "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": "unlanded", "rounds": 3, "checks": 0,
+        "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": "unlanded", "kind": "git", "rounds": 3, "checks": 0,
         "conflicts": ["links.txt"], "reason": "conflict", "project_dir": str(workdir), "commission_id": two.commission_id,
     }
     assert [other["tree"] for other in cards.values() if other["id"] != tree.session_id] == [None, None]

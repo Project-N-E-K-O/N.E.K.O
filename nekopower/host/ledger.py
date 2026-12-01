@@ -164,7 +164,7 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 # the user set which model it is sent to, or took that away again.
 # ``merged``: it took over what another did, which is no task agent any more.
 # ``level_up``: it has done enough to reach a level (``growth.py``).
-AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up")
+AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # The kinds her commissions of a project are worked on in, one after the other.
 PROJECT_KINDS: tuple[str, ...] = ("project", "line")
 # The preset a session has when whoever makes it names none, by its kind
@@ -4509,6 +4509,51 @@ class Ledger:
             self._event_of_session(conn, session.id, "dismissed", {"session": session.id, "by": by})
             kept = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
             return session, kept, True
+
+        return await self.run(work)
+
+    async def rename_agent(
+        self, session_id: str, name: str, *, by: str = "user"
+    ) -> tuple[Session | None, Agent | None, bool]:
+        """Rename a familiar (its ``agents`` row and current ``sessions`` row).
+
+        Raises ``ValueError("bad_name")`` for blank or over-long names,
+        ``ValueError("not_renameable")`` for non-familiar sessions or superseded
+        sessions, and ``ValueError("name_taken")`` when another session of the
+        same character already holds that name.
+        """
+        if by not in PRESET_CHANGERS:
+            raise ValueError(f"unknown renamer of a task agent {by!r}")
+        clean = " ".join(str(name or "").split())
+        if not clean or len(clean) > 64:
+            raise ValueError("bad_name")
+
+        def work(conn: sqlite3.Connection) -> tuple[Session | None, Agent | None, bool]:
+            session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if session is None:
+                return None, None, False
+            agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
+            if session.kind not in AGENT_KINDS or agent is None or agent.session_id != session.id:
+                raise ValueError("not_renameable")
+            if session.name == clean and agent.name == clean:
+                return session, agent, False
+            clash = conn.execute(
+                "SELECT id FROM sessions WHERE lanlan_name = ? AND name = ? AND id != ? LIMIT 1",
+                (session.lanlan_name, clean, session.id),
+            ).fetchone()
+            if clash is not None:
+                raise ValueError("name_taken")
+            old_name = session.name
+            try:
+                conn.execute("UPDATE sessions SET name = ? WHERE id = ?", (clean, session.id))
+            except sqlite3.IntegrityError:
+                raise ValueError("name_taken") from None
+            conn.execute("UPDATE agents SET name = ? WHERE id = ?", (clean, agent.id))
+            self._agent_event(conn, agent.id, session.id, "renamed", {"by": by, "was": old_name, "name": clean})
+            self._event_of_session(conn, session.id, "renamed", {"session": session.id, "by": by, "was": old_name, "name": clean})
+            updated_session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
+            updated_agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
+            return updated_session, updated_agent, True
 
         return await self.run(work)
 

@@ -2033,7 +2033,37 @@
         "pngtuberStatePreview": "状態プレビュー",
         "pngtuberImportProjectFile": "プロジェクトファイルをインポート",
         "pngtuberImportFolder": "フォルダーをインポート",
-        "pngtuberImportSuccess": "PNGTuber モデルをインポートしました。"
+        "pngtuberImportSuccess": "PNGTuber モデルをインポートしました。",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}}（組み込み版）",
+            "saveBlocked": "モデルをダウンロードして選択し、読み込みが完了してから設定を保存してください。",
+            "idle": "未ダウンロード",
+            "downloading": "ダウンロード中",
+            "verifying": "検証中",
+            "installing": "インストール中",
+            "cancelling": "キャンセル中",
+            "cancelled": "キャンセル済み",
+            "failed": "ダウンロード失敗・再試行可能",
+            "installed": "インストール済み",
+            "unpublished": "リソースは未公開です",
+            "retryLoad": "読み込みを再試行",
+            "cancelDownload": "ダウンロードをキャンセル",
+            "retryDownload": "ダウンロードを再試行",
+            "download": "モデルをダウンロード",
+            "operationFailed": "操作に失敗しました",
+            "listRefreshFailed": "モデルはインストール済みですが、一覧を読み込めませんでした。再試行してください。",
+            "statusUnavailable": "追加モデルを一時的に読み込めません。再試行中：{{error}}",
+            "reloadInstalled": "インストール済み・読み込みを再試行",
+            "downloadProgress": "ダウンロード中 {{percent}}%",
+            "downloadRequired": "{{size}} MB · ダウンロードが必要",
+            "selectModel": "モデルを選択",
+            "modelWithStatus": "{{name}}（{{status}}）",
+            "builtinProtected": "内蔵モデルはインストール済みです。ここでは削除できません",
+            "deleteModel": "モデルを削除",
+            "downloadCancel": "ダウンロード中・クリックしてキャンセル",
+            "verifyingInstall": "モデルを検証・インストール中",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {

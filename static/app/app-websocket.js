@@ -3421,6 +3421,11 @@
 
             try {
                 var response = preParsedResponse || JSON.parse(event.data);
+                // UI activity is independent of assistant turns, voice and tutorial state.
+                if (response.type === 'reviewed_input_activity') {
+                    window.appProactive?.receiveReviewedInputActivity?.(response);
+                    return;
+                }
                 // 串门帧（visit_*）统一再派发一份给 static/visit/ 下的脚本（口型 / pacer）；
                 // 只派发、不 return，各类型的处理分支照常往下走
                 if (typeof response.type === 'string' && response.type.indexOf('visit_') === 0) {

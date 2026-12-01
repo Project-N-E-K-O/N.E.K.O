@@ -637,7 +637,8 @@ async def test_a_third_member_is_the_leaders_to_start(hosts, tmp_path):
     assert '  did: "add a chart to the budget app" (done): chart added' in first
 
 
-async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, tmp_path):
+@pytest.mark.parametrize("delayed_record", [False, True])
+async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, tmp_path, monkeypatch, delayed_record):
     release = asyncio.Event()
 
     async def wait() -> None:
@@ -651,6 +652,16 @@ async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, t
         "French": ScriptedLLM([_report("translated")]),
     }
     host = _host(hosts, tmp_path, _by_role(leader_llm, members))
+    if delayed_record:
+        append_events = host.ledger.append_events
+
+        async def append_after_assignment(commission_id, items):
+            if any(kind == "leader_derived" for kind, _ in items):
+                # Session assignment is visible before the placement events are written.
+                await asyncio.sleep(0.05)
+            return await append_events(commission_id, items)
+
+        monkeypatch.setattr(host.ledger, "append_events", append_after_assignment)
     await _project(host, "Budget app", tmp_path)
     await _allow_members(host)
 
@@ -667,6 +678,11 @@ async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, t
 
     fourth = await _dispatch(host, "translate the whole budget app into French")
     await _placed(host, fourth.commission_id)
+
+    async def leader_recorded():
+        return await _events(host, fourth.commission_id, "leader_derived")
+
+    await wait_until(leader_recorded, what="the assigned leader's placement record")
     (derived,) = await _events(host, fourth.commission_id, "leader_derived")
     assert derived["reason"] == "busy"
     # On record as decided, and as where it went instead.

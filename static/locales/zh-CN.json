@@ -2033,7 +2033,37 @@
         "pngtuberStatePreview": "状态预览",
         "pngtuberImportProjectFile": "导入工程文件",
         "pngtuberImportFolder": "导入文件夹",
-        "pngtuberImportSuccess": "PNGTuber 模型导入成功。"
+        "pngtuberImportSuccess": "PNGTuber 模型导入成功。",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}}（内置版）",
+            "saveBlocked": "请先下载并选中模型，等待加载完成后再保存设置。",
+            "idle": "未下载",
+            "downloading": "下载中",
+            "verifying": "校验中",
+            "installing": "安装中",
+            "cancelling": "正在取消",
+            "cancelled": "已取消",
+            "failed": "下载失败，可重试",
+            "installed": "已安装",
+            "unpublished": "资源待发布",
+            "retryLoad": "重试加载",
+            "cancelDownload": "取消下载",
+            "retryDownload": "重试下载",
+            "download": "下载模型",
+            "operationFailed": "操作失败",
+            "listRefreshFailed": "模型已安装，列表加载失败，请重试加载",
+            "statusUnavailable": "可选模型暂时无法加载，正在重试：{{error}}",
+            "reloadInstalled": "已安装，重试加载",
+            "downloadProgress": "下载中 {{percent}}%",
+            "downloadRequired": "{{size}} MB · 需下载",
+            "selectModel": "选择模型",
+            "modelWithStatus": "{{name}}（{{status}}）",
+            "builtinProtected": "内置模型已安装，不支持在此删除",
+            "deleteModel": "删除模型",
+            "downloadCancel": "下载中，点击取消下载",
+            "verifyingInstall": "正在校验安装模型",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {

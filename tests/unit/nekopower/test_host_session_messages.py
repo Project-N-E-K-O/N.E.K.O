@@ -1558,7 +1558,7 @@ async def test_a_task_agent_started_by_another_neither_writes_to_other_sessions_
         tool["function"]["description"] for tool in child_llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"
     ]
     sessions = ON_DEMAND_GROUPS["sessions"]
-    without = ["message_session", "ask_session", "schedule_wake"]
+    without = ["message_session", "ask_session", "schedule_wake", "cron"]
     assert reached.split("\n")[1:] == [f"- sessions: {sessions['line']} Not for this session: {', '.join(without)}."]
     assert [name for name in sessions["tools"] if name not in without] == ["list_sessions", "read_session"]
     # It can look for sessions and read what they left; it is in no list itself.
