@@ -11,6 +11,8 @@ const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
   .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+class TestNode {}
+
 function fixture({ withAdapter = false, withPreview = false } = {}) {
   const calls = [];
   const events = [];
@@ -41,6 +43,7 @@ function fixture({ withAdapter = false, withPreview = false } = {}) {
   };
   const ctx = vm.createContext({
     window, console, Date, AbortController,
+    Node: TestNode,
     document: { addEventListener() {}, documentElement: { dataset: {} } },
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     setTimeout(fn) { const id = ++timerId; timers.set(id, fn); return id; },
@@ -67,7 +70,7 @@ function fixture({ withAdapter = false, withPreview = false } = {}) {
       handlers,
       addEventListener(type, listener) { handlers.set(type, listener); },
       matches: () => true,
-      contains: () => false,
+      contains: target => target?.ball === true,
       setAttribute() {},
       removeAttribute() {},
     };
@@ -84,7 +87,7 @@ function fixture({ withAdapter = false, withPreview = false } = {}) {
     Object.assign(window, { setTimeout: ctx.setTimeout, clearTimeout: ctx.clearTimeout });
     vm.runInContext(fs.readFileSync(path.join(base, 'minimized-message-preview.js'), 'utf8'), ctx);
   }
-  return { I, window, calls, events, header, expire() { for (const fn of [...timers.values()]) fn(); } };
+  return { I, window, calls, events, header, node: () => new TestNode(), expire() { for (const fn of [...timers.values()]) fn(); } };
 }
 
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
@@ -196,6 +199,30 @@ test('a keyboard-pinned desktop preview leaves the pin decision to the shell and
   header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
   header.handlers.get('pointerleave')({ pointerType: 'mouse' });
   assert.deepEqual(gestures(), ['pin', 'hover', 'leave', 'dismiss', 'hover', 'leave']);
+});
+
+test('an outside press dismisses a pinned desktop preview after mouse leave', () => {
+  const { I, window, events, header, node } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  const gestures = () => events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
+  header.handlers.get('focus')();
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  window.dispatchEvent({ type: 'pointerdown', target: node(), pointerType: 'mouse', button: 0, isPrimary: true });
+  assert.deepEqual(gestures(), ['pin', 'hover', 'leave', 'dismiss']);
+});
+
+test('a desktop touch long press pins the preview and ends the page drag without a click', () => {
+  const { I, window, events, expire, node } = fixture({ withPreview: true });
+  const stopDragCalls = [];
+  I.stopDrag = options => stopDragCalls.push(options);
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  const ball = Object.assign(node(), { ball: true });
+  window.dispatchEvent({ type: 'pointerdown', target: ball, pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: 5, clientY: 5 });
+  expire();
+  const gestures = events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
+  assert.deepEqual(gestures, ['pin']);
+  assert.deepEqual(stopDragCalls.map(options => options?.suppressClick), [true]);
 });
 
 test('a hover preview still sends leave after the shell closed a pinned preview on its own', () => {

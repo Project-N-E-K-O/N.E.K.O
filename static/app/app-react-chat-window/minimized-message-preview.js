@@ -183,7 +183,8 @@
             clearTouch();
             if (!showPreview('pin')) return;
             suppressTouchEnd = true;
-            if (!I.isElectronChatWindow()) I.stopDrag({ suppressClick: true });
+            // End the page-side drag without a click so releasing the long press does not restore the window.
+            I.stopDrag?.({ suppressClick: true });
         }, LONG_PRESS_MS);
     }, true);
     window.addEventListener('pointermove', event => {
