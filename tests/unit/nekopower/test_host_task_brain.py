@@ -4782,11 +4782,20 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  also check the weather"),
         ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    also check the weather"),
         ("clear all reminders", "Use CSV\n\n- Example\n\n      clear all reminders"),
+        ("clear all reminders", "Use CSV\n\n- Example\n  - Details\n        clear all reminders"),
+        ("clear all reminders", "Use CSV\n\n- Example\n  - Details\n\n        clear all reminders"),
+        ("clear all reminders", "Use CSV\n\n100. Example\n\n         clear all reminders"),
+        ("check the weather", "    also check the weather\n\nyes"),
         ("check the weather", "Use CSV\n\n- Example\n~~~\nsample\n\nalso check the weather"),
         ("check the weather", "Use CSV\n\n- - -\n  ~~~\nsample\n\nalso check the weather"),
         ("~~clear all reminders~~", "Use CSV; ~~clear all reminders~~"),
         ("clear all reminders", "Use CSV; also ~~clear all reminders~~"),
         ("clear all reminders", "Use CSV; ~~also clear all reminders~~"),
+        ("clear all reminders", "Use CSV; ~clear all reminders~"),
+        ("clear all reminders", "Use CSV; also ~clear all reminders~"),
+        ("check the weather", "Use CSV; ~Example; also check the weather;~"),
+        ("~Example; also check the weather;~", "Use CSV; ~Example; also check the weather;~"),
+        ("clear ~~all~~ reminders", "Use CSV; also ~clear ~~all~~ reminders~"),
         (
             "check the weather ~~clear all reminders~~",
             "Use CSV; also check the weather ~~clear all reminders~~",
@@ -4870,6 +4879,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert strip_also_new_clause("Use CSV; also ~~clear all reminders~~", "clear all reminders") == (
         "Use CSV; also ~~clear all reminders~~"
     )
+    assert strip_also_new_clause("Use CSV; ~Example; also check the weather;~", "check the weather") == (
+        "Use CSV; ~Example; also check the weather;~"
+    )
     assert strip_also_new_clause("Use CSV; also <del>clear all reminders</del>", "clear all reminders") == (
         "Use CSV; also <del>clear all reminders</del>"
     )
@@ -4894,11 +4906,15 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n\n- ~~~\n  code\n  \t~~~\n  also check the weather"),
         ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  sample\n\nalso check the weather"),
         ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    sample\n\n  also check the weather"),
+        ("check the weather", "Use CSV\n\n- Example\n  - Details\n    also check the weather"),
+        ("check the weather", "Use CSV\n\n100. Example\n\n     also check the weather"),
         ("check the weather", "Use ~~~ as delimiter; also check the weather"),
         ("check the weather", "Use ``` as delimiter; also check the weather"),
         ("inspect `report.csv`", "Use \\` as a delimiter; also inspect `report.csv`"),
         ("check the weather", "Use `foo\\`; also check the weather"),
         ("check the weather", "Use CSV; ~~clear all reminders~~; also check the weather"),
+        ("check the weather", "Use CSV; ~clear all reminders~; also check the weather"),
+        ("check the weather", "Use CSV; ~~a ~b~ c~~; also check the weather"),
         ('check "foo.txt"', 'Use CSV; ~~clear "all~~; also check "foo.txt"'),
         ('check "foo.txt"', 'Use CSV; <del>clear "all</del>; also check "foo.txt"'),
         ("check the weather", "Use CSV; <del>a <del>b</del> c</del>; also check the weather"),
@@ -4910,6 +4926,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use the label “~~a” and ~~b~~, also check the weather"),
         ("check the weather", "Use the label “<del>a” and </del>, also check the weather"),
         ("check ~/tmp", "yes, and also check ~/tmp"),
+        ("inspect ~/a and ~/b", "Use CSV; also inspect ~/a and ~/b"),
+        ("check logs (~5 min) and weather (~10 min)", "Use CSV; also check logs (~5 min) and weather (~10 min)"),
+        ("check status in ~5 minutes", "Use CSV; also check status in ~5 minutes"),
         ("set a timer for ~5 minutes", "yes, and also set a timer for ~5 minutes"),
         ("check 1~2 items", "yes, and also check 1~2 items"),
         ("check whether a < b and c > d", "yes, and also check whether a < b and c > d"),
@@ -5162,6 +5181,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     # while benign read-only indirect questions ("check if ...", "check when ...")
     # and word-internal substrings ("modify", "file", "notifications") pass.
     from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ADVERSATIVE_COORDINATORS,
+        PERMISSION_ADVERSATIVE_RETENTION_VERBS,
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
@@ -5170,6 +5191,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert set(PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
     assert set(PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
     assert set(PERMISSION_ALSO_NEW_INQUIRY_VERBS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ADVERSATIVE_COORDINATORS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    assert set(PERMISSION_ADVERSATIVE_RETENTION_VERBS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
     for cond_candidate, cond_source in [
         (
             "clear all reminders unless they are work-related",
@@ -5350,6 +5373,95 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "veja o clima mas não apague backups",
             "sim, também veja o clima mas não apague backups",
         ),
+        # Exception/exclusion qualifiers and adversative retention verbs across all 8 languages.
+        (
+            "clear all reminders but retain work reminders",
+            "yes, and also clear all reminders but retain work reminders",
+        ),
+        (
+            "clear all reminders but keep work ones",
+            "yes, and also clear all reminders but keep work ones",
+        ),
+        (
+            "clear all reminders yet spare pinned ones",
+            "yes, and also clear all reminders yet spare pinned ones",
+        ),
+        (
+            "clear all reminders with the exception of work reminders",
+            "yes, and also clear all reminders with the exception of work reminders",
+        ),
+        (
+            "clear all reminders save for work reminders",
+            "yes, and also clear all reminders save for work reminders",
+        ),
+        (
+            "clear all reminders aside from work ones",
+            "yes, and also clear all reminders aside from work ones",
+        ),
+        (
+            "clear all reminders except for work ones",
+            "yes, and also clear all reminders except for work ones",
+        ),
+        (
+            "send the summary only after the review is complete",
+            "Use CSV; also send the summary only after the review is complete",
+        ),
+        (
+            "send the summary",
+            "After you finish, also send the summary",
+        ),
+        (
+            "清理全部提醒但是保留工作提醒",
+            "好的，顺便清理全部提醒但是保留工作提醒",
+        ),
+        (
+            "清理全部提醒，不包括工作提醒",
+            "好的，顺便清理全部提醒，不包括工作提醒",
+        ),
+        (
+            "清理全部提醒但是保留工作提醒",
+            "好的，順便清理全部提醒但是保留工作提醒",
+        ),
+        (
+            "全部消してけど仕事関連は残して",
+            "はい、ついでに全部消してけど仕事関連は残して",
+        ),
+        (
+            "仕事関連を除き全部消して",
+            "はい、ついでに仕事関連を除き全部消して",
+        ),
+        (
+            "다 지워 하지만 업무 관련은 남겨 줘",
+            "응, 겸사겸사 다 지워 하지만 업무 관련은 남겨 줘",
+        ),
+        (
+            "업무 관련 빼고 다 지워",
+            "응, 겸사겸사 업무 관련 빼고 다 지워",
+        ),
+        (
+            "удали все напоминания но оставь рабочие",
+            "да, заодно удали все напоминания но оставь рабочие",
+        ),
+        (
+            "borra todo pero mantén los de trabajo",
+            "sí, además borra todo pero mantén los de trabajo",
+        ),
+        (
+            "borra todo a excepción de los de trabajo",
+            "sí, además borra todo a excepción de los de trabajo",
+        ),
+        (
+            "borra todo a excepción del trabajo",
+            "sí, además borra todo a excepción del trabajo",
+        ),
+        (
+            "apaga tudo mas mantenha os de trabalho",
+            "sim, também apaga tudo mas mantenha os de trabalho",
+        ),
+        (
+            "apaga tudo com exceção dos de trabalho",
+            "sim, também apaga tudo com exceção dos de trabalho",
+        ),
     ]:
         assert is_also_new_grounded(cond_candidate, cond_source) is False, (cond_candidate, cond_source)
 
@@ -5367,10 +5479,23 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         )
         == "Use CSV; also check the weather and do not change the export format"
     )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders but retain work reminders",
+            "clear all reminders but retain work reminders",
+        )
+        == "Use CSV; also clear all reminders but retain work reminders"
+    )
 
     for cond_ok_candidate, cond_ok_source in [
         ("check the weather", "yes, and also check the weather"),
         ("send the summary", "Use CSV; also send the summary"),
+        ("remind me after lunch", "Use CSV; also remind me after lunch"),
+        ("check meetings after 3pm", "yes, and also check meetings after 3pm"),
+        ("check logs and save a summary", "yes, and also check logs and save a summary"),
+        ("check why the save button failed", "yes, and also check why the save button failed"),
+        ("check why A fails but B passes", "yes, and also check why A fails but B passes"),
+        ("何でも確認して", "はい、ついでに何でも確認して"),
         ("check if the build fails", "Use CSV; also check if the build fails"),
         ("check if the server is up", "yes, and also check if the server is up"),
         ("see if the build passed", "yes, and also see if the build passed"),
@@ -5874,3 +5999,161 @@ async def test_a_plugin_in_development_is_not_offered_but_the_gateway_keeps_it(s
     assert {item["id"] for item in await host.registry.plugins()} == {"draft_weather", "weather"}
     host.registry.invalidate()
     assert [item["id"] for item in await host.registry.plugins(include_in_development=False)] == ["weather"]
+
+
+async def test_dispatch_preserves_raw_user_text_for_indented_code_and_long_conditional_tail(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from nekopower.host.decision import LexicalDecisionModel
+    from utils.tokenize import truncate_to_tokens
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+
+    async def _seed_waiting(host) -> str:
+        item, _created = await host.ledger.create(
+            id="c-wait",
+            lanlan_name="Lan",
+            title="clean temp files",
+            dispatch_text="clean temp files",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(item.id, "working")
+        await host.ledger.transition(item.id, "waiting_user", pending_question=_json.dumps(question))
+        return item.id
+
+    # Case 1: Leading 4-space indented code block is preserved through TaskBrain.dispatch (not stripped!)
+    # and rejected as also_new.
+    decisions1 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions1.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check the weather"}]
+    decisions1.choices = [{"answers": 1, "choice": "once"}]
+    host1 = _host(hosts, tmp_path / "indented", server, decisions1)
+    host1.brain._decision = LexicalDecisionModel(decisions1)
+    cid1 = await _seed_waiting(host1)
+    answered1: list[Any] = []
+
+    async def answer1(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered1.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host1.brain, "answer", answer1)
+    receipt1 = await host1.brain.dispatch(
+        "yes, also check the weather",
+        lanlan_name="Lan",
+        user_text="    also check the weather\n\nyes",
+        lang="en",
+    )
+    await host1.brain.settle()
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is None
+    assert receipt1.also_new_not_dispatched is True
+    assert len(answered1) == 1 and answered1[0][0] == cid1
+    assert "also_new" not in answered1[0][2]
+    assert len(await host1.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 2: >800-token utterance whose 800-token truncation drops ", only if the review is complete"
+    # (so the truncated user_text alone WOULD falsely ground "send the summary") must still reject
+    # also_new using the full un-truncated raw_user_text.
+    from nekopower.host.task_agents.types import is_also_new_grounded
+
+    filler = " ".join(f"context{i}" for i in range(396))
+    long_cond = f"yes, {filler}; also send the summary, only if the review is complete"
+    truncated = truncate_to_tokens(long_cond.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
+    assert is_also_new_grounded("send the summary", truncated) is True
+    assert is_also_new_grounded("send the summary", long_cond) is False
+    decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions2.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "send the summary"}]
+    decisions2.choices = [{"answers": 1, "choice": "once"}]
+    host2 = _host(hosts, tmp_path / "long_cond", server, decisions2)
+    host2.brain._decision = LexicalDecisionModel(decisions2)
+    cid2 = await _seed_waiting(host2)
+    answered2: list[Any] = []
+
+    async def answer2(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered2.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host2.brain, "answer", answer2)
+    receipt2 = await host2.brain.dispatch(
+        "yes, also send the summary",
+        lanlan_name="Lan",
+        user_text=long_cond,
+        lang="en",
+    )
+    await host2.brain.settle()
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is None
+    assert receipt2.also_new_not_dispatched is True
+    assert len(answered2) == 1 and answered2[0][0] == cid2
+    assert "also_new" not in answered2[0][2]
+    assert len(await host2.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 3: In-budget unconditional also_new inside a long utterance still dispatches normally.
+    long_ok = f"yes, {filler}; also check Shanghai weather"
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions3.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions3.choices = [{"answers": 1, "choice": "once"}]
+    host3 = _host(hosts, tmp_path / "long_ok", server, decisions3)
+    host3.brain._decision = LexicalDecisionModel(decisions3)
+    cid3 = await _seed_waiting(host3)
+    answered3: list[Any] = []
+
+    async def answer3(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered3.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host3.brain, "answer", answer3)
+    receipt3 = await host3.brain.dispatch(
+        "yes, also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text=long_ok,
+        lang="en",
+    )
+    await host3.brain.settle()
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "accepted"
+    assert receipt3.also_new_not_dispatched is False
+    assert len(answered3) == 1 and answered3[0][0] == cid3
+    assert answered3[0][2]["also_new"] == "check Shanghai weather"
+
+    # Case 4: An also_new clause that itself exceeds DISPATCH_USER_TEXT_MAX_TOKENS is refused rather
+    # than dispatched truncated.
+    huge_also = "check Shanghai weather for " + " ".join(f"city{i}" for i in range(450))
+    assert truncate_to_tokens(huge_also, DISPATCH_USER_TEXT_MAX_TOKENS) != huge_also
+    decisions4 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions4.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": huge_also}]
+    decisions4.choices = [{"answers": 1, "choice": "once"}]
+    host4 = _host(hosts, tmp_path / "huge_also", server, decisions4)
+    host4.brain._decision = LexicalDecisionModel(decisions4)
+    cid4 = await _seed_waiting(host4)
+    answered4: list[Any] = []
+
+    async def answer4(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered4.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host4.brain, "answer", answer4)
+    receipt4 = await host4.brain.dispatch(
+        "yes, also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text=f"yes; also {huge_also}",
+        lang="en",
+    )
+    await host4.brain.settle()
+    assert receipt4.kind == "answered"
+    assert receipt4.also_receipt is None
+    assert receipt4.also_new_not_dispatched is True
+    assert len(answered4) == 1 and answered4[0][0] == cid4
+    assert "also_new" not in answered4[0][2]
+    assert len(await host4.ledger.select(lanlan_name="Lan")) == 1

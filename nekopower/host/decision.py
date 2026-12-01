@@ -166,6 +166,17 @@ class DecisionRequest:
     task_agent_available: bool = False
     # Rendered task preferences for the fine selection (already within budget).
     preferences: str = ""
+    # Un-stripped, un-truncated user utterance reserved exclusively for local
+    # grounding, clause stripping, and verbatim ``also_new`` extraction (never
+    # placed directly into LLM prompts).
+    raw_user_text: str = ""
+
+    @property
+    def grounding_user_text(self) -> str:
+        """Return the un-stripped, un-truncated user utterance for grounding when available."""
+        if self.raw_user_text and self.raw_user_text.strip():
+            return self.raw_user_text
+        return self.user_text if self.user_text.strip() else ""
 
     @property
     def match_text(self) -> str:
@@ -1373,10 +1384,14 @@ class LexicalDecisionModel:
                 is_also_new_grounded,
             )
 
-            anchor_text = request.user_text if request.user_text.strip() else ""
+            anchor_text = request.grounding_user_text
             if anchor_text and is_also_new_grounded(raw_also_new, anchor_text):
                 verbatim_also = extract_verbatim_also_new_text(anchor_text, raw_also_new)
-                also_new = truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS)
+                truncated_also = truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS)
+                if verbatim_also and truncated_also == verbatim_also:
+                    also_new = verbatim_also
+                else:
+                    ungrounded_also_new = True
             elif not anchor_text or (
                 bool(extract_permission_note(anchor_text, denied=False))
                 and bool(extract_permission_note(anchor_text, denied=True))
@@ -1472,9 +1487,10 @@ class LexicalDecisionModel:
                 if also_new:
                     from nekopower.host.task_agents.types import strip_also_new_clause_with_match
 
+                    grounding_text = request.grounding_user_text
                     user_stripped, user_matched = (
-                        strip_also_new_clause_with_match(request.user_text, also_new)
-                        if request.user_text.strip()
+                        strip_also_new_clause_with_match(grounding_text, also_new)
+                        if grounding_text
                         else ("", False)
                     )
                     if user_matched:

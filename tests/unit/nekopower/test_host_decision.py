@@ -2834,3 +2834,86 @@ async def test_empty_user_text_never_falls_back_to_dispatch_text_for_also_new():
             1,
             False,
         )
+
+
+async def test_read_under_way_grounds_also_new_against_raw_user_text_and_rejects_oversized_also_new():
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from utils.tokenize import truncate_to_tokens
+
+    build = _waiting("c1", "run build", _BUILD)
+
+    # 1. Leading 4-space indented code block preserved in raw_user_text even when user_text was stripped.
+    raw_indented = "    also check the weather\n\nyes"
+    llm_ind = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+    llm_ind.choices = [{"answers": 1, "choice": "once"}]
+    req_ind = DecisionRequest(
+        dispatch_text="yes, also check the weather",
+        user_text=raw_indented.strip(),
+        raw_user_text=raw_indented,
+        active=[build],
+        task_agent_available=True,
+    )
+    t_ind, c_ind, u_ind = await LexicalDecisionModel(llm_ind).read_under_way(req_ind)
+    assert t_ind is not None
+    assert (t_ind.kind, t_ind.choice, t_ind.also_new, t_ind.also_new_deferred, c_ind, u_ind) == (
+        "answer",
+        "once",
+        "",
+        True,
+        2,
+        False,
+    )
+
+    # 2. >800-token utterance truncated in user_text right before its trailing condition
+    #    (so the truncated user_text alone WOULD falsely ground ``send the summary``) must
+    #    still be rejected using the full un-truncated raw_user_text.
+    from nekopower.host.task_agents.types import is_also_new_grounded
+
+    filler = " ".join(f"context{i}" for i in range(396))
+    raw_cond_tail = f"yes, {filler}; also send the summary, only if the review is complete"
+    truncated_user = truncate_to_tokens(raw_cond_tail.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
+    assert is_also_new_grounded("send the summary", truncated_user) is True
+    assert is_also_new_grounded("send the summary", raw_cond_tail) is False
+    llm_tail = _reading({"does": "answer", "items": [1], "named": False, "also_new": "send the summary"})
+    llm_tail.choices = [{"answers": 1, "choice": "once"}]
+    req_tail = DecisionRequest(
+        dispatch_text="yes, also send the summary",
+        user_text=truncated_user,
+        raw_user_text=raw_cond_tail,
+        active=[build],
+        task_agent_available=True,
+    )
+    t_tail, c_tail, u_tail = await LexicalDecisionModel(llm_tail).read_under_way(req_tail)
+    assert t_tail is not None
+    assert (t_tail.kind, t_tail.choice, t_tail.also_new, t_tail.also_new_deferred, c_tail, u_tail) == (
+        "answer",
+        "once",
+        "",
+        True,
+        2,
+        False,
+    )
+
+    # 3. An also_new clause that itself exceeds DISPATCH_USER_TEXT_MAX_TOKENS must not be dispatched truncated.
+    huge_also = "inspect " + " ".join(f"item{i}" for i in range(500))
+    assert truncate_to_tokens(huge_also, DISPATCH_USER_TEXT_MAX_TOKENS) != huge_also
+    raw_huge = f"yes; also {huge_also}"
+    llm_huge = _reading({"does": "answer", "items": [1], "named": False, "also_new": huge_also})
+    llm_huge.choices = [{"answers": 1, "choice": "once"}]
+    req_huge = DecisionRequest(
+        dispatch_text="yes, also inspect items",
+        user_text=truncate_to_tokens(raw_huge, DISPATCH_USER_TEXT_MAX_TOKENS),
+        raw_user_text=raw_huge,
+        active=[build],
+        task_agent_available=True,
+    )
+    t_huge, c_huge, u_huge = await LexicalDecisionModel(llm_huge).read_under_way(req_huge)
+    assert t_huge is not None
+    assert (t_huge.kind, t_huge.choice, t_huge.also_new, t_huge.also_new_deferred, c_huge, u_huge) == (
+        "answer",
+        "once",
+        "",
+        True,
+        2,
+        False,
+    )

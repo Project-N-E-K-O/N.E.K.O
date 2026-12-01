@@ -1067,20 +1067,28 @@ PERMISSION_CONDITIONAL_PREFIXES = {
 # "clear all reminders except work ones", "maybe clear all reminders") means
 # the clause is conditional, narrowed, or tentative rather than an unconditional
 # standalone task and must never be dispatched via ``also_new``.
+# Note: bare English "after" is deliberately excluded from this in-body table
+# because everyday standalone tasks use it as an ordinary time preposition
+# (e.g. "remind me after lunch", "check meetings after 3pm"); strict gating
+# forms ("only after", "as soon as") stay here and clause-leading "after"
+# stays in ``PERMISSION_CONDITIONAL_PREFIXES``.
 PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
     'zh': (
-        "除非", "除了", "只要", "只有", "如果", "假如", "要是", "倘若", "万一", "一旦",
-        "一经", "等到", "否则", "也许", "可能", "大概", "或许", "尽量",
+        "不包括", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
+        "要是", "倘若", "万一", "一旦", "一经", "等到", "否则", "也许", "可能", "大概",
+        "或许", "尽量",
     ),
     'zh-TW': (
-        "除非", "除了", "只要", "只有", "如果", "假如", "要是", "倘若", "萬一", "一旦",
-        "一經", "等到", "否則", "也許", "可能", "大概", "或許", "盡量",
+        "不包括", "不含", "除外", "以外", "除非", "除了", "只要", "只有", "如果", "假如",
+        "要是", "倘若", "萬一", "一旦", "一經", "等到", "否則", "也許", "可能", "大概",
+        "或許", "盡量",
     ),
     'en': (
-        "if and only if", "on condition", "if possible", "other than", "apart from", "as long as",
-        "as soon as", "only after", "only when", "only once", "only if", "in case", "excluding",
-        "providing", "provided", "assuming", "whenever", "possibly", "probably", "perhaps",
-        "unless", "except", "until", "maybe", "till",
+        "with the exception of", "if and only if", "on condition", "if possible", "other than",
+        "apart from", "aside from", "except for", "as long as", "as soon as", "only after",
+        "only when", "only once", "only if", "save for", "in case", "excluding", "providing",
+        "provided", "assuming", "whenever", "possibly", "probably", "perhaps", "unless",
+        "except", "until", "maybe", "till",
     ),
     'ja': (
         "もしかしたら", "でない限り", "ない限り", "たらすぐに", "だらすぐに", "おそらく",
@@ -1088,26 +1096,32 @@ PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS = {
         "成功したら", "終わったら", "済んだら", "閉じたら", "開いたら", "届いたら",
         "書いたら", "動いたら", "着いたら", "過ぎたら", "消えたら", "増えたら",
         "減ったら", "落ちたら", "できたら", "かったら", "ないなら", "それなら",
-        "た途端", "だ途端", "以外は", "除いて", "たぶん", "ならば", "したら",
-        "ったら", "んだら", "いたら", "見たら", "来たら", "出たら", "のなら",
-        "たなら", "るなら", "以外", "もし", "場合", "限り", "多分", "次第",
+        "を除いて", "た途端", "だ途端", "以外は", "除いて", "を除き", "ただし",
+        "たぶん", "ならば", "したら", "ったら", "んだら", "いたら", "見たら",
+        "来たら", "出たら", "のなら", "たなら", "るなら", "抜きで", "但し",
+        "以外", "もし", "場合", "限り", "多分", "次第",
     ),
     'ko': (
-        "제외하고는", "경우에는", "경우에만", "혹시라도", "않는 한", "제외하고", "아니면",
-        "만약에", "경우에", "경우엔", "말고는", "아마도", "말고", "만약", "경우", "아마", "혹시",
+        "제외하고는", "경우에는", "경우에만", "혹시라도", "않는 한", "제외하고", "제외한",
+        "아니면", "만약에", "경우에", "경우엔", "말고는", "빼고는", "아마도", "말고",
+        "빼고", "만약", "경우", "다만", "아마", "혹시",
     ),
     'ru': (
-        "за исключением", "если только не", "при условии", "может быть", "как только",
-        "наверное", "возможно", "если не", "пока не", "кроме", "если",
+        "за исключением", "если только не", "при условии", "за вычетом", "может быть",
+        "как только", "не считая", "исключая", "наверное", "возможно", "если не",
+        "пока не", "однако", "кроме", "если",
     ),
     'es': (
-        "tan pronto como", "a no ser que", "a menos que", "posiblemente", "siempre que",
-        "con tal de", "en caso de", "en cuanto", "hasta que", "tal vez", "excepto",
-        "quizás", "quizas", "salvo",
+        "tan pronto como", "a no ser que", "con excepción", "con excepcion", "a excepción",
+        "a excepcion", "a menos que", "posiblemente", "siempre que", "con tal de", "excluyendo",
+        "en caso de", "sin contar", "aparte del", "aparte de", "en cuanto", "hasta que",
+        "tal vez", "excepto", "quizás", "quizas", "salvo",
     ),
     'pt': (
         "a não ser que", "a nao ser que", "possivelmente", "contanto que", "a menos que",
-        "assim que", "desde que", "logo que", "até que", "ate que", "talvez", "exceto", "salvo",
+        "com exceção", "com excecao", "excluindo", "exceto por", "sem contar", "à exceção",
+        "a excecao", "assim que", "desde que", "logo que", "até que", "ate que", "talvez",
+        "exceto", "salvo",
     ),
 }
 
@@ -1277,6 +1291,68 @@ PERMISSION_STOP_COORDINATORS = {
     'es': ("y después", "y despues", "y luego", "después", "despues", "luego", "pero", "y", "e"),
     'pt': ("e depois", "e então", "e entao", "depois", "então", "entao", "mas", "e"),
 }
+
+# Adversative conjunctions across all 8 languages paired with retention/exclusion
+# verbs in ``_has_coordinated_negation_or_limit_clause`` (e.g. "clear all
+# reminders but retain work reminders"). Deliberately separated from plain
+# additive coordinators ("and") so benign tasks such as "check logs and save a
+# summary" are never falsely rejected.
+PERMISSION_ADVERSATIVE_COORDINATORS = {
+    'zh': ("但是", "不过", "然而"),
+    'zh-TW': ("但是", "不過", "然而"),
+    'en': ("however", "but", "yet"),
+    'ja': ("けれども", "けれど", "ただし", "但し", "けど"),
+    'ko': ("하지만", "그러나", "근데", "다만"),
+    'ru': ("однако", "зато", "но"),
+    'es': ("sin embargo", "aunque", "pero"),
+    'pt': ("contudo", "embora", "porém", "porem", "mas"),
+}
+
+# Retention, preservation, or exclusion verbs that narrow a preceding action
+# when introduced by an adversative conjunction (e.g. "but retain ...",
+# "but keep ...", "but spare ...").
+PERMISSION_ADVERSATIVE_RETENTION_VERBS = {
+    'zh': ("保留", "留下", "留着", "留住", "跳过", "忽略", "略过", "排除", "除外", "放过", "别动", "不动", "保存"),
+    'zh-TW': ("保留", "留下", "留著", "留住", "跳過", "忽略", "略過", "排除", "除外", "放過", "別動", "不動", "保存"),
+    'en': (
+        "preserve", "protect", "exclude", "retain", "ignore", "bypass", "leave", "spare",
+        "keep", "skip", "omit", "hold", "save",
+    ),
+    'ja': ("スキップ", "残して", "省いて", "飛ばして", "除外して", "無視して", "保持して", "残す", "省く", "飛ばす", "除外", "無視", "保持"),
+    'ko': ("건너뛰", "남겨", "남기", "유지해", "유지하", "보존해", "보존하", "생략해", "생략하", "제외해", "제외하", "무시해", "무시하"),
+    'ru': (
+        "игнорируйте", "исключите", "исключить", "пропустите", "пропустить", "сохраните",
+        "сохранить", "игнорируй", "оставьте", "оставить", "пропусти", "исключи", "сохрани",
+        "оставь",
+    ),
+    'es': (
+        "mantenga", "mantener", "conserva", "conserve", "conservar", "excluya", "excluye",
+        "excluir", "guardar", "mantén", "manten", "guarda", "guarde", "omitir", "ignora",
+        "ignore", "ignorar", "saltar", "omite", "omita", "salta", "salte", "dejar", "deja", "deje",
+    ),
+    'pt': (
+        "mantenha", "preserve", "preserva", "preservar", "guardar", "mantém", "mantem",
+        "manter", "exclua", "exclui", "excluir", "guarde", "guarda", "omitir", "ignora",
+        "ignore", "ignorar", "salvar", "deixe", "deixa", "deixar", "omita", "omite",
+        "salve", "salva", "pular", "pule", "pula",
+    ),
+}
+
+# Clause-final retention/exclusion verb suffixes for SOV languages (Japanese
+# and Korean) inspected only after an adversative conjunction.
+PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES = (
+    # Japanese
+    "スキップして", "スキップする", "スキップします",
+    "残して", "残します", "残す",
+    "省いて", "省きます", "省く",
+    "飛ばして", "飛ばします", "飛ばす",
+    "除外して", "除外します", "除外する",
+    "無視して", "無視します", "無視する",
+    "保持して", "保持します", "保持する",
+    # Korean
+    "건너뛰어", "건너뛰", "남겨 둬", "남겨둬", "남겨", "남기",
+    "유지해", "유지하", "보존해", "보존하", "생략해", "생략하", "제외해", "제외하", "무시해", "무시하",
+)
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure
 # approval word into a substantive instruction (e.g. "可以呀", "好的呢").

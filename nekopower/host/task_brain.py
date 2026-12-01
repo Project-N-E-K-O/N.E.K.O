@@ -692,11 +692,16 @@ class TaskBrain:
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         text = truncate_to_tokens(" ".join(str(text).split()), DISPATCH_TEXT_MAX_TOKENS)
-        user_text = truncate_to_tokens(str(user_text or "").strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
+        raw_user_text = str(user_text or "")
+        user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
 
-        first_kwargs: dict[str, Any] = {"input_mode": input_mode} if input_mode else {}
+        first_kwargs: dict[str, Any] = {}
+        if input_mode:
+            first_kwargs["input_mode"] = input_mode
+        if raw_user_text:
+            first_kwargs["raw_user_text"] = raw_user_text
         first = self._spawn(
             self._first_round(
                 text,
@@ -786,14 +791,17 @@ class TaskBrain:
         source_message_ref: str | None = None,
         *,
         input_mode: str = "",
+        raw_user_text: str = "",
     ) -> Receipt:
-        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
+        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
         if generation is None:
             generation = self._dispatch_generation
         await self.expire_deferred()
         request = await self._request(text, user_text, lanlan_name, lang)
+        if raw_user_text and not request.raw_user_text:
+            request = replace(request, raw_user_text=raw_user_text)
         triage = await self._decision.triage(request)
         # What was read is acted on as it was read. One that ended while the
         # lists were read is among those under way and those that ended: an
@@ -892,12 +900,20 @@ class TaskBrain:
             is_permission = (target.question() or {}).get("kind") == "permission"
             also_new = ""
             also_new_rejected = triage.also_new_deferred
+            anchor_text = request.grounding_user_text
             if triage.also_new:
-                from nekopower.host.task_agents.types import extract_permission_note, is_also_new_grounded
+                from nekopower.host.task_agents.types import (
+                    extract_permission_note,
+                    extract_verbatim_also_new_text,
+                    is_also_new_grounded,
+                )
 
-                anchor_text = request.user_text if request.user_text.strip() else ""
                 if anchor_text and is_also_new_grounded(triage.also_new, anchor_text):
-                    also_new = triage.also_new
+                    verbatim_also = extract_verbatim_also_new_text(anchor_text, triage.also_new)
+                    if verbatim_also and truncate_to_tokens(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS) == verbatim_also:
+                        also_new = verbatim_also
+                    else:
+                        also_new_rejected = True
                 elif not anchor_text or not is_permission or (
                     bool(extract_permission_note(anchor_text, denied=False))
                     and bool(extract_permission_note(anchor_text, denied=True))
@@ -935,15 +951,15 @@ class TaskBrain:
                 "choice": triage.choice,
                 "question_id": (target.question() or {}).get("id"),
             }
-            if is_permission and request.user_text.strip():
-                answer_kwargs["user_text"] = request.user_text
+            if is_permission and anchor_text:
+                answer_kwargs["user_text"] = anchor_text
             if also_new:
                 if is_permission:
                     answer_kwargs["also_new"] = also_new
                 else:
                     from nekopower.host.task_agents.types import strip_also_new_clause_with_match
 
-                    stripped, matched = strip_also_new_clause_with_match(request.user_text, also_new)
+                    stripped, matched = strip_also_new_clause_with_match(anchor_text, also_new)
                     if not matched or not stripped:
                         # Never deliver an unmatched dispatch paraphrase or the ``also_new``
                         # task text as the answer to the waiting question when no actual
@@ -954,7 +970,7 @@ class TaskBrain:
                             model_calls=calls,
                             also_new_not_dispatched=True,
                         )
-                    answer_text = stripped
+                    answer_text = truncate_to_tokens(stripped, DISPATCH_USER_TEXT_MAX_TOKENS)
             delivered = await self.answer(target.id, answer_text, **answer_kwargs)
             if not delivered:
                 return Receipt(
@@ -1142,11 +1158,14 @@ class TaskBrain:
         from nekopower.host.task_agents.types import extract_verbatim_also_new_text
         from utils.tokenize import truncate_to_tokens
 
-        anchor_text = base_request.user_text
-        if not anchor_text.strip():
+        anchor_text = base_request.grounding_user_text
+        if not anchor_text:
             return Receipt(kind="nothing_active")
         verbatim = extract_verbatim_also_new_text(anchor_text, str(also_text))
         if not verbatim:
+            return Receipt(kind="nothing_active")
+        also_user_text = truncate_to_tokens(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS)
+        if also_user_text != verbatim:
             return Receipt(kind="nothing_active")
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
@@ -1158,13 +1177,13 @@ class TaskBrain:
         # ``user_text`` for selection and task-agent opening prompts.
         single_line = " ".join(line.strip() for line in verbatim.splitlines() if line.strip())
         also_dispatch_text = truncate_to_tokens(single_line, DISPATCH_TEXT_MAX_TOKENS)
-        also_user_text = truncate_to_tokens(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS)
         under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
         live_active = [item for item in under_way if item.parent_id is None]
         also_request = replace(
             base_request,
             dispatch_text=also_dispatch_text,
             user_text=also_user_text,
+            raw_user_text=verbatim,
             active=live_active,
             preferences="",
         )

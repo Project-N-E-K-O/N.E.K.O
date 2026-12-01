@@ -332,6 +332,10 @@ class CallbacksMixin:
                 denied=(resolved == "deny"),
             )
             if note:
+                from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+                from utils.tokenize import truncate_to_tokens
+
+                note = truncate_to_tokens(note, DISPATCH_USER_TEXT_MAX_TOKENS)
                 try:
                     await self.tell(commission_id, note)
                 except asyncio.CancelledError:

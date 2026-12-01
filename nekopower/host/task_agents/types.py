@@ -1469,6 +1469,7 @@ class _RawLineInfo(NamedTuple):
     indent_cols: int
     fence_action: str = ""  # "open" | "close" | ""
     fence_mark_end: int = 0  # absolute char offset of opening mark start or closing mark end
+    container_indent_cols: int = 0  # active enclosing list container content column (0 at root)
 
 
 def _leading_indent_cols(line: str) -> tuple[int, int]:
@@ -1736,12 +1737,14 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
 
         if is_blank:
             kind = "blank"
+            line_container_indent = list_indents[-1] if list_indents else 0
             bq_in_paragraph = False
             bq_in_fence = None
         else:
             while list_indents and indent_cols < list_indents[-1]:
                 list_indents.pop()
 
+            line_container_indent = list_indents[-1] if list_indents else 0
             list_fence: tuple[str, int, int, int] | None = None
             fence_open: tuple[str, int, int] | None = None
 
@@ -1829,6 +1832,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 indent_cols=indent_cols,
                 fence_action=fence_action,
                 fence_mark_end=fence_mark_end,
+                container_indent_cols=line_container_indent,
             )
         )
         prev_kind = kind
@@ -1860,7 +1864,7 @@ def _is_blocked_raw_markdown_span(lines: list[_RawLineInfo], raw_start: int, raw
     first_line = lines[first_idx]
     if first_line.kind in ("fenced", "blockquote", "indented_code"):
         return True
-    if first_line.indent_cols >= 4:
+    if (first_line.indent_cols - first_line.container_indent_cols) >= 4:
         return True
     return any(lines[line_idx].kind == "blockquote" for line_idx in range(first_idx, last_idx + 1))
 
@@ -1931,8 +1935,9 @@ def _scan_enclosure_and_strike(
 
     ``depths`` has length ``len(text) + 1`` (nesting depth before each index) and
     ``strike_mask`` has length ``len(text)`` marking every character belonging to
-    matched GFM strikethrough (``~~...~~``, excluding single ``~``, ``~~~``+, and
-    code spans/blocks) or HTML deletion tags (``<del>``, ``<s>``, ``<strike>``).
+    matched GFM strikethrough (flanking ``~...~`` and ``~~...~~``, excluding
+    ``~~~``+ fences, non-flanking tildes, and code spans/blocks) or HTML deletion
+    tags (``<del>``, ``<s>``, ``<strike>``).
     """
     length = len(text)
     depths = [0] * (length + 1)
@@ -1984,7 +1989,33 @@ def _scan_enclosure_and_strike(
     def has_exact_closing_backticks(backtick_len: int, start_idx: int) -> bool:
         return find_exact_closing_backticks(backtick_len, start_idx) is not None
 
-    def has_exact_closing_double_tilde(start_idx: int) -> bool:
+    def _is_gfm_whitespace(ch: str) -> bool:
+        return not ch or ch.isspace()
+
+    def _is_gfm_punctuation(ch: str) -> bool:
+        return bool(ch) and unicodedata.category(ch).startswith(("P", "S"))
+
+    def is_left_flanking_tilde(start_idx: int, rl: int) -> bool:
+        end_idx = start_idx + rl
+        after_ch = text[end_idx] if end_idx < length and normal_mask[end_idx] else ""
+        if _is_gfm_whitespace(after_ch):
+            return False
+        if not _is_gfm_punctuation(after_ch):
+            return True
+        before_ch = text[start_idx - 1] if start_idx > 0 and normal_mask[start_idx - 1] else ""
+        return _is_gfm_whitespace(before_ch) or _is_gfm_punctuation(before_ch)
+
+    def is_right_flanking_tilde(start_idx: int, rl: int) -> bool:
+        before_ch = text[start_idx - 1] if start_idx > 0 and normal_mask[start_idx - 1] else ""
+        if _is_gfm_whitespace(before_ch):
+            return False
+        if not _is_gfm_punctuation(before_ch):
+            return True
+        end_idx = start_idx + rl
+        after_ch = text[end_idx] if end_idx < length and normal_mask[end_idx] else ""
+        return _is_gfm_whitespace(after_ch) or _is_gfm_punctuation(after_ch)
+
+    def has_exact_closing_tilde(expected_len: int, start_idx: int) -> bool:
         scan = start_idx
         while scan < length and normal_mask[scan]:
             ch_s = text[scan]
@@ -1998,7 +2029,7 @@ def _scan_enclosure_and_strike(
                     scan += 1
                     continue
                 rl = run_length("~", scan)
-                if rl == 2:
+                if rl == expected_len and is_right_flanking_tilde(scan, rl):
                     return True
                 scan += rl
                 continue
@@ -2212,7 +2243,7 @@ def _scan_enclosure_and_strike(
                     for offset in range(rl):
                         depths[idx + offset] = cur
                         strike_mask[idx + offset] = True
-                    if rl == 2:
+                    if rl == top_val and is_right_flanking_tilde(idx, rl):
                         pop_frame()
                     idx += rl
                     continue
@@ -2273,12 +2304,14 @@ def _scan_enclosure_and_strike(
                     idx += 1
                     continue
                 rl = run_length("~", idx)
-                if rl == 2 and has_exact_closing_double_tilde(idx + 2):
+                if rl in (1, 2) and is_left_flanking_tilde(idx, rl) and has_exact_closing_tilde(rl, idx + rl):
                     depths[idx] = current_depth()
-                    push_frame("strike_tilde", None, is_quote=True, is_strike=True)
-                    depths[idx + 1] = current_depth()
+                    push_frame("strike_tilde", rl, is_quote=True, is_strike=True)
+                    inner_depth = current_depth()
                     strike_mask[idx] = True
-                    strike_mask[idx + 1] = True
+                    for offset in range(1, rl):
+                        depths[idx + offset] = inner_depth
+                        strike_mask[idx + offset] = True
                 else:
                     cur = current_depth()
                     for offset in range(rl):
@@ -3061,22 +3094,25 @@ def _strip_stop_suffix_fillers(text: str) -> str:
     return current
 
 
-def _split_stop_coordinated_clauses(text: str) -> list[str]:
-    """Split ``text`` on top-level unquoted coordinating conjunctions for stop-clause inspection."""
+def _split_coordinated_clauses_with_sep(
+    text: str,
+    *,
+    extra_coordinators: frozenset[str] = frozenset(),
+) -> list[tuple[str, str]]:
+    """Split ``text`` on top-level unquoted coordinating conjunctions, keeping each leading coordinator."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_COORDINATORS
 
-    coordinators = tuple(
-        sorted(
-            {phrase.casefold() for values in PERMISSION_STOP_COORDINATORS.values() for phrase in values},
-            key=lambda item: (-len(item), item),
-        )
-    )
-    out: list[str] = []
+    coord_set = {phrase.casefold() for values in PERMISSION_STOP_COORDINATORS.values() for phrase in values}
+    if extra_coordinators:
+        coord_set |= {phrase.casefold() for phrase in extra_coordinators}
+    coordinators = tuple(sorted(coord_set, key=lambda item: (-len(item), item)))
+    out: list[tuple[str, str]] = []
     cur = text.strip(_PERMISSION_EDGE_PUNCT)
+    pending_sep = ""
     while cur:
         depths = _enclosure_depths(cur)
         folded, starts, ends = _casefold_with_map(cur)
-        best: tuple[int, int] | None = None
+        best: tuple[int, int, str] | None = None
         for coord in coordinators:
             for raw_s, raw_e in _find_word_bounded_spans(
                 cur, coord, folded_text=folded, starts=starts, ends=ends
@@ -3086,19 +3122,25 @@ def _split_stop_coordinated_clauses(text: str) -> list[str]:
                 if depths[raw_s] != 0 or depths[raw_e] != 0:
                     continue
                 if best is None or raw_s < best[0] or (raw_s == best[0] and raw_e > best[1]):
-                    best = (raw_s, raw_e)
+                    best = (raw_s, raw_e, coord)
                 break
         if best is None:
-            out.append(cur)
+            out.append((pending_sep, cur))
             break
         left = cur[: best[0]].strip(_PERMISSION_EDGE_PUNCT)
         right = cur[best[1] :].strip(_PERMISSION_EDGE_PUNCT)
         if left:
-            out.append(left)
+            out.append((pending_sep, left))
         if not right or len(right) >= len(cur):
             break
+        pending_sep = best[2]
         cur = right
     return out
+
+
+def _split_stop_coordinated_clauses(text: str) -> list[str]:
+    """Split ``text`` on top-level unquoted coordinating conjunctions for stop-clause inspection."""
+    return [part for _sep, part in _split_coordinated_clauses_with_sep(text)]
 
 
 def _has_single_stop_or_cancel_clause(clause: str) -> bool:
@@ -3845,12 +3887,49 @@ def _strip_leading_reminder_allow_prefix(text: str) -> str:
     return text
 
 
+def _has_adversative_retention_clause(clause: str) -> bool:
+    """Return whether ``clause`` (following an adversative conjunction) begins or ends with a retention/exclusion verb."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ADVERSATIVE_RETENTION_VERBS,
+        PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES,
+    )
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    verbs = sorted(
+        {phrase.casefold() for values in PERMISSION_ADVERSATIVE_RETENTION_VERBS.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    lowered, starts, ends = _casefold_with_map(cleaned)
+    for verb in verbs:
+        if not lowered.startswith(verb):
+            continue
+        raw_span = _folded_span_to_raw(0, len(verb), starts, ends)
+        if raw_span is None:
+            continue
+        rest = cleaned[raw_span[1] :]
+        if not rest or _is_cjk_text(verb) or not _is_word_char(rest[0]):
+            return True
+    unquoted = _strip_enclosed_text(cleaned).strip(_PERMISSION_EDGE_PUNCT)
+    if unquoted:
+        stem = _strip_stop_suffix_fillers(unquoted)
+        if any(stem.endswith(suffix) for suffix in PERMISSION_ADVERSATIVE_SOV_RETENTION_SUFFIXES):
+            return True
+    return False
+
+
 def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
-    """Return whether any sub-clause after a plain coordinator begins with negation, limit, denial, or retraction."""
-    parts = _split_stop_coordinated_clauses(clause)
+    """Return whether any sub-clause after a coordinator carries negation, limit, denial, retraction, or adversative retention."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_ADVERSATIVE_COORDINATORS
+
+    adversative = frozenset(
+        phrase.casefold() for values in PERMISSION_ADVERSATIVE_COORDINATORS.values() for phrase in values
+    )
+    parts = _split_coordinated_clauses_with_sep(clause, extra_coordinators=adversative)
     if len(parts) <= 1:
         return False
-    for sub in parts[1:]:
+    for sep, sub in parts[1:]:
         sub_unbridged, _bridged, sub_has_additive = _strip_bridge_prefix_detailed(sub)
         if not sub_unbridged or not _strip_denial_words(sub_unbridged):
             return True
@@ -3865,6 +3944,8 @@ def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
         if _has_sov_negation_or_hesitation_suffix(sub_check):
             if not (sub_has_additive and _is_sov_reminder_allow_suffix(sub_check)):
                 return True
+        if sep in adversative and _has_adversative_retention_clause(sub_check):
+            return True
     return False
 
 
