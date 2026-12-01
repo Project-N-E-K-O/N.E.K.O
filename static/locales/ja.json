@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 APIリクエストが多すぎます。しばらくしてから再試行してください。",
         "LLM_CONNECTION_FAILED": "💥 LLM API の接続に失敗しました。ネットワーク接続とAPI設定を確認してください。",
         "CONNECTION_CLOSED_ABNORMAL": "💥 接続が異常終了しました: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 無料にゃんパワーモデルの本日の試用上限に達しました ({{used}}/{{limit}})。明日お試しください。",
+        "AGENT_QUOTA_EXCEEDED": "💥 にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
         "SESSION_START_CRITICAL": "⛔ Sessionの起動が{{count}}回連続で失敗しました。自動リトライを停止しました。ネットワークとAPI設定を確認し、ページを更新してください。",
         "SESSION_START_FAILED": "💥 Session起動失敗: {{error}} (失敗{{count}}回)",
         "INTERNAL_UPDATE_FAILED": "💥 内部更新切り替え失敗: {{error}}",

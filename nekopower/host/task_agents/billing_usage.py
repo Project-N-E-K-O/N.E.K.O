@@ -572,9 +572,43 @@ class BillingUsageMixin:
         Returns whether it may be made. One that goes with another key
         is not counted and always may.
         """
-        if not free or self._meter is None:
+        meter = getattr(self, "_meter", None)
+        if not free or meter is None:
             return True
-        return bool(await self._meter(key))
+        allowed = bool(await meter(key))
+        self._note_quota(allowed)
+        return allowed
+
+    async def _record_free_tokens(self, free: bool, key: str, event: dict[str, Any]) -> bool:
+        """Record billable (non-cached input, output) tokens of one free-tier model response.
+
+        Returns False once today's free quota has been reached; returns True
+        otherwise (including for non-free sessions, absent token meters, or
+        meter failures so accounting errors never interrupt active work).
+        """
+        token_meter = getattr(self, "_token_meter", None)
+        if not free or token_meter is None:
+            return True
+
+        def _nonneg(name: str) -> int:
+            value = event.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return max(0, int(value))
+            return 0
+
+        # Non-cached input = fresh input + cache write; cache_read hits are unlimited.
+        input_tokens = _nonneg("input") + _nonneg("cache_write")
+        output_tokens = _nonneg("output")
+        if input_tokens == 0 and output_tokens == 0:
+            return True
+        try:
+            still_ok = await token_meter(key, input_tokens, output_tokens)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a meter that cannot record does not stop the work
+            logger.warning("recording a task agent's model token usage failed", exc_info=True)
+            return True
+        return bool(still_ok)
 
     async def _pay_first_request(self, session: _Session) -> bool:
         """Count a session's first model request before it is made; False when the quota is used up.
@@ -583,7 +617,8 @@ class BillingUsageMixin:
         counted before the commission was woken (``_count_ahead``) is not
         counted again.
         """
-        if self._meter is None:
+        meter = getattr(self, "_meter", None)
+        if meter is None:
             return True
         if session.commission_id in self._prepaid_starts:
             self._prepaid_starts.discard(session.commission_id)
@@ -593,7 +628,7 @@ class BillingUsageMixin:
             # Not sent with the free key: nothing is counted.
             return True
         try:
-            allowed = await self._meter(session.commission_id)
+            allowed = await meter(session.commission_id)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a meter that cannot count does not stop the work
@@ -604,21 +639,112 @@ class BillingUsageMixin:
             session.prepaid_requests += 1
         return bool(allowed)
 
-    def _note_quota(self, allowed: bool, *, asked_again: bool = False) -> None:
+    def _note_quota(self, allowed: bool, *, asked_again: bool = False, now: float | None = None) -> None:
         """Remember whether the quota had a request left; what waited for it is tried again when it has.
 
         ``asked_again``: it was asked though it was known to be used up
         (the time to ask again had come), so a refusal sets that time anew.
+        ``now``: optional clock reading captured before an async quota check so a
+        pre-midnight check that returns after midnight does not lock out the new day;
+        when provided, every denial monotonically advances ``_quota_asked_again_at``
+        so a new-day refusal refreshes an expired lockout while untimestamped
+        ``asked_again=False`` calls keep their existing backoff window intact.
         """
-        if allowed and self._quota_out:
-            self._quota_out = False
-            self._kick_waker()
-        elif not allowed and (asked_again or not self._quota_out):
-            self._quota_out = True
-            # The quota is for a day: asked again after the next midnight,
-            # and not on every occasion until then.
+        quota_out = bool(getattr(self, "_quota_out", False))
+        if allowed:
+            self._quota_asked_again_at = 0.0
+            if quota_out:
+                self._quota_out = False
+                kick = getattr(self, "_kick_waker", None)
+                if callable(kick):
+                    kick()
+        elif not allowed:
+            self._quota_deny_epoch = int(getattr(self, "_quota_deny_epoch", 0)) + 1
+            if asked_again or not quota_out or now is not None:
+                self._quota_out = True
+                # The quota is for a day: asked again after the next midnight,
+                # and not on every occasion until then. Never let a stale
+                # pre-midnight denial shorten a newer day's active lockout.
+                stamp = self._ledger._clock() if now is None else now
+                self._quota_asked_again_at = max(
+                    float(getattr(self, "_quota_asked_again_at", 0.0)),
+                    stamp + _until_tomorrow(stamp),
+                )
+
+    async def _check_shared_free_quota_blocked(self, commission_id: str) -> bool:
+        """Return whether today's shared free daily quota is currently exhausted.
+
+        Captures ``checked_at`` and ``_quota_deny_epoch`` before invoking
+        ``_quota_check`` so a pre-midnight check cannot lock out the new day
+        and a stale ``True`` probe cannot overwrite a concurrent denial. If a
+        pre-midnight refusal returns after the next-day reset window, re-probes
+        at most once under the new day's clock before blocking.
+        """
+        for attempt in range(2):
             now = self._ledger._clock()
-            self._quota_asked_again_at = now + _until_tomorrow(now)
+            quota_out = bool(getattr(self, "_quota_out", False))
+            asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+            if quota_out and now < asked_again_at:
+                return True
+            quota_check = getattr(self, "_quota_check", None)
+            if quota_check is None:
+                return False
+            checked_at = now
+            deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
+            try:
+                still_ok = bool(await quota_check(commission_id))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a quota refresh failure must not interrupt active work
+                logger.warning("checking shared free quota before next turn failed", exc_info=True)
+                still_ok = True
+            if still_ok and int(getattr(self, "_quota_deny_epoch", 0)) != deny_epoch:
+                after = self._ledger._clock()
+                asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+                return bool(getattr(self, "_quota_out", False)) and after < asked_again_at
+            self._note_quota(still_ok, asked_again=bool(getattr(self, "_quota_out", False)), now=checked_at)
+            after = self._ledger._clock()
+            asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+            if not still_ok:
+                if after >= asked_again_at and attempt == 0:
+                    continue
+                return True
+            return bool(getattr(self, "_quota_out", False)) and after < asked_again_at
+        return True  # pragma: no cover
+
+    async def _stop_session_for_shared_free_quota(self, session: _Session, commission_id: str) -> dict[str, Any]:
+        """Fail, stop children of, and close a free-primary session on shared quota exhaustion."""
+        try:
+            await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - still run remaining cleanup and stop the turn
+            logger.warning(
+                "marking quota-exhausted commission %s failed",
+                commission_id,
+                exc_info=True,
+            )
+        try:
+            await self._end_what_it_started(commission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - still close session and stop the turn
+            logger.warning(
+                "stopping children of quota-exhausted commission %s failed",
+                commission_id,
+                exc_info=True,
+            )
+        try:
+            await self._close_session(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - still stop the turn if closing fails
+            logger.warning(
+                "closing quota-exhausted session %s failed",
+                session.session_id,
+                exc_info=True,
+            )
+        return {"stop": True}
 
     async def _note_usage(self, session_id: str, commission_id: str | None, event: dict[str, Any]) -> None:
         """Add what one model request used to its session and to the commission it was made for, if for one.
@@ -948,22 +1074,61 @@ class BillingUsageMixin:
                     logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
         await self._note_usage(session.session_id, session.commission_id, event)
         uses_free_key = bool(getattr(session, "fallback_free", False)) if is_fallback else bool(session.free)
-        if self._meter is None or not uses_free_key or session.closing or event.get("summary") or is_ephemeral:
+        if not uses_free_key:
+            return
+        usage_key = session.commission_id or session.session_id
+        meter = getattr(self, "_meter", None)
+        ledger = getattr(self, "_ledger", None)
+        clock = getattr(ledger, "_clock", None)
+        if meter is None or session.closing or event.get("summary") or is_ephemeral:
+            tok_checked_at: float | None = clock() if callable(clock) else None
+            if not await self._record_free_tokens(True, usage_key, event):
+                if tok_checked_at is not None:
+                    self._note_quota(False, now=tok_checked_at)
+                else:
+                    self._note_quota(False)
             return
         if session.prepaid_requests > 0:
-            # Counted before it was sent.
+            # Counted before it was sent; still record its billable tokens.
             session.prepaid_requests -= 1
+            tok_checked_at = clock() if callable(clock) else None
+            if not await self._record_free_tokens(True, usage_key, event):
+                if tok_checked_at is not None:
+                    self._note_quota(False, now=tok_checked_at)
+                else:
+                    self._note_quota(False)
             return
         commission_id = session.commission_id
+        meter_failed = False
+        deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
+        req_checked_at: float | None = clock() if callable(clock) else None
         try:
-            allowed = await self._meter(commission_id)
+            allowed = bool(await meter(commission_id))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a meter that cannot count does not stop the work
             logger.warning("counting a task agent's model request failed", exc_info=True)
-            return
-        self._note_quota(bool(allowed))
-        if allowed:
+            allowed = True
+            meter_failed = True
+        tok_checked_at = clock() if callable(clock) else None
+        tokens_ok = await self._record_free_tokens(True, usage_key, event)
+        if not allowed or not tokens_ok:
+            if not allowed and not tokens_ok:
+                if req_checked_at is not None and tok_checked_at is not None:
+                    deny_at: float | None = max(req_checked_at, tok_checked_at)
+                else:
+                    deny_at = tok_checked_at if tok_checked_at is not None else req_checked_at
+            elif not tokens_ok:
+                deny_at = tok_checked_at
+            else:
+                deny_at = req_checked_at
+            if deny_at is not None:
+                self._note_quota(False, now=deny_at)
+            else:
+                self._note_quota(False)
+        elif not meter_failed and int(getattr(self, "_quota_deny_epoch", 0)) == deny_epoch:
+            self._note_quota(True)
+        if allowed or not session.free:
             return
         # After requests of its own: some of the work may be done.
         await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
@@ -1083,21 +1248,138 @@ class BillingUsageMixin:
         from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
         from nekopower.host.reports import tokens_text
 
-        del payload
+        quota_only = bool(payload.get("quota_only")) if isinstance(payload, dict) else False
+        ephemeral_check = bool(payload.get("ephemeral")) if isinstance(payload, dict) else False
+        ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
+        summary_check = bool(payload.get("summary")) if isinstance(payload, dict) else False
+        summary_required = bool(payload.get("summary_required")) if isinstance(payload, dict) else False
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
-        await self._pause_for_landing(session_id)
-        limit = await self._usage_limit()
+        if not quota_only:
+            await self._pause_for_landing(session_id)
+        limit = 0 if quota_only else await self._usage_limit()
         commission_id = self._held_by.get(session_id)
         session = self._sessions.get(commission_id or "")
+        caught_up = False
+        deny_fallback = False
+
+        def _with_fallback_policy(verdict: dict[str, Any] | None) -> dict[str, Any] | None:
+            if not deny_fallback:
+                return verdict
+            if verdict is None:
+                return {"deny_fallback": True}
+            merged = dict(verdict)
+            merged["deny_fallback"] = True
+            return merged
+
+        token_meter = getattr(self, "_token_meter", None)
+        quota_check = getattr(self, "_quota_check", None)
+        has_free_quota_tracking = (
+            token_meter is not None
+            or quota_check is not None
+            or bool(getattr(self, "_quota_out", False))
+        )
+        service_map = getattr(self, "_service", None)
+        service_queue = service_map.get(session_id) if isinstance(service_map, dict) else None
+        service_free_map = getattr(self, "_service_free", None)
+        service_meta = (
+            service_free_map.get(session_id)
+            if (service_queue is not None and isinstance(service_free_map, dict))
+            else None
+        )
+        if service_queue is not None:
+            # Active service sessions (idle compaction or model-switch pre-compaction)
+            # must be checked against ``_service_free`` / ``_service_prepaid`` first even
+            # when ``_held_by`` and ``_sessions`` already point at the commission's new
+            # model during ``_maybe_precompact_for_model_switch``.
+            if service_meta is not None and has_free_quota_tracking:
+                svc_free, svc_fb_free, svc_usage_key = service_meta
+                if svc_free or svc_fb_free:
+                    await self._caught_up()
+                    if (
+                        isinstance(service_map, dict)
+                        and service_map.get(session_id) is service_queue
+                        and isinstance(service_free_map, dict)
+                        and service_free_map.get(session_id) == service_meta
+                    ):
+                        if svc_free:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            prepaid_left = (
+                                int(service_prepaid.get(session_id, 0))
+                                if isinstance(service_prepaid, dict)
+                                else 0
+                            )
+                            if prepaid_left > 0 and isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = prepaid_left - 1
+                            elif await self._check_shared_free_quota_blocked(svc_usage_key):
+                                return {"stop": True}
+                        elif svc_fb_free:
+                            if await self._check_shared_free_quota_blocked(svc_usage_key):
+                                deny_fallback = True
+                        if (
+                            not isinstance(service_map, dict)
+                            or service_map.get(session_id) is not service_queue
+                            or not isinstance(service_free_map, dict)
+                            or service_free_map.get(session_id) != service_meta
+                        ):
+                            return {"stop": True}
+                    else:
+                        return {"stop": True}
+            return _with_fallback_policy(None)
+        if commission_id is not None and session is not None and not session.closing and has_free_quota_tracking:
+            uses_free_primary = bool(session.free)
+            uses_free_fallback = not uses_free_primary and bool(getattr(session, "fallback_free", False))
+            if uses_free_primary or uses_free_fallback:
+                # Flush pending usage events from the previous turn before graceful
+                # wind-up or hand-back so daily quota exhaustion stops the next
+                # free request (or blocks a free fallback slot on a BYOK session)
+                # before it hits upstream.
+                await self._caught_up()
+                caught_up = True
+                if self._sessions.get(commission_id) is session and not session.closing:
+                    if uses_free_primary and session.free and (
+                        summary_check or ephemeral_check or session.prepaid_requests == 0
+                    ):
+                        prepaid_asks = getattr(self, "_prepaid_ephemeral_asks", None)
+                        already_paid_ephemeral = (
+                            ephemeral_check
+                            and bool(ephemeral_ask_id)
+                            and isinstance(prepaid_asks, set)
+                            and ephemeral_ask_id in prepaid_asks
+                        )
+                        if already_paid_ephemeral:
+                            prepaid_asks.discard(ephemeral_ask_id)
+                        elif await self._check_shared_free_quota_blocked(commission_id):
+                            if (
+                                self._sessions.get(commission_id) is session
+                                and not session.closing
+                                and session.free
+                                and (summary_check or ephemeral_check or session.prepaid_requests == 0)
+                            ):
+                                if ephemeral_check:
+                                    return {"stop": True}
+                                if summary_check and not summary_required and session.prepaid_requests > 0:
+                                    return {"deny_summary": True}
+                                return await self._stop_session_for_shared_free_quota(session, commission_id)
+                    elif uses_free_fallback and not session.free and bool(getattr(session, "fallback_free", False)):
+                        if await self._check_shared_free_quota_blocked(commission_id):
+                            deny_fallback = True
+        if quota_only:
+            if commission_id is not None and (
+                session is None or self._sessions.get(commission_id) is not session or session.closing
+            ):
+                return {"stop": True}
+            return _with_fallback_policy(None)
         if session is not None and commission_id is not None and commission_id in self._graceful_wind_up and not session.closing:
             # Graceful subagent interrupt (MULTI-06): wait until the steered
             # wind-up notice has been taken into the conversation (via flushed
             # TakenEvent), then grant the configured wrap-up requests so the
             # final ``report`` tool call always runs to completion; only stop
             # before a *subsequent* turn.
-            await self._caught_up()
+            if not caught_up:
+                await self._caught_up()
+                caught_up = True
             if self._sessions.get(commission_id) is session and not session.closing and commission_id in self._graceful_wind_up:
                 remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
                 if session.wind_up_notice_num == -1:
@@ -1108,7 +1390,7 @@ class BillingUsageMixin:
 
                     session.wind_up_notice_num = session.taken
                     self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
-                    return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}
+                    return _with_fallback_policy({"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE})
                 notice_num = (
                     session.wind_up_notice_num
                     if session.wind_up_notice_num is not None
@@ -1120,27 +1402,30 @@ class BillingUsageMixin:
                     else:
                         verdict = await self._stop_exhausted_wind_up(session)
                         if verdict is not None:
-                            return verdict
+                            return _with_fallback_policy(verdict)
         if session is not None and session.carries_on_for is not None and not session.closing:
             # A copy that a commission is carried on in: one that called a
             # tool which changes something is handed back (``_watch_copy``,
             # seen once what the session said before it asked is handled).
-            await self._caught_up()
+            if not caught_up:
+                await self._caught_up()
+                caught_up = True
             if self._sessions.get(commission_id or "") is session and session.hand_back is not None and not session.closing:
                 verdict = await self._hand_back_step(session)
                 if verdict is not None:
-                    return verdict
+                    return _with_fallback_policy(verdict)
                 # (A request it has for writing down what it found, or one
                 # whose commission ended meanwhile: what it may use is
                 # looked at as for any.)
         if limit <= 0 or commission_id is None or session is None or session.closing:
-            return None
+            return _with_fallback_policy(None)
         # Always, however far from the line the account stands: what is
         # still on its way from the runtimes has no bound to go by (a
         # window can be of any size, and a commission has several task
         # agents), so nothing is concluded from what is written down so
         # far alone.
-        await self._caught_up()
+        if not caught_up:
+            await self._caught_up()
         if self._sessions.get(commission_id) is not session or session.closing:
             # Over meanwhile: its run ends by itself.
             return None
@@ -1157,7 +1442,7 @@ class BillingUsageMixin:
             session.wind_up_left = self._winding_up[commission_id]
             session.wind_up_told_again = False
         if session.wind_up_left is not None:
-            return await self._wind_up_step(session)
+            return _with_fallback_policy(await self._wind_up_step(session))
 
         async def standing_over() -> Any:
             # What stands against it, when nothing more may be used; else None.
@@ -1180,16 +1465,46 @@ class BillingUsageMixin:
             allowed = standing.allowed if standing.allowed is not None else limit
             return standing if standing.used >= allowed else None
 
+        async def _recheck_free_quota_after_wait() -> dict[str, Any] | None:
+            nonlocal deny_fallback
+            if self._sessions.get(commission_id) is not session or session.closing:
+                return {"stop": True}
+            has_free_quota_now = (
+                getattr(self, "_token_meter", None) is not None
+                or getattr(self, "_quota_check", None) is not None
+                or bool(getattr(self, "_quota_out", False))
+            )
+            if not has_free_quota_now:
+                return None
+            if session.free and session.prepaid_requests == 0:
+                if await self._check_shared_free_quota_blocked(commission_id):
+                    if (
+                        self._sessions.get(commission_id) is session
+                        and not session.closing
+                        and session.free
+                        and session.prepaid_requests == 0
+                    ):
+                        return await self._stop_session_for_shared_free_quota(session, commission_id)
+            elif not session.free and bool(getattr(session, "fallback_free", False)):
+                deny_fallback = await self._check_shared_free_quota_blocked(commission_id)
+            return None
+
         standing = await standing_over()
         if standing is None:
-            return None
+            stop_verdict = await _recheck_free_quota_after_wait()
+            if stop_verdict is not None:
+                return stop_verdict
+            return _with_fallback_policy(None)
         if standing.root not in self._refused_more:
             async with self._usage_asks.setdefault(standing.root, asyncio.Lock()):
                 # Looked at again: another task agent of the commission
                 # may have asked meanwhile, and been answered.
                 standing = await standing_over()
                 if standing is None:
-                    return None
+                    stop_verdict = await _recheck_free_quota_after_wait()
+                    if stop_verdict is not None:
+                        return stop_verdict
+                    return _with_fallback_policy(None)
                 if standing.root not in self._refused_more:
                     # As much again, if the user allows it, from what had
                     # been used when they said so: begun the moment the
@@ -1223,14 +1538,14 @@ class BillingUsageMixin:
                         # What the ledger did not take before is tried
                         # once more (the user may have taken a while).
                         await self._write_owed_usage()
-                        return None
+                        stop_verdict = await _recheck_free_quota_after_wait()
+                        if stop_verdict is not None:
+                            return stop_verdict
+                        return _with_fallback_policy(None)
                     self._refused_more.add(standing.root)
         if self._sessions.get(commission_id) is not session or session.closing:
             # Stopped while the user was asked.
             return {"stop": True}
-        # The request this is asked before is the first of those it has left.
-        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
-        self._winding_up[commission_id] = session.wind_up_left
         try:
             await self._ledger.append_event(
                 commission_id, "usage_refused", {"used": standing.used, "requests_left": TASK_AGENT_USAGE_WIND_UP_REQUESTS}
@@ -1240,7 +1555,15 @@ class BillingUsageMixin:
             # left, and be stopped without ever having been told to hand
             # over what it has.
             logger.warning("noting that more usage was refused failed", exc_info=True)
-        return {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)}
+        stop_verdict = await _recheck_free_quota_after_wait()
+        if stop_verdict is not None:
+            return stop_verdict
+        # The request this is asked before is the first of those it has left.
+        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
+        self._winding_up[commission_id] = session.wind_up_left
+        return _with_fallback_policy(
+            {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)}
+        )
 
     async def _wind_up_step(self, session: _Session) -> dict[str, Any] | None:
         """Let a task agent that is handing over what it has make one more request, or end its commission.

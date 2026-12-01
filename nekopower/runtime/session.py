@@ -203,6 +203,9 @@ MAX_EMPTY_COMPLETION_NUDGES = 2
 MAX_INVALID_TOOL_NUDGES = 2
 MAX_TOTAL_RECOVERY_NUDGES = 4
 _INPUT_POLL_SECONDS = 0.1
+_SUMMARY_REQUIRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_nekopower_summary_required", default=False
+)
 _REPLY_LANGUAGE_RE = re.compile(
     r"questions with their options, in ([^,.\n]+), whatever language",
 )
@@ -616,6 +619,14 @@ class SessionHarness(AgentHarness):
         return False
 
 
+class _SummaryQuotaStopped(BaseException):
+    """Raised inside ``_summarize`` when shared free daily quota stops the session or fallback."""
+
+
+class _SummaryQuotaSkipped(BaseException):
+    """Raised inside ``_summarize`` when shared free quota denies summary but preserves a prepaid main request."""
+
+
 class TaskAgentSession(SessionInbox):
     """A running task agent. Create one with ``TaskAgentSession.open``."""
 
@@ -642,6 +653,8 @@ class TaskAgentSession(SessionInbox):
             self._model.prepare_fallback = self._prepare_model_fallback
             self._model.allow_fallback = self._allow_model_fallback
         self._summarize_with_fallback = False
+        self._fallback_quota_blocked: bool = False
+        self._summary_usage_emitted: int = 0
         self._persisted_managed_context = False
         self._managed_context_recorded = False
         self._managed_context_flushed = False
@@ -1376,6 +1389,20 @@ class TaskAgentSession(SessionInbox):
             )
         )
 
+    def _has_free_model_slot(self, *, fallback_only: bool = False) -> bool:
+        """Return whether the targeted model slot(s) use the built-in free-access credential."""
+        primary = self.spec.model
+        fallback = primary.fallback_model
+        fallback_free = fallback is not None and str(fallback.api_key or "").strip() == "free-access"
+        if fallback_only:
+            return fallback_free
+        return str(primary.api_key or "").strip() == "free-access" or fallback_free
+
+    async def _fits_hard_window(self, reserve_tokens: int = 0) -> bool:
+        """Return whether the current conversation fits inside the model's hard input window."""
+        hard_input_limit = max(0, self._window - self._max_output)
+        return (await self._size()) + reserve_tokens <= hard_input_limit
+
     async def _prepare_model_fallback(
         self,
         fallback: protocol.ModelConfig,
@@ -1397,15 +1424,22 @@ class TaskAgentSession(SessionInbox):
 
         del reason, status_code
         if not self._allow_model_fallback(fallback):
+            if getattr(self, "_fallback_quota_blocked", False):
+                abort_reason = (
+                    f"fallback model {fallback.model} blocked: "
+                    "free agent daily quota exceeded"
+                )
+            else:
+                abort_reason = (
+                    f"fallback model {fallback.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                )
             return FallbackPreparation(
                 messages=(),
                 system=self._system,
                 tools=self._wire_tools,
                 max_tokens=None,
-                abort_reason=(
-                    f"fallback model {fallback.model} blocked: "
-                    "session holds managed content authorized only for the primary model recipient"
-                ),
+                abort_reason=abort_reason,
             )
         from nekopower.runtime.model import is_same_model_target
 
@@ -1420,6 +1454,8 @@ class TaskAgentSession(SessionInbox):
         # On a managed host switching to a different model recipient, never
         # mutate the session with fallback pre-compaction (which writes a
         # summary / reread notice that transitions the session to managed).
+        summary_usage_before_fb = self._summary_usage_emitted
+        fallback_quota_aborted = False
         if (
             fallback.context_window < max(self._window, primary.context_window)
             and sent > precompact_limit
@@ -1453,10 +1489,43 @@ class TaskAgentSession(SessionInbox):
                         await self._after_compaction()
                     sent = await self._size()
                 compacted = self._compactions > compactions_before
+            except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
+                fallback_quota_aborted = True
+                compacted = self._compactions > compactions_before
             finally:
                 self._summarize_with_fallback = False
                 self._window, self._max_output, self.context.policy = saved
                 self.context.invalidate()
+        if fallback_quota_aborted:
+            return FallbackPreparation(
+                messages=(),
+                system=self._system,
+                tools=self._wire_tools,
+                max_tokens=None,
+                estimated_tokens=sent,
+                compacted=compacted,
+                abort_reason=(
+                    f"fallback model {fallback.model} blocked: "
+                    "free agent daily quota exceeded"
+                ),
+            )
+        if self._summary_usage_emitted > summary_usage_before_fb and self._has_free_model_slot(fallback_only=True):
+            signal = self.harness.current_signal
+            if signal is None or not signal.is_cancelled():
+                stopped = await self._budget_spent(signal, quota_only=True)
+                if stopped or not self._allow_model_fallback(fallback):
+                    return FallbackPreparation(
+                        messages=(),
+                        system=self._system,
+                        tools=self._wire_tools,
+                        max_tokens=None,
+                        estimated_tokens=sent,
+                        compacted=compacted,
+                        abort_reason=(
+                            f"fallback model {fallback.model} blocked: "
+                            "free agent daily quota exceeded"
+                        ),
+                    )
 
         fb_allowance = output_allowance(fallback.context_window, fallback.max_output_tokens)
         room = fallback.context_window - sent - 256
@@ -1971,6 +2040,7 @@ class TaskAgentSession(SessionInbox):
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import TASK_AGENT_UNSURE_REFUSAL_TOKENS
 
+        summary_usage_checked = self._summary_usage_emitted
         if signal is None or not signal.is_cancelled():
             if await self._budget_spent(signal):
                 # The host has ended what this session works on, for what
@@ -1998,41 +2068,87 @@ class TaskAgentSession(SessionInbox):
             self._inject_runtime_context()
             failed_before, self._last_request_failed = self._last_request_failed, False
             long = failed_before and await self._size() > TASK_AGENT_UNSURE_REFUSAL_TOKENS
-            if long:
-                # The session was opened again with a conversation whose
-                # last request failed, and it is long. Sent as it is, the
-                # request would fail the same way if that was about its
-                # length, and so would every commission after this one.
-                logger.warning("session %s: its last request failed and it is long; summed up first", self.session_id)
-                # Fitted to a window of its own length, so that the request
-                # that sums it up is shorter than what failed; and managed
-                # for the window it had from then on. Why the last request
-                # failed is not known (it may have been a timeout): nothing
-                # is concluded of the model's window from it.
-                window, max_output, policy = self._window, self._max_output, self.context.policy
-                self._assume_window(await self._size())
-                try:
-                    await self._fit(force=True)
-                finally:
-                    self._window, self._max_output, self.context.policy = window, max_output, policy
-            elif self._compaction_breaker_tripped:
-                # Auto-compaction tripped its rapid-refill circuit breaker: keep
-                # running lightweight image retention and tool pruning without
-                # burning extra summary requests, and emit a diagnostic notice once.
-                await self._fit(force=False)
-                if not self._compaction_breaker_notified:
-                    self._compaction_breaker_notified = True
-                    diagnostic = CustomMessage(
-                        custom_type="notice:compaction_breaker",
-                        content=texts.AUTO_COMPACT_CIRCUIT_BREAKER_NOTICE.replace(
-                            "<<TOP_ITEMS>>", self._top_context_consumers()
-                        ),
-                        display=False,
+            try:
+                if long:
+                    # The session was opened again with a conversation whose
+                    # last request failed, and it is long. Sent as it is, the
+                    # request would fail the same way if that was about its
+                    # length, and so would every commission after this one.
+                    logger.warning("session %s: its last request failed and it is long; summed up first", self.session_id)
+                    # Fitted to a window of its own length, so that the request
+                    # that sums it up is shorter than what failed; and managed
+                    # for the window it had from then on. Why the last request
+                    # failed is not known (it may have been a timeout): nothing
+                    # is concluded of the model's window from it.
+                    window, max_output, policy = self._window, self._max_output, self.context.policy
+                    self._assume_window(await self._size())
+                    try:
+                        await self._fit(force=True)
+                    finally:
+                        self._window, self._max_output, self.context.policy = window, max_output, policy
+                elif self._compaction_breaker_tripped:
+                    # Auto-compaction tripped its rapid-refill circuit breaker: keep
+                    # running lightweight image retention and tool pruning without
+                    # burning extra summary requests, and emit a diagnostic notice once.
+                    await self._fit(force=False)
+                    if not self._compaction_breaker_notified:
+                        self._compaction_breaker_notified = True
+                        diagnostic = CustomMessage(
+                            custom_type="notice:compaction_breaker",
+                            content=texts.AUTO_COMPACT_CIRCUIT_BREAKER_NOTICE.replace(
+                                "<<TOP_ITEMS>>", self._top_context_consumers()
+                            ),
+                            display=False,
+                        )
+                        self.harness.message_list.append(diagnostic)
+                        self._record(diagnostic)
+                else:
+                    await self._fit(force=False)
+            except _SummaryQuotaSkipped:
+                # Shared free quota denied optional summary while preserving the prepaid main
+                # request: continue if the un-compacted conversation still fits the hard window.
+                if not await self._fits_hard_window():
+                    # Summary is mandatory because the conversation exceeds the hard window:
+                    # retry with summary_required=True so the host either approves (if quota just
+                    # recovered across midnight) or stops the session with quota_run.
+                    if signal is not None and signal.is_cancelled():
+                        stopped = AssistantMessage(model=model, stop_reason="aborted", error_message="stopped")
+                        yield AssistantErrorEvent(reason="aborted", error=stopped)
+                        return
+                    try:
+                        if long:
+                            window, max_output, policy = self._window, self._max_output, self.context.policy
+                            self._assume_window(await self._size())
+                            try:
+                                await self._fit_required(force=True)
+                            finally:
+                                self._window, self._max_output, self.context.policy = window, max_output, policy
+                        else:
+                            await self._fit_required(force=False)
+                    except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
+                        stopped = AssistantMessage(
+                            model=model,
+                            stop_reason="aborted",
+                            error_message="stopped: the usage allowed for this work is spent",
+                        )
+                        yield AssistantErrorEvent(reason="aborted", error=stopped)
+                        return
+                    if signal is not None and signal.is_cancelled():
+                        stopped = AssistantMessage(model=model, stop_reason="aborted", error_message="stopped")
+                        yield AssistantErrorEvent(reason="aborted", error=stopped)
+                        return
+                else:
+                    logger.info(
+                        "session %s: skipping optional summary because shared free quota is exhausted; "
+                        "prepaid main request still fits hard context window",
+                        self.session_id,
                     )
-                    self.harness.message_list.append(diagnostic)
-                    self._record(diagnostic)
-            else:
-                await self._fit(force=False)
+            except _SummaryQuotaStopped:
+                stopped = AssistantMessage(
+                    model=model, stop_reason="aborted", error_message="stopped: the usage allowed for this work is spent"
+                )
+                yield AssistantErrorEvent(reason="aborted", error=stopped)
+                return
         retried = False
         clamped_output = False
         request_max_output: int | None = None
@@ -2057,7 +2173,13 @@ class TaskAgentSession(SessionInbox):
                     # may be longer than what the conversation was just fitted
                     # next to (more to tell, more tools): fitted again, which
                     # sums up further only if it no longer fits.
-                    await self._fit(force=False)
+                    try:
+                        await self._fit(force=False)
+                    except _SummaryQuotaSkipped:
+                        if not await self._fits_hard_window():
+                            await self._fit_required(force=False)
+                        else:
+                            break
                 if (
                     self._context_due
                     and self.harness.message_list
@@ -2072,15 +2194,61 @@ class TaskAgentSession(SessionInbox):
                 if (signal is None or not signal.is_cancelled()) and (
                     self.jobs.pending_notices or self.monitors.pending_notices
                 ):
+                    defer_monitors = False
+                    monitor_tokens = self._pending_monitor_notice_tokens() if self.monitors.pending_notices else 0
+                    job_reserve = 0
                     if self.jobs.pending_notices:
-                        reserve = await self._job_notice_room(self.context.policy.threshold - sent)
-                        if reserve:
-                            await self._fit(force=False, reserve_tokens=reserve)
-                            if self._compaction_due:
-                                continue
-                            sent = await self._size()
+                        job_reserve = await self._job_notice_room(
+                            self.context.policy.threshold - sent - monitor_tokens
+                        )
+                    total_reserve = job_reserve + (
+                        monitor_tokens
+                        if (monitor_tokens and sent + job_reserve + monitor_tokens > self.context.policy.threshold)
+                        else 0
+                    )
+                    if total_reserve:
+                        try:
+                            await self._fit(force=False, reserve_tokens=total_reserve)
+                        except _SummaryQuotaSkipped:
+                            if not await self._fits_hard_window(reserve_tokens=job_reserve):
+                                await self._fit_required(force=False, reserve_tokens=total_reserve)
+                            elif monitor_tokens and not await self._fits_hard_window(
+                                reserve_tokens=job_reserve + monitor_tokens
+                            ):
+                                defer_monitors = True
+                        if self._compaction_due:
+                            continue
+                        sent = await self._size()
+                    elif (
+                        monitor_tokens
+                        and not await self._fits_hard_window(reserve_tokens=monitor_tokens)
+                        and await self._fits_hard_window()
+                    ):
+                        try:
+                            await self._fit(force=False, reserve_tokens=monitor_tokens)
+                        except _SummaryQuotaSkipped:
+                            if not await self._fits_hard_window(reserve_tokens=monitor_tokens):
+                                defer_monitors = True
+                        if self._compaction_due:
+                            continue
+                        sent = await self._size()
                     if signal is None or not signal.is_cancelled():
-                        sent += await self._deliver_job_notices()
+                        sent += await self._deliver_job_notices(include_monitors=not defer_monitors)
+                if self._summary_usage_emitted > summary_usage_checked:
+                    summary_usage_checked = self._summary_usage_emitted
+                    if signal is None or not signal.is_cancelled():
+                        if await self._budget_spent(signal, quota_only=True):
+                            stopped = AssistantMessage(
+                                model=model,
+                                stop_reason="aborted",
+                                error_message="stopped: the usage allowed for this work is spent",
+                            )
+                            yield AssistantErrorEvent(reason="aborted", error=stopped)
+                            return
+                        if signal is not None and signal.is_cancelled():
+                            stopped = AssistantMessage(model=model, stop_reason="aborted", error_message="stopped")
+                            yield AssistantErrorEvent(reason="aborted", error=stopped)
+                            return
                 history = _provider_context(self.harness.message_list)
                 # Held back until output follows, so a request that is retried after
                 # an overflow does not announce two responses.
@@ -2169,7 +2337,7 @@ class TaskAgentSession(SessionInbox):
                     managed = (self._window, self._max_output, self.context.policy)
                     if self._assume_window(sent):
                         before = managed
-                    await self._fit(force=True)
+                    await self._fit_required(force=True)
                 except ContextOverflowError as exc:
                     fallback_info = getattr(self._model, "last_fallback_info", None)
                     if exc.from_fallback or fallback_info is not None:
@@ -2222,9 +2390,15 @@ class TaskAgentSession(SessionInbox):
                     retried = True
                     logger.warning("context overflow reported by the provider; compacting and retrying")
                     if self._compaction_breaker_tripped:
-                        await self._fit(force=True, overflow=True)
+                        await self._fit_required(force=True, overflow=True)
                     else:
-                        await self._fit(force=True)
+                        await self._fit_required(force=True)
+        except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
+            stopped = AssistantMessage(
+                model=model, stop_reason="aborted", error_message="stopped: the usage allowed for this work is spent"
+            )
+            yield AssistantErrorEvent(reason="aborted", error=stopped)
+            return
         finally:
             # However this ended without an answer to the request that was
             # sent once more (refused again, an error of another kind, a
@@ -2233,7 +2407,16 @@ class TaskAgentSession(SessionInbox):
             # the session is managed for the one it had.
             back()
 
-    async def _budget_spent(self, signal: CancellationToken | None) -> bool:
+    async def _budget_spent(
+        self,
+        signal: CancellationToken | None,
+        *,
+        quota_only: bool = False,
+        ephemeral_ask_id: str | None = None,
+        summary: bool = False,
+        summary_required: bool = False,
+        deny_summary_out: list[bool] | None = None,
+    ) -> bool:
         """Ask the host, before a model request, whether what this session works on may use more; True to stop.
 
         A host that keeps count of what its sessions use (``budget`` among
@@ -2245,10 +2428,16 @@ class TaskAgentSession(SessionInbox):
         the request (the user allowed no more, and what there is has to be
         handed over). ``stop`` ends the run without the request.
 
+        When ``quota_only`` is True, only the shared free daily quota is
+        rechecked (e.g. right after an in-turn summary emitted usage or before
+        a summary/ephemeral request), updating ``_fallback_quota_blocked`` and
+        returning ``stop`` without consuming wind-up turns or emitting usage
+        notices.
+
         A host that cannot answer does not hold the work up.
         """
         if "budget" not in self._host.capabilities:
-            if self._pending_budget_resumed:
+            if not quota_only and self._pending_budget_resumed:
                 self._pending_budget_resumed = False
                 resumed_msg = CustomMessage(
                     custom_type="notice:usage_resumed",
@@ -2258,10 +2447,21 @@ class TaskAgentSession(SessionInbox):
                 self.harness.message_list.append(resumed_msg)
                 self._record(resumed_msg)
             return False
-        if self._pending_taken_flush:
+        if not quota_only and self._pending_taken_flush:
             self._pending_taken_flush = False
             await self._recorder.flush()
-        asking = asyncio.ensure_future(self._host.call(self.session_id, "budget", {}))
+        if quota_only:
+            payload: dict[str, Any] = {"quota_only": True}
+            if ephemeral_ask_id is not None:
+                payload["ephemeral"] = True
+                payload["ask_id"] = ephemeral_ask_id
+            if summary or summary_required:
+                payload["summary"] = True
+            if summary_required:
+                payload["summary_required"] = True
+        else:
+            payload = {}
+        asking = asyncio.ensure_future(self._host.call(self.session_id, "budget", payload))
         try:
             while True:
                 done, _pending = await asyncio.wait({asking}, timeout=_INPUT_POLL_SECONDS)
@@ -2287,8 +2487,13 @@ class TaskAgentSession(SessionInbox):
             # and nothing more is said to its session. The request that
             # follows says so itself.
             return False
-        notice = verdict.get("notice")
-        stop = bool(verdict.get("stop"))
+        self._fallback_quota_blocked = bool(isinstance(verdict, dict) and verdict.get("deny_fallback"))
+        if deny_summary_out is not None and isinstance(verdict, dict) and verdict.get("deny_summary"):
+            deny_summary_out.append(True)
+        stop = bool(verdict.get("stop")) if isinstance(verdict, dict) else False
+        if quota_only:
+            return stop
+        notice = verdict.get("notice") if isinstance(verdict, dict) else None
         if isinstance(notice, str) and notice.strip():
             self._pending_budget_resumed = False
             message = CustomMessage(custom_type="notice:usage", content=notice, display=False)
@@ -2456,7 +2661,13 @@ class TaskAgentSession(SessionInbox):
             return
         tokens_before = await self._size()
         pinned = self._pinned()
-        computed = await self.context.precompute(rows, tokens_before, pinned=pinned)
+        token = _SUMMARY_REQUIRED.set(False)
+        try:
+            computed = await self.context.precompute(rows, tokens_before, pinned=pinned)
+        except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
+            return
+        finally:
+            _SUMMARY_REQUIRED.reset(token)
         if computed is None or self._closing or self._abort_requested or self._summarize_with_fallback:
             return
         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
@@ -2550,6 +2761,14 @@ class TaskAgentSession(SessionInbox):
                 "session %s: consumed idle precompact sidecar on cold return",
                 self.session_id,
             )
+
+    async def _fit_required(self, **kwargs: Any) -> None:
+        """Invoke ``_fit(**kwargs)`` while marking any summary request it issues as mandatory."""
+        token = _SUMMARY_REQUIRED.set(True)
+        try:
+            await self._fit(**kwargs)
+        finally:
+            _SUMMARY_REQUIRED.reset(token)
 
     async def _fit(
         self,
@@ -3168,6 +3387,7 @@ class TaskAgentSession(SessionInbox):
         *,
         no_tools: bool = False,
         retry_note: str | None = None,
+        summary_required: bool | None = None,
     ) -> tuple[str, Usage | None]:
         instruction = (
             f"{texts.COMPACTION_INSTRUCTION}\n\n{retry_note}"
@@ -3177,6 +3397,37 @@ class TaskAgentSession(SessionInbox):
         request = [*messages, UserMessage(content=instruction)]
         repaired = list(repair_tool_history(tuple(request)).messages)
         signal = self.harness.current_signal
+        if "budget" in self._host.capabilities and self._has_free_model_slot(
+            fallback_only=self._summarize_with_fallback
+        ):
+            deny_summary_flag: list[bool] = []
+            required_now = bool(
+                _SUMMARY_REQUIRED.get() if summary_required is None else summary_required
+            )
+            if await self._budget_spent(
+                signal,
+                quota_only=True,
+                summary=True,
+                summary_required=required_now,
+                deny_summary_out=deny_summary_flag,
+            ):
+                raise _SummaryQuotaStopped
+            if (
+                self._summarize_with_fallback
+                and self.spec.model.fallback_model is not None
+                and not self._allow_model_fallback(self.spec.model.fallback_model)
+            ):
+                raise _SummaryQuotaStopped
+            if deny_summary_flag:
+                if required_now or self._summarize_with_fallback:
+                    raise _SummaryQuotaStopped
+                raise _SummaryQuotaSkipped
+        fallback_flag: list[bool] = []
+        complete_extra: dict[str, Any] = {}
+        if self._summarize_with_fallback:
+            complete_extra["use_fallback"] = True
+        if isinstance(self._model, LLMClientProvider):
+            complete_extra["used_fallback_out"] = fallback_flag
         try:
             reply = await self._model.complete(
                 system=self._system,
@@ -3190,7 +3441,7 @@ class TaskAgentSession(SessionInbox):
                 signal=signal,
                 skip_cache_write=True,
                 strip_images=True,
-                **({"use_fallback": True} if self._summarize_with_fallback else {}),
+                **complete_extra,
             )
         except (ModelRequestError, RequestRefusedError, ContextOverflowError) as exc:
             if signal is not None and signal.is_cancelled():
@@ -3204,7 +3455,12 @@ class TaskAgentSession(SessionInbox):
                 # and overwrite the primary model's learned context window.
                 raise ModelRequestError(str(exc)) from exc
             raise
-        self._tell_summary_usage(reply.usage)
+        summary_fallback = (
+            bool(fallback_flag[-1])
+            if fallback_flag
+            else bool(self._summarize_with_fallback and self.spec.model.fallback_model is not None)
+        )
+        self._tell_summary_usage(reply.usage, fallback=summary_fallback)
         if reply.stop_reason == "toolUse":
             # It called a tool instead of writing the summary (the request
             # offers the tools, as every request of the session does).
@@ -3217,7 +3473,7 @@ class TaskAgentSession(SessionInbox):
             raise SummaryCutShort(reply.text)
         return reply.text, reply.usage
 
-    def _tell_summary_usage(self, usage: Usage | None) -> None:
+    def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
         """Tell what a request that sums the conversation up used, whether or not its summary is taken."""
         if usage is not None and (usage.input + usage.cache_read + usage.cache_write or usage.output):
             # The request that wrote the summary is one the session made:
@@ -3234,8 +3490,10 @@ class TaskAgentSession(SessionInbox):
                     total_tokens=usage.total_tokens,
                     context_window=self._window,
                     summary=True,
+                    fallback=fallback,
                 )
             )
+            self._summary_usage_emitted += 1
 
     def _inject_runtime_context(self) -> None:
         """Append full runtime context on start/compaction or compact diffs mid-run."""
@@ -3543,13 +3801,16 @@ class TaskAgentSession(SessionInbox):
         )
 
     def _allow_model_fallback(self, fallback: protocol.ModelConfig) -> bool:
-        """Fail closed before switching model recipients when managed content is present.
+        """Fail closed before switching model recipients when blocked by free quota or managed content.
 
         Host ``execution_action`` / ``managed_delivery`` grants bind content
         disclosure to the primary model recipient ``(base_url, model)``. Once
         managed content is in context, switching to a different model recipient
-        without re-authorization is refused.
+        without re-authorization is refused. Free-tier fallback slots are also
+        blocked whenever the host reports daily free agent quota exhaustion.
         """
+        if getattr(self, "_fallback_quota_blocked", False):
+            return False
         from nekopower.runtime.model import is_same_model_target
 
         if is_same_model_target(self.spec.model, fallback):
@@ -3974,7 +4235,24 @@ class TaskAgentSession(SessionInbox):
             total += full if ruling.get("allow") is True else minimal
         return total if total > available else 0
 
-    async def _deliver_job_notices(self) -> int:
+    def _pending_monitor_notice_tokens(self) -> int:
+        """Estimate tokens that pending admitted monitor notices would add on delivery."""
+        total = 0
+        for mnotice in list(self.monitors.pending_notices):
+            if (
+                not mnotice.admitted
+                or not isinstance(mnotice.handle, CustomMessage)
+                or not mnotice.origin
+            ):
+                continue
+            mon = self.monitors.get(mnotice.monitor_id)
+            if mon is not None and mon.notice_suppressed:
+                continue
+            preview = CustomMessage(custom_type="notice:monitor", content=mnotice.text, display=False)
+            total += estimate_tokens(preview)
+        return total
+
+    async def _deliver_job_notices(self, *, include_monitors: bool = True) -> int:
         # The queue carries only the wake. Record the final approved view
         # once, at the same boundary as its delivery to the model.
         added_tokens = 0
@@ -3989,14 +4267,18 @@ class TaskAgentSession(SessionInbox):
                 await locks.enter_async_context(job.output_lock)
                 if self.jobs.pending_notices.get(job_id) is notice:
                     pending.append((job, notice))
-            pending_monitors = [
-                mnotice
-                for mnotice in list(self.monitors.pending_notices)
-                if mnotice.admitted
-                and isinstance(mnotice.handle, CustomMessage)
-                and mnotice.origin
-                and not ((mon := self.monitors.get(mnotice.monitor_id)) is not None and mon.notice_suppressed)
-            ]
+            pending_monitors = (
+                [
+                    mnotice
+                    for mnotice in list(self.monitors.pending_notices)
+                    if mnotice.admitted
+                    and isinstance(mnotice.handle, CustomMessage)
+                    and mnotice.origin
+                    and not ((mon := self.monitors.get(mnotice.monitor_id)) is not None and mon.notice_suppressed)
+                ]
+                if include_monitors
+                else []
+            )
             if (not pending and not pending_monitors) or self._abort_requested or self._closing:
                 return 0
             origins = list(dict.fromkeys([*(job.origin for job, _ in pending), *(m.origin for m in pending_monitors)]))
@@ -4393,37 +4675,49 @@ class TaskAgentSession(SessionInbox):
             ephemeral_prompt = f"{question}\n\n{wrap_system_reminder(texts.EPHEMERAL_SIDE_QUESTION_REMINDER)}"
             snapshot.append(UserMessage(content=ephemeral_prompt))
             repaired = _provider_context(snapshot)
-            ephem_started_at = time.time()
-            reply = await self._model.complete(
-                system=self._system,
-                messages=repaired,
-                tools=self._wire_tools,
-                tool_choice="none" if self._wire_tools else None,
-                max_tokens=min(self._max_output, 1_024),
-                signal=token,
-                skip_cache_write=True,
-            )
-            if reply.usage is not None:
-                # Report side-question usage so ledger and request quota count it
-                # without overwriting the session's live context_tokens measurement.
-                self._emit(
-                    protocol.UsageEvent(
-                        session_id=self.session_id,
-                        input=reply.usage.input,
-                        output=reply.usage.output,
-                        cache_read=reply.usage.cache_read,
-                        cache_write=reply.usage.cache_write,
-                        cache_write_1h=reply.usage.cache_write_1h,
-                        context_tokens=0,
-                        summary=False,
-                        ephemeral=True,
-                        request_started_at=ephem_started_at,
-                    )
+            if "budget" in self._host.capabilities and self._has_free_model_slot():
+                if await self._budget_spent(token, quota_only=True, ephemeral_ask_id=ask_id):
+                    error = "stopped: free agent daily quota exceeded"
+                elif token.is_cancelled():
+                    cancelled = True
+            if error is None and not cancelled:
+                ephem_started_at = time.time()
+                ephem_fallback_flag: list[bool] = []
+                ephem_extra: dict[str, Any] = {}
+                if isinstance(self._model, LLMClientProvider):
+                    ephem_extra["used_fallback_out"] = ephem_fallback_flag
+                reply = await self._model.complete(
+                    system=self._system,
+                    messages=repaired,
+                    tools=self._wire_tools,
+                    tool_choice="none" if self._wire_tools else None,
+                    max_tokens=min(self._max_output, 1_024),
+                    signal=token,
+                    skip_cache_write=True,
+                    **ephem_extra,
                 )
-            text = reply.text.strip()
-            if text.startswith("[NEEDS_DISK]"):
-                needs_disk = True
-                text = text[len("[NEEDS_DISK]") :].strip()
+                if reply.usage is not None:
+                    # Report side-question usage so ledger and request quota count it
+                    # without overwriting the session's live context_tokens measurement.
+                    self._emit(
+                        protocol.UsageEvent(
+                            session_id=self.session_id,
+                            input=reply.usage.input,
+                            output=reply.usage.output,
+                            cache_read=reply.usage.cache_read,
+                            cache_write=reply.usage.cache_write,
+                            cache_write_1h=reply.usage.cache_write_1h,
+                            context_tokens=0,
+                            summary=False,
+                            ephemeral=True,
+                            fallback=bool(ephem_fallback_flag[-1]) if ephem_fallback_flag else False,
+                            request_started_at=ephem_started_at,
+                        )
+                    )
+                text = reply.text.strip()
+                if text.startswith("[NEEDS_DISK]"):
+                    needs_disk = True
+                    text = text[len("[NEEDS_DISK]") :].strip()
         except asyncio.CancelledError:
             cancelled = True
         except Exception as exc:  # noqa: BLE001 - reported via EphemeralAnswerEvent
@@ -4655,6 +4949,13 @@ class TaskAgentSession(SessionInbox):
                         self.session_id,
                         settling.exception(),
                     )
+        except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
+            reason = "aborted"
+            if as_it_was is not None:
+                try:
+                    await self._summary_on_record(before, due_before, as_it_was)
+                except Exception:  # noqa: BLE001 - best-effort settlement after quota stop
+                    logger.warning("session %s: settling record after quota stop failed", self.session_id, exc_info=True)
         except Exception as exc:  # noqa: BLE001 - reported through the ended event
             logger.exception("session %s: summing the conversation up failed", self.session_id)
             reason = "error"
@@ -4902,6 +5203,8 @@ class TaskAgentSession(SessionInbox):
             if not (self._abort_requested or self._closing):
                 self._run_task = None
                 raise
+            reason = "aborted"
+        except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
             reason = "aborted"
         except Exception as exc:  # noqa: BLE001 - reported through the ended event
             logger.exception("session %s: the run failed", self.session_id)

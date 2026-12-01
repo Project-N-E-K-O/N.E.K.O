@@ -677,10 +677,16 @@ async def startup():
     try:
         _quota_notify_loop = asyncio.get_running_loop()
 
-        def _notify_agent_quota_exceeded(used: int, limit: int) -> None:
+        def _notify_agent_quota_exceeded(used: int, limit: int, reason: str = "requests") -> None:
             try:
                 asyncio.run_coroutine_threadsafe(
-                    _emit_main_event("agent_quota_exceeded", None, used=used, limit=limit),
+                    _emit_main_event(
+                        "agent_quota_exceeded",
+                        None,
+                        used=used,
+                        limit=limit,
+                        reason=reason,
+                    ),
                     _quota_notify_loop,
                 )
             except Exception as e:

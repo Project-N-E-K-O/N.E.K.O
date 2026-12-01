@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 Слишком частые запросы API. Повторите попытку позже.",
         "LLM_CONNECTION_FAILED": "💥 Ошибка подключения к LLM API. Проверьте сеть и настройки API.",
         "CONNECTION_CLOSED_ABNORMAL": "💥 Соединение аварийно закрыто: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 Дневной лимит бесплатной модели NekoPower исчерпан ({{used}}/{{limit}}). Попробуйте завтра.",
+        "AGENT_QUOTA_EXCEEDED": "💥 Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
         "SESSION_START_CRITICAL": "⛔ Session не удалось запустить {{count}} раз подряд. Автоповтор остановлен. Проверьте сеть и настройки API, затем обновите страницу.",
         "SESSION_START_FAILED": "💥 Ошибка запуска Session: {{error}} (ошибка {{count}} раз)",
         "INTERNAL_UPDATE_FAILED": "💥 Ошибка внутреннего обновления: {{error}}",

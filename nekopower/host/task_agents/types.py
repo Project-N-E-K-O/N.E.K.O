@@ -164,6 +164,12 @@ RuntimeFactory = Callable[[Callable[[dict[str, Any]], None], Any], Any]
 # Counts one model request of a task agent against whatever quota applies to
 # its model. Returns False when no request is left; the commission then fails.
 UsageMeter = Callable[[str], Awaitable[bool]]
+# Records billable (non-cached input, output) tokens of one free-tier model
+# response against the daily quota. Returns False once today's quota is reached.
+TokenUsageMeter = Callable[[str, int, int], Awaitable[bool]]
+# Checks whether today's shared free quota still has headroom before the next
+# upstream turn without consuming a request unit. Returns False once exhausted.
+QuotaCheck = Callable[[str], Awaitable[bool]]
 
 
 def _search_queries(arguments: dict[str, Any]) -> tuple[str, ...]:

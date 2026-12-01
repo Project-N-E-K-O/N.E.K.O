@@ -81,6 +81,8 @@ from .types import (
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
+    QuotaCheck,
     LessonSink,
     ForkRefused,
     LedgerLessonSink,
@@ -158,6 +160,8 @@ class TaskAgentManager(
         max_concurrent: int | None = None,
         lessons: LessonSink | None = None,
         meter: UsageMeter | None = None,
+        token_meter: TokenUsageMeter | None = None,
+        quota_check: QuotaCheck | None = None,
         leases: Any = None,
         model_capabilities: Any = None,
         space: Any = None,
@@ -168,6 +172,8 @@ class TaskAgentManager(
         model_slots: Any = None,
     ) -> None:
         self._meter = meter
+        self._token_meter = token_meter
+        self._quota_check = quota_check
         # ``nekopower.host.conversation.RecentConversation``, or None: then a
         # commission that opens a new session is handed no excerpt of what
         # was said in the main dialogue just before it.
@@ -365,6 +371,11 @@ class TaskAgentManager(
         # up an idle one): what the runtime says of such a session goes to
         # whoever opened it, here, and to no commission.
         self._service: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        # Free-key classification for active service sessions:
+        # session_id -> (free_primary, free_fallback, usage_key).
+        self._service_free: dict[str, tuple[bool, bool, str]] = {}
+        # Prepaid summary request allowance paid by _charge() for active free service sessions.
+        self._service_prepaid: dict[str, int] = {}
         # Idle sessions that are to be summed up, each with the timer that
         # says when; those being summed up right now, each with its task.
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
@@ -388,6 +399,8 @@ class TaskAgentManager(
         self._last_cache_request_at: dict[str, tuple[float, float, str]] = {}
         # Pending ask_ephemeral side-question futures keyed by ask_id.
         self._ephemeral_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # Free-primary ephemeral ask_ids already metered by ask_ephemeral().
+        self._prepaid_ephemeral_asks: set[str] = set()
         # Idle timers unloading long-unanswered waiting_user runtime sessions.
         self._wait_unload_timers: dict[str, asyncio.TimerHandle] = {}
         # Subagents currently winding up under interrupt_agent(graceful=True):
@@ -3748,6 +3761,18 @@ class TaskAgentManager(
         service = self._service.get(spoken_of)
         if service is not None:
             # Of a session the host has open by itself: no commission's.
+            # Record service usage right on the event pump so ``_caught_up()``
+            # waits for token metering before any subsequent ``_cb_budget`` probe.
+            if kind == "usage":
+                svc_meta = getattr(self, "_service_free", {}).get(spoken_of)
+                if svc_meta is not None:
+                    svc_free, svc_fb_free, svc_usage_key = svc_meta
+                    is_fb = bool(event.get("fallback"))
+                    uses_free = svc_fb_free if is_fb else svc_free
+                    await self._record_service_usage(
+                        spoken_of, event, free=uses_free, usage_key=svc_usage_key
+                    )
+                    return
             service.put_nowait(event)
             return
         # A runtime speaks of sessions; what it says is about the commission
@@ -6461,19 +6486,53 @@ class TaskAgentManager(
             raise HostShuttingDown("the host is shutting down")
         if self._sessions.get(commission_id) is not session or session.closing:
             raise LookupError("commission has no active session")
+        prepaid_ephemeral = False
         if session.free and self._meter is not None:
+            if (
+                getattr(self, "_token_meter", None) is not None
+                or getattr(self, "_quota_check", None) is not None
+                or bool(getattr(self, "_quota_out", False))
+            ):
+                await self._caught_up()
+                if self._closed:
+                    from nekopower.host.service import HostShuttingDown
+
+                    raise HostShuttingDown("the host is shutting down")
+                if self._sessions.get(commission_id) is not session or session.closing:
+                    raise LookupError("commission has no active session")
             if self._quota_out:
-                raise RuntimeError("daily free quota exhausted")
+                now = self._ledger._clock()
+                asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+                if now < asked_again_at:
+                    raise RuntimeError("daily free quota exhausted")
+                if getattr(self, "_quota_check", None) is not None:
+                    if await self._check_shared_free_quota_blocked(commission_id):
+                        raise RuntimeError("daily free quota exhausted")
+                    if self._closed:
+                        from nekopower.host.service import HostShuttingDown
+
+                        raise HostShuttingDown("the host is shutting down")
+                    if self._sessions.get(commission_id) is not session or session.closing:
+                        raise LookupError("commission has no active session")
+            req_checked_at = self._ledger._clock()
+            deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
+            metered_ok = False
             try:
-                allowed = await self._meter(commission_id)
+                allowed = bool(await self._meter(commission_id))
+                metered_ok = True
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a meter that cannot count does not block
                 logger.warning("counting an ephemeral side-question request failed", exc_info=True)
                 allowed = True
-            self._note_quota(bool(allowed))
-            if not allowed:
-                raise RuntimeError("daily free quota exhausted")
+            if metered_ok:
+                if allowed:
+                    if int(getattr(self, "_quota_deny_epoch", 0)) == deny_epoch:
+                        self._note_quota(True)
+                    prepaid_ephemeral = True
+                else:
+                    self._note_quota(False, asked_again=bool(self._quota_out), now=req_checked_at)
+                    raise RuntimeError("daily free quota exhausted")
         if self._closed:
             from nekopower.host.service import HostShuttingDown
 
@@ -6483,6 +6542,8 @@ class TaskAgentManager(
         ask_id = uuid.uuid4().hex
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._ephemeral_waiters[ask_id] = fut
+        if prepaid_ephemeral:
+            self._prepaid_ephemeral_asks.add(ask_id)
         try:
             await runtime.ask_ephemeral(session.session_id, ask_id, question)
             event = await asyncio.wait_for(fut, timeout=max(0.5, float(timeout)))
@@ -6517,6 +6578,7 @@ class TaskAgentManager(
                 pass
             raise
         finally:
+            self._prepaid_ephemeral_asks.discard(ask_id)
             self._ephemeral_waiters.pop(ask_id, None)
 
     async def context_breakdown(self, session_id: str) -> dict[str, Any] | None:

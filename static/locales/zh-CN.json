@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 API请求频率过高，请稍后再试。",
         "LLM_CONNECTION_FAILED": "💥 LLM API 连接失败。请检查网络连接和API配置。",
         "CONNECTION_CLOSED_ABNORMAL": "💥 连接异常关闭: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 免费喵能力模型今日试用次数已达上限 ({{used}}/{{limit}})，请明日再试。",
+        "AGENT_QUOTA_EXCEEDED": "💥 喵能力模型今日免费额度已用完，请明日再试。",
         "SESSION_START_CRITICAL": "⛔ Session启动连续失败{{count}}次，已停止自动重试。请检查网络连接和API配置，然后刷新页面重试。",
         "SESSION_START_FAILED": "💥 Session启动失败: {{error}} (失败{{count}}次)",
         "INTERNAL_UPDATE_FAILED": "💥 内部更新切换失败: {{error}}",

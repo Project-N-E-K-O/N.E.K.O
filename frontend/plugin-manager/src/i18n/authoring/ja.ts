@@ -380,6 +380,16 @@ const messages: AuthoringMessages = {
   submissionRevisionFailed: '新しい版を送信できませんでした。',
   submissionRevisionStale: 'Market 上で投稿が変わったため再読み込みしました。確認してからもう一度送信してください。',
   submissionWorkspaceLoadFailed: 'Market のレビュー意見を読み込めませんでした。',
+  familiarAuthored: '使い魔が作成',
+  familiarAuthoredTitle: '使い魔プロジェクト「{project}」を開く',
+  familiarProject: '使い魔プロジェクト',
+  inDevelopment: '開発中',
+  inDevelopmentHint: 'オンの間、チャットで頼んだ作業がこのプラグインを自動で選ぶことはなく、メイン対話もそのツールを登録せず、ソースを変更しても自動で再読み込みしません。使い魔からは呼び出せます。',
+  inDevelopmentReloaded: '切り替えて、プラグインを再読み込みしました。',
+  inDevelopmentReloadFailed: '切り替えましたが、プラグインを再読み込みできず、停止しています。',
+  bindingInvalid: '紐付け無効',
+  bindingInvalidHint: 'プロジェクトフォルダーが使い魔プロジェクト「{project}」の紐付け条件を満たすことを確認できません。使い魔プロジェクトのフォルダーそのもの、またはその直下である必要があります。ワークベンチが自動で変更・削除することはありません。',
+  invalidFamiliarProject: '使い魔プロジェクトの名前またはフォルダーが使えません。',
 }
 
 export default messages
