@@ -15,7 +15,6 @@
     <script src="/static/js/theater_transport.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/theater_market.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/theater_selector.js?v={{ static_asset_version }}" defer></script>
-    {% if appearance_sdk is defined %}<script src="/static/js/appearance-sdk.js?v={{ static_asset_version }}" defer></script>{% endif %}
 </head>
 <body>
     {% set market_entry = 'market' in request.query_params %}

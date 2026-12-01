@@ -3035,3 +3035,42 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 [data-theme="dark"] #loading-overlay > div:not([id]) {
   color: #e0e0e0;
 }
+
+/* Private appearance values are written by the host on Pet and chat pages. */
+:root[data-neko-appearance~="accent"] {
+  --neko-popup-active: var(--neko-appearance-accent);
+}
+
+:root[data-neko-appearance~="text"] {
+  --neko-popup-text: var(--neko-appearance-text);
+}
+
+:root[data-neko-appearance~="text"] :is(.message-bubble-user, .message-bubble-assistant) {
+  color: var(--neko-appearance-text);
+}
+
+:root[data-neko-appearance~="surface"] {
+  --neko-popup-bg: color-mix(in srgb, var(--neko-appearance-surface) var(--neko-appearance-panel_opacity, 100%), transparent);
+}
+
+:root[data-neko-appearance~="surface"] :is(.chat-window, .compact-chat-surface-frame) {
+  background-color: var(--neko-popup-bg);
+}
+
+:root[data-neko-appearance~="assistant_bubble"] .message-bubble-assistant {
+  background: color-mix(in srgb, var(--neko-appearance-assistant_bubble) var(--neko-appearance-bubble_opacity, 100%), transparent);
+}
+
+:root[data-neko-appearance~="user_bubble"] .message-bubble-user {
+  background: color-mix(in srgb, var(--neko-appearance-user_bubble) var(--neko-appearance-bubble_opacity, 100%), transparent);
+}
+
+:root:is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) :is(.chat-window, .compact-chat-surface-frame) {
+  background-image: linear-gradient(var(--neko-appearance-tint, transparent), var(--neko-appearance-tint, transparent)), var(--neko-appearance-background_image_id, none);
+  background-position: center;
+  background-size: cover;
+}
+
+:root[data-neko-appearance~="blur_px"] :is(.chat-window, .compact-chat-surface-frame) {
+  backdrop-filter: blur(var(--neko-appearance-blur_px));
+}

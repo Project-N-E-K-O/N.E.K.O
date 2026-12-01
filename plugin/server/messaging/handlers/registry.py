@@ -4,6 +4,7 @@ from plugin.server.messaging.handlers.typing import RequestHandler
 
 
 def build_request_handlers() -> dict[str, RequestHandler]:
+    from plugin.server.messaging.handlers.appearance import handle_private_appearance
     from plugin.server.messaging.handlers.plugin_to_plugin import handle_plugin_to_plugin
     from plugin.server.messaging.handlers.plugin_query import handle_plugin_query
     from plugin.server.messaging.handlers.plugin_config import (
@@ -53,6 +54,7 @@ def build_request_handlers() -> dict[str, RequestHandler]:
     )
 
     handlers: dict[str, RequestHandler] = {
+        "PRIVATE_APPEARANCE_PUBLISH": handle_private_appearance,
         "PLUGIN_TO_PLUGIN": handle_plugin_to_plugin,
         "PLUGIN_QUERY": handle_plugin_query,
         "PLUGIN_CONFIG_GET": handle_plugin_config_get,

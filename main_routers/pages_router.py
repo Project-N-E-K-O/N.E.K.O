@@ -35,6 +35,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from config.appearance import approved_theme_package_sha256
+
 from .local_access import is_direct_loopback_request
 from .shared_state import get_templates
 from .visit_router.local_guard import require_visit_enabled
@@ -94,8 +96,8 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/index.css",
     _PROJECT_ROOT / "static/css/window_controls.css",
     _PROJECT_ROOT / "static/js/window_controls.js",
-    # 显式登记 Appearance SDK 脚本，让模板资源版本随其内容变化。
-    _PROJECT_ROOT / "static/js/appearance-sdk.js",
+    _PROJECT_ROOT / "static/js/host-appearance.js",
+    _PROJECT_ROOT / "static/css/dark-mode.css",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day1-home-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day2-screen-voice-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day3-interaction-guide.js",
@@ -230,7 +232,13 @@ def _static_assets_ctx() -> dict:
         cached_version = f"{APP_VERSION}-{latest_mtime or 0}"
         _static_asset_version_cache = (now, cached_version)
 
-    return {"static_asset_version": cached_version, "appearance_sdk": True}
+    return {"static_asset_version": cached_version}
+
+
+def _appearance_ctx(request: Request) -> dict[str, bool]:
+    return {
+        "private_appearance": approved_theme_package_sha256() is not None and is_direct_loopback_request(request),
+    }
 
 
 def _latest_asset_mtime(paths) -> int:
@@ -276,6 +284,7 @@ async def get_default_index(request: Request):
         "request": request,
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
+        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -502,6 +511,7 @@ async def get_chat_page(request: Request):
         "initial_chat_host_kind": "compact",
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
+        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -537,6 +547,7 @@ async def get_chat_full_page(request: Request):
         "initial_chat_host_kind": "full",
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
+        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -561,6 +572,7 @@ async def get_web_chat_compact_page(request: Request):
         "initial_chat_surface_mode": "compact",
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
+        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })
 
@@ -649,5 +661,6 @@ async def get_index(request: Request, lanlan_name: str):
         "request": request,
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
+        **_appearance_ctx(request),
         **_react_chat_assets_ctx(),
     })

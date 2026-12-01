@@ -413,7 +413,7 @@ from main_routers.plugin_card_router import router as plugin_card_router  # noqa
 from main_routers.plugin_media_router import router as plugin_media_router  # noqa
 from main_routers.agent_media_router import router as agent_media_router  # noqa
 from main_routers.system_router import router as system_router  # noqa
-from .appearance_router import router as appearance_router  # noqa
+from .appearance_runtime import router as appearance_router  # noqa
 from main_routers.tool_router import router as tool_router  # noqa
 from main_routers.vrm_router import router as vrm_router  # noqa
 from main_routers.vmc_router import router as vmc_router  # noqa
