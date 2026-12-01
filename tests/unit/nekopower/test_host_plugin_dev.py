@@ -82,7 +82,7 @@ class FakeWorkbench:
         record = self.add(plugin_id, Path(parent_dir) / plugin_id)
         self._bind(record, familiar.get("familiar_project"), familiar.get("familiar_workdir"))
         record["in_development"] = bool(familiar.get("in_development"))
-        return {"project_id": record["project_id"], "target_dir": record["source_dir"]}
+        return {"project_id": record["project_id"], "project_dir": record["source_dir"]}
 
     async def set_familiar_project(self, project_id: str, project: str | None, workdir: str | None = None) -> dict[str, Any]:
         self.calls.append(("bind", project_id, str(project), str(workdir)))
@@ -956,28 +956,50 @@ async def test_many_permissions_are_cut_with_how_many_more_and_a_read_that_fails
 
 
 async def test_the_workbench_reads_a_plugin_s_undecided_permissions_from_the_pending_list_with_their_reasons():
+    # As the plugin manager's start dialog picks them (startRequest): what is to confirm, else what
+    # an update asks for more, else the high-risk items the scan found for one that declares nothing.
+    pending: dict[str, Any] = {
+        "to_confirm": [{"plugin_id": "weather_now", "items": ["system.network:connect", "system.fs:write", "gone", "decided"]}],
+        "upgraded": [{"plugin_id": "weather_now", "items": ["system.fs:read"]}, {"plugin_id": "other", "items": ["x"]}],
+        "inferred": [
+            {"plugin_id": "weather_now", "permission": "system.fs:write"},
+            {"plugin_id": "weather_now", "permission": "system.clipboard:read"},
+        ],
+        "inferred_high": [{"plugin_id": "weather_now", "items": ["system.fs:write"]}],
+        "first_use": [],
+    }
+    rows = [
+        {"permission": "system.network:connect", "tier": "medium", "state": "undecided",
+         "declared": {"level": "ask", "reason": "fetch the weather"}},
+        {"permission": "system.fs:write", "tier": "high", "state": "undecided", "declared": None},
+        {"permission": "system.fs:read", "tier": "low", "state": "undecided", "declared": {"level": "ask", "reason": "r"}},
+        {"permission": "system.clipboard:read", "tier": "medium", "state": "undecided", "declared": None},
+        {"permission": "decided", "tier": "high", "state": "allow", "declared": None},
+    ]
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/plugin-permissions/pending":
-            return httpx.Response(200, json={
-                "to_confirm": [{"plugin_id": "weather_now", "items": ["system.network:connect"]}],
-                "upgraded": [{"plugin_id": "other", "items": ["x"]}],
-                "inferred": [{"plugin_id": "weather_now", "permission": "system.fs:write"}],
-                "first_use": [],
-            })
+            return httpx.Response(200, json=pending)
         assert request.url.path == "/plugin-permissions/plugins/weather_now/panel"
-        return httpx.Response(200, json={"rows": [
-            {"permission": "system.network:connect", "declared": {"level": "ask", "reason": "fetch the weather"}},
-            {"permission": "system.fs:write", "declared": None},
-        ]})
+        return httpx.Response(200, json={"rows": rows})
 
     def factory(**kwargs: Any) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
 
     bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
+    # What is to confirm, the most dangerous first; one the panel no longer has, or decided, is not told.
     assert await bench.undecided_permissions("weather_now") == [
-        {"id": "system.network:connect", "declared": True, "reason": "fetch the weather"},
         {"id": "system.fs:write", "declared": False, "reason": ""},
+        {"id": "system.network:connect", "declared": True, "reason": "fetch the weather"},
     ]
+    # Nothing to confirm: what the update asks for more.
+    pending["to_confirm"] = []
+    assert await bench.undecided_permissions("weather_now") == [{"id": "system.fs:read", "declared": True, "reason": "r"}]
+    # It declares nothing: the high-risk items found, not the medium or low ones the dialog does not ask about.
+    pending["upgraded"] = []
+    assert await bench.undecided_permissions("weather_now") == [{"id": "system.fs:write", "declared": False, "reason": ""}]
+    pending["inferred_high"] = []
+    assert await bench.undecided_permissions("weather_now") == []
 
 
 async def test_a_try_the_settings_or_the_user_refuse_is_not_called(setup, monkeypatch):

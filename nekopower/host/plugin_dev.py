@@ -64,10 +64,11 @@ from nekopower.host.permissions import PLUGIN_DEPENDENCIES, PLUGIN_RUN, Permissi
 
 logger = logging.getLogger(__name__)
 
-PLUGIN_DEV_DIR = "plugin_dev"
 DEPENDENCIES_PENDING = "PLUGIN_PYTHON_DEPENDENCIES_PENDING"
 # A running plugin whose reload after a switch of its development mode failed, and that did not stop.
 STOP_FAILED = "PROJECT_STOP_FAILED"
+# The risk tiers of the plugin manager's permission dialogs, in the order they list them.
+_TIER_ORDER = {"high": 0, "medium": 1, "low": 2}
 # The guides a scaffold carries (``agent_kit.py``), relative to the plugin's folder.
 KIT_GUIDES = ("AGENTS.md", ".agents/skills/neko-plugin/SKILL.md")
 # How long a call waits for the plugin server to plan or install the locked
@@ -96,12 +97,8 @@ def plugin_dev_root() -> Path:
 
     The one the plugin server uses as well (``utils.config_manager.get_plugin_dev_directory``).
     """
-    try:
-        from utils.config_manager import get_plugin_dev_directory
-    except ImportError:  # (until the workbench side, which adds it, is on the base branch)
-        from nekopower.host.paths import data_root
+    from utils.config_manager import get_plugin_dev_directory
 
-        return data_root() / PLUGIN_DEV_DIR
     return get_plugin_dev_directory()
 
 
@@ -214,37 +211,46 @@ class Workbench:
     async def undecided_permissions(self, plugin_id: str, *, timeout: float = _TIMEOUT_SECONDS) -> list[dict[str, Any]]:
         """The plugin's permissions the user has not decided, as the plugin manager's start dialog lists them.
 
-        From ``GET /plugin-permissions/pending`` (what is to confirm, asked
-        for more after an update, or inferred from the scan for one that
-        declares nothing), each with the reason its plugin.toml gives
-        (``GET /plugin-permissions/plugins/{id}/panel``). Read only:
-        nothing is decided here.
+        As that dialog (``startRequest`` of the plugin manager) picks them
+        from ``GET /plugin-permissions/pending``: the items to confirm before
+        its first start, else those an update asks for more, else, for a
+        plugin that declares nothing, the high-risk items the scan found
+        (``inferred_high``; the medium and low ones it does not ask about).
+        Of those, the ones the panel (``GET /plugin-permissions/plugins/{id}/panel``)
+        still has and are still undecided, the most dangerous first, each
+        with the reason its plugin.toml gives. Read only: nothing is decided here.
         """
         pending = await self._request("GET", "/plugin-permissions/pending", timeout=timeout)
         wanted: list[str] = []
         if isinstance(pending, dict):
-            for group in ("to_confirm", "upgraded"):
-                for item in pending.get(group) or []:
-                    if isinstance(item, dict) and item.get("plugin_id") == plugin_id:
-                        wanted.extend(str(one) for one in item.get("items") or [])
-            for item in pending.get("inferred") or []:
-                if isinstance(item, dict) and item.get("plugin_id") == plugin_id and item.get("permission"):
-                    wanted.append(str(item["permission"]))
+            for group in ("to_confirm", "upgraded", "inferred_high"):
+                wanted = [
+                    str(one)
+                    for item in pending.get(group) or []
+                    if isinstance(item, dict) and item.get("plugin_id") == plugin_id
+                    for one in item.get("items") or []
+                ]
+                if wanted:
+                    break
         wanted = list(dict.fromkeys(wanted))
         if not wanted:
             return []
         panel = await self._request("GET", f"/plugin-permissions/plugins/{plugin_id}/panel", timeout=timeout)
-        rows = {
-            str(row.get("permission")): row
-            for row in (panel.get("rows") if isinstance(panel, dict) else None) or []
-            if isinstance(row, dict)
-        }
+        named = set(wanted)
         listed = []
-        for permission in wanted:
-            declared = (rows.get(permission) or {}).get("declared")
+        # In the panel's order, as the dialog lists its rows (one it no longer has is not told).
+        for row in (panel.get("rows") if isinstance(panel, dict) else None) or []:
+            if not isinstance(row, dict) or str(row.get("permission")) not in named or row.get("state") != "undecided":
+                continue
+            permission = str(row.get("permission"))
+            named.discard(permission)
+            declared = row.get("declared")
             reason = declared.get("reason") if isinstance(declared, dict) else None
-            listed.append({"id": permission, "declared": isinstance(declared, dict), "reason": str(reason or "")})
-        return listed
+            listed.append(
+                {"id": permission, "declared": isinstance(declared, dict), "reason": str(reason or ""), "tier": row.get("tier")}
+            )
+        listed.sort(key=lambda item: _TIER_ORDER.get(item["tier"], len(_TIER_ORDER)))
+        return [{key: item[key] for key in ("id", "declared", "reason")} for item in listed]
 
     async def stop(self, plugin_id: str) -> Any:
         return await self._request("POST", f"/plugin/{plugin_id}/stop")
@@ -563,7 +569,7 @@ class PluginDesk:
             familiar_workdir=str(folder),
             in_development=True,
         )
-        target = str(created.get("target_dir") or folder / plugin_id)
+        target = str(created.get("project_dir") or folder / plugin_id)
         guides = ", ".join(str(Path(target) / item) for item in KIT_GUIDES)
         made = (
             f"Made the plugin {plugin_id} in {target}, bound to this project, development mode on (the task brain "
