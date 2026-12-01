@@ -1305,7 +1305,8 @@
             if (this.isHomeChatExternalized()) {
                 const sceneId = scene && scene.id || 'day2_galgame_entry';
                 this.setExternalizedChatCursorEffect('galgame', 'move');
-                if (!(await this.waitForExternalizedChatCursorMove(sceneId, 1800)) || this.isStopping()) return false;
+                await this.waitForExternalizedChatCursorMove(sceneId, 1800);
+                if (this.isStopping()) return false;
                 this.setExternalizedChatCursorEffect('galgame', 'click', {
                     durationMs: 0,
                     effectDurationMs: DEFAULT_CURSOR_CLICK_VISIBLE_MS

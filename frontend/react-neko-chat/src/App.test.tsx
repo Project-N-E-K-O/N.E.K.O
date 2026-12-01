@@ -2840,7 +2840,7 @@ describe('App', () => {
     }
   });
 
-  it.each(['layout arrives', 'layout times out', 'legacy host'])('handles a desktop tool row at the window edge when %s', (scenario) => {
+  it.each(['layout arrives', 'layout times out', 'legacy host', 'surface minimizes'])('handles a desktop tool row at the window edge when %s', (scenario) => {
     vi.useFakeTimers();
     const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
     const originalLayout = desktopWindow.__nekoDesktopCompactLayout;
@@ -2854,7 +2854,7 @@ describe('App', () => {
         workArea: { y: 0, height: 750 },
       };
       desktopWindow.__nekoDesktopCompactLayout = layout;
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
       const shell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
       const row = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
       mockCompactStackRect(shell, 20, 84, 420, 58);
@@ -2867,6 +2867,19 @@ describe('App', () => {
         return;
       }
       expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+      if (scenario === 'surface minimizes') {
+        act(() => vi.advanceTimersByTime(150));
+        rerender(<App chatSurfaceMode="minimized" />);
+        act(() => vi.advanceTimersByTime(500));
+        rerender(<App chatSurfaceMode="compact" compactChatState="input" />);
+        const newShell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
+        const newRow = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+        mockCompactStackRect(newShell, 20, 84, 420, 58);
+        mockCompactStackRect(newRow, 20, 147, 420, 43);
+        fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+        expect(newRow).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        return;
+      }
       if (scenario === 'layout times out') {
         const onGeometryChange = vi.fn();
         window.addEventListener('neko:compact-below-stack-layout-change', onGeometryChange, { once: true });
@@ -2911,6 +2924,13 @@ describe('App', () => {
       expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
       expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('128px');
       expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('114px');
+
+      const invalidLayout = { ...layout, surface: { ...layout.surface, top: NaN, left: Infinity, width: -2 } };
+      desktopWindow.__nekoDesktopCompactLayout = invalidLayout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: invalidLayout }));
+      expect(layer.style.getPropertyValue('--compact-choice-surface-left')).toBe('10px');
+      expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe('110px');
+      expect(layer.style.getPropertyValue('--compact-choice-surface-width')).toBe('430px');
     } finally {
       desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
     }
@@ -6518,18 +6538,6 @@ describe('App', () => {
     }
   });
 
-  it('keeps viewport-fit hidden compact tool wheel slots on the reversed arc', () => {
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden-backward"\][\s\S]*?\{\s*transform:[^}]*-230deg/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden-forward"\][\s\S]*?\{\s*transform:[^}]*-50deg/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden"[\s\S]*?transition: none;/s,
-    );
-  });
-
   it('uses the bundled Yozai font for conversation content while controls keep the UI font', () => {
     expect(compactChatStyles).toMatch(
       /@font-face\s*\{[\s\S]*?font-family:\s*"Neko Chat Hand";[\s\S]*?url\("\/static\/react\/neko-chat\/assets\/Yozai-Medium\.ttf"\)/,
@@ -6708,18 +6716,6 @@ describe('App', () => {
     );
     expect(compactChatStyles).toMatch(
       /\[data-theme="dark"\] \.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?caret-color: #74d7ff;[\s\S]*?text-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.42\);/,
-    );
-  });
-
-  it('uses the same visual slot stacking hierarchy for both compact tool wheel layouts', () => {
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="-2"\],[\s\S]*?data-compact-tool-wheel-slot="2"\]\s*\{\s*z-index:\s*1;/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="-1"\],[\s\S]*?data-compact-tool-wheel-slot="1"\]\s*\{\s*z-index:\s*2;/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="0"\]\s*\{\s*z-index:\s*3;/s,
     );
   });
 

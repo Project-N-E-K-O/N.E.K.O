@@ -1149,18 +1149,6 @@
                 I.applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '');
                 return true;
             }
-            case 'yui_guide_rotate_compact_tool_wheel': {
-                if (!I.isStandaloneChatPage()) return true;
-                I.ensureYuiGuideExternalChatExpanded();
-                I.applyYuiGuideCompactToolWheelRotate(message);
-                return true;
-            }
-            case 'yui_guide_set_compact_tool_wheel_index': {
-                if (!I.isStandaloneChatPage()) return true;
-                I.ensureYuiGuideExternalChatExpanded();
-                I.applyYuiGuideCompactToolWheelIndex(message);
-                return true;
-            }
             case 'yui_guide_drag_chat_cursor': {
                 if (!I.isStandaloneChatPage()) return true;
                 I.ensureYuiGuideExternalChatExpanded();

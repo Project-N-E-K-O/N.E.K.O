@@ -2301,7 +2301,10 @@ function CompactChatApp({
   }, [composerDisabled, effectiveCompactChatState, isCompactSurface]);
 
   useLayoutEffect(() => {
-    if (!isCompactSurface) return;
+    if (!isCompactSurface) {
+      compactToolRowLayoutDeadlineRef.current = null;
+      return;
+    }
 
     const appShellNode = appShellRef.current;
     const shellNode = compactInputShellRef.current;
@@ -2329,7 +2332,8 @@ function CompactChatApp({
       const windowY = Number(windowBounds?.y);
       const workAreaY = Number(workArea?.y);
       const workAreaHeight = Number(workArea?.height);
-      const desktopViewport = Number.isFinite(windowY) && Number.isFinite(workAreaY) && workAreaHeight > 0;
+      const desktopViewport = Number.isFinite(windowY) && Number.isFinite(workAreaY)
+        && Number.isFinite(workAreaHeight) && workAreaHeight > 0;
       const visualViewport = window.visualViewport;
       const viewportTop = desktopViewport ? workAreaY - windowY : visualViewport?.offsetTop ?? 0;
       const viewportBottom = viewportTop + (desktopViewport
@@ -2348,7 +2352,7 @@ function CompactChatApp({
       // The shell's rect already contains the last web translation. Recover
       // the original anchor so measuring again never compounds the offset.
       const anchoredTop = shellRect.top - offset;
-      const height = shellRect.height || Number(surface?.height) || 0;
+      const height = shellRect.height || (surface?.height && Number.isFinite(surface.height) ? surface.height : 0);
       // Row-aware hosts can move the window from the reserve alone. Older hosts
       // need the row geometry immediately, and a missed relayout must not hide it indefinitely.
       const needsRowLayout = desktopLayout?.compactToolLayout === 'row' && (
@@ -2382,9 +2386,12 @@ function CompactChatApp({
 
       // The desktop host applies its own work-area correction and can notify
       // before the shell has received the corresponding CSS coordinates.
-      const top = desktopViewport && surface?.top !== undefined ? surface.top : anchoredTop + nextOffset;
-      const left = desktopViewport && surface?.left !== undefined ? surface.left : shellRect.left;
-      const width = desktopViewport && surface?.width !== undefined ? surface.width : shellRect.width;
+      const top = desktopViewport && typeof surface?.top === 'number' && Number.isFinite(surface.top)
+        ? surface.top : anchoredTop + nextOffset;
+      const left = desktopViewport && typeof surface?.left === 'number' && Number.isFinite(surface.left)
+        ? surface.left : shellRect.left;
+      const width = desktopViewport && typeof surface?.width === 'number' && Number.isFinite(surface.width) && surface.width > 0
+        ? surface.width : shellRect.width;
       const choiceTop = top + height + rowHeight + gap;
       const available = Math.max(0, Math.floor(viewportBottom - viewportInset - choiceTop));
       const geometry = [reserve, nextOffset, left, top, width, height, choiceTop, available, rowAwaitingLayout].join(':');

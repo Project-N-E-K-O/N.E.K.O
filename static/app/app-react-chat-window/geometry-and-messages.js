@@ -1719,8 +1719,6 @@
             onCompactMinimizeRequest: I.handleCompactMinimizeRequest,
             avatarToolMenuOpenRequest: I.state.viewProps.avatarToolMenuOpenRequest || null,
             compactToolFanOpenRequest: I.state.viewProps.compactToolFanOpenRequest || null,
-            compactToolWheelRotateRequest: I.state.viewProps.compactToolWheelRotateRequest || null,
-            compactToolWheelIndexRequest: I.state.viewProps.compactToolWheelIndexRequest || null,
             compactHistoryOpenRequest: I.state.viewProps.compactHistoryOpenRequest || null
         });
     }

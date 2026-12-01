@@ -2211,32 +2211,6 @@
         I.renderWindow();
     }
 
-    I.rotateCompactToolWheel = function rotateCompactToolWheel(direction, stepCount, options) {
-        var normalizedDirection = direction === -1 ? -1 : 1;
-        var normalizedStepCount = Number.isFinite(stepCount)
-            ? Math.max(1, Math.min(7, Math.floor(stepCount)))
-            : 1;
-        var normalizedOptions = typeof options === 'string'
-            ? { reason: options }
-            : (options || {});
-        return I.setTutorialChatRequest('compactToolWheelRotateRequest', {
-            direction: normalizedDirection,
-            stepCount: normalizedStepCount,
-            reason: typeof normalizedOptions.reason === 'string' ? normalizedOptions.reason : '',
-            forceFast: normalizedOptions.forceFast !== false
-        });
-    }
-
-    I.setCompactToolWheelIndex = function setCompactToolWheelIndex(index, reason) {
-        var normalizedIndex = Number.isFinite(index)
-            ? Math.max(0, Math.min(6, Math.floor(index)))
-            : 0;
-        return I.setTutorialChatRequest('compactToolWheelIndexRequest', {
-            index: normalizedIndex,
-            reason: typeof reason === 'string' ? reason : ''
-        });
-    }
-
     I.setCompactHistoryOpen = function setCompactHistoryOpen(open, reason) {
         return I.setTutorialChatRequest('compactHistoryOpenRequest', {
             open: open === true,

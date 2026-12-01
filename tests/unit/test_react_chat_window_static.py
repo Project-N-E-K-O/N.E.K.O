@@ -748,25 +748,18 @@ def test_home_tutorial_host_wires_avatar_tool_requests():
     assert "setHomeTutorialInputLocked: setHomeTutorialInputLocked" in script
     assert "setAvatarToolMenuOpen: setAvatarToolMenuOpen" in script
     assert "setCompactToolFanOpen: setCompactToolFanOpen" in script
-    assert "rotateCompactToolWheel: rotateCompactToolWheel" in script
-    assert "setCompactToolWheelIndex: setCompactToolWheelIndex" in script
     build_render_block = script.split("function buildRenderProps()", 1)[1].split(
         "function showToast",
         1,
     )[0]
     assert "avatarToolMenuOpenRequest: state.viewProps.avatarToolMenuOpenRequest || null" in build_render_block
     assert "compactToolFanOpenRequest: state.viewProps.compactToolFanOpenRequest || null" in build_render_block
-    assert "compactToolWheelRotateRequest" in script
-    assert "compactToolWheelIndexRequest" in script
 
     assert "case 'yui_guide_set_chat_input_locked':" in interpage_source
     assert "case 'yui_guide_set_avatar_tool_menu_open':" in interpage_source
     assert "case 'yui_guide_set_compact_tool_fan_open':" in interpage_source
-    assert "case 'yui_guide_rotate_compact_tool_wheel':" in interpage_source
-    assert "case 'yui_guide_set_compact_tool_wheel_index':" in interpage_source
     assert "host.setHomeTutorialInputLocked(locked === true" in interpage_source
     assert "host.setAvatarToolMenuOpen(open === true" in interpage_source
-    assert "host.rotateCompactToolWheel(payload && payload.direction" in interpage_source
 
 
 def test_icebreaker_home_template_loads_delivered_daily_guide_scripts():
@@ -1072,10 +1065,6 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
         "@media (max-width: 820px) {",
         "/* ===================================================================",
     )
-    wheel_block = styles.split(".compact-input-tool-fan .compact-input-tool-item {", 1)[1].split(
-        ".compact-input-tool-fan .composer-tool-btn img",
-        1,
-    )[0]
     collector_block = script.split("function collectCompactToolFanGeometryItems(element)", 1)[1].split(
         "function collectCompactCompositeGeometryItems(element, kind)",
         1,
@@ -1170,20 +1159,6 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     assert 'padding-right: var(--compact-input-tool-gutter, 62px);' in styles
     assert 'right: 9px;' in styles
     assert "transform: none;" in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"]' in styles
-    assert "rotate(calc(107.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-107.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(calc(-17.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(17.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(-48.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(48.51deg)" in styles
-    assert "rotate(138.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(-138.51deg)" in styles
-    assert "translateX(83.82px)" not in wheel_block
-    assert "translateX(89.74px)" not in wheel_block
-    assert "translateX(92.06px)" not in wheel_block
-    assert "scale(0.56)" in wheel_block
-    assert "scale(0.86)" in wheel_block
-    assert "scale(0.98)" in wheel_block
-    assert "scale(1.04)" in wheel_block
     assert "bubbleFloat 3.2s ease-in-out infinite" in styles
     assert '.compact-input-tool-fan[data-compact-tool-wheel-fast-animation="true"]' in styles
     assert "--compact-tool-wheel-transform-duration: 0.07s;" in styles
@@ -1258,13 +1233,13 @@ def test_compact_tool_fan_tooltips_stay_noninteractive_and_anchored():
     assert "color:" in dark_tooltip_block
 
 
-def test_compact_tool_row_keeps_legacy_host_bridge_without_consuming_wheel_rotation():
-    host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+def test_compact_tool_row_mounts_without_wheel_requests():
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
     assert 'data-compact-tool-layout="row"' in app_source
-    assert "compactToolWheelRotateRequest" not in app_source
+    assert "compactToolWheelRotateRequest" not in host_source
+    assert "compactToolWheelIndexRequest" not in host_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -1626,7 +1601,6 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "action === 'yui_guide_arc_chat_cursor'" not in bypass_block
     assert "action === 'yui_guide_set_compact_history_open'" in bypass_block
     assert "action === 'yui_guide_set_compact_chat_fixed_layout'" in bypass_block
-    assert "action === 'yui_guide_rotate_compact_tool_wheel'" in bypass_block
     assert "action === 'yui_guide_set_chat_spotlight'" in bypass_block
     assert "action === 'yui_guide_set_chat_buttons_disabled'" in bypass_block
     assert "!shouldBypassYuiGuideMessageDedup(message.action, message)" in script
@@ -3187,23 +3161,10 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
         "}"
     )
     visible_tool_fan_interactive_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region,\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item:not([data-compact-tool-wheel-slot="hidden"]):not([data-compact-tool-wheel-slot="hidden-forward"]):not([data-compact-tool-wheel-slot="hidden-backward"]),\n'
+        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item,\n'
         f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar,\n'
         f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar * {{\n'
         "    pointer-events: auto !important;\n"
-        "}"
-    )
-    hidden_tool_fan_slots_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {{\n'
-        "    pointer-events: none !important;\n"
-        "}"
-    )
-    visible_music_tool_fan_cutout_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])) .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region {{\n'
-        "    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) 0);\n"
         "}"
     )
     compact_music_interactive_rule = (
@@ -3240,8 +3201,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     assert broad_surface_rule in styles
     assert tool_fan_passthrough_rule in styles
     assert visible_tool_fan_interactive_rule in styles
-    assert hidden_tool_fan_slots_rule in styles
-    assert visible_music_tool_fan_cutout_rule in styles
     assert compact_music_interactive_rule in styles
     assert compact_music_hidden_rule in styles
     assert history_passthrough_rule in styles
@@ -3252,7 +3211,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     assert styles.index(history_passthrough_rule) < styles.index(history_interactive_rule)
     assert styles.index(broad_surface_rule) < styles.index(tool_fan_passthrough_rule)
     assert styles.index(tool_fan_passthrough_rule) < styles.index(visible_tool_fan_interactive_rule)
-    assert styles.index(visible_tool_fan_interactive_rule) < styles.index(hidden_tool_fan_slots_rule)
     assert ".compact-export-history-scroll,\n" in history_passthrough_rule
 
 

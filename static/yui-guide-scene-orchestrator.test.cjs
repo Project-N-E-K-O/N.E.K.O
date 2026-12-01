@@ -855,7 +855,6 @@ test('SceneOrchestrator waits for angry exit presentation before round cleanup',
         setGuideChatInputLocked(locked) {
             calls.push(['input', locked]);
         },
-        setCompactToolWheelIndexForGuide() {},
         isHomeChatExternalized() {
             return false;
         },

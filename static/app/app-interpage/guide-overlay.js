@@ -47,7 +47,6 @@
     I.yuiGuideChatCursorArcRequestToken = 0;
     I.yuiGuideChatCursorPoint = null;
     I.yuiGuideChatCursorFrozenScreenPoints = Object.create(null);
-    I.yuiGuideCompactToolWheelRotateRetryToken = 0;
 
     I.getYuiGuideChatSpotlightElement = function getYuiGuideChatSpotlightElement(createIfMissing) {
         return getYuiGuideChatSpotlightElementWithCreateFlag(createIfMissing);
@@ -245,8 +244,6 @@
             case 'yui_guide_set_avatar_tool_menu_open':
             case 'yui_guide_set_compact_history_open':
             case 'yui_guide_set_compact_tool_fan_open':
-            case 'yui_guide_rotate_compact_tool_wheel':
-            case 'yui_guide_set_compact_tool_wheel_index':
             case 'yui_guide_overlay_skip_request':
                 return true;
             default:

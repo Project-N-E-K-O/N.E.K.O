@@ -361,16 +361,6 @@
                         I.applyYuiGuideCompactToolFanOpen(event.data.open === true, event.data.reason || '');
                         break;
                     }
-                    case 'yui_guide_rotate_compact_tool_wheel': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactToolWheelRotate(event.data);
-                        break;
-                    }
-                    case 'yui_guide_set_compact_tool_wheel_index': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactToolWheelIndex(event.data);
-                        break;
-                    }
                     case 'yui_guide_chat_ready': {
                         if (I.isStandaloneChatPage()) break;
                         window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {
@@ -867,21 +857,6 @@
         if (host && typeof host.setCompactToolFanOpen === 'function') {
             host.setCompactToolFanOpen(open === true, reason || 'externalized-chat-guide');
         }
-    }
-
-    I.applyYuiGuideCompactToolWheelRotate = function applyYuiGuideCompactToolWheelRotate(payload) {
-        var host = getReactChatWindowHost();
-        if (!host || typeof host.rotateCompactToolWheel !== 'function') return;
-        host.rotateCompactToolWheel(payload && payload.direction, payload && payload.stepCount, {
-            reason: payload && payload.reason,
-            forceFast: !payload || payload.forceFast !== false
-        });
-    }
-
-    I.applyYuiGuideCompactToolWheelIndex = function applyYuiGuideCompactToolWheelIndex(payload) {
-        var host = getReactChatWindowHost();
-        if (!host || typeof host.setCompactToolWheelIndex !== 'function') return;
-        host.setCompactToolWheelIndex(payload && payload.index, payload && payload.reason);
     }
 
     I.dispatchCrossWindowIdleActivity = function dispatchCrossWindowIdleActivity(detail) {

@@ -984,8 +984,6 @@
         setHomeTutorialInputLocked: I.setHomeTutorialInputLocked,
         setAvatarToolMenuOpen: I.setAvatarToolMenuOpen,
         setCompactToolFanOpen: I.setCompactToolFanOpen,
-        rotateCompactToolWheel: I.rotateCompactToolWheel,
-        setCompactToolWheelIndex: I.setCompactToolWheelIndex,
         setCompactHistoryOpen: I.setCompactHistoryOpen,
         deactivateAvatarTool: I.deactivateAvatarTool,
         appendMessage: I.appendMessage,

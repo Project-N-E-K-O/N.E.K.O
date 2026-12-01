@@ -77,12 +77,6 @@
             },
             setCompactHistoryOpen(open, reason) {
                 return callHost('setCompactHistoryOpen', [open === true, reason || '']);
-            },
-            rotateCompactToolWheel(direction, stepCount, reason) {
-                return callHost('rotateCompactToolWheel', [direction, stepCount, reason || '']);
-            },
-            setCompactToolWheelIndex(index, reason) {
-                return callHost('setCompactToolWheelIndex', [index, reason || '']);
             }
         };
     }
@@ -245,32 +239,6 @@
                     && typeof interactionTakeover.setExternalizedChatCompactHistoryOpen === 'function'
                 ) {
                     interactionTakeover.setExternalizedChatCompactHistoryOpen(open === true, reason || '');
-                    return true;
-                }
-                return false;
-            },
-            rotateCompactToolWheel(direction, stepCount, reason) {
-                if (mode !== 'externalized') {
-                    return reactHostAdapter.rotateCompactToolWheel(direction, stepCount, reason || '');
-                }
-                if (
-                    interactionTakeover
-                    && typeof interactionTakeover.rotateExternalizedChatCompactToolWheel === 'function'
-                ) {
-                    interactionTakeover.rotateExternalizedChatCompactToolWheel(direction, stepCount, reason || '');
-                    return true;
-                }
-                return false;
-            },
-            setCompactToolWheelIndex(index, reason) {
-                if (mode !== 'externalized') {
-                    return reactHostAdapter.setCompactToolWheelIndex(index, reason || '');
-                }
-                if (
-                    interactionTakeover
-                    && typeof interactionTakeover.setExternalizedChatCompactToolWheelIndex === 'function'
-                ) {
-                    interactionTakeover.setExternalizedChatCompactToolWheelIndex(index, reason || '');
                     return true;
                 }
                 return false;

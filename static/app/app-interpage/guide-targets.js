@@ -840,7 +840,6 @@
         } catch (_) {}
         I.yuiGuideChatCursorRequestToken += 1;
         I.yuiGuideChatCursorArcRequestToken += 1;
-        I.yuiGuideCompactToolWheelRotateRetryToken += 1;
         I.applyYuiGuideChatSpotlight('', {
             pcOverlayRunId: endedRunId,
             allowCreatePcOverlayRun: false,

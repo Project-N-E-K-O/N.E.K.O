@@ -182,18 +182,14 @@
             })
         ];
         tools.forEach(tool => {
-            items.push(optional(tool, () => {
-                const button = document.querySelector(`.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] [data-compact-tool-id="${tool}"]`);
-                if (!button) return find(`.compact-input-tool-item-${tool}`);
-                root.TutorialTargetGeometryRegistry?.revealCompactToolRowButton?.(button);
-                return find(button);
-            }, {
+            const selector = `.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] [data-compact-tool-id="${tool}"]`;
+            items.push(optional(tool, () => find(selector) || find(`.compact-input-tool-item-${tool}`), {
                 when: noDraft,
                 body: () => t(tool + '.body') + ' ' + t('toolContinueHint'),
                 advanceOnClick: true,
                 consumeTargetClick: true,
                 cardAvoid: () => document.querySelector('.compact-input-tool-fan')?.getBoundingClientRect(),
-                enter() {
+                async enter(signal) {
                     if (host().getChatSurfaceMode() === 'minimized') host().setChatSurfaceMode('compact');
                     host().setAvatarToolMenuOpen(false, 'click-guide');
                     host().deactivateAvatarTool();
@@ -201,6 +197,9 @@
                         host().setCompactHistoryOpen(false, 'click-guide-tools');
                     }
                     host().setCompactToolFanOpen(true, 'click-guide');
+                    const button = () => document.querySelector(selector);
+                    await api.waitUntil(() => api.isElementVisible(button()), signal);
+                    if (!signal.aborted) root.TutorialTargetGeometryRegistry?.revealCompactToolRowButton?.(button());
                 }
             }));
         });
