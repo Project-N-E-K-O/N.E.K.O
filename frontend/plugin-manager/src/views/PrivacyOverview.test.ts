@@ -484,7 +484,7 @@ describe('PrivacyOverview: recent records', () => {
   })
 
   it('words the merged count as a lower bound in every language', () => {
-    // A record can stand for several uses, so the count of records is only a floor.
+    // The same kind of use is recorded at most once a minute, so even the summed count is only a floor.
     const floor: Record<string, string> = {
       'zh-CN': '至少', 'zh-TW': '至少', 'en-US': 'at least', ja: '少なくとも',
       ko: '최소', ru: 'не менее', es: 'al menos', pt: 'pelo menos',

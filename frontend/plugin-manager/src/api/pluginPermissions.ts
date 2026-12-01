@@ -146,7 +146,9 @@ export interface PrivacyUse {
   target: string | null
   /**
    * Uses this record stands for (a call's summary carries its total). Older
-   * servers leave it out: read as 1.
+   * servers leave it out: read as 1. A record written inside a call while the
+   * permission store could not be read may also be counted by that call's
+   * summary.
    */
   count?: number
 }
