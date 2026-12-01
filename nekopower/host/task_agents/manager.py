@@ -3282,7 +3282,8 @@ class TaskAgentManager(
         self._staff_rulings.pop(commission_id, None)
         desk = getattr(self, "plugin_desk", None)
         if desk is not None:
-            desk.forget(commission_id)
+            # Not the checks it has yet to take up: it may only be waiting for the user (dropped once it is over).
+            desk.forget(commission_id, checks=False)
         getattr(self, "_cron_rulings", {}).pop(commission_id, None)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
@@ -3397,6 +3398,11 @@ class TaskAgentManager(
             if commission.id not in self._sessions:
                 self._notes.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
+            desk = getattr(self, "plugin_desk", None)
+            if desk is not None:
+                # The checks it did not take up are for nobody now. (One blocked or failed may be
+                # taken up again when the user says more: its checks are kept for that.)
+                desk.forget(commission.id)
             self._tainted_commissions.discard(commission.id)
             self._voice_dispatched.discard(commission.id)
             self._pending_input_taint.pop(commission.id, None)
@@ -7044,6 +7050,9 @@ class TaskAgentManager(
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
         self._voice_dispatched.clear()
+        desk = getattr(self, "plugin_desk", None)
+        if desk is not None:
+            desk.forget_all()
         unused_copies, self._unused_ask_copies = self._unused_ask_copies, {}
         for copy in unused_copies.values():
             settling.add(self._spawn(recorded("unused question copy " + copy.id, lambda copy=copy: self._discard_copy(copy))))

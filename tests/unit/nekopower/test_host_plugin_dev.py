@@ -1079,7 +1079,7 @@ async def test_every_locked_package_is_named_in_the_question(setup):
     setup.bench.install_dependencies = many  # type: ignore[method-assign]
     await _do(setup, "plugin_run", plugin_id="weather_now")
     title = setup.asker.asked[1].detail["title"]
-    assert "pkg0 1.0" in title and "pkg59 1.0" in title and "+" not in title
+    assert all(f"pkg{index} 1.0" in title for index in range(60)) and "+" not in title
 
 
 async def test_adopting_a_plugin_whose_binding_to_this_project_is_broken_says_so(setup, tmp_path):
@@ -1249,3 +1249,91 @@ async def test_a_check_left_when_its_commission_is_over_is_given_up_and_lets_its
     setup.desk.forget("c9")
     await asyncio.sleep(0.05)
     assert setup.desk._checks == {} and not setup.gate._loans
+
+
+# -- review round 16 -------------------------------------------------------------------------
+
+
+async def test_packages_of_a_plugin_bound_elsewhere_while_the_user_was_asked_about_them_are_not_installed(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    record = setup.bench.records[0]
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        if ask.category == PLUGIN_DEPENDENCIES:
+            # Meanwhile, someone binds it to another project.
+            record["familiar_project"] = "Mail"
+        return "once"
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="belongs to another project"):
+        await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert ("deps", "weather_now", "abc") not in setup.bench.calls
+
+
+async def test_a_check_still_running_is_kept_while_its_session_only_leaves_the_runtime_and_dropped_at_shutdown(setup, monkeypatch):
+    import asyncio
+
+    from nekopower.host import plugin_dev
+
+    monkeypatch.setattr(plugin_dev, "CHECK_WAIT_SECONDS", 0.05)
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    hold = asyncio.Event()
+
+    async def slow(project_id: str) -> Any:
+        await hold.wait()
+        return {"passed": True}
+
+    setup.bench.precheck = slow  # type: ignore[method-assign]
+    commission = _commission("c9")
+    args = {"plugin_id": "weather_now"}
+    assert "still running" in await setup.desk.carry_out(commission, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+    # It waits for the user, and its session leaves the runtime: the check goes on.
+    setup.desk.forget("c9", checks=False)
+    assert setup.desk._checks
+    hold.set()
+    assert '"passed": true' in await setup.desk.carry_out(commission, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+    assert len(setup.asker.asked) == 1
+    # One not taken up when the host shuts down is given up.
+    hold.clear()
+    assert "still running" in await setup.desk.carry_out(commission, "plugin_check", args, project="Weather", workdir=str(setup.mine))
+    setup.desk.forget_all()
+    await asyncio.sleep(0.05)
+    assert setup.desk._checks == {} and not setup.gate._loans
+
+
+async def test_the_host_keeps_a_commission_s_checks_while_its_session_leaves_the_runtime_and_drops_them_once_it_is_over(hosts, tmp_path):
+    import asyncio
+
+    from tests.unit.nekopower.fakes import ScriptedLLM
+    from tests.unit.nekopower.test_host_staff import _file, _planned, _report
+
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, member, _picks = await _planned(hosts, tmp_path, ScriptedLLM([[wait, *_report("planned")]]))
+    desk = host.task_agents.plugin_desk
+    forgotten: list[tuple[str, bool]] = []
+    original = desk.forget
+
+    def forget(commission_id: str, *, checks: bool = True) -> None:
+        forgotten.append((commission_id, checks))
+        original(commission_id, checks=checks)
+
+    desk.forget = forget  # type: ignore[method-assign]
+    commission = await _file(host, member, "plan the cart")
+    await wait_status(host, commission.id, "working")
+    # Blocked (or failed), it may be taken up again when the user says more: its checks are kept.
+    import dataclasses
+
+    host.task_agents._on_commission_change(dataclasses.replace(commission, status="blocked"), "working")
+    assert (commission.id, True) not in forgotten
+    release.set()
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+    # Over: its checks are dropped. Its session leaving the runtime drops only what was asked ahead.
+    assert (commission.id, True) in forgotten
+    assert sorted(forgotten) == [(commission.id, False), (commission.id, True)]

@@ -750,16 +750,27 @@ class PluginDesk:
         else:
             self._rulings.pop(commission_id, None)
 
-    def forget(self, commission_id: str) -> None:
-        """Drop what was asked ahead for a commission that is over, and the checks it did not take up."""
+    def forget(self, commission_id: str, *, checks: bool = True) -> None:
+        """Drop what was asked ahead for a commission, and, once it is over, the checks it did not take up.
+
+        ``checks=False`` where only its session leaves the runtime (it waits for the user, or is blocked, say):
+        the commission goes on, and its next plugin_check takes up the check still running.
+        """
         for item in self._rulings.pop(commission_id, []):
             self._permissions.release_grant(item.decision.grant_id)
+        if not checks:
+            return
         for key in [key for key in self._checks if key[0] == str(commission_id)]:
             # Its report is for nobody now: the wait is given up, which lets go of its approval and
             # closes its record. (The plugin server finishes a check it began.)
             check = self._checks.pop(key, None)
             if check is not None and not check.done():
                 check.cancel()
+
+    def forget_all(self) -> None:
+        """At shutdown: what every commission asked ahead, and every check not taken up."""
+        for commission_id in {*self._rulings, *(key[0] for key in self._checks)}:
+            self.forget(commission_id)
 
     async def _decide(
         self,
@@ -865,7 +876,7 @@ class PluginDesk:
             except WorkbenchError as exc:
                 if exc.code != DEPENDENCIES_PENDING:
                     raise
-                installed = await self._install_dependencies(commission, plugin_id, running=effect)
+                installed = await self._install_dependencies(commission, plugin_id, running=effect, project=project)
                 if installed is not None:
                     return installed
                 # (The packages took a while: the binding and then the approval are looked at again.)
@@ -922,7 +933,13 @@ class PluginDesk:
         return answer
 
     async def _install_dependencies(
-        self, commission: Any, plugin_id: str, *, ahead: bool = False, running: _Effect | None = None
+        self,
+        commission: Any,
+        plugin_id: str,
+        *,
+        ahead: bool = False,
+        running: _Effect | None = None,
+        project: str | None = None,
     ) -> str | None:
         """Have the user confirm the locked packages and the plugin server install them; None once installed.
 
@@ -931,6 +948,7 @@ class PluginDesk:
         shows and runs. Returns what the model is told while it is not
         done yet, or why it was not installed. ``ahead`` (dsh): planned
         and asked only, the answer kept for the call that follows.
+        ``project``: whose it must still be once the user answered.
         """
         from nekopower.host.permissions import DENIED_BY_USER
 
@@ -966,6 +984,9 @@ class PluginDesk:
             if not decision.allow:
                 said = "the user declined" if decision.reason == DENIED_BY_USER else decision.reason or "declined"
                 raise RuntimeError(f"its Python packages were not installed ({said}); it cannot start without them: {line}")
+            if project is not None:
+                # Still this project's once the user answered: it may have been bound elsewhere meanwhile.
+                await self._own(project, plugin_id)
             if running is not None:
                 # Installed for a start that is still allowed.
                 running.still()
