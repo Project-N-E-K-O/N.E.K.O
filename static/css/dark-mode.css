@@ -3053,8 +3053,14 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   --neko-popup-bg: color-mix(in srgb, var(--neko-appearance-surface) var(--neko-appearance-panel_opacity, 100%), transparent);
 }
 
-:root[data-neko-appearance~="surface"] :is(.chat-window, .compact-chat-surface-frame) {
+:root[data-neko-appearance~="surface"] :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
   background-color: var(--neko-popup-bg);
+}
+
+/* Let the themed surface remain visible through the native paint layers. */
+:root:is([data-neko-appearance~="surface"], [data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .chat-body,
+:root:is([data-neko-appearance~="surface"], [data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .compact-chat-surface-frame::before {
+  background: transparent;
 }
 
 :root[data-neko-appearance~="assistant_bubble"] .message-bubble-assistant {
@@ -3065,7 +3071,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: color-mix(in srgb, var(--neko-appearance-user_bubble) var(--neko-appearance-bubble_opacity, 100%), transparent);
 }
 
-:root:is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) :is(.chat-window, .compact-chat-surface-frame) {
+:root:is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
   background-image: linear-gradient(var(--neko-appearance-tint, transparent), var(--neko-appearance-tint, transparent)), var(--neko-appearance-background_image_id, none);
   background-position: center;
   background-size: cover;

@@ -1,3 +1,4 @@
+import asyncio
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +141,31 @@ async def test_host_receives_only_active_private_snapshots(approved_install, mon
         await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
         await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": None})
         assert (await viewer.get(_HOST_ROUTE)).status_code == 204
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clear", [False, True])
+async def test_snapshot_read_observes_publication_changed_during_approval(approved_install, monkeypatch, clear):
+    publish = appearance.handle_private_appearance
+    await publish(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
+    latest = {**_SNAPSHOT, "light": {"accent": "#654321"}}
+
+    async def approve_while_updating(check, plugin_id):
+        digest = await asyncio.to_thread(check, plugin_id)
+        monkeypatch.setattr(appearance, "asyncio", asyncio)
+        await publish(_caller(_PLUGIN), {"snapshot": None if clear else latest})
+        return digest
+
+    monkeypatch.setattr(appearance, "asyncio", SimpleNamespace(to_thread=approve_while_updating))
+    server = FastAPI()
+    server.include_router(appearance.router)
+    transport = httpx.ASGITransport(app=server, client=("127.0.0.1", 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        response = await client.get(_INTERNAL_ROUTE)
+
+    assert response.status_code == (204 if clear else 200)
+    if not clear:
+        assert response.json() == latest
 
 
 def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch):

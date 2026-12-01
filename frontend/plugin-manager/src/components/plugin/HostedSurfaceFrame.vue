@@ -23,7 +23,7 @@
     <iframe
       v-if="surface.mode === 'static' && surfaceUrl"
       ref="iframeRef"
-      :key="iframeKey"
+      :key="`${iframeKey}:${staticSandbox}`"
       :src="surfaceUrl"
       :title="surfaceTitle"
       class="hosted-surface-frame__iframe"
@@ -142,6 +142,7 @@ const staticSandbox = computed(() => {
     ? flags + ' allow-downloads'
     : flags
 })
+const staticDocumentSandbox = computed(() => props.surface.mode === 'static' ? staticSandbox.value : null)
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const displayTarget = ref<HTMLElement | null>(null)
 const display = usePluginDisplayFrame({
@@ -1027,9 +1028,8 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  // Static iframe messages must be queued again only when its document is
-  // actually replaced. Locale changes leave a static iframe in place.
-  () => [props.pluginId, props.surface.mode, surfaceUrl.value],
+  // Restart the static message queue whenever its document is replaced.
+  () => [props.pluginId, props.surface.mode, surfaceUrl.value, staticDocumentSandbox.value],
   () => {
     staticSurfaceReady.value = false
     pendingStaticSurfaceMessages.length = 0
@@ -1045,6 +1045,7 @@ watch(
     props.surface.entry,
     props.surface.available,
     surfaceUrl.value,
+    staticDocumentSandbox.value,
   ],
   (current, previous) => {
     // Metadata refresh replaces surface objects even when the document identity

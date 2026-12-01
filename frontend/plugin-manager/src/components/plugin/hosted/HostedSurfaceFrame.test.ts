@@ -432,6 +432,21 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     expect(hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
   })
 
+  it('recreates a static document when download permission is granted or revoked', async () => {
+    const surface = makeSurface()
+    const frame = await mountFrame(surface)
+    const initialIframe = frame.iframe()
+    await frame.setSurface({ ...surface, permissions: ['file:download'] })
+    const grantedIframe = frame.iframe()
+    expect(grantedIframe).not.toBe(initialIframe)
+    expect(grantedIframe?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    await frame.setSurface(surface)
+    const revokedIframe = frame.iframe()
+    expect(revokedIframe).not.toBe(grantedIframe)
+    expect(revokedIframe?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
+  })
+
   it('rejects mismatched origins on static surface postMessage', async () => {
     const frame = await mountFrame()
     const iframeWindow = frame.iframe()?.contentWindow

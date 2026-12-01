@@ -125,7 +125,8 @@ async def private_appearance_snapshot(request: Request) -> Response:
     if published is None or published.deadline <= time.monotonic():
         return Response(status_code=204, headers=headers)
     digest = await asyncio.to_thread(_approved_digest, _THEME_PLUGIN_ID)
-    if digest != published.digest or _publication is not published or published.deadline <= time.monotonic():
+    published = _publication
+    if published is None or digest != published.digest or published.deadline <= time.monotonic():
         return Response(status_code=204, headers=headers)
     headers["X-Neko-Appearance-Version"] = "1"
     return Response(published.body, media_type="application/json", headers=headers)
