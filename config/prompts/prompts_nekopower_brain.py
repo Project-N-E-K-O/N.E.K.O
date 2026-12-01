@@ -882,9 +882,9 @@ PERMISSION_BRIDGE_PREFIXES = {
     'en': ("and by the way", "and also", "by the way", "could you please", "can you please", "could you", "can you", "help me", "please", "also", "plus", "btw", "and"),
     'ja': ("それからついでに", "ついでに", "あと", "それから", "また", "ちなみに", "どうか"),
     'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참", "제발"),
-    'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "пожалуйста", "заодно", "кстати", "ещё", "и"),
-    'es': ("y por cierto", "y además", "por cierto", "por favor", "además", "también", "y"),
-    'pt': ("e aliás", "e além disso", "e também", "além disso", "por favor", "aliás", "também", "e"),
+    'ru': ("а заодно", "и заодно", "а ещё", "а еще", "и ещё", "и еще", "пожалуйста", "заодно", "кстати", "ещё", "еще", "и"),
+    'es': ("y por cierto", "y además", "y ademas", "por cierto", "por favor", "además", "ademas", "también", "tambien", "y"),
+    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "por favor", "aliás", "alias", "também", "tambem", "e"),
 }
 
 # Unambiguous transition phrases that can split an inline ``also_new`` task from
@@ -910,9 +910,9 @@ PERMISSION_ADDITIVE_BRIDGE_PHRASES = {
     'en': ("and by the way", "and also", "by the way", "btw", "also", "plus"),
     'ja': ("それからついでに", "ついでに", "ちなみに", "あと", "また"),
     'ko': ("그리고 겸사겸사", "겸사겸사", "아참", "또"),
-    'ru': ("а заодно", "и заодно", "а ещё", "и ещё", "заодно", "кстати", "ещё"),
-    'es': ("y por cierto", "y además", "por cierto", "además", "también"),
-    'pt': ("e aliás", "e além disso", "e também", "além disso", "aliás", "também"),
+    'ru': ("а заодно", "и заодно", "а ещё", "а еще", "и ещё", "и еще", "заодно", "кстати", "ещё", "еще"),
+    'es': ("y por cierto", "y además", "y ademas", "por cierto", "además", "ademas", "también", "tambien"),
+    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "aliás", "alias", "também", "tambem"),
 }
 
 # Negation or restrictive constraint starters across all 8 languages. A clause
@@ -1000,6 +1000,17 @@ PERMISSION_SOV_NEGATION_SUFFIXES = (
     # Korean
     "지 마세요", "지 말아요", "지 말아", "지 말고", "지 마", "지마", "안 돼요", "안돼요", "안 돼", "안돼", "금지",
 )
+
+# Leading additive adverbs in Chinese that may precede a same-task constraint
+# (e.g. "也别删备份", "也只删 tmp", "也別刪備份") after a bare transition clause.
+# Stripped only when testing whether a deferred clause carries a safety constraint.
+PERMISSION_CONSTRAINT_LEADING_ADVERBS = ("也", "还", "還")
+
+# SOV restrictive "only" postpositions (Japanese "だけ"/"のみ", Korean "만")
+# attached immediately after a scoped target noun (e.g. "tmpだけ消して",
+# "tmpのみ削除", "tmp만 삭제해"). Used to keep deferred permission constraints
+# from being stripped as unrelated side tasks.
+PERMISSION_SOV_RESTRICTIVE_PARTICLES = ("だけ", "のみ", "만")
 
 # Explicit Japanese/Korean reminder sentence-final suffixes ("don't forget ...")
 # whitelisted only when an explicit additive bridge introduces the clause.

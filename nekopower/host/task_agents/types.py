@@ -4746,24 +4746,61 @@ def strip_also_new_clause_with_match(text: str, also_new: str) -> tuple[str, boo
     return _slice_raw_from_norm(raw, starts, ends, 0, len(norm)), False
 
 
+def _has_sov_restrictive_particle(clause: str) -> bool:
+    """Return whether ``clause`` contains an unquoted Japanese/Korean restrictive 'only' postposition."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_SOV_RESTRICTIVE_PARTICLES
+
+    unquoted = _strip_quoted_text(clause)
+    if not unquoted.strip():
+        return False
+    u_len = len(unquoted)
+    for particle in PERMISSION_SOV_RESTRICTIVE_PARTICLES:
+        is_hangul = _is_hangul_text(particle)
+        p_len = len(particle)
+        pos = 0
+        while True:
+            idx = unquoted.find(particle, pos)
+            if idx < 0:
+                break
+            end = idx + p_len
+            if idx > 0 and _is_word_char(unquoted[idx - 1]):
+                if not is_hangul or end == u_len or not _is_word_char(unquoted[end]):
+                    return True
+            pos = idx + 1
+    return False
+
+
 def _is_protected_permission_constraint(body: str) -> bool:
     """Return whether ``body`` carries a safety/constraint modifier that must stay on the permission reply."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CONSTRAINT_LEADING_ADVERBS
+
     cleaned = body.strip(_PERMISSION_EDGE_PUNCT)
     if not cleaned:
         return False
     check = _strip_non_additive_and_approval_prefixes(cleaned) or cleaned
-    if not _strip_denial_words(check):
-        return True
+    candidates = [check]
+    for adverb in PERMISSION_CONSTRAINT_LEADING_ADVERBS:
+        if check.startswith(adverb) and len(check) > len(adverb):
+            trimmed = check[len(adverb) :].strip(_PERMISSION_EDGE_PUNCT)
+            if trimmed and trimmed not in candidates:
+                candidates.append(trimmed)
+    for candidate in candidates:
+        if not _strip_denial_words(candidate):
+            return True
+        if (
+            _has_negation_or_limit_prefix(candidate)
+            or _has_retraction_prefix(candidate)
+            or _has_conditional_prefix(candidate)
+            or _has_conditional_suffix(candidate)
+            or _has_sov_negation_or_hesitation_suffix(candidate)
+            or _has_adversative_retention_clause(candidate)
+        ):
+            return True
     return (
-        _has_negation_or_limit_prefix(check)
-        or _has_retraction_prefix(check)
-        or _has_conditional_prefix(check)
-        or _has_conditional_suffix(check)
-        or _has_sov_negation_or_hesitation_suffix(check)
-        or _has_adversative_retention_clause(check)
-        or _has_subordinate_retention_in_clause(cleaned)
+        _has_subordinate_retention_in_clause(cleaned)
         or _has_conditional_or_modal_clause(cleaned)
         or _has_coordinated_negation_or_limit_clause(cleaned)
+        or _has_sov_restrictive_particle(cleaned)
     )
 
 
@@ -4822,20 +4859,34 @@ def strip_deferred_also_new_clauses(text: str) -> str:
             idx += 1
             continue
         if body:
-            if not _is_protected_permission_constraint(body):
+            if not _is_protected_permission_constraint(check_clause) and not _is_protected_permission_constraint(body):
                 drop_spans.append((drop_start, e))
             idx += 1
             continue
-        # Bare additive bridge clause (e.g. "By the way, read the report"): inspect following clause.
-        if idx + 1 < len(spans):
-            next_s, next_e = spans[idx + 1]
-            if not _span_blocked(next_s, next_e):
-                next_clause = norm[next_s:next_e]
-                if not _is_protected_permission_constraint(next_clause):
-                    drop_spans.append((drop_start, next_e))
-                    idx += 2
+        # Bare additive bridge clause (e.g. "By the way, read the report" or
+        # "By the way, also, read the report"): scan past any chained bare
+        # bridges to inspect the first substantive target clause.
+        end_idx = idx + 1
+        while end_idx < len(spans):
+            next_s, next_e = spans[end_idx]
+            if _span_blocked(next_s, next_e):
+                end_idx += 1
+                break
+            next_clause = norm[next_s:next_e]
+            next_body, next_any, _next_add = _strip_bridge_prefix_detailed(next_clause)
+            if not next_body:
+                if next_any:
+                    end_idx += 1
                     continue
-        idx += 1
+                end_idx += 1
+                break
+            if not _is_protected_permission_constraint(next_clause) and not _is_protected_permission_constraint(
+                next_body
+            ):
+                drop_spans.append((drop_start, next_e))
+            end_idx += 1
+            break
+        idx = end_idx
 
     if not drop_spans:
         return raw

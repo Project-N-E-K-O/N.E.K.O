@@ -7553,6 +7553,29 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
     assert extract_permission_note(strip_deferred_also_new_clauses("好，顺便读一下报告")) == ""
     assert "别动备份" in extract_permission_note(strip_deferred_also_new_clauses("好，另外别动备份"))
 
+    # 6. Chained bare additive bridges (e.g. "By the way, also, ...") strip pure side tasks
+    #    while preserving safety constraints preceded by a second additive bridge across all 8 languages.
+    assert extract_permission_note(strip_deferred_also_new_clauses("Yes. By the way, also, read the report")) == ""
+    assert extract_permission_note(strip_deferred_also_new_clauses("好。顺便，另外，读一下报告")) == ""
+    assert extract_permission_note(strip_deferred_also_new_clauses("はい。ちなみに、あとレポートを読んで")) == ""
+    assert extract_permission_note(strip_deferred_also_new_clauses("네. 아참, 또 보고서 읽어줘")) == ""
+    for guarded_reply, expected_token in (
+        ("Yes. By the way, also don't delete backups", "don't delete backups"),
+        ("Yes. By the way, also, don't delete backups", "don't delete backups"),
+        ("Yes. By the way, also only touch tmp", "only touch tmp"),
+        ("Yes. By the way, also keep work reminders", "keep work reminders"),
+        ("好。顺便，也别删备份", "别删备份"),
+        ("好。另外，也只删 tmp", "只删 tmp"),
+        ("好。另外，也別刪備份", "別刪備份"),
+        ("はい。ちなみに、あとtmpだけ消して", "tmpだけ消して"),
+        ("네. 아참, 또 tmp만 삭제해", "tmp만 삭제해"),
+        ("Да. Кстати, еще не удаляй бэкапы", "не удаляй бэкапы"),
+        ("Sí. Por cierto, también no borres las copias", "no borres las copias"),
+        ("Sim. Aliás, também não apague os backups", "não apague os backups"),
+    ):
+        kept_note = extract_permission_note(strip_deferred_also_new_clauses(guarded_reply))
+        assert expected_token in kept_note, (guarded_reply, kept_note)
+
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 
 
