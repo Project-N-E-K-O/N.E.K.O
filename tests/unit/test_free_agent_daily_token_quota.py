@@ -3157,11 +3157,11 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
         async def fake_size() -> int:
             return current_size["tokens"]
 
-        async def fake_fit(*_a: Any, summary_required: bool = False, **_kw: Any) -> None:
+        async def fake_fit(*, force: bool = False) -> None:
+            del force
             await session._summarize(
                 [UserMessage(content="soft compaction chunk")],
                 max_tokens=256,
-                summary_required=summary_required,
             )
             current_size["tokens"] = 18_000
 
@@ -3642,11 +3642,11 @@ async def test_pending_monitor_notices_deferred_when_optional_summary_denied_and
         async def fake_size() -> int:
             return 56_000
 
-        async def fake_fit(*_a: Any, summary_required: bool = False, **_kw: Any) -> None:
+        async def fake_fit(*, force: bool = False, reserve_tokens: int = 0) -> None:
+            del force, reserve_tokens
             await session._summarize(
                 [UserMessage(content="monitor overflow compaction chunk")],
                 max_tokens=256,
-                summary_required=summary_required,
             )
 
         session._size = fake_size  # type: ignore[method-assign]

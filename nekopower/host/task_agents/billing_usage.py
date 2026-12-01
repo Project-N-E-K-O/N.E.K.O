@@ -1297,7 +1297,6 @@ class BillingUsageMixin:
                 svc_free, svc_fb_free, svc_usage_key = service_meta
                 if svc_free or svc_fb_free:
                     await self._caught_up()
-                    caught_up = True
                     if (
                         isinstance(service_map, dict)
                         and service_map.get(session_id) is service_queue

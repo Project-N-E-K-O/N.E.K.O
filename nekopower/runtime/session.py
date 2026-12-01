@@ -650,7 +650,7 @@ class TaskAgentSession(SessionInbox):
             self._model.prepare_fallback = self._prepare_model_fallback
             self._model.allow_fallback = self._allow_model_fallback
         self._summarize_with_fallback = False
-        self._summary_required = False
+        self._summary_required_depth = 0
         self._fallback_quota_blocked: bool = False
         self._summary_usage_emitted: int = 0
         self._persisted_managed_context = False
@@ -2118,11 +2118,11 @@ class TaskAgentSession(SessionInbox):
                             window, max_output, policy = self._window, self._max_output, self.context.policy
                             self._assume_window(await self._size())
                             try:
-                                await self._fit(force=True, summary_required=True)
+                                await self._fit_required(force=True)
                             finally:
                                 self._window, self._max_output, self.context.policy = window, max_output, policy
                         else:
-                            await self._fit(force=False, summary_required=True)
+                            await self._fit_required(force=False)
                     except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
                         stopped = AssistantMessage(
                             model=model,
@@ -2175,7 +2175,7 @@ class TaskAgentSession(SessionInbox):
                         await self._fit(force=False)
                     except _SummaryQuotaSkipped:
                         if not await self._fits_hard_window():
-                            await self._fit(force=False, summary_required=True)
+                            await self._fit_required(force=False)
                         else:
                             break
                 if (
@@ -2209,7 +2209,7 @@ class TaskAgentSession(SessionInbox):
                             await self._fit(force=False, reserve_tokens=total_reserve)
                         except _SummaryQuotaSkipped:
                             if not await self._fits_hard_window(reserve_tokens=job_reserve):
-                                await self._fit(force=False, reserve_tokens=total_reserve, summary_required=True)
+                                await self._fit_required(force=False, reserve_tokens=total_reserve)
                             elif monitor_tokens and not await self._fits_hard_window(
                                 reserve_tokens=job_reserve + monitor_tokens
                             ):
@@ -2335,7 +2335,7 @@ class TaskAgentSession(SessionInbox):
                     managed = (self._window, self._max_output, self.context.policy)
                     if self._assume_window(sent):
                         before = managed
-                    await self._fit(force=True, summary_required=True)
+                    await self._fit_required(force=True)
                 except ContextOverflowError as exc:
                     fallback_info = getattr(self._model, "last_fallback_info", None)
                     if exc.from_fallback or fallback_info is not None:
@@ -2388,9 +2388,9 @@ class TaskAgentSession(SessionInbox):
                     retried = True
                     logger.warning("context overflow reported by the provider; compacting and retrying")
                     if self._compaction_breaker_tripped:
-                        await self._fit(force=True, overflow=True, summary_required=True)
+                        await self._fit_required(force=True, overflow=True)
                     else:
-                        await self._fit(force=True, summary_required=True)
+                        await self._fit_required(force=True)
         except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
             stopped = AssistantMessage(
                 model=model, stop_reason="aborted", error_message="stopped: the usage allowed for this work is spent"
@@ -2757,6 +2757,14 @@ class TaskAgentSession(SessionInbox):
                 self.session_id,
             )
 
+    async def _fit_required(self, **kwargs: Any) -> None:
+        """Invoke ``_fit(**kwargs)`` while marking any summary request it issues as mandatory."""
+        self._summary_required_depth += 1
+        try:
+            await self._fit(**kwargs)
+        finally:
+            self._summary_required_depth -= 1
+
     async def _fit(
         self,
         *,
@@ -2765,7 +2773,6 @@ class TaskAgentSession(SessionInbox):
         or_drop: bool = True,
         reserve_tokens: int = 0,
         overflow: bool = False,
-        summary_required: bool = False,
     ) -> None:
         # Each summary is saved the moment it is applied, not after fit()
         # returns: an abort during a later summary ends fit() with the earlier
@@ -2793,8 +2800,6 @@ class TaskAgentSession(SessionInbox):
                         if self._compactions > before:
                             self._note_fit_compacted(had_prior_compaction=before > 0)
                         return
-        prev_required = self._summary_required
-        self._summary_required = summary_required
         try:
             await self.context.fit(
                 self.transcript,
@@ -2808,7 +2813,6 @@ class TaskAgentSession(SessionInbox):
                 summarize=self._compacting or not self._compaction_breaker_tripped or allow_overflow_once,
             )
         finally:
-            self._summary_required = prev_required
             if self._compactions > before:
                 self._cancel_precompute()
                 self._note_fit_compacted(had_prior_compaction=before > 0)
@@ -3392,7 +3396,9 @@ class TaskAgentSession(SessionInbox):
             fallback_only=self._summarize_with_fallback
         ):
             deny_summary_flag: list[bool] = []
-            required_now = bool(self._summary_required if summary_required is None else summary_required)
+            required_now = bool(
+                self._summary_required_depth > 0 if summary_required is None else summary_required
+            )
             if await self._budget_spent(
                 signal,
                 quota_only=True,
