@@ -846,6 +846,9 @@ export default {
       openPathNoBridge: 'Abrir archivos locales solo está disponible en la aplicación de escritorio.',
       openPathFailed: 'No se pudo abrir la ruta: {message}',
       unsafeTargetBlocked: 'Se bloqueó una dirección de destino no segura'
+    },
+    hostedUi: {
+      pluginNotRunning: 'El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.'
     }
   },
   package: {

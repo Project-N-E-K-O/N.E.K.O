@@ -52,7 +52,7 @@ from typing import Any
 
 import regex
 
-from nekopower.runtime.loop.tools import AgentTool
+from nekopower.runtime.loop.tools import AgentTool, AgentToolResult, is_stream_pre_dispatch
 from nekopower.runtime.tools.base import (
     SpillStore,
     ToolCallInfo,
@@ -974,7 +974,7 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             raise ToolError("path must be a non-empty string when given")
         return ctx.resolve(str(raw))
 
-    async def glob(args: dict[str, Any], call: ToolCallInfo) -> str:
+    async def glob(args: dict[str, Any], call: ToolCallInfo) -> str | AgentToolResult:
         pattern = str(args["pattern"])
         if not pattern.strip():
             raise ToolError("pattern must be a non-empty string")
@@ -991,20 +991,34 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             allow_partial=True,
         )
         shown = [display_path(path, ctx.workdir) for path in found]
-        spill_path = None
+        timed_out = bool(getattr(found, "timed_out", False))
+
+        def _render_glob(spill_path: Path | None) -> str:
+            output = format_glob_output(shown, spill_path)
+            if timed_out:
+                output += (
+                    f"\n\n(Search timed out after {int(SEARCH_TIMEOUT_SECONDS * 1000)}ms; "
+                    "showing partial results. Narrow pattern or path for complete results.)"
+                )
+            return output
+
         if len(shown) > GLOB_MAX_RESULTS:
+            if is_stream_pre_dispatch():
+                async def _commit_glob_spill() -> AgentToolResult:
+                    sp = await asyncio.to_thread(
+                        _save_spill, ctx.spill, "glob-results", "\n".join(shown)
+                    )
+                    return AgentToolResult(content=_render_glob(sp))
+
+                return AgentToolResult().set_pre_dispatch_commit(_commit_glob_spill)
             spill_path = await asyncio.to_thread(
                 _save_spill, ctx.spill, "glob-results", "\n".join(shown)
             )
-        output = format_glob_output(shown, spill_path)
-        if getattr(found, "timed_out", False):
-            output += (
-                f"\n\n(Search timed out after {int(SEARCH_TIMEOUT_SECONDS * 1000)}ms; "
-                "showing partial results. Narrow pattern or path for complete results.)"
-            )
-        return output
+        else:
+            spill_path = None
+        return _render_glob(spill_path)
 
-    async def grep(args: dict[str, Any], call: ToolCallInfo) -> str:
+    async def grep(args: dict[str, Any], call: ToolCallInfo) -> str | AgentToolResult:
         pattern = str(args["pattern"])
         if not pattern:
             raise ToolError("pattern must be a non-empty string")
@@ -1161,29 +1175,41 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
         else:
             effective_matches = list(matches)
         preview = format_grep_output(effective_matches, None)
-        spill_path = None
-        if (
+        needs_spill = (
             len(effective_matches) > GREP_MAX_MATCHES
             or len(preview.encode("utf-8")) > READ_MAX_BYTES
             or any(len(m.line.encode("utf-8")) > GREP_MAX_LINE_BYTES for m in effective_matches)
-        ):
+        )
+
+        def _render_grep(spill_path: Path | None) -> str:
+            rendered = format_grep_output(effective_matches, spill_path)
+            if offset and effective_matches:
+                rendered = f"(Starting from offset {offset} of {total_real_matches} total matches)\n" + rendered
+            if warning_prefix:
+                rendered = warning_prefix + ("\n" + rendered if effective_matches else "")
+            if len(rendered.encode("utf-8")) <= READ_MAX_BYTES:
+                return rendered
+            notice = f"\n\n{SPILL_HINT} {spill_path}" if spill_path else "\n\nNarrow the grep pattern to see more."
+            kept = rendered.encode("utf-8")[: max(0, READ_MAX_BYTES - len(notice.encode("utf-8")))]
+            return kept.decode("utf-8", errors="ignore") + notice
+
+        if needs_spill:
             match_word = "match" if total_real_matches == 1 else "matches"
             full = f"Found {total_real_matches} {match_word}\n\n{format_grep_matches(matches)}"
             if warning_prefix:
                 full = warning_prefix + "\n" + full
+            if is_stream_pre_dispatch():
+                async def _commit_grep_spill() -> AgentToolResult:
+                    sp = await asyncio.to_thread(_save_spill, ctx.spill, "grep-results", full)
+                    return AgentToolResult(content=_render_grep(sp))
+
+                return AgentToolResult().set_pre_dispatch_commit(_commit_grep_spill)
             spill_path = await asyncio.to_thread(_save_spill, ctx.spill, "grep-results", full)
-        preview = format_grep_output(effective_matches, spill_path)
-        if offset and effective_matches:
-            preview = f"(Starting from offset {offset} of {total_real_matches} total matches)\n" + preview
-        if warning_prefix:
-            preview = warning_prefix + ("\n" + preview if effective_matches else "")
-        if len(preview.encode("utf-8")) <= READ_MAX_BYTES:
-            return preview
-        notice = f"\n\n{SPILL_HINT} {spill_path}" if spill_path else "\n\nNarrow the grep pattern to see more."
-        kept = preview.encode("utf-8")[: max(0, READ_MAX_BYTES - len(notice.encode("utf-8")))]
-        return kept.decode("utf-8", errors="ignore") + notice
+        else:
+            spill_path = None
+        return _render_grep(spill_path)
 
     return [
-        define_tool(schemas["glob"], glob, parallel=True),
-        define_tool(schemas["grep"], grep, parallel=True),
+        define_tool(schemas["glob"], glob, parallel=True, stream_pre_dispatch=True),
+        define_tool(schemas["grep"], grep, parallel=True, stream_pre_dispatch=True),
     ]

@@ -846,6 +846,9 @@ export default {
       openPathNoBridge: '只有桌面应用里才能打开本地文件。',
       openPathFailed: '无法打开该路径：{message}',
       unsafeTargetBlocked: '目标地址不安全，已拦截'
+    },
+    hostedUi: {
+      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。'
     }
   },
   package: {

@@ -30,6 +30,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       PLUGIN_ID: ${{ inputs.plugin-id }}
       PLUGIN_DIRECTORY: ${{ inputs.plugin-directory }}

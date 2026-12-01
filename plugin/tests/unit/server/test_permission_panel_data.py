@@ -22,6 +22,7 @@ from plugin.server.infrastructure.plugin_permissions import (
     PluginPermissionStore,
     PluginSource,
 )
+from utils import language_utils
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -425,8 +426,17 @@ class Env:
             self.reports[pid] = report
 
 
+def _app_language(monkeypatch, language):
+    """Set the app language without touching the per-request override."""
+    monkeypatch.setattr(language_utils, "_global_language_initialized", True)
+    monkeypatch.setattr(language_utils, "_global_language", language.split("-")[0])
+    monkeypatch.setattr(language_utils, "_global_language_full", language)
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path, store):
+    # A panel read without a locale uses the app language: fixed, not the machine's.
+    _app_language(monkeypatch, "en")
     return Env(monkeypatch, tmp_path, store)
 
 
@@ -450,7 +460,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     env.store.decide("weather", FS_READ, "granted", source=MARKET)
     env.store.decide("weather", MEMORY, "granted", condition="anytime", source=MARKET)
 
-    panel = permission_panel.plugin_panel("weather", index=env.index)
+    panel = permission_panel.plugin_panel("weather", index=env.index, locale="en")
 
     rows = {row["permission"]: row for row in panel["rows"]}
     assert rows[CONNECT]["reconcile"] == "matched"
@@ -460,7 +470,7 @@ def test_panel_reconciles_declaration_and_scan(env):
     assert rows[CONNECT]["scan"] == {"files": 2, "sites": 2, "basis": "resolved_call", "possible_only": False}
     assert rows[FS_WRITE]["scan"]["possible_only"] is True
     assert rows[CONNECT]["declared"]["hosts"] == ["api.example.com"]
-    assert rows[FS_READ]["declared"]["reason"] == {"en": "import", "zh-CN": "导入"}
+    assert rows[FS_READ]["declared"]["reason"] == "import"
     assert rows[MEMORY]["condition"] == "anytime" and rows[MEMORY]["condition_basis"] == "plugin_reported"
     assert rows[PUSH]["enforced"] is False
     # Ordered by tier, then by catalogue order.
@@ -555,6 +565,69 @@ def test_pending_list(env):
     assert [(row["plugin_id"], row["permission"], row["count"]) for row in result["first_use"]] == [("legacy", SPAWN, 1)]
 
 
+def _undeclared(env, pid="legacy", manifest="[plugin]\nid='{pid}'\n", **found):
+    env.plugin(pid, manifest=manifest, report=_report(
+        **{key: {"declared": None, "findings": [_finding("a.py", 1)], "basis": "resolved_call"} for key in found}
+    ))
+
+
+def test_undeclared_high_tier_items_are_asked_before_a_start(env):
+    _undeclared(
+        env,
+        system_fs__write=True, system_process__spawn=True, system_fs__read=True,
+        plugin_sdk_main_agent_messages__push=True, plugin_sdk_models__invoke=True,
+    )
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == [{"plugin_id": "legacy", "items": [FS_WRITE, SPAWN]}]
+    # The privacy page lists every inferred item as before, and asks nothing more.
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_WRITE, SPAWN, FS_READ, PUSH, MODELS])
+    assert result["to_confirm"] == [] and result["upgraded"] == []
+
+    env.store.decide("legacy", SPAWN, "granted")
+    assert permission_panel.pending(index=env.index)["inferred_high"] == [{"plugin_id": "legacy", "items": [FS_WRITE]}]
+    env.store.decide("legacy", FS_WRITE, "denied")
+    result = permission_panel.pending(index=env.index)
+    assert result["inferred_high"] == []
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_READ, PUSH, MODELS])
+
+
+def test_undeclared_with_no_manifest_is_asked_too(env):
+    _undeclared(env, manifest=None, system_env__read=True)
+    assert permission_panel.pending(index=env.index)["inferred_high"] == [{"plugin_id": "legacy", "items": [ENV]}]
+
+
+def test_undeclared_medium_and_low_items_are_not_asked_before_a_start(env):
+    _undeclared(env, system_fs__read=True, plugin_sdk_main_agent_messages__push=True, system_network__listen=True)
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == []
+    assert sorted(row["permission"] for row in result["inferred"]) == sorted([FS_READ, PUSH, LISTEN])
+
+
+def test_declared_plugins_are_not_in_the_inferred_start_list(env):
+    _weather(env)  # declared: its undeclared high items are asked in to_confirm
+    env.plugin("upgraded", report=_report())
+    env.store.decide("upgraded", MEMORY, "granted", source=MARKET)
+
+    result = permission_panel.pending(index=env.index)
+
+    assert result["inferred_high"] == []
+    assert result["to_confirm"] == [{"plugin_id": "weather", "items": [CONNECT, FS_WRITE, ENV, FS_READ]}]
+    assert result["upgraded"] == [{"plugin_id": "upgraded", "items": [CONNECT, FS_READ]}]
+    assert result["inferred"] == []
+
+
+def test_inferred_start_list_is_not_counted_on_the_privacy_page(env):
+    _undeclared(env, system_fs__write=True, system_fs__read=True)
+
+    overview = permission_panel.privacy_overview(index=env.index)
+
+    assert overview["pending"] == {"to_confirm": 0, "upgraded": 0, "inferred": 2, "first_use": 0}
+
+
 def test_first_use_is_dropped_once_decided(env):
     env.plugin("legacy", manifest=None, report=_report(
         system_process__spawn={"declared": None, "findings": [_finding("a.py", 1)], "basis": "resolved_call"},
@@ -621,7 +694,7 @@ def test_unknown_group_and_plugin_are_404(env):
 # ---------------------------------------------------------------------------
 
 
-async def _call(method: str, path: str, body=None):
+async def _call(method: str, path: str, body=None, params=None):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -632,7 +705,7 @@ async def _call(method: str, path: str, body=None):
     app.include_router(routes.router)
     app.dependency_overrides[require_plugin_mutation_access] = lambda: None
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
-        return await client.request(method, path, json=body)
+        return await client.request(method, path, json=body, params=params)
 
 
 @pytest.mark.asyncio
@@ -2717,3 +2790,146 @@ def test_a_gap_is_saved_before_the_rotation_goes_on(env, monkeypatch):
     rows = {row["permission"]: row for row in permission_panel.plugin_panel("weather", index=index)["rows"]}
     assert rows[CONNECT]["unused_30d"] is None
     assert index.last_use_since() == first._created
+
+
+# ---------------------------------------------------------------------------
+# Declared reasons in the display language
+# ---------------------------------------------------------------------------
+
+
+LOCALIZED_MANIFEST = """
+[plugin]
+id = "{pid}"
+version = "1.0"
+
+[permissions.require]
+"system.network:connect" = {{ reason = "download", hosts = ["api.example.com"] }}
+"system.fs:read" = {{ reason = {{ zh-CN = "导入", en = "import", ja = "インポート" }} }}
+
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = {{ reason = {{ zh-CN = "城市", en = "city" }}, background = true, background_reason = {{ zh-CN = "每日", en = "daily", ja = "毎日" }} }}
+"plugin_sdk.main_agent.messages:push" = {{ reason = {{ ja = "送信", ru = "отправка" }} }}
+"""
+
+
+def _declared(env, pid="localized", locale=None):
+    return {
+        row["permission"]: row["declared"]
+        for row in permission_panel.plugin_panel(pid, index=env.index, locale=locale)["rows"]
+        if row["declared"] is not None
+    }
+
+
+@pytest.mark.parametrize(
+    ("locale", "fs_read", "memory", "memory_background", "push"),
+    [
+        # Exact language.
+        ("ja", "インポート", "city", "毎日", "送信"),
+        ("zh-CN", "导入", "城市", "每日", "送信"),
+        # Same base language: zh-TW falls to zh-CN.
+        ("zh-TW", "导入", "城市", "每日", "送信"),
+        # Missing language: English, then the alphabetically first one.
+        ("ko", "import", "city", "daily", "送信"),
+        ("ru", "import", "city", "daily", "отправка"),
+    ],
+)
+def test_localized_reasons_resolve_for_the_display_language(
+    env, locale, fs_read, memory, memory_background, push
+):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+
+    declared = _declared(env, locale=locale)
+
+    assert declared[FS_READ]["reason"] == fs_read
+    assert declared[MEMORY]["reason"] == memory
+    assert declared[MEMORY]["background_reason"] == memory_background
+    assert declared[PUSH]["reason"] == push
+    # A plain string is passed on unchanged in every language.
+    assert declared[CONNECT]["reason"] == "download"
+    assert declared[CONNECT]["background_reason"] is None
+    assert declared[MEMORY]["background"] is True and declared[CONNECT]["hosts"] == ["api.example.com"]
+
+
+def test_plain_string_reasons_are_unchanged(env):
+    env.plugin("weather")
+
+    declared = _declared(env, "weather", locale="ja")
+
+    assert declared[MEMORY]["reason"] == "city"
+    assert declared[MEMORY]["background_reason"] == "daily"
+    assert declared[CONNECT]["reason"] == "download"
+
+
+def test_without_a_request_language_the_app_language_is_used(env, monkeypatch):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "zh-CN")
+
+    declared = _declared(env)
+
+    assert declared[FS_READ]["reason"] == "导入"
+    assert declared[MEMORY]["background_reason"] == "每日"
+
+
+def _route_reasons(response):
+    assert response.status_code == 200, response.text
+    rows = {row["permission"]: row["declared"] for row in response.json()["rows"]}
+    return rows[FS_READ]["reason"], rows[MEMORY]["background_reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [
+        ("ja", ("インポート", "毎日")),
+        ("zh-TW", ("导入", "每日")),
+        # Normalized as language_context does: a Steam language name, a region.
+        ("schinese", ("导入", "每日")),
+        ("ja-JP", ("インポート", "毎日")),
+        # No parameter, or one that is not a supported language: the app language.
+        (None, ("import", "daily")),
+        ("xx", ("import", "daily")),
+    ],
+)
+async def test_panel_route_resolves_reasons_for_the_locale_parameter(env, monkeypatch, locale, expected):
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "en")
+    params = {"locale": locale} if locale else None
+
+    response = await _call("GET", "/plugin-permissions/plugins/localized/panel", params=params)
+
+    assert _route_reasons(response) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "body"), [("PUT", {"state": "granted"}), ("DELETE", None)])
+async def test_decision_routes_return_the_panel_in_the_locale_parameter(env, monkeypatch, method, body):
+    # The panel these return replaces the one on screen after Allow, Refuse
+    # or Clear, so it must stay in the requested language.
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "en")
+
+    response = await _call(
+        method, f"/plugin-permissions/plugins/localized/permissions/{CONNECT}", body, params={"locale": "ja"}
+    )
+
+    assert _route_reasons(response) == ("インポート", "毎日")
+
+
+@pytest.mark.asyncio
+async def test_a_save_does_not_fail_when_the_locale_parameter_cannot_be_read(env, monkeypatch):
+    # The parameter is read before the save: trouble with it must not lose the answer.
+    env.plugin("localized", manifest=LOCALIZED_MANIFEST)
+    _app_language(monkeypatch, "ja")
+
+    def broken(_code):
+        raise RuntimeError("language table unavailable")
+
+    monkeypatch.setattr(language_utils, "is_supported_language_code", broken)
+
+    response = await _call(
+        "PUT", f"/plugin-permissions/plugins/localized/permissions/{CONNECT}", {"state": "granted"}, params={"locale": "ja"}
+    )
+
+    assert response.status_code == 200
+    assert _route_reasons(response) == ("import", "daily")
+    assert next(r for r in response.json()["rows"] if r["permission"] == CONNECT)["state"] == "granted"

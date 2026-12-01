@@ -109,6 +109,7 @@ nekopower/usage_limit.json
 nekopower/landing.json
 nekopower/storage.json
 nekopower/browser.json
+nekopower/colony_layout.json
 nekopower/task_agent_space
 plugins
 plugin_shared
@@ -125,6 +126,7 @@ workshop
 theater
 jukebox
 watch_together
+theme_studio
 character_cards
 card_faces
 runtimes

@@ -88,11 +88,16 @@ _ASK_NOT_ASKED_REASON = "not asked after all"
 # Not those that ended otherwise: their sessions are theirs to keep.
 _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # Tools a task agent that another task agent started is not offered: it
-# starts none itself, writes to its own team only (and asks other sessions
-# nothing), and hands its result back when its part is done instead of
-# waiting to be woken. The same holds for a copy of a session that answers a
-# question (``_cb_session_ask``), which is started under the one that asked.
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "more_tools")
+# starts none itself, writes to no other session (and asks none anything),
+# hands its result back when its part is done instead of waiting to be
+# woken, and proposes no change to who works on a project (``staff``, a
+# group of ``more_tools``). The same holds for a copy of a session that
+# answers a question (``_cb_session_ask``), which is started under the one
+# that asked. What it keeps of ``more_tools`` is what finds and reads other
+# sessions. (Without ``subagent`` it has none of what looks after task
+# agents, and it says nothing to the one that started it before it hands
+# back: one result, at the end.)
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8
@@ -159,6 +164,12 @@ RuntimeFactory = Callable[[Callable[[dict[str, Any]], None], Any], Any]
 # Counts one model request of a task agent against whatever quota applies to
 # its model. Returns False when no request is left; the commission then fails.
 UsageMeter = Callable[[str], Awaitable[bool]]
+# Records billable (non-cached input, output) tokens of one free-tier model
+# response against the daily quota. Returns False once today's quota is reached.
+TokenUsageMeter = Callable[[str, int, int], Awaitable[bool]]
+# Checks whether today's shared free quota still has headroom before the next
+# upstream turn without consuming a request unit. Returns False once exhausted.
+QuotaCheck = Callable[[str], Awaitable[bool]]
 
 
 def _search_queries(arguments: dict[str, Any]) -> tuple[str, ...]:
@@ -368,12 +379,13 @@ class _Session:
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
-    # Last message text + timestamp sent by a child task agent directly to lead
-    # via ``send_message``, used to avoid duplicating the full body on completion.
-    last_message_to_lead: tuple[str, float] | None = None
     # Set when the session is closed before its work was given: what was
     # passed on for that work is kept when the session is released.
     keep_notes: bool = False
+    # How often everything had been stopped when this place was taken
+    # (``TaskAgentManager.forget_failed_starts``): a start of it that fails
+    # after another stop is not noted as one that failed in its session.
+    stops_seen: int = 0
     # What this start is to send that came from the user: what an earlier
     # failed start kept, the sentence it was given, what was passed on
     # while it was set up. Sending is not taking: it stays until an event
@@ -452,6 +464,8 @@ class _Session:
     # Whether what it sends goes with the built-in free key: only then are
     # its requests counted against the free daily quota (``_charge``).
     free: bool = False
+    # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
+    fallback_free: bool = False
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.
@@ -1082,6 +1096,22 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})
     return {"answers": answers}
+
+
+# What ends a line besides the ASCII control characters, to ``str.splitlines`` and to a reader: DEL, NEL,
+# the line separator and the paragraph separator.
+_LINE_ENDS = frozenset((0x7F, 0x85, 0x2028, 0x2029))
+
+
+def _said_in_one_line(path: str) -> bool:
+    """Whether a path can be said to a task agent in the host's own words: nothing in it ends a line.
+
+    A directory's name is whatever made it, and may hold a line break
+    (a control character where the file system takes one, a Unicode
+    line separator anywhere): said outside a frame, what follows the
+    break would read as a line of the host's own.
+    """
+    return not any(ord(char) < 32 or ord(char) in _LINE_ENDS for char in path)
 
 
 class _UsageCut:

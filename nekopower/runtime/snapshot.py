@@ -64,7 +64,12 @@ SYSTEM_FILE = "system.json"
 # A session that is written to is told to answer with one of them, so every
 # session has them from when it is next opened, not from its next summary.
 # 4: aligned global/tool prompts and ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` cache split.
-_VERSION = 4
+# 5: the tools needed only now and then are reached through ``more_tools``
+# (those that reach other sessions, the goal tools, what looks after task
+# agents), and ``wait_agent`` is gone. A session told of them by their own
+# names would call names that are answered by a stand-in from now on, so
+# every session is told of its tools anew when it is next opened.
+_VERSION = 5
 
 # Why a snapshot was made.
 REASON_OPENED = "opened"

@@ -72,6 +72,23 @@
                 <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-send" @click="tell(row.item)">
                   {{ t('power.space.familiars.send') }}
                 </el-button>
+                <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
+                  <el-button type="warning" plain :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-redirect" @click="redirect(row.item)">
+                    {{ t('power.space.familiars.redirect') }}
+                  </el-button>
+                </el-tooltip>
+                <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
+                  <el-button plain :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-side-ask" @click="askSide(row.item)">
+                    {{ t('power.space.familiars.sideAsk') }}
+                  </el-button>
+                </el-tooltip>
+              </div>
+              <div v-if="sideAnswer && sideAnswer.commissionId === row.item.id" class="side-answer" data-testid="commission-side-answer">
+                <div class="side-answer-head">
+                  <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
+                  <button type="button" class="side-close" @click="sideAnswer = null">×</button>
+                </div>
+                <p class="text">{{ sideAnswer.text }}</p>
               </div>
               <div class="say">
                 <span v-if="note" class="muted" role="status">{{ note }}</span>
@@ -97,7 +114,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { getCommissionUsage, listCommissions, listProjects, stopCommission, tellCommission } from '@/api/console'
+import {
+  askEphemeralCommission, getCommissionUsage, listCommissions, listProjects, redirectCommission, stopCommission,
+  tellCommission,
+} from '@/api/console'
 import type { CommissionRow, CommissionUsage } from '@/api/console'
 import AskBox from '@/components/power/AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '@/components/power/ask'
@@ -133,6 +153,7 @@ watch(sentence, () => { draft += 1 }, { flush: 'sync' })
 const busy = ref('')
 const note = ref('')
 const answered = ref('')
+const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
 rememberAsks()
 let timer: ReturnType<typeof setTimeout> | null = null
 let alive = true
@@ -279,6 +300,42 @@ async function tell(item: CommissionRow) {
   // Only what was sent is taken away: what was typed since, for this one or another, stays.
   if (sent && draft === mine) sentence.value = ''
 }
+async function redirect(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  const sent = await act('redirect', () => redirectCommission(item.id, text), t('power.space.familiars.redirected'))
+  if (sent && draft === mine) sentence.value = ''
+}
+const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
+  const marked = failure as { __ephemeralFailed?: boolean; detail?: string } | null
+  if (marked && marked.__ephemeralFailed) {
+    return marked.detail
+      ? translate('power.space.familiars.sideAskFailedDetail', { detail: marked.detail })
+      : translate('power.space.familiars.sideAskFailed')
+  }
+  return describeConsoleError(failure, translate, exists)
+}
+
+async function askSide(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  let replyText = ''
+  const ok = await act('ephemeral', async () => {
+    const res = await askEphemeralCommission(item.id, text)
+    const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
+    const trimmed = String(res.answer ?? res.text ?? '').trim()
+    if (errDetail || res.cancelled || !trimmed) {
+      throw { __ephemeralFailed: true, detail: errDetail }
+    }
+    replyText = trimmed
+  }, '', describeSideAskError)
+  if (ok && replyText) {
+    sideAnswer.value = { commissionId: item.id, text: replyText }
+    if (draft === mine) sentence.value = ''
+  }
+}
 async function answer(item: CommissionRow, given: GivenAnswer) {
   // One answer to a question: nothing more is sent while one is on its way.
   if (!saysSomething(given) || busy.value) return
@@ -339,6 +396,11 @@ h1 { margin: 0 0 8px; font-size: 26px; }
 .state--failed, .state--blocked { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
 .detail td { background: var(--el-fill-color-lighter); }
 .text { margin: 0 0 6px; line-height: 1.6; overflow-wrap: anywhere; }
-.say { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.say .el-input { flex: 1; min-width: 180px; }
+.say .el-button + .el-button { margin-left: 0; }
+.side-answer { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--el-color-primary-light-5); border-radius: 8px; background: var(--el-color-primary-light-9); }
+.side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.side-close { border: 0; background: none; font-size: 16px; line-height: 1; cursor: pointer; color: var(--el-text-color-secondary); }
 .grow { flex: 1; }
 </style>

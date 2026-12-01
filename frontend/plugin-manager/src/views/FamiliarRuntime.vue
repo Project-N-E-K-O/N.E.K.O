@@ -15,7 +15,7 @@
         <DshPluginsTab :plugins="runtime?.plugins ?? []" :installed="runtime?.dsh.installed ?? false" />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.builtin')" name="builtin" lazy>
-        <BuiltinTab />
+        <BuiltinTab :active="tab === 'builtin'" />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.permissions')" name="permissions" lazy>
         <PermissionsTab />
@@ -28,6 +28,9 @@
         <WindowTab />
         <UsageLimitCard />
       </el-tab-pane>
+      <el-tab-pane :label="t('power.runtime.tabs.cron')" name="cron" lazy>
+        <CronTab />
+      </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.places')" name="places" lazy>
         <PlacesTab />
       </el-tab-pane>
@@ -36,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { RuntimeView } from '@/api/console'
@@ -50,7 +53,9 @@ import RuntimeTab from '@/components/power/RuntimeTab.vue'
 import UsageLimitCard from '@/components/power/UsageLimitCard.vue'
 import WindowTab from '@/components/power/WindowTab.vue'
 
-const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'places']
+const CronTab = defineAsyncComponent(() => import('@/components/power/CronTab.vue'))
+
+const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'cron', 'places']
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()

@@ -428,4 +428,54 @@ async def test_free_host_probe_quota_exhaustion_rejects_before_upstream(setup_pr
         response = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
     assert response.status_code == 429
     assert response.headers["X-Error-Code"] == "agent_quota_exceeded"
+    assert response.json()["detail"] == {
+        "code": "agent_quota_exceeded",
+        "message": "Free agent daily quota exceeded",
+    }
     assert not seen
+
+
+async def test_free_host_probe_records_billable_tokens_and_blocks_when_token_quota_exhausted(
+    setup_probe, monkeypatch, tmp_path,
+):
+    import utils.config_manager as config_manager
+
+    cm = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {"model": "saved-model", "base_url": "https://saved.test/v1", "api_key": "free-access"},
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 5)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
+
+    async def free_upstream(request):
+        return httpx.Response(200, json=response_for("openai_chat"))
+
+    app, _, _, seen, _ = setup_probe(free_upstream, host_follow=True)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        first = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+        assert first.status_code == 200, first.text
+        status = cm.get_agent_quota_status(metered=True)
+        assert status["used"] == 1
+        assert (status["input_tokens"], status["output_tokens"]) == (6, 1)
+        assert status["exceeded_reason"] == "input_tokens"
+
+        second = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
+        assert second.status_code == 429
+        assert second.headers["X-Error-Code"] == "agent_quota_exceeded"
+        assert second.json()["detail"] == {
+            "code": "agent_quota_exceeded",
+            "message": "Free agent daily quota exceeded",
+        }
+        assert len(seen) == 1

@@ -1433,13 +1433,10 @@ async def test_the_hosts_tools_reach_dsh_as_a_service_and_keep_their_names_in_ev
     )
 
     offered = [
-        "interrupt_agent",
-        "list_agents",
+        "more_tools",
         "note_lesson",
         "report",
-        "send_message",
         "subagent",
-        "wait_agent",
         "web_fetch",
         "web_search",
     ]
@@ -1467,7 +1464,9 @@ async def test_a_session_started_by_another_is_not_offered_the_subagent_tool(tmp
         make_spec(tmp_path, top_level=False, disabled_tools=["subagent"], instructions="Commission: the drawers.")
     )
     assert "subagent" in lead["tools"]
-    assert "subagent" not in started["tools"] and "wait_agent" in started["tools"]
+    # (Nor what looks after task agents, which is for one that starts them; and no tool waits.)
+    assert "subagent" not in started["tools"] and "more_tools" not in started["tools"]
+    assert "wait_agent" not in lead["tools"]
 
     await driver.run("lead", "go")
     await driver.run("s1", "go")
@@ -1509,62 +1508,6 @@ async def test_a_tool_the_host_refuses_fails_the_call(tmp_path: Path, dsh) -> No
     assert first["failed"] and "the ledger is closed" in first["text"]
     assert second["failed"] and "status must be one of" in second["text"]
     assert driver.events.of("report") == []
-
-
-async def test_a_waiting_session_is_handed_what_arrives_as_the_result_of_its_wait(tmp_path: Path, dsh) -> None:
-    host, _calls = _host()
-    driver = dsh(host)
-    await driver.started(make_spec(tmp_path))
-
-    await driver.runtime.prompt("s1", '!host wait_agent {"timeout_ms": 10000}\n!say went on')
-    await driver.events.wait_for(lambda event: event["type"] == "tool_start")
-    await driver.runtime.steer("s1", "[child task agent agent-1 finished: completed]\nall done")
-    ended = await driver.events.wait_ended("s1")
-
-    result = driver.record("service-call")[0]["text"]
-    assert result == '{"timedOut":false}\n\n[child task agent agent-1 finished: completed]\nall done'
-    # Handed over in the turn: it is not sent again as a turn of its own.
-    assert len(driver.record("session/prompt")) == 1
-    assert ended["reason"] == "completed" and ended["inputs"] == 2 and ended["text"] == "went on"
-    # Told of as taken once the turn it was handed over in has run to its end, and not when it was handed over.
-    order = [(event["type"], event.get("inputs")) for event in driver.events.events if event["type"] in ("taken", "tool_end")]
-    assert order == [("tool_end", None), ("taken", 1), ("taken", 2)]
-
-
-async def test_what_a_waiting_session_was_handed_in_a_turn_that_is_cut_short_is_not_told_of_as_taken(
-    tmp_path: Path, dsh
-) -> None:
-    host, _calls = _host()
-    driver = dsh(host)
-    await driver.started(make_spec(tmp_path))
-
-    await driver.runtime.prompt("s1", '!host wait_agent {"timeout_ms": 10000}\n!sleep 30')
-    await driver.events.wait_for(lambda event: event["type"] == "tool_start")
-    await driver.runtime.steer("s1", "all done")
-    await driver.events.wait_for(lambda event: event["type"] == "tool_end")
-    await driver.runtime.abort("s1")
-    ended = await driver.events.wait_ended("s1")
-
-    # Whether dsh took the result of that call is not known: whoever sent the text may have to send it again.
-    assert ended["reason"] == "aborted"
-    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
-
-
-async def test_a_wait_that_nothing_arrives_for_times_out_inside_dshs_limit(
-    tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from config import nekopower_settings
-
-    monkeypatch.setattr(nekopower_settings, "DSH_HOST_TOOL_SECONDS", 5.4)
-    host, _calls = _host()
-    driver = dsh(host)
-    await driver.started(make_spec(tmp_path))
-
-    # Asked to wait an hour; dsh would fail the call after its minute.
-    ended = await driver.run("s1", '!host wait_agent {"timeout_ms": 3600000}')
-
-    assert driver.record("service-call")[0]["text"] == '{"timedOut":true}'
-    assert ended["inputs"] == 1
 
 
 async def test_a_call_that_takes_longer_than_dsh_allows_is_given_up(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch) -> None:

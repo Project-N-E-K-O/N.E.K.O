@@ -315,7 +315,19 @@ async def _send_updates() -> None:
             if task.get("type") == "task_agent":
                 # Which familiar works on it and what level that has: counted from the
                 # ledger. Said as None where none does, the page merging what it is sent.
-                task["familiar"] = await _familiar_of(str(task["id"]))
+                found = await _familiar_of(str(task["id"]))
+                if str(task["id"]) in _familiar_unread:
+                    # The reading failed: who was read to work on it before stands, and a card
+                    # that named its familiar goes on naming it. What the view holds now, not
+                    # what this task carried when it was queued: a reading that came in since
+                    # is the later one.
+                    current = hud._tasks.get(task["id"])
+                    if current is not None:
+                        task["familiar"] = current.get("familiar")
+                    else:
+                        task.setdefault("familiar", None)
+                else:
+                    task["familiar"] = found
                 kept = hud._tasks.get(task["id"])
                 if kept is not None:
                     kept["familiar"] = task["familiar"]
@@ -449,6 +461,8 @@ async def send_report(item: Any) -> bool:
         "metadata": {"nekopower_kind": item.kind, "nekopower_reason": reason},
         "timestamp": _now_iso(),
     }
+    if isinstance(payload.get("ui_notice"), dict) and payload["ui_notice"]:
+        event["ui_notice"] = payload["ui_notice"]
     question = payload.get("card") or payload.get("question")
     if item.kind == "question" and task_id and isinstance(question, dict):
         # The parts of what is asked, for a card with the ways to answer; the
@@ -473,6 +487,45 @@ async def _count_task_agent_request(commission_id: str) -> bool:
 
     allowed, _info = await get_config_manager().aconsume_free_daily_quota(source="nekopower.task_agent", units=1)
     return bool(allowed)
+
+
+async def _record_task_agent_tokens(commission_id: str, input_tokens: int, output_tokens: int) -> bool:
+    """Record billable non-cached input and output tokens of a free-tier task agent call.
+
+    Returns False once today's free quota has been reached; returns True while
+    budget remains. Invoked only for sessions using the built-in free key.
+    """
+    del commission_id
+    from utils.config_manager import get_config_manager
+
+    cm = get_config_manager()
+    record = getattr(cm, "arecord_free_daily_tokens", None)
+    if not callable(record):
+        return True
+    info = await record(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        source="nekopower.task_agent",
+    )
+    return not bool(isinstance(info, dict) and info.get("exceeded"))
+
+
+async def _check_task_agent_quota(commission_id: str) -> bool:
+    """Check today's shared free quota state off-loop without consuming a request unit.
+
+    Returns False once any daily limit (requests, non-cached input tokens, or output
+    tokens) has been reached by this or another process; returns True while budget
+    remains.
+    """
+    del commission_id
+    from utils.config_manager import get_config_manager
+
+    cm = get_config_manager()
+    get_status = getattr(cm, "aget_agent_quota_status", None)
+    if not callable(get_status):
+        return True
+    info = await get_status(metered=True, notify_if_exceeded=True)
+    return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 
 def _screen_capture_needs_the_user() -> bool:
@@ -700,6 +753,8 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             on_progress=_on_progress,
             on_commission=_on_commission_change,
             task_agent_meter=_count_task_agent_request,
+            task_agent_token_meter=_record_task_agent_tokens,
+            task_agent_quota_check=_check_task_agent_quota,
             # The slots of the model panel each preset's model is chosen from.
             model_slots=PluginModelSlots(),
             # What a task agent that found the browser, the keyboard and mouse or the plugins

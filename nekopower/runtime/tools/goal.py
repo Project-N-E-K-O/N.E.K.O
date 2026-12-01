@@ -358,7 +358,11 @@ async def evaluate_goal_stop(
     return None
 
 
-def build_goal_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:
+def build_goal_tools(ctx: ToolContext) -> list[AgentTool]:
+    """Build the three goal tools, which a session reaches through ``more_tools`` (the group ``goal``)."""
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    schemas = {name: {"name": name, **schema} for name, schema in ON_DEMAND_GROUPS["goal"]["tools"].items()}
     state = ctx.goals
     inbox = ctx.inbox
 
