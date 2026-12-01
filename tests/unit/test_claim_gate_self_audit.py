@@ -206,11 +206,34 @@ def test_shadow_mode_keeps_regex_decision_and_records_disagreement():
 
 
 def test_regex_mode_never_calls_the_model():
-    def boom(text, neighbors):
-        raise AssertionError("model must not be called in regex mode")
+    calls = {"classifier": 0, "reviewer": 0}
 
-    gate = ClaimGate(boom, boom, CORPUS, mode="regex", regex_fallback=_fallback)
-    assert gate.decide("假装是猫").drop is True
+    def classifier(text, neighbors):
+        calls["classifier"] += 1
+        return {
+            "claim_type": "roleplay",
+            "confidence": 0.9,
+            "evidence_span": text,
+            "reason": "stub",
+        }
+
+    def reviewer(text, verdict, neighbors):
+        calls["reviewer"] += 1
+        return {
+            "agree": True,
+            "corrected_claim_type": verdict["claim_type"],
+            "violated_rule": "",
+            "evidence_span": verdict["evidence_span"],
+            "reason": "stub",
+        }
+
+    gate = ClaimGate(
+        classifier, reviewer, CORPUS, mode="regex", regex_fallback=_fallback
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.drop is True
+    assert decision.source == "regex-fallback"
+    assert calls == {"classifier": 0, "reviewer": 0}
 
 
 def test_neighbors_are_retrieved_and_prompts_carry_them():
@@ -297,6 +320,48 @@ def test_gate_on_frozen_set_beats_single_pass_with_self_audit():
     assert pass1 / total < 0.7
     assert final / total == 1.0
     assert final > pass1
+
+
+@pytest.mark.parametrize("rule", ["", "R9", "not-a-rule"])
+def test_override_requires_a_valid_rule_identifier(rule):
+    gate = ClaimGate(
+        _classifier("roleplay", "假装是猫"),
+        _reviewer(agree=False, corrected="fact", span="假装是猫", rule=rule),
+        CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.source == "regex-fallback"
+    assert decision.notes == ["audit override without a valid rule id"]
+
+
+def test_override_with_rule_and_evidence_is_accepted():
+    gate = ClaimGate(
+        _classifier("roleplay", "假装是猫"),
+        _reviewer(
+            agree=False, corrected="fact", span="假装是猫", rule="R3-complete-assertion"
+        ),
+        CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.source == "audit-override"
+    assert decision.claim_type == "fact"
+    assert decision.drop is False
+
+
+@pytest.mark.parametrize("rule", ["R1", "R6", "R3-complete-assertion", " R2 "])
+def test_rule_identifier_helper_accepts_documented_rules(rule):
+    from memory.facts.claim_gate import rule_is_valid
+
+    assert rule_is_valid(rule)
+
+
+@pytest.mark.parametrize("rule", ["", "R7", "R0", "rule3", "R"])
+def test_rule_identifier_helper_rejects_unknown_rules(rule):
+    from memory.facts.claim_gate import rule_is_valid
+
+    assert not rule_is_valid(rule)
 
 
 def test_span_grounding_helper():

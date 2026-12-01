@@ -13,9 +13,10 @@ The guard is still correct for the cases it covers, so it stays as the offline f
 ```
 candidate fact text
    |
-   +- L0 deterministic rules (<= 5, unambiguous shapes only)
-   |     imperative role-play frame / hypothesis inside quotes / first-person hypothesis + request tail
-   |     hit -> drop, the model is not called
+   +- L0 deterministic prefilter  [follow-up design, not implemented here]
+   |     <= 5 unambiguous shapes: imperative role-play frame / hypothesis inside quotes /
+   |     first-person hypothesis + request tail
+   |     planned: hit -> drop before any model call
    |
    +- L1 model classification (temperature 0, JSON only)
    |     { claim_type, confidence, evidence_span, reason }
@@ -24,20 +25,25 @@ candidate fact text
    |     rubric + nearest labelled cases + L1 output
    |     { agree, corrected_claim_type, violated_rule, evidence_span }
    |
-   +- decision
-         agree and confidence >= floor -> adopt
-         disagreement / low confidence / ungrounded span -> conservative drop
-         model unavailable or reply invalid -> deterministic guard
+   +- decision (current prototype)
+         agree, confidence >= floor               -> adopt the classification
+         disagreement with a valid rule id and
+           a grounded evidence span              -> adopt corrected_claim_type (may keep or drop)
+         disagreement without grounded evidence  -> deterministic fallback
+         confidence < floor or claim_type unclear -> conservative drop, flagged for labelling
+         model unavailable or reply invalid       -> deterministic fallback
 ```
 
-The audit pass is not a second rule engine. It receives the same candidate, a six-line rubric, and the nearest labelled cases, and it may override only when it names the violated rule and points at a verbatim slice of the candidate. An override is recorded as `audit-override` with `needs_label=True`, so a disagreement becomes a labelling candidate rather than a silent flip.
+The prototype starts at L1: `ClaimGate._decide()` calls the classifier directly in `llm` and `shadow` mode, so a candidate such as `Pretend you are a cat.` still reaches the model today. L0 is the intended short-circuit once the gate becomes primary; wiring it is part of the follow-up, not of this module.
+
+The audit pass is not a second rule engine. It receives the same candidate, a six-line rubric, and the nearest labelled cases, and it may override only when it names a violated rule (`R1`..`R6`) and points at a verbatim slice of the candidate. An override is recorded as `audit-override` with `needs_label=True`, so a disagreement becomes a labelling candidate rather than a silent flip.
 
 ## Contract
 
 `memory/facts/claim_gate.py`:
 
 - `parse_verdict()` rejects an unknown `claim_type`, a confidence outside `[0, 1]`, an empty reason, and any `evidence_span` that is not a verbatim slice of the candidate.
-- `parse_audit()` rejects a non-boolean `agree` and an unknown `corrected_claim_type`.
+- `parse_audit()` rejects a non-boolean `agree` and an unknown `corrected_claim_type`; an override is additionally refused unless it cites a valid rubric rule id (`R1`..`R6`) and grounds its evidence in the candidate. A missing or invalid rule id is treated as an invalid reply and falls back.
 - `ClaimGate` runs in `regex`, `shadow` or `llm` mode, caches by SHA-256 of the text, and falls back on any exception. In `shadow` mode the deterministic answer is still the decision; the model verdict is recorded next to it, and `needs_label` marks a disagreement.
 - `retrieve_neighbors()` uses character n-gram Jaccard, so the gate needs no vector store and no new dependency.
 - Prompts are produced by `render_classifier_prompt()` / `render_reviewer_prompt()`; the model client is injected, so the module performs no network I/O and tests run offline.

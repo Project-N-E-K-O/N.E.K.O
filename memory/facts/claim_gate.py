@@ -114,6 +114,14 @@ def span_is_grounded(text: str, span: str) -> bool:
     return bool(span) and span in text
 
 
+_RULE_ID_RE = re.compile(r"^R[1-6](?:\b|$)")
+
+
+def rule_is_valid(rule: str) -> bool:
+    """An override must cite one of the rubric rules, not just a verdict."""
+    return bool(_RULE_ID_RE.match(rule.strip()))
+
+
 def _coerce_claim_type(value: object) -> str:
     if not isinstance(value, str) or value not in CLAIM_TYPES:
         raise VerdictError(f"invalid claim_type {value!r}")
@@ -256,6 +264,8 @@ class ClaimGate:
             return self._fallback(text, f"reviewer rejected: {type(exc).__name__}")
 
         if not audit.agree:
+            if not rule_is_valid(audit.violated_rule):
+                return self._fallback(text, "audit override without a valid rule id")
             if audit.corrected_claim_type and span_is_grounded(
                 text, audit.evidence_span
             ):
