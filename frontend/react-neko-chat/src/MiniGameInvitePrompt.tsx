@@ -120,14 +120,15 @@ export default function MiniGameInvitePrompt({ prompt, presentation, disabled = 
 }
 
 /** Lays an invite surface out in the assistant message column. */
-export function MiniGameInviteRow({ sessionId, phase, children }: {
-  sessionId?: string;
+export function MiniGameInviteRow({ resolvedSessionId, phase, children }: {
+  /** Set on an answered invitation's row; its own attribute so selectors for live cards don't match it. */
+  resolvedSessionId?: string;
   phase?: string;
   children: ReactNode;
 }) {
   return (
     <article className="message-row message-row-assistant mini-game-invite-row"
-      data-invite-session-id={sessionId || undefined} data-invite-phase={phase}>
+      data-invite-resolved-session-id={resolvedSessionId || undefined} data-invite-phase={phase}>
       <div className="avatar avatar-placeholder" aria-hidden="true" />
       <div className="message-stack mini-game-invite-stack">{children}</div>
     </article>
@@ -175,9 +176,9 @@ export function MiniGameInviteResolutionRow({ resolution }: { resolution: MiniGa
 
   const label = resolveMiniGameInviteOptionLabel(resolution.gameType, resolution.choice, resolution.label);
   return (
-    <MiniGameInviteRow sessionId={sessionId} phase={phase}>
+    <MiniGameInviteRow resolvedSessionId={sessionId} phase={phase}>
       {phase === 'collapsed' ? (
-        <div className="mini-game-invite-resolved" data-invite-choice={resolution.choice}>
+        <div className="mini-game-invite-resolved" data-invite-resolved-choice={resolution.choice}>
           <ChoiceIcon choice={resolution.choice} />
           <span className="mini-game-invite-resolved-label">{label}</span>
         </div>

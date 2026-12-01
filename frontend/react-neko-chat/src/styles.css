@@ -11265,9 +11265,13 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 /* After a choice: the picked button stays lit, the others fade out, then the
    card height eases out into the one-line trace (no overshoot). */
 .mini-game-invite[data-invite-selected] .mini-game-invite-action:disabled { cursor: default; }
-.mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected { opacity: 1; box-shadow: 0 0 0 2px rgba(65, 105, 189, .35); }
+/* The exiting card is a fresh mount, so these run as keyframes (a transition
+   would not fire on first style). */
+@keyframes mini-game-invite-pick { from { box-shadow: 0 0 0 0 rgba(65, 105, 189, 0); } to { box-shadow: 0 0 0 2px rgba(65, 105, 189, .35); } }
+@keyframes mini-game-invite-fade-out { from { opacity: 1; } to { opacity: 0; } }
+.mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected { opacity: 1; box-shadow: 0 0 0 2px rgba(65, 105, 189, .35); animation: mini-game-invite-pick 120ms ease-out; }
 .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected:not([data-invite-choice="accept"]) { background: #e6eeff; border-color: #4169bd; }
-.mini-game-invite[data-invite-selected] .mini-game-invite-action:not(.is-selected) { opacity: 0; }
+.mini-game-invite[data-invite-selected] .mini-game-invite-action:not(.is-selected) { opacity: 0; animation: mini-game-invite-fade-out 120ms ease-out; }
 .mini-game-invite-collapse { overflow: hidden; transition: height 220ms ease-out; }
 .mini-game-invite-collapse > .mini-game-invite { transition: opacity 220ms ease-out; }
 .mini-game-invite-row[data-invite-phase="collapsing"] .mini-game-invite-collapse > .mini-game-invite { opacity: 0; }
@@ -11277,7 +11281,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 @media (prefers-reduced-motion: reduce) {
   .mini-game-invite-action,
   .mini-game-invite-collapse,
-  .mini-game-invite-collapse > .mini-game-invite { transition: none; }
+  .mini-game-invite-collapse > .mini-game-invite { transition: none; animation: none; }
 }
 [data-theme="dark"] .mini-game-invite { background: #252d3d; border-color: #48566d; color: #e6ebf2; }
 [data-theme="dark"] .mini-game-invite-icon { background: #354664; }

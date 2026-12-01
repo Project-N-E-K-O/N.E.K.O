@@ -182,7 +182,7 @@ function HostHarness({ mode = 'full', initialMessages = [inviteLine], hostTakesC
 }
 
 function inviteRow() {
-  return document.body.querySelector<HTMLElement>('.mini-game-invite-row[data-invite-session-id="invite-test"]');
+  return document.body.querySelector<HTMLElement>('.mini-game-invite-row[data-invite-resolved-session-id="invite-test"]');
 }
 
 describe('mini-game invitation layout', () => {
@@ -221,8 +221,14 @@ describe('mini-game invitation layout', () => {
     expect(styles).not.toMatch(/\.mini-game-invite \{ container-type/);
   });
 
+  it('plays the pick highlight and the fade as keyframes, since the exiting card is a fresh mount', () => {
+    expect(styles).toMatch(/\.mini-game-invite\[data-invite-selected\] \.mini-game-invite-action\.is-selected \{[^}]*animation: mini-game-invite-pick 120ms ease-out;/);
+    expect(styles).toMatch(/\.mini-game-invite\[data-invite-selected\] \.mini-game-invite-action:not\(\.is-selected\) \{[^}]*animation: mini-game-invite-fade-out 120ms ease-out;/);
+    expect(styles).toMatch(/@keyframes mini-game-invite-fade-out \{ from \{ opacity: 1; \} to \{ opacity: 0; \} \}/);
+  });
+
   it('turns off every invite transition under prefers-reduced-motion', () => {
-    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.mini-game-invite-action,\s*\.mini-game-invite-collapse,\s*\.mini-game-invite-collapse > \.mini-game-invite \{ transition: none; \}/);
+    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.mini-game-invite-action,\s*\.mini-game-invite-collapse,\s*\.mini-game-invite-collapse > \.mini-game-invite \{ transition: none; animation: none; \}/);
   });
 });
 
@@ -257,6 +263,10 @@ describe('mini-game invitation collapse after a choice', () => {
     expect(inviteRow()?.querySelector('.mini-game-invite')).toBeNull();
     const line = inviteRow()?.querySelector('.mini-game-invite-resolved');
     expect(line).toHaveTextContent('Later');
+    // The trace uses its own attributes, so selectors for live cards/buttons skip it.
+    expect(line).toHaveAttribute('data-invite-resolved-choice', 'later');
+    expect(document.body.querySelector('[data-invite-choice]')).toBeNull();
+    expect(document.body.querySelector('[data-invite-session-id]')).toBeNull();
     expect(line?.querySelector('svg[data-choice-icon="later"]')).not.toBeNull();
     expect(inviteRow()?.previousElementSibling).toHaveAttribute('data-message-id', 'assistant-invite-line');
   });
@@ -345,6 +355,56 @@ describe('mini-game invitation collapse after a choice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
     act(() => { vi.advanceTimersByTime(16); });
     expect(ids()).toEqual([...older.slice(1), 'invite-test']);
+  });
+
+  it('anchors on a message that is still on screen: after a cleared screen the card just goes away', () => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear screen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(document.body.querySelector('.mini-game-invite-row')).toBeNull();
+    expect(getMiniGameInviteResolutionsForTests()).toHaveLength(0);
+    // A message arriving later does not pick up a trace pinned to the bottom.
+    fireEvent.click(screen.getByTestId('add-message'));
+    expect(document.body.querySelector('.mini-game-invite-row')).toBeNull();
+  });
+
+  it('leaves no trace for an invitation answered in an empty chat', () => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness initialMessages={[]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    fireEvent.click(screen.getByTestId('add-message'));
+    expect(document.body.querySelector('.mini-game-invite-row')).toBeNull();
+    expect(getMiniGameInviteResolutionsForTests()).toHaveLength(0);
+  });
+
+  it.each([
+    ['react-chat-window:messages-cleared', undefined],
+    ['react-chat-window:set-messages', undefined],
+    ['react-chat-window:messages-replaced', { conversationReset: true }],
+  ] as const)('drops every trace when the host starts a new conversation (%s)', (type, detail) => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(inviteRow()).not.toBeNull();
+    act(() => { window.dispatchEvent(new CustomEvent(type, { detail })); });
+    expect(getMiniGameInviteResolutionsForTests()).toHaveLength(0);
+    expect(inviteRow()).toBeNull();
+  });
+
+  it('keeps the traces through a history restore that keeps the conversation', () => {
+    restoreMotion = mockReducedMotion(true);
+    render(<HostHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play now' }));
+    act(() => { vi.advanceTimersByTime(16); });
+    act(() => {
+      window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
+        detail: { conversationReset: false, historyRestore: true },
+      }));
+    });
+    expect(inviteRow()).not.toBeNull();
   });
 
   it('brings the live card back and drops the line when the host rolls the prompt back', () => {

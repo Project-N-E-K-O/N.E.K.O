@@ -3123,12 +3123,10 @@ export default function FullChatSurface({
   const visibleInviteResolutions = inviteResolutions.filter(item => item.sessionId !== activeInvitePrompt?.sessionId);
   const inviteResolutionsByAnchor = new Map<string, typeof visibleInviteResolutions>();
   for (const item of visibleInviteResolutions) {
-    if (!item.anchorMessageId) continue;
     const bucket = inviteResolutionsByAnchor.get(item.anchorMessageId) || [];
     bucket.push(item);
     inviteResolutionsByAnchor.set(item.anchorMessageId, bucket);
   }
-  const unanchoredInviteResolutions = visibleInviteResolutions.filter(item => !item.anchorMessageId);
   const messageListNode = (
     <MessageList
       messages={messages}
@@ -3142,27 +3140,20 @@ export default function FullChatSurface({
         ))
       ) : undefined}
       footerKey={activeInvitePrompt ? activeInvitePrompt.sessionId || 'mini-game-invite' : undefined}
-      footer={activeInvitePrompt || unanchoredInviteResolutions.length > 0 ? (
-        <>
-          {unanchoredInviteResolutions.map(item => (
-            <MiniGameInviteResolutionRow key={`invite-resolution-${item.sessionId}`} resolution={item} />
-          ))}
-          {activeInvitePrompt ? (
-            <MiniGameInviteRow key={activeInvitePrompt.sessionId} sessionId={activeInvitePrompt.sessionId}>
-              <MiniGameInvitePrompt prompt={activeInvitePrompt} presentation="card"
-                disabled={composerInteractionsDisabled} onSelect={(option) => {
-                  if (submittingRef.current) return;
-                  submittingRef.current = true;
-                  try {
-                    recordInviteResolution({ prompt: activeInvitePrompt, option, messages, settled: false });
-                    onChoiceSelect?.(option, 'mini_game_invite');
-                  } finally {
-                    requestAnimationFrame(() => { submittingRef.current = false; });
-                  }
-                }} />
-            </MiniGameInviteRow>
-          ) : null}
-        </>
+      footer={activeInvitePrompt ? (
+        <MiniGameInviteRow key={activeInvitePrompt.sessionId}>
+          <MiniGameInvitePrompt prompt={activeInvitePrompt} presentation="card"
+            disabled={composerInteractionsDisabled} onSelect={(option) => {
+              if (submittingRef.current) return;
+              submittingRef.current = true;
+              try {
+                recordInviteResolution({ prompt: activeInvitePrompt, option, messages, settled: false });
+                onChoiceSelect?.(option, 'mini_game_invite');
+              } finally {
+                requestAnimationFrame(() => { submittingRef.current = false; });
+              }
+            }} />
+        </MiniGameInviteRow>
       ) : null}
     />
   );
