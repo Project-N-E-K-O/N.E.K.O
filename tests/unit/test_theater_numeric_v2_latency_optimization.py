@@ -118,6 +118,30 @@ async def test_invalid_short_report_never_gets_another_model_confirmation(monkey
     assert len(calls) == 1
 
 
+def test_undeclared_auxiliary_fields_named_by_the_prompt_are_ignored():
+    # Without structured output the model fills fields the system text names even
+    # when this contract did not declare them; the verdict itself must still count.
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=2, candidate_refs=["c0"], prior_refs=[""])
+    payload = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 1, "candidate_ref": "c0", "quote": "玩家打开柜子", "prior_ref": ""}],
+        "offer_actionable": False, "route_conflicts": [], "completion_check": [], "fact_discoveries": []}
+    report = expand_report(payload, schema, author_count=0, player_rule=1, fixed_rule=None,
+        sources={"c0": {"text": "玩家打开柜子"}}, fixed_refs=[])
+    assert report["player_authority"]["c0"] == [{"quote": "玩家打开柜子", "authorization_ref": ""}]
+
+
+def test_unknown_cause_pointer_keeps_the_grounded_finding():
+    # A player authorization id is not a cause the contract accepts; the violation still stands.
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0"], prior_refs=["", "h0"])
+    payload = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 2, "candidate_ref": "c0", "quote": "率先策马", "prior_ref": "p0"}]}
+    report = expand_report(payload, schema, author_count=0, player_rule=1, fixed_rule=None,
+        sources={"c0": {"text": "她率先策马出门"}}, fixed_refs=[])
+    assert report["violations"] == [{"rule_index": 2, "candidate_ref": "c0", "quote": "率先策马", "prior_ref": ""}]
+
+
 @pytest.mark.asyncio
 async def test_warning_keeps_independent_bound_approval_and_discovery_separate(monkeypatch):
     engine, session = _frame(two=True)

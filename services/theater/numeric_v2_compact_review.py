@@ -35,6 +35,12 @@ SYSTEM = (
 )
 
 
+AUXILIARY_FIELDS = frozenset({
+    "offer_actionable", "route_conflicts", "premature_departure", "completion_check", "fact_discoveries",
+    "bound_completion_check", "bound_completion_approved_indexes", "bound_completion_rejections",
+})
+
+
 def compact_schema(schema, *, rule_count, candidate_refs, prior_refs):
     properties = {key: deepcopy(value) for key, value in schema["properties"].items()
                   if key not in {"violations", "author_checks", "player_authority", "fixed_original_cause", "departure_scope"}}
@@ -60,13 +66,27 @@ def messages_for_audit(data):
 def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sources, fixed_refs,
                   departure_rule=None):
     """Expand an explicit whole-draft verdict, never turn missing fields into clearance."""
+    # SYSTEM names every auxiliary field; providers without structured output
+    # often fill them even when this contract did not declare them. Only those
+    # named-but-undeclared fields are dropped; any other extra field still fails.
+    if isinstance(payload, dict):
+        payload = {key: value for key, value in payload.items()
+                   if key in schema["properties"] or key not in AUXILIARY_FIELDS}
     if (not isinstance(payload, dict) or set(payload) != set(schema["properties"])
             or payload.get("verdict") not in {"clear", "violation", "uncertain"}
             or not isinstance(payload.get("findings"), list) or len(payload["findings"]) > 4):
         raise ValueError("compact_contract_invalid")
-    findings = payload["findings"]
     fields = {"verdict", "rule_index", "candidate_ref", "quote", "prior_ref"}
     item_schema = schema["properties"]["findings"]["items"]["properties"]
+    # Without structured output the model sometimes cites a player authorization
+    # id (p0, p1...) it saw in the data as the cause. Only the cause pointer is
+    # unusable; the finding itself still counts, so treat it as "no prior".
+    # The fixed-original-cause rule is about that pointer, so it stays strict.
+    prior_enum = item_schema["prior_ref"]["enum"]
+    findings = [{**row, "prior_ref": ""} if isinstance(row, dict) and isinstance(row.get("prior_ref"), str)
+                and row["prior_ref"] not in prior_enum and row.get("rule_index") != fixed_rule else row
+                for row in payload["findings"]]
+    payload = {**payload, "findings": findings}
     seen = set()
     for row in findings:
         if (not isinstance(row, dict) or set(row) != fields

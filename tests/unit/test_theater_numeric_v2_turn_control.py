@@ -9,7 +9,7 @@ import pytest
 
 from services.theater import numeric_v2_workflow as wf
 from services.theater.numeric_v2_turn_control import (
-    NumericV2ModelCallLimitError, bounded_model_calls, invitation_checkpoint_due, safe_pause_performance,
+    NumericV2ModelCallLimitError, TurnModelCalls, bounded_model_calls, invitation_checkpoint_due, safe_pause_performance,
 )
 from services.theater.numeric_v2_usage import invoke_with_usage, numeric_v2_usage_scope
 from services.theater.numeric_v2_runtime import TurnRequestV2
@@ -24,7 +24,7 @@ def _language(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_limit_counts_failed_calls_and_never_sends_or_charges_a_fifth():
+async def test_limit_counts_failed_calls_and_never_sends_or_charges_past_the_allowance():
     client = SimpleNamespace(calls=0)
 
     async def invoke(messages):
@@ -33,12 +33,12 @@ async def test_limit_counts_failed_calls_and_never_sends_or_charges_a_fifth():
 
     client.ainvoke = invoke
     with numeric_v2_usage_scope() as usage, bounded_model_calls() as calls:
-        for _ in range(4):
+        for _ in range(TurnModelCalls.limit):
             with pytest.raises(RuntimeError, match="provider_failed"):
                 await invoke_with_usage(client, [], stage="actor")
         with pytest.raises(NumericV2ModelCallLimitError):
             await invoke_with_usage(client, [], stage="contract")
-    assert client.calls == len(usage) == len(calls.stages) == 4
+    assert client.calls == len(usage) == len(calls.stages) == TurnModelCalls.limit
     # The next request owns a fresh allowance.
     with bounded_model_calls() as next_calls:
         with pytest.raises(RuntimeError, match="provider_failed"):
@@ -60,7 +60,7 @@ async def test_concurrent_requests_have_independent_allowances():
 
 
 @pytest.mark.asyncio
-async def test_public_turn_stops_at_four_provider_calls_and_delivers_safe_current_state(tmp_path, monkeypatch):
+async def test_public_turn_stops_at_the_provider_call_allowance_and_delivers_safe_current_state(tmp_path, monkeypatch):
     runtime, current = await _case(tmp_path)
     _install(monkeypatch, runtime)
     sent = []
@@ -70,14 +70,14 @@ async def test_public_turn_stops_at_four_provider_calls_and_delivers_safe_curren
         return SimpleNamespace(content="uncommitted")
 
     async def expensive(**kwargs):
-        for _ in range(5):
+        for _ in range(TurnModelCalls.limit + 1):
             await invoke_with_usage(SimpleNamespace(ainvoke=invoke), [], stage="contract")
-        raise AssertionError("fifth call must not run")
+        raise AssertionError("call past the allowance must not run")
 
     monkeypatch.setattr(wf, "_execute_numeric_v2_turn", expensive)
     result = await wf.execute_numeric_v2_turn(config_manager=object(), runtime=runtime, current=current,
         turn=TurnRequestV2("limited", 0, "先看看。"), ensure_current_binding=lambda _: _binding())
-    assert len(sent) == result.diagnostics["model_calls"] == 4
+    assert len(sent) == result.diagnostics["model_calls"] == TurnModelCalls.limit
     assert result.diagnostics["safe_delivery_fallback"] is True
     assert result.stored.session.current_node_id == current.session.current_node_id
     assert result.stored.session.story_state["facts"] == current.session.story_state["facts"]
