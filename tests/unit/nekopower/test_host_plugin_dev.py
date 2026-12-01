@@ -1337,3 +1337,28 @@ async def test_the_host_keeps_a_commission_s_checks_while_its_session_leaves_the
     # Over: its checks are dropped. Its session leaving the runtime drops only what was asked ahead.
     assert (commission.id, True) in forgotten
     assert sorted(forgotten) == [(commission.id, False), (commission.id, True)]
+
+
+async def test_a_plugin_whose_package_plan_found_it_running_is_stopped_only_while_it_is_still_this_project_s(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    record = setup.bench.records[0]
+    rebind = {"on": False}
+
+    async def plan(plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
+        setup.bench.calls.append(("deps", plugin_id, str(confirm_lock_sha256)))
+        if rebind["on"]:
+            # While the plan was waited for, someone binds it to another project.
+            record["familiar_project"] = "Mail"
+        return {"plugin_id": plugin_id, "state": "failed", "pending": True, "error_code": "plugin_running"}
+
+    setup.bench.install_dependencies = plan  # type: ignore[method-assign]
+    said = await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert "was stopped so that its Python packages can be installed" in said
+    assert ("stop", "weather_now") in setup.bench.calls
+
+    setup.bench.calls.clear()
+    rebind["on"] = True
+    with pytest.raises(RuntimeError, match="belongs to another project"):
+        await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert ("stop", "weather_now") not in setup.bench.calls

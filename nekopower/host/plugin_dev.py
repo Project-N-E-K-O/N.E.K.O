@@ -961,6 +961,12 @@ class PluginDesk:
             if ahead:
                 return None
             if plan.get("error_code") == "plugin_running":
+                # The plan may have taken a while: stopped only while it is still this project's
+                # plugin, and its start still allowed.
+                if project is not None:
+                    await self._own(project, plugin_id)
+                if running is not None:
+                    running.still()
                 await self.workbench.stop(plugin_id)
                 return f"{plugin_id} was stopped so that its Python packages can be installed: call plugin_run again."
             raise RuntimeError(
