@@ -103,32 +103,18 @@ def resolve_screenshot_dir(config_manager: Any = None) -> Path:
     raise OSError(f"no writable screenshot directory: {last_error}")
 
 
-def _retained_screenshot_dirs(config_manager: Any = None) -> list[Path]:
-    """Screenshot folders left in a storage root retained by a migration."""
-    try:
-        from utils.storage.migration import load_storage_migration
-
-        checkpoint = load_storage_migration(config_manager)
-    except Exception:
-        return []
-    if not isinstance(checkpoint, dict):
-        return []
-    retained_root = str(checkpoint.get("retained_source_root") or "").strip()
-    if not retained_root:
-        return []
-    candidate = Path(retained_root).expanduser() / PICTURES_DIR_NAME
-    return [candidate] if candidate.is_dir() else []
-
-
 def existing_screenshot_dirs(config_manager: Any = None) -> list[Path]:
     """Return every existing screenshot folder without creating one.
 
-    Includes the folders of a storage root retained by a migration, so copies
-    left there still expire on schedule.
+    A storage root retained after a migration is deliberately excluded: it is a
+    temporary full-data backup removed wholesale by the storage page cleanup
+    flow, which verifies each entry's ``source_manifest`` snapshot before
+    deletion. Pruning expired files inside the retained ``Pictures`` folder
+    would mutate its manifest and cause retained-root cleanup to return 409.
     """
     result: list[Path] = []
     seen: set[Path] = set()
-    for candidate in (*_candidate_dirs(config_manager), *_retained_screenshot_dirs(config_manager)):
+    for candidate in _candidate_dirs(config_manager):
         if not candidate.is_dir():
             continue
         try:
@@ -148,7 +134,7 @@ def purge_expired_screenshots(
     *,
     now: datetime | None = None,
 ) -> int:
-    """Delete screenshots older than *retention_days* and return the count."""
+    """Delete expired screenshots and stale staging files, returning the count."""
     if retention_days <= 0:
         return 0
     folder = Path(directory)
@@ -156,13 +142,14 @@ def purge_expired_screenshots(
         return 0
     cutoff = (now or datetime.now(timezone.utc)).timestamp() - retention_days * 86400
     removed = 0
-    for entry in folder.glob(f"{SCREENSHOT_PREFIX}*"):
-        try:
-            if entry.is_file() and entry.stat().st_mtime < cutoff:
-                entry.unlink()
-                removed += 1
-        except OSError:
-            logger.warning("failed to remove expired screenshot %s", entry, exc_info=True)
+    for pattern in (f"{SCREENSHOT_PREFIX}*", f".{SCREENSHOT_PREFIX}*.tmp"):
+        for entry in folder.glob(pattern):
+            try:
+                if entry.is_file() and entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+                    removed += 1
+            except OSError:
+                logger.warning("failed to remove expired screenshot %s", entry, exc_info=True)
     return removed
 
 

@@ -21,13 +21,16 @@ folder and prunes captures older than the retention window.
 
 Endpoints:
 
+    GET /api/screenshot/available -- whether local screenshot saving is available and enabled
+    GET /api/screenshot/settings -- read the local-save toggle
+    POST /api/screenshot/settings -- update the local-save toggle
     POST /api/screenshot/save -- store a ``data:image/...;base64,`` payload
 
 URL convention: routes declared WITHOUT trailing slash. See
 ``main_routers/characters_router.py`` docstring or
-``.agent/rules/neko-guide.md`` (section "API URL 末尾不带斜杠", no trailing API URL slash) for rationale;
+``.agent/rules/neko-guide.md`` (section on trailing API URL slashes) for rationale;
 enforced by ``scripts/check_api_trailing_slash.py``.
-"""  # noqa: DOCSTRING_CJK
+"""
 
 from __future__ import annotations
 
@@ -75,14 +78,16 @@ class ScreenshotSettingsRequest(BaseModel):
 async def screenshot_available(request: Request):
     """Whether this client can write screenshots to the server's local disk."""
     available = bool(_is_loopback_request(request) and _is_same_origin_browser(request))
-    return {"available": available, "enabled": is_local_save_enabled()}
+    enabled = await asyncio.to_thread(is_local_save_enabled) if available else False
+    return {"available": available, "enabled": enabled}
 
 
 @router.get("/settings")
 async def get_screenshot_settings(request: Request):
     if not _is_loopback_request(request):
         return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
-    return {"success": True, "enabled": is_local_save_enabled()}
+    enabled = await asyncio.to_thread(is_local_save_enabled)
+    return {"success": True, "enabled": enabled}
 
 
 @router.post("/settings")
@@ -101,7 +106,7 @@ async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
         return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
     if not _is_same_origin_browser(request):
         return JSONResponse({"success": False, "error": "cross_origin_request_rejected"}, status_code=403)
-    if not is_local_save_enabled():
+    if not await asyncio.to_thread(is_local_save_enabled):
         return JSONResponse({"success": False, "error": "disabled"}, status_code=403)
 
     config_manager = get_config_manager()

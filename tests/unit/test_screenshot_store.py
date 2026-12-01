@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -77,6 +79,24 @@ def test_purge_only_removes_expired_prefixed_files(tmp_path: Path) -> None:
     assert user_file.exists()
 
 
+def test_purge_removes_expired_orphan_tmp_files_only(tmp_path: Path) -> None:
+    expired_tmp = tmp_path / f".{screenshot_store.SCREENSHOT_PREFIX}20260101_000000_deadbeef.png.tmp"
+    fresh_tmp = tmp_path / f".{screenshot_store.SCREENSHOT_PREFIX}20260108_000000_cafebabe.png.tmp"
+    unrelated_tmp = tmp_path / ".other_capture.png.tmp"
+    for path in (expired_tmp, fresh_tmp, unrelated_tmp):
+        path.write_bytes(b"x")
+    _age(expired_tmp, 8)
+    _age(fresh_tmp, 1)
+    _age(unrelated_tmp, 30)
+
+    removed = screenshot_store.purge_expired_screenshots(tmp_path, retention_days=7)
+
+    assert removed == 1
+    assert not expired_tmp.exists()
+    assert fresh_tmp.exists()
+    assert unrelated_tmp.exists()
+
+
 def test_existing_dirs_are_not_created(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
@@ -111,7 +131,7 @@ def test_existing_dirs_covers_fallback_when_preferred_is_unwritable(
     assert screenshot_store.existing_screenshot_dirs(manager) == [preferred, fallback]
 
 
-def test_existing_dirs_includes_retained_source(tmp_path: Path, monkeypatch) -> None:
+def test_existing_dirs_skips_retained_source(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
     manager = _ConfigManager(tmp_path / "new" / "live2d")
@@ -122,13 +142,12 @@ def test_existing_dirs_includes_retained_source(tmp_path: Path, monkeypatch) -> 
 
     from utils.storage import migration as migration_module
 
-    monkeypatch.setattr(
-        migration_module,
-        "load_storage_migration",
-        lambda config_manager=None, **_kwargs: {"retained_source_root": str(retained)},
-    )
+    def _unexpected_load(*_args, **_kwargs):
+        raise AssertionError("existing_screenshot_dirs must not touch retained migration roots")
 
-    assert screenshot_store.existing_screenshot_dirs(manager) == [current, retained / "Pictures"]
+    monkeypatch.setattr(migration_module, "load_storage_migration", _unexpected_load)
+
+    assert screenshot_store.existing_screenshot_dirs(manager) == [current]
 
 
 def test_local_save_setting_defaults_off(monkeypatch) -> None:
@@ -181,3 +200,68 @@ def test_save_prunes_expired_captures(tmp_path: Path) -> None:
     screenshot_store.save_data_url_image(_PNG_DATA_URL, config_manager=manager)
 
     assert not expired.exists()
+
+
+@pytest.mark.asyncio
+async def test_router_offloads_setting_reads_to_worker_thread(tmp_path: Path, monkeypatch) -> None:
+    from main_routers import screenshot_router
+
+    offloaded: list[object] = []
+    real_to_thread = asyncio.to_thread
+
+    async def _recording_to_thread(func, /, *args, **kwargs):
+        offloaded.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    enabled_state = {"value": True}
+    janitor_calls: list[object] = []
+    manager = _ConfigManager(tmp_path / "live2d")
+
+    monkeypatch.setattr(screenshot_router.asyncio, "to_thread", _recording_to_thread)
+    monkeypatch.setattr(screenshot_router, "_is_loopback_request", lambda _req: True)
+    monkeypatch.setattr(screenshot_router, "_is_same_origin_browser", lambda _req: True)
+    monkeypatch.setattr(screenshot_router, "is_local_save_enabled", lambda: enabled_state["value"])
+    monkeypatch.setattr(screenshot_router, "get_config_manager", lambda: manager)
+    monkeypatch.setattr(screenshot_router, "start_screenshot_janitor", lambda cm: janitor_calls.append(cm) or True)
+
+    fake_request = object()
+
+    avail = await screenshot_router.screenshot_available(fake_request)
+    assert avail == {"available": True, "enabled": True}
+
+    settings = await screenshot_router.get_screenshot_settings(fake_request)
+    assert settings == {"success": True, "enabled": True}
+
+    save_resp = await screenshot_router.save_screenshot(
+        screenshot_router.SaveScreenshotRequest(data=_PNG_DATA_URL),
+        fake_request,
+    )
+    assert save_resp["success"] is True
+    assert Path(save_resp["path"]).is_file()
+    assert janitor_calls == [manager]
+
+    enabled_state["value"] = False
+    disabled_resp = await screenshot_router.save_screenshot(
+        screenshot_router.SaveScreenshotRequest(data=_PNG_DATA_URL),
+        fake_request,
+    )
+    assert disabled_resp.status_code == 403
+    assert json.loads(disabled_resp.body) == {"success": False, "error": "disabled"}
+
+    assert offloaded.count(screenshot_router.is_local_save_enabled) == 4
+    assert offloaded.count(screenshot_router.save_data_url_image) == 1
+
+
+@pytest.mark.asyncio
+async def test_router_available_skips_setting_read_when_unavailable(monkeypatch) -> None:
+    from main_routers import screenshot_router
+
+    def _unexpected_read() -> bool:
+        raise AssertionError("unavailable probe must not read local screenshot settings")
+
+    monkeypatch.setattr(screenshot_router, "_is_loopback_request", lambda _req: False)
+    monkeypatch.setattr(screenshot_router, "_is_same_origin_browser", lambda _req: True)
+    monkeypatch.setattr(screenshot_router, "is_local_save_enabled", _unexpected_read)
+
+    result = await screenshot_router.screenshot_available(object())
+    assert result == {"available": False, "enabled": False}
