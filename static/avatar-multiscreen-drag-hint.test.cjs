@@ -118,6 +118,7 @@ const approachRightEdge = { startScreenX: 620, startScreenY: 400, screenX: 860, 
 for (const action of ['ack', 'never']) {
     test(`the desktop toast returns ${action} so the Pet page persists it`, async () => {
         const requests = [];
+        let closeCalls = 0;
         const { window, document } = createContext({
             displays: twoDisplays,
             toastBridge: {
@@ -125,7 +126,7 @@ for (const action of ['ack', 'never']) {
                     requests.push({ requestId, text });
                     return action;
                 },
-                closeAvatarDragHint() { assert.fail('the toast already closed'); }
+                closeAvatarDragHint() { closeCalls += 1; }
             }
         });
         const hint = window.NekoAvatarMultiScreenDragHint;
@@ -135,6 +136,7 @@ for (const action of ['ack', 'never']) {
         assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
         const state = hint._readState();
         assert.equal(action === 'ack' ? state.snoozeUntil > Date.now() : state.never, true);
+        assert.equal(closeCalls, 0, 'the toast already closed');
     });
 }
 
@@ -216,15 +218,20 @@ test('a completed display switch prevents an earlier edge check from opening a t
 });
 
 test('the inline prompt is shown when the desktop toast is unavailable', async () => {
+    let closeCalls = 0;
     const { window, document } = createContext({
         displays: twoDisplays,
         toastBridge: {
             async openAvatarDragHint() { throw new Error('Toast unavailable'); },
-            closeAvatarDragHint() { assert.fail('the rejected request already ended'); }
+            closeAvatarDragHint() { closeCalls += 1; }
         }
     });
     assert.equal(await window.NekoAvatarMultiScreenDragHint.recordPointerEdgeApproach('live2d', approachRightEdge), true);
-    assert.ok(document.getElementById('avatar-multiscreen-drag-hint'));
+    const prompt = document.getElementById('avatar-multiscreen-drag-hint');
+    assert.ok(prompt);
+    prompt.children[2].children[1].click();
+    assert.equal(document.getElementById('avatar-multiscreen-drag-hint'), null);
+    assert.equal(closeCalls, 0, 'the rejected request already ended');
 });
 
 for (const action of ['ack', 'never']) {
