@@ -11,6 +11,7 @@ import { usePluginDependencyInstall } from '@/stores/pluginDependencyInstall'
 import { getPythonDependencies } from '@/api/plugins'
 import { dialogSections, startRequest, undecidedCount, type DialogRequest } from '@/utils/permissionDialogs'
 import { validPanel, validPending } from '@/utils/permissionTab'
+import { getLocale } from '@/i18n'
 
 /** How long a manual start waits for the permission reads before it starts anyway. */
 export const START_REVIEW_TIMEOUT_MS = 3000
@@ -22,6 +23,8 @@ export interface StartReview {
   panel: PermissionPanel
   pending: PendingPermissions
   request: DialogRequest
+  /** The UI language the panel was read in: the dialog reads it again if that changed. */
+  panelLocale: string
 }
 
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | null> {
@@ -51,6 +54,8 @@ export async function readStartReview(
     if (!validPending(pending)) return null
     const request = startRequest(pending, pluginId)
     if (!request) return null
+    // The panel request is sent in this language (read when the request is made).
+    const panelLocale = getLocale()
     const [panel] = await Promise.all([getPermissionPanel(pluginId), dialogModule])
     if (!validPanel(panel)) return null
     // The pending list reads the last scan as stored; the panel checks it
@@ -58,7 +63,7 @@ export async function readStartReview(
     // may have been decided between the two reads. The panel is newer: with
     // nothing left to decide there, no dialog is shown.
     if (undecidedCount(dialogSections(panel, request)) === 0) return null
-    return { panel, pending, request }
+    return { panel, pending, request, panelLocale }
   }
   try {
     return await withTimeout(read(), timeoutMs)

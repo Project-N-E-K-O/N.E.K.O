@@ -13,7 +13,7 @@ import pytest
 
 import theme_studio
 from theme_studio import service as ts_service
-from theme_studio.i18n import msg, reset_request_locale, set_request_locale
+from theme_studio.messages import MESSAGES_EN, msg
 
 
 @pytest.fixture
@@ -41,22 +41,16 @@ def test_run_entry_refuses_unregistered_methods(studio, entry_id):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [("en-US", "Unknown Theme Studio action: nope"), ("zh-CN", "未知的主题工坊操作：nope"),
-     ("zh-TW", "未知的主題工坊操作：nope")],
-)
-def test_backend_messages_follow_the_request_language(studio, raw, expected):
-    token = set_request_locale(raw)
-    try:
-        result = theme_studio.run_entry_sync("nope", {})
-    finally:
-        reset_request_locale(token)
-    assert str(result.error) == expected
+def test_backend_messages_emit_structured_code_and_english_fallback(studio):
+    result = theme_studio.run_entry_sync("nope", {})
+    assert not result.ok
+    assert str(result.error) == "Unknown Theme Studio action: nope"
+    assert getattr(result.error, "error_code", None) == "core.unknownEntry"
+    assert getattr(result.error, "error_params", None) == {"entry_id": "nope"}
 
 
 @pytest.mark.unit
-def test_run_route_uses_the_panel_locale_header(studio):
+def test_run_route_emits_structured_error_code_and_params(studio):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -70,26 +64,90 @@ def test_run_route_uses_the_panel_locale_header(studio):
         response = client.post(
             "/api/theme_studio/run/nope",
             json={},
-            headers={"Sec-Fetch-Site": "same-origin", "X-Neko-Locale": "ja"},
+            headers={"Sec-Fetch-Site": "same-origin"},
         )
     assert response.status_code == 200
-    assert response.json()["error"] == "不明なテーマスタジオ操作です：nope"
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"] == "Unknown Theme Studio action: nope"
+    assert body["error_code"] == "core.unknownEntry"
+    assert body["error_params"] == {"entry_id": "nope"}
 
 
 @pytest.mark.unit
-def test_message_table_is_complete_in_every_language():
+def test_save_schedule_preserves_nested_localized_value_error_code(studio):
+    (studio.data_dir / "schedule.json").write_text("[]", encoding="utf-8")
+    result = theme_studio.run_entry_sync(
+        "save_schedule",
+        {"enabled": True, "zones": {"morning": "amber-dusk"}},
+    )
+    assert not result.ok
+    assert getattr(result.error, "error_code", None) == "library.schedule.saveFailed"
+    inner = (getattr(result.error, "error_params", None) or {}).get("error")
+    assert isinstance(inner, dict) and inner.get("code") == "theme.schedule.notObject"
+
+
+@pytest.mark.unit
+def test_frontend_locales_cover_all_theme_studio_backend_and_material_keys():
     import re
+    from pathlib import Path
 
-    from config.prompts.prompts_theme_studio import THEME_STUDIO_MESSAGES
+    from theme_studio import materials as ts_materials
 
-    langs = {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
-    placeholder = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)\}(?!\})")
-    for msg_id, entry in THEME_STUDIO_MESSAGES.items():
-        assert set(entry) == langs, msg_id
-        want = sorted(placeholder.findall(entry["zh"]))
-        for lang, text in entry.items():
-            assert text, (msg_id, lang)
-            assert sorted(placeholder.findall(text)) == want, (msg_id, lang)
+    root = Path(__file__).resolve().parents[2]
+    locales_dir = root / "static" / "locales"
+    langs = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+    en_placeholder = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)\}(?!\})")
+    i18next_placeholder = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
+    share_card_draw_keys = {
+        "shareCard.accent",
+        "shareCard.assistant",
+        "shareCard.base",
+        "shareCard.counts",
+        "shareCard.noMaterial",
+        "shareCard.panel",
+        "shareCard.rim",
+        "shareCard.title",
+        "shareCard.user",
+    }
+
+    def lookup(tree: dict, dotted: str):
+        cur = tree
+        for part in dotted.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return None
+            cur = cur[part]
+        return cur
+
+    for lang in langs:
+        data = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        ts_bundle = data["themeStudio"]
+        for msg_id, en_template in MESSAGES_EN.items():
+            if msg_id in share_card_draw_keys:
+                target = lookup(ts_bundle, msg_id)
+            else:
+                target = lookup(ts_bundle["backend"], msg_id)
+            assert isinstance(target, str) and target.strip(), (lang, msg_id)
+            assert sorted(i18next_placeholder.findall(target)) == sorted(en_placeholder.findall(en_template)), (
+                lang,
+                msg_id,
+            )
+
+        mat = ts_bundle["materials"]
+        for preset_id in ts_materials.PRESET_LABELS:
+            assert isinstance(mat["preset"].get(preset_id), str) and mat["preset"][preset_id].strip(), (lang, preset_id)
+        for key in ts_materials.QUALITY_LABELS:
+            assert isinstance(mat["quality"].get(key), str) and mat["quality"][key].strip(), (lang, key)
+        for key in ts_materials.SECTION_LABELS:
+            assert isinstance(mat["section"].get(key), str) and mat["section"][key].strip(), (lang, key)
+        for key in ts_materials.COMPONENT_LABELS:
+            assert isinstance(mat["component"].get(key), str) and mat["component"][key].strip(), (lang, key)
+        for param in ts_materials.PARAMS:
+            entry = mat["param"].get(param.key)
+            assert isinstance(entry, dict) and isinstance(entry.get("label"), str) and entry["label"].strip(), (
+                lang,
+                param.key,
+            )
 
 
 @pytest.mark.unit
@@ -309,24 +367,15 @@ def test_copied_theme_json_with_materials_off_turns_recipient_materials_off(stud
 
 
 @pytest.mark.unit
-def test_builtin_material_badges_follow_each_request_language(studio):
-    def badge(locale):
-        token = set_request_locale(locale)
-        try:
-            listed = theme_studio.run_entry_sync("list_themes", {})
-            assert listed.ok, listed.error
-            item = next(t for t in listed.value["themes"] if t["id"] == "amber-dusk-material")
-            quality = item["material"]["quality"]
-            expected = msg(f"materials.quality.{quality}")
-        finally:
-            reset_request_locale(token)
-        return item["material"]["quality_label"], expected
+def test_builtin_material_badges_emit_stable_quality_ids_and_english_fallback(studio):
+    from theme_studio import materials as ts_materials
 
-    # The second call is served from the preset cache filled by the first one.
-    for locale in ("zh-CN", "en", "ja"):
-        label, expected = badge(locale)
-        assert label == expected, locale
-    assert badge("zh-CN")[0] != badge("en")[0]
+    listed = theme_studio.run_entry_sync("list_themes", {})
+    assert listed.ok, listed.error
+    item = next(t for t in listed.value["themes"] if t["id"] == "amber-dusk-material")
+    quality = item["material"]["quality"]
+    assert quality in ts_materials.QUALITY_LABELS
+    assert item["material"]["quality_label"] == ts_materials.QUALITY_LABELS[quality]
 
 
 @pytest.mark.unit
@@ -822,7 +871,7 @@ def test_apply_counts_a_cleared_variable_as_written(studio):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["frosted", "Frosted Glass", "CUSTOM"])
+@pytest.mark.parametrize("name", ["frosted", "Frosted Glass", "CUSTOM", "磨砂玻璃", "すりガラス", "Матовое стекло"])
 def test_material_preset_refuses_built_in_names(studio, name):
     from theme_studio import materials as ts_materials
 
@@ -831,6 +880,20 @@ def test_material_preset_refuses_built_in_names(studio, name):
     )
     assert not result.ok
     assert str(result.error) == msg("theme.preset.nameReserved", name=name)
+
+
+@pytest.mark.unit
+def test_localized_text_survives_deepcopy_and_pickle():
+    import copy
+    import pickle
+
+    original = msg("core.unknownEntry", entry_id="nope")
+    copied = copy.deepcopy(original)
+    unpickled = pickle.loads(pickle.dumps(original))
+    for clone in (copied, unpickled):
+        assert str(clone) == str(original)
+        assert clone.code == "core.unknownEntry"
+        assert clone.params == {"entry_id": "nope"}
 
 
 @pytest.mark.unit

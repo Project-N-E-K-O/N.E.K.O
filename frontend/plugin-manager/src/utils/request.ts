@@ -476,8 +476,17 @@ service.interceptors.response.use(
         case 503:
           message = formatHttpError(error) || i18n.global.t('messages.serviceUnavailable')
           break
-        default:
-          message = formatHttpError(error) || i18n.global.t('messages.requestFailedWithStatus', { status })
+        default: {
+          if (readErrorCode(error) === 'PLUGIN_NOT_RUNNING') {
+            const localized = i18n.global.t('plugins.hostedUi.pluginNotRunning')
+            message = (localized && localized !== 'plugins.hostedUi.pluginNotRunning')
+              ? localized
+              : formatHttpError(error) || localized
+          } else {
+            message = formatHttpError(error) || i18n.global.t('messages.requestFailedWithStatus', { status })
+          }
+          break
+        }
       }
       // Permission-store failures (e.g. on uninstall) get a message that says what to do.
       const permissionKey = permissionErrorKey(readErrorCode(error))

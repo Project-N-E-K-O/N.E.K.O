@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 API请求频率过高，请稍后再试。",
         "LLM_CONNECTION_FAILED": "💥 LLM API 连接失败。请检查网络连接和API配置。",
         "CONNECTION_CLOSED_ABNORMAL": "💥 连接异常关闭: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 免费喵能力模型今日试用次数已达上限 ({{used}}/{{limit}})，请明日再试。",
+        "AGENT_QUOTA_EXCEEDED": "💥 喵能力模型今日免费额度已用完，请明日再试。",
         "SESSION_START_CRITICAL": "⛔ Session启动连续失败{{count}}次，已停止自动重试。请检查网络连接和API配置，然后刷新页面重试。",
         "SESSION_START_FAILED": "💥 Session启动失败: {{error}} (失败{{count}}次)",
         "INTERNAL_UPDATE_FAILED": "💥 内部更新切换失败: {{error}}",
@@ -1206,7 +1206,17 @@
         "exportSelectionCount": "已选 {{selected}} / 共 {{total}}",
         "imageUnavailable": "图片暂时无法打开。",
         "openImage": "查看图片",
-        "closeImage": "关闭"
+        "closeImage": "关闭",
+        "miniGameInviteOptionAccept": "来一局！",
+        "miniGameInviteOptionDecline": "现在不想玩",
+        "miniGameInviteOptionLater": "等一会儿",
+        "theaterInviteOptionAccept": "好，走吧",
+        "theaterInviteOptionDecline": "这次先不了",
+        "theaterInviteOptionLater": "等一会儿",
+        "watchTogetherInviteOptionAccept": "一起看！",
+        "watchTogetherInviteOptionDecline": "现在不想看",
+        "watchTogetherInviteOptionLater": "等一会儿",
+        "cardPluginNotRunning": "插件未运行。请先启动该插件，再执行这个操作。"
     },
     "voiceControl": {
         "startVoice": "开始语音",
@@ -2023,7 +2033,37 @@
         "pngtuberStatePreview": "状态预览",
         "pngtuberImportProjectFile": "导入工程文件",
         "pngtuberImportFolder": "导入文件夹",
-        "pngtuberImportSuccess": "PNGTuber 模型导入成功。"
+        "pngtuberImportSuccess": "PNGTuber 模型导入成功。",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}}（内置版）",
+            "saveBlocked": "请先下载并选中模型，等待加载完成后再保存设置。",
+            "idle": "未下载",
+            "downloading": "下载中",
+            "verifying": "校验中",
+            "installing": "安装中",
+            "cancelling": "正在取消",
+            "cancelled": "已取消",
+            "failed": "下载失败，可重试",
+            "installed": "已安装",
+            "unpublished": "资源待发布",
+            "retryLoad": "重试加载",
+            "cancelDownload": "取消下载",
+            "retryDownload": "重试下载",
+            "download": "下载模型",
+            "operationFailed": "操作失败",
+            "listRefreshFailed": "模型已安装，列表加载失败，请重试加载",
+            "statusUnavailable": "可选模型暂时无法加载，正在重试：{{error}}",
+            "reloadInstalled": "已安装，重试加载",
+            "downloadProgress": "下载中 {{percent}}%",
+            "downloadRequired": "{{size}} MB · 需下载",
+            "selectModel": "选择模型",
+            "modelWithStatus": "{{name}}（{{status}}）",
+            "builtinProtected": "内置模型已安装，不支持在此删除",
+            "deleteModel": "删除模型",
+            "downloadCancel": "下载中，点击取消下载",
+            "verifyingInstall": "正在校验安装模型",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {
@@ -4789,7 +4829,9 @@
             "unsure": "还不确定送到没有，过一会儿再看。",
             "goneUnsure": "这个问题已经结束了；这次的回答有没有算上，不确定。",
             "wideBlocked": "这里看不到完整内容，「始终允许」这类选项请到喵能力界面里选",
-            "cwd": "在目录"
+            "cwd": "在目录",
+            "enableNekoPowerTitle": "打开喵能力",
+            "enableNekoPowerQuestion": "{{name}}想打开喵能力，替你在电脑上办事。同意吗？"
         },
         "taskHud": {
             "tasksTab": "任务",
@@ -4826,6 +4868,39 @@
                 "inspector": "监工猫",
                 "planner": "军师猫",
                 "general": "打工猫"
+            }
+        },
+        "hudNotice": {
+            "modelWindowReminder": "「{{model}}」这个模型能接收的上下文比原先按的 {{was}} token 小，喵能力已经自动改成按 {{window}} token 来算了。之后需要你自己把这个模型的上下文长度设好；目前还没有可以改这个数的界面。",
+            "taskFailed": {
+                "start": "使魔没能开工。",
+                "run": "使魔办到一半出错停下了。",
+                "model_key": "使魔所用模型的 API Key 被服务商拒绝了（可能填错、过期，或没有这个模型的权限），请到 API 设置里检查这个模型的 Key。",
+                "model_quota": "使魔所用模型的服务商额度或余额已经用完，充值或换一个 API 后再试。",
+                "error": "报错：{{detail}}",
+                "again": "这条消息稍后会自动再试；不想再试的话，说一声「全部停下」。"
+            },
+            "treeLanded": {
+                "landed": "已合回项目目录：{{files}}",
+                "more": " 等另外 {{more}} 个",
+                "branch": "已提交到分支 {{branch}}（{{commit}}）：{{files}}",
+                "pr": "已推送到分支 {{branch}} 并创建 PR（{{pr_url}}）：{{files}}",
+                "outside": "\n其中在项目目录以外（仓库里别处）：{{files}}",
+                "skipped": "\n有文件没合回（太大，或者本身是一个仓库）：{{files}}。它们留在：{{path}}",
+                "pendingKept": "{{detail}}；工作树已保留。"
+            },
+            "treeNotLanded": {
+                "conflict": "这件事办完了，但改动和项目目录现在的内容撞了，使魔合了 {{rounds}} 轮没合上，还没有合回去。",
+                "failed": "这件事办完了，但改动没能写回项目目录。",
+                "inspection": "这件事办完了，但监工猫验收 {{rounds}} 轮都没过，改动还没有合回去。",
+                "ask": "这件事办完了，改动先留在副本里，等你说合回还是不要。",
+                "stopped": "这件事没办完就停了，已经改的内容留在副本里，没有合回去。",
+                "restart": "喵能力重启时这件事的改动还没合回去，留在副本里。",
+                "where": "改动在：{{path}}",
+                "files": "撞了的文件：{{files}}",
+                "copies": "项目目录里有文件没能恢复原样，原件留在：{{path}}",
+                "choices": "可以在使魔的卡片上选：再试一次、不要了、我自己处理。",
+                "choices_ask": "可以在使魔的卡片上选：合回、不要了。"
             }
         }
     },
@@ -7947,6 +8022,12 @@
             "toastRefused": "她们正在道别，这句没有发出去",
             "recallAlready": "她们已经在道别了",
             "composerPlaceholder": "她们正在道别…"
+        },
+        "inviteError": {
+            "invite_expiring": "邀请即将过期，请让对方重新邀请。",
+            "room_full": "房间已满。",
+            "self_invite": "不能接受自己发出的邀请。",
+            "role_taken": "这个位置已经有人了。"
         }
     },
     "visitFrame": {
@@ -9239,7 +9320,14 @@
                 "fallbackHint": "不支持 backdrop-filter 的环境（旧内核 / 硬件加速被禁用）会自动降级为纯色半透明，不会出现半渲染的毛玻璃。"
             },
             "preset": {
-                "customDesc": "自定义预设 · 点击整套套用"
+                "customDesc": "自定义预设 · 点击整套套用",
+                "clear": "清透玻璃",
+                "frosted": "磨砂玻璃",
+                "liquid": "液态玻璃 (Apple)",
+                "smoke": "烟熏玻璃",
+                "soft": "柔雾玻璃",
+                "prism": "棱镜玻璃",
+                "custom": "自定义"
             },
             "presetDesc": {
                 "clear": "清透玻璃，弱染色",
@@ -9307,6 +9395,303 @@
                 "button": "普通按钮",
                 "dialogTitle": "弹窗标题",
                 "dialogBody": "弹窗内容会吃「弹窗」这一组件的材质。"
+            },
+            "param": {
+                "ambientAlpha": {
+                    "label": "环境反射不透明度"
+                },
+                "ambientBlur": {
+                    "label": "环境反射模糊"
+                },
+                "ambientColor": {
+                    "label": "环境反射颜色"
+                },
+                "ambientDirection": {
+                    "label": "环境反射方向"
+                },
+                "ambientIntensity": {
+                    "label": "环境反射强度"
+                },
+                "ambientRange": {
+                    "label": "环境反射范围"
+                },
+                "animation": {
+                    "label": "动画总开关"
+                },
+                "blur": {
+                    "label": "模糊半径"
+                },
+                "blurLevel": {
+                    "label": "模糊层级"
+                },
+                "borderAlpha": {
+                    "label": "边框不透明度"
+                },
+                "borderWidth": {
+                    "label": "边框宽度"
+                },
+                "brightness": {
+                    "label": "背景亮度"
+                },
+                "dispAlpha": {
+                    "label": "色散不透明度"
+                },
+                "dispRange": {
+                    "label": "色散范围"
+                },
+                "dispShift": {
+                    "label": "色散色彩偏移"
+                },
+                "dispStrength": {
+                    "label": "色散强度"
+                },
+                "dispWidth": {
+                    "label": "色散边缘宽度"
+                },
+                "dyeAlpha": {
+                    "label": "颜色不透明度"
+                },
+                "dyeGradient": {
+                    "label": "渐变染色强度"
+                },
+                "dyePrimary": {
+                    "label": "染色主色"
+                },
+                "dyeSecondary": {
+                    "label": "染色辅色"
+                },
+                "dyeStrength": {
+                    "label": "色彩浓度"
+                },
+                "dyeWarmth": {
+                    "label": "冷暖倾向"
+                },
+                "dynamic": {
+                    "label": "动态光照"
+                },
+                "dynamicIntensity": {
+                    "label": "动态光照强度"
+                },
+                "dynamicRange": {
+                    "label": "动态光照范围"
+                },
+                "dynamicReflect": {
+                    "label": "动态反射"
+                },
+                "dynamicSpeed": {
+                    "label": "动态光照速度"
+                },
+                "easing": {
+                    "label": "缓动曲线"
+                },
+                "edgeAlpha": {
+                    "label": "边缘光不透明度"
+                },
+                "edgeBottom": {
+                    "label": "下缘反光"
+                },
+                "edgeColor": {
+                    "label": "边缘光颜色"
+                },
+                "edgeFade": {
+                    "label": "边缘渐隐"
+                },
+                "edgeIntensity": {
+                    "label": "边缘光强度"
+                },
+                "edgeLeft": {
+                    "label": "左缘亮度"
+                },
+                "edgeRight": {
+                    "label": "右缘亮度"
+                },
+                "edgeTop": {
+                    "label": "上缘高光（镜面亮线）"
+                },
+                "edgeWidth": {
+                    "label": "边缘光宽度"
+                },
+                "enterDuration": {
+                    "label": "进入动画时长"
+                },
+                "exitDuration": {
+                    "label": "退出动画时长"
+                },
+                "expandDuration": {
+                    "label": "展开收起时长"
+                },
+                "hover": {
+                    "label": "悬停高光"
+                },
+                "hoverDuration": {
+                    "label": "悬停动画时长"
+                },
+                "innerAlpha": {
+                    "label": "内部高光不透明度"
+                },
+                "innerDouble": {
+                    "label": "双层内部高光"
+                },
+                "innerIntensity": {
+                    "label": "内部高光强度"
+                },
+                "innerPos": {
+                    "label": "内部高光位置"
+                },
+                "innerRange": {
+                    "label": "内部高光范围"
+                },
+                "innerShadow": {
+                    "label": "内阴影"
+                },
+                "innerShadowStrength": {
+                    "label": "内阴影强度"
+                },
+                "innerSoftness": {
+                    "label": "内部高光柔和度"
+                },
+                "liquid": {
+                    "label": "液态动态"
+                },
+                "liquidAmp": {
+                    "label": "形变幅度"
+                },
+                "liquidRange": {
+                    "label": "波动范围"
+                },
+                "liquidSmooth": {
+                    "label": "平滑度"
+                },
+                "liquidSpeed": {
+                    "label": "形变速度"
+                },
+                "liquidStrength": {
+                    "label": "液态强度"
+                },
+                "mouseDelay": {
+                    "label": "鼠标跟随延迟"
+                },
+                "mouseFollow": {
+                    "label": "鼠标跟随强度"
+                },
+                "noise": {
+                    "label": "噪点纹理"
+                },
+                "noiseAlpha": {
+                    "label": "噪点不透明度"
+                },
+                "noiseDensity": {
+                    "label": "噪点密度"
+                },
+                "noiseSize": {
+                    "label": "噪点尺寸"
+                },
+                "noiseStrength": {
+                    "label": "噪点强度"
+                },
+                "opacity": {
+                    "label": "玻璃不透明度（越低越透）"
+                },
+                "press": {
+                    "label": "点击下沉"
+                },
+                "pressDuration": {
+                    "label": "点击动画时长"
+                },
+                "radius": {
+                    "label": "全局圆角"
+                },
+                "radiusButton": {
+                    "label": "按钮圆角"
+                },
+                "radiusCard": {
+                    "label": "卡片圆角"
+                },
+                "radiusDialog": {
+                    "label": "弹窗圆角"
+                },
+                "radiusInput": {
+                    "label": "输入框圆角"
+                },
+                "reducedMotion": {
+                    "label": "减少动态效果"
+                },
+                "refractAlpha": {
+                    "label": "折射不透明度"
+                },
+                "refractBlur": {
+                    "label": "折射模糊"
+                },
+                "refractEdge": {
+                    "label": "折射边缘"
+                },
+                "refractLocal": {
+                    "label": "局部折射强度"
+                },
+                "refractRange": {
+                    "label": "折射范围"
+                },
+                "refractStrength": {
+                    "label": "折射强度"
+                },
+                "saturation": {
+                    "label": "背景饱和度"
+                },
+                "shadowBlur": {
+                    "label": "外阴影模糊"
+                },
+                "shadowDistance": {
+                    "label": "外阴影距离"
+                },
+                "shadowSpread": {
+                    "label": "外阴影扩散"
+                },
+                "shadowStrength": {
+                    "label": "外阴影强度"
+                },
+                "spotIntensity": {
+                    "label": "光斑强度"
+                },
+                "spotRadius": {
+                    "label": "光斑半径"
+                },
+                "spotSpeed": {
+                    "label": "跟随速度"
+                },
+                "spotlight": {
+                    "label": "鼠标追光"
+                },
+                "tint": {
+                    "label": "玻璃底色"
+                },
+                "tintStrength": {
+                    "label": "背景染色强度"
+                }
+            },
+            "section": {
+                "animation": "动画与交互",
+                "global": "基础材质",
+                "lighting": "光线与反射",
+                "refraction": "折射与液态",
+                "surface": "表面细节"
+            },
+            "component": {
+                "bubble": "聊天气泡",
+                "button": "按钮",
+                "chat": "主聊天面板",
+                "dialog": "弹窗",
+                "input": "输入框",
+                "menu": "下拉菜单",
+                "plugin": "插件卡片",
+                "settings": "设置面板",
+                "sidebar": "消息区",
+                "topbar": "顶部工具栏"
+            },
+            "quality": {
+                "balanced": "均衡",
+                "high": "高品质",
+                "saver": "省电",
+                "ultra": "极致"
             }
         },
         "page": {
@@ -9472,6 +9857,240 @@
                 "tagsPlaceholder": "用逗号分隔，最多 4 个（每个 12 字）",
                 "textAria": "调色板 JSON",
                 "cancel": "取消"
+            }
+        },
+        "shareCard": {
+            "title": "主题工坊",
+            "base": "底色",
+            "panel": "面板",
+            "accent": "强调",
+            "assistant": "助手",
+            "user": "用户",
+            "rim": "玻璃光边",
+            "noMaterial": "无材质",
+            "counts": "亮色 {{light}} · 暗色 {{dark}}"
+        },
+        "backend": {
+            "core": {
+                "operationFailed": "操作失败",
+                "operationFailedDetail": "操作失败：{{error}}",
+                "unknownEntry": "未知的主题工坊操作：{{entry_id}}",
+                "unknownError": "未知错误"
+            },
+            "library": {
+                "apply": {
+                    "emptyEntry": "主题条目 {{name}} 没有任何可用的配色变量（多为旧版本保存的空条目），已拒绝应用——否则会把当前配色清空。",
+                    "failed": "切换主题失败：{{error}}",
+                    "missingBackground": "{{key}}: 引用的背景图已不存在，已回退原生"
+                },
+                "archive": {
+                    "duplicateName": "压缩包里有重复文件名：{{name}}",
+                    "illegalPath": "压缩包里含有非法路径：{{name}}",
+                    "jsonNotObject": "压缩包里的 JSON 必须是一个对象。",
+                    "jsonParseFailed": "压缩包里的 JSON 无法解析：{{error}}",
+                    "noThemeJson": "压缩包里没有 theme.json（主题分享包应包含一个 JSON 调色板）。",
+                    "notZip": "分享包不是有效的 zip 压缩包。",
+                    "tooLarge": "分享包过大（{{size}} 字节，上限 {{limit}} 字节）。",
+                    "tooManyEntries": "压缩包条目过多（{{count}} 个，上限 {{limit}}）。",
+                    "uncompressedTooLarge": "压缩包解压后过大（{{total}} 字节，上限 {{limit}}）。"
+                },
+                "background": {
+                    "dataTooLarge": "图片过大（base64 超过上限）。",
+                    "emptyData": "图片内容为空。",
+                    "invalidBase64": "图片内容不是合法的 base64。",
+                    "saveFailed": "保存背景图失败：{{error}}"
+                },
+                "backup": {
+                    "empty": "主题仓库里还没有自己的主题，没有什么可备份的。",
+                    "entryInvalidJson": "{{name}} 不是合法 JSON：{{error}}",
+                    "entryNotObject": "{{name}} 的内容不是主题对象",
+                    "failed": "备份主题库失败：{{error}}",
+                    "noThemes": "备份包里没有任何主题（期望 themes/*.json）。",
+                    "notZip": "备份包不是有效的 zip 文件。",
+                    "tooLarge": "备份包过大（{{size}} 字节，上限 {{limit}} 字节）。",
+                    "tooManyEntries": "备份包条目过多（{{count}} 个，上限 {{limit}} 个）。",
+                    "uncompressedTooLarge": "备份包解压后过大（{{total}} 字节，上限 {{limit}} 字节）。"
+                },
+                "delete": {
+                    "builtin": "内置主题不能删除（它随应用一起发布）。想留下改动过的版本：先点「应用」，再「保存到仓库」另存一份。",
+                    "failed": "删除仓库主题失败：{{error}}",
+                    "invalidId": "仓库条目 id 非法，已拒绝删除：{{theme_id}}",
+                    "outsideDir": "仓库条目路径不在主题仓库目录内，已拒绝删除。"
+                },
+                "deleteMany": {
+                    "invalid": "请至少选择一个要删除的主题。",
+                    "tooMany": "一次最多删除 {{limit}} 个主题。"
+                },
+                "entry": {
+                    "badFormat": "主题仓库条目格式不正确。",
+                    "corrupted": "主题仓库条目已损坏：{{error}}",
+                    "invalidId": "主题仓库条目 id 非法。",
+                    "notFound": "主题仓库里没有这个主题：{{theme_id}}",
+                    "readFailed": "读取主题仓库条目失败：{{error}}"
+                },
+                "export": {
+                    "failed": "导出主题分享包失败：{{error}}",
+                    "tooLarge": "{{what}}有 {{size}} MB，超过恢复上限 {{limit}} MB，导入时会被拒绝。背景图会原样打进包里：先去「变量编辑 → 聊天背景图」去掉几张图再导出，或者只导出配色（导出 JSON）。",
+                    "whatLibraryBackup": "这份主题库备份",
+                    "whatShareBundle": "这个分享包"
+                },
+                "exportFile": {
+                    "packFailed": "打包主题失败：{{error}}",
+                    "paramNotString": "导出参数 {{param}} 必须是字符串，收到 {{type}}。",
+                    "readFailed": "读取主题失败：{{error}}",
+                    "unsupportedKind": "不支持的导出格式：{{kind}}（只能是 zip / json / library）。"
+                },
+                "full": "主题仓库已满（上限 {{limit}} 个），请先删除一些再保存。",
+                "import": {
+                    "dataTooLarge": "分享包内容过大（base64 超过上限）。",
+                    "emptyData": "分享包内容为空。",
+                    "failed": "导入主题分享包失败：{{error}}",
+                    "invalidBase64": "分享包内容不是合法的 base64。",
+                    "missingBackground": "{{key}}: 引用的背景图在本机不存在，已回退原生",
+                    "noUsableVars": "分享包里没有可用的调色板变量（可能不是主题工坊的分享包）。"
+                },
+                "list": {
+                    "failed": "列出主题仓库失败：{{error}}"
+                },
+                "restore": {
+                    "allFailed": "备份包里的主题都没能导入：{{reason}}",
+                    "dataTooLarge": "备份包过大（base64 超过上限）。",
+                    "emptyData": "备份包内容为空。",
+                    "fallbackName": "主题",
+                    "importFailed": "导入失败：{{error}}",
+                    "invalidBase64": "备份包内容不是合法的 base64。",
+                    "noUsableVars": "这套主题里没有可用的调色板变量。",
+                    "nothingInBundle": "包里没有可导入的主题",
+                    "parseFailed": "解析备份包失败：{{error}}",
+                    "unknownEntry": "未知条目"
+                },
+                "save": {
+                    "failed": "保存到主题仓库失败：{{error}}",
+                    "noUsableVars": "当前主题没有任何可用的配色变量（可能刚恢复默认），先调几个颜色再保存到主题库。"
+                },
+                "schedule": {
+                    "notSaved": "排程没有保存：{{errors}}",
+                    "readFailed": "读取自动换主题排程失败：{{error}}",
+                    "saveFailed": "保存自动换主题排程失败：{{error}}"
+                },
+                "trash": {
+                    "exists": "已存在相同 ID 的主题。",
+                    "failed": "无法更新主题回收站：{{error}}",
+                    "missing": "回收站中没有此主题。",
+                    "outsideDir": "主题仓库或回收站目录是链接，已拒绝恢复。"
+                },
+                "updateMeta": {
+                    "builtin": "内置主题不能改名/改备注（它随应用一起发布）。想改就用「应用」+「保存到仓库」另存一份，再改那一份。",
+                    "emptyName": "主题名称不能为空。",
+                    "failed": "修改主题信息失败：{{error}}",
+                    "invalidId": "仓库条目 id 非法，已拒绝修改：{{theme_id}}",
+                    "invalidTags": "标签格式不对：要传字符串列表（或用逗号分隔的一段文字），每个标签都得是文字。",
+                    "nothingToChange": "没有要修改的内容（name / note / tags 都没给）。",
+                    "outsideDir": "仓库条目路径不在主题仓库目录内，已拒绝修改。"
+                }
+            },
+            "shareCard": {
+                "renderFailed": "生成预览图失败：{{error}}"
+            },
+            "theme": {
+                "apply": {
+                    "enabledNotBool": "enabled: 无法解析为布尔值 {{value}}",
+                    "materialsNotObject": "materials: 必须是对象，收到 {{type}}",
+                    "nameNotString": "name: 必须是字符串，收到 {{type}}",
+                    "nothingWritten": "没有写入任何改动：{{errors}}",
+                    "writeFailed": "写入主题失败：{{error}}"
+                },
+                "dayKind": {
+                    "weekday": "工作日",
+                    "weekend": "周末"
+                },
+                "errorSeparator": "；",
+                "export": {
+                    "failed": "导出主题失败：{{error}}"
+                },
+                "file": {
+                    "empty": "主题文件是空的。",
+                    "invalidJson": "主题文件不是合法 JSON：{{error}}",
+                    "missingVars": "主题文件缺少 vars / dark_vars 字段。",
+                    "notObject": "主题文件必须是一个 JSON 对象。",
+                    "notUtf8": "主题文件不是 UTF-8 文本，可能选错了文件。",
+                    "tooLong": "主题文件过长（{{length}} 字符，上限 {{limit}}）。"
+                },
+                "getTheme": {
+                    "failed": "读取主题失败：{{error}}"
+                },
+                "image": {
+                    "empty": "图片内容为空。",
+                    "saveFailed": "保存图片失败：{{error}}",
+                    "tooLarge": "图片过大（{{size}} 字节，上限 {{limit}} 字节）。",
+                    "unsupportedFormat": "不支持的图片格式（只接受 png / jpg / webp / gif）。"
+                },
+                "import": {
+                    "backgroundMissing": "{{key}}: 引用的背景图已不存在，已回退原生",
+                    "empty": "导入内容为空。",
+                    "failed": "导入主题失败：{{error}}",
+                    "invalidJson": "导入内容不是合法 JSON：{{error}}",
+                    "missingVars": "导入内容缺少 vars / dark_vars 字段。",
+                    "noUsableVars": "导入内容里没有可用的变量（变量名或取值都不被识别），已取消导入，当前调色板没有改动。",
+                    "notObject": "导入内容必须是一个 JSON 对象。",
+                    "notString": "导入内容必须是字符串，收到 {{type}}。",
+                    "tooLong": "导入内容过长（{{length}} 字符，上限 {{limit}}）。"
+                },
+                "listSeparator": "、",
+                "loaderReport": {
+                    "notObject": "report 必须是对象。",
+                    "writeFailed": "写入诊断记录失败：{{error}}"
+                },
+                "materialSpec": {
+                    "readFailed": "读取材质参数表失败：{{error}}"
+                },
+                "palette": {
+                    "badValue": "{{label}}: {{var}} 的值非法已拒绝 {{value}}",
+                    "badVarName": "{{label}}: 变量名非法已拒绝 {{var}}",
+                    "notObject": "{{label}}: 必须是对象",
+                    "unknownVar": "{{label}}: 未知变量名已拒绝 {{var}}（拼写错误？见 README 变量清单）",
+                    "valueNotString": "{{label}}: {{var}} 的值必须是字符串"
+                },
+                "permissionHint": "写入主题失败：{{error}}。请检查主题工坊数据目录（{{data_dir}}）的写入权限，并确认没有其他程序占用该目录。",
+                "preset": {
+                    "copySuffix": "副本",
+                    "deleteFailed": "删除自定义预设失败：{{error}}",
+                    "limitReached": "自定义预设数量已达上限（最多 {{limit}} 个），请先删除旧预设再保存。",
+                    "nameEmpty": "name 不能为空。",
+                    "nameReserved": "「{{name}}」是内置预设的名字，请换一个预设名。",
+                    "nameTaken": "已经有名为「{{name}}」的自定义预设了。",
+                    "nameTooLong": "预设名最多 40 个字符（当前 {{length}}）。",
+                    "notFound": "没有名为「{{name}}」的自定义预设。",
+                    "saveFailed": "保存自定义预设失败：{{error}}"
+                },
+                "previewMaterials": {
+                    "failed": "编译材质变量失败：{{error}}"
+                },
+                "reset": {
+                    "failed": "恢复默认主题失败：{{error}}",
+                    "themeJsonUnreadable": "暂时读不到 theme.json（可能被占用或没有权限），为了不丢失已保存的材质预设，这次没有恢复默认，请稍后重试。"
+                },
+                "schedule": {
+                    "enabledNotBool": "enabled 不是可识别的布尔值：{{value}}",
+                    "fieldNotObject": "{{field}} 必须是一个对象",
+                    "notObject": "排程数据必须是一个 JSON 对象",
+                    "readFailed": "读取排程失败：{{error}}",
+                    "unknownZones": "{{day}}的未知时段：{{zones}}",
+                    "zoneBadId": "{{day}}时段「{{zone}}」的主题 id 不合法：{{value}}",
+                    "zoneMissingTheme": "{{day}}时段「{{zone}}」引用了不存在的主题：{{theme_id}}",
+                    "zoneNotString": "{{day}}时段「{{zone}}」的值必须是字符串主题 id"
+                },
+                "shareJson": {
+                    "failed": "生成主题 JSON 失败：{{error}}",
+                    "noShareableVars": "这套主题里没有可分享的调色板变量。"
+                },
+                "status": {
+                    "readFailed": "读取运行状态失败：{{error}}"
+                },
+                "themeJson": {
+                    "parseFailed": "theme.json 解析失败：{{error}}",
+                    "readFailed": "读取 theme.json 失败：{{error}}"
+                }
             }
         }
     }

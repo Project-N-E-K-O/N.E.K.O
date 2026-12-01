@@ -184,6 +184,8 @@ const props = defineProps<{
   catalog?: PermissionCatalog | null
   /** Shown before a start: the footer offers to start or not. Never blocks the start. */
   start?: boolean
+  /** The UI language the panel was read in, when it was read before the dialog opened. */
+  panelLocale?: string
 }>()
 const emit = defineEmits<{
   /** The dialog is done. ``start``: the user chose to start; ``changed``: a decision was saved. */
@@ -191,7 +193,7 @@ const emit = defineEmits<{
   /** Declared but never sent: keeps a lazy loader's close listener off the dialog. */
   close: []
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const current = shallowRef<PermissionPanel>(props.panel)
 const busy = ref<string | null>(null)
@@ -240,8 +242,37 @@ watch(
     current.value = answered.size
       ? { ...next, rows: next.rows.map((row) => answered.get(row.permission) ?? row) }
       : next
+    // A language read sent before this panel would show an older state over it: read again.
+    if (reloadPending) void reloadForLocale()
   },
 )
+
+/** Moves with each language read here: an older one is dropped. */
+let reloadSeq = 0
+/** The UI language changed and the panel has not been read in it yet. */
+let reloadPending = false
+/** Declared reasons come in the UI language: read the panel again in the new one. */
+async function reloadForLocale() {
+  reloadPending = true
+  // Any read still on its way is in an older language: dropped, even during a save.
+  const seq = ++reloadSeq
+  // Read once the save is done: an answer read now could predate it.
+  if (busy.value !== null) return
+  const generation = sourceGeneration
+  try {
+    const next = await getPermissionPanel(current.value.plugin_id)
+    if (seq !== reloadSeq || generation !== sourceGeneration) return
+    // A save began after this read: it could predate the save, so it is read again after it.
+    if (busy.value !== null) return
+    reloadPending = false
+    if (validPanel(next)) showFresh(next)
+  } catch {
+    // Keep what is shown; still pending, so the next save or change reads it again.
+  }
+}
+watch(locale, () => void reloadForLocale())
+// The language may have changed after the panel handed in was read: read it in the current one.
+if (props.panelLocale && props.panelLocale !== locale.value) void reloadForLocale()
 
 const sections = computed(() => dialogSections(current.value, props.request))
 const remaining = computed(() => undecidedCount(sections.value))
@@ -376,6 +407,8 @@ async function save(row: PanelRow, state: 'granted' | 'denied', chosen?: Permiss
     return false
   } finally {
     busy.value = null
+    // A language read still on its way predates this save: read again, which drops it.
+    if (reloadPending) void reloadForLocale()
   }
 }
 function decide(row: PanelRow, state: 'granted' | 'denied') {

@@ -36,6 +36,7 @@ same callback. Only where a model reads of it differs: one line of
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -65,6 +66,25 @@ def _compact(value: Any) -> str:
 def _host_note(reply: dict[str, Any]) -> str:
     message = reply.get("message")
     return f" {message}" if isinstance(message, str) and message.strip() else ""
+
+
+def normalize_cron_tool_args(args: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize raw ``cron`` tool arguments so pre-clearance and real calls produce the same payload."""
+    if not isinstance(args, Mapping):
+        raise ValueError("cron arguments must be a mapping")
+    action = str(args.get("action") or "").strip().lower()
+    if action not in ("list", "create", "update", "delete"):
+        raise ValueError("action must be one of: list, create, update, delete")
+    payload: dict[str, Any] = {"action": action}
+    for key in ("job_id", "name", "schedule", "prompt", "project", "delivery"):
+        if key in args and args[key] is not None:
+            payload[key] = str(args[key])
+    for key in ("recurring", "enabled", "catch_up", "no_expiry"):
+        if key in args and args[key] is not None:
+            if not isinstance(args[key], bool):
+                raise ValueError(f"{key} must be a boolean")
+            payload[key] = args[key]
+    return payload
 
 
 def render_answers(
@@ -242,12 +262,19 @@ def build_host_tools(
                 )
                 if feedback is not None:
                     return text_result(feedback, terminate=None)
-            payload = {
+            payload: dict[str, Any] = {
                 "status": status,
                 "summary": summary,
                 "details": str(args["details"]) if args.get("details") else None,
                 "delivery": str(args["delivery"]) if args.get("delivery") else None,
             }
+            raw_artifacts = args.get("artifacts")
+            if raw_artifacts is None:
+                raw_artifacts = args.get("media")
+            if isinstance(raw_artifacts, list):
+                artifacts = [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
+                if artifacts:
+                    payload["artifacts"] = artifacts
             told = dict(payload)
             if args.get("duty"):
                 # What the session says it takes from now on: for the host,
@@ -261,12 +288,20 @@ def build_host_tools(
 
         schema = schemas["report"]
         if ctx.top_level:
-            # A session of its own has a card to say what it takes on; a
-            # task agent another one started has none of its own to write.
-            from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+            # A top-level session reports directly to the user (inline media
+            # artifacts) and maintains its own card (`duty`); a child task agent
+            # started by another task agent reports only back to its parent.
+            from config.prompts.prompts_nekopower_tools import (
+                REPORT_ARTIFACTS_PARAMETER,
+                REPORT_DUTY_PARAMETER,
+            )
 
             parameters = dict(schema["parameters"])
-            parameters["properties"] = {**parameters["properties"], "duty": REPORT_DUTY_PARAMETER}
+            parameters["properties"] = {
+                **parameters["properties"],
+                "artifacts": REPORT_ARTIFACTS_PARAMETER,
+                "duty": REPORT_DUTY_PARAMETER,
+            }
             schema = {**schema, "parameters": parameters}
         tools.append(define_tool(schema, report))
 
@@ -494,6 +529,17 @@ def build_host_tools(
 
         on_demand("sessions", "ask_session", ask_session)
 
+    if "session_cron" in capabilities:
+
+        async def cron(args: dict[str, Any], call: ToolCallInfo) -> str:
+            try:
+                payload = normalize_cron_tool_args(args)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+            return said(await ask_host("session_cron", payload, call), "message")
+
+        on_demand("sessions", "cron", cron)
+
     if "hand_over" in capabilities:
 
         async def hand_over(args: dict[str, Any], call: ToolCallInfo) -> str:
@@ -529,7 +575,15 @@ def build_host_tools(
                     }
                 )
             payload = {"parts": wanted, "inspect": args.get("inspect") is True}
-            return said(await ask_host("start_team", payload, call), "message")
+            if ctx.tasks is not None and not ctx.tasks.shared:
+                # Require any deferred private-board clear or epoch reconciliation to finish
+                # before spawning teammates, then promote the board to shared mode BEFORE the
+                # host spawns the first member so even a partial-start exception or cancellation
+                # cannot leave the leader able to wipe tasks written by already-started members.
+                await asyncio.to_thread(ctx.tasks.ensure_ready_for_shared)
+                ctx.tasks.set_shared(True)
+            result = await ask_host("start_team", payload, call)
+            return said(result, "message")
 
         tools.append(define_tool(schemas["start_team"], start_team))
 

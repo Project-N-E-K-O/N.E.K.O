@@ -379,6 +379,13 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "you just edited or wrote just to verify — those calls track file state and report failures.",
     ),
     (
+        "read_image",
+        ("read_image",),
+        "When delivering a visual artifact (image, chart, poster, or rendered page), inspect it "
+        "once with read_image before reporting, and attach final output paths cleanly via report "
+        "`artifacts`.",
+    ),
+    (
         "write",
         ("write",),
         "Read an existing file before overwriting it with write and prefer edit for targeted "
@@ -680,6 +687,7 @@ def runtime_context_notice(
     model_name: str | None = None,
     plan_status: str | None = None,
     goal_ended_sentinel: str | None = None,
+    open_tasks: "list[str] | None" = None,
 ) -> str:
     """Return the notice carrying facts that change while a session runs (ours).
 
@@ -712,6 +720,12 @@ def runtime_context_notice(
             lines.extend(f"- [{status}] {content}" for status, content in open_todos)
         else:
             lines.append("Todo list: (none)")
+    if open_tasks is not None:
+        if open_tasks:
+            lines.append("Task board:")
+            lines.extend(f"- {item}" for item in open_tasks)
+        else:
+            lines.append("Task board: (none)")
     if not lines:
         return ""
     body = escape_closing_tag("\n".join(lines), "runtime_context")
@@ -779,6 +793,15 @@ TODO_IDLE_NUDGE = (
     "Reminder: you have open items on your todo list and have not updated it recently. Keep "
     "the todo list accurate with todo_write as steps finish or change."
 )
+TASK_DAG_IDLE_NUDGE = (
+    "Reminder: you have open tasks on your task board and have not updated them recently. Keep "
+    "task statuses current via more_tools (task_update / task_list) as steps finish or unblock."
+)
+TODO_AND_TASKS_IDLE_NUDGE = (
+    "Reminder: you have open items on your todo list and task board that have not been updated "
+    "recently. Keep them accurate with todo_write and more_tools (task_update / task_list)."
+)
+TASK_DAG_COMPACTION_HEADER = "Open tasks preserved across compaction (update via more_tools group tasks):"
 
 # ---------------------------------------------------------------------------
 # Repeated-call reminders: dsh packages/guard/repeat-tool-reminder/src/index.ts
@@ -1031,3 +1054,20 @@ SUBAGENT_GRACEFUL_WIND_UP_NOTICE = (
     "or edits. Summarize what you have completed, any concrete findings or changed files, and any "
     "remaining gaps, then finish within your next 1-2 turns."
 )
+
+
+def model_fallback_window_notice(
+    from_model: str,
+    to_model: str,
+    from_window: int,
+    to_window: int,
+    *,
+    compacted: bool = False,
+) -> str:
+    """Return a concise notice when an availability fallback switches to a smaller context window."""
+    action = "Older context was compacted to fit." if compacted else "Output tokens were clamped to fit."
+    return (
+        f"This request fell back from {from_model} ({from_window:,} token window) "
+        f"to {to_model} ({to_window:,} token window) due to upstream unavailability. "
+        f"{action} Keep this response concise."
+    )

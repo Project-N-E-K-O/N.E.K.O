@@ -37,6 +37,7 @@ import sys
 import uuid
 import asyncio
 import time
+from contextlib import nullcontext
 
 from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
@@ -84,6 +85,64 @@ _VOICE_BINARY_HEADER_BYTES = 8
 # control: the sibling JSON branch below carries the same materialization and
 # is bounded separately (MIC_PCM_FRAME_TOO_LONG in the Core bridge).
 _VOICE_BINARY_MAX_DURATION_MS = 120
+
+
+async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
+    """Keep only the newest trailing activity, without blocking the receive loop."""
+    try:
+        while previous.get("pending") is not None:
+            remaining = 500 - (time.monotonic() * 1000 - previous.get("sent_at", float("-inf")))
+            if remaining > 0:
+                await asyncio.sleep(remaining / 1000)
+            async with (getattr(manager, "websocket_lock", None) or nullcontext()):
+                timestamp = previous.get("pending")
+                now = time.time() * 1000
+                if (manager.websocket is not websocket or timestamp is None
+                        or not now - 5000 <= timestamp <= now):
+                    previous.pop("pending", None)
+                    return
+                if time.monotonic() * 1000 - previous.get("sent_at", float("-inf")) < 500:
+                    continue
+                previous.pop("pending", None)
+                if timestamp <= previous.get("timestamp", 0):
+                    continue
+                await websocket.send_json({"type": "reviewed_input_activity",
+                                           "lanlan_name": lanlan_name, "timestamp": timestamp})
+                previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        previous.pop("pending", None)
+        logger.debug("Input activity relay ended before its trailing notification")
+
+
+async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_name, previous):
+    """Echo bounded UI activity on the existing display socket, never into AI input."""
+    timestamp = message.get("timestamp")
+    now = time.time() * 1000
+    if (message.get("lanlan_name") != lanlan_name
+            or type(timestamp) not in (int, float)
+            or not now - 5000 <= timestamp <= now
+            or timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0))):
+        return
+    async with (getattr(manager, "websocket_lock", None) or nullcontext()):
+        now = time.time() * 1000
+        if manager.websocket is not websocket or not now - 5000 <= timestamp <= now:
+            return
+        # A delayed sender may have won while this message waited for the lock.
+        if timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0)):
+            return
+        if time.monotonic() * 1000 - previous.get("sent_at", float("-inf")) < 500:
+            previous["pending"] = timestamp
+            task = previous.get("task")
+            if task is None or task.done():
+                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, lanlan_name, previous))
+            return
+        previous.pop("pending", None)
+        await websocket.send_json({"type": "reviewed_input_activity",
+                                   "lanlan_name": lanlan_name, "timestamp": timestamp})
+        previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
+
 
 
 def _log_voice_lifecycle_request(message, *, connection_id, is_current):
@@ -936,6 +995,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     # finally must read this variable on every path, including BaseException interrupting
     # try-else; SystemExit/KeyboardInterrupt bypass else.
     _ws_disconnect_reason = "unknown"
+    reviewed_input_activity = {}
     try:
         register_chat_avatar_connection(websocket)
         # Count active connections and always decrement in finally. greeting_check uses this to exclude
@@ -1015,6 +1075,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     if _owns_voice_connection():
                         session_manager[lanlan_name].handle_screen_share_stopped()
                     continue
+                if message.get("action") == "reviewed_input_activity":
+                    # UI activity carries no authority and must not close an active recorder.
+                    continue
                 if message.get("action") == "proactive_vision_invalidate":
                     # Every open window runs the switch sync, a superseded
                     # one included. Ending in-flight screen access only takes
@@ -1058,6 +1121,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     break
                 continue
             action = message.get("action")
+
+            if action == "reviewed_input_activity":
+                await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],
+                    message, lanlan_name, reviewed_input_activity)
+                continue
 
             if action == "reply_tail_capabilities":
                 websocket.state.reply_tail_version = 1 if message.get("version") == 1 else 0
@@ -1826,6 +1894,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     finally:
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
+        activity_task = reviewed_input_activity.get("task")
+        if activity_task is not None:
+            voice_control_tasks.add(activity_task)
         for task in tuple(voice_control_tasks):
             task.cancel()
         if voice_control_tasks:

@@ -41,9 +41,7 @@ const messages: PluginConsentMessages = {
     retry: "Tentar novamente",
     stop: "Parar plugin",
     declaredHeader: "Declarado pelo plugin",
-    declaredHint: "O que o plugin escreveu no seu plugin.toml; os interruptores ficam deste lado",
     scannedHeader: "Encontrado pela análise estática",
-    collapsedByDefault: "Recolhido por padrão",
     expandAll: "Expandir tudo",
     collapseAll: "Recolher tudo",
     tiers: {
@@ -52,10 +50,10 @@ const messages: PluginConsentMessages = {
       low: "Risco baixo",
     },
     tierCount: "{n} item(ns)",
-    tierAlways: "Sempre expandido",
     tierFolded: "{names} e outros, {n} no total",
     listSeparator: ", ",
     safe: "Ele também pode usar as próprias configurações, armazenamento e pasta de dados; isso não precisa da sua permissão.",
+    noPermission: "Este plugin não precisa de permissões adicionais.",
     level: {
       require: "Obrigatório",
       ask: "Opcional",
@@ -71,7 +69,8 @@ const messages: PluginConsentMessages = {
     notDeclared: "Não declarado pelo plugin",
     manifestUnavailableCell: "Não é possível ler a declaração agora",
     undeclaredWarning: "O plugin não explica por que precisa disso",
-    scanSummary: "Encontrado · {sites} local(is) em {files} arquivo(s)",
+    scanSummary: "{sites} local(is) em {files} arquivo(s)",
+    foundByScan: "Encontrado pela análise",
     scanPossible: " (possivelmente)",
     scanNone: "Não encontrado pela análise (pode estar em código que ela não enxerga)",
     scanPending: "A análise ainda está em andamento",
@@ -114,7 +113,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "A origem do plugin mudou. As decisões anteriores serão apagadas quando ele iniciar a partir da nova origem.",
     },
     blindSpots: {
-      none: "Não há arquivos que a análise não consiga enxergar",
       title: "{n} arquivo(s) que a análise não consegue enxergar",
       subtitle: "Por arquivo: a análise não consegue dizer quais permissões esses locais usam",
       types: {
@@ -127,11 +125,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "Detalhes para desenvolvedores",
-      subtitle: "Recolhido por padrão",
       name: "Nome",
       id: "Id da permissão",
       declaration: "Declaração",
       state: "Estado",
+      scan: "Análise",
       scanFound: "— (encontrado pela análise)",
       manifestNone: "Isto é deduzido da análise; o plugin não tem declaração própria",
       analyzer: "Analisador {version}",
@@ -225,6 +223,7 @@ const messages: PluginConsentMessages = {
       empty: "Ainda não há registros",
       emptySince: "Nenhum registro desde {date}",
       emptyFiltered: "Nenhum registro que seria bloqueado",
+      times: "pelo menos {n} vezes",
       footer: "Os registros nunca guardam conteúdo",
       origin: {
         chat_tool: "chamado enquanto a IA respondia a você",

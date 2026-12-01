@@ -143,10 +143,10 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
     # What is needed only now and then is no tool of a session: one line of more_tools for its group.
     by_name = {tool.name: tool for tool in full}
     assert [line.split(":")[0] for line in by_name["more_tools"].description.split("\n")[1:]] == [
-        "- sessions", "- agents", "- goal", "- staff",
+        "- sessions", "- agents", "- goal", "- staff", "- tasks",
     ]
     lone = {tool.name: tool for tool in minimal}["more_tools"].description
-    assert [line.split(":")[0] for line in lone.split("\n")[1:]] == ["- goal"]
+    assert [line.split(":")[0] for line in lone.split("\n")[1:]] == ["- goal", "- tasks"]
     assert "bash" not in full_names
     # Only read-only tools may run side by side.
     for tool in full + minimal:
@@ -172,16 +172,26 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
         NOTE_LESSON_FORGET_PARAMETER,
         NOTE_LESSON_SUPERSEDES_PARAMETER,
     )
-    from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+    from config.prompts.prompts_nekopower_tools import (
+        REPORT_ARTIFACTS_PARAMETER,
+        REPORT_DUTY_PARAMETER,
+    )
 
     tools, _system, schemas = _build("win32", "C:\\w", frozenset(HOST_CALLS), images=True)
     catalog = {**DSH_TOOL_SCHEMAS, **NEKOPOWER_TOOL_SCHEMAS}
-    # A session that is not another task agent's says what it takes with its report: one more
-    # parameter, after the others, and nothing else of the definition changed.
+    # A session that is not another task agent's says what it takes with its report:
+    # inline artifacts and duty after the others, and nothing else of the definition changed.
     plain = catalog["report"]
     with_duty = {
         **plain,
-        "parameters": {**plain["parameters"], "properties": {**plain["parameters"]["properties"], "duty": REPORT_DUTY_PARAMETER}},
+        "parameters": {
+            **plain["parameters"],
+            "properties": {
+                **plain["parameters"]["properties"],
+                "artifacts": REPORT_ARTIFACTS_PARAMETER,
+                "duty": REPORT_DUTY_PARAMETER,
+            },
+        },
     }
     plain_note = catalog["note_lesson"]
     with_note_corrections = {
@@ -213,9 +223,10 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
     assert len(reached) == len(set(reached)) and not set(reached) & set(catalog)
     assert not set(ON_DEMAND_GROUPS) & (set(reached) | set(catalog))
     reported = next(schema for schema in schemas if schema["name"] == "report")
-    assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "duty"]
-    # The catalog itself is as it was: a task agent another one started is offered report without it.
+    assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "artifacts", "duty"]
+    # The catalog itself is as it was: a task agent another one started is offered report without them.
     assert "duty" not in catalog["report"]["parameters"]["properties"]
+    assert "artifacts" not in catalog["report"]["parameters"]["properties"]
     # Nothing in config is left without an implementation (bash is the POSIX twin of pwsh).
     assert set(catalog) - {tool.name for tool in tools} == {"bash"}
     blob = json.dumps(catalog)

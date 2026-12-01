@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from ._sdk_compat import ENTRY_REGISTRY, Err, Ok, SdkError
-from .i18n import msg as _msg
+from .messages import msg as _msg
 from .service import (
     API_BASE,
     PRESETS_DIR,

@@ -580,6 +580,8 @@ def _resolve_event_source(event: dict) -> tuple[str, str]:
             kind = "cu"
         elif channel in ("browser_use", "browser"):
             kind = "browser"
+        elif channel == "task_agent":
+            kind = "task_agent"
         elif channel.startswith("plugin:"):
             kind = "plugin"
             if not name:
@@ -587,6 +589,107 @@ def _resolve_event_source(event: dict) -> tuple[str, str]:
         else:
             kind = "system"
     return kind, name
+
+
+async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
+    """Validate task-agent report media artifacts, register them in-memory, and emit chat_blocks.
+
+    Returns True only when at least one validated image block was emitted to a
+    connected chat WebSocket, so callers attach ``output_hint`` solely when
+    inline rendering actually succeeded.
+    """
+    raw_items = event.get("media_artifacts")
+    if not isinstance(raw_items, list) or not raw_items or not hasattr(mgr, "render_chat_blocks"):
+        return False
+
+    from config.nekopower_settings import (
+        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+        TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT,
+    )
+    from main_routers.agent_media_router import get_agent_media_store
+    from nekopower.host.media_artifacts import aread_validated_media_artifact
+
+    store = get_agent_media_store()
+    blocks: list[dict[str, Any]] = []
+    validated_digests: list[str] = []
+    timeout_s = max(0.0, float(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS))
+    if timeout_s <= 0:
+        logger.warning(
+            "[EventBus] task-agent media re-validation budget (%.1fs) exhausted; "
+            "continuing delivery with 0 validated image(s): task_id=%s",
+            timeout_s,
+            event.get("task_id") or "",
+        )
+        return False
+
+    try:
+        async with asyncio.timeout(timeout_s):
+            for entry in raw_items[:TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT]:
+                try:
+                    loaded = await aread_validated_media_artifact(entry)
+                except Exception as exc:
+                    logger.warning("[EventBus] task-agent media re-validation failed: %s", exc)
+                    continue
+                if loaded is None:
+                    logger.warning(
+                        "[EventBus] task-agent media skipped during re-validation "
+                        "(missing file, invalid image, or sha256 mismatch): task_id=%s filename=%s",
+                        event.get("task_id") or "",
+                        entry.get("filename") if isinstance(entry, dict) else "",
+                    )
+                    continue
+                data, artifact = loaded
+                try:
+                    artifact_id = store.put(data, mime=artifact.mime, filename=artifact.filename)
+                except ValueError as exc:
+                    logger.warning("[EventBus] task-agent media registration rejected: %s", exc)
+                    continue
+                validated_digests.append(artifact.sha256)
+                blocks.append(
+                    {
+                        "type": "image",
+                        "url": f"/api/agent/media/{artifact_id}",
+                        "alt": artifact.alt,
+                        "width": artifact.width,
+                        "height": artifact.height,
+                    }
+                )
+    except TimeoutError:
+        logger.warning(
+            "[EventBus] task-agent media re-validation timed out after %.1fs; "
+            "continuing delivery with %d validated image(s): task_id=%s",
+            timeout_s,
+            len(blocks),
+            event.get("task_id") or "",
+        )
+
+    if not blocks:
+        return False
+
+    visible_source, visible_source_name = _resolve_event_source(event)
+    task_id = str(event.get("task_id") or "").strip()
+    report_token = str(event.get("report_id") or event.get("event_id") or "").strip()
+    if not report_token:
+        import hashlib
+
+        digest_source = ",".join(validated_digests).encode("utf-8")
+        report_token = hashlib.sha256(digest_source).hexdigest()[:16]
+    request_id = f"task-media:{task_id}:{report_token}" if task_id else f"task-media:{report_token}"
+    try:
+        return bool(
+            await mgr.render_chat_blocks(
+                blocks,
+                request_id=request_id,
+                source=visible_source,
+                source_name=visible_source_name or None,
+            )
+        )
+    except Exception as exc:
+        logger.warning(
+            "[EventBus] task-agent media render_chat_blocks failed; continuing delivery: %s",
+            exc,
+        )
+        return False
 
 
 def _resolve_callback_origin(event_type: str, event: dict, channel: str) -> str:
@@ -939,6 +1042,61 @@ async def _send_nekopower_question(event: dict) -> None:
             logger.warning("[EventBus] nekopower_question send failed for lanlan=%s: %s", event.get("lanlan_name"), e)
 
 
+def _apply_role_placeholders_to_ui_notice(
+    notice: dict,
+    *,
+    lanlan_name: str,
+    master_name: str,
+) -> dict:
+    """Expand ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` inside structured HUD ``ui_notice`` leaves."""
+
+    def _expand_str(value: str) -> str:
+        return core.apply_role_placeholders(
+            value,
+            lanlan_name=lanlan_name,
+            master_name=master_name,
+        )
+
+    def _expand_part(part):
+        if isinstance(part, str):
+            return _expand_str(part)
+        if not isinstance(part, dict):
+            return part
+        out = dict(part)
+        if isinstance(out.get("parts"), list):
+            out["parts"] = [_expand_part(item) for item in out["parts"]]
+        if isinstance(out.get("params"), dict):
+            out["params"] = {
+                k: (
+                    _expand_str(v)
+                    if isinstance(v, str)
+                    else (_expand_part(v) if isinstance(v, dict) and isinstance(v.get("parts"), list) else v)
+                )
+                for k, v in out["params"].items()
+            }
+        if isinstance(out.get("fallback"), str):
+            out["fallback"] = _expand_str(out["fallback"])
+        return out
+
+    expanded = dict(notice)
+    if isinstance(expanded.get("prefix_text"), str) and expanded["prefix_text"]:
+        expanded["prefix_text"] = _expand_str(expanded["prefix_text"])
+    if isinstance(expanded.get("parts"), list):
+        expanded["parts"] = [_expand_part(item) for item in expanded["parts"]]
+    if isinstance(expanded.get("params"), dict):
+        expanded["params"] = {
+            k: (
+                _expand_str(v)
+                if isinstance(v, str)
+                else (_expand_part(v) if isinstance(v, dict) and isinstance(v.get("parts"), list) else v)
+            )
+            for k, v in expanded["params"].items()
+        }
+    if isinstance(expanded.get("fallback"), str):
+        expanded["fallback"] = _expand_str(expanded["fallback"])
+    return expanded
+
+
 async def _handle_agent_event(event: dict):
     """Receive agent_server events over ZeroMQ and dispatch them to core/websocket."""
     try:
@@ -1036,18 +1194,14 @@ async def _handle_agent_event(event: dict):
 
         # Free Agent daily quota exhausted: broadcast a global, character-independent status toast
         # to all connected sessions. config_manager already throttles this to at most once per 10 seconds.
-        # Frontend support exists: AGENT_QUOTA_EXCEEDED is in criticalErrorCodes and uses i18n text
-        # ({{used}}/{{limit}}) through showStatusToast.
+        # Frontend support exists: AGENT_QUOTA_EXCEEDED is in criticalErrorCodes and renders a single
+        # unified i18n message through showStatusToast without exposing quota dimension or counts.
         if event_type == "agent_quota_exceeded":
             import json as _json
 
             status_message = _json.dumps(
                 {
                     "code": "AGENT_QUOTA_EXCEEDED",
-                    "details": {
-                        "used": event.get("used", 0),
-                        "limit": event.get("limit", 300),
-                    },
                 }
             )
             quota_payload = {"type": "status", "message": status_message}
@@ -1502,6 +1656,18 @@ async def _handle_agent_event(event: dict):
                             e,
                         )
 
+            rendered_task_media = False
+            if (
+                event_type == "task_result"
+                and str(event.get("channel") or "") == "task_agent"
+                and isinstance(event.get("media_artifacts"), list)
+                and event.get("media_artifacts")
+                and (event.get("delivery_mode") or "proactive").strip() != "silent"
+                and (event.get("ai_behavior") or "").strip() != "blind"
+                and (not isinstance(visibility, list) or "chat" in visibility)
+            ):
+                rendered_task_media = await _register_task_agent_media_chat_blocks(event, mgr)
+
             if text or deferred_callback_images:
                 if event.get("direct_reply"):
                     detail_text = (event.get("detail") or text).strip()
@@ -1633,6 +1799,10 @@ async def _handle_agent_event(event: dict):
                     "context_type": event_metadata.get("context_type") or "",
                     CALLBACK_EXPIRES_AT_KEY: expires_at_monotonic,
                 }
+                if rendered_task_media:
+                    raw_output_hint = str(event.get("output_hint") or "").strip()
+                    if raw_output_hint:
+                        callback["output_hint"] = raw_output_hint
                 if delivery_mode != "silent":
                     if delivery_mode == "passive":
                         # Passive cues keep the direct enqueue-only path:
@@ -1743,6 +1913,12 @@ async def _handle_agent_event(event: dict):
                             "source": "brain",
                             "status": cb_status,
                         }
+                        if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                            notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
+                                event["ui_notice"],
+                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                                master_name=getattr(mgr, "master_name", "") or "",
+                            )
                         err_msg = event.get("error_message") or ""
                         if err_msg:
                             notif["error_message"] = err_msg[
@@ -1773,6 +1949,12 @@ async def _handle_agent_event(event: dict):
                         "source": event.get("source", "brain"),
                         "status": event.get("status", "error"),
                     }
+                    if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                        notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
+                            event["ui_notice"],
+                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            master_name=getattr(mgr, "master_name", "") or "",
+                        )
                     err_msg = event.get("error_message") or ""
                     if err_msg:
                         notif["error_message"] = err_msg[

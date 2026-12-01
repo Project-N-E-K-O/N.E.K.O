@@ -845,6 +845,9 @@ export default {
       openPathNoBridge: 'Открывать локальные файлы можно только в настольном приложении.',
       openPathFailed: 'Не удалось открыть путь: {message}',
       unsafeTargetBlocked: 'Небезопасный целевой адрес заблокирован'
+    },
+    hostedUi: {
+      pluginNotRunning: 'Плагин не запущен. Сначала запустите плагин, затем повторите действие.'
     }
   },
   package: {

@@ -2070,6 +2070,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 
 /* 纯图片小按钮不套矩形遮罩，避免盖住透明 PNG 外沿。 */
 [data-theme="dark"] #delete-model-btn img,
+[data-theme="dark"] #pngtuber-resource-action img,
 [data-theme="dark"] #delete-mmd-model-btn img,
 [data-theme="dark"] #delete-mmd-animation-btn img,
 [data-theme="dark"] #play-motion-btn img,
