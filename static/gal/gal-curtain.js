@@ -221,7 +221,7 @@
     if (!rects.length) return null;
     return rects.map(function (o) { return { x: global.screenX + o.x, y: global.screenY + o.y, w: o.x2 - o.x, h: o.y2 - o.y }; });
   }
-  function sendHole() { if (holeChan && S.active) { try { holeChan.postMessage({ rect: chatScreenRect() }); } catch (e) { } } }
+  function sendHole() { if (holeChan && S.active) { try { holeChan.postMessage({ rect: chatScreenRect(), beat: true }); } catch (e) { } } }
   var hole = null;
   // The desktop theater runs in the chat window and pings ~3x/s (hole updates). If those
   // stop for a while during a show (window closed / reloaded / crashed) the curtain
@@ -615,6 +615,8 @@
   function stop(reason) {
     if (!S.active) return;
     S.active = false;
+    // The in-window furball box (gal-mirror.js) and its click area go away with the show.
+    try { if (global.nekoGalMirror) global.nekoGalMirror.hide(); } catch (e) { }
     showChoices([]);
     document.body.classList.remove('neko-gal-waiting');
     remoteShow = false;

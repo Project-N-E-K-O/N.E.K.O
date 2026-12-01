@@ -704,6 +704,11 @@
         if (m.t === 'alive') {
             var was = mirrorActive();
             mirrorAliveAt = Date.now();
+            // The pet window dropped the box (curtain closed there): bring this window back.
+            if (m.on === false && mirrorHidden && state.active) {
+                mirrorHidden = false; window.__nekoGalChatHidden = false; mirrorLast = '';
+                try { var cw = window.nekoChatWindow; if (cw && typeof cw.show === 'function') cw.show(); } catch (_) {}
+            }
             if (state.active && !was && mirrorActive()) { mirrorLast = ''; render(); }
             return;
         }

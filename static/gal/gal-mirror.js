@@ -18,7 +18,7 @@
 
   var chan = null;
   try { chan = new BroadcastChannel('neko-gal-mirror'); } catch (e) { return; }
-  var on = false, lastProps = null;
+  var on = false, lastProps = null, shownAt = 0;
 
   function host() { return global.reactChatWindowHost || null; }
   function overlay() { return document.getElementById('react-chat-window-overlay'); }
@@ -34,6 +34,7 @@
     if (!h || !o) return;
     if (!on) {
       on = true;
+      shownAt = Date.now();
       document.body.classList.add('neko-gal-mirror-on');
       o.style.display = '';            // the shell hides it in the pet window at startup
       bind(h);
@@ -71,7 +72,13 @@
   };
 
   // Heartbeat: while alive, the theater mirrors its box here and hides the chat window.
-  setInterval(function () { send({ t: 'alive', on: on }); }, 1000);
+  // Safety: the box only lives here while the curtain is up; otherwise put things back.
+  setInterval(function () {
+    var c = global.nekoGalCurtain;
+    // A few seconds of grace: the box may come up just before the curtain does.
+    if (on && Date.now() - shownAt > 5000 && !(c && c.state && c.state().active)) hide();
+    send({ t: 'alive', on: on });
+  }, 1000);
   send({ t: 'alive', on: on });
   send({ t: 'sync' });
 
