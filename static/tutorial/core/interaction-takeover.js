@@ -477,21 +477,6 @@
             });
         }
 
-        rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-            this.postExternalChatCommand('yui_guide_rotate_compact_tool_wheel', {
-                direction: Number(direction) < 0 ? -1 : 1,
-                stepCount: Number.isFinite(Number(stepCount)) ? Math.max(1, Math.min(7, Math.floor(Number(stepCount)))) : 1,
-                reason: typeof reason === 'string' ? reason : ''
-            });
-        }
-
-        setExternalizedChatCompactToolWheelIndex(index, reason) {
-            this.postExternalChatCommand('yui_guide_set_compact_tool_wheel_index', {
-                index: Number.isFinite(Number(index)) ? Math.max(0, Math.min(6, Math.floor(Number(index)))) : 0,
-                reason: typeof reason === 'string' ? reason : ''
-            });
-        }
-
         dragExternalizedChatCursor(kind, options) {
             const normalizedOptions = options || {};
             const normalizedKind = typeof kind === 'string' ? kind : '';

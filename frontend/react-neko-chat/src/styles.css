@@ -3284,6 +3284,56 @@ body.electron-chat-window.subtitle-web-host > .compact-chat-choice-anchor[data-c
   max-height: min(240px, var(--compact-choice-available-block-size, 240px));
 }
 
+/* The tool row and choices follow the same temporary anchor as the input. */
+.compact-chat-surface-shell[data-compact-tool-layout="row"] {
+  translate: 0 var(--compact-below-stack-offset, 0px);
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"][data-compact-tool-layout="row"] {
+  top: var(--compact-choice-stack-top, calc(var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + 10px));
+  width: min(calc(var(--compact-choice-surface-width, var(--compact-surface-width, 430px)) - 26px), 420px);
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-options {
+  gap: 5px;
+  width: 100%;
+  margin: 0;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-option {
+  min-height: 34px;
+  padding: 6px 16px;
+  border: 1px solid rgba(224, 244, 255, 0.48);
+  border-radius: 999px;
+  background: linear-gradient(104deg, rgba(197, 219, 240, 0.91), rgba(186, 212, 234, 0.83));
+  box-shadow: inset 0 1px 3px rgba(240, 250, 255, 0.21);
+  color: #24384e;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-option-label {
+  min-width: 1.25em;
+  color: #0075ab;
+  font-weight: 700;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-option:hover:not(:disabled) {
+  background: rgba(213, 237, 254, 0.96);
+}
+
+[data-theme="dark"] body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-option {
+  border-color: rgba(131, 178, 214, 0.28);
+  background: rgba(41, 63, 86, 0.92);
+  color: #e9f4ff;
+}
+
+[data-theme="dark"] body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-option-label {
+  color: #7dd7ff;
+}
+
+[data-theme="dark"] body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-tool-layout="row"] .composer-galgame-option:hover:not(:disabled) {
+  background: rgba(53, 84, 114, 0.96);
+}
+
 /* 串门工具条使用独立 Portal：始终在聊天框上方，不再改变 Galgame 选项的上下位置。 */
 body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
   position: fixed;
@@ -3294,7 +3344,7 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
     12px,
     calc(
       var(--desktop-compact-surface-top, var(--compact-surface-top, 0px))
-        - var(--compact-visit-layer-reserved-block-size, 22px) + 6px
+        + var(--compact-below-stack-offset, 0px) - var(--compact-visit-layer-reserved-block-size, 22px) + 6px
     )
   );
   bottom: auto;
@@ -3663,6 +3713,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-chat-surface-frame[data-compact-chat-state="input"] {
+  --compact-chat-capsule-surface-bg:
+    linear-gradient(180deg,
+      rgba(234, 248, 255, calc(0.84 * var(--neko-chat-opacity-factor, 1))),
+      rgba(179, 206, 232, calc(0.61 * var(--neko-chat-opacity-factor, 1))) 45%,
+      rgba(196, 223, 244, calc(0.75 * var(--neko-chat-opacity-factor, 1))));
   gap: 0;
   padding: 5px var(--compact-input-tool-gutter, 62px) 5px var(--compact-chat-minimize-ball-slot);
 }
@@ -3772,6 +3827,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   pointer-events: none;
 }
 
+.compact-chat-surface-frame[data-compact-chat-state="input"]::after {
+  background-image:
+    radial-gradient(ellipse 17px 2px at 50% 1px, rgba(0, 198, 244, calc(0.92 * var(--neko-chat-opacity-factor, 1))) 36%, transparent 100%),
+    linear-gradient(180deg, var(--compact-chat-surface-glow), transparent 34%, transparent 77%, rgba(151, 217, 255, 0.14));
+}
+
 .compact-chat-surface-frame > * {
   position: relative;
   z-index: 2;
@@ -3788,6 +3849,47 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   overflow: hidden;
   border-radius: inherit;
   pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .compact-chat-surface-frame > .compact-chat-refraction::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(ellipse 65% 69% at 46% 36%, var(--compact-chat-hover-tint, rgba(247, 252, 255, 0.15)), transparent 92%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--compact-chat-hover-duration, 100ms) ease-out;
+  }
+
+  .compact-chat-surface-frame:has(> .compact-chat-capsule-button:enabled:hover, > .composer-input:enabled:read-write:hover) > .compact-chat-refraction::before {
+    --compact-chat-hover-duration: 120ms;
+    opacity: var(--neko-chat-opacity-factor, 1);
+  }
+}
+
+:where(body.electron-chat-window.subtitle-web-host) .compact-chat-surface-frame[data-compact-chat-state="input"] > .compact-chat-refraction::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(ellipse 48% 4px at 50% calc(100% - 5px), var(--compact-input-focus-glow, rgba(45, 177, 218, 0.34)), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--compact-input-focus-duration, 100ms) ease-out;
+}
+
+.compact-chat-surface-shell[data-compact-window-focused] > .compact-chat-surface-frame[data-compact-chat-state="input"]:has(> .composer-input:focus:read-write) > .compact-chat-refraction::after {
+  --compact-input-focus-duration: 120ms;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-chat-surface-frame > .compact-chat-refraction::before,
+  :where(body.electron-chat-window.subtitle-web-host) .compact-chat-surface-frame[data-compact-chat-state="input"] > .compact-chat-refraction::after {
+    transition: none;
+  }
 }
 
 .compact-chat-refraction > span {
@@ -3990,6 +4092,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   --compact-export-history-edge-gutter: 12px;
   bottom: calc(
     100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      - var(--compact-below-stack-offset, 0px)
       + 2px + var(--compact-visit-layer-reserved-block-size, 0px)
   );
   /* Geometry-critical: derive collapse compensation from control metrics; do not animate layout properties here. */
@@ -4103,7 +4206,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
     ),
     max(
       0px,
-      calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 612px)) - 76px)
+      calc(
+        var(--desktop-compact-surface-top, var(--compact-surface-top, 612px))
+          + var(--compact-below-stack-offset, 0px) - 76px
+      )
     )
   );
 }
@@ -4618,7 +4724,11 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   --compact-music-player-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-music-player-surface-width) / 2));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px));
+  bottom: calc(
+    100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      - var(--compact-below-stack-offset, 0px) + var(--compact-music-player-offset-y, 12px)
+      + var(--compact-visit-layer-reserved-block-size, 0px)
+  );
   box-sizing: border-box;
   display: block;
   width: min(calc(var(--compact-music-player-surface-width) - 16px), 360px, calc(100vw - 24px));
@@ -4673,9 +4783,11 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   bottom: calc(
     100vh
     - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+    - var(--compact-below-stack-offset, 0px)
     + var(--compact-music-player-offset-y, 12px)
     + var(--compact-music-player-reserved-block-size, 88px)
     + var(--compact-music-player-history-gap, 14px)
+    + var(--compact-visit-layer-reserved-block-size, 0px)
   );
 }
 
@@ -4857,7 +4969,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-history-visibility-handle {
   position: fixed;
   left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-history-handle-surface-width) / 2));
-  top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 8px);
+  top: calc(
+    var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      + var(--compact-below-stack-offset, 0px) + 8px
+  );
   bottom: auto;
   transform: translate(-50%, -50%);
   z-index: 100002;
@@ -5413,7 +5528,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   border: 0;
   background: transparent;
   color: #2f526b;
-  caret-color: #167fbd;
+  caret-color: #009dcb;
   font-weight: 500;
   line-height: 22px;
   text-shadow:
@@ -5425,10 +5540,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input::placeholder {
   font-size: 1em;
   line-height: 22px;
-  color: rgba(70, 96, 122, 0.66);
-  text-shadow:
-    0 1px 1px rgba(255, 255, 255, 0.88),
-    0 0 4px rgba(255, 255, 255, 0.58);
+  color: #415b76;
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.5);
 }
 
 .compact-chat-surface-shell[data-compact-chat-state="input"] .composer-bottom-bar {
@@ -6044,163 +6157,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   opacity: 0;
 }
 
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] {
-  z-index: 1;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-1"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="1"] {
-  z-index: 2;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="0"] {
-  z-index: 3;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] {
-  opacity: 1;
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(107.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-107.35deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.86);
-  pointer-events: auto;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"]::after,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > img,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > svg,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > .composer-galgame-btn-glyph,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > .composer-tool-btn {
-  -webkit-mask-image: var(--compact-tool-preview-fade-left);
-  mask-image: var(--compact-tool-preview-fade-left);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"]::after {
-  box-shadow: var(--compact-tool-button-shadow);
-  filter: drop-shadow(0 4px 10px rgba(20, 36, 64, 0.08));
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="-1"] {
-  opacity: 1;
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(75.82deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-75.82deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.98);
-  pointer-events: auto;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="0"] {
-  opacity: 1;
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(45deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-45deg + var(--compact-tool-wheel-drag-counter-angle))) scale(1.04);
-  pointer-events: auto;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="1"] {
-  opacity: 1;
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(14.18deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-14.18deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.98);
-  pointer-events: auto;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] {
-  opacity: 1;
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-17.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(17.35deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.86);
-  pointer-events: auto;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"]::after,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > img,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > svg,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > .composer-galgame-btn-glyph,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > .composer-tool-btn {
-  -webkit-mask-image: var(--compact-tool-preview-fade-right);
-  mask-image: var(--compact-tool-preview-fade-right);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"]::after {
-  box-shadow: var(--compact-tool-button-shadow);
-  filter: drop-shadow(0 4px 10px rgba(20, 36, 64, 0.08));
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(45deg) translateX(calc(var(--compact-tool-wheel-orbit-radius) * 0.2)) rotate(-45deg) scale(0.56);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(-48.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(48.51deg) scale(0.56);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(138.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(-138.51deg) scale(0.56);
-}
-
 /* Used when the default arc would overflow the visible screen/work area. */
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] {
-  --compact-tool-wheel-selection-angle: -125deg;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {
-  transition: none;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-140deg + var(--compact-tool-wheel-drag-angle))) translateX(calc(var(--compact-tool-wheel-orbit-radius) * 0.2)) rotate(calc(140deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.56);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-50deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(50deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.56);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-230deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(230deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.56);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-1"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="0"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="1"],
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] {
-  opacity: 1;
-  pointer-events: auto;
-  transition: none;
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-200deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(200deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.86);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-1"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-170deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(170deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.98);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="0"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-140deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(140deg + var(--compact-tool-wheel-drag-counter-angle))) scale(1.04);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="1"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-110deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(110deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.98);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] {
-  transform: translate(var(--compact-tool-wheel-center-x), var(--compact-tool-wheel-center-y)) rotate(calc(-80deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(80deg + var(--compact-tool-wheel-drag-counter-angle))) scale(0.86);
-}
-
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"]::after,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > img,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > svg,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > .composer-galgame-btn-glyph,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="-2"] > .composer-tool-btn,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"]::after,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > img,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > svg,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > .composer-galgame-btn-glyph,
-.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-tool-wheel-layout="viewport-fit"] .compact-input-tool-item[data-compact-tool-wheel-slot="2"] > .composer-tool-btn {
-  -webkit-mask-image: none;
-  mask-image: none;
-}
 
 .compact-input-tool-fan .composer-tool-btn img {
   width: 26px;
@@ -10620,6 +10577,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   --compact-chat-refraction-blue: rgba(90, 174, 255, calc(0.16 * var(--neko-chat-opacity-factor, 1)));
   --compact-chat-refraction-violet: rgba(170, 125, 255, calc(0.11 * var(--neko-chat-opacity-factor, 1)));
   --compact-chat-refraction-rose: rgba(235, 120, 190, calc(0.07 * var(--neko-chat-opacity-factor, 1)));
+  --compact-chat-hover-tint: rgba(160, 193, 225, 0.10);
+  --compact-input-focus-glow: rgba(67, 197, 251, 0.50);
   background: rgba(12, 22, 35, calc(0.1 * var(--neko-chat-opacity-factor, 1)));
 }
 
@@ -11109,7 +11068,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .compact-music-recommendation-prompt {
   position: fixed;
   left: clamp(12px, var(--desktop-compact-surface-left, var(--compact-surface-left, 12px)), calc(100vw - min(300px, calc(100vw - 24px)) - 12px));
-  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 16px);
+  bottom: calc(
+    100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+      - var(--compact-below-stack-offset, 0px) + 16px
+      + var(--compact-visit-layer-reserved-block-size, 0px)
+  );
   width: min(300px, calc(100vw - 24px));
   max-height: min(60vh, 360px);
   overflow: auto;
@@ -11469,4 +11432,181 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   .chat-clear-screen-button:active:not(:disabled) .chat-clear-screen-art {
     transform: none;
   }
+}
+
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] {
+  inset: calc(100% + 5px) 0 auto;
+  width: auto;
+  height: auto;
+  cursor: default;
+  touch-action: pan-x;
+  --compact-row-icon-color: #008bbd;
+  --compact-row-button-fill: linear-gradient(154deg, rgba(227, 245, 255, 0.96), rgba(165, 204, 232, 0.94));
+  --compact-row-button-hover-fill: rgba(235, 249, 255, 0.98);
+  --compact-row-button-active-fill: linear-gradient(154deg, #d9f5ff, #82d6f4);
+  --compact-row-button-rim: rgba(224, 244, 255, 0.7);
+  --compact-row-button-active-rim: #33c5ef;
+  --compact-row-lift-shadow-color: rgba(24, 43, 67, 0.36);
+}
+
+/* The transparent desktop surface composites against the wallpaper. */
+:where(body.electron-chat-window.subtitle-web-host) .compact-input-tool-fan[data-compact-tool-layout="row"] {
+  --compact-row-button-fill: linear-gradient(154deg, rgba(244, 249, 251, 0.98), rgba(207, 228, 240, 0.98));
+  --compact-row-button-active-fill: linear-gradient(154deg, #f8fcff, #d4e7f6);
+}
+
+[data-theme="dark"] .compact-input-tool-fan[data-compact-tool-layout="row"] {
+  --compact-row-icon-color: #57d5ff;
+  --compact-row-button-fill: rgba(29, 47, 67, 0.96);
+  --compact-row-button-hover-fill: rgba(47, 70, 95, 0.98);
+  --compact-row-button-active-fill: rgba(40, 81, 108, 0.98);
+  --compact-row-button-rim: rgba(150, 188, 218, 0.45);
+  --compact-row-button-active-rim: #48c6f0;
+  --compact-row-lift-shadow-color: rgba(0, 10, 23, 0.66);
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"][data-compact-input-tool-fan-open="false"] {
+  display: none;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"][data-compact-tool-row-awaiting-layout] {
+  visibility: hidden;
+}
+
+.compact-input-tool-row-scroll {
+  overflow: hidden;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+  padding-block: 3px 2px;
+  padding-inline: 8px calc(var(--compact-input-tool-center-inset, 31px) - var(--compact-tool-button-size) / 2 + 25px);
+  pointer-events: none;
+}
+
+.compact-input-tool-row-scroll[data-compact-mouse-hover]:has(button[data-compact-tool-id]:enabled:hover) {
+  /* Open paint space for the lifted shadow while keeping row and button positions fixed. */
+  margin-block: -3px -4px;
+  padding-block: 6px;
+}
+
+.compact-input-tool-row-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.compact-input-tool-row-list {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  width: max-content;
+  min-width: 100%;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"][data-compact-input-tool-fan-open="true"] .compact-input-tool-item {
+  --compact-tool-button-fill: var(--compact-row-button-fill);
+  --compact-tool-button-hover-fill: var(--compact-row-button-hover-fill);
+  --compact-tool-button-active-fill: var(--compact-row-button-active-fill);
+  --compact-row-button-shadow: inset 0 0 0 1px var(--compact-row-button-rim), 0 1px 3px rgba(20, 36, 64, 0.16);
+  --compact-row-button-active-shadow: inset 0 0 0 1px var(--compact-row-button-active-rim), 0 0 5px rgba(37, 191, 241, 0.25);
+  --compact-tool-button-shadow: var(--compact-row-button-shadow);
+  --compact-tool-button-active-shadow: var(--compact-row-button-active-shadow);
+  position: relative;
+  inset: auto;
+  flex: 0 0 var(--compact-tool-button-size);
+  margin: 0;
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"][data-compact-input-tool-fan-open="true"] button[data-compact-tool-id] {
+  pointer-events: auto;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-row-list button[data-compact-tool-id] > img {
+  width: 24px;
+  height: 24px;
+  filter: none;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-item-export,
+.compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-item-galgame {
+  color: var(--compact-row-icon-color);
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-item-export > svg,
+.compact-input-tool-fan[data-compact-tool-layout="row"] .composer-galgame-btn-glyph {
+  width: 20px;
+  height: 20px;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-item::before {
+  content: none;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-item::after {
+  filter: none;
+  transition: none;
+}
+
+.compact-input-tool-row-scroll[data-compact-mouse-hover] .compact-input-tool-item:is(button:enabled:hover:not(:active), :has(> button:enabled:hover:not(:active))) {
+  --compact-row-tool-transform: var(--compact-row-hover-transform, none);
+  --compact-row-tool-duration: 120ms;
+  --compact-row-lift-shadow: 0 2px 4px var(--compact-row-lift-shadow-color);
+  --compact-tool-button-shadow: var(--compact-row-button-shadow), var(--compact-row-lift-shadow);
+  --compact-tool-button-active-shadow: var(--compact-row-button-active-shadow), var(--compact-row-lift-shadow);
+}
+
+.compact-input-tool-row-scroll[data-compact-mouse-hover] .compact-input-tool-item:not([data-compact-tool-active="true"]):is(button:enabled:hover:not(:active), :has(> button:enabled:hover:not(:active)))::after {
+  background: var(--compact-tool-button-hover-fill);
+}
+
+.compact-input-tool-row-scroll .compact-input-tool-item:is(button:enabled:active, :has(> button:enabled:active)) {
+  --compact-row-tool-transform: var(--compact-row-press-transform, none);
+  --compact-row-tool-duration: 65ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .compact-input-tool-row-scroll {
+    --compact-row-hover-transform: translateY(-2px) scale(1.05);
+    --compact-row-press-transform: translateY(1px) scale(0.98);
+  }
+
+  .compact-input-tool-fan[data-compact-tool-layout="row"] .compact-input-tool-item::after {
+    transform: var(--compact-row-tool-transform, none);
+    transition: transform var(--compact-row-tool-duration, 100ms) ease-out, box-shadow var(--compact-row-tool-duration, 100ms) ease-out;
+  }
+
+  .compact-input-tool-row-list .compact-input-tool-item > :is(img, svg, .composer-galgame-btn-glyph) {
+    transform: translate(-50%, -50%) var(--compact-row-tool-transform, );
+  }
+
+  .compact-input-tool-row-list .compact-input-tool-item-avatar > button > img {
+    transform: var(--compact-row-tool-transform, none);
+  }
+
+  .compact-input-tool-row-list .compact-input-tool-item > :is(img, svg, .composer-galgame-btn-glyph),
+  .compact-input-tool-row-list .compact-input-tool-item-avatar > button > img {
+    pointer-events: none;
+    transition: transform var(--compact-row-tool-duration, 100ms) ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-input-tool-row-scroll .compact-input-tool-item:is(button:enabled:active, :has(> button:enabled:active))::after {
+    filter: brightness(0.94);
+  }
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] button[data-compact-tool-id]:focus-visible {
+  /* Keep the focus ring inside the horizontally clipped viewport. */
+  outline: 2px solid #2497d9;
+  outline-offset: -2px;
+}
+
+.compact-input-tool-fan[data-compact-tool-layout="row"] .avatar-tool-quickbar {
+  left: var(--compact-avatar-tool-anchor-x, 50%);
+  top: auto;
+  bottom: calc(100% + 6px);
+  translate: -50% 0;
 }

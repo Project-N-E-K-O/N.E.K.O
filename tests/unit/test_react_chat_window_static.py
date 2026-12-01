@@ -748,25 +748,18 @@ def test_home_tutorial_host_wires_avatar_tool_requests():
     assert "setHomeTutorialInputLocked: setHomeTutorialInputLocked" in script
     assert "setAvatarToolMenuOpen: setAvatarToolMenuOpen" in script
     assert "setCompactToolFanOpen: setCompactToolFanOpen" in script
-    assert "rotateCompactToolWheel: rotateCompactToolWheel" in script
-    assert "setCompactToolWheelIndex: setCompactToolWheelIndex" in script
     build_render_block = script.split("function buildRenderProps()", 1)[1].split(
         "function showToast",
         1,
     )[0]
     assert "avatarToolMenuOpenRequest: state.viewProps.avatarToolMenuOpenRequest || null" in build_render_block
     assert "compactToolFanOpenRequest: state.viewProps.compactToolFanOpenRequest || null" in build_render_block
-    assert "compactToolWheelRotateRequest" in script
-    assert "compactToolWheelIndexRequest" in script
 
     assert "case 'yui_guide_set_chat_input_locked':" in interpage_source
     assert "case 'yui_guide_set_avatar_tool_menu_open':" in interpage_source
     assert "case 'yui_guide_set_compact_tool_fan_open':" in interpage_source
-    assert "case 'yui_guide_rotate_compact_tool_wheel':" in interpage_source
-    assert "case 'yui_guide_set_compact_tool_wheel_index':" in interpage_source
     assert "host.setHomeTutorialInputLocked(locked === true" in interpage_source
     assert "host.setAvatarToolMenuOpen(open === true" in interpage_source
-    assert "host.rotateCompactToolWheel(payload && payload.direction" in interpage_source
 
 
 def test_icebreaker_home_template_loads_delivered_daily_guide_scripts():
@@ -1072,10 +1065,6 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
         "@media (max-width: 820px) {",
         "/* ===================================================================",
     )
-    wheel_block = styles.split(".compact-input-tool-fan .compact-input-tool-item {", 1)[1].split(
-        ".compact-input-tool-fan .composer-tool-btn img",
-        1,
-    )[0]
     collector_block = script.split("function collectCompactToolFanGeometryItems(element)", 1)[1].split(
         "function collectCompactCompositeGeometryItems(element, kind)",
         1,
@@ -1170,20 +1159,6 @@ def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
     assert 'padding-right: var(--compact-input-tool-gutter, 62px);' in styles
     assert 'right: 9px;' in styles
     assert "transform: none;" in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"]' in styles
-    assert "rotate(calc(107.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-107.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(calc(-17.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(17.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(-48.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(48.51deg)" in styles
-    assert "rotate(138.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(-138.51deg)" in styles
-    assert "translateX(83.82px)" not in wheel_block
-    assert "translateX(89.74px)" not in wheel_block
-    assert "translateX(92.06px)" not in wheel_block
-    assert "scale(0.56)" in wheel_block
-    assert "scale(0.86)" in wheel_block
-    assert "scale(0.98)" in wheel_block
-    assert "scale(1.04)" in wheel_block
     assert "bubbleFloat 3.2s ease-in-out infinite" in styles
     assert '.compact-input-tool-fan[data-compact-tool-wheel-fast-animation="true"]' in styles
     assert "--compact-tool-wheel-transform-duration: 0.07s;" in styles
@@ -1258,13 +1233,13 @@ def test_compact_tool_fan_tooltips_stay_noninteractive_and_anchored():
     assert "color:" in dark_tooltip_block
 
 
-def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
-    host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+def test_compact_tool_row_mounts_without_wheel_requests():
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
-    assert "compactToolWheelRotateRequest = null" in app_source
-    assert "rotateCompactInputToolWheelSteps(request.direction, request.stepCount" in app_source
+    assert 'data-compact-tool-layout="row"' in app_source
+    assert "compactToolWheelRotateRequest" not in host_source
+    assert "compactToolWheelIndexRequest" not in host_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -1273,7 +1248,110 @@ def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle()
     if not REACT_CHAT_IIFE_PATH.is_file():
         pytest.skip("react chat bundle not built (static/react/ is a gitignored vite output)")
     bundle_source = REACT_CHAT_IIFE_PATH.read_text(encoding="utf-8")
-    assert "compactToolWheelRotateRequest:" in bundle_source
+    assert "compact-input-tool-row-scroll" in bundle_source
+
+
+def test_compact_row_geometry_clips_tool_buttons_and_choices_to_their_scrollports():
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("node is required for compact geometry testing")
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+function element(left, top, width, height, attrs = {}) {
+    return {
+        clientLeft: 0, clientTop: 0, clientWidth: width, clientHeight: height,
+        getBoundingClientRect: () => ({ left, top, width, height }),
+        getAttribute: name => attrs[name] ?? null,
+        classList: { contains: () => false }
+    };
+}
+const shell = element(30, 10, 130, 45, { 'data-compact-below-stack-height': '147' });
+const rowScrollport = element(30, 64, 130, 38);
+const row = element(30, 64, 130, 38, {
+    'data-compact-geometry-item': 'toolFan',
+    'data-compact-geometry-owner': 'surface',
+    'data-compact-tool-layout': 'row',
+    'data-compact-input-tool-fan-open': 'true'
+});
+const leftButton = element(9, 64, 38, 38, { 'data-compact-tool-id': 'import' });
+const rightButton = element(143, 64, 38, 38, { 'data-compact-tool-id': 'galgame' });
+const clippedButton = element(200, 64, 38, 38, { 'data-compact-tool-id': 'export' });
+const quickbarButton = element(12, 2, 38, 38);
+row.querySelector = selector => selector === '.compact-input-tool-row-scroll' ? rowScrollport : null;
+row.querySelectorAll = selector => {
+    const selectors = selector.split(',').map(part => part.trim());
+    const buttons = selectors.includes('[data-compact-tool-id]') ? [leftButton, rightButton, clippedButton] : [];
+    if (selectors.includes('.avatar-tool-quickbar .composer-icon-button')) buttons.push(quickbarButton);
+    return buttons;
+};
+const choices = element(30, 110, 130, 44, {
+    'data-compact-geometry-item': 'choice',
+    'data-compact-geometry-owner': 'surface',
+    'data-choice-layer-open': 'true',
+    'data-compact-tool-layout': 'row'
+});
+const visibleChoice = element(32, 116, 126, 16);
+const partiallyVisibleChoice = element(32, 134, 126, 38);
+const hiddenChoice = element(32, 176, 126, 38);
+choices.querySelectorAll = selector => selector === '.composer-galgame-option'
+    ? [visibleChoice, partiallyVisibleChoice, hiddenChoice]
+    : [];
+const root = { contains: () => true, querySelector: () => shell };
+const parts = {
+    isHomeCompactMinimizeBallRoute: () => true,
+    isCompactHomeMinimizeBallEnabled: () => true,
+    getElectronCompactLayoutOverride: () => null,
+    getCurrentChatSurfaceMode: () => 'compact',
+    getCurrentCompactChatState: () => 'input',
+    isElectronCompactExternalBallEnabled: () => false,
+    $: () => root
+};
+const window = {
+    __appReactChatWindowParts: parts,
+    getComputedStyle: () => ({ opacity: '1', pointerEvents: 'auto' }),
+    dispatchEvent: () => {}
+};
+vm.runInNewContext(fs.readFileSync('static/app/app-react-chat-window/geometry-and-messages.js', 'utf8'), {
+    window, document: { querySelectorAll: () => [row, choices] }, CustomEvent: class {}
+});
+parts.syncCompactInteractionGeometry();
+const geometry = window.__nekoCompactInteractionGeometry;
+const geometryById = new Map(geometry.surfaceItems.map(item => [item.id, item]));
+assert.equal(geometry.compactToolLayout, 'row');
+assert.equal(geometry.compactBelowStackHeight, 147);
+assert.equal(geometryById.get('toolFan:item:import').hitRect.left, 30);
+assert.equal(geometryById.get('toolFan:item:galgame').hitRect.right, 160);
+assert.equal(geometryById.has('toolFan:item:export'), false);
+assert.equal(geometryById.has('toolFan:native'), false);
+assert.equal(geometryById.get('toolFan:avatarToolChoice:3').hitRect.left, 12);
+const choiceItems = geometry.surfaceItems.filter(item => item.kind === 'choice');
+assert.deepEqual(Array.from(choiceItems, item => item.id), ['choice']);
+const choice = choiceItems[0];
+for (const rect of [choice.hitRect, choice.nativeRect]) {
+    assert.deepEqual({ ...rect }, { left: 32, top: 116, right: 158, bottom: 154, width: 126, height: 38 });
+}
+const getRowAttribute = row.getAttribute;
+row.getAttribute = name => name === 'data-compact-tool-row-awaiting-layout' ? '' : getRowAttribute(name);
+parts.syncCompactInteractionGeometry();
+const waitingGeometry = window.__nekoCompactInteractionGeometry;
+assert.equal(waitingGeometry.compactBelowStackHeight, 147);
+assert.equal(waitingGeometry.surfaceItems.some(item => item.kind === 'toolFan'), false);
+assert.ok(waitingGeometry.surfaceItems.some(item => item.kind === 'choice'));
+row.getAttribute = getRowAttribute;
+parts.syncCompactInteractionGeometry();
+assert.ok(window.__nekoCompactInteractionGeometry.surfaceItems.some(item => item.id === 'toolFan:item:import'));
+"""
+    result = run_node_script(
+        node_path,
+        script,
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_compact_history_open_request_drives_export_panel():
@@ -1335,46 +1413,40 @@ def test_compact_choice_hit_contract_uses_real_options_only():
     assert geometry_block.index("if (item === 'choice')") < geometry_block.index("var ownRect = normalizeCompactDomRect")
 
 
-def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_polling():
+def test_compact_tool_row_wrappers_remain_transparent_in_the_window_host():
+    host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
+    selector = (
+        '.compact-input-tool-fan[data-compact-tool-layout="row"] '
+        ':is(.compact-input-tool-row-scroll, .compact-input-tool-row-list) {'
+    )
+    assert "pointer-events: none;" in host_styles.split(selector, 1)[1].split("}", 1)[0]
+
+
+def test_compact_below_stack_uses_event_driven_web_and_desktop_anchors():
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
-    host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
-    placement_effect = app_source.split("if (!compactChoiceLayerOpen) return;", 1)[1].split(
+    placement_effect = app_source.split("const gap = 10;", 1)[1].split(
         "const requestCompactChatState = useCallback",
         1,
     )[0]
-
-    assert "const shellNode = compactInputShellRef.current;" in placement_effect
-    assert "const nextShellNode = compactInputShellRef.current;" in placement_effect
-    assert "appShellRef.current" not in placement_effect
+    assert "workAreaY - windowY" in placement_effect
+    assert "shellNode.dataset.compactBelowStackHeight = String(reserve);" in placement_effect
+    assert "compactInputToolFanRef.current" in placement_effect
+    assert "visualViewport?.addEventListener('resize', schedulePlacementUpdate);" in placement_effect
     assert "window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);" in placement_effect
-    assert "schedulePlacementUpdateWithDesktopLayout(layout);" in placement_effect
-    assert "requestAnimationFrame(trackPlacement)" not in placement_effect
-    assert "const trackPlacement = () =>" not in placement_effect
-
-    above_choice = styles.split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"]',
-        1,
-    )[1].split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"]',
-        1,
-    )[0]
-    assert "--compact-visit-layer-reserved-block-size" in above_choice
-    choice_base = styles.split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"]',
-        1,
-    )[1].split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"]::-webkit-scrollbar',
-        1,
-    )[0]
-    assert "--compact-choice-available-block-size" in choice_base
-    desktop_selector = 'body.electron-chat-window.subtitle-web-host > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] {'
-    assert "var(--compact-choice-available-block-size, 240px)" in css_block(
-        styles,
-        desktop_selector,
-        "/* 串门工具条使用独立 Portal",
-    )
+    assert "if (frameId !== null) return;" in placement_effect
+    assert "new ResizeObserver(schedulePlacementUpdate)" in placement_effect
+    assert "appShellNode.style.setProperty('--compact-below-stack-offset'," in placement_effect
+    assert "--compact-choice-stack-top" in styles
+    assert "--compact-choice-available-block-size" in styles
+    for selector, end_selector in (
+        (".compact-export-history-anchor {", ".compact-export-history-anchor.controls-collapsed"),
+        ("#music-player-mount.compact-music-player-mount {", "#music-player-mount.compact-music-player-mount:has"),
+        (".app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor {", "/*"),
+    ):
+        overlay = css_block(styles, selector, end_selector)
+        assert re.search(r"bottom: calc\([^;]*- var\(--compact-below-stack-offset, 0px\)", overlay)
     visit_anchor = css_block(
         styles,
         'body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {',
@@ -1383,13 +1455,6 @@ def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_poll
     assert "top: max(" in visit_anchor
     assert "--compact-visit-layer-reserved-block-size" in visit_anchor
     assert "bottom: auto;" in visit_anchor
-    assert "var(--compact-choice-available-block-size, 240px)" in css_block(
-        host_styles,
-        desktop_selector,
-        'body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]',
-    )
-    assert "const requiredAbove = layerHeight + gap + visitReserve;" in placement_effect
-    assert "availableAbove - gap - visitReserve" in placement_effect
 
 
 def test_compact_visit_geometry_separates_visual_container_from_button_hits():
@@ -1536,7 +1601,6 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "action === 'yui_guide_arc_chat_cursor'" not in bypass_block
     assert "action === 'yui_guide_set_compact_history_open'" in bypass_block
     assert "action === 'yui_guide_set_compact_chat_fixed_layout'" in bypass_block
-    assert "action === 'yui_guide_rotate_compact_tool_wheel'" in bypass_block
     assert "action === 'yui_guide_set_chat_spotlight'" in bypass_block
     assert "action === 'yui_guide_set_chat_buttons_disabled'" in bypass_block
     assert "!shouldBypassYuiGuideMessageDedup(message.action, message)" in script
@@ -2685,7 +2749,11 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
     assert "--compact-history-handle-line-width: clamp(38px, calc(var(--compact-history-handle-surface-width) * 0.102), 50px);" in history_handle_block
     assert ".compact-history-visibility-handle.is-open {" in history_handle_block
     assert "--compact-history-handle-line-width: 100%;" in history_handle_block
-    assert "top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 8px);" in history_handle_block
+    assert re.search(
+        r"top: calc\(\s*var\(--desktop-compact-surface-top, var\(--compact-surface-top, 68vh\)\)"
+        r"\s*\+ var\(--compact-below-stack-offset, 0px\) \+ 8px\s*\);",
+        history_handle_block,
+    )
     assert "bottom: auto;" in history_handle_block
     assert "bottom: calc(100vh - var(--desktop-compact-surface-top" not in history_handle_block
     assert "transform: translate(-50%, -50%);" in history_handle_block
@@ -3093,23 +3161,10 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
         "}"
     )
     visible_tool_fan_interactive_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region,\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item:not([data-compact-tool-wheel-slot="hidden"]):not([data-compact-tool-wheel-slot="hidden-forward"]):not([data-compact-tool-wheel-slot="hidden-backward"]),\n'
+        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item,\n'
         f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar,\n'
         f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar * {{\n'
         "    pointer-events: auto !important;\n"
-        "}"
-    )
-    hidden_tool_fan_slots_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {{\n'
-        "    pointer-events: none !important;\n"
-        "}"
-    )
-    visible_music_tool_fan_cutout_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])) .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region {{\n'
-        "    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) 0);\n"
         "}"
     )
     compact_music_interactive_rule = (
@@ -3146,8 +3201,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     assert broad_surface_rule in styles
     assert tool_fan_passthrough_rule in styles
     assert visible_tool_fan_interactive_rule in styles
-    assert hidden_tool_fan_slots_rule in styles
-    assert visible_music_tool_fan_cutout_rule in styles
     assert compact_music_interactive_rule in styles
     assert compact_music_hidden_rule in styles
     assert history_passthrough_rule in styles
@@ -3158,7 +3211,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     assert styles.index(history_passthrough_rule) < styles.index(history_interactive_rule)
     assert styles.index(broad_surface_rule) < styles.index(tool_fan_passthrough_rule)
     assert styles.index(tool_fan_passthrough_rule) < styles.index(visible_tool_fan_interactive_rule)
-    assert styles.index(visible_tool_fan_interactive_rule) < styles.index(hidden_tool_fan_slots_rule)
     assert ".compact-export-history-scroll,\n" in history_passthrough_rule
 
 

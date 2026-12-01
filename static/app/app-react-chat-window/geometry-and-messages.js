@@ -339,12 +339,16 @@
         if (!element || typeof element.getBoundingClientRect !== 'function') return null;
         var item = element.getAttribute('data-compact-geometry-item') || '';
         if (item === 'choice') {
+            var isBelowStack = element.getAttribute('data-compact-tool-layout') === 'row';
+            var scrollport = isBelowStack ? getCompactScrollportRect(element) : null;
+            if (isBelowStack && !scrollport) return null;
             var choiceRects = Array.prototype.slice.call(element.querySelectorAll('.composer-galgame-option'))
                 .concat(Array.prototype.slice.call(element.querySelectorAll('.mini-game-invite')))
                 .map(function (child) {
                     var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
                     if (style && (style.display === 'none' || style.visibility === 'hidden')) return null;
-                    return I.normalizeCompactDomRect(child.getBoundingClientRect());
+                    var rect = I.normalizeCompactDomRect(child.getBoundingClientRect());
+                    return scrollport ? intersectCompactRects(rect, scrollport) : rect;
                 })
                 .filter(Boolean);
             return unionCompactRects(choiceRects);
@@ -360,6 +364,20 @@
             })
             .filter(Boolean);
         return unionCompactRects(childRects);
+    }
+
+    function getCompactScrollportRect(element) {
+        if (!element) return null;
+        var bounds = I.normalizeCompactDomRect(element.getBoundingClientRect());
+        if (!bounds) return null;
+        var left = bounds.left + element.clientLeft;
+        var top = bounds.top + element.clientTop;
+        return intersectCompactRects(bounds, {
+            left: left,
+            top: top,
+            width: element.clientWidth,
+            height: element.clientHeight
+        });
     }
 
     function getCompactHistoryScrollbarRect(element, parentRect) {
@@ -543,8 +561,38 @@
         return rects;
     }
 
+    function collectCompactToolRowGeometryItems(element) {
+        if (element.getAttribute('data-compact-tool-row-awaiting-layout') !== null) return [];
+        var row = element.querySelector('.compact-input-tool-row-scroll');
+        var scrollport = getCompactScrollportRect(row);
+        var items = [];
+        var selector = '[data-compact-tool-id], .avatar-tool-quickbar .composer-icon-button, .avatar-tool-quickbar-edit';
+        Array.from(element.querySelectorAll(selector)).forEach(function (button, index) {
+            var toolId = button.getAttribute('data-compact-tool-id');
+            var style = window.getComputedStyle(button);
+            if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0.01) return;
+            var bounds = I.normalizeCompactDomRect(button.getBoundingClientRect());
+            var rect = toolId ? intersectCompactRects(bounds, scrollport) : bounds;
+            if (!rect) return;
+            var interactive = !button.disabled && style.pointerEvents !== 'none';
+            items.push({
+                id: toolId ? 'toolFan:item:' + toolId : 'toolFan:avatarToolChoice:' + index,
+                owner: 'surface',
+                kind: 'toolFan',
+                visualRect: rect,
+                hitRect: interactive ? rect : null,
+                nativeRect: rect,
+                interactive: interactive
+            });
+        });
+        return items;
+    }
+
     function collectCompactToolFanGeometryItems(element) {
         if (!element || element.getAttribute('data-compact-geometry-item') !== 'toolFan') return [];
+        if (element.getAttribute('data-compact-tool-layout') === 'row') {
+            return collectCompactToolRowGeometryItems(element);
+        }
         var parentRect = getCompactGeometryElementRect(element);
         var items = [];
         if (parentRect) {
@@ -696,6 +744,7 @@
 
     function collectCompactCompositeGeometryItems(element, kind) {
         var parentRect = getCompactGeometryElementRect(element);
+        if (kind === 'choice' && element.getAttribute('data-compact-tool-layout') === 'row' && !parentRect) return [];
         var items = [];
         if (parentRect) {
             items.push({
@@ -844,7 +893,11 @@
     function getCompactInteractionGeometrySnapshot() {
         if (!I.isHomeCompactMinimizeBallRoute()) return null;
         var layoutOverride = I.getElectronCompactLayoutOverride();
-        var surfaceItems = I.isCompactHomeMinimizeBallEnabled() ? collectCompactSurfaceGeometryItems() : [];
+        var compactEnabled = I.isCompactHomeMinimizeBallEnabled();
+        var root = compactEnabled ? I.getRoot() : null;
+        var rowSurface = root && root.querySelector('.compact-chat-surface-shell[data-compact-tool-layout="row"]');
+        var belowStackHeight = rowSurface ? Number(rowSurface.getAttribute('data-compact-below-stack-height')) : 0;
+        var surfaceItems = compactEnabled ? collectCompactSurfaceGeometryItems() : [];
         var baseSurfaceItems = surfaceItems.filter(function (item) {
             return item && item.geometryRole === 'baseAnchor';
         });
@@ -884,6 +937,10 @@
             surfaceHitRects: surfaceItems.map(function (item) { return item.hitRect; }).filter(Boolean),
             surfaceNativeRects: surfaceItems.map(function (item) { return item.nativeRect; }).filter(Boolean),
             compactChoicePlacement: layoutOverride ? layoutOverride.compactChoicePlacement : null,
+            compactToolLayout: rowSurface ? 'row' : undefined,
+            compactBelowStackHeight: rowSurface
+                ? (Number.isFinite(belowStackHeight) ? Math.max(0, belowStackHeight) : 0)
+                : undefined,
             ballRect: ballRect,
             externalBall: I.isElectronCompactExternalBallEnabled()
                 ? (layoutOverride && layoutOverride.ball) || I.normalizeCompactDomRect(window.__nekoDesktopCompactBallScreenRect)
@@ -1662,8 +1719,6 @@
             onCompactMinimizeRequest: I.handleCompactMinimizeRequest,
             avatarToolMenuOpenRequest: I.state.viewProps.avatarToolMenuOpenRequest || null,
             compactToolFanOpenRequest: I.state.viewProps.compactToolFanOpenRequest || null,
-            compactToolWheelRotateRequest: I.state.viewProps.compactToolWheelRotateRequest || null,
-            compactToolWheelIndexRequest: I.state.viewProps.compactToolWheelIndexRequest || null,
             compactHistoryOpenRequest: I.state.viewProps.compactHistoryOpenRequest || null
         });
     }

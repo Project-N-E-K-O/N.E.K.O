@@ -898,6 +898,24 @@
         window.addEventListener('neko:compact-interaction-geometry-refresh', function () {
             I.syncCompactInteractionGeometry();
         });
+
+        var belowStackGeometryFrame = 0;
+        function scheduleBelowStackGeometryRefresh() {
+            if (belowStackGeometryFrame) return;
+            belowStackGeometryFrame = window.requestAnimationFrame(function () {
+                belowStackGeometryFrame = 0;
+                I.syncCompactInteractionGeometry();
+            });
+        }
+        window.addEventListener('neko:compact-below-stack-layout-change', scheduleBelowStackGeometryRefresh);
+        window.addEventListener('scroll', function (event) {
+            var target = event.target;
+            if (target && target.matches && target.matches(
+                '.compact-input-tool-row-scroll, .compact-chat-choice-anchor[data-compact-tool-layout="row"]'
+            )) {
+                scheduleBelowStackGeometryRefresh();
+            }
+        }, true);
     }
 
     function applyInitialComposerHiddenState() {
@@ -966,8 +984,6 @@
         setHomeTutorialInputLocked: I.setHomeTutorialInputLocked,
         setAvatarToolMenuOpen: I.setAvatarToolMenuOpen,
         setCompactToolFanOpen: I.setCompactToolFanOpen,
-        rotateCompactToolWheel: I.rotateCompactToolWheel,
-        setCompactToolWheelIndex: I.setCompactToolWheelIndex,
         setCompactHistoryOpen: I.setCompactHistoryOpen,
         deactivateAvatarTool: I.deactivateAvatarTool,
         appendMessage: I.appendMessage,

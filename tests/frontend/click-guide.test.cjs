@@ -762,8 +762,8 @@ test('the chat tour stays in one area and preserves a draft or attachment', () =
     dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
     const steps = api.chatSteps();
     assert.deepEqual(Array.from(steps, step => step.id), [
-        'chatOverview', 'history', 'historyClose', 'tools', 'screenshot', 'avatar', 'translate',
-        'jukebox', 'import', 'export', 'galgame', 'minimize', 'restore'
+        'chatOverview', 'history', 'historyClose', 'tools', 'import', 'screenshot', 'translate',
+        'avatar', 'jukebox', 'export', 'galgame', 'minimize', 'restore'
     ]);
     assert.equal(steps[0].target, '.compact-chat-surface-frame');
     assert.equal(steps[0].shape, 'rect');
@@ -1001,19 +1001,26 @@ test('each highlighted chat tool advances without executing its action', async (
     const { dom, api, doc } = setup();
     dom.window.t = key => key;
     dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
-    const ids = ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame'];
+    const ids = ['import', 'screenshot', 'translate', 'avatar', 'jukebox', 'export', 'galgame'];
     const actions = Object.fromEntries(ids.map(id => [id, 0]));
+    const reveals = [];
+    dom.window.TutorialTargetGeometryRegistry = {
+        revealCompactToolRowButton(button) { reveals.push(button.dataset.compactToolId); }
+    };
     dom.window.reactChatWindowHost = {
         setAvatarToolMenuOpen() {}, deactivateAvatarTool() {}, setCompactToolFanOpen() {},
-        setCompactToolWheelIndex() {}, getState: () => ({ composerAttachments: [] })
+        getChatSurfaceMode: () => 'compact',
+        getState: () => ({ composerAttachments: [] })
     };
     const fan = doc.createElement('div');
     fan.className = 'compact-input-tool-fan';
+    fan.dataset.compactInputToolFanOpen = 'true';
     doc.body.append(fan);
     for (const id of ids) {
         const item = doc.createElement('div');
         item.className = `compact-input-tool-item-${id}`;
         const button = doc.createElement('button');
+        button.dataset.compactToolId = id;
         button.textContent = id;
         button.onclick = () => actions[id]++;
         item.append(button); fan.append(item);
@@ -1029,6 +1036,10 @@ test('each highlighted chat tool advances without executing its action', async (
         await guide.start();
         for (const [index, id] of ids.entries()) {
             const button = doc.querySelector(`.compact-input-tool-item-${id} button`);
+            // Repeated geometry reads must not re-scroll after the user moves the row.
+            steps[index].target();
+            steps[index].target();
+            assert.deepEqual(reveals, ids.slice(0, index + 1));
             assert.equal(doc.querySelector('.click-guide-highlight').classList.contains('is-click-step'), true);
             assert.match(doc.querySelector('.click-guide-card p:not(.click-guide-status)').textContent, /toolContinueHint/);
             button.click();
@@ -1039,6 +1050,74 @@ test('each highlighted chat tool advances without executing its action', async (
         doc.querySelector('.compact-input-tool-item-screenshot button').click();
         assert.equal(actions.screenshot, 1, 'the original action works after the guide ends');
     } finally { await guide.stop(); dom.window.close(); }
+});
+
+test('a clipped compact tool is revealed once per entry without overriding manual scrolling', async t => {
+    const { dom, api, doc } = setup();
+    t.after(() => dom.window.close());
+    dom.window.t = key => key;
+    Object.defineProperty(dom.window, 'innerWidth', { value: 180 });
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/core/target-geometry-registry.js'), 'utf8'));
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+    const row = doc.createElement('div');
+    row.className = 'compact-input-tool-row-scroll';
+    row.getBoundingClientRect = () => ({ left: 20 });
+    Object.defineProperty(row, 'clientWidth', { value: 150 });
+    const button = doc.createElement('button');
+    button.dataset.compactToolId = 'galgame';
+    button.getBoundingClientRect = () => ({
+        left: 240 - row.scrollLeft, right: 278 - row.scrollLeft, top: 10, bottom: 48, width: 38, height: 38
+    });
+    row.append(button);
+    const fan = doc.createElement('div');
+    fan.className = 'compact-input-tool-fan';
+    fan.dataset.compactInputToolFanOpen = 'true';
+    fan.append(row);
+    doc.body.append(fan);
+    dom.window.reactChatWindowHost = {
+        getChatSurfaceMode: () => 'compact', setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
+        setCompactToolFanOpen() {}
+    };
+
+    const step = api.chatSteps().find(candidate => candidate.id === 'galgame');
+    const signal = new dom.window.AbortController().signal;
+    assert.equal(step.target(), null);
+    await step.enter(signal);
+    assert.equal(step.target(), button);
+    assert.equal(row.scrollLeft, 108);
+    row.scrollLeft = 0;
+    assert.equal(step.target(), null);
+    assert.equal(row.scrollLeft, 0);
+    await step.enter(signal);
+    assert.equal(step.target(), button);
+    assert.equal(row.scrollLeft, 108);
+});
+
+test('chat tool reveal gives up after one second when its button is missing', async t => {
+    const { dom, api } = setup();
+    t.after(() => dom.window.close());
+    dom.window.t = key => key;
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+    dom.window.reactChatWindowHost = {
+        getChatSurfaceMode: () => 'compact', setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
+        setCompactToolFanOpen() {}
+    };
+    const step = api.chatSteps().find(candidate => candidate.id === 'galgame');
+    let now = 0;
+    let poll;
+    dom.window.Date.now = () => now;
+    dom.window.setTimeout = callback => { poll = callback; };
+    dom.window.clearTimeout = () => { poll = undefined; };
+
+    const reveal = step.enter(new dom.window.AbortController().signal);
+    assert.equal(typeof poll, 'function');
+    now = 999;
+    poll();
+    assert.equal(typeof poll, 'function');
+    now = 1000;
+    poll();
+    assert.equal(poll, undefined);
+    await assert.rejects(reveal, { message: 'target_not_ready' });
 });
 
 test('pointerup restoration may change the target selector before click', async () => {
@@ -1485,21 +1564,20 @@ for (const nested of [false, true]) {
     });
 }
 
-test('real tool lesson keeps Tab in its wheel target and guide controls, but yields to other dialogs', async t => {
+test('real tool lesson keeps Tab in its target and guide controls, but yields to other dialogs', async t => {
     const { dom, api, doc, target } = setup();
     t.after(() => dom.window.close());
     const root = dom.window;
     root.t = key => key;
     const fan = doc.createElement('div');
     fan.className = 'compact-input-tool-fan';
-    fan.innerHTML = '<button class="compact-input-tool-item-screenshot">Screenshot</button>';
+    fan.innerHTML = '<button class="compact-input-tool-item-screenshot" data-compact-tool-id="screenshot">Screenshot</button>';
     const tool = fan.querySelector('button');
     tool.getBoundingClientRect = target.getBoundingClientRect;
     doc.body.append(fan);
     root.reactChatWindowHost = {
         getChatSurfaceMode: () => 'compact', setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
         setCompactToolFanOpen: open => { fan.dataset.compactInputToolFanOpen = String(open); },
-        setCompactToolWheelIndex() {},
     };
     root.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
     const runner = api.createRunner({ labels, steps: [api.chatSteps().find(step => step.id === 'screenshot')] });
@@ -1517,7 +1595,7 @@ test('real tool lesson keeps Tab in its wheel target and guide controls, but yie
     assert.equal(doc.activeElement, tool);
     doc.body.tabIndex = -1;
     doc.body.focus();
-    assert.equal(press(false), true, 'body focus can re-enter the guided wheel loop');
+    assert.equal(press(false), true, 'body focus can re-enter the guided tool loop');
     assert.equal(doc.activeElement, tool);
     assert.equal(press(false), true);
     assert.equal(doc.activeElement, skip);

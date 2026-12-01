@@ -490,7 +490,7 @@ test('chat window adapter is exported from a standalone module and re-exported b
     assert.match(adapterSource, /root\.TutorialChatWindowAdapter = api/);
     assert.match(adapterSource, /function createReactChatTutorialHostAdapter\(options\)/);
     assert.match(adapterSource, /function createChatWindowAdapter\(options\)/);
-    assert.match(adapterSource, /rotateExternalizedChatCompactToolWheel/);
+    assert.match(adapterSource, /setExternalizedChatCompactToolFanOpen/);
     assert.match(commonSource, /require\('\.\.\/core\/chat-window-adapter\.js'\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createReactChatTutorialHostAdapter\(options\)/);
     assert.match(commonSource, /tutorialChatWindowAdapterApi\.createChatWindowAdapter\(options\)/);
@@ -735,12 +735,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             setCompactHistoryOpen(open, reason) {
                 hostCalls.push(['history', open, reason]);
             },
-            rotateCompactToolWheel(direction, stepCount, reason) {
-                hostCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setCompactToolWheelIndex(index, reason) {
-                hostCalls.push(['wheelIndex', index, reason]);
-            }
         }
     });
     const localAdapter = common.createChatWindowAdapter({
@@ -758,16 +752,12 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(localAdapter.setAvatarToolMenuOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactToolFanOpen(true, 'phase2-local'), true);
     assert.equal(localAdapter.setCompactHistoryOpen(true, 'phase2-local'), true);
-    assert.equal(localAdapter.rotateCompactToolWheel(-1, 2, 'phase2-local'), true);
-    assert.equal(localAdapter.setCompactToolWheelIndex(3, 'phase2-local'), true);
     assert.deepEqual(hostCalls, [
         ['lockInput', true, 'phase2-local'],
         ['buttons', true, 'phase2-local'],
         ['avatarMenu', true, 'phase2-local'],
         ['toolFan', true, 'phase2-local'],
-        ['history', true, 'phase2-local'],
-        ['rotate', -1, 2, 'phase2-local'],
-        ['wheelIndex', 3, 'phase2-local']
+        ['history', true, 'phase2-local']
     ]);
 
     const externalCalls = [];
@@ -796,12 +786,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
             setExternalizedChatCompactHistoryOpen(open, reason) {
                 externalCalls.push(['history', open, reason]);
             },
-            rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-                externalCalls.push(['rotate', direction, stepCount, reason]);
-            },
-            setExternalizedChatCompactToolWheelIndex(index, reason) {
-                externalCalls.push(['wheelIndex', index, reason]);
-            }
         },
         beforeExternalizedSpotlight(kind) {
             externalCalls.push(['beforeSpotlight', kind]);
@@ -815,8 +799,6 @@ test('target geometry registry and chat window adapter expose phase two boundari
     assert.equal(externalAdapter.setAvatarToolMenuOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactToolFanOpen(true, 'phase2-test'), true);
     assert.equal(externalAdapter.setCompactHistoryOpen(true, 'phase2-test'), true);
-    assert.equal(externalAdapter.rotateCompactToolWheel(1, 2, 'phase2-test'), true);
-    assert.equal(externalAdapter.setCompactToolWheelIndex(4, 'phase2-test'), true);
     assert.deepEqual(externalCalls, [
         ['beforeSpotlight', 'capsule-input'],
         ['spotlight', 'capsule-input'],
@@ -825,9 +807,7 @@ test('target geometry registry and chat window adapter expose phase two boundari
         ['buttons', true],
         ['avatarMenu', true, 'phase2-test'],
         ['toolFan', true, 'phase2-test'],
-        ['history', true, 'phase2-test'],
-        ['rotate', 1, 2, 'phase2-test'],
-        ['wheelIndex', 4, 'phase2-test']
+        ['history', true, 'phase2-test']
     ]);
 
     const hookErrorCalls = [];
@@ -2066,7 +2046,54 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /return true;\s*\}\s*\}\s*return \{/);
 });
 
-test('day2 Galgame guide drag follows the compact tool wheel arc and holds the target after day swap', () => {
+test('Galgame guide falls back to a click after an external cursor timeout unless stopped', async () => {
+    let actions;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'tutorial/yui-guide/director/avatar-rounds.js'), 'utf8'), {
+        window: { __YuiGuideDirector: { DEFAULT_CURSOR_CLICK_VISIBLE_MS: 200, extendDirector(value) { actions = value; } } }
+    });
+    for (const stopAfterMove of [false, true]) {
+        const calls = [];
+        let stopping = false;
+        const director = {
+            setCompactToolFanOpen(open) { calls.push(['tools', open]); },
+            waitForSceneDelay: async () => true,
+            isHomeChatExternalized: () => true,
+            isStopping: () => stopping,
+            setExternalizedChatCursorEffect(target, effect) { calls.push([target, effect]); },
+            async waitForExternalizedChatCursorMove(id, timeout) {
+                calls.push([id, timeout]);
+                if (timeout === 1800) stopping = stopAfterMove;
+                return false;
+            }
+        };
+        const completed = await actions.runDay3GalgameWheelDragScene.call(director, { id: 'galgame-scene' });
+        assert.equal(completed, !stopAfterMove);
+        assert.deepEqual(calls, [
+            ['tools', true], ['galgame', 'move'], ['galgame-scene', 1800],
+            ...(stopAfterMove ? [] : [['galgame', 'click'], ['galgame-scene', 700]])
+        ]);
+    }
+
+    const button = {};
+    let clicked = 0;
+    const director = {
+        setCompactToolFanOpen() {},
+        waitForSceneDelay: async () => true,
+        isHomeChatExternalized: () => false,
+        isStopping: () => false,
+        resolveAvatarFloatingTarget: async () => button,
+        applyChatAvatarToolButtonSpotlightHint(target) { assert.equal(target, button); },
+        async moveCursorToElement(target) {
+            assert.equal(target, button);
+            return true;
+        },
+        cursor: { click() { clicked++; } }
+    };
+    assert.equal(await actions.runDay3GalgameWheelDragScene.call(director, { id: 'galgame-scene' }), true);
+    assert.equal(clicked, 1);
+});
+
+test('day2 Galgame guide clicks the compact tool directly and holds the target for choices', () => {
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const overlaySource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/overlay.js'), 'utf8');
     const day2GuideSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/days/day2-screen-voice-guide.js'), 'utf8');
@@ -2077,11 +2104,7 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         'utf8'
     );
     const block = source.split('        async runDay3GalgameWheelDragScene(scene, primaryTarget) {')[1].split(
-        '        async resolveDay3GalgameWheelSlotTarget',
-        1
-    )[0];
-    const localDragBlock = block.split('            const movePromise = this.cursor.moveCursorAlongPoints(arcPoints, {')[1].split(
-        '            }).then((moved) => {',
+        '        async resolveAvatarFloatingTarget',
         1
     )[0];
     const pcOverlayMoveBlock = overlaySource.split('        moveCursorTo(x, y, options) {')[1].split(
@@ -2117,16 +2140,9 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         1
     )[0];
 
-    assert.doesNotMatch(block, /const dragDeltaY = -100;/);
-    assert.doesNotMatch(block, /deltaY: dragDeltaY/);
-    assert.match(block, /const dragArcFraction = 1 \/ 5;/);
-    assert.match(block, /buildDay3GalgameWheelArcPoints/);
-    assert.match(block, /const dragRotateDirection = -1;/);
-    assert.match(block, /arcExternalizedChatCursor\('galgame'/);
-    assert.match(block, /effect:\s*'click'/);
-    assert.match(block, /effectDurationMs: dragSettleWaitMs/);
-    assert.match(block, /setExternalizedChatCursorEffect\('galgame', 'click'/);
-    assert.match(block, /durationMs:\s*0/);
+    assert.match(block, /setCompactToolFanOpen\(true,[\s\S]*?resolveAvatarFloatingTarget\(scene, 'primary'\)[\s\S]*?moveCursorToElement\(target,[\s\S]*?cursor\.click\(/);
+    assert.match(block, /setExternalizedChatCursorEffect\('galgame', 'move'\)[\s\S]*?waitForExternalizedChatCursorMove\(sceneId, 1800\)[\s\S]*?setExternalizedChatCursorEffect\('galgame', 'click'/);
+    assert.doesNotMatch(block, /rotateCompactToolWheelForGuide|moveCursorAlongPoints|arcExternalizedChatCursor/);
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
     assert.doesNotMatch(appInterpageSource, /function isStaleYuiGuideChatCursorCommandForActiveArc/);
@@ -2154,7 +2170,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
     assert.match(externalizedArcBlock, /arcRequestToken !== yuiGuideChatCursorArcRequestToken[\s\S]*cursorRequestToken !== yuiGuideChatCursorRequestToken/);
     assert.match(externalizedArcBlock, /window\.setTimeout\(function \(\) \{[\s\S]*rememberYuiGuideChatCursorScreenPoint\(finalScreenPoint/);
     assert.doesNotMatch(appInterpageSource, /yuiGuideChatCursorActiveArcTimestamp/);
-    assert.match(block, /moveCursorAlongPoints\(arcPoints/);
     assert.match(
         pcOverlayMoveBlock,
         /const forcePcOverlayCursorOnly = normalizedOptions\.forcePcOverlay === true[\s\S]*typeof this\.overlayRenderer\.pcOverlayBridge\.moveCursorOnlyTo === 'function';/
@@ -2178,10 +2193,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
     assert.match(
         clearExternalizedGuideTargetBlock,
         /this\.setHomePcCursorOutputSuppressedForExternalizedChat\(false\);/
-    );
-    assert.equal(
-        [...block.matchAll(/rotateCompactToolWheelForGuide\(dragRotateDirection,\s*1,\s*rotateReason\)/g)].length,
-        2
     );
     assert.match(day2ChoicesBlock, /target:\s*'chat-galgame'/);
     assert.match(day2ChoicesBlock, /cursorTarget:\s*'chat-galgame'/);
@@ -2891,7 +2902,6 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
         'external chat cleanup should forget the ended run before clearing through the bridge'
     );
     assert.match(externalCleanupBlock, /yuiGuideChatCursorRequestToken \+= 1;/);
-    assert.match(externalCleanupBlock, /yuiGuideCompactToolWheelRotateRetryToken \+= 1;/);
     assert.match(externalCleanupBlock, /applyYuiGuideChatSpotlight\('', \{[\s\S]*pcOverlayRunId: endedRunId/);
     assert.match(externalCleanupBlock, /applyYuiGuideChatCursor\('', \{[\s\S]*pcOverlayRunId: endedRunId/);
     assert.match(externalCleanupBlock, /allowCreatePcOverlayRun: false/);
@@ -3198,14 +3208,6 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         1
     )[0];
     const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
-        '        rotateCompactToolWheelForGuide',
-        1
-    )[0];
-    const rotateBlock = source.split('        rotateCompactToolWheelForGuide(direction, stepCount, reason) {')[1].split(
-        '        setCompactToolWheelIndexForGuide',
-        1
-    )[0];
-    const wheelIndexBlock = source.split('        setCompactToolWheelIndexForGuide(index, reason) {')[1].split(
         '        setCompactHistoryOpen',
         1
     )[0];
@@ -3235,10 +3237,6 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    assert.match(rotateBlock, /this\.chatWindowAdapter\.rotateCompactToolWheel\(\s*normalizedDirection,\s*normalizedStepCount,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(rotateBlock, /window\.reactChatWindowHost/);
-    assert.match(wheelIndexBlock, /this\.chatWindowAdapter\.setCompactToolWheelIndex\(\s*normalizedIndex,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(wheelIndexBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);

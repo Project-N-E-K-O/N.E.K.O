@@ -23,13 +23,11 @@ import compactChatStyles from './styles.css?raw';
 describe('App', () => {
   const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
   const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
-  const COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY = 'neko.reactChatWindow.compactInputToolWheelIndex';
   const DEFAULT_CHAT_EMPTY_STATE_FALLBACK = getChatEmptyStateFallback('en');
   const DEFAULT_CHAT_COMPANION_EMPTY_STATE_FALLBACK = getChatCompanionEmptyStateFallback('en');
   const LOCAL_STORAGE_KEYS_TO_RESET = [
     COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY,
     COMPACT_HISTORY_HEIGHT_STORAGE_KEY,
-    COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY,
     ACTIVE_AVATAR_TOOLS_STORAGE_KEY,
     ACTIVE_AVATAR_TOOLS_STORAGE_KEYS.full,
   ];
@@ -77,40 +75,10 @@ describe('App', () => {
     const exportButton = document.body.querySelector<HTMLButtonElement>('.compact-input-tool-item-export');
     expect(fan).not.toBeNull();
     expect(exportButton).not.toBeNull();
-    for (let index = 0; index < 7 && exportButton!.getAttribute('data-compact-tool-wheel-slot') !== '0'; index += 1) {
-      fireEvent.wheel(fan!, { deltaY: 80 });
-    }
-    expect(exportButton).toHaveAttribute('data-compact-tool-wheel-slot', '0');
     expect(exportButton).not.toBeDisabled();
     fireEvent.click(exportButton!);
     return exportButton!;
   };
-
-  const rotateCompactToolToCenter = (tool: HTMLElement) => {
-    const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan');
-    expect(fan).not.toBeNull();
-    for (let index = 0; index < 7 && tool.getAttribute('data-compact-tool-wheel-slot') !== '0'; index += 1) {
-      fireEvent.wheel(fan!, { deltaY: 80 });
-    }
-    expect(tool).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-  };
-
-  const mockCompactToolFanRect = (fan: HTMLElement) => vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-    left: 0,
-    top: 0,
-    right: 232,
-    bottom: 232,
-    width: 232,
-    height: 232,
-    x: 0,
-    y: 0,
-    toJSON: () => ({}),
-  } as DOMRect);
-
-  const compactToolWheelPoint = (angleRad: number, radius = 92) => ({
-    clientX: 116 + Math.cos(angleRad) * radius,
-    clientY: 116 + Math.sin(angleRad) * radius,
-  });
 
   it('selects locale-aware chat empty state fallbacks', () => {
     expect(getChatEmptyStateFallback('zh-CN')).toBe('现在开始跟我聊天吧！');
@@ -138,57 +106,6 @@ describe('App', () => {
       removeEventListener: vi.fn(),
       dispatchEvent: vi.fn(),
     }));
-  };
-
-  const mockMobileMatchMedia = (mobile = true) => {
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: mobile && query === '(max-width: 820px)',
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-  };
-
-  type DesktopCompactLayoutForTest = {
-    windowBounds: { x: number; y: number; width: number; height: number };
-    workArea: { x: number; y: number; width: number; height: number };
-  };
-
-  const installDesktopCompactLayout = (
-    layout: DesktopCompactLayoutForTest,
-    viewport: { width: number; height: number },
-  ) => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    const desktopWindow = window as typeof window & {
-      __nekoDesktopCompactLayout?: DesktopCompactLayoutForTest | null;
-    };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-
-    mockMobileMatchMedia(false);
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: viewport.width });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: viewport.height });
-    desktopWindow.__nekoDesktopCompactLayout = layout;
-
-    return {
-      setLayout(nextLayout: DesktopCompactLayoutForTest) {
-        desktopWindow.__nekoDesktopCompactLayout = nextLayout;
-      },
-      get layout() {
-        return desktopWindow.__nekoDesktopCompactLayout;
-      },
-      restore() {
-        desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
-        window.matchMedia = originalMatchMedia;
-        Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-        Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-      },
-    };
   };
 
   const renderInputApp = (
@@ -2810,748 +2727,244 @@ describe('App', () => {
     expect(options[1]).not.toHaveAttribute('data-composer-option-marquee');
   });
 
-  it('places compact galgame options below the surface when there is enough viewport space', async () => {
-    const originalInnerHeight = window.innerHeight;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 900,
+  function mockCompactStackRect(element: Element, left: number, top: number, width: number, height: number) {
+    vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() => {
+      const appShell = element.closest<HTMLElement>('.app-shell');
+      const offset = Number.parseFloat(appShell?.style.getPropertyValue('--compact-below-stack-offset') ?? '') || 0;
+      return new DOMRect(left, top + offset, width, height);
+    });
+  }
+
+  function renderCompactGalgameStack(withScreenshot = false) {
+    const galgameOptions = [
+      { label: 'A', text: 'Option A' },
+      { label: 'B', text: 'Option B' },
+      { label: 'C', text: 'Option C' },
+    ];
+    const composerAttachments = withScreenshot
+      ? [{ id: 'pending-screenshot', url: 'data:image/png;base64,aaa', alt: 'Pending screenshot' }]
+      : [];
+    const rendered = render(
+      <App chatSurfaceMode="compact" galgameModeEnabled galgameOptions={galgameOptions} composerAttachments={composerAttachments} />,
+    );
+    const shell = rendered.container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
+    const layer = document.body.querySelector<HTMLElement>('body > .compact-chat-choice-anchor')!;
+    Object.defineProperty(layer, 'scrollHeight', { configurable: true, value: 112 });
+    return { ...rendered, shell, layer, appShell: shell.closest<HTMLElement>('.app-shell')! };
+  }
+
+  it('renders one compact Galgame portal below the surface and pending attachments', async () => {
+    const { container, shell, layer } = renderCompactGalgameStack(true);
+    expect(shell.querySelector('.composer-attachment-viewport-compact')).not.toBeNull();
+    mockCompactStackRect(shell, 24, 100, 430, 148);
+    fireEvent(window, new Event('resize'));
+
+    expect(container.querySelector('.composer-choice-layer')).toBeNull();
+    expect(document.body.querySelectorAll('body > .compact-chat-choice-anchor')).toHaveLength(1);
+    expect(layer).toHaveAttribute('data-compact-geometry-item', 'choice');
+    expect(layer).toHaveAttribute('data-compact-geometry-owner', 'surface');
+    expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
+    await waitFor(() => {
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('258px');
+      expect(layer.style.getPropertyValue('--compact-choice-surface-width')).toBe('430px');
+      expect(shell).toHaveAttribute('data-compact-below-stack-height', '122');
+    });
+  });
+
+  it('anchors Galgame choices to the open tool row and brings them back below the input when it closes', async () => {
+    const { container, shell, layer } = renderCompactGalgameStack();
+    const toggle = container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!;
+    mockCompactStackRect(shell, 24, 100, 430, 58);
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'));
+    const row = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+    mockCompactStackRect(row, 24, 166, 430, 38);
+    fireEvent(window, new Event('resize'));
+
+    await waitFor(() => {
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('214px');
+      expect(shell).toHaveAttribute('data-compact-below-stack-height', '168');
     });
 
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('168px');
+    });
+  });
+
+  it('temporarily lifts the web stack above the bottom edge and restores the anchor on close', async () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 460 });
     try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const appShell = container.querySelector('.app-shell');
-      const choiceLayer = document.body.querySelector('body > .compact-chat-choice-anchor');
-      expect(appShell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-      expect(container.querySelector('.composer-choice-layer')).toBeNull();
-      expect(document.body.querySelectorAll('body > .compact-chat-choice-anchor')).toHaveLength(1);
-      expect(choiceLayer).toHaveAttribute('data-compact-geometry-item', 'choice');
-      expect(choiceLayer).toHaveAttribute('data-compact-geometry-owner', 'surface');
-
-      Object.defineProperty(appShell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 100,
-          left: 0,
-          right: 420,
-          bottom: 360,
-          width: 420,
-          height: 260,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 112,
-          width: 420,
-          height: 112,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
+      const { rerender, shell, layer, appShell } = renderCompactGalgameStack();
+      appShell.style.setProperty('--compact-surface-top', '322px');
+      mockCompactStackRect(shell, 0, 322, 420, 58);
       fireEvent(window, new Event('resize'));
 
       await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'below');
+        expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('-50px');
+        expect(appShell.style.getPropertyValue('--compact-surface-top')).toBe('322px');
+        expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
+        expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('340px');
+        expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('112px');
       });
+
+      rerender(<App chatSurfaceMode="compact" />);
+      expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('0px');
+      expect(appShell.style.getPropertyValue('--compact-surface-top')).toBe('322px');
     } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
     }
   });
 
-  it('positions compact galgame options after pending screenshot attachments', async () => {
-    const originalInnerHeight = window.innerHeight;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 900,
-    });
-
+  it('keeps choices scrollable below the input when the visible viewport is short', async () => {
+    const originalViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    const viewport = new EventTarget();
+    Object.defineProperties(viewport, { offsetTop: { value: 100 }, height: { value: 140 } });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
     try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          composerAttachments={[
-            { id: 'screenshot-1', url: 'data:image/png;base64,aaa', alt: 'Screenshot 1' },
-          ]}
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const choiceLayer = document.body.querySelector<HTMLElement>('body > .compact-chat-choice-anchor');
-      expect(shell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(shell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 100,
-          top: 100,
-          left: 24,
-          right: 454,
-          bottom: 248,
-          width: 430,
-          height: 148,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 112,
-          width: 420,
-          height: 112,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
-      fireEvent(window, new Event('resize'));
+      const { shell, layer, appShell } = renderCompactGalgameStack();
+      mockCompactStackRect(shell, 10, 178, 180, 58);
+      viewport.dispatchEvent(new Event('resize'));
 
       await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'below');
-        expect(choiceLayer).toHaveStyle({
-          '--compact-choice-surface-top': '100px',
-          '--compact-choice-surface-left': '24px',
-          '--compact-choice-surface-width': '430px',
-          '--compact-choice-surface-height': '148px',
-        });
+        expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('-70px');
+        expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('176px');
+        expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('56px');
       });
     } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
+      if (originalViewport) Object.defineProperty(window, 'visualViewport', originalViewport);
+      else Reflect.deleteProperty(window, 'visualViewport');
     }
   });
 
-  it('places compact galgame options above the surface when the lower viewport space is insufficient', async () => {
-    const originalInnerHeight = window.innerHeight;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 460,
-    });
-
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const choiceLayer = document.body.querySelector('body > .compact-chat-choice-anchor');
-      expect(shell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(shell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 100,
-          left: 0,
-          right: 420,
-          bottom: 380,
-          width: 420,
-          height: 280,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 112,
-          width: 420,
-          height: 112,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
-      fireEvent(window, new Event('resize'));
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'above');
-      });
-    } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
-    }
-  });
-
-  it('keeps compact galgame options on the current side near the placement threshold', async () => {
-    const originalInnerHeight = window.innerHeight;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 500,
-    });
-
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const appShell = container.querySelector('.app-shell');
-      const choiceLayer = document.body.querySelector('body > .compact-chat-choice-anchor');
-      expect(appShell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(appShell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 96,
-          left: 0,
-          right: 420,
-          bottom: 360,
-          width: 420,
-          height: 264,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 112,
-          width: 420,
-          height: 112,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
-      fireEvent(window, new Event('resize'));
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'above');
-      });
-    } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
-    }
-  });
-
-  it('places desktop compact options below when the screen work area has room even if the compact window viewport is short', async () => {
-    const originalInnerHeight = window.innerHeight;
+  it.each(['layout arrives', 'layout times out', 'legacy host', 'surface minimizes'])('handles a desktop tool row at the window edge when %s', (scenario) => {
+    vi.useFakeTimers();
     const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 74,
-    });
-    desktopWindow.__nekoDesktopCompactLayout = {
-      windowBounds: { x: 1043, y: 900, width: 446, height: 74 },
-      workArea: { x: 0, y: 0, width: 1440, height: 1400 },
-    };
-
+    const originalLayout = desktopWindow.__nekoDesktopCompactLayout;
+    const originalHeight = window.innerHeight;
     try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const appShell = container.querySelector('.app-shell');
-      const choiceLayer = document.body.querySelector('body > .compact-chat-choice-anchor');
-      expect(appShell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(appShell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 8,
-          left: 8,
-          right: 438,
-          bottom: 66,
-          width: 430,
-          height: 58,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 112,
-          width: 420,
-          height: 112,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
-      fireEvent(window, new Event('resize'));
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'below');
-      });
-    } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
-      desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
-    }
-  });
-
-  it('places desktop compact options above only when the screen work area below the surface is insufficient', async () => {
-    const originalInnerHeight = window.innerHeight;
-    const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 74,
-    });
-    desktopWindow.__nekoDesktopCompactLayout = {
-      windowBounds: { x: 1043, y: 1320, width: 446, height: 74 },
-      workArea: { x: 0, y: 0, width: 1440, height: 1400 },
-    };
-
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const appShell = container.querySelector('.app-shell');
-      const choiceLayer = document.body.querySelector('body > .compact-chat-choice-anchor');
-      expect(appShell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(appShell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 8,
-          left: 8,
-          right: 438,
-          bottom: 66,
-          width: 430,
-          height: 58,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 112,
-          width: 420,
-          height: 112,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
-      fireEvent(window, new Event('resize'));
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'above');
-      });
-    } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
-      desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
-    }
-  });
-
-  it('budgets the visit bar when choosing and constraining compact options', async () => {
-    const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-    desktopWindow.__nekoDesktopCompactLayout = {
-      windowBounds: { x: 0, y: 0, width: 500, height: 400 },
-      workArea: { x: 0, y: 0, width: 500, height: 400 },
-    };
-
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-          visitBar={{ tone: 'active', badge: '小白 在做客', actions: [{ id: 'recall', label: '送客' }] }}
-        />,
-      );
-
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const choiceLayer = document.body.querySelector<HTMLElement>('body > .compact-chat-choice-anchor');
-      expect(shell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-      Object.defineProperty(shell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 180,
-          top: 180,
-          left: 0,
-          right: 420,
-          bottom: 300,
-          width: 420,
-          height: 120,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 0,
-          left: 0,
-          right: 420,
-          bottom: 100,
-          width: 420,
-          height: 100,
-          toJSON: () => ({}),
-        }),
-      });
-      Object.defineProperty(choiceLayer!, 'scrollHeight', { configurable: true, value: 100 });
-      document.documentElement.style.setProperty('--compact-visit-layer-reserved-block-size', '90px');
-
-      fireEvent(window, new Event('resize'));
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'below');
-        expect(choiceLayer!.style.getPropertyValue('--compact-choice-available-block-size')).toBe('84px');
-      });
-    } finally {
-      document.documentElement.style.removeProperty('--compact-visit-layer-reserved-block-size');
-      desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
-    }
-  });
-
-  it('updates compact choice surface vars before applying forced desktop placement', async () => {
-    const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-    desktopWindow.__nekoDesktopCompactLayout = {
-      compactChoicePlacement: 'above',
-    };
-
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const choiceLayer = document.body.querySelector<HTMLElement>('body > .compact-chat-choice-anchor');
-      expect(shell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(shell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 72,
-          left: 18,
-          right: 448,
-          bottom: 154,
-          width: 430,
-          height: 82,
-          toJSON: () => ({}),
-        }),
-      });
-
-      fireEvent(window, new Event('resize'));
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'above');
-        expect(choiceLayer).toHaveStyle({
-          '--compact-choice-surface-top': '72px',
-          '--compact-choice-surface-left': '18px',
-          '--compact-choice-surface-width': '430px',
-          '--compact-choice-surface-height': '82px',
-        });
-      });
-    } finally {
-      desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
-    }
-  });
-
-  it('syncs compact choice surface vars immediately from desktop layout events', async () => {
-    const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
-    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
-    let unmount: (() => void) | null = null;
-    let restoreShellRect: (() => void) | null = null;
-
-    try {
-      const rendered = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-      const { container } = rendered;
-      unmount = rendered.unmount;
-
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const choiceLayer = document.body.querySelector<HTMLElement>('body > .compact-chat-choice-anchor');
-      expect(shell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      const originalShellRect = shell!.getBoundingClientRect;
-      restoreShellRect = () => {
-        Object.defineProperty(shell!, 'getBoundingClientRect', {
-          configurable: true,
-          value: originalShellRect,
-        });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 150 });
+      const layout = {
+        compactToolLayout: scenario === 'legacy host' ? null : 'row',
+        surface: { top: 60, left: 20, width: 420, height: 58 },
+        windowBounds: { y: 600, height: 150 },
+        workArea: { y: 0, height: 750 },
       };
-      Object.defineProperty(shell!, 'getBoundingClientRect', {
-        configurable: true,
-        value: () => ({
-          x: 0,
-          y: 0,
-          top: 72,
-          left: 18,
-          right: 448,
-          bottom: 154,
-          width: 430,
-          height: 82,
-          toJSON: () => ({}),
-        }),
-      });
+      desktopWindow.__nekoDesktopCompactLayout = layout;
+      const { container, rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const shell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
+      const row = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+      mockCompactStackRect(shell, 20, 84, 420, 58);
+      mockCompactStackRect(row, 20, 147, 420, 43);
+      fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
 
-      const nextLayout = {
+      expect(shell).toHaveAttribute('data-compact-below-stack-height', '48');
+      if (scenario === 'legacy host') {
+        expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        return;
+      }
+      expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+      if (scenario === 'surface minimizes') {
+        act(() => vi.advanceTimersByTime(150));
+        rerender(<App chatSurfaceMode="minimized" />);
+        act(() => vi.advanceTimersByTime(500));
+        rerender(<App chatSurfaceMode="compact" compactChatState="input" />);
+        const newShell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
+        const newRow = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+        mockCompactStackRect(newShell, 20, 84, 420, 58);
+        mockCompactStackRect(newRow, 20, 147, 420, 43);
+        fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+        expect(newRow).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        return;
+      }
+      if (scenario === 'layout times out') {
+        const onGeometryChange = vi.fn();
+        window.addEventListener('neko:compact-below-stack-layout-change', onGeometryChange, { once: true });
+        act(() => vi.advanceTimersByTime(500));
+        expect(onGeometryChange).toHaveBeenCalledTimes(1);
+        expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+        expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+        fireEvent.click(container.querySelector<HTMLButtonElement>('.compact-input-tool-toggle')!);
+        expect(row).toHaveAttribute('data-compact-tool-row-awaiting-layout');
+        return;
+      }
+      mockCompactStackRect(shell, 20, 36, 420, 58);
+      mockCompactStackRect(row, 20, 99, 420, 43);
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+      expect(row).not.toHaveAttribute('data-compact-tool-row-awaiting-layout');
+    } finally {
+      vi.useRealTimers();
+      desktopWindow.__nekoDesktopCompactLayout = originalLayout;
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    }
+  });
+
+  it('uses the desktop work area and relocated anchor before the BrowserWindow resizes', async () => {
+    const desktopWindow = window as typeof window & { __nekoDesktopCompactLayout?: unknown };
+    const originalDesktopLayout = desktopWindow.__nekoDesktopCompactLayout;
+    try {
+      const { shell, layer, appShell } = renderCompactGalgameStack();
+      mockCompactStackRect(shell, 10, 110, 430, 58);
+      const layout = {
+        compactToolLayout: 'row',
         compactChoicePlacement: 'below',
-        surface: {
-          left: 120,
-          top: 260,
-          width: 388,
-          height: 64,
-        },
-        windowBounds: { x: 200, y: 100, width: 900, height: 700 },
-        workArea: { x: 0, y: 0, width: 1440, height: 900 },
+        surface: { top: 60, left: 20, width: 420, height: 58 },
+        windowBounds: { y: 500, height: 80 },
+        workArea: { y: 0, height: 750 },
       };
-      desktopWindow.__nekoDesktopCompactLayout = nextLayout;
+      desktopWindow.__nekoDesktopCompactLayout = layout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
 
-      window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
-        detail: nextLayout,
-      }));
+      expect(appShell.style.getPropertyValue('--compact-below-stack-offset')).toBe('0px');
+      expect(layer).toHaveAttribute('data-compact-choice-placement', 'below');
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('128px');
+      expect(layer.style.getPropertyValue('--compact-choice-available-block-size')).toBe('114px');
 
-      expect(choiceLayer).toHaveStyle({
-        '--compact-choice-surface-left': '120px',
-        '--compact-choice-surface-top': '260px',
-        '--compact-choice-surface-width': '388px',
-        '--compact-choice-surface-height': '64px',
-      });
-      await waitFor(() => {
-        expect(choiceLayer).toHaveStyle({
-          '--compact-choice-surface-left': '120px',
-          '--compact-choice-surface-top': '260px',
-          '--compact-choice-surface-width': '388px',
-          '--compact-choice-surface-height': '64px',
-        });
-      });
+      const invalidLayout = { ...layout, surface: { ...layout.surface, top: NaN, left: Infinity, width: -2 } };
+      desktopWindow.__nekoDesktopCompactLayout = invalidLayout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: invalidLayout }));
+      expect(layer.style.getPropertyValue('--compact-choice-surface-left')).toBe('10px');
+      expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe('110px');
+      expect(layer.style.getPropertyValue('--compact-choice-surface-width')).toBe('430px');
+
+      vi.mocked(shell.getBoundingClientRect).mockReturnValue(new DOMRect(10, 110, 430, 0));
+      desktopWindow.__nekoDesktopCompactLayout = layout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+      expect(layer.style.getPropertyValue('--compact-choice-surface-height')).toBe('58px');
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('128px');
+
+      const negativeHeightLayout = { ...layout, surface: { ...layout.surface, height: -50 } };
+      desktopWindow.__nekoDesktopCompactLayout = negativeHeightLayout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: negativeHeightLayout }));
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('70px');
+
+      const noWorkAreaLayout = { ...layout, workArea: undefined };
+      desktopWindow.__nekoDesktopCompactLayout = noWorkAreaLayout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: noWorkAreaLayout }));
+      expect(layer.style.getPropertyValue('--compact-choice-surface-height')).toBe('1px');
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('120px');
     } finally {
-      restoreShellRect?.();
-      unmount?.();
       desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
     }
   });
 
-  it('repositions compact galgame options when the compact surface moves after opening', async () => {
-    const originalInnerHeight = window.innerHeight;
-    Object.defineProperty(window, 'innerHeight', {
-      configurable: true,
-      value: 900,
+  it('reanchors open Galgame choices when the compact surface moves', async () => {
+    const { shell, layer } = renderCompactGalgameStack();
+    mockCompactStackRect(shell, 24, 100, 430, 58);
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('168px'));
+
+    vi.mocked(shell.getBoundingClientRect).mockReturnValue(new DOMRect(48, 200, 430, 58));
+    fireEvent(window, new Event('neko:compact-surface-layout-change'));
+    await waitFor(() => {
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('268px');
+      expect(layer.style.getPropertyValue('--compact-choice-surface-left')).toBe('48px');
     });
-
-    let shellBottom = 360;
-    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
-    const getBoundingClientRectSpy = vi
-      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-      .mockImplementation(function mockCompactChoiceRects(this: HTMLElement) {
-        if (this.classList.contains('compact-chat-surface-shell')) {
-          return {
-            x: 0,
-            y: shellBottom - 260,
-            top: shellBottom - 260,
-            left: 0,
-            right: 420,
-            bottom: shellBottom,
-            width: 420,
-            height: 260,
-            toJSON: () => ({}),
-          } as DOMRect;
-        }
-        if (this.classList.contains('compact-chat-choice-anchor')) {
-          return {
-            x: 0,
-            y: 0,
-            top: 0,
-            left: 0,
-            right: 420,
-            bottom: 112,
-            width: 420,
-            height: 112,
-            toJSON: () => ({}),
-          } as DOMRect;
-        }
-        return originalGetBoundingClientRect.call(this);
-      });
-
-    try {
-      const { container } = render(
-        <App
-          chatSurfaceMode="compact"
-          galgameModeEnabled
-          galgameOptions={[
-            { label: 'A', text: 'Option A' },
-            { label: 'B', text: 'Option B' },
-          ]}
-        />,
-      );
-
-      const shell = container.querySelector('.compact-chat-surface-shell');
-      const choiceLayer = document.body.querySelector('body > .compact-chat-choice-anchor');
-      expect(shell).not.toBeNull();
-      expect(choiceLayer).not.toBeNull();
-
-      Object.defineProperty(choiceLayer!, 'scrollHeight', {
-        configurable: true,
-        value: 112,
-      });
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'below');
-      });
-
-      shellBottom = 820;
-      await act(async () => {
-        window.dispatchEvent(new CustomEvent('neko:compact-surface-layout-change', {
-          detail: { left: 0, top: shellBottom - 260, width: 420, height: 260 },
-        }));
-        await new Promise<void>(resolve => {
-          window.requestAnimationFrame(() => resolve());
-        });
-      });
-
-      await waitFor(() => {
-        expect(choiceLayer).toHaveAttribute('data-compact-choice-placement', 'above');
-      });
-    } finally {
-      Object.defineProperty(window, 'innerHeight', {
-        configurable: true,
-        value: originalInnerHeight,
-      });
-      getBoundingClientRectSpy.mockRestore();
-    }
   });
 
   it('renders compact input without history or extra controls', () => {
@@ -5724,7 +5137,7 @@ describe('App', () => {
     expect(onComposerSubmit).not.toHaveBeenCalled();
     expect(fan).not.toBeNull();
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
+    expect(fan).toHaveAttribute('data-compact-tool-layout', 'row');
     expect(fan).toHaveAttribute('data-compact-geometry-owner', 'surface');
     expect(fan).toHaveAttribute('data-compact-geometry-item', 'toolFan');
     expect(fan?.parentElement).toBe(shell);
@@ -5732,15 +5145,11 @@ describe('App', () => {
     expect(shell?.contains(fan)).toBe(true);
     expect(shell).toHaveAttribute('data-compact-tool-layer-open', 'true');
     expect(appShell).toHaveAttribute('data-compact-tool-layer-open', 'true');
-    expect((fan as HTMLElement).style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-    expect((fan as HTMLElement).style.getPropertyValue('--compact-tool-wheel-drag-counter-angle')).toBe('0deg');
-    expect(fan?.querySelector('.compact-input-tool-fan-hit-region')).not.toBeNull();
-    expect(fan?.querySelector('.compact-input-tool-wheel-charge')).not.toBeNull();
-    expect(fan?.querySelectorAll('[data-compact-tool-wheel-slot="-2"], [data-compact-tool-wheel-slot="-1"], [data-compact-tool-wheel-slot="0"], [data-compact-tool-wheel-slot="1"], [data-compact-tool-wheel-slot="2"]')).toHaveLength(5);
-    expect(fan?.querySelectorAll('.compact-input-tool-item[data-compact-tool-wheel-slot="-2"], .compact-input-tool-item[data-compact-tool-wheel-slot="-1"], .compact-input-tool-item[data-compact-tool-wheel-slot="0"], .compact-input-tool-item[data-compact-tool-wheel-slot="1"], .compact-input-tool-item[data-compact-tool-wheel-slot="2"]')).toHaveLength(5);
-    expect(fan?.querySelectorAll('.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"]')).toHaveLength(1);
-    expect(fan?.querySelectorAll('.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"]')).toHaveLength(1);
-    expect(fan?.querySelectorAll('[tabindex="0"]')).toHaveLength(5);
+    expect(fan?.querySelector('.compact-input-tool-fan-hit-region')).toBeNull();
+    const buttons = Array.from(fan!.querySelectorAll<HTMLButtonElement>('button[data-compact-tool-id]'));
+    expect(buttons.map(button => button.dataset.compactToolId)).toEqual(['import', 'screenshot', 'translate', 'avatar', 'jukebox', 'export', 'galgame']);
+    expect(buttons.every(button => button.tabIndex === 0 && !button.disabled)).toBe(true);
+    expect(buttons.every(button => button.dataset.compactHitRegion === 'true')).toBe(true);
     expect(container.querySelectorAll('.send-button-circle')).toHaveLength(1);
   });
 
@@ -5768,395 +5177,42 @@ describe('App', () => {
       ['.compact-input-tool-item-translate', 'Translate test label'],
       ['.compact-input-tool-item-galgame', 'Galgame test label'],
       ['.compact-input-tool-item-export', 'Export conversation history'],
-      ['.compact-input-tool-item-avatar', 'Avatar tools'],
+      ['[data-compact-tool-id="avatar"]', 'Avatar tools'],
     ];
 
     expectedLabels.forEach(([selector, label]) => {
       const item = fan?.querySelector(selector);
       expect(item).not.toBeNull();
       expect(item).not.toHaveAttribute('title');
-      expect(item?.querySelector('.compact-input-tool-tooltip')).toHaveTextContent(label);
+      expect(item).toHaveAttribute('data-neko-tooltip', label);
     });
   });
 
-  it('keeps the default compact tool wheel layout on mobile when the original arc fits', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
+  it('scrolls the narrow tool row without reordering or hiding actions', () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
 
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: 10,
-        right: 242,
-        bottom: 242,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: 10,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('uses viewport-fit compact tool wheel layout on mobile when the original arc would clip', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 220,
-        top: 580,
-        right: 452,
-        bottom: 812,
-        width: 232,
-        height: 232,
-        x: 220,
-        y: 580,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('uses viewport-fit compact tool wheel layout in a wide browser viewport when the original arc would clip', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia(false);
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 720 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 884,
-        top: 544,
-        right: 1116,
-        bottom: 776,
-        width: 232,
-        height: 232,
-        x: 884,
-        y: 544,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('chooses the lower-overflow compact tool wheel layout when neither arc fully fits', () => {
-    // At 94px high, the default arc clips below the viewport and viewport-fit clips above it;
-    // viewport-fit has the smaller total overflow, so this reaches the browser-only tiebreaker.
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia(true);
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 532 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 94 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 302,
-        top: -65,
-        right: 534,
-        bottom: 167,
-        width: 232,
-        height: 232,
-        x: 302,
-        y: -65,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('uses viewport-fit compact tool wheel layout on desktop when the surface is near the taskbar', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 0, y: 470, width: 700, height: 330 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 700, height: 330 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 373,
-        top: 165,
-        right: 605,
-        bottom: 397,
-        width: 232,
-        height: 232,
-        x: 373,
-        y: 165,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('keeps the default compact tool wheel layout when a short desktop work area clips the reversed arc vertically', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 0, y: 0, width: 430, height: 156 },
-      workArea: { x: 0, y: 0, width: 430, height: 156 },
-    }, { width: 430, height: 156 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 100,
-        top: -60,
-        right: 332,
-        bottom: 172,
-        width: 232,
-        height: 232,
-        x: 100,
-        y: -60,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('uses viewport-fit from desktop screen bottom distance before the compact carrier expands', async () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 100, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockImplementation(() => {
-        const expanded = (desktopLayout.layout?.windowBounds?.height ?? 0) > 100;
-        const left = expanded ? 373 : 303;
-        const top = expanded ? 165 : 0;
-        return {
-          left,
-          top,
-          right: left + 232,
-          bottom: top + 232,
-          width: 232,
-          height: 232,
-          x: left,
-          y: top,
-          toJSON: () => ({}),
-        } as DOMRect;
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-
-      desktopLayout.setLayout({
-        windowBounds: { x: 0, y: 470, width: 700, height: 330 },
-        workArea: { x: 0, y: 0, width: 1000, height: 800 },
-      });
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-layout-change', {
-          detail: desktopLayout.layout,
-        }));
-      });
-
-      await waitFor(() => {
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-      });
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('keeps the default compact tool wheel layout when the desktop bottom reverse arc would clip at a side edge', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 0, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 140, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: 0,
-        right: 242,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: 0,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('uses the visual viewport when checking compact tool wheel clipping on mobile', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    const originalVisualViewport = window.visualViewport;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-    Object.defineProperty(window, 'visualViewport', {
-      configurable: true,
-      value: {
-        width: 390,
-        height: 180,
-        offsetLeft: 0,
-        offsetTop: 0,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      },
+    const row = container.querySelector<HTMLElement>('.compact-input-tool-row-scroll')!;
+    Object.defineProperties(row, {
+      clientWidth: { configurable: true, value: 180 },
+      scrollWidth: { configurable: true, value: 320 },
     });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: 10,
-        right: 242,
-        bottom: 242,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: 10,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-      Object.defineProperty(window, 'visualViewport', { configurable: true, value: originalVisualViewport });
-    }
+    fireEvent.wheel(row.querySelector('[data-compact-tool-id="import"]')!, { deltaY: 80 });
+    expect(row.scrollLeft).toBe(80);
+    fireEvent.wheel(row.querySelector('[data-compact-tool-id="export"]')!, { deltaY: 200 });
+    expect(row.scrollLeft).toBe(140);
+    row.scrollLeft = 0;
+    const galgame = row.querySelector<HTMLButtonElement>('[data-compact-tool-id="galgame"]')!;
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 180, 46));
+    vi.spyOn(galgame, 'getBoundingClientRect').mockReturnValue(new DOMRect(260, 3, 38, 38));
+    fireEvent.focus(galgame);
+    expect(row.scrollLeft).toBe(118);
+    expect(Array.from(row.querySelectorAll<HTMLButtonElement>('button'), button => button.dataset.compactToolId))
+      .toEqual(['import', 'screenshot', 'translate', 'avatar', 'jukebox', 'export', 'galgame']);
+    expect(Array.from(row.querySelectorAll<HTMLButtonElement>('button')).every(button => !button.disabled)).toBe(true);
   });
 
-  it('keeps the default compact tool wheel layout when viewport-fit would still clip at the top edge', () => {
-    const originalMatchMedia = window.matchMedia;
-    const originalInnerWidth = window.innerWidth;
-    const originalInnerHeight = window.innerHeight;
-    mockMobileMatchMedia();
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
-
-    try {
-      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
-      const fan = container.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 10,
-        top: -90,
-        right: 242,
-        bottom: 142,
-        width: 232,
-        height: 232,
-        x: 10,
-        y: -90,
-        toJSON: () => ({}),
-      });
-
-      const actionButton = container.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      fireEvent.click(actionButton);
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'default');
-    } finally {
-      window.matchMedia = originalMatchMedia;
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
-      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
-    }
-  });
-
-  it('anchors compact avatar tool bubbles to the fan origin instead of the rotating tool item', async () => {
+  it('positions avatar tools outside the clipped row and anchors them to the smiley', async () => {
     vi.useFakeTimers();
     try {
       const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
@@ -6165,9 +5221,13 @@ describe('App', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(240);
       });
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+      const fan = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+      const avatarButton = screen.getByRole('button', { name: 'Avatar tools' });
+      vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 100, y: 300, width: 430, height: 46 }));
+      vi.spyOn(avatarButton, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 260, y: 303, width: 38, height: 38 }));
+      fireEvent.click(avatarButton);
+      expect(fan.style.getPropertyValue('--compact-avatar-tool-anchor-x')).toBe('179px');
 
-      const fan = container.querySelector('.compact-input-tool-fan');
       const avatarToolItem = container.querySelector('.compact-input-tool-item-avatar');
       const popover = container.querySelector('#composer-avatar-tool-quickbar');
       expect(fan).not.toBeNull();
@@ -6441,7 +5501,9 @@ describe('App', () => {
     expect(JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]')).toContain('rps');
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    const cancelTool = screen.getByRole('button', { name: '取消道具' });
+    expect(cancelTool).toHaveAttribute('data-neko-tooltip', '取消道具');
+    fireEvent.click(cancelTool);
     await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       active: false,
       toolId: null,
@@ -6694,7 +5756,7 @@ describe('App', () => {
       // The avatar-tool button first exits the active interaction. Opening it
       // again exposes the equipped-tool manager, matching the actual UI flow.
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+      fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
       await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
         active: false,
         toolId: null,
@@ -6914,7 +5976,7 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: 'Manage tools' })).toBeNull();
   });
 
-  it('keeps compact avatar tool choices open after the pointer leaves the tool toggle', async () => {
+  it('keeps avatar choices open on pointer leave and dismisses only the menu on input click', async () => {
     vi.useFakeTimers();
     try {
       const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
@@ -6946,7 +6008,8 @@ describe('App', () => {
         pointerType: 'mouse',
       });
 
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(container.querySelector('#composer-avatar-tool-quickbar')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -7043,6 +6106,22 @@ describe('App', () => {
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
   });
 
+  it('allows mouse hover effects and clears them when touch takes over', () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const row = container.querySelector('.compact-input-tool-row-scroll')!;
+    const tool = row.querySelector('[data-compact-tool-id="translate"]')!;
+
+    fireEvent.pointerOver(tool, { pointerType: 'mouse' });
+    expect(row).toHaveAttribute('data-compact-mouse-hover');
+
+    fireEvent.pointerDown(tool, { pointerId: 8, pointerType: 'touch', button: 0 });
+    expect(row).not.toHaveAttribute('data-compact-mouse-hover');
+
+    fireEvent.pointerOver(tool, { pointerType: '' });
+    expect(row).toHaveAttribute('data-compact-mouse-hover');
+  });
+
   it('keeps compact input tools interactive when desktop hover open requests repeat', async () => {
     vi.useFakeTimers();
     try {
@@ -7060,7 +6139,7 @@ describe('App', () => {
 
       const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'false');
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'true');
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(230);
@@ -7086,7 +6165,7 @@ describe('App', () => {
     }
   });
 
-  it('closes compact input tools when a click follows hover open', () => {
+  it('pins hover-opened compact input tools when the arrow is clicked and keeps them open when the input is clicked', () => {
     const originalMatchMedia = window.matchMedia;
     mockHoverCapableMatchMedia();
 
@@ -7094,10 +6173,14 @@ describe('App', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
 
       const actionButton = screen.getByRole('button', { name: '更多工具' });
+      const input = screen.getByPlaceholderText('Type a message...');
       const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
       fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
       fireEvent.click(actionButton);
+      fireEvent.pointerDown(input, { pointerType: 'mouse', button: 0 });
 
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      fireEvent.click(actionButton);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
     } finally {
       window.matchMedia = originalMatchMedia;
@@ -7127,6 +6210,7 @@ describe('App', () => {
 
       fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
       fireEvent.click(actionButton);
+      fireEvent.click(actionButton);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
 
       fireEvent.pointerMove(document.body, { clientX: 160, clientY: 160, pointerType: 'mouse' });
@@ -7138,7 +6222,7 @@ describe('App', () => {
     }
   });
 
-  it('closes compact input tools when a tap follows hover open', async () => {
+  it('keeps compact input tools open after a tap on the hover-opened arrow and subsequent pointer leave', async () => {
     vi.useFakeTimers();
     const originalMatchMedia = window.matchMedia;
     mockHoverCapableMatchMedia();
@@ -7149,7 +6233,6 @@ describe('App', () => {
       const actionButton = screen.getByRole('button', { name: '更多工具' });
       const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
       fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      // A quick tap (press + release) toggles the hover-opened fan shut.
       fireEvent.pointerDown(actionButton, { pointerId: 8, button: 0, buttons: 1, pointerType: 'mouse' });
       fireEvent.pointerUp(actionButton, { pointerId: 8, button: 0, pointerType: 'mouse' });
       fireEvent.click(actionButton);
@@ -7159,7 +6242,7 @@ describe('App', () => {
         await vi.advanceTimersByTimeAsync(220);
       });
 
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
     } finally {
       window.matchMedia = originalMatchMedia;
       vi.useRealTimers();
@@ -7179,39 +6262,39 @@ describe('App', () => {
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
   });
 
-  it('keeps compact tool actions disabled until the fan finishes opening', async () => {
-    vi.useFakeTimers();
+  it('keeps tools pinned after a deferred desktop arrow click and an input click', () => {
+    render(<App
+      chatSurfaceMode="compact"
+      compactChatState="input"
+      compactToolFanOpenRequest={{
+        id: 'desktop-click-after-settle',
+        open: true,
+        reason: 'desktop-compact-tool-toggle-click:after-settle',
+      }}
+    />);
+
+    const toggle = screen.getByRole('button', { name: '更多工具' });
+    fireEvent.pointerDown(screen.getByPlaceholderText('Type a message...'), { pointerType: 'mouse', button: 0 });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('enables tool actions immediately on open and disables them when closed', () => {
     const onComposerImportImage = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onComposerImportImage={onComposerImportImage}
-        />,
-      );
+    render(<App chatSurfaceMode="compact" compactChatState="input" onComposerImportImage={onComposerImportImage} />);
 
-      const toggle = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerDown(toggle, { pointerId: 9, button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(toggle, { pointerId: 9, button: 0, pointerType: 'mouse' });
-      fireEvent.click(toggle);
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const importButton = fan.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
+    const toggle = screen.getByRole('button', { name: '更多工具' });
+    const importButton = document.querySelector<HTMLButtonElement>('[data-compact-tool-id="import"]')!;
+    expect(importButton).toBeDisabled();
 
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'false');
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-      expect(onComposerImportImage).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(importButton).not.toBeDisabled();
+    fireEvent.click(importButton);
+    expect(onComposerImportImage).toHaveBeenCalledTimes(1);
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-interactive', 'true');
-      rotateCompactToolToCenter(importButton);
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-      expect(onComposerImportImage).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    fireEvent.click(toggle);
+    expect(importButton).toBeDisabled();
+    fireEvent.click(importButton);
+    expect(onComposerImportImage).toHaveBeenCalledTimes(1);
   });
 
   it('does not open compact input tools from focus alone', () => {
@@ -7324,7 +6407,6 @@ describe('App', () => {
         await vi.advanceTimersByTimeAsync(240);
       });
       const importButton = fan.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-      rotateCompactToolToCenter(importButton);
 
       fireEvent.pointerDown(importButton, { pointerId: 3, clientX: 55, button: 0, buttons: 1, pointerType: 'mouse' });
       fireEvent.pointerUp(importButton, { pointerId: 3, clientX: 55, buttons: 0, pointerType: 'mouse' });
@@ -7332,44 +6414,6 @@ describe('App', () => {
 
       expect(onComposerImportImage).toHaveBeenCalledTimes(1);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps compact tool button clicks after sub-detent pointer jitter', async () => {
-    vi.useFakeTimers();
-    const onGalgameModeToggle = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onGalgameModeToggle={onGalgameModeToggle}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      try {
-        const galgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-        expect(galgameButton).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-        expect(galgameButton).not.toBeDisabled();
-
-        fireEvent.pointerDown(galgameButton, { pointerId: 45, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerMove(galgameButton, { pointerId: 45, ...compactToolWheelPoint(5 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerUp(galgameButton, { pointerId: 45, ...compactToolWheelPoint(5 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-        fireEvent.click(galgameButton, { clientX: 140, clientY: 140 });
-
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-        expect(onGalgameModeToggle).toHaveBeenCalledTimes(1);
-      } finally {
-        fanRectSpy.mockRestore();
-      }
     } finally {
       vi.useRealTimers();
     }
@@ -7406,14 +6450,9 @@ describe('App', () => {
       });
       const exportButton = fan.querySelector('.compact-input-tool-item-export') as HTMLButtonElement;
       const galgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-
-      expect(exportButton).toHaveAttribute('data-compact-tool-wheel-slot', '-2');
-      expect(exportButton).toHaveAttribute('tabindex', '0');
-      expect(exportButton).toHaveAttribute('aria-hidden', 'false');
+      expect(exportButton.tabIndex).toBe(0);
       expect(exportButton).not.toBeDisabled();
-      expect(galgameButton).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-      expect(galgameButton).toHaveAttribute('tabindex', '0');
-      expect(galgameButton).toHaveAttribute('aria-hidden', 'false');
+      expect(galgameButton.tabIndex).toBe(0);
       expect(galgameButton).not.toBeDisabled();
 
       fireEvent.click(galgameButton, { clientX: 140, clientY: 140 });
@@ -7429,214 +6468,7 @@ describe('App', () => {
     }
   });
 
-  it('rotates compact input tools by pointer dragging while keeping all visible buttons active', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const firstCenter = fan.querySelector('[data-compact-tool-wheel-slot="0"]');
-    expect(firstCenter).toHaveClass('compact-input-tool-item-screenshot');
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 1, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 1, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(fan, { pointerId: 1, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-
-      const nextCenter = fan.querySelector('[data-compact-tool-wheel-slot="0"]');
-      expect(nextCenter).toHaveClass('compact-input-tool-item-avatar');
-      expect(fan.querySelectorAll('[tabindex="0"]')).toHaveLength(5);
-      expect(fan.querySelectorAll('[data-compact-tool-wheel-slot="-2"][tabindex="0"]')).toHaveLength(1);
-      expect(fan.querySelectorAll('[data-compact-tool-wheel-slot="2"][tabindex="0"]')).toHaveLength(1);
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('shows continuous compact tool wheel drag offset below the detent threshold and snaps back on release', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-    expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-    expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 41, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 41, ...compactToolWheelPoint(15 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-drag-active', 'true');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'))).toBeCloseTo(15, 1);
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle'))).toBeCloseTo(60, 1);
-
-      fireEvent.pointerUp(fan, { pointerId: 41, ...compactToolWheelPoint(15 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-drag-active', 'false');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('keeps residual compact tool wheel drag offset after crossing one detent', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 42, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 42, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'))).toBeGreaterThan(8);
-      expect(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'))).toBeLessThan(10);
-
-      fireEvent.pointerUp(fan, { pointerId: 42, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('does not carry linear drag remainder into angular compact tool wheel dragging', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 44,
-        clientX: 116,
-        clientY: 116,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(fan, {
-        pointerId: 44,
-        clientX: 116,
-        clientY: 149,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 44,
-        ...compactToolWheelPoint(100 * (Math.PI / 180)),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      const residualDragAngle = Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'));
-      expect(residualDragAngle).toBeGreaterThan(1);
-      expect(residualDragAngle).toBeLessThan(12);
-
-      fireEvent.pointerUp(fan, {
-        pointerId: 44,
-        ...compactToolWheelPoint(100 * (Math.PI / 180)),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('adds detent resistance before compact tool wheel drag breaks through', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 43, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 43, ...compactToolWheelPoint(34 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-      const resistedAngle = Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'));
-      expect(resistedAngle).toBeGreaterThan(25);
-      expect(resistedAngle).toBeLessThan(30);
-
-      fireEvent.pointerMove(fan, { pointerId: 43, ...compactToolWheelPoint(37 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      const residualAngle = Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle'));
-      expect(residualAngle).toBeGreaterThan(5);
-      expect(residualAngle).toBeLessThan(8);
-
-      fireEvent.pointerUp(fan, { pointerId: 43, ...compactToolWheelPoint(37 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('rotates compact input tools when dragging from a tool button without firing that button', () => {
-    const onComposerImportImage = vi.fn();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        onComposerImportImage={onComposerImportImage}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const importButton = fan.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-    expect(importButton).toHaveAttribute('data-compact-tool-wheel-slot', 'hidden-backward');
-
-    try {
-      fireEvent.pointerDown(importButton, { pointerId: 4, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(importButton, { pointerId: 4, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerUp(importButton, { pointerId: 4, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-      fireEvent.click(importButton, { clientX: 140, clientY: 140 });
-
-      expect(onComposerImportImage).not.toHaveBeenCalled();
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('anchors compact avatar quickbar above the compact wheel toggle', async () => {
+  it('opens the avatar quickbar from the smiley and retains the active highlight', async () => {
     vi.useFakeTimers();
     try {
       render(
@@ -7687,83 +6519,6 @@ describe('App', () => {
     }
   });
 
-  it('keeps compact input tools open while an active wheel drag leaves the fan range', async () => {
-    vi.useFakeTimers();
-    let restoreFanRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      restoreFanRect = () => fanRectSpy.mockRestore();
-
-      fireEvent.pointerDown(fan, {
-        pointerId: 18,
-        ...compactToolWheelPoint(45 * (Math.PI / 180)),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerLeave(fan, {
-        pointerId: 18,
-        clientX: 520,
-        clientY: 980,
-        pointerType: 'mouse',
-      });
-      fireEvent.lostPointerCapture(fan, {
-        pointerId: 18,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(window, {
-        pointerId: 18,
-        clientX: 116,
-        clientY: 980,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      fireEvent.blur(window);
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-pointer-outside'));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      fireEvent.pointerUp(window, {
-        pointerId: 18,
-        clientX: 520,
-        clientY: 980,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-      act(() => {
-        window.dispatchEvent(new CustomEvent('neko:desktop-compact-pointer-outside'));
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(700);
-      });
-
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      restoreFanRect();
-      vi.useRealTimers();
-    }
-  });
-
   it('opens compact input tools from the larger toggle hover ring', () => {
     let restoreToggleRect = () => {};
     try {
@@ -7798,204 +6553,6 @@ describe('App', () => {
     } finally {
       restoreToggleRect();
     }
-  });
-
-  it('keeps compact input tools open inside the full circular hover range', async () => {
-    vi.useFakeTimers();
-    let restoreFanRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = screen.getByRole('button', { name: '更多工具' });
-      fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 232,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect);
-      restoreFanRect = () => fanRectSpy.mockRestore();
-
-      fireEvent.pointerLeave(fan, {
-        clientX: 116,
-        clientY: 8,
-        pointerType: 'mouse',
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      fireEvent.pointerLeave(fan, {
-        clientX: 116,
-        clientY: -20,
-        pointerType: 'mouse',
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    } finally {
-      restoreFanRect();
-      vi.useRealTimers();
-    }
-  });
-
-  it('rotates compact input tools with wheel and vertical drag gestures', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.wheel(fan, { deltaY: 80 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-    expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-
-    fireEvent.wheel(fan, { deltaY: -80 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.wheel(fan, { deltaY: 1 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-    fireEvent.wheel(fan, { deltaY: -1 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 7, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(-10 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      fireEvent.pointerUp(fan, { pointerId: 7, ...compactToolWheelPoint(-10 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('keeps compact tool wheel rotation visually consistent in viewport-fit layout', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 100, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      fireEvent.click(actionButton);
-
-      try {
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-        fireEvent.wheel(fan, { deltaY: 80 });
-
-        expect(fan.querySelector('.compact-input-tool-item-screenshot')).toHaveAttribute('data-compact-tool-wheel-slot', '1');
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-galgame');
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('uses visual charge direction in viewport-fit compact tool wheel layout', () => {
-    const desktopLayout = installDesktopCompactLayout({
-      windowBounds: { x: 100, y: 720, width: 430, height: 56 },
-      workArea: { x: 0, y: 0, width: 1000, height: 800 },
-    }, { width: 430, height: 56 });
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      const actionButton = document.body.querySelector('.compact-input-tool-toggle') as HTMLButtonElement;
-      expect(actionButton).not.toBeNull();
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      fireEvent.click(actionButton);
-
-      try {
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-layout', 'viewport-fit');
-        fireEvent.pointerDown(fan, {
-          pointerId: 86,
-          ...compactToolWheelPoint(0),
-          button: 0,
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        for (let index = 1; index <= 28; index += 1) {
-          fireEvent.pointerMove(fan, {
-            pointerId: 86,
-            ...compactToolWheelPoint(index * 0.7),
-            buttons: 1,
-            pointerType: 'mouse',
-          });
-        }
-
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-        expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-        fireEvent.pointerUp(fan, {
-          pointerId: 86,
-          ...compactToolWheelPoint(28 * 0.7),
-          buttons: 0,
-          pointerType: 'mouse',
-        });
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      desktopLayout.restore();
-    }
-  });
-
-  it('keeps viewport-fit hidden compact tool wheel slots on the reversed arc', () => {
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden-backward"\][\s\S]*?\{\s*transform:[^}]*-230deg/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden-forward"\][\s\S]*?\{\s*transform:[^}]*-50deg/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /\[data-compact-tool-wheel-layout="viewport-fit"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="hidden"[\s\S]*?transition: none;/s,
-    );
   });
 
   it('uses the bundled Yozai font for conversation content while controls keep the UI font', () => {
@@ -8172,22 +6729,10 @@ describe('App', () => {
 
   it('keeps compact composer text legible over both light and dark backdrops', () => {
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: #2f526b;[\s\S]*?caret-color: #167fbd;[\s\S]*?0 1px 1px rgba\(255, 255, 255, 0\.94\),[\s\S]*?0 0 4px rgba\(255, 255, 255, 0\.72\);/,
+      /\.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?color: #2f526b;[\s\S]*?caret-color: #009dcb;[\s\S]*?0 1px 1px rgba\(255, 255, 255, 0\.94\),[\s\S]*?0 0 4px rgba\(255, 255, 255, 0\.72\);/,
     );
     expect(compactChatStyles).toMatch(
       /\[data-theme="dark"\] \.compact-chat-surface-frame\[data-compact-chat-state="input"\] \.composer-input\s*\{[\s\S]*?caret-color: #74d7ff;[\s\S]*?text-shadow: 0 1px 2px rgba\(0, 0, 0, 0\.42\);/,
-    );
-  });
-
-  it('uses the same visual slot stacking hierarchy for both compact tool wheel layouts', () => {
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="-2"\],[\s\S]*?data-compact-tool-wheel-slot="2"\]\s*\{\s*z-index:\s*1;/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="-1"\],[\s\S]*?data-compact-tool-wheel-slot="1"\]\s*\{\s*z-index:\s*2;/s,
-    );
-    expect(compactChatStyles).toMatch(
-      /data-compact-input-tool-fan-open="true"\]\s+\.compact-input-tool-item\[data-compact-tool-wheel-slot="0"\]\s*\{\s*z-index:\s*3;/s,
     );
   });
 
@@ -8232,336 +6777,6 @@ describe('App', () => {
     expect(compactChatStyles).toMatch(
       /\.compact-input-tool-fan \.compact-input-tool-tooltip\s*\{[^}]*pointer-events:\s*none\s*!important;/,
     );
-  });
-
-  it('shows compact tool hover from a window mousemove that misses the wheel node', async () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const pointerAtSelectedSlot = compactToolWheelPoint(45 * (Math.PI / 180), 80);
-
-    try {
-      fireEvent.mouseMove(window, {
-        ...pointerAtSelectedSlot,
-        buttons: 0,
-      });
-
-      expect(fan.querySelector('.compact-input-tool-item-screenshot')).toHaveAttribute(
-        'data-compact-tool-pointer-hovered',
-        'true',
-      );
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('clears compact tool hover when a touch lifts on the button it just tapped', async () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    const pointerAtSelectedSlot = compactToolWheelPoint(45 * (Math.PI / 180), 80);
-
-    try {
-      fireEvent.pointerMove(fan, {
-        pointerId: 82,
-        ...pointerAtSelectedSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-      const screenshotButton = fan.querySelector('.compact-input-tool-item-screenshot');
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-
-      fireEvent.pointerLeave(fan, {
-        pointerId: 82,
-        ...pointerAtSelectedSlot,
-        pointerType: 'touch',
-      });
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-
-      const touchMouseMove = new MouseEvent('mousemove', {
-        bubbles: true,
-        cancelable: true,
-        ...pointerAtSelectedSlot,
-      });
-      Object.defineProperty(touchMouseMove, 'sourceCapabilities', {
-        value: { firesTouchEvents: true },
-      });
-      window.dispatchEvent(touchMouseMove);
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('retargets every visible compact tool hover to the visual button under the pointer', async () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    // The default wheel's slot 0 sits at 45deg on the 80px orbit, initially the screenshot tool.
-    const pointerAtEdgeSlot = compactToolWheelPoint(107.35 * (Math.PI / 180), 80);
-    const pointerAtSelectedSlot = compactToolWheelPoint(45 * (Math.PI / 180), 80);
-    const pointerAtPreviousSlot = compactToolWheelPoint(75.82 * (Math.PI / 180), 80);
-
-    try {
-      fireEvent.pointerMove(fan, {
-        pointerId: 81,
-        ...pointerAtEdgeSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      const exportButton = fan.querySelector('.compact-input-tool-item-export');
-      expect(exportButton).toHaveAttribute('data-compact-tool-wheel-slot', '-2');
-      expect(exportButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('107.35deg');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 81,
-        ...pointerAtSelectedSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      const screenshotButton = fan.querySelector('.compact-input-tool-item-screenshot');
-      const avatarButton = fan.querySelector('.compact-input-tool-item-avatar');
-      const galgameButton = fan.querySelector('.compact-input-tool-item-galgame');
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(avatarButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 81,
-        ...pointerAtPreviousSlot,
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      expect(galgameButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('75.82deg');
-
-      fireEvent.wheel(fan, {
-        deltaY: 80,
-        ...pointerAtSelectedSlot,
-      });
-
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'false');
-      expect(screenshotButton).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-      expect(avatarButton).toHaveAttribute('data-compact-tool-pointer-hovered', 'true');
-      expect(avatarButton).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-selection-angle')).toBe('45deg');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('forwards a compact wheel background hit to the visible action at the same geometry', async () => {
-    const onTranslateToggle = vi.fn();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        onTranslateToggle={onTranslateToggle}
-      />,
-    );
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan')!;
-    const hitRegion = fan.querySelector<HTMLDivElement>('.compact-input-tool-fan-hit-region')!;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    // Initial tool index 0 makes translate (index 2) the faded but actionable
-    // slot +2. Dispatch at the fan background to model Chromium returning the
-    // old compositor hit target while painting the button at this position.
-    const pointerAtTranslate = compactToolWheelPoint(-17.35 * (Math.PI / 180), 80);
-
-    try {
-      expect(fan.querySelector('.compact-input-tool-item-translate')).toHaveAttribute(
-        'data-compact-tool-wheel-slot',
-        '2',
-      );
-      fireEvent.pointerMove(hitRegion, {
-        pointerId: 91,
-        buttons: 0,
-        pointerType: 'mouse',
-        ...pointerAtTranslate,
-      });
-      expect(fan.querySelector('.compact-input-tool-item-translate')).toHaveAttribute(
-        'data-compact-tool-pointer-hovered',
-        'true',
-      );
-      fireEvent.pointerDown(hitRegion, {
-        pointerId: 91,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-        ...pointerAtTranslate,
-      });
-      fireEvent.pointerUp(hitRegion, {
-        pointerId: 91,
-        button: 0,
-        buttons: 0,
-        pointerType: 'mouse',
-        ...pointerAtTranslate,
-      });
-      fireEvent.click(hitRegion, {
-        button: 0,
-        ...pointerAtTranslate,
-      });
-      expect(fan.querySelector('.compact-input-tool-item-translate')).toHaveAttribute(
-        'data-compact-tool-pointer-hovered',
-        'true',
-      );
-      expect(onTranslateToggle).toHaveBeenCalledTimes(1);
-
-      // The delegation is geometric, not a blanket fan-background click.
-      fireEvent.click(hitRegion, {
-        button: 0,
-        clientX: 116,
-        clientY: 116,
-      });
-      expect(onTranslateToggle).toHaveBeenCalledTimes(1);
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('routes compact tool wheel background scrolling to the open inline history', () => {
-    const previousHistoryOpen = window.localStorage.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY);
-    const scrollTopByElement = new WeakMap<HTMLElement, number>();
-    const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
-    const clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
-    const scrollTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop');
-    const originalElementsFromPoint = document.elementsFromPoint;
-    let scrollRectSpy: ReturnType<typeof vi.spyOn> | null = null;
-
-    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
-      configurable: true,
-      get() {
-        return this.classList.contains('compact-export-history-scroll') ? 900 : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
-      configurable: true,
-      get() {
-        return this.classList.contains('compact-export-history-scroll') ? 300 : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
-      configurable: true,
-      get() {
-        return scrollTopByElement.get(this) ?? 0;
-      },
-      set(value: number) {
-        scrollTopByElement.set(this, value);
-      },
-    });
-
-    try {
-      window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, 'true');
-      const messages = Array.from({ length: 8 }, (_, index) => parseChatMessage({
-        id: `compact-history-wheel-${index}`,
-        role: index % 2 === 0 ? 'assistant' : 'user',
-        author: index % 2 === 0 ? 'Neko' : 'You',
-        time: '10:00',
-        createdAt: index,
-        blocks: [{ type: 'text', text: `History row ${index}` }],
-        status: 'sent',
-      }));
-
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          messages={messages}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector<HTMLDivElement>('.compact-input-tool-fan')!;
-      const fanHitRegion = fan.querySelector<HTMLElement>('.compact-input-tool-fan-hit-region')!;
-      const scroll = document.body.querySelector<HTMLDivElement>('.compact-export-history-scroll')!;
-
-      scrollRectSpy = vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue({
-        left: 20,
-        top: 20,
-        right: 420,
-        bottom: 320,
-        width: 400,
-        height: 300,
-        x: 20,
-        y: 20,
-        toJSON: () => ({}),
-      } as DOMRect);
-      Object.defineProperty(document, 'elementsFromPoint', {
-        configurable: true,
-        value: () => [fanHitRegion, fan, scroll],
-      });
-
-      scroll.scrollTop = 120;
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      act(() => {
-        fireEvent.wheel(fanHitRegion, { deltaY: 80, clientX: 160, clientY: 160 });
-      });
-
-      expect(scroll.scrollTop).toBe(200);
-      expect(scroll).toHaveAttribute('data-compact-scrollbar-visible', 'true');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      scroll.scrollTop = 0;
-      act(() => {
-        fireEvent.wheel(fanHitRegion, { deltaY: -80, clientX: 160, clientY: 160 });
-      });
-
-      expect(scroll.scrollTop).toBe(0);
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-galgame');
-    } finally {
-      if (previousHistoryOpen === null) {
-        window.localStorage.removeItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY);
-      } else {
-        window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, previousHistoryOpen);
-      }
-      if (scrollHeightDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDescriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
-      }
-      if (clientHeightDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDescriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
-      }
-      if (scrollTopDescriptor) {
-        Object.defineProperty(HTMLElement.prototype, 'scrollTop', scrollTopDescriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, 'scrollTop');
-      }
-      Object.defineProperty(document, 'elementsFromPoint', {
-        configurable: true,
-        value: originalElementsFromPoint || (() => []),
-      });
-      scrollRectSpy?.mockRestore();
-    }
   });
 
   it('keeps compact tool wheel detent audio silent for an empty URL and plays every detent when configured', () => {
@@ -8616,105 +6831,6 @@ describe('App', () => {
         );
       }).not.toThrow();
     });
-  });
-
-  it('preloads compact tool wheel sounds when the chat UI mounts before the wheel opens', async () => {
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-    });
-    expect(preloadSfx).toHaveBeenCalledTimes(1);
-    expect(preloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-    expect(playSfx).not.toHaveBeenCalled();
-    const fan = document.body.querySelector<HTMLElement>('.compact-input-tool-fan');
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-  });
-
-  it('retries compact tool wheel preload if the game audio system appears after chat UI mount', async () => {
-    vi.useFakeTimers();
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-      expect(GameAudioSystem).not.toHaveBeenCalled();
-
-      (window as Window & {
-        NekoGameSystem?: {
-          GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-        };
-      }).NekoGameSystem = { GameAudioSystem };
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(130);
-      });
-
-      expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-      expect(preloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-      expect(playSfx).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('retries compact tool wheel preload when the first preload attempt fails', async () => {
-    vi.useFakeTimers();
-    const firstPreloadSfx = vi.fn(() => {
-      throw new Error('preload failed');
-    });
-    const secondPreloadSfx = vi.fn();
-    const playSfx = vi.fn();
-    const GameAudioSystem = vi.fn()
-      .mockImplementationOnce(function () { return { playSfx, preloadSfx: firstPreloadSfx }; })
-      .mockImplementationOnce(function () { return { playSfx, preloadSfx: secondPreloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof secondPreloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      expect(GameAudioSystem).toHaveBeenCalledTimes(1);
-      expect(firstPreloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(130);
-      });
-
-      expect(GameAudioSystem).toHaveBeenCalledTimes(2);
-      expect(secondPreloadSfx).toHaveBeenCalledWith(COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS);
-      expect(playSfx).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('uses the configured compact tool wheel prompt sound', () => {
@@ -8780,91 +6896,6 @@ describe('App', () => {
     expect(getCompactToolWheelReboundVisualIntensity(-0.9)).toBe(0.85);
   });
 
-  it('rotates compact input tools from a guide request', async () => {
-    const { rerender } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-      />,
-    );
-
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-        compactToolWheelRotateRequest={{
-          id: 'compact-tool-wheel-rotate-guide',
-          direction: 1,
-          stepCount: 1,
-          reason: 'avatar-floating-guide-galgame-drag',
-          forceFast: true,
-        }}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '-2');
-    });
-  });
-
-  it('sets compact input tool wheel index from a guide request', async () => {
-    const { rerender } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-        compactToolWheelIndexRequest={{
-          id: 'compact-tool-wheel-index-non-default',
-          index: 6,
-          reason: 'test-non-default',
-        }}
-      />,
-    );
-
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    await waitFor(() => {
-      expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-    });
-
-    rerender(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        compactToolFanOpenRequest={{
-          id: 'compact-tool-fan-open-guide',
-          open: true,
-          reason: 'avatar-floating-guide-open-tool-fan',
-        }}
-        compactToolWheelIndexRequest={{
-          id: 'compact-tool-wheel-index-day3-entry',
-          index: 0,
-          reason: 'avatar-floating-guide-day3-entry-reset',
-        }}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(fan.querySelector('.compact-input-tool-item-galgame')).toHaveAttribute('data-compact-tool-wheel-slot', '-1');
-    });
-  });
-
   it('toggles compact history from a guide request', async () => {
     const { rerender } = render(
       <App
@@ -8905,383 +6936,6 @@ describe('App', () => {
   // 折中语义（取舍脉络见 App.tsx openCompactInputToolFan 注释）：
   // 轮盘转角在「会话内」（组件存活期间）延续上次滚到的位置，关闭再展开不弹回默认；
   // 但「不」持久化到 localStorage —— 页面刷新/组件重挂后随 useState 初值复位到环位 0。
-  it('keeps the compact input tool wheel position within a session but resets after remount', () => {
-    const { unmount } = render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    const actionButton = screen.getByRole('button', { name: '更多工具' });
-    fireEvent.click(actionButton);
-    let fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.wheel(fan, { deltaY: 80 });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-    // 转角不再写入 localStorage —— 该 key 始终为空。
-    expect(window.localStorage.getItem(COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY)).toBeNull();
-
-    // 会话内关闭再展开：保持上次转出来的位置（avatar 仍在正中槽位 0）。
-    fireEvent.click(actionButton);
-    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-    fireEvent.click(actionButton);
-    fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-    // 卸载再重挂（模拟页面刷新）：转角复位回默认环位 0（screenshot 居中）。
-    unmount();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-    // 重挂后依然不产生持久化写入。
-    expect(window.localStorage.getItem(COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY)).toBeNull();
-  });
-
-  it('stops compact input tool wheel motion on pointer release', async () => {
-    vi.useFakeTimers();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-      try {
-        fireEvent.pointerDown(fan, {
-          pointerId: 21,
-          ...compactToolWheelPoint(0),
-          button: 0,
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(16);
-        });
-        fireEvent.pointerMove(fan, {
-          pointerId: 21,
-          ...compactToolWheelPoint(40 * (Math.PI / 180)),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-        fireEvent.pointerUp(fan, {
-          pointerId: 21,
-          ...compactToolWheelPoint(40 * (Math.PI / 180)),
-          buttons: 0,
-          pointerType: 'mouse',
-        });
-
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(900);
-        });
-        expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('charges compact input tool wheel after sustained one-way drag and releases visually without changing the final center', async () => {
-    vi.useFakeTimers();
-    const playSfx = vi.fn();
-    const preloadSfx = vi.fn();
-    const GameAudioSystem = vi.fn().mockImplementation(function () { return { playSfx, preloadSfx }; });
-    (window as Window & {
-      NekoGameSystem?: {
-        GameAudioSystem: new () => { playSfx: typeof playSfx; preloadSfx: typeof preloadSfx };
-      };
-    }).NekoGameSystem = { GameAudioSystem };
-    const pointOnWheel = (angle: number) => ({
-      clientX: 116 + Math.cos(angle) * 92,
-      clientY: 116 + Math.sin(angle) * 92,
-    });
-    let restoreFanRect = () => {};
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        top: 0,
-        right: 232,
-        bottom: 232,
-        width: 232,
-        height: 232,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect);
-      restoreFanRect = () => fanRectSpy.mockRestore();
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-      const start = pointOnWheel(0);
-      fireEvent.pointerDown(fan, {
-        pointerId: 22,
-        ...start,
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      for (let index = 1; index <= 12; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 22,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-      }
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-
-      for (let index = 13; index <= 24; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 22,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-      const beforeReleaseCenter = fan.querySelector('[data-compact-tool-wheel-slot="0"]')?.className;
-      expect(beforeReleaseCenter).toBeTruthy();
-      const playSfxCallsBeforeRelease = playSfx.mock.calls.length;
-      fireEvent.pointerUp(fan, {
-        pointerId: 22,
-        ...pointOnWheel(24 * 0.7),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'true');
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1);
-      });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')?.className).not.toBe(beforeReleaseCenter);
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-offset', '6');
-
-      for (let timerRun = 0; timerRun < 64 && fan.getAttribute('data-compact-tool-wheel-charge-release-active') === 'true'; timerRun += 1) {
-        await act(async () => {
-          await vi.advanceTimersToNextTimerAsync();
-        });
-      }
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'false');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-offset', '0');
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')?.className).toBe(beforeReleaseCenter);
-      expect(Math.abs(Number.parseFloat(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')))).toBeGreaterThan(4);
-      const releasePlaySfxCalls = playSfx.mock.calls.slice(playSfxCallsBeforeRelease);
-      expect(releasePlaySfxCalls.length).toBeGreaterThan(0);
-      expect(releasePlaySfxCalls.every(([request]) => (
-        typeof request === 'object'
-        && request !== null
-        && 'src' in request
-        && request.src === COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS[0]
-      ))).toBe(true);
-      const playSfxCallsAfterRelease = playSfx.mock.calls.length;
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(120);
-      });
-      expect(playSfx).toHaveBeenCalledTimes(playSfxCallsAfterRelease);
-      expect(fan.style.getPropertyValue('--compact-tool-wheel-drag-angle')).toBe('0deg');
-    } finally {
-      restoreFanRect();
-      vi.useRealTimers();
-    }
-  });
-
-  it('reduces compact input tool wheel charge on opposite drag before switching direction', async () => {
-    vi.useFakeTimers();
-    const pointOnWheel = (angle: number) => ({
-      clientX: 116 + Math.cos(angle) * 92,
-      clientY: 116 + Math.sin(angle) * 92,
-    });
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const charge = fan.querySelector('.compact-input-tool-wheel-charge') as HTMLDivElement;
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 232,
-      bottom: 232,
-      width: 232,
-      height: 232,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 23,
-        ...pointOnWheel(0),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      for (let index = 1; index <= 28; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 23,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-      }
-      const chargedFirstAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-first-angle'));
-      const chargedSecondAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-second-angle'));
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-
-      fireEvent.pointerMove(fan, {
-        pointerId: 23,
-        ...pointOnWheel(24 * 0.7),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      const reducedFirstAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-first-angle'));
-      const reducedSecondAngle = Number.parseFloat(charge.style.getPropertyValue('--compact-tool-wheel-charge-second-angle'));
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-direction', 'forward');
-      expect(reducedFirstAngle + reducedSecondAngle).toBeLessThan(chargedFirstAngle + chargedSecondAngle);
-      fireEvent.pointerUp(fan, {
-        pointerId: 23,
-        ...pointOnWheel(24 * 0.7),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2500);
-      });
-    } finally {
-      fanRectSpy.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it('rattles in two levels before auto releasing at max charge', async () => {
-    vi.useFakeTimers();
-    const pointOnWheel = (angle: number) => ({
-      clientX: 116 + Math.cos(angle) * 92,
-      clientY: 116 + Math.sin(angle) * 92,
-    });
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 232,
-      bottom: 232,
-      width: 232,
-      height: 232,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 24,
-        ...pointOnWheel(0),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      let index = 1;
-      for (; index <= 80; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 24,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        if (fan.getAttribute('data-compact-tool-wheel-charge-rattle') === 'weak') {
-          break;
-        }
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-rattle', 'weak');
-
-      for (index += 1; index <= 100; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 24,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        if (fan.getAttribute('data-compact-tool-wheel-charge-rattle') === 'strong') {
-          break;
-        }
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-rattle', 'strong');
-
-      for (index += 1; index <= 120; index += 1) {
-        fireEvent.pointerMove(fan, {
-          pointerId: 24,
-          ...pointOnWheel(index * 0.7),
-          buttons: 1,
-          pointerType: 'mouse',
-        });
-        if (fan.getAttribute('data-compact-tool-wheel-charge-release-active') === 'true') {
-          break;
-        }
-      }
-
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-active', 'false');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'true');
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-rattle', 'none');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(9000);
-      });
-      expect(fan).toHaveAttribute('data-compact-tool-wheel-charge-release-active', 'false');
-    } finally {
-      fanRectSpy.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
   it('exposes a yarn-ball minimize entry in compact input and capsule states', () => {
     const onCompactMinimizeRequest = vi.fn();
     const { container, rerender } = render(
@@ -9731,7 +7385,7 @@ describe('App', () => {
     }
   });
 
-  it('dispatches a drag-grab from the open wheel origin and collapses the wheel', () => {
+  it('drags the compact surface from the toggle and closes its tool row', () => {
     render(
       <App
         chatSurfaceMode="compact"
@@ -9742,165 +7396,52 @@ describe('App', () => {
     fireEvent.click(toggle);
     const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0, top: 0, right: 232, bottom: 232, width: 232, height: 232, x: 0, y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
     const grabs: Array<Record<string, number>> = [];
     const onGrab = (event: Event) => grabs.push((event as CustomEvent).detail);
     window.addEventListener('neko:compact-surface-drag-grab', onGrab);
     try {
-      // 在轮盘中心（origin）按下并拖动 → 移动文本框而非旋转轮盘。
-      fireEvent.pointerDown(fan, {
+      fireEvent.pointerDown(toggle, {
         pointerId: 9, clientX: 10, clientY: 10, screenX: 210, screenY: 210,
         button: 0, buttons: 1, pointerType: 'mouse',
       });
-      fireEvent.pointerMove(fan, {
+      fireEvent.pointerMove(toggle, {
         pointerId: 9, clientX: 32, clientY: 16, buttons: 1, pointerType: 'mouse',
       });
       expect(grabs).toHaveLength(1);
       expect(grabs[0]).toMatchObject({ clientX: 10, clientY: 10, screenX: 210, screenY: 210 });
-      // 拖动是移动手势 → 轮盘收起。
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
     } finally {
       window.removeEventListener('neko:compact-surface-drag-grab', onGrab);
-      fanRectSpy.mockRestore();
     }
   });
 
-  it('keeps angular wheel drag direction while crossing behind the center', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue({
-      left: 0,
-      top: 0,
-      right: 232,
-      bottom: 232,
-      width: 232,
-      height: 232,
-      x: 0,
-      y: 0,
-      toJSON: () => ({}),
-    } as DOMRect);
-
-    try {
-      fireEvent.pointerDown(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(140 * (Math.PI / 180)),
-        button: 0,
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(180 * (Math.PI / 180)),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerMove(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(220 * (Math.PI / 180)),
-        buttons: 1,
-        pointerType: 'mouse',
-      });
-      fireEvent.pointerUp(fan, {
-        pointerId: 19,
-        ...compactToolWheelPoint(220 * (Math.PI / 180)),
-        buttons: 0,
-        pointerType: 'mouse',
-      });
-
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-translate');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('only rotates compact input tools during an active pointer drag', () => {
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    const fanRectSpy = mockCompactToolFanRect(fan);
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    fireEvent.pointerMove(fan, { pointerId: 7, clientX: 40, buttons: 0, pointerType: 'mouse' });
-    expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-screenshot');
-
-    try {
-      fireEvent.pointerDown(fan, { pointerId: 7, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-
-      fireEvent.pointerUp(fan, { pointerId: 7, ...compactToolWheelPoint(40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-      fireEvent.pointerMove(fan, { pointerId: 7, ...compactToolWheelPoint(90 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-      expect(fan.querySelector('[data-compact-tool-wheel-slot="0"]')).toHaveClass('compact-input-tool-item-avatar');
-    } finally {
-      fanRectSpy.mockRestore();
-    }
-  });
-
-  it('keeps compact toggle tools open and shows their active state after toggling', async () => {
-    vi.useFakeTimers();
+  it('keeps the tool row open and shows the active state for translation and Galgame', () => {
     function Harness() {
       const [galgameEnabled, setGalgameEnabled] = useState(false);
+      const [translateEnabled, setTranslateEnabled] = useState(false);
       return (
         <App
           chatSurfaceMode="compact"
           compactChatState="input"
           galgameModeEnabled={galgameEnabled}
           onGalgameModeToggle={() => setGalgameEnabled(enabled => !enabled)}
+          translateEnabled={translateEnabled}
+          onTranslateToggle={() => setTranslateEnabled(enabled => !enabled)}
         />
       );
     }
 
-    try {
-      render(<Harness />);
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      const fanRectSpy = mockCompactToolFanRect(fan);
-      try {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(240);
-        });
-        // 新工具顺序里 galgame 是环位 6（默认 slot -1）。反向拖一步（wheelIndex 0→6）
-        // 把它转到正中 slot 0，再点击验证 toggle 后 fan 保持展开。
-        fireEvent.pointerDown(fan, { pointerId: 1, ...compactToolWheelPoint(0), button: 0, buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerMove(fan, { pointerId: 1, ...compactToolWheelPoint(-40 * (Math.PI / 180)), buttons: 1, pointerType: 'mouse' });
-        fireEvent.pointerUp(fan, { pointerId: 1, ...compactToolWheelPoint(-40 * (Math.PI / 180)), buttons: 0, pointerType: 'mouse' });
-
-        const galgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-        expect(galgameButton).toHaveAttribute('data-compact-tool-wheel-slot', '0');
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(0);
-        });
-        await act(async () => {
-          fireEvent.click(galgameButton, { clientX: 140, clientY: 140 });
-        });
-        const activeGalgameButton = fan.querySelector('.compact-input-tool-item-galgame') as HTMLButtonElement;
-
-        expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-        expect(activeGalgameButton).toHaveClass('is-active');
-        expect(activeGalgameButton).toHaveAttribute('data-compact-tool-active', 'true');
-        expect(activeGalgameButton).toHaveAttribute('aria-pressed', 'true');
-      } finally {
-        fanRectSpy.mockRestore();
-      }
-    } finally {
-      vi.useRealTimers();
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    const row = document.querySelector('.compact-input-tool-fan')!;
+    for (const toolId of ['translate', 'galgame']) {
+      const button = row.querySelector('[data-compact-tool-id="' + toolId + '"]')!;
+      expect(button).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(button);
+      expect(button).toHaveAttribute('aria-pressed', 'true');
+      expect(button).toHaveAttribute('data-compact-tool-active', 'true');
+      expect(button).toHaveClass('is-active');
+      expect(row).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
     }
   });
 
@@ -9975,7 +7516,7 @@ describe('App', () => {
     }
   });
 
-  it('uses hover for enter and leave while click only toggles compact input tools', async () => {
+  it('previews compact tools on hover and toggles pinned tools on click', async () => {
     vi.useFakeTimers();
     const originalMatchMedia = window.matchMedia;
     mockHoverCapableMatchMedia();
@@ -9990,19 +7531,13 @@ describe('App', () => {
 
       fireEvent.focus(actionButton);
       fireEvent.pointerLeave(actionButton, { clientX: 96, clientY: 96, pointerType: 'mouse' });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
-      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(180);
-      });
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
 
       fireEvent.pointerEnter(actionButton, { pointerType: 'mouse' });
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
 
+      fireEvent.click(actionButton);
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
       fireEvent.click(actionButton);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
 
@@ -10054,78 +7589,247 @@ describe('App', () => {
     }
   });
 
-  it('closes compact input tools without firing a tool when the desktop fan layer covers the toggle origin', async () => {
-    vi.useFakeTimers();
-    const onCompactChatStateChange = vi.fn();
-    const onJukeboxClick = vi.fn();
-    try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onCompactChatStateChange={onCompactChatStateChange}
-          onJukeboxClick={onJukeboxClick}
-        />,
-      );
+  function renderCompactToolHoverLayout(width: number, onCompactChatStateChange?: (state: string) => void) {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input"
+      onCompactChatStateChange={onCompactChatStateChange} />);
+    const arrow = screen.getByRole('button', { name: '更多工具' });
+    const shell = container.querySelector<HTMLElement>('.compact-chat-surface-shell')!;
+    const frame = container.querySelector<HTMLElement>('.compact-chat-surface-frame')!;
+    const scrollport = container.querySelector<HTMLElement>('.compact-input-tool-row-scroll')!;
+    const toolRow = scrollport.querySelector<HTMLElement>('.compact-input-tool-row-list')!;
+    const fan = container.querySelector<HTMLElement>('.compact-input-tool-fan')!;
+    const tools = Array.from(scrollport.querySelectorAll<HTMLButtonElement>('button[data-compact-tool-id]'));
+    const frameRect = new DOMRect(20, 100, width, 54);
+    const arrowRect = new DOMRect(frameRect.right - 52, 106, 42, 42);
+    const scrollportRect = new DOMRect(frameRect.left, frameRect.bottom + 5, width, 43);
+    const buttonRowWidth = 308;
+    const buttonRowLeft = frameRect.left + Math.max(8, (width - buttonRowWidth) / 2);
+    const buttonTop = frameRect.bottom + 8;
 
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(240);
-      });
-      const jukeboxButton = fan.querySelector('.compact-input-tool-item-jukebox') as HTMLButtonElement;
-      fireEvent.pointerDown(jukeboxButton, {
-        pointerId: 12,
-        clientX: 16,
-        clientY: 16,
-        button: 0,
-        buttons: 1,
+    for (const element of [shell, frame]) {
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(frameRect);
+    }
+    vi.spyOn(arrow, 'getBoundingClientRect').mockReturnValue(arrowRect);
+    vi.spyOn(scrollport, 'getBoundingClientRect').mockReturnValue(scrollportRect);
+    vi.spyOn(toolRow, 'getBoundingClientRect').mockImplementation(() => new DOMRect(
+      buttonRowLeft - scrollport.scrollLeft, buttonTop, buttonRowWidth, 38,
+    ));
+    vi.spyOn(fan, 'getBoundingClientRect').mockReturnValue(scrollportRect);
+    Object.defineProperties(scrollport, {
+      clientWidth: { configurable: true, value: width },
+      clientHeight: { configurable: true, value: scrollportRect.height },
+      scrollWidth: { configurable: true, value: Math.max(width, buttonRowWidth + 16) },
+    });
+
+    const buttonRects = tools.map((button, index) => {
+      const getRect = () => new DOMRect(buttonRowLeft + index * 45 - scrollport.scrollLeft, buttonTop, 38, 38);
+      vi.spyOn(button, 'getBoundingClientRect').mockImplementation(getRect);
+      return getRect;
+    });
+
+    const arrowCenterX = arrowRect.left + arrowRect.width / 2;
+    const movePointer = (clientX: number, clientY: number, target: Element = document.body) => {
+      fireEvent.pointerMove(target, { clientX, clientY, pointerType: 'mouse' });
+    };
+    const enterArrow = () => {
+      fireEvent.pointerEnter(arrow, {
+        clientX: arrowCenterX,
+        clientY: arrowRect.top + arrowRect.height / 2,
         pointerType: 'mouse',
       });
-      fireEvent.click(jukeboxButton, { clientX: 16, clientY: 16 });
+    };
 
+    return { arrow, arrowRect, arrowCenterX, frame, frameRect, fan, scrollport, scrollportRect, buttonRects, movePointer, enterArrow };
+  }
+
+  it('retains hover anywhere across the wide strip beneath the input and closes below it', () => {
+    const { arrow, arrowRect, arrowCenterX, fan, buttonRects, movePointer, enterArrow } = renderCompactToolHoverLayout(651);
+    const first = buttonRects[0]();
+    const last = buttonRects[6]();
+    const rowCenterY = last.top + last.height / 2;
+
+    movePointer(last.left + last.width / 2, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    enterArrow();
+    fireEvent.pointerLeave(arrow, { clientX: arrowCenterX, clientY: arrowRect.bottom + 10, pointerType: 'mouse', relatedTarget: document.body });
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(arrowCenterX - 84, arrowRect.bottom + 22);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(arrowCenterX, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(last.left + last.width / 2, rowCenterY);
+    movePointer(first.right + 3, rowCenterY);
+    movePointer(first.left + first.width / 2, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    fireEvent.pointerOut(fan, { clientX: arrowCenterX, clientY: last.bottom + 13, pointerType: 'mouse' });
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+  });
+
+  it('keeps hover within the default input width and the bottom of the tool strip', () => {
+    const { frame, frameRect, fan, buttonRects, movePointer, enterArrow } = renderCompactToolHoverLayout(430);
+    const first = buttonRects[0]();
+    const last = buttonRects[6]();
+    const rowCenterY = first.top + first.height / 2;
+    const rowCenterX = (first.left + last.right) / 2;
+
+    enterArrow();
+    movePointer(frameRect.left + 2, frameRect.top + frameRect.height / 2, frame);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(frameRect.left + 1, frameRect.top + 1);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+
+    enterArrow();
+    movePointer(rowCenterX, frameRect.bottom);
+    movePointer(frameRect.left, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(frameRect.left - 1, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+
+    enterArrow();
+    movePointer(frameRect.right, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(frameRect.right + 1, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+
+    enterArrow();
+    movePointer(rowCenterX, first.bottom + 12);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(rowCenterX, first.bottom + 13);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+  });
+
+  it('keeps the narrow hover strip bounded to the input at either scroll end', () => {
+    const { arrowCenterX, fan, scrollport, scrollportRect, buttonRects, movePointer, enterArrow } = renderCompactToolHoverLayout(180);
+    const avatar = buttonRects[3]();
+    const rowCenterY = avatar.top + avatar.height / 2;
+
+    enterArrow();
+    movePointer(arrowCenterX, rowCenterY);
+    movePointer(scrollportRect.right, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(scrollportRect.right + 1, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+
+    enterArrow();
+    scrollport.scrollLeft = scrollport.scrollWidth - scrollport.clientWidth;
+    fireEvent.scroll(scrollport);
+    const galgame = buttonRects[6]();
+    movePointer(galgame.left + galgame.width / 2, rowCenterY);
+    movePointer(scrollportRect.left, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+    movePointer(scrollportRect.left - 1, rowCenterY);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+  });
+
+  it.each(['browser pointer events', 'desktop pointer samples'])('retains focus in transient compact tools with %s', pointerSource => {
+    const { arrow, arrowCenterX, fan, buttonRects, movePointer, enterArrow } = renderCompactToolHoverLayout(651);
+    const [, second] = buttonRects;
+    const sample = (clientX: number, clientY: number) => {
+      if (pointerSource === 'desktop pointer samples') {
+        fireEvent(window, new CustomEvent('neko:desktop-compact-hover-pointer', { detail: { clientX, clientY } }));
+      } else {
+        movePointer(clientX, clientY);
+      }
+    };
+
+    enterArrow();
+    const firstTool = fan.querySelector<HTMLButtonElement>('[data-compact-tool-id="import"]')!;
+    const secondTool = fan.querySelector<HTMLButtonElement>('[data-compact-tool-id="screenshot"]')!;
+    act(() => firstTool.focus());
+    sample(arrowCenterX, second().bottom + 13);
+    expect(firstTool).toHaveFocus();
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    act(() => secondTool.focus());
+    expect(secondTool).toHaveFocus();
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    sample(arrowCenterX, second().top + second().height / 2);
+    act(() => arrow.focus());
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    act(() => firstTool.focus());
+    sample(arrowCenterX, second().bottom + 13);
+    act(() => arrow.focus());
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+  });
+
+  it('uses native pointer samples to close transient compact tools across transparent areas without affecting pinned tools', () => {
+    document.body.classList.add('electron-chat-window', 'neko-electron-runtime', 'subtitle-web-host');
+    try {
+      const { arrow, arrowRect, arrowCenterX, frameRect, fan, buttonRects, enterArrow } = renderCompactToolHoverLayout(651);
+      const last = buttonRects[6]();
+      const nextToLast = buttonRects[5]();
+      const gapX = (nextToLast.right + last.left) / 2;
+      const buttonY = last.top + last.height / 2;
+      const samplePointer = (clientX: number, clientY: number) => {
+        fireEvent(window, new CustomEvent('neko:desktop-compact-hover-pointer', { detail: { clientX, clientY } }));
+      };
+
+      samplePointer(arrowCenterX, arrowRect.top + arrowRect.height / 2);
       expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-      expect(onJukeboxClick).not.toHaveBeenCalled();
-      expect(document.body.querySelector('[data-compact-geometry-part="inputBody"]')).not.toBeNull();
-      expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+
+      enterArrow();
+      samplePointer(gapX, (frameRect.bottom + last.top) / 2);
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      samplePointer(gapX, buttonY);
+      samplePointer(Number.NaN, buttonY);
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      samplePointer(arrowCenterX, last.bottom + 13);
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+
+      fireEvent.click(arrow);
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      samplePointer(arrowCenterX, last.bottom + 13);
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
     } finally {
-      vi.useRealTimers();
+      document.body.classList.remove('electron-chat-window', 'neko-electron-runtime', 'subtitle-web-host');
     }
   });
 
-  it('delays tool fan close then returns empty compact input to subtitle state when desktop pointer leaves native hit regions', async () => {
-    vi.useFakeTimers();
+  it('returns empty compact input to subtitle state after a desktop outside event when the tools are closed', () => {
     const onCompactChatStateChange = vi.fn();
+    render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        onCompactChatStateChange={onCompactChatStateChange}
+      />,
+    );
+
+    fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+
+    expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
+  });
+
+  it('folds empty compact input when a desktop sample takes hover-open tools outside the window', () => {
+    const onCompactChatStateChange = vi.fn();
+    const { fan, arrowCenterX, buttonRects, enterArrow } = renderCompactToolHoverLayout(651, onCompactChatStateChange);
+    const sample = (clientY: number) => fireEvent(window, new CustomEvent('neko:desktop-compact-hover-pointer', {
+      detail: { clientX: arrowCenterX, clientY },
+    }));
+
+    enterArrow();
+    sample(buttonRects[0]().bottom + 20);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+
+    const guide = document.createElement('div');
+    guide.className = 'click-guide-layer click-guide-native';
+    document.body.appendChild(guide);
     try {
-      render(
-        <App
-          chatSurfaceMode="compact"
-          compactChatState="input"
-          onCompactChatStateChange={onCompactChatStateChange}
-        />,
-      );
-
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      enterArrow();
+      sample(window.innerHeight + 1);
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
       expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(320);
-      });
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(380);
-      });
-
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-      expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
     } finally {
-      vi.useRealTimers();
+      guide.remove();
     }
+    sample(window.innerHeight + 1);
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+    expect(onCompactChatStateChange).toHaveBeenCalledExactlyOnceWith('default');
   });
 
   it('keeps compact input open with draft text when desktop compact pointer leaves native hit regions', () => {
@@ -10258,9 +7962,110 @@ describe('App', () => {
     }
   });
 
-  it.each([false, true])('preserves native guide input and tools across desktop outside events (wheel open: %s)', async (wheelOpen) => {
+  it('hides the desktop input focus edge on window blur while preserving a focused draft', () => {
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      const shell = container.querySelector('.compact-chat-surface-shell');
+      input.focus();
+      fireEvent.change(input, { target: { value: '草稿' } });
+      expect(shell).toHaveAttribute('data-compact-window-focused');
+
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      expect(shell).not.toHaveAttribute('data-compact-window-focused');
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue('草稿');
+
+      hasFocus.mockReturnValue(true);
+      fireEvent(window, new Event('focus'));
+      expect(shell).toHaveAttribute('data-compact-window-focused');
+    } finally {
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
+    }
+  });
+
+  it.each(['click', 'hover'])('closes %s-opened desktop compact tools only after focus leaves the window', (intent) => {
     vi.useFakeTimers();
     const onCompactChatStateChange = vi.fn();
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const { arrow, fan, enterArrow } = renderCompactToolHoverLayout(651, onCompactChatStateChange);
+      if (intent === 'click') fireEvent.click(arrow);
+      else enterArrow();
+
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      hasFocus.mockReturnValue(true);
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
+
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(onCompactChatStateChange).toHaveBeenCalledExactlyOnceWith('default');
+    } finally {
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes desktop tools pinned from the subtitle capsule when focus leaves the app', () => {
+    vi.useFakeTimers();
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const guide = document.createElement('div');
+    guide.className = 'click-guide-layer click-guide-native';
+    const onCompactChatStateChange = vi.fn();
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="default"
+        onCompactChatStateChange={onCompactChatStateChange} />);
+      const fan = container.querySelector('.compact-input-tool-fan');
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(onCompactChatStateChange).not.toHaveBeenCalled();
+
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      fireEvent(window, new Event('blur'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+      document.body.appendChild(guide);
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+      guide.remove();
+      fireEvent(window, new Event('blur'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(onCompactChatStateChange).not.toHaveBeenCalled();
+    } finally {
+      guide.remove();
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('preserves native guide input and tools across desktop outside events (tools open: %s)', async (toolsOpen) => {
+    vi.useFakeTimers();
+    const onCompactChatStateChange = vi.fn();
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const layer = document.createElement('div');
     layer.className = 'click-guide-layer click-guide-native';
     layer.style.visibility = 'hidden';
@@ -10270,14 +8075,15 @@ describe('App', () => {
         onCompactChatStateChange={onCompactChatStateChange} />);
       const input = screen.getByPlaceholderText('Type a message...');
       input.focus();
-      if (wheelOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      if (toolsOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
       onCompactChatStateChange.mockClear();
       fireEvent.blur(input);
+      hasFocus.mockReturnValue(false);
       fireEvent(window, new Event('blur'));
       fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
-      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', String(wheelOpen));
+      expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', String(toolsOpen));
       layer.remove();
       fireEvent(window, new Event('blur'));
       fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
@@ -10286,6 +8092,8 @@ describe('App', () => {
       expect(document.body.querySelector('.compact-input-tool-fan')).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
     } finally {
       layer.remove();
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
       vi.useRealTimers();
     }
   });
@@ -10691,7 +8499,6 @@ describe('App', () => {
 
     await openCompactInputTools();
     const importButton = document.body.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-    rotateCompactToolToCenter(importButton);
     fireEvent.click(importButton);
     expect(onComposerImportImage).toHaveBeenCalledTimes(1);
   });
@@ -10721,13 +8528,11 @@ describe('App', () => {
     await openCompactInputTools();
 
     const importButton = document.body.querySelector('.compact-input-tool-item-import') as HTMLButtonElement;
-    rotateCompactToolToCenter(importButton);
     fireEvent.click(importButton);
     expect(onComposerImportImage).toHaveBeenCalledTimes(1);
 
     await openCompactInputTools();
     const screenshotButton = document.body.querySelector('.compact-input-tool-item-screenshot') as HTMLButtonElement;
-    rotateCompactToolToCenter(screenshotButton);
     fireEvent.click(screenshotButton);
     expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
   });
@@ -11105,7 +8910,7 @@ describe('App', () => {
     expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
 
     expect(queryAvatarToolVisualOverlay()).toBeNull();
     expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
@@ -11124,7 +8929,7 @@ describe('App', () => {
     expect(queryAvatarToolVisualOverlay()).not.toBeNull();
   });
 
-  it('clears the selected compact avatar tool from the avatar wheel button', async () => {
+  it('clears the selected compact avatar tool from the smiley button', async () => {
     renderInputApp();
 
     await openCompactInputTools();
@@ -11142,34 +8947,11 @@ describe('App', () => {
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
     expect(avatarTool).toHaveAttribute('data-compact-tool-active', 'true');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(fan!.querySelector('[data-compact-tool-id="avatar"]')!);
 
     expect(queryAvatarToolVisualOverlay()).toBeNull();
     expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
-  });
-
-  it('disables avatar sub-actions only after the avatar wheel slot is hidden', async () => {
-    const { container } = renderInputApp();
-
-    await openCompactInputTools();
-    const fan = document.body.querySelector('.compact-input-tool-fan') as HTMLDivElement;
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
-
-    const lollipopButton = document.body.querySelector<HTMLButtonElement>('[data-avatar-tool-id="lollipop"]');
-    const editButton = container.querySelector('.avatar-tool-quickbar-edit') as HTMLButtonElement;
-    expect(lollipopButton).not.toBeNull();
-    expect(lollipopButton).not.toBeDisabled();
-    expect(editButton).not.toBeDisabled();
-
-    fireEvent.wheel(fan, { deltaY: 80 });
-    fireEvent.wheel(fan, { deltaY: 80 });
-    fireEvent.wheel(fan, { deltaY: 80 });
-    fireEvent.wheel(fan, { deltaY: 80 });
-
-    expect(fan.querySelector('.compact-input-tool-item-avatar')).toHaveAttribute('data-compact-tool-wheel-slot', 'hidden-backward');
-    expect(lollipopButton).toBeDisabled();
-    expect(editButton).toBeDisabled();
   });
 
   it('clears an active avatar tool when the tutorial interaction shield takes control', async () => {
@@ -11440,7 +9222,7 @@ describe('App', () => {
 
     await openCompactInputTools();
     onAvatarToolStateChange.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
 
     expect(onAvatarToolStateChange).toHaveBeenCalledWith(expect.objectContaining({
       active: false,

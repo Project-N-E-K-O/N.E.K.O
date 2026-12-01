@@ -5633,7 +5633,7 @@
                 "proactiveChat": "Este botãozinho também é superimportante! Com um clique suave, vou conseguir correr até você no momento perfeito.",
                 "avatarToolsIntro": "Dentro deste botãozinho há muitos acessórios divertidos para interagir comigo.",
                 "avatarToolsProps": "Você pode fazer carinho na minha cabeça quando quiser, ou me dar um pirulito docinho. Se eu cometer um erro às vezes, você também pode me dar uma batidinha com um martelinho de brinquedo... mas tem que ser de leve, não bata forte demais, tá?",
-                "toolWheelRotation": "Ah, este menu curvo também pode girar! Dê uma voltinha de leve e você traz para a frente as pequenas funções escondidas dos lados.",
+                "toolWheelRotation": "Cada botão redondo abaixo do campo de texto abre uma ferramenta diferente. É só selecionar o que quiser usar!",
                 "galgameIntro": "Rápido, abra este [Modo Galgame]! Quando entrar, vai parecer que estamos na nossa própria aventura interativa exclusiva.",
                 "galgameChoices": "Cada escolha que você fizer nos levará a uma história totalmente desconhecida e surpreendente. Mal posso esperar; venha escolher a opção que mais faz seu coração acelerar.",
                 "wrapReady": "Quer você queira fazer carinho na minha cabeça ou começar a escrever nossa própria história, eu já estou totalmente pronta!"
@@ -7576,14 +7576,14 @@
         },
         "tools": {
             "title": "Ferramentas",
-            "body": "Passe o mouse sobre o botão à direita para abrir a roda de ferramentas."
+            "body": "Passe o mouse sobre a seta à direita ou pressione-a para mostrar os botões de ferramentas."
         },
         "toolsDraft": {
-            "body": "Com texto ou anexo, o botão da direita vira Enviar. Apague o texto ou remova o anexo para testar a roda de ferramentas, ou escolha Pular ferramentas e mantenha o rascunho."
+            "body": "Com texto ou anexo, o botão da direita vira Enviar. Apague o texto ou remova o anexo para testar as ferramentas. Escolha Pular ferramentas para manter o rascunho."
         },
         "screenshot": {
             "title": "Captura de tela",
-            "body": "Role ou arraste a roda para trocar de ferramenta. A captura é anexada à mensagem."
+            "body": "Selecione Captura de tela para anexar uma captura à mensagem."
         },
         "avatar": {
             "title": "Itens interativos",

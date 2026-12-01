@@ -560,14 +560,12 @@
         },
 
         async getChatComposerToolButton(selector) {
-            const direct = this.getVisibleChatComposerElement(selector);
-            if (direct) {
-                return direct;
+            let button = this.getVisibleChatComposerElement(selector);
+            if (!button && await this.ensureChatComposerOverflowMenuOpen()) {
+                button = this.getVisibleChatComposerElement(selector);
             }
-            if (await this.ensureChatComposerOverflowMenuOpen()) {
-                return this.getVisibleChatComposerElement(selector);
-            }
-            return null;
+            window.TutorialTargetGeometryRegistry?.revealCompactToolRowButton?.(button);
+            return button;
         },
 
         applyCircleImageSpotlightHints(targets, padding) {
@@ -702,36 +700,6 @@
                 return true;
             }
             return false;
-        },
-
-        rotateCompactToolWheelForGuide(direction, stepCount, reason) {
-            const normalizedDirection = Number(direction) < 0 ? -1 : 1;
-            const normalizedStepCount = Number.isFinite(Number(stepCount))
-                ? Math.max(1, Math.min(7, Math.floor(Number(stepCount))))
-                : 1;
-            return !!(
-                this.chatWindowAdapter
-                && typeof this.chatWindowAdapter.rotateCompactToolWheel === 'function'
-                && this.chatWindowAdapter.rotateCompactToolWheel(
-                    normalizedDirection,
-                    normalizedStepCount,
-                    reason || 'avatar-floating-guide'
-                )
-            );
-        },
-
-        setCompactToolWheelIndexForGuide(index, reason) {
-            const normalizedIndex = Number.isFinite(Number(index))
-                ? Math.max(0, Math.min(6, Math.floor(Number(index))))
-                : 0;
-            return !!(
-                this.chatWindowAdapter
-                && typeof this.chatWindowAdapter.setCompactToolWheelIndex === 'function'
-                && this.chatWindowAdapter.setCompactToolWheelIndex(
-                    normalizedIndex,
-                    reason || 'avatar-floating-guide'
-                )
-            );
         },
 
         setCompactHistoryOpen(open, reason) {
@@ -1332,187 +1300,29 @@
 
         async runDay3GalgameWheelDragScene(scene, primaryTarget) {
             this.setCompactToolFanOpen(true, 'avatar-floating-guide-galgame-tool-fan-open');
-            await this.waitForSceneDelay(120);
-            const dragArcFraction = 1 / 5;
-            const dragSettleWaitMs = 420;
-            const dragRotateDirection = -1;
-            const dragRotateDelayMs = Math.round(dragSettleWaitMs * 0.45);
-            const rotateReason = 'avatar-floating-guide-galgame-drag';
-            const buildDay3GalgameWheelArcPoints = (targetElement, fraction, direction, stepCount = 8) => {
-                const targetRect = this.getElementRect(targetElement);
-                const fan = this.resolveElement('#react-chat-window-root .compact-input-tool-fan')
-                    || this.resolveElement('.compact-input-tool-fan');
-                const fanRect = fan && typeof fan.getBoundingClientRect === 'function'
-                    ? fan.getBoundingClientRect()
-                    : null;
-                if (!targetRect || !fanRect || fanRect.width <= 0 || fanRect.height <= 0) {
-                    return [];
-                }
-                const fanStyle = window.getComputedStyle ? window.getComputedStyle(fan) : null;
-                const readFanPixelVar = (name, fallback) => {
-                    const rawValue = fanStyle ? String(fanStyle.getPropertyValue(name) || '').trim() : '';
-                    const parsedValue = Number.parseFloat(rawValue);
-                    return Number.isFinite(parsedValue) ? parsedValue : fallback;
-                };
-                const center = {
-                    x: fanRect.left + readFanPixelVar('--compact-tool-wheel-center-x', 116),
-                    y: fanRect.top + readFanPixelVar('--compact-tool-wheel-center-y', 116)
-                };
-                const start = {
-                    x: targetRect.left + targetRect.width / 2,
-                    y: targetRect.top + targetRect.height / 2
-                };
-                const radius = Math.hypot(start.x - center.x, start.y - center.y);
-                if (!Number.isFinite(radius) || radius < 4) {
-                    return [];
-                }
-                const startAngle = Math.atan2(start.y - center.y, start.x - center.x);
-                const totalAngle = (direction < 0 ? -1 : 1) * Math.PI * 2 * Math.max(0, Math.min(1, fraction));
-                const count = Math.max(2, Math.floor(stepCount));
-                const points = [];
-                for (let index = 1; index <= count; index += 1) {
-                    const progress = index / count;
-                    const angle = startAngle + totalAngle * progress;
-                    points.push({
-                        x: center.x + Math.cos(angle) * radius,
-                        y: center.y + Math.sin(angle) * radius
-                    });
-                }
-                return points;
-            };
-            const rotateWheelAfterDragThreshold = async () => {
-                const waited = await this.waitForSceneDelay(dragRotateDelayMs);
-                if (!waited || this.isStopping()) {
-                    return false;
-                }
-                this.rotateCompactToolWheelForGuide(dragRotateDirection, 1, rotateReason);
-                return true;
-            };
+            if (!(await this.waitForSceneDelay(120)) || this.isStopping()) return false;
 
             if (this.isHomeChatExternalized()) {
+                const sceneId = scene && scene.id || 'day2_galgame_entry';
                 this.setExternalizedChatCursorEffect('galgame', 'move');
-                await this.waitForExternalizedChatCursorMove(
-                    scene && scene.id || 'day2_galgame_entry',
-                    1800
-                );
-                if (this.isStopping()) {
-                    return false;
-                }
-                if (
-                    this.interactionTakeover
-                    && typeof this.interactionTakeover.arcExternalizedChatCursor === 'function'
-                ) {
-                    this.interactionTakeover.arcExternalizedChatCursor('galgame', {
-                        direction: dragRotateDirection,
-                        fraction: dragArcFraction,
-                        durationMs: dragSettleWaitMs,
-                        effect: 'click',
-                        effectDurationMs: dragSettleWaitMs
-                    });
-                }
-                const rotated = await rotateWheelAfterDragThreshold();
-                if (!rotated) {
-                    return false;
-                }
-                const remainingDragWaitMs = Math.max(0, dragSettleWaitMs - dragRotateDelayMs);
-                await this.waitForSceneDelay(remainingDragWaitMs + 80);
-                await this.waitForSceneDelay(260);
+                await this.waitForExternalizedChatCursorMove(sceneId, 1800);
+                if (this.isStopping()) return false;
                 this.setExternalizedChatCursorEffect('galgame', 'click', {
                     durationMs: 0,
                     effectDurationMs: DEFAULT_CURSOR_CLICK_VISIBLE_MS
                 });
-                await this.waitForExternalizedChatCursorMove(
-                    scene && scene.id || 'day2_galgame_entry',
-                    DEFAULT_CURSOR_CLICK_VISIBLE_MS + 500
-                );
-                return true;
+                await this.waitForExternalizedChatCursorMove(sceneId, DEFAULT_CURSOR_CLICK_VISIBLE_MS + 500);
+                return !this.isStopping();
             }
 
-            const target = primaryTarget || await this.resolveAvatarFloatingTarget(scene, 'primary');
-            const rect = this.getElementRect(target);
-            if (!rect) {
-                return false;
-            }
-            const arcPoints = buildDay3GalgameWheelArcPoints(
-                target,
-                dragArcFraction,
-                dragRotateDirection
-            );
-            if (arcPoints.length === 0) {
-                return false;
-            }
-            this.cursor.click(dragSettleWaitMs);
-            let dragFinished = false;
-            let dragSucceeded = false;
-            const movePromise = this.cursor.moveCursorAlongPoints(arcPoints, {
-                durationMs: dragSettleWaitMs,
-                effect: 'click',
-                effectDurationMs: dragSettleWaitMs,
-                pauseCheck: () => this.scenePausedForResistance,
-                cancelCheck: () => this.isStopping()
-            }).then((moved) => {
-                dragFinished = true;
-                dragSucceeded = !!moved;
-                return moved;
-            }, (error) => {
-                dragFinished = true;
-                dragSucceeded = false;
-                throw error;
-            });
-            const rotatePromise = (async () => {
-                const waited = await this.waitForSceneDelay(dragRotateDelayMs);
-                if (
-                    !waited
-                    || this.isStopping()
-                    || (dragFinished && !dragSucceeded)
-                ) {
-                    return false;
-                }
-                this.rotateCompactToolWheelForGuide(dragRotateDirection, 1, rotateReason);
-                return true;
-            })();
-            const moved = await movePromise;
-            const rotated = await rotatePromise;
-            if (!moved || this.isStopping()) {
-                return false;
-            }
-            if (!rotated) {
-                return false;
-            }
-            await this.waitForSceneDelay(260);
-            const finalTarget = await this.resolveDay3GalgameWheelSlotTarget(1, 720)
-                || await this.resolveAvatarFloatingTarget(scene, 'primary');
-            if (finalTarget) {
-                await this.moveCursorToElement(finalTarget, 0, {
-                    exactDuration: true
-                });
-                this.cursor.click(DEFAULT_CURSOR_CLICK_VISIBLE_MS);
-            }
+            const target = await this.resolveAvatarFloatingTarget(scene, 'primary') || primaryTarget;
+            if (!target || this.isStopping()) return false;
+            this.applyChatAvatarToolButtonSpotlightHint(target);
+            if (!(await this.moveCursorToElement(target, 0, { exactDuration: true })) || this.isStopping()) return false;
+            this.cursor.click(DEFAULT_CURSOR_CLICK_VISIBLE_MS);
             return true;
         },
 
-        async resolveDay3GalgameWheelSlotTarget(slot, timeoutMs) {
-            const normalizedSlot = Number.isFinite(Number(slot)) ? String(Math.floor(Number(slot))) : '';
-            const current = this.getVisibleChatComposerElement('.compact-input-tool-item-galgame')
-                || this.getVisibleChatComposerElement('.composer-galgame-btn');
-            if (!current || !current.hasAttribute('data-compact-tool-wheel-slot')) {
-                return current || null;
-            }
-            if (current.getAttribute('data-compact-tool-wheel-slot') === normalizedSlot) {
-                this.applyChatAvatarToolButtonSpotlightHint(current);
-                return current;
-            }
-            const selector = '.compact-input-tool-item-galgame[data-compact-tool-wheel-slot="' + normalizedSlot + '"]';
-            const target = await this.waitForElement(() => {
-                const button = this.getVisibleChatComposerElement(selector);
-                return button || null;
-            }, Number.isFinite(timeoutMs) ? Math.max(0, Math.floor(timeoutMs)) : 720);
-            if (target) {
-                this.applyChatAvatarToolButtonSpotlightHint(target);
-                return target;
-            }
-            return current;
-        },
 
         async resolveAvatarFloatingTarget(scene, role) {
             const targetKey = role === 'secondary' ? scene.secondary : scene.target;
@@ -1529,7 +1339,7 @@
                 );
             }
             if (targetKey === 'chat-avatar-tools') {
-                const button = await this.getChatComposerToolButton('.compact-input-tool-item-avatar .composer-emoji-btn')
+                const button = await this.getChatComposerToolButton('[data-compact-tool-id="avatar"], .compact-input-tool-item-avatar .composer-emoji-btn')
                     || await this.getChatComposerToolButton('.compact-input-tool-item-avatar')
                     || await this.getChatComposerToolButton('.composer-emoji-btn');
                 if (button) {
@@ -1539,7 +1349,7 @@
                 return this.resolveAvatarFloatingSelector(targetKey);
             }
             if (targetKey === 'chat-galgame') {
-                const button = await this.getChatComposerToolButton('.compact-input-tool-item-galgame')
+                const button = await this.getChatComposerToolButton('[data-compact-tool-id="galgame"], .compact-input-tool-item-galgame')
                     || await this.getChatComposerToolButton('.composer-galgame-btn');
                 if (button) {
                     this.applyChatAvatarToolButtonSpotlightHint(button);

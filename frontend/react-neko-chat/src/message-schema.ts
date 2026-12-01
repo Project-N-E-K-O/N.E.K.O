@@ -213,21 +213,6 @@ const compactHistoryOpenRequestSchema = z.object({
 
 export const COMPACT_TOOL_WHEEL_POSITIONS = 7;
 
-const compactToolWheelRotateRequestSchema = z.object({
-  id: z.string().min(1),
-  // 1 rotates clockwise, -1 rotates counter-clockwise.
-  direction: z.union([z.literal(1), z.literal(-1)]),
-  stepCount: z.number().int().positive().max(COMPACT_TOOL_WHEEL_POSITIONS),
-  reason: z.string().optional(),
-  forceFast: z.boolean().optional(),
-}).nullable();
-
-const compactToolWheelIndexRequestSchema = z.object({
-  id: z.string().min(1),
-  index: z.number().int().min(0).max(COMPACT_TOOL_WHEEL_POSITIONS - 1),
-  reason: z.string().optional(),
-}).nullable();
-
 const musicRecommendationBlockSchema = z.object({
   type: z.literal('music_recommendation'),
   recommendationId: z.string().uuid(),
@@ -410,8 +395,6 @@ export const chatWindowPropsSchema = z.object({
   avatarToolMenuOpenRequest: avatarToolMenuOpenRequestSchema.optional(),
   compactToolFanOpenRequest: compactToolFanOpenRequestSchema.optional(),
   compactHistoryOpenRequest: compactHistoryOpenRequestSchema.optional(),
-  compactToolWheelRotateRequest: compactToolWheelRotateRequestSchema.optional(),
-  compactToolWheelIndexRequest: compactToolWheelIndexRequestSchema.optional(),
   onMessageAction: hostCallback([chatMessageSchema, messageActionSchema]).optional(),
   onComposerImportImage: hostCallback([]).optional(),
   // 宿主的 handleComposerScreenshot 结尾是 return handled（布尔）——PC 主进程按 F4 时

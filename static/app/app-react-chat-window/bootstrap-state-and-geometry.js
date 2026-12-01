@@ -185,8 +185,6 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         homeTutorialInputLocked: false,
         _avatarToolMenuOpenRequestSeq: 0,
         _compactToolFanOpenRequestSeq: 0,
-        _compactToolWheelRotateRequestSeq: 0,
-        _compactToolWheelIndexRequestSeq: 0,
         _galgameRequestSeq: 0,
         pendingIcebreakerGalgameHandoffMessageId: '',
         // 通用 ChoicePrompt 框架。当前承载 mini_game_invite 与新手破冰；
