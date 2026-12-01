@@ -16,6 +16,7 @@ PERMISSIONS = {
     "config:read",
     "config:write",
     "action:call",
+    "file:download",
     "document:parse",
     "logs:read",
     "runs:read",

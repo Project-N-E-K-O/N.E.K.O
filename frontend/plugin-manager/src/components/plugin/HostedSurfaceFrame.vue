@@ -27,7 +27,7 @@
       :src="surfaceUrl"
       :title="surfaceTitle"
       class="hosted-surface-frame__iframe"
-      sandbox="allow-scripts allow-forms allow-popups allow-same-origin allow-modals"
+      :sandbox="staticSandbox"
       allow="fullscreen"
       @load="handleLoad"
       @error="handleError"
@@ -136,6 +136,12 @@ const emit = defineEmits<{
 }>()
 
 const { locale, t } = useI18n()
+const staticSandbox = computed(() => {
+  const flags = 'allow-scripts allow-forms allow-popups allow-same-origin allow-modals'
+  return props.surface.kind === 'panel' && props.surface.permissions?.includes('file:download')
+    ? flags + ' allow-downloads'
+    : flags
+})
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const displayTarget = ref<HTMLElement | null>(null)
 const display = usePluginDisplayFrame({
