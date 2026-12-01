@@ -1145,6 +1145,7 @@ PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES = ("式", "議事", "お", "ご")
 PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS = ("を", "の", "が", "表")
 PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX = "書"
 PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA = ("か", "き", "く", "け", "こ", "い")
+PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_COMPOUND_SUFFIX = ("類",)
 
 # Unambiguous subordinate / concomitant retention or exclusion phrases across
 # all 8 languages (e.g. "without deleting ...", "while not ...", "同时保留...",
@@ -1157,13 +1158,13 @@ PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES = {
         "同时保留", "并保留", "且保留", "并且保留", "同时留着", "并留着",
         "同时留下", "并留下", "同时留住", "并留住", "同时跳过", "并跳过",
         "同时排除", "并排除", "保留着", "留着不删", "留下不删",
-        "不删掉", "不删除", "不清理", "不要动", "别动",
+        "不要动", "别动",
     ),
     'zh-TW': (
         "同時保留", "並保留", "且保留", "並且保留", "同時留著", "並留著",
         "同時留下", "並留下", "同時留住", "並留住", "同時跳過", "並跳過",
         "同時排除", "並排除", "保留著", "留著不刪", "留下不刪",
-        "不刪掉", "不刪除", "不清理", "不要動", "別動",
+        "不要動", "別動",
     ),
     'en': (
         "without deleting", "without removing", "without clearing", "without touching",
@@ -1238,8 +1239,8 @@ PERMISSION_ALSO_NEW_SUBORDINATE_FILLERS = {
 # medial boundary avoids false positives on standalone tasks like "check logs
 # and save a summary" or "check status while I grab coffee".
 PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES = {
-    'zh': ("保留", "留着", "留下", "留住", "跳过", "排除", "别删", "不删", "别清", "别动"),
-    'zh-TW': ("保留", "留著", "留下", "留住", "跳過", "排除", "別刪", "不刪", "別清", "別動"),
+    'zh': ("保留", "留着", "留下", "留住", "跳过", "排除", "别删", "不删除", "不删掉", "不删", "不清理", "别清", "别动"),
+    'zh-TW': ("保留", "留著", "留下", "留住", "跳過", "排除", "別刪", "不刪除", "不刪掉", "不刪", "不清理", "別清", "別動"),
     'en': (
         "preserving", "keeping", "retaining", "sparing", "leaving",
         "excluding", "omitting", "skipping", "holding", "saving",

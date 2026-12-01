@@ -945,7 +945,6 @@ class TaskBrain:
                         source_message_ref=source_message_ref,
                         input_mode=input_mode,
                         base_request=request,
-                        answered_commission_id=target.id,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -1180,9 +1179,8 @@ class TaskBrain:
         source_message_ref: str | None,
         input_mode: str,
         base_request: DecisionRequest,
-        answered_commission_id: str | None = None,
     ) -> Receipt:
-        """Dispatch an unrelated ``also_new`` task, routing stop/control intents when other work is active."""
+        """Dispatch an unrelated ``also_new`` task, routing stop/control intents against all live active work."""
         from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
         from nekopower.host.task_agents.types import extract_verbatim_also_new_text
         from utils.tokenize import truncate_to_tokens
@@ -1216,31 +1214,30 @@ class TaskBrain:
             active=live_active,
             preferences="",
         )
-        other_active = [item for item in live_active if item.id != answered_commission_id]
-        if other_active:
-            other_active_ids = {item.id for item in other_active}
+        if live_active:
+            live_active_ids = {item.id for item in live_active}
             also_triage_request = replace(
                 also_request,
-                active=other_active,
+                active=live_active,
                 answerable=[],
                 recent=[],
-                children=[child for child in under_way if child.parent_id in other_active_ids],
+                children=[child for child in under_way if child.parent_id in live_active_ids],
             )
             also_triage = await self._decision.triage(also_triage_request)
-            other_by_id = {item.id: item for item in other_active}
+            live_by_id = {item.id: item for item in live_active}
             if also_triage.kind == "stop":
-                stop_targets = [other_by_id[tid] for tid in also_triage.targets if tid in other_by_id]
+                stop_targets = [live_by_id[tid] for tid in also_triage.targets if tid in live_by_id]
                 if stop_targets:
                     return await self._execute_stop_triage(
                         triage=also_triage,
                         targets=stop_targets,
-                        by_id=other_by_id,
+                        by_id=live_by_id,
                         lanlan_name=lanlan_name,
                         calls=also_triage.model_calls,
                     )
                 return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
             if also_triage.kind == "duplicate":
-                dup_ids = [tid for tid in also_triage.targets if tid in other_by_id]
+                dup_ids = [tid for tid in also_triage.targets if tid in live_by_id]
                 if not dup_ids:
                     return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
                 live_dup_targets: list[Commission] = []

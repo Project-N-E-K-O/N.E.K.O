@@ -1563,8 +1563,8 @@ def _strip_indent_cols(line: str, cols_to_strip: int) -> tuple[str, int, int]:
     return line[pos:], pos, 0
 
 
-def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
-    """Return ``(content_col, content_pos)`` if ``line`` opens a CommonMark list item at ``<= 3`` cols."""
+def _parse_list_item_content_start(line: str) -> tuple[int, int, bool] | None:
+    """Return ``(content_col, content_pos, can_interrupt_paragraph)`` if ``line`` opens a CommonMark list item."""
     if _is_thematic_break(line):
         return None
     indent_cols, pos = _leading_indent_cols(line)
@@ -1574,6 +1574,7 @@ def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
     ch = line[pos]
     if ch in ("-", "*", "+"):
         marker_end = pos + 1
+        can_interrupt = True
     elif ch.isascii() and ch.isdigit():
         d_end = pos + 1
         while d_end < length and line[d_end].isascii() and line[d_end].isdigit() and (d_end - pos) < 9:
@@ -1581,12 +1582,13 @@ def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
         if d_end >= length or line[d_end] not in (".", ")"):
             return None
         marker_end = d_end + 1
+        can_interrupt = int(line[pos:d_end]) == 1
     else:
         return None
 
     marker_col_end = indent_cols + (marker_end - pos)
     if marker_end >= length:
-        return marker_col_end + 1, length
+        return marker_col_end + 1, length, False
     if line[marker_end] not in (" ", "\t"):
         return None
     col = marker_col_end
@@ -1599,10 +1601,10 @@ def _parse_list_item_content_start(line: str) -> tuple[int, int] | None:
         scan += 1
     ws_cols = col - marker_col_end
     if scan >= length:
-        return marker_col_end + 1, length
+        return marker_col_end + 1, length, False
     if ws_cols > 4:
         return None
-    return col, scan
+    return col, scan, can_interrupt
 
 
 def _is_atx_heading(line: str) -> bool:
@@ -1746,9 +1748,12 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
             bq_in_paragraph = False
             bq_in_fence = None
         else:
+            popped_list = False
             while list_indents and indent_cols < list_indents[-1]:
                 list_indents.pop()
+                popped_list = True
 
+            in_paragraph = prev_kind == "normal" and bool(lines) and not lines[-1].is_block_boundary
             line_container_indent = list_indents[-1] if list_indents else 0
             list_fence: tuple[str, int, int, int] | None = None
             fence_open: tuple[str, int, int] | None = None
@@ -1774,8 +1779,10 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                     list_start = _parse_list_item_content_start(inner_line)
                     if list_start is None:
                         break
+                    sub_col, sub_pos, can_interrupt = list_start
+                    if in_paragraph and not popped_list and not starts_new_block and not can_interrupt:
+                        break
                     starts_new_block = True
-                    sub_col, sub_pos = list_start
                     base_col = list_indents[-1] if list_indents else 0
                     list_indents.append(base_col + sub_col)
                     char_off += max(0, sub_pos - synth)
@@ -4183,20 +4190,33 @@ def _has_subordinate_retention_clause(
         return None
 
     for participle in participles:
+        is_cjk_participle = _is_cjk_text(participle)
         for raw_s, _raw_e in _find_word_bounded_spans(
             unquoted, participle, folded_text=folded, starts=starts, ends=ends
         ):
-            before = unquoted[:raw_s].rstrip(" \t")
+            raw_before = unquoted[:raw_s]
+            before = raw_before.rstrip(" \t")
             if not before:
                 continue
+            no_space_after_punct = len(before) == len(raw_before)
             for _ in range(2):
                 stripped = _strip_trailing_word(before, fillers)
                 if stripped is None:
                     break
                 before = stripped
+                no_space_after_punct = False
             if not before:
                 continue
             if before[-1] in _SUBORDINATE_PUNCT_BOUNDARIES and before[:-1].strip(_PERMISSION_EDGE_PUNCT):
+                if (
+                    before[-1] == ","
+                    and not is_cjk_participle
+                    and no_space_after_punct
+                    and len(before) >= 2
+                    and (_is_word_char(before[-2]) or before[-2] in _COORDINATOR_PATH_JOINERS)
+                    and (_is_word_char(unquoted[raw_s]) or unquoted[raw_s] in _COORDINATOR_PATH_JOINERS)
+                ):
+                    continue
                 return True
             if _strip_trailing_word(before, introducers) is not None:
                 return True
@@ -4219,6 +4239,7 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_COMPOUND_SUFFIX,
         PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX,
         PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER,
         PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS,
@@ -4263,6 +4284,7 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         is_noun_follower = unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS, after) or (
             unquoted.startswith(doc_suffix, after)
             and not unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA, after + doc_suffix_len)
+            and not unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_COMPOUND_SUFFIX, after + doc_suffix_len)
         )
         if (
             idx > 0

@@ -2925,3 +2925,56 @@ async def test_read_under_way_grounds_also_new_against_raw_user_text_and_rejects
         2,
         False,
     )
+
+
+async def test_read_choice_strips_grounded_also_new_and_preserves_permission_constraint():
+    build = _waiting("c1", "run build", _BUILD)
+
+    # 1. Verbatim user/dispatch text: _read_choice receives only the stripped permission answer
+    #    (preserving "use JSON only") and never sees the unrelated "check the weather" clause.
+    llm1 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+    llm1.choices = [{"answers": 1, "choice": "once"}]
+    triage1, calls1, unread1 = await LexicalDecisionModel(llm1).read_under_way(
+        request(
+            "yes, use JSON only, and also check the weather",
+            user_text="yes, use JSON only, and also check the weather",
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert triage1 is not None
+    assert (triage1.kind, triage1.choice, triage1.also_new, calls1, unread1) == (
+        "answer",
+        "once",
+        "check the weather",
+        2,
+        False,
+    )
+    prompt1 = llm1.choice_calls[-1][1]["content"]
+    assert "REQUEST: yes, use JSON only" in prompt1
+    assert "check the weather" not in prompt1
+
+    # 2. Main-dialogue paraphrase in dispatch_text that reworded also_new: falls back to the
+    #    stripped user answer so unstripped also_new wording does not leak into REQUEST.
+    llm2 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+    llm2.choices = [{"answers": 1, "choice": "once"}]
+    triage2, calls2, unread2 = await LexicalDecisionModel(llm2).read_under_way(
+        request(
+            "user approves using JSON only and wants to look up local weather",
+            user_text="yes, use JSON only, and also check the weather",
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert triage2 is not None
+    assert (triage2.kind, triage2.choice, triage2.also_new, calls2, unread2) == (
+        "answer",
+        "once",
+        "check the weather",
+        2,
+        False,
+    )
+    prompt2 = llm2.choice_calls[-1][1]["content"]
+    assert "REQUEST: yes, use JSON only" in prompt2
+    assert "weather" not in prompt2.casefold()
+

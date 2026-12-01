@@ -4798,7 +4798,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV; ~Example; also check the weather;~"),
         ("~Example; also check the weather;~", "Use CSV; ~Example; also check the weather;~"),
         ("check the weather", "Use CSV; ~draft\nalso check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n2. Notes; also check the weather;~"),
         ("check the weather", "Use CSV\n\n- ~Example\n  also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~item\n  2. Notes; also check the weather;~"),
         ("clear ~~all~~ reminders", "Use CSV; also ~clear ~~all~~ reminders~"),
         (
             "check the weather ~~clear all reminders~~",
@@ -4922,6 +4924,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV; ~draft\n# Notes\nalso check the weather;~"),
         ("check the weather", "Use CSV; ~draft\n---\nalso check the weather;~"),
         ("check the weather", "Use CSV; ~draft\n- Example; also check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n1. Notes; also check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n\n2. Notes; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n1. ~first\n2. second; also check the weather;~"),
         ("check the weather", "Use CSV\n\n- ~first item\n- second item; also check the weather;~"),
         ("check the weather", "Use CSV\n\n- ~parent item\n  - nested; also check the weather;~"),
         ('check "foo.txt"', 'Use CSV; ~~clear "all~~; also check "foo.txt"'),
@@ -5605,7 +5610,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "apaga tudo com exceção dos de trabalho",
             "sim, também apaga tudo com exceção dos de trabalho",
         ),
-        # Japanese conditional ``次第`` followed by verb ``書き直して``/``書いて`` must not be misread as noun ``次第書``.
+        # Japanese conditional ``次第`` followed by verb ``書き直して``/``書いて`` or compound ``書類``
+        # must not be misread as noun ``次第書``.
         (
             "通知が届き次第書き直して",
             "はい、ついでに通知が届き次第書き直して",
@@ -5613,6 +5619,10 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         (
             "届き次第書いて",
             "はい、ついでに届き次第書いて",
+        ),
+        (
+            "通知が届き次第書類を送って",
+            "はい、ついでに通知が届き次第書類を送って",
         ),
         # Subordinate / participial retention and exclusion qualifiers across all 8 languages.
         (
@@ -5654,6 +5664,18 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         (
             "清理全部提醒，保留工作提醒",
             "好的，顺便清理全部提醒，保留工作提醒",
+        ),
+        (
+            "清理全部提醒，同时保留工作提醒",
+            "好的，顺便清理全部提醒，同时保留工作提醒",
+        ),
+        (
+            "删除全部提醒，不删除工作提醒",
+            "好的，顺便删除全部提醒，不删除工作提醒",
+        ),
+        (
+            "刪除全部提醒，不刪除工作提醒",
+            "好的，順便刪除全部提醒，不刪除工作提醒",
         ),
         (
             "清理全部提醒同時保留工作提醒",
@@ -5742,6 +5764,10 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check status while waiting", "yes, and also check status while waiting"),
         ("保留今天的会议记录", "好的，顺便保留今天的会议记录"),
         ("检查日志并保存摘要", "好的，顺便检查日志并保存摘要"),
+        ("检查为什么程序不删除空目录", "好的，顺便检查为什么程序不删除空目录"),
+        ("檢查為什麼程式不刪除空目錄", "好的，順便檢查為什麼程式不刪除空目錄"),
+        ("inspect name,keeping.csv", "yes, and also inspect name,keeping.csv"),
+        ("inspect path/a,preserving.txt", "yes, and also inspect path/a,preserving.txt"),
         ("メモを残して", "はい、ついでにメモを残して"),
         (
             "check logs; and also don't forget to check weather",
@@ -6374,7 +6400,10 @@ async def test_dispatch_preserves_raw_user_text_for_indented_code_and_long_condi
     # Case 3: In-budget unconditional also_new inside a long utterance still dispatches normally.
     long_ok = f"yes, {filler}; also check Shanghai weather"
     decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
-    decisions3.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions3.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        {"does": "new"},
+    ]
     decisions3.choices = [{"answers": 1, "choice": "once"}]
     host3 = _host(hosts, tmp_path / "long_ok", server, decisions3)
     host3.brain._decision = LexicalDecisionModel(decisions3)
@@ -6482,7 +6511,7 @@ async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_a
     decisions = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
     decisions.under_way = [
         {"does": "answer", "items": [1], "named": False, "also_new": "wrap up the upload"},
-        {"does": "stop", "items": [1], "named": True},
+        {"does": "stop", "items": [2], "named": True},
     ]
     decisions.choices = [{"answers": 1, "choice": "once"}]
     host = _host(hosts, tmp_path / "stop_other", server, decisions)
@@ -6490,10 +6519,12 @@ async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_a
     wait_id, upload_id = await _seed_two(host)
     answered: list[Any] = []
     seen_under_way_active_ids: list[list[str]] = []
+    seen_under_way_answerable: list[list[str]] = []
     orig_read = host.brain._decision.read_under_way
 
     async def spy_read(req: DecisionRequest):
         seen_under_way_active_ids.append([item.id for item in req.active])
+        seen_under_way_answerable.append([item.id for item in req.answerable])
         return await orig_read(req)
 
     async def fake_answer(commission_id: str, text: str, **kwargs: Any) -> bool:
@@ -6511,9 +6542,10 @@ async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_a
     )
     await host.brain.settle()
 
-    # Second under-way read saw ONLY the other active task (never re-fed the answered waiting item).
+    # Second under-way read sees all live active tasks (with answerable=[] so it never re-answers).
     assert len(seen_under_way_active_ids) == 2
-    assert seen_under_way_active_ids[1] == [upload_id]
+    assert seen_under_way_active_ids[1] == [wait_id, upload_id]
+    assert seen_under_way_answerable[1] == []
     assert len(answered) == 1 and answered[0][0] == wait_id
     assert receipt.kind == "answered"
     assert receipt.also_receipt is not None and receipt.also_receipt.kind == "stopped"
@@ -6565,7 +6597,7 @@ async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_a
     decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
     decisions3.under_way = [
         {"does": "answer", "items": [1], "named": False, "also_new": "ditch upload archive to s3"},
-        {"does": "stop", "items": [1], "named": True},
+        {"does": "stop", "items": [2], "named": True},
     ]
     decisions3.choices = [{"answers": 1, "choice": "once"}]
     host3 = _host(hosts, tmp_path / "stop_overlap_dup", server, decisions3)
@@ -6619,6 +6651,63 @@ async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_a
     s3_after = await host3.ledger.get(s3_upload.id)
     assert s3_after is not None and s3_after.status == "cancelled"
     assert len(await host3.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase D: Even when the just-answered commission is the ONLY live active commission,
+    # an unlisted stop synonym in also_new (e.g. "discontinue the upload") still runs triage()
+    # against live_active (with answerable=[]), stopping it instead of spawning a new commission.
+    single_utterance = "yes, and also discontinue the upload"
+    assert is_also_new_grounded("discontinue the upload", single_utterance) is True
+    decisions4 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions4.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "discontinue the upload"},
+        {"does": "stop", "items": [1], "named": True},
+    ]
+    decisions4.choices = [{"answers": 1, "choice": "once"}]
+    host4 = _host(hosts, tmp_path / "stop_single_active", server, decisions4)
+    host4.brain._decision = LexicalDecisionModel(decisions4)
+    only_upload, _ = await host4.ledger.create(
+        id="c-only-upload",
+        lanlan_name="Lan",
+        title="upload large backup",
+        dispatch_text="upload large backup",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host4.ledger.transition(only_upload.id, "working")
+    await host4.ledger.transition(only_upload.id, "waiting_user", pending_question=_json.dumps(question))
+    answered4: list[Any] = []
+    seen_single_reqs: list[tuple[list[str], list[str]]] = []
+    orig_read4 = host4.brain._decision.read_under_way
+
+    async def spy_read4(req: DecisionRequest):
+        seen_single_reqs.append(([item.id for item in req.active], [item.id for item in req.answerable]))
+        return await orig_read4(req)
+
+    async def fake_answer4(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered4.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host4.brain._decision, "read_under_way", spy_read4)
+    monkeypatch.setattr(host4.brain, "answer", fake_answer4)
+
+    receipt4 = await host4.brain.dispatch(
+        single_utterance,
+        lanlan_name="Lan",
+        user_text=single_utterance,
+        lang="en",
+    )
+    await host4.brain.settle()
+    assert len(seen_single_reqs) == 2
+    assert seen_single_reqs[1] == ([only_upload.id], [])
+    assert len(answered4) == 1 and answered4[0][0] == only_upload.id
+    assert receipt4.kind == "answered"
+    assert receipt4.also_receipt is not None and receipt4.also_receipt.kind == "stopped"
+    assert [c.id for c in receipt4.also_receipt.commissions] == [only_upload.id]
+    assert receipt4.also_new_not_dispatched is False
+    only_after = await host4.ledger.get(only_upload.id)
+    assert only_after is not None and only_after.status == "cancelled"
+    assert len(await host4.ledger.select(lanlan_name="Lan")) == 1
 
 
 async def test_permission_note_extraction_respects_explicit_empty_user_text_and_skips_oversized_note(
@@ -6786,7 +6875,10 @@ async def test_non_permission_stripped_answer_over_budget_requests_clarification
 
     # Normal in-budget non-permission answer + also_new delivers stripped answer and dispatches also_new.
     decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
-    decisions2.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions2.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        {"does": "new"},
+    ]
     host2 = _host(hosts, tmp_path / "in_budget_q", server, decisions2)
     host2.brain._decision = LexicalDecisionModel(decisions2)
     qid2 = await _seed_q(host2)
@@ -6896,6 +6988,10 @@ async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_fin
     assert receipt1.model_calls >= 3
     all_rows1 = await host1.ledger.select(lanlan_name="Lan")
     assert len(all_rows1) == 3
+    new_commission1 = receipt1.also_receipt.first
+    assert new_commission1 is not None and new_commission1.id != weather_id1
+    fresh_new1 = await host1.ledger.get(new_commission1.id)
+    assert fresh_new1 is not None and fresh_new1.status == "done"
 
     # Subcase B: Other active commission is still working after triage -> returns duplicate normally.
     decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])

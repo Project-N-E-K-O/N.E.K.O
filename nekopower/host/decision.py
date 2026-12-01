@@ -63,7 +63,7 @@ import json
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission
@@ -1532,9 +1532,39 @@ class LexicalDecisionModel:
                         # she is told the buttons on each question do.
                         return which(approvals, also_new_deferred=also_new_pending)
                     # What it chose is read apart, from the user's words alone.
+                    # Strip any grounded ``also_new`` clause first so the choice
+                    # classifier does not mistake the unrelated second task for
+                    # a non-answer, while keeping permission constraints intact.
                     # Never carry ``also_new`` when the permission answer itself
                     # was unclear (``choice is None``).
-                    choice = await self._read_choice(request, target)
+                    choice_request = request
+                    if also_new:
+                        from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+                        from nekopower.host.task_agents.types import strip_also_new_clause_with_match
+                        from utils.tokenize import truncate_to_tokens
+
+                        choice_updates: dict[str, str] = {}
+                        if request.user_text.strip():
+                            stripped_u, matched_u = strip_also_new_clause_with_match(request.user_text, also_new)
+                            if matched_u and stripped_u.strip():
+                                choice_updates["user_text"] = stripped_u
+                        if request.raw_user_text.strip():
+                            stripped_r, matched_r = strip_also_new_clause_with_match(request.raw_user_text, also_new)
+                            if matched_r and stripped_r.strip():
+                                choice_updates["raw_user_text"] = stripped_r
+                        if request.dispatch_text.strip():
+                            stripped_d, matched_d = strip_also_new_clause_with_match(request.dispatch_text, also_new)
+                            if matched_d and stripped_d.strip():
+                                choice_updates["dispatch_text"] = stripped_d
+                            elif "user_text" in choice_updates or "raw_user_text" in choice_updates:
+                                fallback_task = choice_updates.get("user_text") or truncate_to_tokens(
+                                    choice_updates["raw_user_text"], DISPATCH_USER_TEXT_MAX_TOKENS
+                                )
+                                if fallback_task.strip():
+                                    choice_updates["dispatch_text"] = fallback_task
+                        if choice_updates:
+                            choice_request = replace(request, **choice_updates)
+                    choice = await self._read_choice(choice_request, target)
                     return answered(
                         target,
                         choice,
