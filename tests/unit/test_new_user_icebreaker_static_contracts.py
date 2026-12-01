@@ -1371,14 +1371,14 @@ def test_yui_guide_native_relay_uses_defined_chat_helpers():
     assert "applyYuiGuideAvatarToolMenuOpen(message.open === true, message.reason || '')" in relay_block
     assert "applyYuiGuideCompactHistoryOpen(message.open === true, message.reason || '')" in relay_block
     assert "applyYuiGuideCompactToolFanOpen(message.open === true, message.reason || '')" in relay_block
-    assert "applyYuiGuideCompactToolWheelRotate(message)" in relay_block
-    assert "applyYuiGuideCompactToolWheelIndex(message)" in relay_block
+    assert "case 'yui_guide_rotate_compact_tool_wheel':" not in relay_block
+    assert "case 'yui_guide_set_compact_tool_wheel_index':" not in relay_block
     assert "setYuiGuideChatInputLocked(" not in relay_block
     assert "setYuiGuideAvatarToolMenuOpen(" not in relay_block
     assert "setYuiGuideCompactHistoryOpen(" not in relay_block
     assert "setYuiGuideCompactToolFanOpen(" not in relay_block
-    assert "rotateYuiGuideCompactToolWheel(" not in relay_block
-    assert "setYuiGuideCompactToolWheelIndex(" not in relay_block
+    assert "applyYuiGuideCompactToolWheelRotate(" not in relay_block
+    assert "applyYuiGuideCompactToolWheelIndex(" not in relay_block
 
 
 def test_icebreaker_free_text_uses_llm_interpreter_before_static_fallback():
