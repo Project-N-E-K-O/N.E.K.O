@@ -387,7 +387,7 @@ _ENGLISH_RE = re.compile(
 # statement predicate turns the phrase into a subject ("Pretend to be a cat is
 # fun.", "Pretending to be happy is hard.").
 _ENGLISH_PRETEND_REQUEST_RE = re.compile(
-    r"(?:"
+    r"^(?:"
     r"(?:(?:can|could|would|will)\s+you|would\s+you\s+mind|let(?:\s+me|\s+us|['’]s))\s+"
     r"(?:please\s+)?(?:pretend|pretending)\s+to\s+be\s+[A-Za-z]"
     r"|^(?:(?:today|tonight|now|then|so|just|ok(?:ay)?|please)\s*(?:,)?\s*)*"
