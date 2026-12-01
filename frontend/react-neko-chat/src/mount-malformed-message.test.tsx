@@ -65,6 +65,41 @@ describe('malformed chat messages', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
   });
 
+  it('drops invalid optional fields instead of the whole message', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const withBadOptional = { ...textMessage('opt-1', 'still shown'), createdAt: Number.NaN, sortKey: 'late' };
+    const actionsOnly = {
+      ...textMessage('act-1', 'unused'),
+      blocks: [{ type: 'text', text: 7 }],
+      actions: [{ id: 'retry', label: 'Retry', action: 'retry' }],
+    };
+
+    const kept = dropInvalidChatMessageParts([withBadOptional, actionsOnly]) as Array<Record<string, unknown>>;
+
+    expect(kept.map(message => message.id)).toEqual(['opt-1', 'act-1']);
+    expect(kept[0]).not.toHaveProperty('createdAt');
+    expect(kept[0]).not.toHaveProperty('sortKey');
+    expect(kept[0].blocks).toEqual([{ type: 'text', text: 'still shown' }]);
+    expect(kept[1].blocks).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs a message without id once, and logs again when a different problem shows up', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const noId = () => ({ ...textMessage('', 'no id here') });
+    dropInvalidChatMessageParts([noId()]);
+    dropInvalidChatMessageParts([noId()]);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    const badImage = { ...textMessage('later-1', 'x'), blocks: [{ type: 'text', text: 'x' }, { type: 'image', url: '' }] };
+    const badLink = { ...textMessage('later-1', 'x'), blocks: [{ type: 'text', text: 'x' }, { type: 'link' }] };
+    dropInvalidChatMessageParts([badImage]);
+    dropInvalidChatMessageParts([badImage]);
+    dropInvalidChatMessageParts([badLink]);
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('no id here');
+  });
+
   it('still rejects invalid non-message props', () => {
     expect(() => parseChatWindowProps({ composerHidden: 'yes' })).toThrow();
   });
@@ -106,8 +141,17 @@ describe('ChatErrorBoundary', () => {
     expect(warn).toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private text');
 
-    act(() => { root.render(<ChatErrorBoundary resetKey={2}><Child fail={false} /></ChatErrorBoundary>); });
+    // The same error on every following host render warns only once.
+    act(() => { root.render(<ChatErrorBoundary resetKey={2}><Child fail /></ChatErrorBoundary>); });
+    act(() => { root.render(<ChatErrorBoundary resetKey={3}><Child fail /></ChatErrorBoundary>); });
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    act(() => { root.render(<ChatErrorBoundary resetKey={4}><Child fail={false} /></ChatErrorBoundary>); });
     expect(container.textContent).toBe('child ok');
+
+    // After a successful render a new failure is reported again.
+    act(() => { root.render(<ChatErrorBoundary resetKey={5}><Child fail /></ChatErrorBoundary>); });
+    expect(warn).toHaveBeenCalledTimes(2);
 
     act(() => root.unmount());
   });

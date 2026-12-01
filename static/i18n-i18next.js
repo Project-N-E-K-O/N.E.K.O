@@ -1067,7 +1067,9 @@
      * Elements without children, or whose text lives only inside children,
      * keep the previous textContent behaviour. Only the first own text node
      * is translated, so markup must not split one key's sentence across
-     * several text nodes.
+     * several text nodes. Keys used on elements with children must not have
+     * an empty translation or one with <br>/<img> (the HTML branch rewrites
+     * innerHTML) in any locale, or the children are lost again.
      */
     function setI18nPlainText(element, text) {
         if (element.children && element.children.length > 0) {

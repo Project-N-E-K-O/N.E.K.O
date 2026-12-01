@@ -539,8 +539,10 @@ export function parseChatWindowProps<T extends Record<string, unknown> | undefin
   }
   // The host does not validate message blocks, so one malformed block used to
   // make every later render throw until the message scrolled out. Drop the
-  // invalid blocks (or the whole message when nothing valid is left) and parse
-  // again. Anything else that is invalid still throws, as before.
+  // invalid blocks and optional fields (or the whole message when nothing
+  // valid is left) and parse again. Anything else that is invalid still
+  // throws, as before. This slower path only runs while a bad message is in
+  // the list, which MAX_MESSAGES bounds.
   const repaired = Array.isArray(source.messages)
     ? { ...source, messages: dropInvalidChatMessageParts(source.messages) }
     : source;
@@ -548,25 +550,57 @@ export function parseChatWindowProps<T extends Record<string, unknown> | undefin
   return stabilizeParsedCallbackIdentities(input, parsed);
 }
 
-// The host rebuilds message objects on every render, so remember reported
-// message ids: a bad message that stays on screen is logged once, not per render.
-const reportedInvalidMessageIds = new Set<string>();
-const REPORTED_INVALID_MESSAGE_ID_LIMIT = 500;
-
-function reportInvalidChatMessage(raw: unknown, index: number, detail: Record<string, unknown>) {
-  const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined;
-  if (typeof id === 'string' && id) {
-    const reportKey = `${id}:${String(detail.action)}`;
-    if (reportedInvalidMessageIds.has(reportKey)) return;
-    if (reportedInvalidMessageIds.size >= REPORTED_INVALID_MESSAGE_ID_LIMIT) reportedInvalidMessageIds.clear();
-    reportedInvalidMessageIds.add(reportKey);
-  }
-  // Structure only (index, counts, zod issue codes and paths), never message content.
-  console.warn('[neko-chat] skipped invalid chat message data', { index, ...detail });
-}
+// The host rebuilds message objects on every render, so remember what was
+// reported: a bad message that stays on screen is logged once, not per render.
+const reportedInvalidMessageKeys = new Set<string>();
+const REPORTED_INVALID_MESSAGE_KEY_LIMIT = 500;
 
 function issueSummary(error: z.ZodError) {
   return error.issues.slice(0, 5).map(issue => ({ code: issue.code, path: issue.path.slice(0, 3).map(String).join('.') }));
+}
+
+function reportInvalidChatMessage(raw: unknown, index: number, error: z.ZodError, detail: Record<string, unknown>) {
+  const issues = issueSummary(error);
+  const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined;
+  const identity = typeof id === 'string' && id ? `id:${id}` : `index:${index}`;
+  const reportKey = `${identity}|${String(detail.action)}|${JSON.stringify(issues)}`;
+  if (reportedInvalidMessageKeys.has(reportKey)) return;
+  if (reportedInvalidMessageKeys.size >= REPORTED_INVALID_MESSAGE_KEY_LIMIT) reportedInvalidMessageKeys.clear();
+  reportedInvalidMessageKeys.add(reportKey);
+  // Structure only (index, counts, zod issue codes and paths), never message content.
+  console.warn('[neko-chat] skipped invalid chat message data', { index, ...detail, issues });
+}
+
+// Optional message fields that can be dropped without losing what the user reads.
+const DROPPABLE_OPTIONAL_MESSAGE_FIELDS = new Set([
+  'createdAt', 'avatarLabel', 'avatarUrl', 'actions', 'reaction', 'status', 'sortKey',
+]);
+
+function repairChatMessage(record: Record<string, unknown>): { message: Record<string, unknown>; droppedBlocks: number; droppedFields: number } | null {
+  const repaired: Record<string, unknown> = { ...record };
+  let droppedBlocks = 0;
+  if (Array.isArray(record.blocks)) {
+    const validBlocks = record.blocks.filter(block => messageBlockSchema.safeParse(block).success);
+    droppedBlocks = record.blocks.length - validBlocks.length;
+    repaired.blocks = validBlocks;
+  }
+  let droppedFields = 0;
+  const first = chatMessageSchema.safeParse(repaired);
+  if (!first.success) {
+    const badFields = new Set(first.error.issues.map(issue => String(issue.path[0])));
+    for (const field of badFields) {
+      if (!DROPPABLE_OPTIONAL_MESSAGE_FIELDS.has(field)) return null;
+      delete repaired[field];
+      droppedFields += 1;
+    }
+    if (!chatMessageSchema.safeParse(repaired).success) return null;
+  }
+  // A message whose every block was invalid would render as an empty bubble;
+  // keep it only when it still has actions to show.
+  const blocks = repaired.blocks as unknown[];
+  const actions = repaired.actions as unknown[] | undefined;
+  if (droppedBlocks > 0 && blocks.length === 0 && !actions?.length) return null;
+  return { message: repaired, droppedBlocks, droppedFields };
 }
 
 export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
@@ -577,24 +611,18 @@ export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
       kept.push(raw);
       return;
     }
-    const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
-    const blocks = record && Array.isArray(record.blocks) ? record.blocks : null;
-    if (record && blocks && blocks.length > 0) {
-      const validBlocks = blocks.filter(block => messageBlockSchema.safeParse(block).success);
-      if (validBlocks.length > 0 && validBlocks.length < blocks.length) {
-        const repaired = { ...record, blocks: validBlocks };
-        if (chatMessageSchema.safeParse(repaired).success) {
-          reportInvalidChatMessage(raw, index, {
-            action: 'dropped_blocks',
-            droppedBlocks: blocks.length - validBlocks.length,
-            totalBlocks: blocks.length,
-          });
-          kept.push(repaired);
-          return;
-        }
-      }
+    const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+    const repaired = record ? repairChatMessage(record) : null;
+    if (repaired) {
+      reportInvalidChatMessage(raw, index, whole.error, {
+        action: 'repaired',
+        droppedBlocks: repaired.droppedBlocks,
+        droppedFields: repaired.droppedFields,
+      });
+      kept.push(repaired.message);
+      return;
     }
-    reportInvalidChatMessage(raw, index, { action: 'dropped_message', issues: issueSummary(whole.error) });
+    reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
   });
   return kept;
 }
