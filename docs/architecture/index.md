@@ -61,5 +61,4 @@ Text input uses `OmniOfflineClient`; audio input uses `OmniRealtimeClient`. The 
 - [Data Flow](/architecture/data-flow) — browser input through model output and persistence
 - [Session Management](/architecture/session-management) — mode selection and hot-swap lifecycle
 - [Memory System](/architecture/memory-system) — persistence, automatic rendering, and on-demand recall
-- [Fact Gate: Model Classification with Self-Audit](/architecture/fact-gate-ai-review) — prototype for a model-based claim classifier; not wired, the regex guard is still the runtime decision and the offline fallback
 - [Agent System](/architecture/agent-system) — task tools, the NekoPower host, reports, and the turn check
