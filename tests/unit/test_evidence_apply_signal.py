@@ -472,3 +472,53 @@ async def test_persona_entry_handler_sha_mismatch_skips_old_event(tmp_path):
         on_disk = json.load(f)
     assert on_disk["master"]["facts"][0]["text"] == "current text"
     assert "reinforcement" not in on_disk["master"]["facts"][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('peer_reinforces', [False, True])
+async def test_offline_fact_votes_reconcile_once_with_the_surviving_combo(tmp_path, peer_reinforces):
+    from copy import deepcopy
+    from pathlib import Path
+    from memory.long_term_sync import export_document, read_views, reconcile_fact_votes, acknowledge_fact_votes
+    from memory.long_term_merge import merge_documents
+    from memory.evidence_handlers import make_reflection_evidence_handler
+    from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+
+    events, _, _, engine, _ = _install(str(tmp_path))
+    name, target = 'Neko', 'r'
+    await engine.asave_reflections(name, [{
+        'id': target, 'text': 'Enjoys cycling', 'entity': 'master', 'status': 'pending', 'source_fact_ids': [],
+        'created_at': '2026-04-22T10:00:00', 'reinforcement': 0.5, 'user_fact_reinforce_count': 1,
+    }])
+    directory = Path(engine._reflections_path(name)).parent
+    def document(judged):
+        doc = export_document(read_views(directory), 100)
+        doc['entries'].extend({'kind': 'fact', 'subject': 'master', 'id': fid, 'text': fid,
+                               'metadata': {'signalJudged': fid in judged}} for fid in ('overlap', 'independent'))
+        return doc
+    def evidence(doc):
+        return next(r['metadata'] for r in doc['entries'] if r['kind'] == 'reflection')
+
+    start = document(set())
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for fid in ('overlap', 'independent', 'independent'):
+        assert await engine.aapply_signal(name, target, {'reinforcement': 0.5, 'source_fact_id': fid,
+                                                         'source_fact_subject': 'master'}, source='user_fact')
+    local = document({'overlap', 'independent'})
+    assert evidence(local)['reinforcement'] == 2
+    log = [e for e in events.read_since(name, None) if e['type'] == EVT_REFLECTION_EVIDENCE_UPDATED]
+    assert len(log) == 2
+    assert make_reflection_evidence_handler(engine)(name, log[-1]['payload']) is False
+    peer = deepcopy(start)
+    next(row for row in peer['entries'] if row['id'] == 'overlap')['metadata']['signalJudged'] = True
+    if peer_reinforces:
+        evidence(peer).update(reinforcement=1, userFactReinforceCount=2)
+    else:
+        evidence(peer)['disputation'] = 1
+    views = read_views(directory)
+    ours = reconcile_fact_votes(local, views, base, peer)
+    merged = merge_documents(base, ours, peer, 101)
+    assert evidence(merged)['reinforcement'] == (2 if peer_reinforces else 1)
+    assert evidence(merged)['userFactReinforceCount'] == (3 if peer_reinforces else 2)
+    acknowledge_fact_votes(views, peer)
+    assert {v['id'] for v in views['reflections'][0]['_local_fact_votes'].values()} == {'independent'}

@@ -15,6 +15,7 @@ from uuid import uuid4
 from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
 from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, RetirementSubjectConflict, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
+from memory.long_term_sync import acknowledge_fact_votes, reconcile_fact_votes
 from memory.long_term_merge import EVIDENCE_MAX, coldened, merge_documents, prune_cold, prune_evidence, same_content, upgraded
 from utils.long_term_memory_protocol import MAX_ENTRIES, MAX_INTEGER
 from memory.recent import _await_recent_mutation_to_completion as _complete_file_commit
@@ -848,6 +849,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # published document become one document; an upload the server never
             # accepted is part of what this device holds, never of the base.
             current = export_document(existing, remote['completedAt'], source_evidence=source_evidence)
+            current = reconcile_fact_votes(current, existing, base, remote['document'])
             report = {}
             merged = merge_documents(base if base and base['document'] is not None else None,
                                      current, remote['document'], remote['completedAt'], report=report)
@@ -857,6 +859,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             if unpublished:
                 _unpublished_after_apply.add(name)
             views = import_document(merged, existing, merged=True, source_evidence=source_evidence)
+            acknowledge_fact_votes(views, remote['document'])
             # The base keeps the published entries as this device would export them,
             # so whatever the merge kept from this device still differs from it and
             # the next capture uploads it; so do retirements the remote does not

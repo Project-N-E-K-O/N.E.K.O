@@ -485,6 +485,85 @@ def validate_retirement_subjects(previous, incoming):
         subjects[row['id']] = row['subject']
 
 
+def _vote_targets(views):
+    for subject in SUBJECTS:
+        for entry in views['persona'].get(subject, {}).get('facts', []):
+            if isinstance(entry, dict) and entry.get('_local_fact_votes'):
+                yield ('persona', subject, entry.get('id')), entry
+    for entry in views['reflections']:
+        if isinstance(entry, dict) and entry.get('_local_fact_votes'):
+            yield ('reflection', entry.get('entity'), entry.get('id')), entry
+
+
+def _judged_ids(document):
+    return {(row['subject'], row['id']) for row in document['entries']
+            if row['kind'] == 'fact' and row['metadata'].get('signalJudged', True)}
+
+
+def _unpublished_reinforcement(meta, count):
+    from config import EVIDENCE_REINFORCEMENT_CAP, USER_FACT_REINFORCE_DELTA
+    from memory.evidence import fact_combo_bonus
+    bonus = fact_combo_bonus(meta.get('userFactReinforceCount', 0), count)
+    return min(EVIDENCE_REINFORCEMENT_CAP - meta.get('reinforcement', 0), count * USER_FACT_REINFORCE_DELTA + bonus)
+
+
+def reconcile_fact_votes(current, views, base, remote):
+    """Discard only local, unpublished votes whose source the peer already judged."""
+    if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
+        return current
+    published = _judged_ids(base['document'])
+    overlaps = _judged_ids(remote) - published
+    if not overlaps:
+        return current
+    def keyed(rows):
+        return {(r['kind'], r['subject'], r['id']): r['metadata'] for r in rows}
+    result = deepcopy(current)
+    before, mine, peer = keyed(base['nativeEntries']), keyed(result['entries']), keyed(remote['entries'])
+    for key, target in _vote_targets(views):
+        votes = target['_local_fact_votes']
+        discarded = {fid for fid, vote in votes.items() if (vote.get('subject') or key[1], vote['id']) in overlaps}
+        if key not in mine or not discarded:
+            continue
+        old, meta = before.get(key, {}), mine[key]
+        for field, clock in [('reinforcement', 'reinLastSignalAt'), ('disputation', 'dispLastSignalAt')]:
+            removed = [v for fid, v in votes.items() if fid in discarded and v['field'] == field]
+            if not removed:
+                continue
+            for name, amount in [(field, sum(v['amount'] for v in removed)),
+                                 ('userFactReinforceCount', len(removed) if field == 'reinforcement' else 0)]:
+                if amount and name in meta:
+                    meta[name] -= amount
+                    if meta[name] == 0 and name not in old:
+                        del meta[name]
+            if field == 'reinforcement':
+                # Replaying the surviving votes removes any threshold bonus dependent on a discarded vote.
+                surviving = sum(v['field'] == field and fid not in discarded and
+                                (v.get('subject') or key[1], v['id']) not in published for fid, v in votes.items())
+                if surviving:
+                    was = _unpublished_reinforcement(old, surviving + len(removed))
+                    kept = _unpublished_reinforcement(peer.get(key, {}), surviving)
+                    meta[field] = meta.get(field, 0) + sum(v['amount'] for v in removed) + kept - was
+            if meta.get(clock) in {timestamp(v['at']) for v in removed}:
+                times = [timestamp(v['at']) for fid, v in votes.items() if fid not in discarded and v['field'] == field]
+                if clock in old:
+                    times.append(old[clock])
+                if times:
+                    meta[clock] = max(times)
+                else:
+                    meta.pop(clock, None)
+    return result
+
+
+def acknowledge_fact_votes(views, remote):
+    done = _judged_ids(remote)
+    for target_key, target in _vote_targets(views):
+        votes = {fid: v for fid, v in target['_local_fact_votes'].items() if (v.get('subject') or target_key[1], v['id']) not in done}
+        if votes:
+            target['_local_fact_votes'] = votes
+        else:
+            del target['_local_fact_votes']
+
+
 def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True):
     """Write a portable document into native views.
 
@@ -669,6 +748,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             native.update(source='reflection' if sources else 'manual', source_id=sources[0] if sources else native['source_sync_id'],
                           merged_from_ids=list(sources[1:]))
             previous = local_persona.get((subject, row['id']), {})
+            if merged and '_local_fact_votes' in previous:
+                native['_local_fact_votes'] = deepcopy(previous['_local_fact_votes'])
             if previous.get('text') == native['text']:
                 for field in ('covered_fact_ids', 'fact_source_counts'):
                     if field in previous:
@@ -717,6 +798,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             result['archive' if meta.get('archived') else 'facts'].append(native)
         else:
             previous = local_reflections.get((subject, row['id']), {})
+            if merged and '_local_fact_votes' in previous:
+                native['_local_fact_votes'] = deepcopy(previous['_local_fact_votes'])
             if previous.get('text') == native['text'] and 'covered_fact_ids' in previous:
                 native['covered_fact_ids'] = deepcopy(previous['covered_fact_ids'])
             if previous.get('text') == native['text'] and 'schema_version' in previous:

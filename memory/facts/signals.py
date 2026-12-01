@@ -28,6 +28,7 @@ from utils.language_utils import detect_prompt_language_with_ascii_fallback
 
 from memory import facts as _facts_facade
 from ._shared import (
+    awaiting_arbitration,
     FactExtractionFailed,
     safe_importance,
 )
@@ -363,7 +364,7 @@ class SignalsMixin:
                     target_type_fixes.get((key_ttype, obs['target_type']), 0) + 1
                 )
             validated.append({
-                'source_fact_id': s.get('source_fact_id'),
+                'source_fact_id': sid or (next(iter(new_fact_ids)) if len(new_fact_ids) == 1 else None),
                 'target_type': obs['target_type'],
                 'target_id': obs['raw_id'],
                 'target_full_id': candidate_full,
@@ -483,7 +484,7 @@ class SignalsMixin:
         unprocessed = [
             f for f in all_facts
             if not f.get('signal_processed', True)
-            and not f.get('_near_dup_pending')
+            and not awaiting_arbitration(f)
             and f.get('source', self._SOURCE_DEFAULT) != 'ai_disclosure'
         ]
 
@@ -550,6 +551,11 @@ class SignalsMixin:
         if signals is None:
             # Stage-2 LLM failure: return no IDs; caller leaves unmarked and retries same batch next round.
             return [], []
+
+        sources = {row['id']: row.get('entity') for row in batch if row.get('id')}
+        for signal in signals:
+            if signal.get('source_fact_id') in sources:
+                signal['source_fact_subject'] = sources[signal['source_fact_id']]
 
         # Caller still marks only after every returned signal dispatch succeeds.
         return signals, [

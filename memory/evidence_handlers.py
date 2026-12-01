@@ -41,6 +41,7 @@ from memory.event_log import (
     EVT_REFLECTION_STATE_CHANGED,
     Reconciler,
 )
+from memory.evidence import remember_fact_vote
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
 
@@ -243,6 +244,7 @@ def make_reflection_evidence_handler(reflection_engine):
         for r in data:
             if not isinstance(r, dict) or r.get('id') != rid:
                 continue
+            changed = remember_fact_vote(r, payload.get('fact_vote')) or changed
             for k in _REFLECTION_EVIDENCE_SNAPSHOT_KEYS:
                 if k in payload and r.get(k) != payload[k]:
                     r[k] = payload[k]
@@ -366,6 +368,7 @@ def make_persona_evidence_handler(persona_manager):
         for e in facts:
             if not isinstance(e, dict) or e.get('id') != entry_id:
                 continue
+            changed = remember_fact_vote(e, payload.get('fact_vote')) or changed
             for k in _EVIDENCE_SNAPSHOT_KEYS:
                 if k in payload and e.get(k) != payload[k]:
                     e[k] = payload[k]

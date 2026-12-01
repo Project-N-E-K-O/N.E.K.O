@@ -91,6 +91,10 @@ class EvidenceFlowMixin:
                 )
                 return False
 
+            from memory.evidence import fact_vote_key, fact_vote_receipt, remember_fact_vote
+            key = fact_vote_key(delta.get('source_fact_id'), delta.get('source_fact_subject'))
+            if key in (entry.get('_local_fact_votes') or {}):
+                return True
             now_iso = datetime.now().isoformat()
             snapshot = self._compute_evidence_after_delta(
                 entry, delta, now_iso, source,
@@ -106,11 +110,15 @@ class EvidenceFlowMixin:
                 'user_confirm_count': snapshot['user_confirm_count'],
                 'source': source,
             }
+            vote = fact_vote_receipt(entry, snapshot, delta, now_iso)
+            if vote:
+                payload['fact_vote'] = vote
 
             def _sync_load(_n: str):
                 return reflections_full
 
             def _sync_mutate(_view):
+                remember_fact_vote(entry, vote)
                 entry['reinforcement'] = snapshot['reinforcement']
                 entry['disputation'] = snapshot['disputation']
                 entry['rein_last_signal_at'] = snapshot['rein_last_signal_at']

@@ -29,6 +29,7 @@ from utils.token_tracker import set_call_type
 
 from memory import facts as _facts_facade
 from ._shared import (
+    awaiting_arbitration,
     _RECHECK_MEM_BOOTSTRAP,
     _merge_archive_entries,
     _readable_fact_id,
@@ -135,7 +136,7 @@ class RecheckManualMixin:
             if isinstance(f, dict)
             and f.get('id')
             and not f.get('absorbed')
-            and not f.get('_near_dup_pending')
+            and not awaiting_arbitration(f)
             # safe_importance: nonnumeric values in manually edited rows (e.g. "high") would
             # raise TypeError in native comparisons, killing this character's scoped synthesis every tick.
             and safe_importance(f, 0) >= min_importance

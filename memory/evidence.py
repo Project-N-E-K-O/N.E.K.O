@@ -417,6 +417,37 @@ def derive_status(entry: dict, now: datetime) -> str:
     return "pending"
 
 
+def fact_vote_key(fact_id, subject):
+    return f"{subject or ''}:{fact_id}" if fact_id else None
+
+
+def fact_combo_bonus(start, count):
+    before = max(0, start - USER_FACT_REINFORCE_COMBO_THRESHOLD)
+    after = max(0, start + count - USER_FACT_REINFORCE_COMBO_THRESHOLD)
+    return (after - before) * USER_FACT_REINFORCE_COMBO_BONUS
+
+
+def remember_fact_vote(entry, vote):
+    """Replay a single attributed vote alongside its evidence snapshot."""
+    if not vote:
+        return False
+    votes = entry.setdefault('_local_fact_votes', {})
+    key = fact_vote_key(vote['id'], vote.get('subject'))
+    if votes.get(key) == vote:
+        return False
+    votes[key] = vote
+    return True
+
+
+def fact_vote_receipt(entry, snapshot, delta, now):
+    fact_id = delta.get('source_fact_id')
+    if not fact_id:
+        return None
+    field = 'reinforcement' if delta.get('reinforcement') else 'disputation'
+    return {'id': fact_id, 'subject': delta.get('source_fact_subject'), 'field': field, 'at': now,
+            'amount': snapshot[field] - float(entry.get(field) or 0)}
+
+
 def compute_evidence_snapshot(
     entry: dict, delta: dict, now_iso: str, source: str,
 ) -> dict:
@@ -468,9 +499,8 @@ def compute_evidence_snapshot(
     # "This is the N-th signal"; count > 2 begins with the third signal.
     new_count = int(entry.get("user_fact_reinforce_count", 0) or 0)
     if source == _SOURCE_USER_FACT and rein_delta > 0:
+        new_rein += fact_combo_bonus(new_count, 1)
         new_count += 1
-        if new_count > USER_FACT_REINFORCE_COMBO_THRESHOLD:
-            new_rein += USER_FACT_REINFORCE_COMBO_BONUS
     new_rein = min(new_rein, EVIDENCE_REINFORCEMENT_CAP)
 
     confirm_count = int(entry.get("user_confirm_count", 0) or 0)

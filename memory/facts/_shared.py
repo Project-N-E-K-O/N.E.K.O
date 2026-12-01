@@ -262,3 +262,8 @@ def _merge_archive_entries(existing: list, incoming: list) -> list[dict]:
 # instance-level because it protects the moment before an instance has its lock. Guards creation
 # lines only, never subsequent reads/writes.
 _RECHECK_MEM_BOOTSTRAP = threading.Lock()
+
+
+def awaiting_arbitration(fact):
+    """Local arbitration and an imported hold both exclude the fact from new evidence."""
+    return bool(fact.get('_near_dup_pending') or (fact.get('_sync_metadata') or {}).get('status') == 'pending')
