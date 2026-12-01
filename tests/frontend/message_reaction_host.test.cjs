@@ -153,6 +153,21 @@ test('a withdrawn reply does not resurface the earlier read reply as new', () =>
   assert.equal(events.at(-1).detail.message.unread, true);
 });
 
+test('a restored reply stays read when a newer restored reply is withdrawn', () => {
+  const { I, events } = fixture({ withPreview: true });
+  I.restoreChatHistory({ updatedAt: 50, messages: [
+    message('saved-a', { role: 'assistant', turnId: 'turn-a', createdAt: 10, sortKey: 10 }),
+    message('saved-b', { role: 'assistant', turnId: 'turn-b', createdAt: 20, sortKey: 20 }),
+  ] });
+  I.handleMinimizedChatMessageChange({ key: 'turn:turn-b', text: 'Restored B' });
+  assert.equal(events.at(-1).detail.message.unread, false);
+  // B is withdrawn; React falls back to A.
+  I.handleMinimizedChatMessageChange({ key: 'turn:turn-a', text: 'Restored A' });
+  assert.equal(events.at(-1).detail.message.unread, false);
+  I.handleMinimizedChatMessageChange({ key: 'turn:live-turn', text: 'Live reply' });
+  assert.equal(events.at(-1).detail.message.unread, true);
+});
+
 test('the read-reply memory keeps only the most recent replies', () => {
   const { I, window, events } = fixture({ withPreview: true });
   const show = key => I.handleMinimizedChatMessageChange({ key, text: key });

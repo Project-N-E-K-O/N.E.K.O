@@ -277,7 +277,8 @@
         message = next;
         if (message && restoredReplyKeys?.has(message.key)) {
             rememberRead(message.key);
-            restoredReplyKeys = null;
+            // Keep the other restored keys: a withdrawn reply can bring an older restored one back.
+            restoredReplyKeys.delete(message.key);
         }
         I.syncMinimizedChatMessage();
         if (!message) {
