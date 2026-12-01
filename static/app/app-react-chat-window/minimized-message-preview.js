@@ -120,7 +120,11 @@
         if (!view) {
             view = window.createNekoMinimizedMessageView({
                 onGesture: action => {
-                    if (action === 'dismiss') closePreview();
+                    if (action === 'dismiss') {
+                        // An explicit close (Esc / close button) holds until the pointer re-enters the ball.
+                        hovering = false;
+                        closePreview();
+                    }
                     else if (action === 'hover') window.clearTimeout(dismissTimer);
                     else if (action === 'leave' && view.isOpen() && panel.dataset.pinned !== 'true' && !hovering) scheduleClose();
                 },

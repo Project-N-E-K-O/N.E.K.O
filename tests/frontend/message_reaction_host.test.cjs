@@ -13,7 +13,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class TestNode {}
 
-function fixture({ withAdapter = false, withPreview = false } = {}) {
+function fixture({ withAdapter = false, withPreview = false, electron = true } = {}) {
   const calls = [];
   const events = [];
   let header = null;
@@ -73,18 +73,35 @@ function fixture({ withAdapter = false, withPreview = false } = {}) {
       contains: target => target?.ball === true,
       setAttribute() {},
       removeAttribute() {},
+      getBoundingClientRect: () => ({ left: 0, top: 100, right: 40, bottom: 140 }),
     };
     Object.assign(I, {
       minimized: true,
       getShell: () => shell,
       getHeader: () => header,
       getI18nText: (_, fallback) => fallback,
-      isElectronChatWindow: () => true,
-      getOverlay: () => ({ hidden: false }),
+      isElectronChatWindow: () => electron,
+      getOverlay: () => ({ hidden: false, appendChild() {} }),
       isYuiGuideDragLocked: () => false,
       dispatchHostEvent: (type, detail) => events.push({ type, detail }),
     });
     Object.assign(window, { setTimeout: ctx.setTimeout, clearTimeout: ctx.clearTimeout });
+    window.createNekoMinimizedMessageView = ({ onGesture }) => {
+      let open = false;
+      const view = {
+        opens: 0,
+        frame: { dataset: {}, style: {}, offsetWidth: 100, offsetHeight: 50, setAttribute() {}, contains: () => false },
+        isOpen: () => open,
+        setOpen(next) { if (next && !open) view.opens += 1; open = next; return Promise.resolve(true); },
+        update() {},
+        observeLayout() {},
+        preferredHeight: () => 50,
+        setPlacement() {},
+        escape() { if (open) onGesture('dismiss'); },
+      };
+      window.previewView = view;
+      return view;
+    };
     vm.runInContext(fs.readFileSync(path.join(base, 'minimized-message-preview.js'), 'utf8'), ctx);
   }
   return { I, window, calls, events, header, node: () => new TestNode(), expire() { for (const fn of [...timers.values()]) fn(); } };
@@ -223,6 +240,22 @@ test('a desktop touch long press pins the preview and ends the page drag without
   const gestures = events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
   assert.deepEqual(gestures, ['pin']);
   assert.deepEqual(stopDragCalls.map(options => options?.suppressClick), [true]);
+});
+
+test('Escape keeps a browser hover preview closed while the reply streams until the pointer re-enters', () => {
+  const { I, window, header } = fixture({ withPreview: true, electron: false });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Streaming' });
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  const view = window.previewView;
+  assert.equal(view.isOpen(), true);
+  window.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(view.isOpen(), false);
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Streaming, continued' });
+  assert.equal(view.isOpen(), false);
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  assert.equal(view.isOpen(), true);
+  assert.equal(view.opens, 2);
 });
 
 test('a hover preview still sends leave after the shell closed a pinned preview on its own', () => {
