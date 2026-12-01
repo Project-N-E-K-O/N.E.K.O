@@ -41,6 +41,9 @@ window.lanlan_config = lanlan_config;
 let cubism4Model = "";
 let vrmModel = "";
 let pinnedPageModelSnapshot = null;
+let stampedDesktopVrmSnapshot = null;
+window.isAcceptedStampedDesktopVrmSnapshot = (name, revision, path) => stampedDesktopVrmSnapshot?.name === name
+    && stampedDesktopVrmSnapshot.revision === revision && stampedDesktopVrmSnapshot.path === path;
 
 window.isAcceptedPinnedPageModelSnapshot = (renderer, name, path) => name === explicitPageCharacterName()
     && pinnedPageModelSnapshot?.renderer === renderer
@@ -460,6 +463,10 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             rememberPageSwitchRevision(switchRevision);
             const modelPath = data.model_path || "";
             pinnedPageModelSnapshot = null;
+            stampedDesktopVrmSnapshot = expected && !expected.pinned && switchRevision > 0
+                && data.lanlan_name === name && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
+                && (snapshotType === 'vrm' || (snapshotType === 'live3d' && snapshotSubType === 'vrm'))
+                ? {name, revision: switchRevision, path: modelPath} : null;
             // 使用API返回的model_type，并转换为小写以防后端/旧数据大小写不一致
             const modelType = (data.model_type || 'live2d').toLowerCase();
             // 将 model_type 写回 lanlan_config，减少各处"猜模式"的分支

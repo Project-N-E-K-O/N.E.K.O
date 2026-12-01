@@ -23,6 +23,7 @@ import errno
 import json
 import os
 import time
+from collections import Counter
 from copy import deepcopy
 
 from utils.file_utils import atomic_write_json
@@ -475,20 +476,59 @@ class CharactersMixin:
 
     # --- Character metadata helpers ---
 
-    def get_character_data(self, *, lang: str | None = None, require_authoritative=False):
+    def _load_page_character_registry(self, target_name):
+        # Page reads need the selected persisted card, not a successful
+        # rewrite of every legacy card. Other authoritative readers still
+        # require the full registry and its generated identities on disk.
+        path = self.get_config_path('characters.json')
+        if os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(
+            self.get_runtime_config_path('characters.json'),
+        )):
+            return self.load_characters(require_authoritative=True)
+        with self._characters_reload_lock:
+            with open(path, 'r', encoding='utf-8') as stream:
+                registry = json.load(stream)
+            profiles = registry.get('猫娘') if isinstance(registry, dict) else None
+            current = registry.get('当前猫娘') if isinstance(registry, dict) else None
+            selected = target_name or (current if isinstance(current, str) else '')
+            profile = profiles.get(selected) if isinstance(profiles, dict) else None
+            if not isinstance(profile, dict):
+                raise ValueError('character_config_not_authoritative')
+            identifiers = _catgirl_character_ids(registry)
+            identity = identifiers.get(selected)
+            uses = Counter(identifiers.values())
+            if not identity or uses[identity] != 1:
+                # A selected identity that is itself legacy or ambiguous
+                # still needs the original write-fenced migration.
+                return self.load_characters(require_authoritative=True)
+            # Translate existing legacy attributes in this private snapshot;
+            # do not mint identities, rewrite the current pointer or save it.
+            persisted_profiles = {
+                name: profiles[name] for name, card_id in identifiers.items() if uses[card_id] == 1
+            }
+            for card in persisted_profiles.values():
+                migrate_catgirl_reserved(card)
+            registry['猫娘'] = persisted_profiles
+            return registry
+
+    def get_character_data(self, *, lang: str | None = None, require_authoritative=False, page_target_name=None):
         """Get character base data and related paths.
 
         ``lang`` renders the synthetic rename-fact fields in that language
         instead of the process language (see ``_build_ai_context_fields``).
         """
         if require_authoritative:
-            character_data = self.load_characters(require_authoritative=True)
+            character_data = (
+                self._load_page_character_registry(page_target_name)
+                if page_target_name is not None else self.load_characters(require_authoritative=True)
+            )
             profiles = character_data.get('猫娘')
             current_name = character_data.get('当前猫娘')
+            selected = page_target_name or current_name
             if (
                 not isinstance(profiles, dict)
-                or not isinstance(current_name, str)
-                or not isinstance(profiles.get(current_name), dict)
+                or not isinstance(selected, str)
+                or not isinstance(profiles.get(selected), dict)
             ):
                 raise ValueError('character_config_not_authoritative')
         else:
@@ -517,7 +557,13 @@ class CharactersMixin:
         catgirl_names = list(raw_character_data.keys())
 
         current_catgirl = character_data.get('当前猫娘', '')
-        if current_catgirl and current_catgirl in catgirl_names:
+        if (require_authoritative and page_target_name and (
+            not isinstance(current_catgirl, str) or not isinstance(raw_character_data.get(current_catgirl), dict)
+        )):
+            # A named preview with a durable card is not evidence of any
+            # current role. Return an empty authority without repairing it.
+            her_name = ''
+        elif current_catgirl and current_catgirl in catgirl_names:
             her_name = current_catgirl
         else:
             her_name = catgirl_names[0] if catgirl_names else ''
@@ -573,9 +619,12 @@ class CharactersMixin:
             recent_log,
         )
 
-    async def aget_character_data(self, *, lang: str | None = None, require_authoritative=False):
+    async def aget_character_data(self, *, lang: str | None = None, require_authoritative=False, page_target_name=None):
         if require_authoritative:
-            return await asyncio.to_thread(self.get_character_data, lang=lang, require_authoritative=True)
+            kwargs = {'lang': lang, 'require_authoritative': True}
+            if page_target_name is not None:
+                kwargs['page_target_name'] = page_target_name
+            return await asyncio.to_thread(self.get_character_data, **kwargs)
         return await asyncio.to_thread(self.get_character_data, lang=lang)
 
     def _read_durable_prompt_locale(self, name: str) -> str | None:

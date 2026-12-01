@@ -523,16 +523,20 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const pinnedSnapshotRefresh = acceptedPinnedSnapshot
             && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision,
                 { pinnedPreview: true, allowPositivePreviewOwner: true });
+        const stampedDesktopSnapshotRefresh = revision > 0
+            && window.isAcceptedStampedDesktopVrmSnapshot?.(resolvedStartupName, revision, window.vrmModel)
+            && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, 0, { pinnedPreview: true });
         if (hasVrmBootTarget && mounted?.url && url
             // The HTTP snapshot can be newer than the still-mounted model.
             && (window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)
                 || window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision, { olderThan: true })
-                || pinnedSnapshotRefresh)) {
+                || pinnedSnapshotRefresh || stampedDesktopSnapshotRefresh)) {
             const escaped = encodeLocalVRMAssetPath(url);
             const attempt = window.appCharacter?.committedPageModelAttempt?.();
             if (attempt != null && mounted.url !== url && mounted.url !== escaped) {
                 mountedPathRefresh = { attempt, manager: mountedManager, model: mounted, token: mountedManager._activeLoadToken };
-                startupName ||= resolvedStartupName;
+                if (stampedDesktopSnapshotRefresh) startupName = resolvedStartupName;
+                else startupName ||= resolvedStartupName;
             }
         }
         if (!startupName && resolvedStartupName && hasVrmBootTarget) {

@@ -1623,7 +1623,16 @@
             // Followers keep their committed fallback below but still report the failed refresh.
             if (!isCardDropIdentityFollowerWindow() && !manualCrop && captureRevision === cardDropModelRevision
                 && cachedPreview !== previewAtCaptureStart
-                && cachedPreview?.ownsIpcIdentity?.() && hasUsableCachedPreview()) return;
+                && cachedPreview?.ownsIpcIdentity?.() && hasUsableCachedPreview()) {
+                if (showCard || activeCaptureCardVisible) {
+                    setPreviewImage(cachedPreview.dataUrl);
+                    setPreviewStatus(
+                        translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(cachedPreview.modelType)
+                    );
+                    setPreviewNote(translateLabel('chat.avatarPreviewCachedHint', '已显示当前模型的缓存头像，点击刷新可重新生成。'));
+                }
+                return;
+            }
 
             if (showCard || activeCaptureCardVisible) {
                 // A local capture may mask a still-valid portrait from the Pet owner.

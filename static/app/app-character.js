@@ -2319,8 +2319,10 @@
                 && bootstrap.name === newCatgirl && queued?.newCatgirl !== newCatgirl;
             const canRetireBoot = finishedPinnedPreview || !queued
                 || (queued.newCatgirl === newCatgirl && !(queued.switchRevision > switchRevision));
+            // A legacy unstamped switch can show this role without owning a
+            // fresher, unpinned configuration read that has not supplied its asset.
             if (bootstrap && canRetireBoot
-                && (!bootstrap.revision || !switchRevision || switchRevision >= bootstrap.revision)
+                && (!bootstrap.revision || switchRevision >= bootstrap.revision || (!switchRevision && bootstrap.pinned))
                 && (bootstrap.name === newCatgirl || (!bootstrap.pinned && switchRevision))) {
                 window.__nekoPageModelConfigPending = null;
                 bootstrap.retire?.();

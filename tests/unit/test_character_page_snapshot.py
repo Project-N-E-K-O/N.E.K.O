@@ -340,3 +340,69 @@ async def test_page_config_uses_the_live2d_asset_from_its_committed_identity_sna
     result = await page.get_page_config(SimpleNamespace(headers={}))
     assert result['success'] is True
     assert (result['lanlan_name'], result['switch_revision'], result['model_path']) == ('A', 71, paths['oldcard'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['invalid_current', 'unrelated_legacy', 'selected_legacy', 'unknown_preview'])
+async def test_page_snapshot_requires_only_its_selected_persisted_card(tmp_path, monkeypatch, scenario):
+    page = importlib.import_module('main_routers.config_router.page_config')
+    monkeypatch.setattr(ConfigManager, '_get_documents_directory', lambda *_: tmp_path)
+    monkeypatch.setattr(ConfigManager, '_get_standard_data_directory_candidates', lambda *_: [tmp_path])
+    monkeypatch.setattr(ConfigManager, 'get_legacy_app_root_candidates', lambda *_: [])
+    monkeypatch.setattr(ConfigManager, '_get_project_root', lambda *_: tmp_path)
+    manager = ConfigManager("N.E.K.O")
+    bootstrap_local_cloudsave_environment(manager)
+    path = Path(manager.get_runtime_config_path('characters.json'))
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def card(name, identity):
+        return {'_reserved': {'character_id': identity, 'avatar': {
+            'model_type': 'live2d', 'live2d': {'model_path': f'/static/{name}/{name}.model3.json'},
+        }}}
+
+    current = 'No longer registered' if scenario == 'invalid_current' else 'A'
+    a, b = card('A', 'character_' + 'a' * 32), card('B', 'character_' + 'b' * 32)
+    if scenario == 'unrelated_legacy':
+        b['_reserved'].pop('character_id')
+    elif scenario == 'selected_legacy':
+        a['_reserved'].pop('character_id')
+    raw = json.dumps({'当前猫娘': current, '猫娘': {'A': a, 'B': b}}, ensure_ascii=False)
+    path.write_text(raw, encoding='utf-8')
+    def refuse_save(*_args, **_kwargs):
+        raise OSError('registry is currently read only')
+    # save_characters is synchronous; do not substitute an async success.
+    writes = []
+    def checked_save(*args, **kwargs):
+        writes.append(True)
+        refuse_save(*args, **kwargs)
+    monkeypatch.setattr(manager, 'save_characters', checked_save)
+    monkeypatch.setattr(page, 'get_config_manager', lambda: manager)
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', _CharacterConfigMutationLock())
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 0)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', '')
+
+    async def resolve(name, _item, registry):
+        model = registry['猫娘'][name]['_reserved']['avatar']['live2d']['model_path']
+        return SimpleNamespace(body=json.dumps({'model_info': {'path': model}}).encode())
+    monkeypatch.setattr(page, 'resolve_live2d_model_snapshot', resolve)
+    awaitable = page.get_page_config(SimpleNamespace(headers={}), lanlan_name={
+        'invalid_current': 'B', 'unknown_preview': 'Missing',
+    }.get(scenario, ''), model_boot=True)
+    payload = await awaitable
+    assert path.read_text(encoding='utf-8') == raw
+    if scenario == 'invalid_current':
+        assert (payload['success'], payload['lanlan_name'], payload['switch_revision'], payload['model_path']) == (
+            True, 'B', 0, '/static/B/B.model3.json',
+        )
+        assert (crud._catgirl_switch_revision_target, crud._catgirl_switch_revision) == ('', 0)
+        assert not writes
+    elif scenario == 'unrelated_legacy':
+        assert (payload['success'], payload['lanlan_name'], payload['model_path']) == (
+            True, 'A', '/static/A/A.model3.json',
+        )
+        assert payload['switch_revision'] > 0
+        assert not writes
+    else:
+        assert payload['success'] is False and payload['model_path'] == ''
+        assert crud._catgirl_switch_revision == 0
+        assert bool(writes) == (scenario == 'selected_legacy')

@@ -247,7 +247,9 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
 
         async def read_authoritative_character_data():
             try:
-                return await _config_manager.aget_character_data(require_authoritative=True)
+                return await _config_manager.aget_character_data(
+                    require_authoritative=True, page_target_name=lanlan_name,
+                )
             except (OSError, ValueError):
                 # A fallback identity must not outrank the last real switch.
                 return None

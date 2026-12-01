@@ -6633,3 +6633,66 @@ for (const outcome of ['save retake', 'save original', 'cancel', 'reload during 
         if (outcome === 'cancel') assert.equal(h.dom.chatAvatarPreviewNote.textContent,'chat.avatarPreviewCropCancelled');
     });
 }
+
+test('a legacy local commit does not retire a pending stamped desktop snapshot for the same role', {timeout:5000}, async () => {
+    const h = harness(), w = h.window;
+    const hold = deferred(), entered = deferred(), desktopReady = deferred();
+    w.__nekoStorageLocationStartupBarrier = desktopReady.promise;
+    const old = '/static/vrm/A-old.vrm', fresh = '/static/vrm/A-fresh.vrm', b = '/static/vrm/B.vrm';
+    const startup = startDesktopAvatarBootstrap(h, {lanlan_name:'A', switch_revision:83,model_type:'vrm'}, async url => {
+        if (String(url).startsWith('/api/config/page_config')) {
+            entered.resolve(); await hold.promise;
+            return {ok:true,json:async()=>desktopAvatarConfig('A','vrm',83,fresh)};
+        }
+        if (url === '/api/characters') return {ok:true,json:async()=>({'猫娘':{
+            A:{model_type:'vrm',vrm:old,_reserved:{character_uid:UID_A}},
+            B:{model_type:'vrm',vrm:b,_reserved:{character_uid:UID_B}}
+        }})};
+        return {ok:true,json:async()=>({})};
+    });
+    assert.equal(await w.handleCatgirlSwitch('B','',{switchRevision:82}),true);
+    desktopReady.resolve();
+    await entered.promise;
+    const gate = w.__nekoPageModelConfigPending;
+    assert.equal(gate.revision,83); assert.equal(gate.pinned,false);
+    assert.equal(w.lanlan_config.lanlan_name,'B');
+    assert.equal(await w.handleCatgirlSwitch('A','B'), true);
+    const survives = w.__nekoPageModelConfigPending===gate;
+    assert.equal(w.vrmManager.currentModel.url,old,'the real legacy attempt mounted the older model');
+    hold.resolve();
+    assert.equal(await startup.ready,true);
+    assert.equal(survives,true,'unstamped commit must not retire a fresher model snapshot');
+    await startup.vrmBoot;
+    assert.deepEqual([w.lanlan_config.lanlan_name,w.lanlan_config.switch_revision],['A',83]);
+    assert.equal(w.vrmModel,fresh);
+    assert.equal(w.vrmManager.currentModel.url,fresh);
+});
+
+for (const scenario of ['matching IPC portrait','stale identity','no replacement']) {
+    test('Pet popup settles a failed local capture: '+scenario, {timeout:5000}, async () => {
+        const h=popupHarness(), w=h.window, c=h.context;
+        w.location.pathname='/';
+        w.lanlan_config.switch_revision=83;
+        w.cubism4Model='model-a';
+        w.requestAnimationFrame=()=>0;
+        h.dom.chatAvatarPreviewCard = {hidden:false,style:{},classList:{add(){},remove(){}}};
+        const image='data:image/png;base64,cG9ydHJhaXQ=';
+        const pending=deferred(), entered=deferred();
+        w.avatarPortrait={capture:()=>{entered.resolve();return pending.promise;}};
+        h.load('static/app/app-chat-avatar-editor.js');w.appChatAvatarEditor.initialize();
+        const running=w.appChatAvatar.showPopup(null,{forceRefresh:true,showCard:true});
+        await entered.promise;
+        assert.equal(h.dom.chatAvatarPreviewStatus.textContent,'chat.avatarPreviewRefreshing');
+        if (scenario!=='no replacement') w.appChatAvatar.setExternalAvatar(image,'live2d',{displayOnly:true});
+        if (scenario==='matching IPC portrait') {
+            assert.equal(h.dom.chatAvatarPreviewImage.src,image,'editor shows the arriving IPC portrait');
+            assert.equal(h.dom.chatAvatarPreviewStatus.textContent,'chat.avatarPreviewRefreshing','capture has not yet failed');
+        }
+        if (scenario==='stale identity') w.lanlan_config.switch_revision=84;
+        pending.reject(new Error('fixture local capture failed'));
+        await running;
+        const keep=scenario==='matching IPC portrait';
+        assert.equal(h.dom.chatAvatarPreviewImage.src,keep?image:undefined);
+        assert.equal(h.dom.chatAvatarPreviewStatus.textContent,keep?'chat.avatarPreviewReady · Live2D':'chat.avatarPreviewFailed');
+    });
+}
