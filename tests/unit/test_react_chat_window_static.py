@@ -1055,6 +1055,9 @@ const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
 const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
 {source[start:end]}
 assert.equal(I.loadCompactSurfacePosition({{ height: 110 }}).top, 250);
+// A legacy record keeps the bottom from its first restore while the composer grows.
+assert.equal(I.loadCompactSurfacePosition({{ height: 198 }}).top, 162);
+assert.equal(I.loadCompactSurfacePosition({{ height: 110 }}).top, 250);
 position.height = 110;
 assert.equal(I.loadCompactSurfacePosition({{ height: 150 }}).top, 210);
 """

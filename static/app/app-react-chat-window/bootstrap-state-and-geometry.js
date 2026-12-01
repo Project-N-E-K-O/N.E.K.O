@@ -881,8 +881,18 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             var top = Number(parsed && parsed.top);
             if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
             var savedHeight = Number(parsed.height);
-            // Legacy records store the top edge. The next save records the measured height.
-            if (Number.isFinite(savedHeight) && savedHeight > 0) top += savedHeight - metrics.height;
+            if (Number.isFinite(savedHeight) && savedHeight > 0) {
+                top += savedHeight - metrics.height;
+            } else {
+                // Legacy records store only the top edge of an unknown height. Keep that top on
+                // the first restore, then hold its bottom so a growing composer extends upward.
+                // The next save records the measured height.
+                var legacyKey = left + ':' + top;
+                if (!I.compactSurfaceLegacyBottom || I.compactSurfaceLegacyBottom.key !== legacyKey) {
+                    I.compactSurfaceLegacyBottom = { key: legacyKey, bottom: top + metrics.height };
+                }
+                top = I.compactSurfaceLegacyBottom.bottom - metrics.height;
+            }
             return I.clampCompactSurfacePosition(left, top, metrics);
         } catch (_) {
             return null;
