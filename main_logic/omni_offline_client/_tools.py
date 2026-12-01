@@ -928,7 +928,15 @@ class _ToolingMixin(_TurnContextMixin):
         if not content:
             return None
 
-        message = {"role": "user", "content": content}
+        from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+        # Tool-image turns are one-shot (swapped for a text placeholder on exit),
+        # so mark them ephemeral so BP2 stays on the durable user history turn.
+        message = {
+            "role": "user",
+            "content": content,
+            "metadata": {CACHE_EPHEMERAL_KEY: True},
+        }
         index = len(messages)
         if insert_after is not None:
             after = _find_by_identity(messages, -1, insert_after)

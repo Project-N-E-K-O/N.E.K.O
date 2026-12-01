@@ -878,6 +878,212 @@ async def test_game_session_disables_bp2_on_events_and_skips_explicit_cache_on_p
             await postgame_entry["session"].close()
 
 
+@pytest.mark.asyncio
+async def test_omni_offline_history_replacement_skips_bp2_during_turn_and_restores_durability() -> None:
+    """Turns with different history_replacement_text skip BP2 in-flight and restore durability after replacement."""
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.llm_client import AIMessage, CACHE_EPHEMERAL_KEY, ChatOpenAI, HumanMessage
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    recorded_requests: list[list[dict]] = []
+    client = _client("openai")
+    real_llm = ChatOpenAI(
+        model="qwen3.8-flash",
+        base_url=dashscope_url,
+        api_key="k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    try:
+        client._conversation_history.extend(
+            [
+                HumanMessage(content="earlier durable turn"),
+                AIMessage(content="earlier answer"),
+            ]
+        )
+        orig_astream = client.llm.astream
+
+        async def _inspect_astream(messages, **overrides):
+            recorded_requests.append(real_llm._params(messages)["messages"])
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _inspect_astream
+        reply_idx = 0
+
+        def _bp2_contents(wire: list[dict]) -> list:
+            return [m["content"] for m in wire[1:] if isinstance(m.get("content"), list)]
+
+        def _next_reply() -> None:
+            nonlocal reply_idx
+            reply_idx += 1
+            client.script = [[_text(f"reply {reply_idx}"), _text("", "stop")]]
+
+        # 1) Different history_replacement_text without system_prefix: skip BP2 on sent body, clear ephemeral on exit.
+        _next_reply()
+        await client.stream_text("Full dropped document body", history_replacement_text="short summary")
+        wire_drop = recorded_requests[0]
+        assert _bp2_contents(wire_drop) == [
+            [{"type": "text", "text": "earlier durable turn", "cache_control": {"type": "ephemeral"}}]
+        ]
+        assert wire_drop[-1] == {"role": "user", "content": "Full dropped document body"}
+        replaced_no_prefix = client._conversation_history[-2]
+        assert replaced_no_prefix.content == "short summary"
+        assert CACHE_EPHEMERAL_KEY not in replaced_no_prefix.metadata
+
+        # 2) Follow-up ephemeral turn places BP2 onto that now-durable replacement message.
+        _next_reply()
+        await client.stream_text("ephemeral follow-up", cache_ephemeral=True)
+        wire_follow = recorded_requests[1]
+        assert _bp2_contents(wire_follow) == [
+            [{"type": "text", "text": "short summary", "cache_control": {"type": "ephemeral"}}]
+        ]
+        assert wire_follow[-1] == {"role": "user", "content": "ephemeral follow-up"}
+
+        # 3) Different history_replacement_text WITH system_prefix: skip BP2 on sent text, keep prefix + restore durability.
+        _next_reply()
+        await client.stream_text(
+            "doc with prefix",
+            system_prefix="[Notice]",
+            history_replacement_text="summary with prefix",
+        )
+        wire_prefixed = recorded_requests[2]
+        assert _bp2_contents(wire_prefixed) == [
+            [{"type": "text", "text": "short summary", "cache_control": {"type": "ephemeral"}}]
+        ]
+        assert wire_prefixed[-1] == {"role": "user", "content": "[Notice]\n\ndoc with prefix"}
+        replaced_with_prefix = client._conversation_history[-2]
+        assert replaced_with_prefix.content == "[Notice]\n\nsummary with prefix"
+        assert CACHE_EPHEMERAL_KEY not in replaced_with_prefix.metadata
+
+        # 4) Identical or whitespace-only history_replacement_text does NOT mark ephemeral.
+        _next_reply()
+        await client.stream_text(
+            "same text",
+            system_prefix="[Tag]",
+            history_replacement_text="same text",
+        )
+        wire_same = recorded_requests[3]
+        assert wire_same[-1]["content"] == [
+            {"type": "text", "text": "[Tag]\n\nsame text", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert _bp2_contents(wire_same) == [wire_same[-1]["content"]]
+
+        _next_reply()
+        await client.stream_text("whitespace only repl", history_replacement_text="   ")
+        wire_ws = recorded_requests[4]
+        assert wire_ws[-1]["content"] == [
+            {"type": "text", "text": "whitespace only repl", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert _bp2_contents(wire_ws) == [wire_ws[-1]["content"]]
+
+        # 5) Explicit cache_ephemeral=True + history_replacement_text preserves CACHE_EPHEMERAL_KEY after replacement.
+        _next_reply()
+        await client.stream_text(
+            "full explicit body",
+            history_replacement_text="short explicit",
+            cache_ephemeral=True,
+        )
+        wire_explicit = recorded_requests[5]
+        assert _bp2_contents(wire_explicit) == [
+            [{"type": "text", "text": "whitespace only repl", "cache_control": {"type": "ephemeral"}}]
+        ]
+        assert wire_explicit[-1] == {"role": "user", "content": "full explicit body"}
+        replaced_explicit = client._conversation_history[-2]
+        assert replaced_explicit.content == "short explicit"
+        assert replaced_explicit.metadata.get(CACHE_EPHEMERAL_KEY) is True
+    finally:
+        real_llm.close()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_images_marked_ephemeral_so_bp2_stays_on_durable_user() -> None:
+    """Synthetic tool-image user turns are cache-ephemeral in-flight and durable text placeholders afterward."""
+    from main_logic.tool_calling import ToolImage, ToolResult
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text, _tool_calls
+    from utils.llm_client import CACHE_EPHEMERAL_KEY, ChatOpenAI
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    raw_requests: list[list] = []
+    wire_requests: list[list[dict]] = []
+
+    async def _image_tool_handler(call):
+        return ToolResult(
+            call_id=call.call_id,
+            name=call.name,
+            output={"ok": True},
+            images=[ToolImage(data_b64="IMGDATA", mime="image/jpeg", vision_prompt="look")],
+        )
+
+    client = _client("openai", handler=_image_tool_handler, cap=2)
+    real_llm = ChatOpenAI(
+        model="qwen3.8-flash",
+        base_url=dashscope_url,
+        api_key="k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    try:
+        orig_astream = client.llm.astream
+
+        async def _inspect_astream(messages, **overrides):
+            raw_requests.append(list(messages))
+            wire_requests.append(real_llm._params(messages)["messages"])
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _inspect_astream
+        client.script = [
+            [_tool_calls("call_1")],
+            [_text("I see it!"), _text("", "stop")],
+        ]
+
+        await client.stream_text("check screen")
+        assert len(raw_requests) == 2
+
+        # Round 2 sees the synthetic tool-image user dict carrying CACHE_EPHEMERAL_KEY in-memory...
+        raw_round2 = raw_requests[1]
+        synthetic_raw = raw_round2[-1]
+        assert isinstance(synthetic_raw, dict)
+        assert synthetic_raw.get("role") == "user"
+        assert synthetic_raw.get("metadata") == {CACHE_EPHEMERAL_KEY: True}
+
+        # ...while the wire request keeps BP1 on system, BP2 on "check screen", strips metadata,
+        # and puts no cache_control on the temporary tool-image message.
+        wire_round2 = wire_requests[1]
+        assert all("metadata" not in msg for msg in wire_round2)
+        assert wire_round2[0]["content"] == [
+            {"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert wire_round2[1]["content"] == [
+            {"type": "text", "text": "check screen", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert wire_round2[-1]["role"] == "user"
+        assert isinstance(wire_round2[-1]["content"], list)
+        assert all("cache_control" not in part for part in wire_round2[-1]["content"])
+
+        # After _release_tool_image_slots runs on exit, history replaces it with a clean durable placeholder.
+        placeholder_msg = client._conversation_history[-2]
+        assert isinstance(placeholder_msg, dict)
+        assert placeholder_msg["role"] == "user"
+        assert isinstance(placeholder_msg["content"], str)
+        assert "IMGDATA" not in placeholder_msg["content"]
+        assert "metadata" not in placeholder_msg
+
+        # Follow-up ephemeral turn can now place BP2 onto that durable placeholder message.
+        client.script = [[_text("follow-up ok"), _text("", "stop")]]
+        await client.stream_text("ephemeral follow-up", cache_ephemeral=True)
+        wire_followup = wire_requests[2]
+        assert wire_followup[-3]["content"] == [
+            {"type": "text", "text": placeholder_msg["content"], "cache_control": {"type": "ephemeral"}}
+        ]
+        assert wire_followup[-1] == {"role": "user", "content": "ephemeral follow-up"}
+    finally:
+        real_llm.close()
+        await client.close()
+
+
 # ---------------------------------------------------------------------------
 # 5. nekopower runtime model + usage_from_metadata
 # ---------------------------------------------------------------------------

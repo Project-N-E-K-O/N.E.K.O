@@ -1121,9 +1121,11 @@ def _resolve_cache_provider_with_match(
                 if region.startswith("cn-") and region != "cn-hongkong":
                     return CACHE_PROVIDERS["qwen"], True
                 return CACHE_PROVIDERS["qwen_intl"], True
-    # Legacy substring fallback for path-encoded relays / malformed URLs: keeps
-    # session headers, token_limit_field, and memory_thinking_extra_body intact
-    # while leaving host_matched=False so explicit cache_control never fires.
+    # Legacy substring fallback for path-encoded relays / malformed URLs: matches
+    # standard CACHE_PROVIDERS patterns (two-label maas.aliyuncs.com workspace
+    # subdomains only match by hostname above) to keep session headers,
+    # token_limit_field, and memory_thinking_extra_body intact while leaving
+    # host_matched=False so explicit cache_control never fires.
     lower_url = stripped.lower()
     for provider in CACHE_PROVIDERS.values():
         if provider.base_url_pattern.lower() in lower_url:
@@ -1148,8 +1150,9 @@ def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str
         ``x-opencode-session``).
       - ``requires_body_flag`` + optional model allowlist/excludes → advertise
         explicit body-level ``cache_control: {"type": "ephemeral"}`` support
-        for ``model`` when ``base_url`` matched by hostname (e.g. Qwen models
-        on DashScope OpenAI-compatible endpoints or Anthropic-compat gateways).
+        for ``model`` when ``base_url`` matches by hostname (DashScope
+        OpenAI-compatible Qwen models; direct ``api.anthropic.com`` uses
+        ``ChatAnthropic`` rather than ``ChatOpenAI``).
         ``create_chat_llm`` activates this capability on ``ChatOpenAI`` only
         when a caller opts in via ``explicit_cache=True`` /
         ``cache_conversation=True`` so one-shot calls keep platform implicit

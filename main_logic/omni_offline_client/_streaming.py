@@ -1194,7 +1194,21 @@ class _StreamingMixin:
         else:
             # Text-only message (already includes system_prefix watermark when present).
             user_message = HumanMessage(content=_user_text_with_prefix)
-        if cache_ephemeral:
+        # Normalize history_replacement_text upfront: turns whose sent prompt will be swapped
+        # for a shorter display summary in finally must be marked cache-ephemeral during the
+        # turn so BP2 stays on durable history instead of paying 125% cache creation for a
+        # prefix invalidated on the next turn.
+        history_replacement_text = (
+            str(history_replacement_text).strip()
+            if history_replacement_text is not None
+            else ""
+        )
+        if history_replacement_text and _prefix_clean:
+            history_replacement_text = f"{_prefix_clean}\n\n{history_replacement_text}"
+        _history_replaced_ephemeral = bool(
+            history_replacement_text and history_replacement_text != _user_text_with_prefix
+        )
+        if cache_ephemeral or _history_replaced_ephemeral:
             from utils.llm_client import CACHE_EPHEMERAL_KEY
 
             user_message.metadata[CACHE_EPHEMERAL_KEY] = True
@@ -1280,13 +1294,6 @@ class _StreamingMixin:
         if callable(on_turn_committed):
             on_turn_committed()
         history_replacement_index = len(self._conversation_history) - 1
-        history_replacement_text = (
-            str(history_replacement_text).strip()
-            if history_replacement_text is not None
-            else ""
-        )
-        if history_replacement_text and _prefix_clean:
-            history_replacement_text = f"{_prefix_clean}\n\n{history_replacement_text}"
         # Pending frame-bus snapshot; None means no frames (text-only turn) or already published.
         _pending_bus_frames = None
         if has_images:
@@ -2709,9 +2716,20 @@ class _StreamingMixin:
                     _history, history_replacement_index, user_message,
                 )
                 if _replace_at >= 0:
-                    _history[_replace_at] = replace(user_message, content=replace_history_text(
-                        user_message.content, _user_text_with_prefix, history_replacement_text,
-                    ))
+                    _replaced_kwargs: dict[str, Any] = {
+                        "content": replace_history_text(
+                            user_message.content, _user_text_with_prefix, history_replacement_text,
+                        ),
+                    }
+                    if _history_replaced_ephemeral and not cache_ephemeral:
+                        from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+                        _replaced_kwargs["metadata"] = {
+                            k: v
+                            for k, v in user_message.metadata.items()
+                            if k != CACHE_EPHEMERAL_KEY
+                        }
+                    _history[_replace_at] = replace(user_message, **_replaced_kwargs)
                     # This turn's resident knowledge blocks follow the replacement message.
                     self._rebind_resident_anchor(user_message, _history[_replace_at])
 
