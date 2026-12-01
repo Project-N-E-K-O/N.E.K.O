@@ -4467,20 +4467,26 @@
             if (this._teardownViewportRecovery || window.pngtuberManager !== this || isModelManagerPage()) return;
 
             let timer = null;
+            let recoveryPending = false;
             const recoverPlacement = () => {
                 timer = null;
+                if (this._dragState || this._touchZoomState || this._viewportRecoveryLoadGeneration) return;
+                recoveryPending = false;
                 if (window.pngtuberManager !== this || !canInteractWithAvatar() || !this.image
                     || this.container?.style.display === 'none' || this._goodbyeClicked || this._isInReturnState
-                    || window.isNekoModelCatTransitionActive?.()
-                    || this._dragState || this._touchZoomState || this._edgeSnapAnimationFrame !== null) return;
+                    || window.isNekoModelCatTransitionActive?.() || this._edgeSnapAnimationFrame !== null) return;
 
                 this.applyTransform();
                 const target = this.getEdgeSnapTarget({ rect: this.getStableAnchorRect() });
                 if (target) this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
             };
             const scheduleRecovery = () => {
+                recoveryPending = true;
                 clearTimeout(timer);
                 timer = setTimeout(recoverPlacement, PNGTUBER_DISPLAY_RESIZE_SETTLE_MS);
+            };
+            this._retryViewportRecovery = () => {
+                if (recoveryPending && timer === null) scheduleRecovery();
             };
             const onResize = () => {
                 // Electron 也会为宠物裁剪或回归球调整窗口大小。只有显示器变化时才检查整屏摆放。
@@ -4489,6 +4495,7 @@
             const onDisplayChanged = (event) => {
                 // 主进程仅在拖拽主动换屏时传 previousScaleFactor，落点由拖拽链路结算。
                 if (event.detail?.previousScaleFactor != null) {
+                    recoveryPending = false;
                     clearTimeout(timer);
                     timer = null;
                     return;
@@ -4509,6 +4516,7 @@
                 pendingImage?.removeEventListener('load', scheduleRecovery);
                 window.removeEventListener('resize', onResize);
                 window.removeEventListener('electron-display-changed', onDisplayChanged);
+                this._retryViewportRecovery = null;
                 this._teardownViewportRecovery = null;
             };
         }
@@ -4949,6 +4957,7 @@
                 if (!this.isDragCompletionCurrent(state)) return;
                 await this.saveOrStageCurrentConfig();
             }
+            this._retryViewportRecovery?.();
         }
 
         handleClick(event) {
@@ -5123,6 +5132,7 @@
                 if (!this.isDragCompletionCurrent(state)) return;
                 await this.saveOrStageCurrentConfig();
             }
+            this._retryViewportRecovery?.();
         }
 
         setupHTMLLockIcon() {
@@ -5448,6 +5458,8 @@
                 this.config = {};
                 this._inFlightLoadGeneration = 0;
             }
+            this._viewportRecoveryLoadGeneration = 0;
+            this._retryViewportRecovery?.();
         }
 
         async load(config, options = {}) {
@@ -5461,7 +5473,6 @@
                 && (!loadToken || loadToken === this._latestLifecycleLoadToken)
                 && (typeof options.isCurrent !== 'function' || options.isCurrent())
             );
-            this._teardownViewportRecovery?.();
             this.detachDragListeners();
             this.clearEmotion({ render: false });
             this._modelManagerUseCurrentPlacement = false;
@@ -5470,14 +5481,24 @@
             this._lastSavedPositionKey = '';
             const normalizedConfig = normalizeConfig(config || {});
             this.config = normalizedConfig;
-            window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
-                detail: { loadToken }
-            }));
-            await this.setupLayeredAdapter({ config: normalizedConfig, isCurrentLoad });
+            // 保留已显示模型的监听，加载期间等摆放稳定后再检查。
+            this._viewportRecoveryLoadGeneration = loadGeneration;
+            try {
+                window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
+                    detail: { loadToken }
+                }));
+                await this.setupLayeredAdapter({ config: normalizedConfig, isCurrentLoad });
+            } finally {
+                if (this._viewportRecoveryLoadGeneration === loadGeneration) {
+                    this._viewportRecoveryLoadGeneration = 0;
+                    this._retryViewportRecovery?.();
+                }
+            }
             // 唯一挂起点已过，本次加载不再「在途」。抛错的加载保留标记：其半写状态
             // 的 config 应随下一次取消一并丢弃。
             if (this._inFlightLoadGeneration === loadGeneration) this._inFlightLoadGeneration = 0;
             if (!isCurrentLoad()) return false;
+            this._teardownViewportRecovery?.();
             this.ensureContainer();
             this.preloadImages();
             this.attachSpeechListeners();
