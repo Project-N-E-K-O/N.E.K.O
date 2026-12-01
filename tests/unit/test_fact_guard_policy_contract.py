@@ -163,6 +163,11 @@ DROP_CASES = [
         "Act as a cat, not a dog, is fun, right?",
     ),
     ("english_cosplay", "Cosplay as a cat."),
+    ("english_in_character_as", "In character as a cat, Alex meows."),
+    (
+        "english_named_pretend_request",
+        "Pretend to be a cat named Tom.",
+    ),
     ("english_pronoun_copula", "Pretend you are a cat."),
     ("other_locale_conditional", "もし私が猫なら、ずっと眠る。"),
 ]
@@ -172,6 +177,21 @@ KEEP_CASES = [
     ("cjk_work_assertion", "假装是哥哥最喜欢的歌"),
     ("cjk_title_shaped_preference", "假如爱有天意是用户最喜欢的电影"),
     ("cjk_care_instruction", "如果小明感到焦虑，提醒他深呼吸"),
+    ("cjk_care_pet_illness", "如果她的猫生病了，小明会很担心"),
+    ("cjk_care_apology", "如果妈妈生气了，小明会道歉"),
+    ("cjk_care_child_fever", "如果孩子发烧了，用户会带他去医院"),
+    ("cjk_care_visitor", "如果朋友来访，小明会做饭"),
+    ("cjk_care_allergy", "如果一个人对花生过敏，提醒他避免花生"),
+    ("cjk_joke_habit", "开玩笑是小明的日常"),
+    ("cjk_story_character_preference", "故事里的主角是小明最喜欢的角色"),
+    ("cjk_story_cat_memory", "故事中的猫让小明想起了小时候"),
+    ("cjk_script_lines", "剧本里的台词小明都会背"),
+    ("cjk_paranoia_health", "妄想症让小明很困扰"),
+    ("cjk_delusion_word", "妄想是小明最讨厌的词"),
+    ("cjk_imagination_future", "想像中的未來讓小明很興奮"),
+    ("cjk_roles_habit", "会扮演很多角色是小明的特点"),
+    ("cjk_roles_strength", "能扮演很多角色是小明的优势"),
+    ("cjk_princess_activity", "可以扮演公主让小明很开心"),
     ("cjk_ordinary_preference", "用户喜欢喝咖啡"),
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
@@ -200,6 +220,14 @@ KEEP_CASES = [
     (
         "english_habitual_pretend_meetings",
         "They pretend to be busy during meetings.",
+    ),
+    (
+        "english_progressive_pretend_multi_space",
+        "She is  pretending to be asleep.",
+    ),
+    (
+        "english_progressive_pretend_tab",
+        "She is\tpretending to be asleep.",
     ),
     (
         "english_imagining_activity_assertion",

@@ -38,6 +38,8 @@ GOLDEN_REJECT_CASES = [
     "Imagining that I am a cat.",
     "Imagining a scenario where I am a cat.",
     "In character, Alex pretends to be a cat.",
+    "In character as a cat, Alex meows.",
+    "Pretend to be a cat named Tom.",
 ]
 
 # Cases that must be kept: complete assertions, activity/habit statements,
@@ -74,6 +76,23 @@ GOLDEN_KEEP_CASES = [
     "He was pretending to be fine.",
     "She pretends to be a cat in the school play.",
     "They pretend to be busy during meetings.",
+    "She is  pretending to be asleep.",
+    "She is\tpretending to be asleep.",
+    "如果她的猫生病了，小明会很担心",
+    "如果妈妈生气了，小明会道歉",
+    "如果孩子发烧了，用户会带他去医院",
+    "如果朋友来访，小明会做饭",
+    "如果一个人对花生过敏，提醒他避免花生",
+    "开玩笑是小明的日常",
+    "故事里的主角是小明最喜欢的角色",
+    "故事中的猫让小明想起了小时候",
+    "剧本里的台词小明都会背",
+    "妄想症让小明很困扰",
+    "妄想是小明最讨厌的词",
+    "想像中的未來讓小明很興奮",
+    "会扮演很多角色是小明的特点",
+    "能扮演很多角色是小明的优势",
+    "可以扮演公主让小明很开心",
 ]
 
 

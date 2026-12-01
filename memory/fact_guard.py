@@ -193,6 +193,15 @@ _CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
     r"(?:习惯|習慣|日常|爱好|愛好|兴趣|興趣|癖好|毛病|特点|特點|风格|風格)"
     r"(?=$|[，。；;！？])"
 )
+# "能扮演很多角色是小明的优势" is an ability assertion, not a polite request.
+# Only keep it when the modal role-play phrase is followed by a statement
+# predicate; bare "能扮演公主" remains a request.
+_CJK_ABILITY_ROLEPLAY_KEEP_RE = re.compile(
+    rf"^(?:能|会|會|可以)\s*(?:扮演|假扮|装扮|裝扮|扮成)[^，。；;！？]{{1,40}}?(?:"
+    r"是[^，。；;！？]{0,20}?(?:优势|優勢|特点|特點|能力|本事|本领|本領|特长|特長|天赋|天賦)"
+    r"|让|讓|使"
+    r")(?![\s\S]*[？?])(?![\s\S]*[吗嗎])"
+)
 # Reject only the quoted first/second-person form, plus 若有一天-style
 # counterfactuals.
 _CJK_CONDITIONAL_RE = re.compile(
@@ -211,13 +220,28 @@ _CJK_CONDITIONAL_RE = re.compile(
     r")"
 )
 
+# A third-person condition with a real consequent is a care instruction, not a
+# quoted role-play premise ("如果她感到焦虑，提醒她深呼吸").  The antecedent
+# must not itself assert a role identity; "如果我是猫，……" remains rejected.
+_CJK_CONDITIONAL_CARE_KEEP_RE = re.compile(
+    r"^(?:如果|要是|倘若|万一|假定)"
+    r"(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?"
+    r"(?![^，。；;！？\n]{1,60}?(?:是|为|為|变成|變成|成为|成為|当|當|做)\s*"
+    rf"{_CJK_ROLE_TARGET})"
+    r"(?![^，。；;！？\n]{1,60}?(?:是|为|為)[^，。；;！？\n]{0,30}?(?:最)?(?:喜欢|喜歡|爱|愛)的)"
+    r"(?![^，。；;！？\n]{1,60}?(?:是|为|為)\s*(?:用户|主人|我|你|您))"
+    r"[^，。；;！？\n]{1,60}?[，,]\s*"
+    r"(?:请|請|提醒|建议|建議|记得|記得|要|应该|應該|别|別|不要|带|帶|给|給|"
+    r"让|讓|通知|告诉|告訴|帮助|幫助|他|她|用户|主人|[A-Za-z]|"
+    rf"{_CJK_GIVEN_NAME})"
+)
+
 _CJK_ROLEPLAY_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
-    r"角色扮演(?:[：:]|中|里|裡|中的|里的|裡的)"
-    r"|剧本(?:中|里|裡|中的|里的|裡的)"
-    r"|故事(?:中|里|裡)"
-    r"|开玩笑(?:说|地)?"
+    r"角色扮演(?:[：:]|中|里|裡|中的|里的|裡的)(?![的地得])"
+    r"|(?:剧本|劇本|故事)(?:中|里|裡)(?=$|[，,:：；;！？\n]|(?:我|你|您|他|她|它|用户|主人|我们|我們|你们|你們|他们|他們|她们|她們|它们|它們|自己|本人))"
+    r"|开玩笑(?:说|道|地)?(?=$|[，,:：；;！？\n]|(?:我|你|您|他|她|它|用户|主人|我们|我們|你们|你們|他们|他們|她们|她們|它们|它們|自己|本人|假装|假裝|扮演|扮成))"
     r")"
 )
 
@@ -294,7 +318,7 @@ _ENGLISH_RE = re.compile(
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
-    r"|in\s+character\b(?=$|[.,;:!?])|role[\s-]*play(?:s|ing)?\s+as"
+    r"|in\s+character\b(?=$|[.,;:!?]|\s+as\b)|role[\s-]*play(?:s|ing)?\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|if\s+only\s+(?:i|you|we)\s+(?:were|was|am|are)\s+(?:a|an|the)?\s*"
@@ -330,7 +354,7 @@ _ENGLISH_RE = re.compile(
     r"|act(?:s|ing)?\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds\s+(?=[^.,;:!?])|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
-    r"|(?<!is\s)(?<!was\s)(?<!are\s)(?<!were\s)pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)(?=$|[.,;:!?]|\s+(?:and|to|then)\b)"
+    r"|(?<!is\s)(?<!was\s)(?<!are\s)(?<!were\s)pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)(?=$|[.,;:!?]|\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*(?=$|[.,;:!?])|\s+(?:and|to|then)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
@@ -399,6 +423,16 @@ _ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Progressive be + pretending is a real action, even when the auxiliary is
+# separated by multiple spaces or a tab.  Match the raw candidate before the
+# rejecting branch, whose fixed-width lookbehind cannot see variable whitespace.
+_ENGLISH_PROGRESSIVE_PRETEND_KEEP_RE = re.compile(
+    r"^(?:(?:the|a|an)\s+)?"
+    r"(?:[A-Za-z][A-Za-z0-9_'-]*|i|you|he|she|they|we)\s+"
+    r"(?:is|was|are|were)\s+pretending\s+to\s+be\s+[A-Za-z]",
+    re.IGNORECASE,
+)
+
 _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
     rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
@@ -412,7 +446,7 @@ _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
 # もし雨なら / 만약 비가 오면 / Если идет дождь stays a real habit.
 _OTHER_LOCALE_RE = re.compile(
     r"^(?:"
-    r"仮に|仮定(?!法)|想像(?!力|小説|作品|文学)|妄想"
+    r"仮に|仮定(?!法)"
     r"|ロールプレイ(?:[：:]|で|の中|として|中)"
     r"|もし\s*(?:私|僕|俺|わたし|ぼく|おれ|あなた|君|お前)"
     r"|만약\s*(?:내가|나는|너|당신|우리)"
@@ -442,9 +476,13 @@ def is_hypothetical_statement(text: str) -> bool:
     candidate = text.strip().lstrip(" \t\r\n，。；;：:,!?！？…—-“”\"'「」『』")
     if not candidate:
         return False
+    if _CJK_CONDITIONAL_CARE_KEEP_RE.match(candidate):
+        return False
     if _CJK_POLITE_ROLEPLAY_RE.match(candidate):
         if candidate.startswith(("请", "請")):
             return True
+        if _CJK_ABILITY_ROLEPLAY_KEEP_RE.match(candidate):
+            return False
         if not _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate) and not (
             _CJK_ROLEPLAY_HABIT_KEEP_RE.match(candidate)
         ):
@@ -460,6 +498,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return False
     if _CJK_ROLEPLAY_HABIT_KEEP_RE.match(candidate):
+        return False
+    if _ENGLISH_PROGRESSIVE_PRETEND_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_ROLEPLAY_ASSERTION_KEEP_RE.match(candidate):
         return False
