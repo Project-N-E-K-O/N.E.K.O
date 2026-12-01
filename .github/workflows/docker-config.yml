@@ -27,13 +27,16 @@ concurrency:
   group: docker-config-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   host-scripts:
     name: Nginx 分层 + 宿主脚本
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # nginx 只用于 test-render.sh 的可选 T5（nginx -t）；
       # 渲染本身与分层不变量检查不依赖它，缺了只是跳过 T5。
@@ -90,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # 仓库里的这份必须正好是「Docker 的默认配置 + 一条规则」，不接受手工改动。
       - name: 配置与上游的默认配置只差一条规则
