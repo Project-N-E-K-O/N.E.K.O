@@ -60,7 +60,24 @@
       'body.neko-gal-curtain-on #status-toast{display:none!important;visibility:hidden!important;pointer-events:none!important;clip-path:inset(50%)!important;}',
       // 主程序请她回来后会给浮动按钮写内联 display/visibility/opacity !important（内联优先于样式表），只有 clip-path 它不写，靠它把按钮剪没
       // 整幅插图时她退到幕后（插图本身画的就是她），特写时她留着
-      'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}'
+      'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}',
+      // Click anywhere on the scene (behind her) for the next line; she stays clickable.
+      '#neko-gal-advance{position:fixed;inset:0;z-index:6;display:none;cursor:pointer;background:transparent;}',
+      'body.neko-gal-curtain-on #neko-gal-advance{display:block;}',
+      '#neko-gal-next{position:fixed;left:50%;bottom:7vh;transform:translateX(-50%);z-index:12;display:none;color:#fff;font-size:20px;',
+      'text-shadow:0 1px 6px rgba(0,0,0,.6);pointer-events:none;animation:ngc-bob 1s ease-in-out infinite;}',
+      'body.neko-gal-curtain-on.neko-gal-waiting #neko-gal-next{display:block;}',
+      '@keyframes ngc-bob{0%,100%{transform:translate(-50%,0);opacity:1}50%{transform:translate(-50%,5px);opacity:.55}}',
+      // Choices float over the scene, like the original GAL player.
+      '#neko-gal-choices{position:fixed;left:max(4vw,calc(31% - 230px));top:38%;transform:translateY(-50%);z-index:30;display:none;',
+      'flex-direction:column;gap:14px;width:min(460px,44vw);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;}',
+      'body.neko-gal-curtain-on #neko-gal-choices.show{display:flex;}',
+      '.ngc-choice{cursor:pointer;padding:15px 24px;border-radius:14px;border:1px solid rgba(255,255,255,.28);text-align:left;',
+      'background:linear-gradient(90deg,rgba(36,28,48,.82),rgba(52,36,60,.82));-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);',
+      'color:#fbf6ff;font:inherit;font-size:18px;letter-spacing:.08em;box-shadow:0 10px 30px rgba(0,0,0,.35);opacity:0;',
+      'animation:ngc-choice-in .35s ease-out forwards;transition:transform .15s,border-color .15s,background .15s;}',
+      '.ngc-choice:hover{transform:translateX(6px);border-color:#f4a6b8;background:linear-gradient(90deg,rgba(244,166,184,.35),rgba(255,213,158,.22));}',
+      '@keyframes ngc-choice-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}'
     ].join('');
     document.head.appendChild(styleEl);
     root = document.createElement('div');
@@ -74,12 +91,70 @@
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
     document.body.appendChild(x);
+    var adv = div(''); adv.id = 'neko-gal-advance';
+    adv.addEventListener('click', function (e) { e.stopPropagation(); sendInput({ kind: 'advance' }); });
+    document.body.appendChild(adv);
+    var nx = div(''); nx.id = 'neko-gal-next'; nx.textContent = '▼';
+    document.body.appendChild(nx);
+    choicesEl = div(''); choicesEl.id = 'neko-gal-choices';
+    choicesEl.className = 'neko-dialog';   // the desktop shell treats it as clickable
+    document.body.appendChild(choicesEl);
+  }
+  var choicesEl = null;
+  // Clicks / choices go back to the theater (same window: event; desktop: channel).
+  var inputChan = null;
+  try { inputChan = new BroadcastChannel('neko-gal-curtain'); } catch (e) { inputChan = null; }
+  function sendInput(m) {
+    var rt = global.nekoTheaterRuntime;
+    // Theater in this page (web): one event. Theater in the chat window (desktop): the channel.
+    if (rt && rt.isActive && rt.isActive()) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage-input', { detail: m })); } catch (e) { } return; }
+    if (inputChan) { try { inputChan.postMessage(m); } catch (e) { } }
+  }
+  function showChoices(list) {
+    if (!choicesEl) return;
+    choicesEl.innerHTML = '';
+    (list || []).forEach(function (text, i) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'ngc-choice'; b.textContent = text; b.style.animationDelay = (i * 90) + 'ms';
+      b.addEventListener('click', function (e) { e.stopPropagation(); showChoices([]); sendInput({ kind: 'choose', text: text }); });
+      choicesEl.appendChild(b);
+    });
+    choicesEl.classList.toggle('show', !!(list && list.length));
   }
   function div(cls) { var d = document.createElement('div'); d.className = cls; return d; }
   // 走位 / 表情 / 动作交给 gal-stage.js（原小剧场那一套）
   function stageEv(kind, detail) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage', { detail: Object.assign({ kind: kind }, detail || {}) })); } catch (e) { } }
   // 桌面版：对话框是另一个窗口，压在幕布下面会被盖住——开演时把它提到最前
   function chatToFront() { try { var c = global.nekoChatWindow; if (c && c.bringToFront) { c.show && c.show(); c.bringToFront(); } } catch (e) { } }
+  // During the show the furball box has no light edge or outer shadow: the hairline
+  // around it against the backdrop looked like a seam.
+  function chatStyle(on) {
+    var st = document.getElementById('neko-gal-chat-style');
+    if (!on) { if (st) st.remove(); document.body.classList.remove('neko-gal-chat-show'); return; }
+    if (!st) {
+      st = document.createElement('style'); st.id = 'neko-gal-chat-style';
+      st.textContent = 'body.neko-gal-chat-show .compact-chat-surface-frame{border-color:transparent!important;box-shadow:none!important;}'
+        + 'body.neko-gal-chat-show .compact-chat-surface-frame::before,body.neko-gal-chat-show .compact-chat-surface-frame::after{opacity:0!important;}';
+      document.head.appendChild(st);
+    }
+    document.body.classList.add('neko-gal-chat-show');
+  }
+  // While the chat window is dragged its screen position changes every frame; the
+  // backdrop under it and the hole in the curtain must follow the same frame, or the
+  // desktop shows through for a moment (the trail) and the picture slides around.
+  var lastSig = '';
+  function frameSync() {
+    S.frameSync = 0;
+    if (!S.active || HOST) return;
+    var rects = chatScreenRect();
+    var sig = global.screenX + ',' + global.screenY + '|' + JSON.stringify(rects);
+    if (sig !== lastSig) {
+      lastSig = sig;
+      if (holeChan) { try { holeChan.postMessage({ rect: rects }); } catch (e) { } }
+      if (under && lastAt) paintUnder({ paint: underPic, at: lastAt });
+    }
+    S.frameSync = requestAnimationFrame(frameSync);
+  }
   var holeChan = null;
   try { holeChan = new BroadcastChannel('neko-gal-curtain-hole'); } catch (e) { holeChan = null; }
   function chatScreenRect() {
@@ -160,7 +235,9 @@
   // 一整块和桌宠窗口一样大、一样位置的底图（同样 cover 裁切），只露出对话框那几块——和幕布严丝合缝
   // 两层交替淡入（和幕布一样 1.2 秒），新图先解码好再换——不会先露出桌面再出图
   var under = null, underPic = '', underLayers = null;
+  var lastAt = null;
   function paintUnder(d) {
+    if (d && d.at) lastAt = d.at;
     if (!S.active || !d.at) { if (under) { under.remove(); under = null; underPic = ''; underLayers = null; } return; }
     if (!under) {
       under = document.createElement('div');
@@ -504,6 +581,8 @@
   function stop(reason) {
     if (!S.active) return;
     S.active = false;
+    showChoices([]);
+    document.body.classList.remove('neko-gal-waiting');
     remoteShow = false;
     markShowing(false);
     clearTimeout(endWatch);
@@ -520,6 +599,7 @@
   // 两条都会收到时（剧场和幕布在同一页），按 kind+revision+index 去重。
   var seen = {};
   function onStage(d) {
+    if (d.kind === 'waiting' || d.kind === 'choices' || d.kind === 'advance' || d.kind === 'choose') { handle(d); return; }
     var k = [d.kind, d.sessionId || '', d.revision || '', d.index === undefined ? '' : d.index, (d.text || '').slice(0, 20)].join('|');
     if (seen[k] && Date.now() - seen[k] < 1500) return;
     seen[k] = Date.now();
@@ -547,13 +627,18 @@
       // 对话框窗口：演出期间保持在幕布前面（点到桌宠窗口时外壳会把它提上去，所以每隔几秒、每句台词都再提一次）
       if (d.kind === 'snapshot' || d.kind === 'performance' || d.kind === 'line') {
         S.active = enabled();
+        chatStyle(S.active);
         if (S.active) {
           chatToFront();
           sendHole();
           if (!S.raiseTimer) S.raiseTimer = setInterval(function () { if (S.active) sendHole(); }, 300);
+          if (!S.frameSync) S.frameSync = requestAnimationFrame(frameSync);
         }
       } else if (d.kind === 'end') {
         S.active = false;
+        chatStyle(false);
+        if (S.frameSync) { cancelAnimationFrame(S.frameSync); S.frameSync = 0; }
+        lastSig = '';
         if (S.raiseTimer) { clearInterval(S.raiseTimer); S.raiseTimer = 0; }
         if (holeChan) { try { holeChan.postMessage({ rect: null }); } catch (e) { } }
         if (under) { under.remove(); under = null; }
@@ -582,6 +667,10 @@
         if (S.lines.length > 40) S.lines.shift();
         stageEv('line', { type: d.type, text: d.text });
         maybeCg({ type: d.type, text: d.text });
+      } else if (d.kind === 'waiting') {
+        document.body.classList.toggle('neko-gal-waiting', !!d.on);
+      } else if (d.kind === 'choices') {
+        showChoices(S.active ? d.options : []);
       } else if (d.kind === 'end') {
         stop(d.reason);
       }

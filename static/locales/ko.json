@@ -3948,7 +3948,7 @@
     "storyMemoryForgotten": "이 극본의 공연 기억을 삭제했습니다.",
     "storyMemoryForgetFailed": "극본 기억을 삭제하지 못했습니다.",
     "waitingReply": "다음 말을 준비하고 있어요…",
-    "freeInputHint": "이번에는 추천 선택지가 없어요～",
+    "freeInputHint": "당신 차례예요: 하고 싶은 말이나 행동을 입력하세요. 예: \"고개를 끄덕이고 그녀를 따라간다.\"",
     "endReceiptPending": "공연이 끝났습니다. 기억 확인이 아직 준비되지 않았으니 나중에 작품 선택 페이지를 다시 열어 주세요.",
     "evaluatorDegraded": "판정을 일시적으로 사용할 수 없어 이번 턴의 수치는 바뀌지 않았습니다. 표시된 작가의 제안은 수락할 수 있습니다.",
     "selectorKicker": "스토리 라이브러리",

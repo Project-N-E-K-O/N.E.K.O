@@ -3947,7 +3947,7 @@
     "storyMemoryForgotten": "已忘记该剧本的演绎记忆。",
     "storyMemoryForgetFailed": "剧本记忆删除失败，请重试。",
     "waitingReply": "正在酝酿下一句…",
-    "freeInputHint": "本次没有推荐选项哦～",
+    "freeInputHint": "轮到你了：输入你想说的话或想做的事，例如「我点点头，跟上她。」",
     "endReceiptPending": "演出已经结束；记忆确认暂未准备好，请稍后重新打开选剧页。",
     "evaluatorDegraded": "判定暂时不可用，本轮数值未推进；已显示的作者邀请仍可确认。",
     "selectorKicker": "剧本库",

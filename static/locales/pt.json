@@ -3948,7 +3948,7 @@
     "storyMemoryForgotten": "A memória desta história foi esquecida.",
     "storyMemoryForgetFailed": "Não foi possível excluir a memória. Tente novamente.",
     "waitingReply": "Preparando a próxima resposta…",
-    "freeInputHint": "Desta vez não há opções sugeridas～",
+    "freeInputHint": "Sua vez: digite o que você diz ou faz, ex.: \"Aceno e a sigo.\"",
     "endReceiptPending": "A apresentação terminou. A confirmação da memória ainda não está pronta; reabra a seleção de histórias mais tarde.",
     "evaluatorDegraded": "A avaliação está temporariamente indisponível. Os valores não avançaram neste turno; convites do autor já exibidos ainda podem ser aceitos.",
     "selectorKicker": "Biblioteca de histórias",

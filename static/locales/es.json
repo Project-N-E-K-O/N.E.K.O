@@ -3948,7 +3948,7 @@
     "storyMemoryForgotten": "Se olvidó la memoria de esta historia.",
     "storyMemoryForgetFailed": "No se pudo eliminar la memoria. Inténtalo de nuevo.",
     "waitingReply": "Preparando la siguiente respuesta…",
-    "freeInputHint": "Esta vez no hay opciones sugeridas～",
+    "freeInputHint": "Tu turno: escribe lo que dices o haces, p. ej. \"Asiento y la sigo.\"",
     "endReceiptPending": "La representación ha terminado. La confirmación de memoria aún no está lista; vuelve a abrir la selección de historias más tarde.",
     "evaluatorDegraded": "La evaluación no está disponible temporalmente. Los valores no avanzaron este turno; aún puedes aceptar las invitaciones del autor ya mostradas.",
     "selectorKicker": "Biblioteca de historias",

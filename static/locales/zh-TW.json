@@ -3947,7 +3947,7 @@
     "storyMemoryForgotten": "已忘記該劇本的演繹記憶。",
     "storyMemoryForgetFailed": "劇本記憶刪除失敗，請重試。",
     "waitingReply": "正在醞釀下一句…",
-    "freeInputHint": "這次沒有推薦選項哦～",
+    "freeInputHint": "輪到你了：輸入你想說的話或想做的事，例如「我點點頭，跟上她。」",
     "endReceiptPending": "演出已經結束；記憶確認尚未準備好，請稍後重新開啟選劇頁。",
     "evaluatorDegraded": "判定暫時無法使用，本輪數值未推進；已顯示的作者邀請仍可確認。",
     "selectorKicker": "劇本庫",

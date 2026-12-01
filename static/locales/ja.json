@@ -3948,7 +3948,7 @@
     "storyMemoryForgotten": "このシナリオの記憶を削除しました。",
     "storyMemoryForgetFailed": "記憶を削除できませんでした。",
     "waitingReply": "次の言葉を考え中…",
-    "freeInputHint": "今回はおすすめの選択肢がないよ～",
+    "freeInputHint": "あなたの番です：言いたいことやしたいことを入力（例：「うなずいて彼女について行く。」）",
     "endReceiptPending": "演出は終了しました。記憶の確認は準備中です。後ほど作品選択ページを開き直してください。",
     "evaluatorDegraded": "判定が一時的に利用できないため、このターンの数値は変化していません。表示済みの作者による誘いは承諾できます。",
     "selectorKicker": "ストーリーライブラリ",

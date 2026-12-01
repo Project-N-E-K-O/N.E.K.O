@@ -612,8 +612,19 @@
     // GAL 幕布开着时：画面已经由背景 / 插图演出来了，对话框里只留说出口的话——
     // 旁白、场景描写、括号里的动作都不显示（语音本来就只读台词）。
     function curtainHidesNarration() {
+        // The furball box shows the whole conversation during a GAL show too:
+        // narration (in brackets), the player's lines and hers.
+        return false;
+    }
+    // GAL show running in this window (the curtain is on behind her).
+    function galShowActive() {
         var c = window.nekoGalCurtain;
-        return !!(c && typeof c.hidesNarration === 'function' && c.hidesNarration());
+        return !!(state.active && c && typeof c.state === 'function' && c.state().active);
+    }
+    // A real decision: the opening route choice, or an invitation the player may accept.
+    function galDecision() {
+        return state.phase === 'awaiting_player' && (state.invitationAcceptanceAvailable || state.revision === 0)
+            && presentationSuggestedInputs().length > 0;
     }
     function visibleHistory() {
         if (!curtainHidesNarration()) return state.history.slice();
@@ -628,6 +639,7 @@
     function visibleSuggestions() {
         var list = presentationSuggestedInputs();
         suggestionOriginals = Object.create(null);
+        if (galShowActive()) return [];
         if (!curtainHidesNarration()) return list;
         var stripped = list.map(function (text) {
             return String(text || '').replace(/[（(][^（()）]*[)）]/g, '').trim() || String(text || '');
@@ -656,6 +668,7 @@
         };
     }
     function render() {
+        publishGalChoices();
         var chatHost = host();
         if (!chatHost || typeof chatHost.setViewProps !== 'function') return false;
         if (state.active) captureChatSurfaceMode(chatHost);
@@ -803,12 +816,19 @@
             return token === state.queueToken;
         }
         var characters = Array.from(separator + text);
+        galTyping = true;
         for (var index = 0; index < characters.length; index += 1) {
-            if (token !== state.queueToken) return false;
+            if (token !== state.queueToken) { galTyping = false; return false; }
+            if (galTypeFast) {
+                entry.text += characters.slice(index).join('');
+                render();
+                break;
+            }
             entry.text += characters[index];
             render();
-            if (!await wait(TYPEWRITER_INTERVAL_MS, token)) return false;
+            if (!await wait(TYPEWRITER_INTERVAL_MS, token)) { galTyping = false; return false; }
         }
+        galTyping = false;
         return token === state.queueToken;
     }
     async function playDialogue(group, block, blockIndex, revision, token) {
@@ -869,11 +889,57 @@
     // 桌面版剧场跑在独立聊天窗口里、她在桌宠窗口里：同源 BroadcastChannel 把事件也送过去。
     var stageChannel = null;
     try { stageChannel = new BroadcastChannel('neko-gal-curtain'); } catch (_) { stageChannel = null; }
+    if (stageChannel) stageChannel.addEventListener('message', function (ev) { galStageMessage(ev && ev.data); });
+    window.addEventListener('neko:gal-stage-input', function (ev) { galStageMessage(ev && ev.detail); });
     function emitStage(kind, detail) {
         var payload = Object.assign({ kind: kind }, detail || {});
         try { window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: payload })); } catch (_) {}
         if (stageChannel) { try { stageChannel.postMessage(payload); } catch (_) {} }
     }
+    // ---------------------------------------------------------------- GAL show: click to advance, floating choices
+    // The furball box keeps showing the conversation; during a GAL show the next line
+    // waits for a click (on the scene in the character's window, or on the box here),
+    // and choices only appear at a real decision, floating over the scene (gal-curtain.js).
+    var galAdvanceWaiter = null, galAdvancePending = false, galTyping = false, galTypeFast = false, galChoiceKey = '';
+    function galRequestAdvance() {
+        if (!state.active || state.phase !== 'performing') return;
+        if (galTyping) { galTypeFast = true; return; }
+        if (galAdvanceWaiter) { var w = galAdvanceWaiter; galAdvanceWaiter = null; w(); return; }
+        galAdvancePending = true;
+    }
+    function waitGalAdvance(token) {
+        if (!galShowActive()) return Promise.resolve(token === state.queueToken);
+        if (galAdvancePending) { galAdvancePending = false; return Promise.resolve(token === state.queueToken); }
+        emitStage('waiting', { on: true });
+        return new Promise(function (resolve) {
+            var timer = 0;
+            function done() {
+                window.clearInterval(timer); galAdvanceWaiter = null;
+                emitStage('waiting', { on: false });
+                resolve(token === state.queueToken);
+            }
+            galAdvanceWaiter = done;
+            timer = window.setInterval(function () { if (!galShowActive() || token !== state.queueToken) done(); }, 1000);
+        });
+    }
+    function publishGalChoices() {
+        var list = state.active && galShowActive() && galDecision() ? presentationSuggestedInputs() : [];
+        var key = list.join('\u0001');
+        if (key === galChoiceKey) return;
+        galChoiceKey = key;
+        emitStage('choices', { options: list });
+    }
+    function galStageMessage(m) {
+        if (!m || !state.active) return;
+        if (m.kind === 'advance') galRequestAdvance();
+        else if (m.kind === 'choose' && m.text) submitSuggestedFromHost(String(m.text));
+    }
+    // Clicking the furball box's conversation also advances.
+    document.addEventListener('click', function (e) {
+        if (!galShowActive() || state.phase !== 'performing') return;
+        var t = e.target;
+        if (t && t.closest && t.closest('#react-chat-window-root') && !t.closest('input, textarea, button, a, [role="button"]')) galRequestAdvance();
+    }, true);
     async function playPerformance(performance, revision, options) {
         var token = ++state.queueToken;
         publishSpeechAllowlist();
@@ -895,6 +961,7 @@
         for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
             var group = groups[groupIndex];
             var historyId = historyBaseId + '-' + groupIndex;
+            galTypeFast = false;
             state.history.push(historyEntry(
                 historyId,
                 group.type,
@@ -926,6 +993,8 @@
             var completedEntry = state.history.find(function (entry) { return entry.id === historyId; });
             if (completedEntry) completedEntry.status = 'sent';
             render();
+            // GAL show: the next line waits for a click on the scene or the dialog box.
+            if (groupIndex < groups.length - 1 && !await waitGalAdvance(token)) return;
         }
         if (state.sessionStatus === 'ended') {
             if (state.scene && state.scene.ending) state.history.push(historyEntry('ending-' + state.sessionId, 'ending', endingCardTitle(state.scene.ending)));
@@ -1383,6 +1452,8 @@
         if (state.active && state.phase !== 'loading') claimAudioPlayback();
         state.queueToken += 1;
         if (state.active) emitStage('end', { reason: reason || 'clear' });
+        galAdvancePending = false; galTypeFast = false; galChoiceKey = '';
+        if (galAdvanceWaiter) { var galW = galAdvanceWaiter; galAdvanceWaiter = null; galW(); }
         state.active = false; state.phase = 'inactive'; state.history = []; state.suggestedInputs = [];
         state.invitationAcceptanceAvailable = false;
         state.playerName = ''; state.catgirlName = ''; state.activityCatgirlName = ''; state.activityClaimId = ''; state.windowClaimed = false;
