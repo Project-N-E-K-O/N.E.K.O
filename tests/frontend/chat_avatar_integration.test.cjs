@@ -6391,6 +6391,70 @@ for (const variant of ['changed asset', 'same asset', 'new owner', 'query previe
     });
 }
 
+for (const variant of ['changed asset', 'same asset', 'newer owner']) {
+    test('queued named VRM snapshot participates after the exact positive commit: ' + variant,
+        {timeout:5000}, async () => {
+        const h = setupReviewWindow('/A'), w = h.window;
+        w.__NEKO_MULTI_WINDOW__ = false;
+        const reading = deferred(), page = deferred(), mountEntered = deferred(), mount = deferred();
+        const old = '/static/vrm/old.vrm';
+        const saved = variant === 'same asset' ? old : '/static/vrm/saved.vrm';
+        const b = '/static/vrm/B.vrm';
+        h.context.fetch = async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                reading.resolve(); await page.promise;
+                return {ok:true, json:async () => desktopAvatarConfig('A','vrm',0,saved)};
+            }
+            if (url === '/api/characters') return {ok:true, json:async () => ({'猫娘':{
+                A:{model_type:'vrm',vrm:old,_reserved:{character_uid:UID_A}},
+                B:{model_type:'vrm',vrm:b,_reserved:{character_uid:UID_B}},
+            }})};
+            return {ok:true,json:async () => ({})};
+        };
+        const paths = reviewFbAttachVrm(h);
+        const m = w.vrmManager;
+        let waited = false;
+        m.initThreeJS = async () => {
+            if (w.appState.isSwitchingCatgirl && !waited) {
+                waited = true; mountEntered.resolve(); await mount.promise;
+            }
+        };
+        const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+        await reading.promise;
+        const positive = w.handleCatgirlSwitch('A','',{switchRevision:83});
+        try {
+            await mountEntered.promise;
+            const originalAttempt = w.appState._currentSwitchAttemptId;
+            page.resolve();
+            for (let i = 0; i < 5 && !w.appState._pendingCatgirlSwitch; i++) await new Promise(setImmediate);
+            assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl,'A');
+            assert.equal(w.appState._pendingCatgirlSwitch?.switchRevision,0);
+            assert.deepEqual(paths,[], 'the preview snapshot really arrived before A/83 mounted');
+            if (variant === 'newer owner') assert.equal(await w.handleCatgirlSwitch('B','A',{switchRevision:84}),false);
+            mount.resolve();
+            await positive;
+            for (let i = 0; i < 15; i++) {
+                if ([...h.timers.values()].some(t => t.delay === 50)) await advanceModelBootTimer(h,50);
+                else await new Promise(setImmediate);
+            }
+            assert.equal(await ready,variant!=='newer owner');
+            await boot;
+            if (variant === 'newer owner') {
+                assert.deepEqual([w.lanlan_config.lanlan_name,w.lanlan_config.switch_revision],['B',84]);
+                assert.deepEqual(paths,[old,b],'superseded preview may not load its saved path');
+                assert.equal(m.currentModel.url,b);
+            } else {
+                assert.equal(w.appCharacter.committedPageModelAttempt(),originalAttempt);
+                assert.equal(w.getPageSwitchRevision(),83,'local revision zero does not lower authority');
+                assert.deepEqual([w.lanlan_config.lanlan_name,w.lanlan_config.switch_revision],['A',0]);
+                assert.equal(w.vrmModel,saved);
+                assert.equal(m.currentModel.url,saved);
+                assert.deepEqual(paths, variant === 'same asset' ? [old] : [old,saved]);
+            }
+        } finally { page.resolve(); mount.resolve(); }
+    });
+}
+
 for (const variant of ['after pngtuber commit', 'before pngtuber commit', 'rollback', 'vrm successor']) {
     test('pinned VRM download observes the committed renderer boundary: ' + variant, {timeout: 5000}, async () => {
         const h = setupReviewWindow('/A'), w = h.window;

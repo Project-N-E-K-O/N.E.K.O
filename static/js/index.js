@@ -401,39 +401,58 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 && (!currentName || name === currentName)
                 && snapshotHasLocalModel && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
                 && state?.isSwitchingCatgirl ? state._currentSwitchAttemptId : null;
+            // A named revision-zero snapshot is local to this preview. If a
+            // same-name switch is already mounting a positive revision, its
+            // identity commit alone does not consume this preview's asset.
+            const originalPinnedVrmAttempt = coldStart && !modelBoot && !expected && explicitPreview
+                && data.lanlan_name === name && (!currentName || currentName === name)
+                && (snapshotType === 'vrm' || (snapshotType === 'live3d' && snapshotSubType === 'vrm'))
+                && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
+                && state?.isSwitchingCatgirl ? state._currentSwitchAttemptId : null;
             const liveSwitch = handoffPageSnapshotToSwitch(name, switchRevision, modelBoot,
                 explicitPreview && data.lanlan_name === name);
             if (liveSwitch) {
                 const outcome = await liveSwitch;
                 // Ordinary web boot has no modelBoot to await a queued preview.
-                if (outcome.applied || (!modelBoot && explicitPreview && outcome.queued)) {
-                    if (explicitPreview) {
-                        const ownsPreview = await waitForQueuedPageHandoff(name, switchRevision, modelBoot, true);
-                        if (!ownsPreview || !pageSwitchIntentApplied(name, switchRevision)) {
-                            retirePageModelBootstrap(modelBoot);
-                            return false;
-                        }
+                if (explicitPreview && (outcome.applied || (!modelBoot && outcome.queued))) {
+                    const ownsPreview = await waitForQueuedPageHandoff(name, switchRevision, modelBoot, true);
+                    if (!ownsPreview || !pageSwitchIntentApplied(name, switchRevision)) {
+                        retirePageModelBootstrap(modelBoot);
+                        return false;
+                    }
+                    const committedRevision = validPageSwitchRevision(window.lanlan_config?.switch_revision);
+                    const keepQueuedPinnedVrmSnapshot = originalPinnedVrmAttempt != null
+                        && outcome.queued?.revision === 0 && committedRevision > 0
+                        && committedRevision === priorHighWater
+                        && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
+                        && latestPageSwitchRevision() === priorHighWater
+                        && window.appCharacter?.committedPageModelAttempt?.() === originalPinnedVrmAttempt
+                        && window.appCharacter?.hasCommittedPageModel?.(name, committedRevision);
+                    if (!keepQueuedPinnedVrmSnapshot) {
                         publishPinnedPreviewRevision(name, switchRevision);
+                        return true;
                     }
+                } else if (outcome.applied) {
                     return true;
-                }
-                // A cold model snapshot can carry a freshly saved asset at the
-                // same revision. A duplicate queued switch commits identity,
-                // not this asset. Apply the validated snapshot only after that
-                // very attempt commits and no successor has superseded it.
-                const keepQueuedModelSnapshot = originalModelAttempt != null
-                    && outcome.queued?.revision === switchRevision
-                    && await window.appCharacter?.waitForSwitchSettlement?.()
-                    && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
-                    && latestPageSwitchRevision() === switchRevision
-                    && window.appCharacter?.committedPageModelAttempt?.() === originalModelAttempt
-                    && window.appCharacter?.hasCommittedPageModel?.(name, switchRevision);
-                if (!keepQueuedModelSnapshot) {
-                    if (modelBoot) {
-                        modelBoot.handoffQueued = outcome.queued;
-                        modelBoot.retryable = !outcome.queued;
+                } else {
+                    // A cold model snapshot can carry a freshly saved asset at the
+                    // same revision. A duplicate queued switch commits identity,
+                    // not this asset. Apply the validated snapshot only after that
+                    // very attempt commits and no successor has superseded it.
+                    const keepQueuedModelSnapshot = originalModelAttempt != null
+                        && outcome.queued?.revision === switchRevision
+                        && await window.appCharacter?.waitForSwitchSettlement?.()
+                        && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
+                        && latestPageSwitchRevision() === switchRevision
+                        && window.appCharacter?.committedPageModelAttempt?.() === originalModelAttempt
+                        && window.appCharacter?.hasCommittedPageModel?.(name, switchRevision);
+                    if (!keepQueuedModelSnapshot) {
+                        if (modelBoot) {
+                            modelBoot.handoffQueued = outcome.queued;
+                            modelBoot.retryable = !outcome.queued;
+                        }
+                        return false;
                     }
-                    return false;
                 }
             }
             lanlan_config.lanlan_name = name;
