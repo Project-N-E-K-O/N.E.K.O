@@ -2352,7 +2352,12 @@ function CompactChatApp({
       // The shell's rect already contains the last web translation. Recover
       // the original anchor so measuring again never compounds the offset.
       const anchoredTop = shellRect.top - offset;
-      const height = shellRect.height || (surface?.height && Number.isFinite(surface.height) ? surface.height : 0);
+      const desktopHeight = surface?.height;
+      const height = shellRect.height || (
+        desktopViewport && typeof desktopHeight === 'number' && Number.isFinite(desktopHeight) && desktopHeight > 0
+          ? desktopHeight
+          : 0
+      );
       // Row-aware hosts can move the window from the reserve alone. Older hosts
       // need the row geometry immediately, and a missed relayout must not hide it indefinitely.
       const needsRowLayout = desktopLayout?.compactToolLayout === 'row' && (

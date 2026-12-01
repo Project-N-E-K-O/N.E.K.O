@@ -1,6 +1,7 @@
 (function (root) {
     'use strict';
     const api = root.NekoClickGuide;
+    const TOOL_ROW_REVEAL_TIMEOUT_MS = 1000;
     const tools = ['import', 'screenshot', 'translate', 'avatar', 'jukebox', 'export', 'galgame'];
     const find = selector => api.resolveTarget(selector);
     const t = key => root.t('clickGuide.' + key);
@@ -198,7 +199,7 @@
                     }
                     host().setCompactToolFanOpen(true, 'click-guide');
                     const button = () => document.querySelector(selector);
-                    await api.waitUntil(() => api.isElementVisible(button()), signal);
+                    await api.waitUntil(() => api.isElementVisible(button()), signal, TOOL_ROW_REVEAL_TIMEOUT_MS);
                     if (!signal.aborted) root.TutorialTargetGeometryRegistry?.revealCompactToolRowButton?.(button());
                 }
             }));

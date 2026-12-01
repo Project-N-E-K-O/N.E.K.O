@@ -2931,6 +2931,23 @@ describe('App', () => {
       expect(layer.style.getPropertyValue('--compact-choice-surface-left')).toBe('10px');
       expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe('110px');
       expect(layer.style.getPropertyValue('--compact-choice-surface-width')).toBe('430px');
+
+      vi.mocked(shell.getBoundingClientRect).mockReturnValue(new DOMRect(10, 110, 430, 0));
+      desktopWindow.__nekoDesktopCompactLayout = layout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: layout }));
+      expect(layer.style.getPropertyValue('--compact-choice-surface-height')).toBe('58px');
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('128px');
+
+      const negativeHeightLayout = { ...layout, surface: { ...layout.surface, height: -50 } };
+      desktopWindow.__nekoDesktopCompactLayout = negativeHeightLayout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: negativeHeightLayout }));
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('70px');
+
+      const noWorkAreaLayout = { ...layout, workArea: undefined };
+      desktopWindow.__nekoDesktopCompactLayout = noWorkAreaLayout;
+      fireEvent(window, new CustomEvent('neko:desktop-compact-layout-change', { detail: noWorkAreaLayout }));
+      expect(layer.style.getPropertyValue('--compact-choice-surface-height')).toBe('1px');
+      expect(layer.style.getPropertyValue('--compact-choice-stack-top')).toBe('120px');
     } finally {
       desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
     }

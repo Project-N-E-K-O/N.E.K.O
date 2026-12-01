@@ -1093,6 +1093,33 @@ test('a clipped compact tool is revealed once per entry without overriding manua
     assert.equal(row.scrollLeft, 108);
 });
 
+test('chat tool reveal gives up after one second when its button is missing', async t => {
+    const { dom, api } = setup();
+    t.after(() => dom.window.close());
+    dom.window.t = key => key;
+    dom.window.eval(fs.readFileSync(path.join(__dirname, '../../static/tutorial/click-guide/home-steps.js'), 'utf8'));
+    dom.window.reactChatWindowHost = {
+        getChatSurfaceMode: () => 'compact', setAvatarToolMenuOpen() {}, deactivateAvatarTool() {},
+        setCompactToolFanOpen() {}
+    };
+    const step = api.chatSteps().find(candidate => candidate.id === 'galgame');
+    let now = 0;
+    let poll;
+    dom.window.Date.now = () => now;
+    dom.window.setTimeout = callback => { poll = callback; };
+    dom.window.clearTimeout = () => { poll = undefined; };
+
+    const reveal = step.enter(new dom.window.AbortController().signal);
+    assert.equal(typeof poll, 'function');
+    now = 999;
+    poll();
+    assert.equal(typeof poll, 'function');
+    now = 1000;
+    poll();
+    assert.equal(poll, undefined);
+    await assert.rejects(reveal, { message: 'target_not_ready' });
+});
+
 test('pointerup restoration may change the target selector before click', async () => {
     const { dom, api, target } = setup();
     target.className = 'minimized';
