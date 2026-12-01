@@ -4507,8 +4507,9 @@
 
             window.addEventListener('resize', onResize);
             window.addEventListener('electron-display-changed', onDisplayChanged);
-            // 回归完成后才量模型，避免按回归球的小窗口或入场变换定位。
+            // 回归完成和动画收尾可以先后到达，等两边的守卫均解除再量模型。
             window.addEventListener('neko:cat-return-complete', retryRecovery);
+            window.addEventListener('neko:model-transition-end', retryRecovery);
             // 首次显示时也检查已有摆放。图片尚未加载时，在尺寸可读后再检查一次。
             const pendingImage = this.image && this.image === this.imageElement && !this.imageElement.complete
                 ? this.imageElement : null;
@@ -4521,6 +4522,7 @@
                 window.removeEventListener('resize', onResize);
                 window.removeEventListener('electron-display-changed', onDisplayChanged);
                 window.removeEventListener('neko:cat-return-complete', retryRecovery);
+                window.removeEventListener('neko:model-transition-end', retryRecovery);
                 this._retryViewportRecovery = null;
                 this._teardownViewportRecovery = null;
             };

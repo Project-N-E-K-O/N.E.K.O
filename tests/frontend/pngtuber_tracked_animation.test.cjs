@@ -703,10 +703,10 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
     });
     const timers = new Map();
     let nextTimerId = 0;
-    vm.runInNewContext(source, {
+    const context = vm.createContext({
         window,
         CustomEvent,
-        document: { getElementById: () => null },
+        document: { getElementById: () => null, querySelector: () => null },
         performance: { now: () => 0 },
         setTimeout(callback) {
             const id = ++nextTimerId;
@@ -715,6 +715,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
         },
         clearTimeout: (id) => timers.delete(id),
     });
+    vm.runInContext(source, context);
 
     const manager = window.pngtuberManager = new window.PNGTuberManager();
     manager.container = { classList: { add() {}, remove() {} }, style: {} };
@@ -744,6 +745,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
         manager,
         image,
         window,
+        context,
         offsets: () => [manager.config.offset_x, manager.config.offset_y],
         resize(width, height) {
             window.innerWidth = width;
@@ -845,6 +847,33 @@ for (const phase of ['away', 'cat transition', 'model entrance']) {
         assert.deepEqual(fixture.offsets(), [570, 320]);
     });
 }
+
+test('model transition release retries viewport recovery after an earlier cat return completion', () => {
+    const fixture = viewportRecoveryFixture({ electron: true });
+    const { context, window } = fixture;
+    window.__appUiParts = { nekoModelCatTransitionToken: 0 };
+    const returnTransitionsSource = fs.readFileSync(
+        path.join(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8'
+    );
+    vm.runInContext(returnTransitionsSource, context);
+    window.__appUiParts.scheduleIdleReturnBallDesktopBridge = () => {};
+    fixture.settle();
+
+    const transition = window.__appUiParts.reserveNekoModelCatTransition('cat-to-model');
+    window.dispatchEvent(new Event('neko:cat-return-complete'));
+    fixture.displayChanged({ displayId: 1, scaleFactor: 1.5 });
+    fixture.resize(1280, 720);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [800, 350]);
+
+    window.__appUiParts.releaseNekoModelCatTransition(transition + 1);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [800, 350]);
+
+    window.__appUiParts.releaseNekoModelCatTransition(transition);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+});
 
 for (const gesture of ['pointer', 'touch']) {
     test(`viewport recovery waits for a stationary ${gesture} gesture to finish`, async () => {
