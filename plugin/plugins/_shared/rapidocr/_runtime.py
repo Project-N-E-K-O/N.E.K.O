@@ -12,6 +12,7 @@ from typing import Any, Iterator
 
 from ._model_registry import (
     RAPIDOCR_PACKAGE_NAME,
+    _normalize_model_type,
     _resolve_rapidocr_model_paths,
     rapidocr_selection_requires_downloaded_models,
     rapidocr_selected_model_name,
@@ -20,6 +21,10 @@ from ._paths import (
     resolve_rapidocr_model_cache_dir,
     resolve_rapidocr_site_packages_dir,
 )
+
+
+class RapidOcrMissingModelFilesError(RuntimeError):
+    """Raised when required RapidOCR model files for a selection are missing on disk."""
 
 
 # Leave one core free for the OS / interactive use; floor at 2 so 1-2 core hosts still parallelise.
@@ -155,6 +160,7 @@ def _build_runtime_constructor_kwargs(
         requires_downloaded_models = rapidocr_selection_requires_downloaded_models(
             ocr_version=ocr_version,
             lang_type=lang_type,
+            model_type=model_type,
         )
         if requires_downloaded_models and (not det_path or not rec_path):
             selected_model = rapidocr_selected_model_name(
@@ -162,7 +168,14 @@ def _build_runtime_constructor_kwargs(
                 lang_type=lang_type,
                 model_type=model_type,
             )
-            raise RuntimeError(f"RapidOCR model files are incomplete for {selected_model}")
+            msg = f"RapidOCR model files are incomplete for {selected_model}"
+            if _normalize_model_type(model_type) == "server":
+                msg += (
+                    " (automatic download is disabled for server models; "
+                    "place verified server ONNX files in the model cache directory "
+                    "or switch model_type back to 'mobile')"
+                )
+            raise RapidOcrMissingModelFilesError(msg)
         if det_path and rec_path:
             kwargs["det_model_path"] = det_path
             kwargs["rec_model_path"] = rec_path

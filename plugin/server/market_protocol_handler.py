@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,6 +28,10 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from plugin.logging_config import get_logger
 
 logger = get_logger("server.market_protocol_handler")
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_ALLOWED_INSTALL_MODES = frozenset({"install", "upgrade", "reinstall", "override_builtin"})
+_ALLOWED_ON_CONFLICT = frozenset({"fail", "rename"})
 
 # On startup, Plugin Server writes the bridge token and listening port here through ``write_bridge_token_file``
 # for the independent URI-handler process to read. Sharing this file prevents
@@ -83,7 +90,11 @@ def _load_bridge_info() -> dict[str, Any] | None:
 
 def handle_uri(uri: str) -> int:
     """Parse and handle a neko:// URI, returning an exit code."""
-    parsed = urlparse(uri)
+    try:
+        parsed = urlparse(uri)
+    except ValueError as exc:
+        logger.error("Malformed protocol URI: error_type={}", type(exc).__name__)
+        return 1
     safe_uri = _safe_uri_for_log(parsed)
     logger.info("Handling protocol URI: {}", safe_uri)
 
@@ -95,7 +106,13 @@ def handle_uri(uri: str) -> int:
     # For neko://install?... → netloc="install", path=""
     action = parsed.netloc
     sub_path = parsed.path.lstrip("/")
-    params = {k: v[0] if len(v) == 1 else v for k, v in parse_qs(parsed.query).items()}
+    raw_query = parse_qs(parsed.query, keep_blank_values=True)
+    params: dict[str, str] = {}
+    for key, values in raw_query.items():
+        if len(values) != 1 or _has_control_chars(key) or _has_control_chars(values[0]):
+            logger.error("Invalid or repeated query parameter in neko:// URI: {!r}", key)
+            return 1
+        params[key] = values[0]
 
     if action == "install":
         return _handle_install(params)
@@ -108,23 +125,198 @@ def handle_uri(uri: str) -> int:
         return 1
 
 
-def _safe_uri_for_log(parsed) -> str:
-    """Return a URI representation with OAuth-like secrets redacted."""
-    sensitive_keys = {"code", "state", "token", "bridge_token", "one_time_code"}
-    query = parse_qs(parsed.query, keep_blank_values=True)
-    redacted = {
-        key: (["<redacted>"] if key in sensitive_keys else value)
-        for key, value in query.items()
+def _redact_netloc(netloc: str) -> str:
+    if "@" not in netloc:
+        return netloc
+    _, host_part = netloc.rsplit("@", 1)
+    return f"<redacted>@{host_part}"
+
+
+def _safe_uri_for_log(parsed, *, _redact_nested: bool = True) -> str:
+    """Return a URI representation with OAuth-like secrets and userinfo redacted."""
+    sensitive_keys = {
+        "code",
+        "state",
+        "token",
+        "bridge_token",
+        "one_time_code",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth",
+        "secret",
+        "password",
+        "api_key",
+        "sig",
+        "signature",
+        "x-amz-signature",
+        "x-amz-security-token",
+        "x-amz-credential",
+        "x-oss-signature",
     }
-    return urlunparse(parsed._replace(query=urlencode(redacted, doseq=True)))
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    redacted: dict[str, list[str]] = {}
+    for key, value in query.items():
+        key_lower = key.lower()
+        if key_lower in sensitive_keys:
+            redacted[key] = ["<redacted>"]
+        elif key_lower == "url":
+            if not _redact_nested:
+                redacted[key] = ["<redacted>"]
+            else:
+                safe_vals: list[str] = []
+                for item in value:
+                    try:
+                        safe_vals.append(_safe_uri_for_log(urlparse(item), _redact_nested=False))
+                    except ValueError:
+                        safe_vals.append("<redacted>")
+                redacted[key] = safe_vals
+        else:
+            redacted[key] = value
+    return urlunparse(
+        parsed._replace(
+            netloc=_redact_netloc(parsed.netloc),
+            query=urlencode(redacted, doseq=True),
+        )
+    )
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _optional_single_str(params: dict[str, Any], key: str) -> str | None:
+    if key not in params or params[key] is None:
+        return None
+    raw = params[key]
+    if not isinstance(raw, str) or _has_control_chars(raw):
+        raise ValueError(f"invalid parameter: {key}")
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def _confirm_install(
+    *,
+    plugin_id: str,
+    version: str,
+    package_url: str,
+    mode: str = "install",
+) -> bool:
+    """Ask the local user to confirm an external neko://install URI (fail-closed)."""
+    try:
+        parsed_url = urlparse(package_url)
+        _ = parsed_url.port
+    except ValueError as exc:
+        logger.warning(
+            "Install confirmation failed closed on malformed URL: error_type={}",
+            type(exc).__name__,
+        )
+        return False
+    if (
+        parsed_url.scheme.lower() not in {"http", "https"}
+        or not parsed_url.netloc
+        or not parsed_url.hostname
+    ):
+        logger.warning(
+            "Install confirmation failed closed on invalid URL scheme/host: {}",
+            _safe_uri_for_log(parsed_url),
+        )
+        return False
+    host = _redact_netloc(parsed_url.netloc)
+    prompt = (
+        f"外部链接请求安装插件：\n\n"
+        f"插件 ID: {plugin_id}\n"
+        f"版本: {version}\n"
+        f"模式: {mode}\n"
+        f"来源: {host}\n\n"
+        f"是否确认下载并安装该插件？"
+    )
+    title = "N.E.K.O 插件安装确认"
+    try:
+        import platform
+
+        system = platform.system()
+        if system == "Windows":
+            from ctypes import windll
+
+            # MB_YESNO (0x04) | MB_ICONQUESTION (0x20) | MB_DEFBUTTON2 (0x100)
+            result = windll.user32.MessageBoxW(0, prompt, title, 0x04 | 0x20 | 0x100)
+            return result == 6  # IDYES
+        if system == "Darwin":
+            script = (
+                "on run argv\n"
+                "set dlg to display dialog (item 1 of argv) with title (item 2 of argv) "
+                'buttons {"取消", "安装"} default button "取消" cancel button "取消"\n'
+                "return button returned of dlg\n"
+                "end run"
+            )
+            proc = subprocess.run(
+                ["osascript", "-e", script, prompt, title],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            return proc.returncode == 0 and proc.stdout.strip() == "安装"
+        if system == "Linux":
+            import os
+
+            has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+            if has_display:
+                zenity = shutil.which("zenity")
+                if zenity:
+                    proc = subprocess.run(
+                        [
+                            zenity,
+                            "--question",
+                            f"--title={title}",
+                            f"--text={prompt}",
+                            "--no-markup",
+                            "--default-cancel",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    return proc.returncode == 0
+                kdialog = shutil.which("kdialog")
+                if kdialog:
+                    proc = subprocess.run(
+                        [kdialog, "--title", title, "--yesno", prompt],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    return proc.returncode == 0
+            if sys.stdin is not None and sys.stdin.isatty():
+                answer = input(f"{prompt} [y/N]: ").strip().lower()
+                return answer in {"y", "yes"}
+            return False
+    except Exception as exc:
+        logger.warning("Install confirmation failed closed: {}", exc)
+        return False
+    return False
 
 
 def _handle_install(params: dict) -> int:
-    """Handle neko://install: download and install a plugin package."""
-    url = params.get("url")
-    sha256 = params.get("sha256")
-    plugin_id = params.get("id")
-    version = params.get("version")
+    """Handle neko://install: validate parameters, confirm locally, then install."""
+    try:
+        url = _optional_single_str(params, "url")
+        sha256 = _optional_single_str(params, "sha256")
+        plugin_id = _optional_single_str(params, "id")
+        version = _optional_single_str(params, "version")
+        payload_hash = _optional_single_str(params, "payload_hash")
+        channel = _optional_single_str(params, "channel")
+        published_at = _optional_single_str(params, "published_at")
+        expected_plugin_toml_id = _optional_single_str(params, "expected_plugin_toml_id")
+        mode = _optional_single_str(params, "mode") or "install"
+        on_conflict = _optional_single_str(params, "on_conflict") or "fail"
+    except ValueError as exc:
+        logger.error("Invalid neko://install parameter: {}", exc)
+        _show_notification("插件安装链接参数无效，请从插件市场重新打开", "N.E.K.O")
+        return 1
 
     # The bridge binds every Market install to a catalogue release, which
     # needs the Market plugin ID and version.
@@ -133,14 +325,37 @@ def _handle_install(params: dict) -> int:
         _show_notification("插件安装链接缺少必要参数，请从插件市场重新打开", "N.E.K.O")
         return 1
 
-    payload_hash = params.get("payload_hash")
-    channel = params.get("channel")
-    published_at = params.get("published_at")
-    expected_plugin_toml_id = params.get("expected_plugin_toml_id")
-    mode = params.get("mode", "install")
-    on_conflict = params.get("on_conflict", "fail")
+    try:
+        parsed_url = urlparse(url)
+        _ = parsed_url.port
+    except ValueError as exc:
+        logger.error("install rejected malformed url: error_type={}", type(exc).__name__)
+        _show_notification("插件安装链接地址无效", "N.E.K.O")
+        return 1
+    if (
+        parsed_url.scheme.lower() not in {"http", "https"}
+        or not parsed_url.netloc
+        or not parsed_url.hostname
+    ):
+        logger.error("install rejected invalid url scheme/host: {}", _safe_uri_for_log(parsed_url))
+        _show_notification("插件安装链接地址无效", "N.E.K.O")
+        return 1
 
-    logger.info("Protocol install: plugin={} version={} url={}", plugin_id, version, url)
+    if not _SHA256_HEX_RE.fullmatch(sha256):
+        logger.error("install rejected malformed sha256 parameter")
+        _show_notification("插件安装链接校验摘要格式无效", "N.E.K.O")
+        return 1
+
+    if mode not in _ALLOWED_INSTALL_MODES or on_conflict not in _ALLOWED_ON_CONFLICT:
+        logger.error("install rejected invalid mode/on_conflict: mode={!r}, on_conflict={!r}", mode, on_conflict)
+        _show_notification("插件安装链接模式参数无效", "N.E.K.O")
+        return 1
+
+    if not _confirm_install(plugin_id=plugin_id, version=version, package_url=url, mode=mode):
+        logger.info("Protocol install canceled or unconfirmed by user: plugin={} version={}", plugin_id, version)
+        return 1
+
+    logger.info("Protocol install: plugin={} version={} url={}", plugin_id, version, _safe_uri_for_log(parsed_url))
 
     # Call the local Market Bridge API
     return asyncio.run(_call_local_install(

@@ -1,6 +1,7 @@
 
 import math
 import os
+import secrets
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -284,7 +285,11 @@ def get_plugin_rpc_quotas() -> PluginRpcQuotas:
         ),
     )
 
-RUN_TOKEN_SECRET = os.getenv("NEKO_RUN_TOKEN_SECRET", "dev-insecure-run-token-secret")
+def _resolve_run_token_secret() -> str:
+    return os.getenv("NEKO_RUN_TOKEN_SECRET", "").strip() or secrets.token_urlsafe(32)
+
+
+RUN_TOKEN_SECRET = _resolve_run_token_secret()
 RUN_TOKEN_TTL_SECONDS = _get_int_env("NEKO_RUN_TOKEN_TTL_SECONDS", 3600)
 # Maximum run execution seconds; automatically mark timeout after expiry.
 # Env: NEKO_RUN_EXECUTION_TIMEOUT, default=30.0 (five minutes).
@@ -609,6 +614,8 @@ MESSAGE_PLANE_FRAMES_BRIDGE_MAX_PENDING = max(
     1, _get_int_env("NEKO_MESSAGE_PLANE_FRAMES_BRIDGE_MAX_PENDING", 64)
 )
 MESSAGE_PLANE_GET_RECENT_MAX_LIMIT = _get_int_env("NEKO_MESSAGE_PLANE_GET_RECENT_MAX_LIMIT", 1000)
+MESSAGE_PLANE_RPC_MAX_RPS = max(1, _get_int_env("NEKO_MESSAGE_PLANE_RPC_MAX_RPS", 500))
+MESSAGE_PLANE_RPC_WORKERS = max(1, _get_int_env("NEKO_MESSAGE_PLANE_RPC_WORKERS", 4))
 
 MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT = os.getenv(
     "NEKO_MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT",

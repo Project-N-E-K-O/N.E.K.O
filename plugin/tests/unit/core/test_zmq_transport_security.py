@@ -1230,3 +1230,256 @@ def test_the_batcher_queue_limit_is_clamped_where_it_is_loaded(
         enqueue_timeout_s=0,
     )
     assert batcher._queue.maxsize > 0, "队列是无界的——两道闸同时失效"
+
+
+@pytest.mark.plugin_unit
+def test_downlink_decoder_rejects_pickle_without_executing_it() -> None:
+    global _PICKLE_EXECUTED
+    _PICKLE_EXECUTED = False
+    wire_payload = pickle.dumps((zmq_transport.CH_CMD, _MaliciousPayload()))
+
+    with pytest.raises(ValueError, match="invalid downlink payload"):
+        zmq_transport._decode_downlink(wire_payload, expected_token="host-channel-token")
+
+    assert _PICKLE_EXECUTED is False
+
+
+@pytest.mark.plugin_unit
+def test_downlink_decoder_rejects_wrong_token_and_bad_channel() -> None:
+    encoded = zmq_transport._encode_downlink(
+        "host-channel-token",
+        zmq_transport.CH_CMD,
+        {"type": "READY"},
+    )
+    assert zmq_transport._decode_downlink(encoded, expected_token="host-channel-token") == (
+        zmq_transport.CH_CMD,
+        {"type": "READY"},
+    )
+    with pytest.raises(ValueError, match="invalid downlink credential"):
+        zmq_transport._decode_downlink(encoded, expected_token="other-token")
+
+    bad_chan = zmq_transport.pack_rpc_payload(["host-channel-token", zmq_transport.CH_MSG, {"type": "X"}])
+    with pytest.raises(ValueError, match="invalid downlink payload"):
+        zmq_transport._decode_downlink(bad_chan, expected_token="host-channel-token")
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_unauthenticated_pull_peer_cannot_divert_downlink_from_child() -> None:
+    import asyncio as _asyncio
+
+    host = zmq_transport.HostTransport()
+    child = zmq_transport.ChildTransport(
+        host.downlink_endpoint,
+        host.uplink_endpoint,
+        host.uplink_token,
+        message_uplink_endpoint=host.message_uplink_endpoint,
+    )
+    rogue_ctx = zmq.Context()
+    plain_rogue = rogue_ctx.socket(zmq.PULL)
+    plain_rogue.setsockopt(zmq.LINGER, 0)
+    wrong_key_rogue = rogue_ctx.socket(zmq.PULL)
+    wrong_key_rogue.setsockopt(zmq.LINGER, 0)
+    server_pub = host._downlink_server_public
+    _s_pub, _s_sec, wrong_pub, wrong_sec = zmq_transport._derive_downlink_curve_keys("wrong-token")
+    wrong_key_rogue.setsockopt(zmq.CURVE_SERVERKEY, server_pub)
+    wrong_key_rogue.setsockopt(zmq.CURVE_PUBLICKEY, wrong_pub)
+    wrong_key_rogue.setsockopt(zmq.CURVE_SECRETKEY, wrong_sec)
+    try:
+        plain_rogue.connect(host.downlink_endpoint)
+        wrong_key_rogue.connect(host.downlink_endpoint)
+        await _asyncio.sleep(0.1)
+        for idx in range(6):
+            await host.send_command({"type": "PING", "seq": idx})
+        received = []
+        for _ in range(6):
+            frame = await _asyncio.wait_for(child.recv_downlink(timeout_ms=2000), timeout=3.0)
+            assert frame is not None
+            received.append(frame[1]["seq"])
+        assert received == list(range(6))
+        assert plain_rogue.poll(timeout=100) == 0
+        assert wrong_key_rogue.poll(timeout=100) == 0
+    finally:
+        plain_rogue.close(linger=0)
+        wrong_key_rogue.close(linger=0)
+        rogue_ctx.term()
+        child.close()
+        host.close()
+
+
+@pytest.mark.plugin_unit
+def test_clear_inherited_credentials_wipes_downlink_curve_keys() -> None:
+    host = zmq_transport.HostTransport()
+    try:
+        assert host.uplink_token
+        assert host._downlink_server_secret
+        assert host._downlink_client_secret
+        assert host._dl_expected_client_pub_bin
+        host.clear_inherited_credentials()
+        assert host.uplink_token == ""
+        assert host._downlink_server_secret == b""
+        assert host._downlink_server_public == b""
+        assert host._downlink_client_secret == b""
+        assert host._downlink_client_public == b""
+        assert host._dl_expected_client_pub_bin == b""
+    finally:
+        host.close()
+
+
+@pytest.mark.plugin_unit
+def test_host_transport_close_tolerates_uninitialized_new_instance() -> None:
+    host = zmq_transport.HostTransport.__new__(zmq_transport.HostTransport)
+    host.close()
+    assert host._closed is True
+    host.close()
+
+
+@pytest.mark.plugin_unit
+def test_child_transport_close_tolerates_uninitialized_new_instance() -> None:
+    child = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    child.close()
+    assert child._closed is True
+    child.close()
+
+    partial = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    partial._closed = False
+    partial.close()
+    assert partial._closed is True
+
+    closed_socks: list[int] = []
+
+    class _FakeImgSock:
+        def close(self, linger: int = 0) -> None:
+            closed_socks.append(linger)
+
+    with_sock = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    with_sock._img_sock = _FakeImgSock()
+    with_sock.close()
+    assert with_sock._closed is True
+    assert closed_socks == [0]
+
+
+@pytest.mark.plugin_unit
+def test_host_transport_init_failure_stops_zap_thread_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[zmq_transport.HostTransport] = []
+    real_start_zap = zmq_transport.HostTransport._start_downlink_zap_thread
+    real_ctx_cls = zmq_transport.zmq.asyncio.Context
+
+    class _TrackingContext:
+        def __init__(self) -> None:
+            self._inner = real_ctx_cls()
+            self.termed = False
+            self.sockets_created = 0
+
+        @property
+        def underlying(self):
+            return self._inner.underlying
+
+        def socket(self, sock_type: int):
+            self.sockets_created += 1
+            real_sock = self._inner.socket(sock_type)
+            if self.sockets_created == 2:
+                class _FailingBindSock:
+                    def setsockopt(self, *args, **kwargs):
+                        return real_sock.setsockopt(*args, **kwargs)
+
+                    def bind(self, _addr: str):
+                        raise zmq.ZMQError(zmq.EADDRINUSE, "simulated bind failure")
+
+                    def close(self, linger: int = 0):
+                        return real_sock.close(linger=linger)
+
+                return _FailingBindSock()
+            return real_sock
+
+        def term(self) -> None:
+            self.termed = True
+            self._inner.term()
+
+    def _capture_start(self: zmq_transport.HostTransport) -> None:
+        created.append(self)
+        real_start_zap(self)
+
+    monkeypatch.setattr(zmq_transport.zmq.asyncio, "Context", _TrackingContext)
+    monkeypatch.setattr(zmq_transport.HostTransport, "_start_downlink_zap_thread", _capture_start)
+
+    with pytest.raises(zmq.ZMQError, match="simulated bind failure"):
+        zmq_transport.HostTransport()
+
+    assert len(created) == 1
+    failed_host = created[0]
+    assert failed_host._closed is True
+    assert failed_host._zap_stop.is_set()
+    assert failed_host._zap_thread is not None
+    assert not failed_host._zap_thread.is_alive()
+    assert failed_host._ctx.termed is True
+
+
+@pytest.mark.plugin_unit
+def test_downlink_encode_accepts_trigger_tuples_while_uplink_rejects_them() -> None:
+    tuple_cmd = {
+        "type": "TRIGGER",
+        "entry_id": "demo",
+        "args": {"position": (10, 20), "items": [(1, 2), [3, 4]]},
+    }
+    list_cmd = {
+        "type": "TRIGGER",
+        "entry_id": "demo",
+        "args": {"position": [10, 20], "items": [[1, 2], [3, 4]]},
+    }
+
+    raw_tuple = zmq_transport._encode_downlink("host-token", zmq_transport.CH_CMD, tuple_cmd)
+    raw_list = zmq_transport._encode_downlink("host-token", zmq_transport.CH_CMD, list_cmd)
+
+    assert raw_tuple == raw_list
+    chan, decoded = zmq_transport._decode_downlink(raw_tuple, expected_token="host-token")
+    assert chan == zmq_transport.CH_CMD
+    assert decoded["args"] == {"position": [10, 20], "items": [[1, 2], [3, 4]]}
+
+    # Uplink tuple rejection contract remains intact.
+    with pytest.raises(TypeError, match="tuple"):
+        zmq_transport.pack_rpc_payload({"position": (10, 20)})
+    with pytest.raises(TypeError, match="MessagePack-serializable"):
+        zmq_transport._encode_uplink("host-token", zmq_transport.CH_STS, {"position": (10, 20)})
+
+
+@pytest.mark.plugin_unit
+def test_child_transport_close_closes_uplink_sockets_even_when_locks_are_missing() -> None:
+    events: list[str] = []
+
+    class _FakeSock:
+        def __init__(self, name: str) -> None:
+            self._name = name
+            self.closed = False
+
+        def close(self, linger: int = 0) -> None:
+            del linger
+            self.closed = True
+            events.append(f"{self._name}.close")
+
+    class _FakeCtx:
+        def __init__(self) -> None:
+            self.termed = False
+
+        def term(self) -> None:
+            self.termed = True
+            events.append("sync_ctx.term")
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    ul_sock = _FakeSock("ul_sock")
+    msg_sock = _FakeSock("msg_sock")
+    sync_ctx = _FakeCtx()
+    transport._ul_sock = ul_sock
+    transport._msg_sock = msg_sock
+    transport._sync_ctx = sync_ctx
+    transport._closed = False
+
+    transport.close()
+
+    assert ul_sock.closed is True
+    assert msg_sock.closed is True
+    assert sync_ctx.termed is True
+    assert events.index("ul_sock.close") < events.index("sync_ctx.term")
+    assert events.index("msg_sock.close") < events.index("sync_ctx.term")

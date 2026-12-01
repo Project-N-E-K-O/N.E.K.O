@@ -181,6 +181,18 @@ async def test_separate_chat_reaches_public_sdk_on_both_calling_loops(
             f"[plugin]\nid='user_context_probe'\nname='user_context_probe'\nentry='{entry}'\n",
             encoding="utf-8",
         )
+        from plugin.server.application.plugins import capability_gate
+
+        monkeypatch.setattr(
+            capability_gate,
+            "granted_capabilities",
+            lambda pid: (
+                frozenset({capability_gate.MEMORY_READ})
+                if pid == "user_context_probe"
+                else frozenset(),
+                True,
+            ),
+        )
         host = PluginHost("user_context_probe", entry, config, source_only=True)
         monkeypatch.setattr(
             state,

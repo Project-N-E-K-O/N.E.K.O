@@ -9,11 +9,12 @@ Replaces ``multiprocessing.Queue`` with four ZMQ PUSH/PULL channels:
   plugin messages
 * **Image uplink** (child → host): bounded raw image uploads
 
-Downlink messages are serialised with :mod:`pickle` for compatibility with
-existing host commands. Uplink messages, which cross from untrusted plugin code
-into the host, use MessagePack so decoding cannot execute plugin-controlled
-objects, and carry a per-host token the host checks before acting on them. Both
-directions carry a *channel tag* so the receiver can demux.
+Downlink messages carry a per-host token inside MessagePack framing over a
+CurveZMQ + ZAP-authenticated PUSH/PULL socket so unauthenticated local peers
+cannot intercept commands or inject arbitrary Python objects via pickle. Uplink
+messages, which cross from untrusted plugin code into the host, also use
+MessagePack and carry the same per-host token the host checks before acting on
+them. Both directions carry a *channel tag* so the receiver can demux.
 
 The image uplink keeps its own framing — JSON metadata plus a separate raw
 bytes frame — because re-packing megabytes through MessagePack would buy
@@ -34,10 +35,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import hashlib
 import math
 import json
 import os
-import pickle
 import queue
 import secrets
 import threading
@@ -49,6 +50,7 @@ from typing import Any, Optional, Tuple
 import ormsgpack
 import zmq
 import zmq.asyncio
+import zmq.utils.z85
 
 from plugin.logging_config import logger
 
@@ -68,12 +70,17 @@ _LINGER_MS = 1000
 _CONTROL_UPLINK_CHANNELS = frozenset({CH_RES, CH_STS, CH_COMM})
 _MESSAGE_UPLINK_CHANNELS = frozenset({CH_MSG, CH_MSG_BATCH})
 _UPLINK_CHANNELS = _CONTROL_UPLINK_CHANNELS | _MESSAGE_UPLINK_CHANNELS
+_DOWNLINK_CHANNELS = frozenset({CH_CMD, CH_RESP})
+_DOWNLINK_ZAP_DOMAIN = b"neko.plugin.downlink"
 _UPLINK_PACK_OPTIONS = (
     ormsgpack.OPT_NON_STR_KEYS
     | ormsgpack.OPT_PASSTHROUGH_TUPLE
     | ormsgpack.OPT_SERIALIZE_NUMPY
     | ormsgpack.OPT_SERIALIZE_PYDANTIC
 )
+# Downlink preserves legacy tuple-as-list ergonomics (e.g., TRIGGER args) without
+# changing the stricter uplink tuple rejection contract.
+_DOWNLINK_PACK_OPTIONS = _UPLINK_PACK_OPTIONS & ~ormsgpack.OPT_PASSTHROUGH_TUPLE
 
 # Unpacking must include OPT_NON_STR_KEYS for symmetry with packing.
 #
@@ -161,6 +168,50 @@ def _decode_uplink(
         raise ValueError("invalid uplink payload")
     if channel not in allowed_channels:
         raise ValueError("invalid uplink channel")
+    return channel, payload
+
+
+def _derive_downlink_curve_keys(token: str) -> tuple[bytes, bytes, bytes, bytes]:
+    """Derive domain-separated CurveZMQ Z85 keypairs (server_pub, server_sec, client_pub, client_sec)."""
+    raw_token = token.encode("utf-8")
+    server_seed = hashlib.sha256(b"neko-plugin-downlink-server:" + raw_token).digest()
+    client_seed = hashlib.sha256(b"neko-plugin-downlink-client:" + raw_token).digest()
+    server_sec = zmq.utils.z85.encode(server_seed)
+    server_pub = zmq.curve_public(server_sec)
+    client_sec = zmq.utils.z85.encode(client_seed)
+    client_pub = zmq.curve_public(client_sec)
+    return server_pub, server_sec, client_pub, client_sec
+
+
+def _encode_downlink(token: str, channel: str, payload: Any) -> bytes:
+    if not token or channel not in _DOWNLINK_CHANNELS or not isinstance(payload, dict):
+        raise TypeError("invalid downlink message")
+    return ormsgpack.packb(
+        [token, channel, payload],
+        default=_normalize_uplink_extension,
+        option=_DOWNLINK_PACK_OPTIONS,
+    )
+
+
+def _decode_downlink(raw: bytes, *, expected_token: str) -> Tuple[str, dict]:
+    try:
+        decoded = unpack_rpc_payload(raw)
+    except Exception as exc:
+        raise ValueError("invalid downlink payload") from exc
+    if not isinstance(decoded, list) or len(decoded) != 3:
+        raise ValueError("invalid downlink payload")
+    supplied_token, channel, payload = decoded
+    if (
+        not isinstance(supplied_token, str)
+        or not expected_token
+        or not secrets.compare_digest(
+            supplied_token.encode("utf-8"),
+            expected_token.encode("utf-8"),
+        )
+    ):
+        raise ValueError("invalid downlink credential")
+    if channel not in _DOWNLINK_CHANNELS or not isinstance(payload, dict):
+        raise ValueError("invalid downlink payload")
     return channel, payload
 
 
@@ -433,60 +484,18 @@ class HostTransport:
         _HOST_TRANSPORTS.add(self)
         self._ctx = zmq.asyncio.Context()
         self._uplink_token = secrets.token_urlsafe(32)
+        (
+            self._downlink_server_public,
+            self._downlink_server_secret,
+            self._downlink_client_public,
+            self._downlink_client_secret,
+        ) = _derive_downlink_curve_keys(self._uplink_token)
+        self._dl_expected_client_pub_bin = zmq.utils.z85.decode(self._downlink_client_public)
 
-        # Downlink: host → child (PUSH/PULL)
-        self._dl_sock = self._ctx.socket(zmq.PUSH)
-        self._dl_sock.setsockopt(zmq.LINGER, _LINGER_MS)
-        # A small host-side pipe keeps unsent frames in the application queue,
-        # where credits, eviction and STOP-before-bulk apply. It bounds only
-        # this side: the child's PULL keeps the default RCVHWM (1000 frames),
-        # so up to that many accepted frames can still sit ahead of STOP.
-        self._dl_sock.setsockopt(zmq.SNDHWM, 8)
-        self._dl_sock.bind("tcp://127.0.0.1:*")
-        self.downlink_endpoint: str = self._dl_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
-
-        # Uplink: child → host (PUSH/PULL)
-        self._ul_sock = self._ctx.socket(zmq.PULL)
-        self._ul_sock.setsockopt(zmq.LINGER, 0)
-        self._ul_sock.setsockopt(zmq.RCVHWM, 5000)
-        # RCVHWM above is a frame count; this is the frame size. recv() below
-        # refuses CH_MSG/CH_MSG_BATCH on this socket, but that refusal cannot
-        # bound memory on its own: libzmq has already allocated the frame by
-        # the time the channel tag can be read, so without a ceiling a plugin
-        # could aim an arbitrarily large batch at the control endpoint and the
-        # host would pay for it before rejecting it. See
-        # _control_uplink_max_bytes for where the number comes from, and the
-        # note above it for what libzmq does with a frame over it (drops the
-        # frame AND the peer, silently -- recv never raises).
-        self._ul_sock.setsockopt(zmq.MAXMSGSIZE, _control_uplink_max_bytes())
-        self._ul_sock.bind("tcp://127.0.0.1:*")
-        self.uplink_endpoint: str = self._ul_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
-
-        # Message uplink: physically separate plugin traffic from lifecycle,
-        # tool, and status responses so slow message routing cannot create
-        # head-of-line blocking on the control uplink.
-        self._msg_sock = self._ctx.socket(zmq.PULL)
-        self._msg_sock.setsockopt(zmq.LINGER, 0)
-        self._msg_sock.setsockopt(zmq.RCVHWM, 5000)
-        # RCVHWM above is a frame count; this is the frame size. See
-        # _message_uplink_max_bytes for how the bound is derived and what
-        # libzmq does with a frame that exceeds it (it drops the frame and
-        # drops the peer -- recv never raises).
-        self._msg_sock.setsockopt(zmq.MAXMSGSIZE, _message_uplink_max_bytes())
-        self._msg_sock.bind("tcp://127.0.0.1:*")
-        self.message_uplink_endpoint: str = self._msg_sock.getsockopt(
-            zmq.LAST_ENDPOINT
-        ).decode()
-
-        # Bulk image uplink: isolated from status/result/control traffic so a
-        # full media queue cannot head-of-line block the plugin control plane.
-        self._img_sock = self._ctx.socket(zmq.PULL)
-        self._img_sock.setsockopt(zmq.LINGER, 0)
-        self._img_sock.setsockopt(zmq.RCVHWM, _IMAGE_HWM)
-        self._img_sock.setsockopt(zmq.MAXMSGSIZE, _IMAGE_MAX_BYTES)
-        self._img_sock.bind("tcp://127.0.0.1:*")
-        self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
-
+        self._zap_stop = threading.Event()
+        self._zap_ready = threading.Event()
+        self._zap_err: list[BaseException] = []
+        self._zap_thread: threading.Thread | None = None
         self._closed = False
         self._downlink_priority = deque()
         self._downlink_bulk = deque()
@@ -494,10 +503,153 @@ class HostTransport:
         self._downlink_items = 0
         self._downlink_drain_task = None
         self._downlink_owner_loop = None
+        if not zmq.has("curve"):
+            self.close()
+            raise RuntimeError("libzmq CurveZMQ support is required for plugin downlink")
+        try:
+            self._start_downlink_zap_thread()
+
+            # Downlink: host → child (PUSH/PULL over CurveZMQ + ZAP)
+            self._dl_sock = self._ctx.socket(zmq.PUSH)
+            self._dl_sock.setsockopt(zmq.LINGER, _LINGER_MS)
+            # A small host-side pipe keeps unsent frames in the application queue,
+            # where credits, eviction and STOP-before-bulk apply. It bounds only
+            # this side: the child's PULL keeps the default RCVHWM (1000 frames),
+            # so up to that many accepted frames can still sit ahead of STOP.
+            self._dl_sock.setsockopt(zmq.SNDHWM, 8)
+            self._dl_sock.setsockopt(zmq.ZAP_DOMAIN, _DOWNLINK_ZAP_DOMAIN)
+            self._dl_sock.setsockopt(zmq.CURVE_SERVER, 1)
+            self._dl_sock.setsockopt(zmq.CURVE_SECRETKEY, self._downlink_server_secret)
+            self._dl_sock.bind("tcp://127.0.0.1:*")
+            self.downlink_endpoint: str = self._dl_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+
+            # Uplink: child → host (PUSH/PULL)
+            self._ul_sock = self._ctx.socket(zmq.PULL)
+            self._ul_sock.setsockopt(zmq.LINGER, 0)
+            self._ul_sock.setsockopt(zmq.RCVHWM, 5000)
+            # RCVHWM above is a frame count; this is the frame size. recv() below
+            # refuses CH_MSG/CH_MSG_BATCH on this socket, but that refusal cannot
+            # bound memory on its own: libzmq has already allocated the frame by
+            # the time the channel tag can be read, so without a ceiling a plugin
+            # could aim an arbitrarily large batch at the control endpoint and the
+            # host would pay for it before rejecting it. See
+            # _control_uplink_max_bytes for where the number comes from, and the
+            # note above it for what libzmq does with a frame over it (drops the
+            # frame AND the peer, silently -- recv never raises).
+            self._ul_sock.setsockopt(zmq.MAXMSGSIZE, _control_uplink_max_bytes())
+            self._ul_sock.bind("tcp://127.0.0.1:*")
+            self.uplink_endpoint: str = self._ul_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+
+            # Message uplink: physically separate plugin traffic from lifecycle,
+            # tool, and status responses so slow message routing cannot create
+            # head-of-line blocking on the control uplink.
+            self._msg_sock = self._ctx.socket(zmq.PULL)
+            self._msg_sock.setsockopt(zmq.LINGER, 0)
+            self._msg_sock.setsockopt(zmq.RCVHWM, 5000)
+            # RCVHWM above is a frame count; this is the frame size. See
+            # _message_uplink_max_bytes for how the bound is derived and what
+            # libzmq does with a frame that exceeds it (it drops the frame and
+            # drops the peer -- recv never raises).
+            self._msg_sock.setsockopt(zmq.MAXMSGSIZE, _message_uplink_max_bytes())
+            self._msg_sock.bind("tcp://127.0.0.1:*")
+            self.message_uplink_endpoint: str = self._msg_sock.getsockopt(
+                zmq.LAST_ENDPOINT
+            ).decode()
+
+            # Bulk image uplink: isolated from status/result/control traffic so a
+            # full media queue cannot head-of-line block the plugin control plane.
+            self._img_sock = self._ctx.socket(zmq.PULL)
+            self._img_sock.setsockopt(zmq.LINGER, 0)
+            self._img_sock.setsockopt(zmq.RCVHWM, _IMAGE_HWM)
+            self._img_sock.setsockopt(zmq.MAXMSGSIZE, _IMAGE_MAX_BYTES)
+            self._img_sock.bind("tcp://127.0.0.1:*")
+            self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
+        except BaseException:
+            self.close()
+            raise
+
+    def _start_downlink_zap_thread(self) -> None:
+        stop_event = self._zap_stop
+        ready_event = self._zap_ready
+        errors = self._zap_err
+        ctx_underlying = self._ctx.underlying
+
+        def _serve_zap() -> None:
+            zap_sock = None
+            try:
+                shadow_ctx = zmq.Context.shadow(ctx_underlying)
+                zap_sock = shadow_ctx.socket(zmq.REP)
+                zap_sock.setsockopt(zmq.LINGER, 0)
+                zap_sock.bind("inproc://zeromq.zap.01")
+                ready_event.set()
+                while not stop_event.is_set():
+                    try:
+                        events = zap_sock.poll(timeout=50)
+                    except zmq.ZMQError:
+                        break
+                    if not events:
+                        continue
+                    try:
+                        frames = zap_sock.recv_multipart()
+                    except zmq.ZMQError:
+                        break
+                    version = frames[0] if len(frames) > 0 else b"1.0"
+                    sequence = frames[1] if len(frames) > 1 else b""
+                    domain = frames[2] if len(frames) > 2 else b""
+                    mechanism = frames[5] if len(frames) > 5 else b""
+                    client_key = frames[6] if len(frames) > 6 else b""
+                    expected = self._dl_expected_client_pub_bin
+                    authorized = (
+                        version == b"1.0"
+                        and domain == _DOWNLINK_ZAP_DOMAIN
+                        and mechanism == b"CURVE"
+                        and bool(expected)
+                        and len(client_key) == len(expected)
+                        and secrets.compare_digest(client_key, expected)
+                    )
+                    reply = (
+                        [version, sequence, b"200", b"OK", b"neko-plugin-child", b""]
+                        if authorized
+                        else [version, sequence, b"400", b"Unauthorized", b"", b""]
+                    )
+                    try:
+                        zap_sock.send_multipart(reply)
+                    except zmq.ZMQError:
+                        break
+            except BaseException as exc:
+                errors.append(exc)
+                ready_event.set()
+            finally:
+                if zap_sock is not None:
+                    try:
+                        zap_sock.close(linger=0)
+                    except Exception:
+                        pass
+
+        self._zap_thread = threading.Thread(
+            target=_serve_zap,
+            name="plugin-downlink-zap",
+            daemon=True,
+        )
+        self._zap_thread.start()
+        if not ready_event.wait(timeout=2.0):
+            stop_event.set()
+            raise RuntimeError("Timed out starting downlink ZAP handler")
+        if errors:
+            stop_event.set()
+            raise RuntimeError("Failed to start downlink ZAP handler") from errors[0]
 
     def clear_inherited_credentials(self) -> None:
-        """Erase this transport's copied credential in a forked child."""
+        """Erase this transport's copied credentials in a forked child."""
         self._uplink_token = ""
+        self._downlink_server_public = b""
+        self._downlink_server_secret = b""
+        self._downlink_client_public = b""
+        self._downlink_client_secret = b""
+        self._dl_expected_client_pub_bin = b""
+        zap_stop = getattr(self, "_zap_stop", None)
+        if zap_stop is not None:
+            zap_stop.set()
 
     @property
     def uplink_token(self) -> str:
@@ -531,7 +683,7 @@ class HostTransport:
             raise RuntimeError("Downlink is closed")
         if bounded:
             validate_bounded_downlink(msg)
-        frame = pickle.dumps((channel, msg))
+        frame = _encode_downlink(self._uplink_token, channel, msg)
         if bounded and len(frame) > _DOWNLINK_FRAME_MAX:
             raise DownlinkCapacityError("Downlink frame exceeds limit")
         loop = asyncio.get_running_loop()
@@ -683,21 +835,26 @@ class HostTransport:
     # ── lifecycle ────────────────────────────────────────────────
 
     def close(self) -> None:
-        if self._closed:
+        if getattr(self, "_closed", False):
             return
         self._closed = True
+
         def close_pending():
-            task = self._downlink_drain_task
+            task = getattr(self, "_downlink_drain_task", None)
             if task is not None and not task.done():
                 task.cancel()
-            for item in list(self._downlink_priority) + list(self._downlink_bulk):
+            priority = getattr(self, "_downlink_priority", None)
+            bulk = getattr(self, "_downlink_bulk", None)
+            for item in list(priority or ()) + list(bulk or ()):
                 self._release_downlink(item)
                 if not item['future'].done():
                     item['future'].set_exception(RuntimeError("Downlink is closed"))
-            self._downlink_priority.clear()
-            self._downlink_bulk.clear()
+            if priority is not None:
+                priority.clear()
+            if bulk is not None:
+                bulk.clear()
 
-        owner = self._downlink_owner_loop
+        owner = getattr(self, "_downlink_owner_loop", None)
         try:
             current = asyncio.get_running_loop()
         except RuntimeError:
@@ -706,20 +863,28 @@ class HostTransport:
             owner.call_soon_threadsafe(close_pending)
         else:
             close_pending()
-        for sock in (
-            self._dl_sock,
-            self._ul_sock,
-            self._msg_sock,
-            self._img_sock,
-        ):
+        zap_stop = getattr(self, "_zap_stop", None)
+        if zap_stop is not None:
+            zap_stop.set()
+        zap_thread = getattr(self, "_zap_thread", None)
+        if zap_thread is not None and zap_thread.is_alive():
+            zap_thread.join(timeout=1.0)
+        for attr in ("_dl_sock", "_ul_sock", "_msg_sock", "_img_sock"):
+            sock = getattr(self, attr, None)
+            if sock is None:
+                continue
             try:
                 sock.close(linger=0)
             except Exception:
                 pass
-        try:
-            self._ctx.term()
-        except Exception:
-            pass
+        ctx = getattr(self, "_ctx", None)
+        if ctx is not None:
+            try:
+                ctx.term()
+            except Exception:
+                pass
+        if zap_thread is not None and zap_thread.is_alive():
+            zap_thread.join(timeout=1.0)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -766,6 +931,16 @@ class ChildTransport:
         self._async_ctx = zmq.asyncio.Context()
         self._dl_sock = self._async_ctx.socket(zmq.PULL)
         self._dl_sock.setsockopt(zmq.LINGER, 0)
+        if not zmq.has("curve"):
+            self._dl_sock.close(linger=0)
+            self._async_ctx.term()
+            raise RuntimeError("libzmq CurveZMQ support is required for plugin downlink")
+        server_pub, _server_sec, client_pub, client_sec = _derive_downlink_curve_keys(
+            uplink_token
+        )
+        self._dl_sock.setsockopt(zmq.CURVE_SERVERKEY, server_pub)
+        self._dl_sock.setsockopt(zmq.CURVE_PUBLICKEY, client_pub)
+        self._dl_sock.setsockopt(zmq.CURVE_SECRETKEY, client_sec)
         self._dl_sock.connect(downlink_endpoint)
 
         self._img_sock: Any | None = None
@@ -788,7 +963,7 @@ class ChildTransport:
         """Receive ``(channel, payload)`` from the downlink, or *None* on timeout."""
         if await self._dl_sock.poll(timeout=timeout_ms):
             raw = await self._dl_sock.recv()
-            return pickle.loads(raw)  # type: ignore[return-value]
+            return _decode_downlink(raw, expected_token=self._uplink_token)
         return None
 
     async def send_image(
@@ -839,7 +1014,7 @@ class ChildTransport:
         if not self._img_lock.acquire(timeout=timeout):
             raise TimeoutError(f"image transport send timed out after {timeout}s")
         try:
-            if self._closed or self._img_sock is None:
+            if getattr(self, "_closed", False) or self._img_sock is None:
                 raise RuntimeError("image transport is closed")
             remaining = timeout - (time.monotonic() - started_at)
             if remaining <= 0 or not self._img_sock.poll(
@@ -859,7 +1034,7 @@ class ChildTransport:
             # closes it. libzmq sockets are not thread safe: closing one from
             # another thread while a send or poll is in progress is undefined
             # behaviour, not merely impolite (CodeRabbit).
-            if self._closed:
+            if getattr(self, "_closed", False):
                 self._close_img_sock_locked()
             self._img_lock.release()
 
@@ -902,7 +1077,7 @@ class ChildTransport:
         finally:
             # During shutdown this thread is the final socket user and must close it, following
             # the same rule as _send_image_sync's finally.
-            if self._closed:
+            if getattr(self, "_closed", False):
                 self._close_uplink_sock_locked(sock)
             lock.release()
 
@@ -921,7 +1096,7 @@ class ChildTransport:
         try:
             sock.send(data, zmq.NOBLOCK)
         finally:
-            if self._closed:
+            if getattr(self, "_closed", False):
                 self._close_uplink_sock_locked(sock)
             lock.release()
 
@@ -982,9 +1157,10 @@ class ChildTransport:
 
     def _close_img_sock_locked(self) -> None:
         """Close the media socket. Callers decide whether they hold _img_lock."""
-        if self._img_sock is not None:
+        img_sock = getattr(self, "_img_sock", None)
+        if img_sock is not None:
             try:
-                self._img_sock.close(linger=0)
+                img_sock.close(linger=0)
             except Exception:
                 pass
 
@@ -996,7 +1172,7 @@ class ChildTransport:
         if batcher_init_lock is None:
             batcher_init_lock = threading.Lock()
         with batcher_init_lock:
-            if self._closed:
+            if getattr(self, "_closed", False):
                 return
             self._closed = True
             batcher = getattr(self, "_message_batcher", None)
@@ -1035,8 +1211,11 @@ class ChildTransport:
             (CH_MSG, "_msg_sock", "_msg_lock"),
         ):
             sock = getattr(self, sock_attr, None)
+            if sock is None:
+                continue
             lock = getattr(self, lock_attr, None)
-            if sock is None or lock is None:
+            if lock is None:
+                self._close_uplink_sock_locked(sock)
                 continue
             acquired = False
             try:
@@ -1063,11 +1242,23 @@ class ChildTransport:
         # libzmq sockets are not thread safe, so closing one while a send is in
         # progress is undefined behaviour -- a crash instead of a hang
         # (CodeRabbit).
-        if self._img_lock.acquire(timeout=_IMG_LOCK_SHUTDOWN_WAIT_S):
+        img_lock = getattr(self, "_img_lock", None)
+        if img_lock is None:
+            self._close_img_sock_locked()
+        else:
+            acquired = False
             try:
-                self._close_img_sock_locked()
-            finally:
-                self._img_lock.release()
+                acquired = img_lock.acquire(timeout=_IMG_LOCK_SHUTDOWN_WAIT_S)
+            except Exception:
+                acquired = False
+            if acquired:
+                try:
+                    self._close_img_sock_locked()
+                finally:
+                    try:
+                        img_lock.release()
+                    except Exception:
+                        pass
 
         # Both contexts terminate here, including the one that may still own
         # an open media socket.
@@ -1088,7 +1279,10 @@ class ChildTransport:
         # inside it, so a sender that finished first read a stale False and
         # nobody terminated the context -- and the designated hand-off thread
         # is a daemon the process never joins.
-        for ctx in (self._async_ctx, self._sync_ctx):
+        for ctx_attr in ("_async_ctx", "_sync_ctx"):
+            ctx = getattr(self, ctx_attr, None)
+            if ctx is None:
+                continue
             try:
                 ctx.term()
             except Exception:

@@ -49,6 +49,7 @@ class CallRecord:
     flags: frozenset[str]
     rights: frozenset[str] | None = None
     uses: dict[str, int] = field(default_factory=dict)
+    refused: bool = False
 
     @property
     def depth(self) -> int:

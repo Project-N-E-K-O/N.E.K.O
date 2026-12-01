@@ -1,12 +1,12 @@
-"""The one host entry point for call-chain permission decisions (observe only).
+"""The one host entry point for call-chain permission decisions and enforcement.
 
 Judged uses (the RPC operations in ``CAPABILITY_BY_OPERATION`` and the
 MESSAGE_PUSH route) all go through ``check``. It reads only the host's call
 registry and the permission store (the same resolved states the plugin
 process is sent, see ``permission_service.resolved_states``), never
-plugin-supplied ``_ctx`` or views. It runs whatever the master switch says,
-and never refuses a call yet (``REFUSES_CALLS``); a failure in here is logged
-by type and ignored, so the caller sees exactly what it saw before.
+plugin-supplied ``_ctx`` or views. When ``REFUSES_CALLS`` is True and a
+capability is enforced under ``current_mode()``, ungranted or failed checks
+raise ``ServerDomainError(PLUGIN_PERMISSION_DENIED, status_code=403)``.
 Permission ids come from ``plugin.sdk.shared.permissions``.
 
 ``record_system_uses`` writes what a plugin process reports about its own
@@ -16,12 +16,14 @@ Permission ids come from ``plugin.sdk.shared.permissions``.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import functools
 import re
 import time
 
 from plugin.core.call_registry import CallLink, CallRecord, CallRegistry, Origin
-from plugin.core.capability_policy import Decision, current_mode, decide, is_enforced
+from plugin.core.capability_policy import Decision, current_mode, decide, enforcement_snapshot, is_enforced
 from plugin.sdk.shared.permissions import (
     PERMISSIONS,
     PLUGIN_PERMISSION_DENIED,
@@ -29,6 +31,7 @@ from plugin.sdk.shared.permissions import (
 )
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins import call_audit
+from plugin.server.domain.errors import ServerDomainError
 
 logger = get_logger("server.plugins.capability_gate")
 
@@ -64,10 +67,51 @@ _last_written: dict[tuple, float] = {}
 _CONSENT_RETRY_SECONDS = 5.0
 _consent_failed_at = -_CONSENT_RETRY_SECONDS
 
-# Whether the gate refuses the uses it judges denied. Observe only for now:
-# every audit record says ``enforcing: False``. ``mode`` keeps its meaning
-# (what the master switch says), so it is not proof that a call was refused.
-REFUSES_CALLS = False
+# Whether the gate refuses the uses it judges denied when enforced.
+REFUSES_CALLS = True
+_ENFORCEMENT_SNAPSHOT: ContextVar[tuple[str, str, bool] | None] = ContextVar(
+    "capability_gate_enforcement_snapshot",
+    default=None,
+)
+
+
+@contextmanager
+def enforcement_scope(capability: str):
+    """Bind a single master-switch snapshot across audit and refusal checks."""
+    mode, cap_enforced = enforcement_snapshot(capability)
+    token = _ENFORCEMENT_SNAPSHOT.set((capability, mode, cap_enforced))
+    try:
+        yield cap_enforced
+    finally:
+        _ENFORCEMENT_SNAPSHOT.reset(token)
+
+
+def _mark_refused(plugin_id: str, parent_request_id: object) -> None:
+    """Best-effort mark on the active CallRecord; never overrides a 403 refusal."""
+    try:
+        record = registry.lookup(plugin_id, parent_request_id)
+        if record is not None:
+            record.refused = True
+    except Exception as exc:
+        logger.warning("call-chain refusal mark failed: error_type={}", type(exc).__name__)
+
+
+def evaluate_refusal(
+    plugin_id: str,
+    parent_request_id: object,
+    decision: Decision | None,
+    *,
+    enforced: bool,
+) -> tuple[bool, str, list[str]]:
+    """Decide whether to refuse a judged call and mark the CallRecord on refusal."""
+    if REFUSES_CALLS and enforced and (
+        decision is None or (decision.judged and not decision.allowed)
+    ):
+        _mark_refused(plugin_id, parent_request_id)
+        if decision is None:
+            return True, "check_failed", [plugin_id]
+        return True, str(decision.reason or ""), list(decision.blocked_by)
+    return False, "", []
 
 
 def _enforcing(refused: bool) -> bool:
@@ -188,9 +232,7 @@ def end_call(record: CallRecord | None, code: str, started: float) -> None:
         return
     try:
         uses = registry.remove(record)
-        # No use is refused while REFUSES_CALLS is False; once refusals are
-        # carried out, pass whether this call had one.
-        base = {"mode": current_mode(), "enforcing": _enforcing(False), "trace_id": record.trace_id, "call_id": record.call_id,
+        base = {"mode": current_mode(), "enforcing": _enforcing(record.refused), "trace_id": record.trace_id, "call_id": record.call_id,
                 "parent_call_id": record.parent_call_id, "depth": record.depth, "target": record.target}
         call_audit.record({
             "kind": "forward", **base, "caller": record.caller, "event_type": _identifier(record.event_type),
@@ -237,6 +279,11 @@ def check(plugin_id: str, parent_request_id: object, capability: str, operation:
             if "consent_unavailable" not in flags and record is not None:
                 return decision
         verdict = "allow" if decision.allowed else "would_deny"
+        snap = _ENFORCEMENT_SNAPSHOT.get()
+        if snap is not None and snap[0] == capability:
+            mode, cap_enforced = snap[1], snap[2]
+        else:
+            mode, cap_enforced = enforcement_snapshot(capability)
         key = (plugin_id, capability, verdict, decision.reason, decision.blocked_by, tuple(sorted(flags)))
         now = time.monotonic()
         if now - _last_written.get(key, -_DEDUP_SECONDS) >= _DEDUP_SECONDS:
@@ -244,8 +291,8 @@ def check(plugin_id: str, parent_request_id: object, capability: str, operation:
                 _last_written.clear()
             _last_written[key] = now
             call_audit.record({
-                "kind": "decision", "mode": current_mode(),
-                "enforcing": _enforcing(not decision.allowed and is_enforced(capability)),
+                "kind": "decision", "mode": mode,
+                "enforcing": _enforcing(not decision.allowed and cap_enforced),
                 "plugin": plugin_id, "operation": operation,
                 "capability": capability, "chain": list(chain), "verdict": verdict,
                 "reason": decision.reason, "blocked_by": list(decision.blocked_by), "flags": sorted(flags),
@@ -263,7 +310,30 @@ def capability_checked(capability: str, handler):
 
     @functools.wraps(handler)  # keeps the name and markers such as owns_deadline
     async def checked(ctx, request):
-        check(ctx.from_plugin, ctx.parent_request_id, capability, str(request.get("type") or ""))
+        with enforcement_scope(capability) as cap_enforced:
+            decision = check(
+                ctx.from_plugin,
+                ctx.parent_request_id,
+                capability,
+                str(request.get("type") or ""),
+            )
+            refused, reason, blocked_by = evaluate_refusal(
+                ctx.from_plugin,
+                ctx.parent_request_id,
+                decision,
+                enforced=cap_enforced,
+            )
+            if refused:
+                raise ServerDomainError(
+                    code=PLUGIN_PERMISSION_DENIED,
+                    message=f"Permission denied: {capability} ({reason})",
+                    status_code=403,
+                    details={
+                        "permission": capability,
+                        "reason": reason,
+                        "blocked_by": blocked_by,
+                    },
+                )
         return await handler(ctx, request)
 
     checked.__capability__ = capability

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import pickle
 from collections import deque
 
 import pytest
@@ -19,7 +18,7 @@ class Socket:
         assert flags == zmq.DONTWAIT
         if self.blocked:
             raise zmq.Again()
-        self.sent.append(pickle.loads(data))
+        self.sent.append(zt._decode_downlink(data, expected_token='test-downlink-token'))
     def close(self, **kwargs):
         pass
 
@@ -32,6 +31,7 @@ class Context:
 def transport(blocked=False):
     host = zt.HostTransport.__new__(zt.HostTransport)
     host._closed = False
+    host._uplink_token = 'test-downlink-token'
     host._dl_sock = Socket(blocked)
     host._ul_sock = host._msg_sock = host._img_sock = Socket()
     host._ctx = Context()
@@ -164,7 +164,7 @@ async def test_inflight_cancel_and_eviction_never_remove_or_uncharge_neighbor(mo
                     raise OSError('injected send failure')
                 if outcome == 'again':
                     raise zmq.Again()
-            self.sent.append(pickle.loads(data))
+            self.sent.append(zt._decode_downlink(data, expected_token='test-downlink-token'))
 
     host._dl_sock = YieldingSocket()
     def event(n):

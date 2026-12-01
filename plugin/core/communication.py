@@ -805,7 +805,19 @@ class PluginCommunicationResourceManager:
             parent = msg.pop("_rpc_parent_request_id", None)
             from plugin.server.application.plugins import capability_gate
 
-            capability_gate.check(self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH")
+            with capability_gate.enforcement_scope(capability_gate.MESSAGES_PUSH) as cap_enforced:
+                decision = capability_gate.check(
+                    self.plugin_id, parent, capability_gate.MESSAGES_PUSH, "MESSAGE_PUSH"
+                )
+                refused, _reason, _blocked_by = capability_gate.evaluate_refusal(
+                    self.plugin_id, parent, decision, enforced=cap_enforced
+                )
+                if refused:
+                    self.logger.warning(
+                        "MESSAGE_PUSH refused by capability gate: plugin_id={}",
+                        self.plugin_id,
+                    )
+                    return
         await self._forward_message(msg)
 
     def _publish_message_to_plane(self, msg: Dict[str, Any]) -> bool:

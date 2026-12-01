@@ -105,7 +105,7 @@ async def test_bus_delete_validation_and_domain_error(monkeypatch: pytest.Monkey
     await _invoke(bus_delete_module.handle_message_del, {'from_plugin': 'p1', 'request_id': 'r1'}, send)
     assert send.calls[-1][3]["message"] == "message_id is required"
 
-    def _raise_delete(_: str) -> bool:
+    def _raise_delete(_: str, *, from_plugin: str | None = None) -> bool:
         raise ServerDomainError(code="E", message="delete failed", status_code=500, details={})
 
     monkeypatch.setattr(
@@ -119,7 +119,7 @@ async def test_bus_delete_validation_and_domain_error(monkeypatch: pytest.Monkey
     monkeypatch.setattr(
         bus_delete_module.bus_mutation_service,
         "delete_lifecycle",
-        lambda _: True,
+        lambda _, **_kw: True,
     )
     await _invoke(bus_delete_module.handle_lifecycle_del, {'from_plugin': 'p1', 'request_id': 'r3', 'lifecycle_id': 'l1'}, send)
     assert send.calls[-1][2] == {"deleted": True, "lifecycle_id": "l1"}
@@ -359,3 +359,235 @@ async def test_plugin_config_profile_handlers_cancel_on_deadline_and_return_pers
             send,
         )
         assert send.calls[-1][3]["code"] == "PERSISTENCE_TIMEOUT"
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_bus_delete_enforces_ownership_without_tombstone_poisoning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections import deque
+    from plugin.core.state import GlobalState
+    from plugin.server.application.bus import mutation_service as mutation_module
+
+    isolated_state = GlobalState()
+    isolated_state._message_store = deque([
+        {"message_id": "m-victim", "plugin_id": "victim"},
+        {"message_id": "m-own", "plugin_id": "attacker"},
+    ])
+    isolated_state._event_store = deque([
+        {"event_id": "e-victim", "plugin_id": "victim"},
+        {"event_id": "e-own", "plugin_id": "attacker"},
+    ])
+    isolated_state._lifecycle_store = deque([
+        {"lifecycle_id": "l-victim", "plugin_id": "victim"},
+        {"lifecycle_id": "l-own", "plugin_id": "attacker"},
+    ])
+    monkeypatch.setattr(mutation_module, "state", isolated_state)
+
+    send = _Recorder()
+    for handler, field, val in (
+        (bus_delete_module.handle_message_del, "message_id", "m-victim"),
+        (bus_delete_module.handle_event_del, "event_id", "e-victim"),
+        (bus_delete_module.handle_lifecycle_del, "lifecycle_id", "l-victim"),
+    ):
+        await _invoke(handler, {"from_plugin": "attacker", "request_id": "r1", field: val}, send)
+        assert send.calls[-1][2] is None
+        assert send.calls[-1][3]["code"] == "PERMISSION_DENIED"
+
+    # Non-existent IDs must return deleted=False without poisoning tombstones.
+    for handler, field, val in (
+        (bus_delete_module.handle_message_del, "message_id", "m-ghost"),
+        (bus_delete_module.handle_event_del, "event_id", "e-ghost"),
+        (bus_delete_module.handle_lifecycle_del, "lifecycle_id", "l-ghost"),
+    ):
+        await _invoke(handler, {"from_plugin": "attacker", "request_id": "r2", field: val}, send)
+        assert send.calls[-1][3] is None
+        assert send.calls[-1][2] == {"deleted": False, field: val}
+
+    assert "m-victim" not in isolated_state._deleted_message_ids
+    assert "m-ghost" not in isolated_state._deleted_message_ids
+    assert "e-victim" not in isolated_state._deleted_event_ids
+    assert "e-ghost" not in isolated_state._deleted_event_ids
+    assert "l-victim" not in isolated_state._deleted_lifecycle_ids
+    assert "l-ghost" not in isolated_state._deleted_lifecycle_ids
+
+    # Owner deletion succeeds.
+    for handler, field, val in (
+        (bus_delete_module.handle_message_del, "message_id", "m-own"),
+        (bus_delete_module.handle_event_del, "event_id", "e-own"),
+        (bus_delete_module.handle_lifecycle_del, "lifecycle_id", "l-own"),
+    ):
+        await _invoke(handler, {"from_plugin": "attacker", "request_id": "r3", field: val}, send)
+        assert send.calls[-1][3] is None
+        assert send.calls[-1][2] == {"deleted": True, field: val}
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_bus_delete_handles_topic_store_envelopes_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections import deque
+    from plugin.core.state import GlobalState
+    from plugin.server.application.bus import mutation_service as mutation_module
+
+    isolated_state = GlobalState()
+    isolated_state._message_store = deque([
+        {
+            "payload": {"message_id": "m-env-victim", "plugin_id": "victim"},
+            "index": {"id": "m-env-victim", "plugin_id": "victim"},
+        },
+        {
+            "payload": {"message_id": "m-env-own", "plugin_id": "attacker"},
+            "index": {"id": "m-env-own", "plugin_id": "attacker"},
+        },
+        {
+            "index": {"id": "m-idx-own", "plugin_id": "attacker"},
+        },
+    ])
+    monkeypatch.setattr(mutation_module, "state", isolated_state)
+
+    send = _Recorder()
+    await _invoke(
+        bus_delete_module.handle_message_del,
+        {"from_plugin": "attacker", "request_id": "r-env-1", "message_id": "m-env-victim"},
+        send,
+    )
+    assert send.calls[-1][2] is None
+    assert send.calls[-1][3]["code"] == "PERMISSION_DENIED"
+    assert "m-env-victim" not in isolated_state._deleted_message_ids
+    assert len(isolated_state._message_store) == 3
+
+    for req_id, msg_id in (("r-env-2", "m-env-own"), ("r-env-3", "m-idx-own")):
+        await _invoke(
+            bus_delete_module.handle_message_del,
+            {"from_plugin": "attacker", "request_id": req_id, "message_id": msg_id},
+            send,
+        )
+        assert send.calls[-1][3] is None
+        assert send.calls[-1][2] == {"deleted": True, "message_id": msg_id}
+
+    remaining_ids = [GlobalState._extract_message_id(r) for r in isolated_state.list_message_records()]
+    assert remaining_ids == ["m-env-victim"]
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("bus_name", ["messages", "events", "lifecycle", "runs", "export"])
+def test_bus_unsubscribe_enforces_from_plugin_across_all_buses(
+    monkeypatch: pytest.MonkeyPatch,
+    bus_name: str,
+) -> None:
+    from plugin.core.state import GlobalState
+
+    isolated_state = GlobalState()
+    monkeypatch.setattr(bus_subscription_service_module, "state", isolated_state)
+
+    svc = bus_subscription_service_module.BusSubscriptionService()
+    sub = svc.subscribe(
+        from_plugin="victim",
+        bus=bus_name,
+        deliver="delta",
+        rules=[],
+        debounce_ms=25,
+        timeout=2.0,
+    )
+    sub_id = str(sub["sub_id"])
+
+    # Attacker cannot remove victim's subscription.
+    denied = svc.unsubscribe(from_plugin="attacker", bus=bus_name, sub_id=sub_id)
+    assert denied["ok"] is False
+    assert sub_id in isolated_state.get_bus_subscriptions(bus_name)
+
+    # Owner can remove its own subscription.
+    removed = svc.unsubscribe(from_plugin="victim", bus=bus_name, sub_id=sub_id)
+    assert removed["ok"] is True
+    assert sub_id not in isolated_state.get_bus_subscriptions(bus_name)
+
+
+@pytest.mark.plugin_unit
+def test_state_bus_delete_checks_ownership_atomically_without_poisoning_tombstones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.state import GlobalState
+    from plugin.server.application.bus import mutation_service as mutation_module
+    from plugin.server.domain.errors import ServerDomainError
+
+    isolated_state = GlobalState()
+    monkeypatch.setattr(mutation_module, "state", isolated_state)
+    svc = mutation_module.BusMutationService()
+
+    # Mixed ownership records sharing the same ID must be rejected without
+    # modifying the store or poisoning tombstones for subsequent writes.
+    isolated_state.append_message_record({"message_id": "shared-m", "plugin_id": "caller", "content": "a"})
+    isolated_state.append_message_record({"message_id": "shared-m", "plugin_id": "victim", "content": "b"})
+    isolated_state.append_event_record({"event_id": "shared-e", "plugin_id": "caller", "type": "custom"})
+    isolated_state.append_event_record({"event_id": "shared-e", "plugin_id": "victim", "type": "custom"})
+    isolated_state.append_lifecycle_record({"lifecycle_id": "shared-l", "plugin_id": "caller", "type": "start"})
+    isolated_state.append_lifecycle_record({"lifecycle_id": "shared-l", "plugin_id": "victim", "type": "start"})
+
+    with pytest.raises(ServerDomainError) as msg_err:
+        svc.delete_message("shared-m", from_plugin="caller")
+    assert msg_err.value.code == "PERMISSION_DENIED"
+    assert len(isolated_state.list_message_records()) == 2
+    assert "shared-m" not in isolated_state._deleted_message_ids
+
+    with pytest.raises(ServerDomainError) as ev_err:
+        svc.delete_event("shared-e", from_plugin="caller")
+    assert ev_err.value.code == "PERMISSION_DENIED"
+    assert len(isolated_state.list_event_records()) == 2
+    assert "shared-e" not in isolated_state._deleted_event_ids
+
+    with pytest.raises(ServerDomainError) as lc_err:
+        svc.delete_lifecycle("shared-l", from_plugin="caller")
+    assert lc_err.value.code == "PERMISSION_DENIED"
+    assert len(isolated_state.list_lifecycle_records()) == 2
+    assert "shared-l" not in isolated_state._deleted_lifecycle_ids
+
+    # Subsequent legitimate appends with the same IDs must not be silently dropped.
+    isolated_state.append_message_record({"message_id": "shared-m", "plugin_id": "victim", "content": "c"})
+    isolated_state.append_event_record({"event_id": "shared-e", "plugin_id": "victim", "type": "custom2"})
+    isolated_state.append_lifecycle_record({"lifecycle_id": "shared-l", "plugin_id": "victim", "type": "stop"})
+    assert len(isolated_state.list_message_records()) == 3
+    assert len(isolated_state.list_event_records()) == 3
+    assert len(isolated_state.list_lifecycle_records()) == 3
+
+    # Non-existent ID with from_plugin must return False without recording a tombstone.
+    assert svc.delete_message("missing-m", from_plugin="caller") is False
+    assert "missing-m" not in isolated_state._deleted_message_ids
+    assert svc.delete_event("missing-e", from_plugin="caller") is False
+    assert "missing-e" not in isolated_state._deleted_event_ids
+    assert svc.delete_lifecycle("missing-l", from_plugin="caller") is False
+    assert "missing-l" not in isolated_state._deleted_lifecycle_ids
+
+
+@pytest.mark.plugin_unit
+def test_bus_mutation_service_maps_os_permission_error_to_delete_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain OS PermissionError must map to 500 *_DELETE_FAILED, not PERMISSION_DENIED."""
+    from types import SimpleNamespace
+
+    from plugin.server.application.bus import mutation_service as mutation_module
+
+    def _raise_os_perm(*_args: object, **_kwargs: object) -> bool:
+        raise PermissionError("disk permission denied")
+
+    stub_state = SimpleNamespace(
+        delete_message=_raise_os_perm,
+        delete_event=_raise_os_perm,
+        delete_lifecycle=_raise_os_perm,
+    )
+    monkeypatch.setattr(mutation_module, "state", stub_state)
+    svc = mutation_module.BusMutationService()
+
+    for method_name, expected_code in (
+        ("delete_message", "MESSAGE_DELETE_FAILED"),
+        ("delete_event", "EVENT_DELETE_FAILED"),
+        ("delete_lifecycle", "LIFECYCLE_DELETE_FAILED"),
+    ):
+        with pytest.raises(ServerDomainError) as err:
+            getattr(svc, method_name)("rec-1", from_plugin="caller")
+        assert err.value.code == expected_code
+        assert err.value.status_code == 500
+

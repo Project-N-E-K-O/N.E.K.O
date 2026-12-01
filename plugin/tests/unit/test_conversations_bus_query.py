@@ -39,6 +39,7 @@ import pytest
 from plugin.core.bus.conversations import ConversationClient
 from plugin.message_plane import rpc_server as rpc_mod
 from plugin.message_plane.protocol import PROTOCOL_VERSION, BusQueryArgs
+from plugin.message_plane.rpc_auth import mint_rpc_token
 from plugin.message_plane.rpc_server import MessagePlaneRpcServer
 from plugin.message_plane.stores import (
     CONVERSATIONS_STORE_NAME,
@@ -234,6 +235,7 @@ def rpc_plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[Dict[str, Any]]:
         endpoint="inproc://neko-conv-query-" + uuid.uuid4().hex,
         pub_server=None,
         stores=registry,
+        auth_secret="test-conv-query-secret",
     )
     store = registry.get(CONVERSATIONS_STORE_NAME)
     assert store is not None
@@ -250,6 +252,8 @@ def _query(server: MessagePlaneRpcServer, **args: Any) -> Dict[str, Any]:
             "v": PROTOCOL_VERSION,
             "op": "bus.query",
             "req_id": uuid.uuid4().hex[:16],
+            "from_plugin": "conversation_reader",
+            "_auth": mint_rpc_token("conversation_reader", secret="test-conv-query-secret"),
             "args": {
                 "store": CONVERSATIONS_STORE_NAME,
                 "topic": CONVERSATIONS_TOPIC,
@@ -309,6 +313,8 @@ class _LoopbackRpc:
             "v": PROTOCOL_VERSION,
             "op": op,
             "req_id": uuid.uuid4().hex[:16],
+            "from_plugin": "conversation_reader",
+            "_auth": mint_rpc_token("conversation_reader", secret="test-conv-query-secret"),
             "args": dict(args),
         }
         self.sent.append(req)

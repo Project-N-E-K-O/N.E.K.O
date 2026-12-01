@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from typing import Any
 
+from plugin._types.events import INTERNAL_EVENT_TYPES
 from plugin._types.exceptions import (
     OUTPUT_SCHEMA_VIOLATION_CODE,
     PluginEntryNotFoundError,
@@ -293,7 +294,16 @@ class EntryExecutor:
                 summary,
             )
 
-    def _resolve(self, event_type: str, event_id: str, *, registered_only: bool):
+    def _resolve(
+        self,
+        event_type: str,
+        event_id: str,
+        *,
+        registered_only: bool,
+        allow_internal: bool = True,
+    ):
+        if not allow_internal and event_type in INTERNAL_EVENT_TYPES:
+            return None
         generation = getattr(self._instance, "_components_generation", None)
         if isinstance(generation, int) and generation != self._seen_generation:
             # Components changed since the maps were built (a router included
@@ -460,12 +470,18 @@ class EntryExecutor:
         timeout: Any = UNSET_TIMEOUT,
         deadline: float | None = None,
         registered_only: bool = False,
+        allow_internal: bool = True,
     ) -> object:
         if not isinstance(args, dict) or not event_id:
             raise PluginExecutionError(
                 self.plugin_id, event_id, "Entry ID and object arguments are required"
             )
-        method = self._resolve(event_type, event_id, registered_only=registered_only)
+        method = self._resolve(
+            event_type,
+            event_id,
+            registered_only=registered_only,
+            allow_internal=allow_internal,
+        )
         if method is None:
             raise PluginEntryNotFoundError(self.plugin_id, event_id)
         if not inspect.iscoroutinefunction(method):
@@ -575,6 +591,7 @@ async def execute_entry_command(
                 timeout=message.get("timeout", UNSET_TIMEOUT),
                 deadline=deadline,
                 registered_only=message.get("type") == "TRIGGER_CUSTOM",
+                allow_internal=False,
             )
         reply["success"] = True
     except asyncio.CancelledError:

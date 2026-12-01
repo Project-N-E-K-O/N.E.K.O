@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from plugin._types.events import INTERNAL_EVENT_TYPES
 from plugin.core.call_registry import delivery_link
 from plugin.core.rpc import RpcContext, RpcRemoteError
 from plugin.server.application.plugins import capability_gate
@@ -37,6 +38,14 @@ async def handle_plugin_to_plugin(ctx: RpcContext, request: dict[str, object]) -
     if not event_type:
         raise RpcRemoteError(
             {"code": "INVALID_ARGUMENT", "message": "event_type is required"}
+        )
+    if event_type in INTERNAL_EVENT_TYPES:
+        raise RpcRemoteError(
+            {
+                "code": "INVALID_ARGUMENT",
+                "message": "Internal event types cannot be dispatched via plugin_to_plugin",
+                "details": {"event_type": event_type},
+            }
         )
     if not event_id:
         raise RpcRemoteError(

@@ -1461,11 +1461,16 @@ def _plugin_process_runner(
     message_uplink_endpoint: str,
     image_uplink_endpoint: str | None = None,
     model_gateway_options: dict[str, str] | None = None,
+    mp_rpc_options: dict[str, str] | None = None,
 ) -> None:
     """Separate-process runner communicating with hosts through ZMQ."""
     uplink_token = str(uplink_token or "").strip()
     if not uplink_token:
         raise ValueError("Plugin child process requires an uplink token")
+
+    from plugin.runs.tokens import scrub_run_token_secret_in_child
+
+    scrub_run_token_secret_in_child()
 
     # Store the process-level stop event.
     process_stop_event = stop_event
@@ -1554,10 +1559,13 @@ def _plugin_process_runner(
             _instance=None,
             _model_gateway_base_url=(model_gateway_options or {}).get("base_url", ""),
             _model_gateway_token=(model_gateway_options or {}).get("token", ""),
+            _mp_rpc_token=(mp_rpc_options or {}).get("token", ""),
         )
         # The context owns this instance's credential from now on.
         if model_gateway_options is not None:
             model_gateway_options.clear()
+        if mp_rpc_options is not None:
+            mp_rpc_options.clear()
         ctx._permissions = launch_permissions
         if initial_permissions is None:
             logger.warning(
@@ -2444,6 +2452,28 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_scrub_inherited_host_credentials)
     _HOST_CREDENTIAL_FORK_HOOK_REGISTERED = True
 
+_CHILD_SCRUBBED_ENV_VARS: tuple[str, ...] = ("NEKO_RUN_TOKEN_SECRET",)
+
+
+class _EnvScrubbingStartable:
+    """Startable wrapper that hides host-only env vars during process creation."""
+
+    def __init__(self, process: Any, keys: tuple[str, ...]) -> None:
+        self._process = process
+        self._keys = keys
+
+    def start(self) -> None:
+        saved: dict[str, str] = {}
+        for key in self._keys:
+            value = os.environ.pop(key, None)
+            if value is not None:
+                saved[key] = value
+        try:
+            self._process.start()
+        finally:
+            for key, value in saved.items():
+                os.environ[key] = value
+
 
 class PluginHost:
     """
@@ -2482,6 +2512,7 @@ class PluginHost:
         self._model_gateway_starting = False
         # Mutated only for launch; no credentials enter environment/config/logs.
         self._model_gateway_options: dict[str, str] = {}
+        self._mp_rpc_options: dict[str, str] = {}
         if source_only:
             self._startup_options["source_only"] = True
 
@@ -2507,6 +2538,7 @@ class PluginHost:
                     None,
                 ),
                 "model_gateway_options": self._model_gateway_options,
+                "mp_rpc_options": self._mp_rpc_options,
             },
             # Plugin code may spawn subprocesses/Managers; daemon process would forbid that.
             daemon=False,
@@ -2524,6 +2556,9 @@ class PluginHost:
         options = getattr(self, "_model_gateway_options", None)
         if not keep_launch_options and options is not None:
             options.clear()
+        rpc_options = getattr(self, "_mp_rpc_options", None)
+        if not keep_launch_options and rpc_options is not None:
+            rpc_options.clear()
 
     def _start_process(
         self, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
@@ -2532,7 +2567,11 @@ class PluginHost:
         # clearing credentials of every other host, including in-flight starts.
         _FORKING_HOST.host = self
         try:
-            process_creation.start(self.process, deadline=deadline, cancel_event=cancel_event)
+            process_creation.start(
+                _EnvScrubbingStartable(self.process, _CHILD_SCRUBBED_ENV_VARS),
+                deadline=deadline,
+                cancel_event=cancel_event,
+            )
         finally:
             del _FORKING_HOST.host
 
@@ -2567,6 +2606,7 @@ class PluginHost:
         creation_deadline: float | None = None
         try:
             from config.network import resolve_user_plugin_base
+            from plugin.message_plane.rpc_auth import mint_rpc_token
 
             self._model_gateway_starting = True
             self._model_gateway_token = model_gateway_access.issue(
@@ -2576,6 +2616,7 @@ class PluginHost:
                 "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
                 "token": self._model_gateway_token,
             })
+            self._mp_rpc_options["token"] = mint_rpc_token(self.plugin_id)
             _refresh_child_storage_layout_env(self.logger)
             if should_wait_for_startup:
                 creation_deadline = time.monotonic() + float(startup_timeout)
@@ -2620,6 +2661,7 @@ class PluginHost:
             # multiprocessing has copied these arguments into the child. Do not
             # leave launch credentials for future forked sibling plugins.
             self._model_gateway_options.clear()
+            self._mp_rpc_options.clear()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
 
         # Validate process state.

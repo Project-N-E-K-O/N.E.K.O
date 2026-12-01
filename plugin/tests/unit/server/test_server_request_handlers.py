@@ -226,3 +226,35 @@ async def test_plugin_to_plugin_tags_channel_and_blocks_lifekit_secret_keys(
     assert dispatched_ctx["channel"] == "plugin_to_plugin"
     assert "host_reply" not in dispatched_ctx
     assert send.calls[-1][2]["ok"] is False
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("internal_type", ["lifecycle", "timer", "message"])
+@pytest.mark.asyncio
+async def test_plugin_to_plugin_rejects_internal_event_types(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_type: str,
+) -> None:
+    send = _Recorder()
+    called = False
+
+    async def _should_not_call(**kwargs) -> dict[str, object]:
+        nonlocal called
+        called = True
+        return {"ok": True}
+
+    monkeypatch.setattr(p2p_module.plugin_dispatch_service, "trigger_custom_event", _should_not_call)
+    await _invoke(
+        p2p_module.handle_plugin_to_plugin,
+        {
+            "from_plugin": "p",
+            "request_id": "1",
+            "to_plugin": "q",
+            "event_type": internal_type,
+            "event_id": "startup",
+        },
+        send,
+    )
+    assert called is False
+    assert send.calls[-1][2] is None
+    assert send.calls[-1][3]["code"] == "INVALID_ARGUMENT"

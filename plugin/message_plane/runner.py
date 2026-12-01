@@ -6,10 +6,11 @@ import os
 import socket
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from plugin.logging_config import logger
+from plugin.message_plane.rpc_auth import mint_rpc_token, rpc_auth_secret as _default_rpc_auth_secret
 
 
 @dataclass(frozen=True)
@@ -129,14 +130,25 @@ async def _wait_tcp_ready_async(endpoint: str, *, timeout_s: float = 2.0) -> boo
     return False
 
 
-def _rpc_health_check(endpoint: str, *, timeout_s: float = 1.0) -> bool:
+def _rpc_health_check(
+    endpoint: str,
+    *,
+    timeout_s: float = 1.0,
+    auth_token: str | None = None,
+) -> bool:
     try:
         from plugin.core.message_plane_transport import MessagePlaneRpcClient
     except Exception:
         return False
 
+    resolved_auth_token = auth_token or mint_rpc_token("server")
+
     def _check_once() -> bool:
-        rpc = MessagePlaneRpcClient(plugin_id="server", endpoint=str(endpoint))
+        rpc = MessagePlaneRpcClient(
+            plugin_id="server",
+            endpoint=str(endpoint),
+            auth_token=resolved_auth_token,
+        )
         resp = rpc.request(op="health", args={}, timeout=float(timeout_s))
         # request() should be sync here; if a coroutine leaks out, treat as unhealthy.
         if asyncio.iscoroutine(resp):
@@ -164,6 +176,24 @@ def _rpc_health_check(endpoint: str, *, timeout_s: float = 1.0) -> bool:
         return False
 
 
+@dataclass
+class _RpcShutdownState:
+    pub_srv: Any = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    exited: bool = False
+    defer_pub_close: bool = False
+    done_event: threading.Event = field(default_factory=threading.Event)
+
+
+def _pub_socket_still_open(pub_srv: Any) -> bool:
+    if pub_srv is None:
+        return False
+    check = getattr(pub_srv, "is_socket_closed", None)
+    if callable(check):
+        return not bool(check())
+    return False
+
+
 class PythonMessagePlaneRunner(MessagePlaneRunner):
     def __init__(
         self,
@@ -171,6 +201,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         endpoints: MessagePlaneEndpoints,
         auth_token: str,
         on_record_accepted: Callable[[dict[str, Any]], None] | None = None,
+        rpc_auth_secret: str | None = None,
     ) -> None:
         self._endpoints = endpoints
         self._on_record_accepted = on_record_accepted
@@ -179,6 +210,11 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._auth_token = str(auth_token or "").strip()
         if not self._auth_token:
             raise ValueError("message-plane runner requires an ingest auth token")
+        self._rpc_auth_secret = (
+            str(rpc_auth_secret).strip()
+            if rpc_auth_secret is not None and str(rpc_auth_secret).strip()
+            else _default_rpc_auth_secret()
+        )
 
         self._thread: threading.Thread | None = None
         self._ingest_thread: threading.Thread | None = None
@@ -186,6 +222,31 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._ingest = None
         self._pub = None
         self._stores = None
+        self._rpc_shutdown_state: _RpcShutdownState | None = None
+        self._draining_rpc_thread: threading.Thread | None = None
+        self._draining_shutdown_state: _RpcShutdownState | None = None
+        self._draining_pub_srv: Any = None
+
+    def is_shutting_down(self) -> bool:
+        state = getattr(self, "_draining_shutdown_state", None)
+        if state is not None:
+            if not state.done_event.is_set() or _pub_socket_still_open(state.pub_srv):
+                return True
+            self._draining_shutdown_state = None
+            self._draining_rpc_thread = None
+            self._draining_pub_srv = None
+            return False
+        thread = getattr(self, "_draining_rpc_thread", None)
+        if thread is not None:
+            if thread.is_alive():
+                return True
+            self._draining_rpc_thread = None
+        pub_srv = getattr(self, "_draining_pub_srv", None)
+        if pub_srv is not None:
+            if _pub_socket_still_open(pub_srv):
+                return True
+            self._draining_pub_srv = None
+        return False
 
     def get_conversation_message(self, message_id: str) -> dict[str, Any] | None:
         stores = self._stores
@@ -222,6 +283,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         pub_srv=None,
         ingest_thread: threading.Thread | None = None,
         rpc_thread: threading.Thread | None = None,
+        rpc_shutdown_state: _RpcShutdownState | None = None,
     ) -> None:
         try:
             if rpc_srv is not None:
@@ -231,11 +293,6 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         try:
             if ingest_srv is not None:
                 ingest_srv.stop()
-        except Exception:
-            pass
-        try:
-            if rpc_srv is not None:
-                rpc_srv.close()
         except Exception:
             pass
         try:
@@ -253,11 +310,38 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 rpc_thread.join(timeout=1.0)
         except Exception:
             pass
-        try:
+
+        rpc_still_alive = rpc_thread is not None and rpc_thread.is_alive()
+        close_rpc_and_pub_here = True
+        if rpc_still_alive:
+            if rpc_shutdown_state is not None:
+                with rpc_shutdown_state.lock:
+                    if not rpc_shutdown_state.exited:
+                        # Bounded join timed out while _run_rpc is still tearing down;
+                        # leave rpc_srv and pub_srv for _run_rpc's finally block.
+                        rpc_shutdown_state.defer_pub_close = True
+                        close_rpc_and_pub_here = False
+            else:
+                close_rpc_and_pub_here = False
+
+        if close_rpc_and_pub_here:
+            try:
+                if rpc_srv is not None:
+                    rpc_srv.close()
+            except Exception:
+                pass
+            try:
+                if pub_srv is not None:
+                    pub_srv.close()
+            except Exception:
+                pass
+            if _pub_socket_still_open(pub_srv):
+                self._draining_pub_srv = pub_srv
+        else:
+            self._draining_rpc_thread = rpc_thread
+            self._draining_shutdown_state = rpc_shutdown_state
             if pub_srv is not None:
-                pub_srv.close()
-        except Exception:
-            pass
+                self._draining_pub_srv = pub_srv
 
         self._rpc = None
         self._ingest = None
@@ -265,6 +349,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._stores = None
         self._thread = None
         self._ingest_thread = None
+        self._rpc_shutdown_state = None
 
     def start(self) -> MessagePlaneEndpoints:
         return self._start_embedded()
@@ -272,11 +357,16 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
     def _start_embedded(self) -> MessagePlaneEndpoints:
         if self._thread is not None and self._thread.is_alive():
             return self._endpoints
+        if self.is_shutting_down():
+            raise RuntimeError(
+                "message_plane previous instance is still shutting down; retry start after it exits"
+            )
         rpc_srv = None
         ingest_srv = None
         pub_srv = None
         ingest_thread = None
         t = None
+        rpc_shutdown_state: _RpcShutdownState | None = None
         try:
             from plugin.message_plane.ingest_server import MessagePlaneIngestServer
             from plugin.message_plane.pub_server import MessagePlanePubServer
@@ -300,7 +390,13 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 auth_token=self._auth_token,
                 on_record_accepted=self._on_record_accepted,
             )
-            rpc_srv = MessagePlaneRpcServer(endpoint=str(self._endpoints.rpc), pub_server=pub_srv, stores=stores)
+            rpc_srv = MessagePlaneRpcServer(
+                endpoint=str(self._endpoints.rpc),
+                pub_server=pub_srv,
+                stores=stores,
+                auth_secret=self._rpc_auth_secret,
+            )
+            rpc_shutdown_state = _RpcShutdownState(pub_srv=pub_srv)
 
             ingest_thread = threading.Thread(target=ingest_srv.serve_forever, daemon=True, name="message-plane-ingest")
             ingest_thread.start()
@@ -310,9 +406,23 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                     rpc_srv.serve_forever()
                 finally:
                     try:
-                        rpc_srv.close()
-                    except Exception:
-                        pass
+                        try:
+                            rpc_srv.close()
+                        except Exception:
+                            pass
+                        if rpc_shutdown_state is not None:
+                            should_close_pub = False
+                            with rpc_shutdown_state.lock:
+                                rpc_shutdown_state.exited = True
+                                should_close_pub = rpc_shutdown_state.defer_pub_close
+                            if should_close_pub and rpc_shutdown_state.pub_srv is not None:
+                                try:
+                                    rpc_shutdown_state.pub_srv.close()
+                                except Exception:
+                                    pass
+                    finally:
+                        if rpc_shutdown_state is not None:
+                            rpc_shutdown_state.done_event.set()
 
             t = threading.Thread(target=_run_rpc, daemon=True, name="message-plane-rpc")
             t.start()
@@ -323,6 +433,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
             self._stores = stores
             self._ingest = ingest_srv
             self._pub = pub_srv
+            self._rpc_shutdown_state = rpc_shutdown_state
             logger.info("message_plane embedded started")
         except Exception as e:
             logger.warning("message_plane embedded start failed: {}", e)
@@ -332,6 +443,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 pub_srv=pub_srv,
                 ingest_thread=ingest_thread,
                 rpc_thread=t,
+                rpc_shutdown_state=rpc_shutdown_state,
             )
             raise
         return self._endpoints
@@ -357,6 +469,17 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         pub_srv = self._pub
         ingest_thread = self._ingest_thread
         rpc_thread = self._thread
+        rpc_shutdown_state = getattr(self, "_rpc_shutdown_state", None)
+
+        if (
+            rpc_srv is None
+            and ingest_srv is None
+            and pub_srv is None
+            and ingest_thread is None
+            and rpc_thread is None
+            and rpc_shutdown_state is None
+        ):
+            return
 
         self._rpc = None
         self._ingest = None
@@ -364,6 +487,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._stores = None
         self._thread = None
         self._ingest_thread = None
+        self._rpc_shutdown_state = None
 
         self._cleanup_embedded(
             rpc_srv=rpc_srv,
@@ -371,19 +495,29 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
             pub_srv=pub_srv,
             ingest_thread=ingest_thread,
             rpc_thread=rpc_thread,
+            rpc_shutdown_state=rpc_shutdown_state,
         )
 
     def health_check(self, *, timeout_s: float = 1.0) -> bool:
         if not _wait_tcp_ready(str(self._endpoints.rpc), timeout_s=float(timeout_s)):
             return False
-        return _rpc_health_check(str(self._endpoints.rpc), timeout_s=float(timeout_s))
+        token = mint_rpc_token("server", secret=self._rpc_auth_secret) if self._rpc_auth_secret else None
+        return _rpc_health_check(
+            str(self._endpoints.rpc),
+            timeout_s=float(timeout_s),
+            auth_token=token,
+        )
 
     async def health_check_async(self, *, timeout_s: float = 1.0) -> bool:
         # Async-safe variant of ``health_check`` — never blocks the event loop thread.
         if not await _wait_tcp_ready_async(str(self._endpoints.rpc), timeout_s=float(timeout_s)):
             return False
+        token = mint_rpc_token("server", secret=self._rpc_auth_secret) if self._rpc_auth_secret else None
         return await asyncio.to_thread(
-            _rpc_health_check, str(self._endpoints.rpc), timeout_s=float(timeout_s)
+            _rpc_health_check,
+            str(self._endpoints.rpc),
+            timeout_s=float(timeout_s),
+            auth_token=token,
         )
 
 
@@ -447,6 +581,7 @@ def build_message_plane_runner(
     *,
     auth_token: str,
     on_record_accepted: Callable[[dict[str, Any]], None] | None = None,
+    rpc_auth_secret: str | None = None,
 ) -> MessagePlaneRunner:
     from plugin.settings import (
         MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT,
@@ -477,4 +612,5 @@ def build_message_plane_runner(
         endpoints=endpoints,
         auth_token=auth_token,
         on_record_accepted=on_record_accepted,
+        rpc_auth_secret=rpc_auth_secret,
     )

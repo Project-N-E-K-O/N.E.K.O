@@ -214,12 +214,11 @@ class BusSubscriptionService:
             )
 
         try:
-            if normalized_bus == "conversations":
-                removed = state.remove_bus_subscription(
-                    normalized_bus, sub_id, from_plugin=from_plugin,
+            removed = bool(
+                state.remove_bus_subscription(
+                    normalized_bus, sub_id, from_plugin=from_plugin
                 )
-            else:
-                removed = bool(state.remove_bus_subscription(normalized_bus, sub_id))
+            )
         except IO_RUNTIME_ERRORS as exc:
             logger.error(
                 "unsubscribe failed: from_plugin={}, bus={}, sub_id={}, err_type={}, err={}",

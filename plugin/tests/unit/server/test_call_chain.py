@@ -115,6 +115,8 @@ def test_every_judged_operation_uses_the_same_wrapper_and_nothing_else():
 
 @pytest.mark.parametrize("broken", ["lookup", "consent"])
 async def test_observe_failures_never_change_the_call(gate, monkeypatch, broken):
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", True)
+
     def boom(*args, **kwargs):
         raise RuntimeError("SECRET")
 
@@ -138,6 +140,39 @@ async def test_observe_failures_never_change_the_call(gate, monkeypatch, broken)
     if broken == "lookup":  # a failed link keeps the caller instead of looking host-initiated
         link = capability_gate.link_for_plugin_call("b", "r1")
         assert (link.caller, link.origin.kind) == ("b", "plugin_self")
+
+
+async def test_enforce_mode_refuses_denied_and_failed_checks(gate, monkeypatch):
+    from plugin.server.messaging.request_router import _domain_error
+
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+
+    called = False
+
+    async def inner(ctx, request):
+        nonlocal called
+        called = True
+        return "ok"
+
+    dispatcher = RpcDispatcher(
+        {"MEMORY_SEARCH": capability_gate.capability_checked(MEMORY, inner)},
+        error_mapper=_domain_error,
+    )
+
+    # 1. Ungranted enforced capability ("b") is refused with PLUGIN_PERMISSION_DENIED.
+    reply = await dispatcher.dispatch({"type": "MEMORY_SEARCH", "from_plugin": "b", "request_id": "q1"})
+    assert called is False
+    assert reply["result"] is None
+    assert reply["error"]["code"] == "PLUGIN_PERMISSION_DENIED"
+    assert reply["error"]["details"]["permission"] == MEMORY
+
+    # 2. Failed check (returning None) fails closed in enforce mode even for granted "a".
+    monkeypatch.setattr(capability_gate, "check", lambda *_a, **_kw: None)
+    reply_fail = await dispatcher.dispatch({"type": "MEMORY_SEARCH", "from_plugin": "a", "request_id": "q2"})
+    assert called is False
+    assert reply_fail["error"]["code"] == "PLUGIN_PERMISSION_DENIED"
+    assert reply_fail["error"]["details"]["permission"] == MEMORY
+    assert reply_fail["error"]["details"]["reason"] == "check_failed"
 
 
 @pytest.mark.parametrize("switch", [("host", None), ("env", "off"), ("env", "observe")])
@@ -409,3 +444,61 @@ async def test_audit_route_returns_every_retained_entry(gate, monkeypatch):
     assert len(body["entries"]) == 1002 and body["entries"][0]["kind"] == "decision"
     # A decision older than a full ring of forwards is still returned.
     assert body["entries"][-1] == {**body["entries"][-1], "kind": "decision", "n": "old"}
+
+
+async def test_enforce_mode_preserves_403_when_registry_lookup_keeps_raising(gate, monkeypatch):
+    from plugin.server.messaging.request_router import _domain_error
+
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+
+    def _always_boom(*_a, **_kw):
+        raise RuntimeError("registry broken")
+
+    monkeypatch.setattr(capability_gate.registry, "lookup", _always_boom)
+
+    async def inner(ctx, request):
+        raise AssertionError("handler must not execute when check fails")
+
+    dispatcher = RpcDispatcher(
+        {"MEMORY_SEARCH": capability_gate.capability_checked(MEMORY, inner)},
+        error_mapper=_domain_error,
+    )
+    reply = await dispatcher.dispatch({"type": "MEMORY_SEARCH", "from_plugin": "a", "request_id": "q-boom"})
+    assert reply["result"] is None
+    assert reply["error"]["code"] == "PLUGIN_PERMISSION_DENIED"
+    assert reply["error"]["details"]["reason"] == "check_failed"
+
+
+async def test_enforced_message_push_drops_ungranted_message_without_forwarding(gate, monkeypatch):
+    from types import MappingProxyType
+    from plugin.core import capability_policy
+    from plugin.sdk.shared.permissions.catalog import PermissionSpec
+
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+    monkeypatch.setitem(GRANTS, "a", frozenset({MEMORY, PUSH}))
+    patched_permissions = dict(capability_policy.PERMISSIONS)
+    patched_permissions[PUSH] = PermissionSpec(PUSH, enforced=True, legacy_name="messages.push")
+    monkeypatch.setattr(capability_policy, "PERMISSIONS", MappingProxyType(patched_permissions))
+
+    forwarded: list[dict] = []
+
+    async def forward(self, msg):
+        forwarded.append(msg)
+
+    monkeypatch.setattr(PluginCommunicationResourceManager, "_forward_message", forward)
+
+    # Ungranted plugin ("b"): refused and not forwarded; record.refused becomes True.
+    record_b = capability_gate.begin_call("b", "r-push-deny", "plugin_entry", "x", CallLink(Origin("run")))
+    manager_b = PluginCommunicationResourceManager(plugin_id="b", transport=object())  # type: ignore[arg-type]
+    await manager_b._route_message({"type": "MESSAGE_PUSH", "_rpc_parent_request_id": "r-push-deny", "parts": []})
+    assert forwarded == []
+    assert record_b is not None and record_b.refused is True
+    capability_gate.end_call(record_b, "ok", 0)
+
+    # Granted plugin ("a"): forwarded normally.
+    record_a = capability_gate.begin_call("a", "r-push-allow", "plugin_entry", "y", CallLink(Origin("run")))
+    manager_a = PluginCommunicationResourceManager(plugin_id="a", transport=object())  # type: ignore[arg-type]
+    await manager_a._route_message({"type": "MESSAGE_PUSH", "_rpc_parent_request_id": "r-push-allow", "parts": []})
+    assert len(forwarded) == 1
+    assert record_a is not None and record_a.refused is False
+    capability_gate.end_call(record_a, "ok", 0)

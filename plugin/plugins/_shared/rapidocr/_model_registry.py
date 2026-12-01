@@ -80,6 +80,26 @@ _RAPIDOCR_MODEL_REGISTRY: dict[tuple[str, str], dict[str, dict[str, Any]]] = {
     },
 }
 
+def _normalize_model_type(model_type: str) -> str:
+    return (
+        str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip()
+        or DEFAULT_RAPIDOCR_MODEL_TYPE
+    ).lower()
+
+
+def _server_names_from_registry(name: str) -> tuple[str, str]:
+    if name.endswith("_mobile.onnx"):
+        stem = name[: -len("_mobile.onnx")]
+        return f"{stem}_server.onnx", f"{stem}_server_infer.onnx"
+    if name.endswith("_server.onnx"):
+        stem = name[: -len("_server.onnx")]
+        return name, f"{stem}_server_infer.onnx"
+    if name.endswith("_server_infer.onnx"):
+        stem = name[: -len("_server_infer.onnx")]
+        return f"{stem}_server.onnx", name
+    return "", ""
+
+
 def rapidocr_selected_model_name(
     *,
     ocr_version: str,
@@ -118,9 +138,7 @@ def _resolve_rapidocr_model_paths(
     """
     lang = str(lang_type or DEFAULT_RAPIDOCR_LANG_TYPE).strip() or DEFAULT_RAPIDOCR_LANG_TYPE
     version = str(ocr_version or DEFAULT_RAPIDOCR_OCR_VERSION).strip() or DEFAULT_RAPIDOCR_OCR_VERSION
-    mt = (str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip() or DEFAULT_RAPIDOCR_MODEL_TYPE).lower()
-    server_infix = "_server" if mt == "server" else ""
-    type_suffix = "_server" if mt == "server" else "_mobile"
+    mt = _normalize_model_type(model_type)
 
     # Consult the registry FIRST so cross-version fallbacks resolve correctly.
     # Example: ("PP-OCRv5", "japan") rec actually downloads as
@@ -153,18 +171,34 @@ def _resolve_rapidocr_model_paths(
     reg_rec = str((registry.get("rec") or {}).get("name") or "")
     reg_cls = str((registry.get("cls") or {}).get("name") or "")
 
-    det_names = _names(
-        reg_det,
-        _alt_infer(reg_det),
-        f"{lang}_{version}_det{server_infix}_infer.onnx",  # paddle / wheel
-        f"{lang}_{version}_det{type_suffix}.onnx",          # modelscope v3.x
-    )
-    rec_names = _names(
-        reg_rec,
-        _alt_infer(reg_rec),
-        f"{lang}_{version}_rec{server_infix}_infer.onnx",
-        f"{lang}_{version}_rec{type_suffix}.onnx",
-    )
+    if mt == "server":
+        reg_det_server, reg_det_server_infer = _server_names_from_registry(reg_det)
+        reg_rec_server, reg_rec_server_infer = _server_names_from_registry(reg_rec)
+        det_names = _names(
+            reg_det_server,
+            reg_det_server_infer,
+            f"{lang}_{version}_det_server_infer.onnx",  # paddle / wheel
+            f"{lang}_{version}_det_server.onnx",        # modelscope v3.x
+        )
+        rec_names = _names(
+            reg_rec_server,
+            reg_rec_server_infer,
+            f"{lang}_{version}_rec_server_infer.onnx",
+            f"{lang}_{version}_rec_server.onnx",
+        )
+    else:
+        det_names = _names(
+            reg_det,
+            _alt_infer(reg_det),
+            f"{lang}_{version}_det_infer.onnx",         # paddle / wheel
+            f"{lang}_{version}_det_mobile.onnx",        # modelscope v3.x
+        )
+        rec_names = _names(
+            reg_rec,
+            _alt_infer(reg_rec),
+            f"{lang}_{version}_rec_infer.onnx",
+            f"{lang}_{version}_rec_mobile.onnx",
+        )
     # Cls is shared across mobile/server variants. PaddleOCR ships the
     # legacy v2.0 mobile cls; PP-OCRv5 introduces a new textline-orientation
     # cls. Consult the registry first, then list the known generics.
@@ -213,10 +247,12 @@ def rapidocr_selection_requires_downloaded_models(
     *,
     ocr_version: str,
     lang_type: str,
+    model_type: str = DEFAULT_RAPIDOCR_MODEL_TYPE,
 ) -> bool:
     """Return True when the local registry expects explicit downloaded model files."""
     key = _normalize_model_key(ocr_version, lang_type)
-    return key != _BUNDLED_KEY and key in _RAPIDOCR_MODEL_REGISTRY
+    model_kind = _normalize_model_type(model_type)
+    return (key != _BUNDLED_KEY or model_kind == "server") and key in _RAPIDOCR_MODEL_REGISTRY
 
 
 def _registry_spec_for_model_type(
@@ -224,22 +260,23 @@ def _registry_spec_for_model_type(
     *,
     kind: str,
     model_type: str,
+    allow_unverified_server: bool = False,
 ) -> dict[str, Any]:
-    model_kind = (str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip() or DEFAULT_RAPIDOCR_MODEL_TYPE).lower()
+    model_kind = _normalize_model_type(model_type)
     if model_kind != "server" or kind == "cls":
         return dict(spec)
-    name = str(spec.get("name") or "")
-    url = str(spec.get("url") or "")
-    if name.endswith("_mobile.onnx"):
-        name = name[: -len("_mobile.onnx")] + "_server.onnx"
-    if url.endswith("_mobile.onnx"):
-        url = url[: -len("_mobile.onnx")] + "_server.onnx"
-    return {
-        **spec,
-        "name": name,
-        "url": url,
-        "sha256": "",
-    }
+    if not allow_unverified_server:
+        raise ValueError(
+            f"Unverified RapidOCR server model download is not supported for '{kind}': "
+            "no verified SHA256 is catalogued"
+        )
+    updated = dict(spec)
+    name = str(updated.get("name") or "")
+    if "_mobile.onnx" in name:
+        updated["name"] = name.replace("_mobile.onnx", "_server.onnx")
+    updated["url"] = ""
+    updated["sha256"] = ""
+    return updated
 
 
 def required_rapidocr_model_files(
@@ -249,10 +286,12 @@ def required_rapidocr_model_files(
     lang_type: str,
     model_type: str = DEFAULT_RAPIDOCR_MODEL_TYPE,
     plugin_id: str,
+    allow_unverified_server: bool = False,
 ) -> list[dict[str, Any]]:
     """Files that must exist on disk for a given selection. Empty for the bundled combo."""
     key = _normalize_model_key(ocr_version, lang_type)
-    if key == _BUNDLED_KEY:
+    model_kind = _normalize_model_type(model_type)
+    if key == _BUNDLED_KEY and model_kind != "server":
         return []
     registry = _RAPIDOCR_MODEL_REGISTRY.get(key)
     if not registry:
@@ -266,7 +305,12 @@ def required_rapidocr_model_files(
         spec = registry.get(kind)
         if not spec:
             continue
-        spec = _registry_spec_for_model_type(spec, kind=kind, model_type=model_type)
+        spec = _registry_spec_for_model_type(
+            spec,
+            kind=kind,
+            model_type=model_type,
+            allow_unverified_server=allow_unverified_server,
+        )
         files.append({
             "kind": kind,
             "name": str(spec["name"]),
@@ -305,6 +349,7 @@ def missing_rapidocr_model_files(
         lang_type=lang_type,
         model_type=model_type,
         plugin_id=plugin_id,
+        allow_unverified_server=True,
     )
     if not required:
         return []

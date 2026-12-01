@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from plugin.core.bus.conversations import ConversationV2Client
 from plugin.message_plane.protocol import ConversationGetArgs, RpcEnvelope
+from plugin.message_plane.rpc_auth import mint_rpc_token
 from plugin.message_plane.rpc_server import MessagePlaneRpcServer
 from plugin.message_plane.stores import build_default_store_registry
 from plugin.sdk.shared.core.bus_context import SdkBusContext
@@ -20,8 +21,16 @@ def test_plane_filters_before_window_and_reads_stable_id():
         store.publish("all", {"id": f"m{n}", "timestamp": float(n), "content": str(n), "occurred_at": 10.0 if n == 3 else None, "metadata": {"lanlan_name": character, "turn_type": kind, "is_voice": voice, "ts": 99.0}})
     server = object.__new__(MessagePlaneRpcServer)
     server._stores = stores
+    server._auth_secret = "test-v2-secret"
     def call(op, args):
-        return server._handle({"v": 1, "req_id": "r", "op": op, "args": args})
+        return server._handle({
+            "v": 1,
+            "req_id": "r",
+            "op": op,
+            "from_plugin": "reader",
+            "_auth": mint_rpc_token("reader", secret="test-v2-secret"),
+            "args": args,
+        })
     items = call("bus.conversations.get", {"character": "YUI", "role": "user", "max_count": 2, "since_ts": 0.0})["result"]["items"]
     assert [x["id"] for x in items] == ["m1", "m3"]
     assert [x["input_source"] for x in items] == ["text", "voice"]
@@ -112,15 +121,18 @@ def test_new_read_size_limit_is_explicit_without_restricting_legacy_reads(monkey
     })
     server = object.__new__(MessagePlaneRpcServer)
     server._stores = stores
+    server._auth_secret = "test-v2-secret"
     monkeypatch.setattr(rpc_module, "_CONVERSATION_READ_MAX_BYTES", 512)
+    auth = mint_rpc_token("reader", secret="test-v2-secret")
     for op, args in (
         ("bus.conversations.get", {}),
         ("bus.conversations.get_message", {"message_id": "large"}),
     ):
-        response = server._handle({"v": 1, "req_id": "r", "op": op, "args": args})
+        response = server._handle({"v": 1, "req_id": "r", "op": op, "from_plugin": "reader", "_auth": auth, "args": args})
         assert response["ok"] is False
         assert response["error"]["code"] == "RESPONSE_TOO_LARGE"
     response = server._handle({"v": 1, "req_id": "old", "op": "bus.get_recent",
+                               "from_plugin": "reader", "_auth": auth,
                                "args": {"store": "conversations", "topic": "all", "limit": 10}})
     assert response["ok"] is True
     assert response["result"]["items"][0]["payload"]["content"] == "x" * 1000

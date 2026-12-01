@@ -73,10 +73,14 @@ def _ensure_rpc(ctx: "PluginContext") -> _MessagePlaneRpcClient:
         # Endpoint changes are rare (plane restarts on another port); brief retention until GC is acceptable.
         rpc = None
     if rpc is None:
-        rpc = _MessagePlaneRpcClient(
-            plugin_id=getattr(ctx, "plugin_id", ""),
-            endpoint=endpoint,
-        )
+        mp_rpc_token = str(getattr(ctx, "_mp_rpc_token", "") or "")
+        rpc_kwargs: Dict[str, Any] = {
+            "plugin_id": getattr(ctx, "plugin_id", ""),
+            "endpoint": endpoint,
+        }
+        if mp_rpc_token:
+            rpc_kwargs["auth_token"] = mp_rpc_token
+        rpc = _MessagePlaneRpcClient(**rpc_kwargs)
         with suppress(Exception):
             # Mark it as locally created so a future endpoint change may replace it.
             rpc._neko_endpoint_autoresolved = True

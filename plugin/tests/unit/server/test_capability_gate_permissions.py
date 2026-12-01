@@ -16,6 +16,7 @@ import pytest
 
 from plugin import settings
 from plugin.core.call_registry import CallLink, CallRegistry, Origin
+from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
 from plugin.server.application.plugins import (
     call_audit,
     capability_gate,
@@ -347,20 +348,79 @@ def test_unknown_record_keys_survive_writes(env):
 # ---------------------------------------------------------------------------
 
 
-def test_every_audit_record_says_nothing_was_refused(env):
+async def test_every_audit_record_tracks_enforcing_per_capability(env, monkeypatch):
+    async def _noop_handler(_ctx, _req):
+        return "ok"
+
+    checked_memory = capability_gate.capability_checked(MEMORY, _noop_handler)
+
     env.store.decide("a", MEMORY, "granted")
-    record = capability_gate.begin_call("a", "r1", "plugin_entry", "x", CallLink(Origin("run")))
-    capability_gate.check("a", "r1", MEMORY, "MEMORY_SEARCH")  # allowed, counted
+    record_a = capability_gate.begin_call("a", "r1", "plugin_entry", "x", CallLink(Origin("run")))
+    await checked_memory(SimpleNamespace(from_plugin="a", parent_request_id="r1"), {"type": "MEMORY_SEARCH"})
     capability_gate.check("a", "r1", PUSH, "MESSAGE_PUSH")  # would deny, disclosure only
-    capability_gate.check("b", None, MEMORY, "MEMORY_SEARCH")  # would deny, enforced
-    capability_gate.end_call(record, "ok", 0)
+
+    record_b = capability_gate.begin_call("b", "r2", "plugin_entry", "y", CallLink(Origin("run")))
+    with pytest.raises(ServerDomainError) as denied_err:
+        await checked_memory(SimpleNamespace(from_plugin="b", parent_request_id="r2"), {"type": "MEMORY_SEARCH"})
+    assert denied_err.value.code == PLUGIN_PERMISSION_DENIED
+
+    # Calling raw check() without actual enforcement must not mark record.refused.
+    record_d = capability_gate.begin_call("d", "r4", "plugin_entry", "w", CallLink(Origin("run")))
+    capability_gate.check("d", "r4", MEMORY, "MEMORY_SEARCH")
+    assert record_d.refused is False
+
+    capability_gate.end_call(record_a, "ok", 0)
+    capability_gate.end_call(record_b, "PLUGIN_PERMISSION_DENIED", 0)
+    capability_gate.end_call(record_d, "ok", 0)
+
     entries = call_audit.entries()
     assert {entry["kind"] for entry in entries} == {"decision", "forward", "allow_summary"}
-    assert ("b", MEMORY, "would_deny") in {
-        (entry.get("plugin"), entry.get("capability"), entry.get("verdict")) for entry in entries
-    }
-    assert all(entry["enforcing"] is False for entry in entries)
+    decisions = {(entry.get("plugin"), entry.get("capability")): entry for entry in entries if entry["kind"] == "decision"}
+    assert decisions[("b", MEMORY)]["verdict"] == "would_deny"
+    assert decisions[("b", MEMORY)]["enforcing"] is True
+    assert decisions[("a", PUSH)]["verdict"] == "would_deny"
+    assert decisions[("a", PUSH)]["enforcing"] is False
+    forwards = {entry["target"]: entry for entry in entries if entry["kind"] == "forward"}
+    assert forwards["a"]["enforcing"] is False
+    assert forwards["b"]["enforcing"] is True
+    assert forwards["d"]["enforcing"] is False
     assert all(entry["mode"] == "enforce" for entry in entries)
+
+    # Master switch flip between check() and refusal decision cannot diverge because
+    # enforcement_scope samples the switch once per invocation.
+    call_audit._ring.clear()
+    call_audit._decision_ring.clear()
+    capability_gate._last_written.clear()
+    real_check = capability_gate.check
+
+    def _flipping_check(plugin_id, parent_request_id, capability, operation):
+        res = real_check(plugin_id, parent_request_id, capability, operation)
+        monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", True)
+        return res
+
+    monkeypatch.setattr(capability_gate, "check", _flipping_check)
+    record_e = capability_gate.begin_call("e", "r5", "plugin_entry", "e", CallLink(Origin("run")))
+    with pytest.raises(ServerDomainError) as flipped_err:
+        await checked_memory(SimpleNamespace(from_plugin="e", parent_request_id="r5"), {"type": "MEMORY_SEARCH"})
+    assert flipped_err.value.status_code == 403
+    capability_gate.end_call(record_e, "PLUGIN_PERMISSION_DENIED", 0)
+    flipped_entries = call_audit.entries()
+    flipped_decision = [e for e in flipped_entries if e["kind"] == "decision"][0]
+    flipped_forward = [e for e in flipped_entries if e["kind"] == "forward"][0]
+    assert flipped_decision["enforcing"] is True
+    assert flipped_forward["enforcing"] is True
+    monkeypatch.setattr(capability_gate, "check", real_check)
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+
+    # With REFUSES_CALLS=False, no audit record reports enforcing=True.
+    call_audit._ring.clear()
+    call_audit._decision_ring.clear()
+    capability_gate._last_written.clear()
+    monkeypatch.setattr(capability_gate, "REFUSES_CALLS", False)
+    rec = capability_gate.begin_call("c", "r3", "plugin_entry", "z", CallLink(Origin("run")))
+    await checked_memory(SimpleNamespace(from_plugin="c", parent_request_id="r3"), {"type": "MEMORY_SEARCH"})
+    capability_gate.end_call(rec, "ok", 0)
+    assert all(entry["enforcing"] is False for entry in call_audit.entries())
 
 
 @pytest.mark.parametrize(

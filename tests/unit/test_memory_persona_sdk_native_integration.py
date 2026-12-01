@@ -22,11 +22,22 @@ from plugin.sdk.plugin import MemoryClient, MemoryTarget
 from plugin.sdk.shared.core.context import SdkContext
 from plugin.sdk.shared.models.result import Ok, Err
 from plugin.server.application import memory as adapter
+from plugin.server.application.plugins import capability_gate
 from plugin.server.messaging.request_router import PluginRouter
 
 
 @pytest.mark.asyncio
 async def test_private_persona_native_http_control_rpc_and_sdk(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        capability_gate,
+        "granted_capabilities",
+        lambda pid: (
+            frozenset({capability_gate.MEMORY_READ})
+            if pid == "persona-test"
+            else frozenset(),
+            True,
+        ),
+    )
     path = tmp_path / 'persona.json'
     path.write_text(json.dumps({
         'master': {'facts': [
@@ -104,6 +115,32 @@ async def test_private_persona_native_http_control_rpc_and_sdk(tmp_path, monkeyp
         monkeypatch.setattr(runtime, '_memory_storage_blocked_after_init', True)
         blocked = await client.get_persona(target=target)
         assert isinstance(blocked, Err) and blocked.error.code == 'MEMORY_STORAGE_RESTRICTED'
+
+        # Ungranted plugin is denied at the capability gate before reaching memory server.
+        ungranted_host = PluginContext(
+            plugin_id='ungranted-plugin',
+            config_path=tmp_path / 'ungranted.toml',
+            logger=get_logger("ungranted-plugin"),
+            status_queue=None,
+        )
+        async def ungranted_send(request, timeout):
+            await queue.put(dict(request, from_plugin=ungranted_host.plugin_id))
+        monkeypatch.setattr(ungranted_host, '_send_rpc_request', ungranted_send)
+        monkeypatch.setattr(
+            state,
+            'get_downlink_sender',
+            lambda plugin_id: (
+                ungranted_host._dispatch_rpc_response
+                if plugin_id == 'ungranted-plugin'
+                else host._dispatch_rpc_response
+            ),
+        )
+        try:
+            ungranted_client = MemoryClient(SdkContext(ungranted_host))
+            denied = await ungranted_client.get_persona(target=target)
+            assert isinstance(denied, Err) and denied.error.code == 'PLUGIN_PERMISSION_DENIED'
+        finally:
+            ungranted_host.close()
     finally:
         host.close()
         await router.stop()

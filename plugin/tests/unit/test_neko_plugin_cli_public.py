@@ -840,6 +840,59 @@ def test_public_unpack_rejects_archive_bombs_before_reading_payload(
         )
 
 
+def test_extract_member_enforces_max_archive_member_bytes_and_stream_overflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.public.unpack import PackageUnpacker
+
+    unpacker = PackageUnpacker()
+    member_name = "payload/plugins/demo_plugin/payload.bin"
+    monkeypatch.setattr(archive_utils, "MAX_ARCHIVE_MEMBER_BYTES", 1024)
+
+    oversized_pkg = tmp_path / "oversized-member.neko-plugin"
+    with zipfile.ZipFile(oversized_pkg, "w") as archive:
+        archive.writestr(member_name, b"a" * 2048)
+
+    oversized_target = tmp_path / "out_oversized" / "payload.bin"
+    with zipfile.ZipFile(oversized_pkg, "r") as archive:
+        with pytest.raises(ValueError, match="1024-byte read limit"):
+            unpacker.extract_member(archive, member_name, oversized_target)
+    assert not oversized_target.exists()
+
+    crafted_pkg = tmp_path / "crafted-stream.neko-plugin"
+    with zipfile.ZipFile(crafted_pkg, "w") as archive:
+        archive.writestr(member_name, b"b" * 64)
+
+    class _OverflowStream:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+            self._offset = 0
+
+        def __enter__(self) -> "_OverflowStream":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self, size: int = -1) -> bytes:
+            if self._offset >= len(self._payload):
+                return b""
+            if size is None or size < 0:
+                chunk = self._payload[self._offset :]
+            else:
+                chunk = self._payload[self._offset : self._offset + size]
+            self._offset += len(chunk)
+            return chunk
+
+    crafted_target = tmp_path / "out_crafted" / "payload.bin"
+    with zipfile.ZipFile(crafted_pkg, "r") as archive:
+        monkeypatch.setattr(archive, "open", lambda *_a, **_kw: _OverflowStream(b"z" * 2048))
+        with pytest.raises(ValueError, match="1024-byte read limit"):
+            unpacker.extract_member(archive, member_name, crafted_target)
+    assert not crafted_target.exists()
+
+
 def test_inspection_streams_members_without_zipfile_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1275,3 +1328,156 @@ def test_locked_package_with_vendor_still_checks_the_vendor(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="does not satisfy"):
         inspect_package(package_path)
+
+
+@pytest.mark.parametrize(
+    "unsafe_id",
+    ["../escape", "/tmp/escape", "a/b", "a\\b", "..", ".", "bad."],
+)
+@pytest.mark.parametrize("on_conflict", ["fail", "rename"])
+def test_unpack_package_rejects_traversal_package_id(
+    tmp_path: Path,
+    unsafe_id: str,
+    on_conflict: str,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "demo_plugin.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+    _rewrite_package_member(
+        package_path,
+        "manifest.toml",
+        "\n".join([
+            'schema_version = "1.0"',
+            'package_type = "plugin"',
+            f'id = {json.dumps(unsafe_id)}',
+            'package_name = "Bad Package"',
+            'version = "1.0.0"',
+        ]) + "\n",
+    )
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    with pytest.raises(ValueError, match="manifest.toml field 'id'"):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+            on_conflict=on_conflict,
+        )
+    assert not (tmp_path / "escape").exists()
+    assert not (plugins_root / "demo_plugin").exists()
+
+
+def test_unpack_package_rejects_symlink_archive_member(tmp_path: Path) -> None:
+    import stat
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "symlink.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+    _rewrite_package_without_member(package_path, "metadata.toml")
+
+    info = zipfile.ZipInfo("payload/plugins/demo_plugin/escape_link")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(package_path, "a") as archive:
+        archive.writestr(info, b"/etc/passwd")
+
+    with pytest.raises(ValueError, match="symlink"):
+        unpack_package(
+            package_path,
+            plugins_root=tmp_path / "plugins",
+            profiles_root=tmp_path / "profiles",
+        )
+
+
+def test_unpack_package_rejects_symlink_before_writing_earlier_plugin_files(tmp_path: Path) -> None:
+    import stat
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "symlink-after-toml.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+    _rewrite_package_without_member(package_path, "metadata.toml")
+
+    # Ensure payload/plugins/demo_plugin/plugin.toml precedes the symlink entry.
+    info = zipfile.ZipInfo("payload/plugins/demo_plugin/zzz_escape_link")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(package_path, "a") as archive:
+        archive.writestr(info, b"/etc/passwd")
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    with pytest.raises(ValueError, match="symlink"):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+        )
+    assert not (plugins_root / "demo_plugin").exists()
+    assert not (profiles_root / "demo_plugin").exists()
+
+
+def test_unpack_package_rolls_back_created_plugin_dir_on_mid_extract_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    (plugin_dir / "extra.txt").write_text("second file", encoding="utf-8")
+    package_path = tmp_path / "mid-fail.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+
+    from plugin.neko_plugin_cli.public.unpack import PackageUnpacker
+
+    real_extract_member = PackageUnpacker.extract_member
+
+    def _fail_on_extra(self, archive, member_name, target_path, *, root=None):
+        if member_name.endswith("extra.txt"):
+            raise RuntimeError("simulated mid-extraction failure")
+        return real_extract_member(self, archive, member_name, target_path, root=root)
+
+    monkeypatch.setattr(PackageUnpacker, "extract_member", _fail_on_extra)
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+
+    with pytest.raises(RuntimeError, match="simulated mid-extraction failure"):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+        )
+    assert not (plugins_root / "demo_plugin").exists()
+    assert not (profiles_root / "demo_plugin").exists()
+
+
+def test_unpack_package_rollback_never_deletes_concurrently_created_target_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.public.unpack import PackageUnpacker
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "race.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    real_plan = PackageUnpacker.plan_plugin_targets
+    sentinel = plugins_root / "demo_plugin" / "concurrent_owner.txt"
+
+    def _plan_with_concurrent_race(self, plugin_folders, root, *, on_conflict):
+        mapping = real_plan(self, plugin_folders, root, on_conflict=on_conflict)
+        # Simulate another installer creating the directory after preflight and before mkdir claim.
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel.write_text("do not delete", encoding="utf-8")
+        return mapping
+
+    monkeypatch.setattr(PackageUnpacker, "plan_plugin_targets", _plan_with_concurrent_race)
+
+    with pytest.raises(FileExistsError):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+        )
+    assert sentinel.exists()
+    assert sentinel.read_text(encoding="utf-8") == "do not delete"

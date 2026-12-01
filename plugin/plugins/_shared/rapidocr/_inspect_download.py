@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -17,6 +18,7 @@ from ._model_registry import (
     DEFAULT_RAPIDOCR_OCR_VERSION,
     RAPIDOCR_PACKAGE_NAME,
     _RAPIDOCR_MODELSCOPE_BASE,
+    _normalize_model_type,
     missing_rapidocr_model_files,
     rapidocr_selected_model_name,
     required_rapidocr_model_files,
@@ -156,11 +158,15 @@ def inspect_rapidocr_installation(
             )
             if legacy_missing:
                 detail = "missing_model_files"
+        except _runtime.RapidOcrMissingModelFilesError as exc:
+            detail = "missing_model_files"
+            runtime_error = str(exc)
         except Exception as exc:
             detail = "broken_runtime"
             runtime_error = str(exc)
 
     installed = detail == "installed"
+    model_kind = _normalize_model_type(model_type)
     missing_files = missing_rapidocr_model_files(
         install_target_dir_raw=install_target_dir_raw,
         ocr_version=ocr_version,
@@ -177,10 +183,10 @@ def inspect_rapidocr_installation(
         # no in-app install action exists anymore (HTTP routes removed in this
         # refactor), so `can_install` stays False to keep the UI button hidden.
         "can_install": False,
-        # `can_download_models` is True only when the package is present but
-        # the user-selected language pack isn't on disk yet — that's the only
-        # condition under which the download UX is meaningful.
-        "can_download_models": detail == "missing_model_files",
+        # `can_download_models` is True only when the package is present,
+        # download is supported for the selected model_type, and the user-selected
+        # language pack isn't on disk yet.
+        "can_download_models": detail == "missing_model_files" and model_kind != "server",
         "detected_path": detected_path,
         "target_dir": str(target_dir) if target_dir else "",
         "runtime_dir": str(runtime_dir) if runtime_dir else "",
@@ -221,10 +227,16 @@ async def _emit_model_progress(
         await maybe
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _verify_model_sha256(path: Path, expected_sha256: str) -> None:
     expected = (expected_sha256 or "").strip().lower()
-    if not expected:
-        return
+    if not _SHA256_HEX_RE.fullmatch(expected):
+        path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"missing or invalid expected sha256 for {path.name}; refusing unverified model"
+        )
     hasher = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
@@ -292,6 +304,13 @@ async def download_rapidocr_models(
             raise
         except Exception:  # noqa: BLE001
             logger.warning("failed to run rapidocr_models completion callback", exc_info=True)
+
+    model_kind = _normalize_model_type(model_type)
+    if model_kind == "server":
+        raise ValueError(
+            "Unverified RapidOCR server model download is not supported: "
+            "no verified SHA256 is catalogued"
+        )
 
     cache_dir = resolve_rapidocr_model_cache_dir(
         install_target_dir_raw,

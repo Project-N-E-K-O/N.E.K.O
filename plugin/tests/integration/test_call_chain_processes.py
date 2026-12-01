@@ -126,23 +126,43 @@ async def test_cross_plugin_call_extends_the_chain(world):
     assert to_a["caller"] == "chain_b" and to_a["trace_id"] == view["trace_id"]
 
 
-async def test_laundering_is_recorded_as_would_deny_and_not_blocked(world):
+async def test_laundering_is_recorded_as_would_deny_and_not_blocked_in_observe_mode(world, monkeypatch):
+    # In observe mode (PLUGIN_PERMISSION_CHECKS_DISABLED=True), laundering is recorded but not blocked.
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", True)
     # A has memory.read, B does not; B calls A and A reads memory.
     world.grants.update({"chain_a": {MEMORY}})
     reply = await world.run("chain_b", "call", {"target": "chain_a:read_memory"})
     assert reply == {"ok": True, "value": "SENTINEL-RESULT"}
     (decision,) = world.entries(kind="decision")
     assert decision["verdict"] == "would_deny" and decision["reason"] == "caller_chain"
+    assert decision["enforcing"] is False
+    assert decision["chain"] == ["chain_b", "chain_a"] and decision["blocked_by"] == ["chain_b"]
+    assert decision["operation"] == "MEMORY_QUERY"
+
+
+async def test_laundering_and_unapproved_reads_are_refused_in_enforce_mode(world):
+    # A has memory.read, B does not; B calls A and A's memory read is refused.
+    world.grants.update({"chain_a": {MEMORY}})
+    reply = await world.run("chain_b", "call", {"target": "chain_a:read_memory"})
+    assert reply == {"ok": False}
+    (decision,) = world.entries(kind="decision")
+    assert decision["verdict"] == "would_deny" and decision["reason"] == "caller_chain"
+    assert decision["enforcing"] is True
     assert decision["chain"] == ["chain_b", "chain_a"] and decision["blocked_by"] == ["chain_b"]
     assert decision["operation"] == "MEMORY_QUERY"
 
 
 async def test_self_not_approved_and_allowed_aggregation(world):
-    await world.run("chain_a", "read_memory")
+    with pytest.raises(Exception, match="Permission denied"):
+        await world.run("chain_a", "read_memory")
     (decision,) = world.entries(kind="decision")
-    assert (decision["reason"], decision["chain"]) == ("self_not_approved", ["chain_a"])
+    assert (decision["reason"], decision["chain"], decision["enforcing"]) == (
+        "self_not_approved",
+        ["chain_a"],
+        True,
+    )
     world.grants["chain_a"] = {MEMORY}
-    await world.run("chain_a", "read_memory")
+    assert await world.run("chain_a", "read_memory") == "SENTINEL-RESULT"
     (summary,) = world.entries(kind="allow_summary")
     assert summary["counts"] == {MEMORY: 1}
 
@@ -191,7 +211,8 @@ async def test_unattributed_and_possible_laundering(world):
     assert second["flags"] == ["possible_laundering", "unattributed"]
 
 
-async def test_forged_parent_and_ctx_neither_borrow_nor_drag_in(world):
+async def test_forged_parent_and_ctx_neither_borrow_nor_drag_in(world, monkeypatch):
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", True)
     world.grants.update({"chain_a": {MEMORY}, "chain_b": {MEMORY}})
     held = asyncio.create_task(world.run("chain_a", "hold"))
     async with asyncio.timeout(3):
@@ -212,6 +233,7 @@ async def test_forged_parent_and_ctx_neither_borrow_nor_drag_in(world):
 
 
 async def test_audit_holds_no_arguments_results_bodies_or_error_text(world):
+    world.grants.update({"chain_a": {MEMORY, PUSH}, "chain_b": {MEMORY, PUSH}})
     read = await world.run("chain_b", "call", {"target": "chain_a:read_memory", "params": {"secret": "SENTINEL-ARG"}})
     assert read == {"ok": True, "value": "SENTINEL-RESULT"}
     pushed = await world.run("chain_b", "call", {"target": "chain_a:push", "params": {"secret": "SENTINEL-PUSH"}})

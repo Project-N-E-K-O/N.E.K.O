@@ -536,3 +536,39 @@ async def test_trigger_custom_event_subscribers_keep_failure_details(
         "error": failure.args[0],
         "details": {"plugin_id": "alpha", "event_id": "handle_transcript", "issues": issues},
     }]
+
+
+@pytest.mark.parametrize("internal_type", ["lifecycle", "timer", "message"])
+@pytest.mark.asyncio
+async def test_trigger_custom_event_rejects_internal_event_types(
+    monkeypatch: pytest.MonkeyPatch,
+    internal_type: str,
+) -> None:
+    host = _Host({"ok": True})
+    _patch_handlers_and_hosts(
+        monkeypatch,
+        {f"alpha:{internal_type}:startup": _handler(internal_type, "startup")},
+        {"alpha": host},
+    )
+
+    with pytest.raises(ServerDomainError) as caught:
+        await PluginDispatchService().trigger_custom_event(
+            to_plugin="alpha",
+            event_type=internal_type,
+            event_id="startup",
+            args={},
+            timeout=1.0,
+        )
+    assert caught.value.code == "INVALID_ARGUMENT"
+    assert caught.value.status_code == 400
+    assert host.calls == []
+
+    with pytest.raises(ServerDomainError) as sub_caught:
+        await PluginDispatchService().trigger_custom_event_subscribers(
+            event_type=internal_type,
+            args={},
+            timeout=1.0,
+        )
+    assert sub_caught.value.code == "INVALID_ARGUMENT"
+    assert sub_caught.value.status_code == 400
+    assert host.calls == []

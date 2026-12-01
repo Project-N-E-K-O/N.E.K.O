@@ -21,6 +21,7 @@ import pytest
 
 from plugin.message_plane.ingest_server import MessagePlaneIngestServer
 from plugin.message_plane.protocol import PROTOCOL_VERSION
+from plugin.message_plane.rpc_auth import mint_rpc_token
 from plugin.message_plane.rpc_server import MessagePlaneRpcServer
 from plugin.message_plane.stores import (
     HOST_OWNED_STORE_NAMES,
@@ -35,6 +36,7 @@ def _server():
     rpc = MessagePlaneRpcServer.__new__(MessagePlaneRpcServer)
     rpc._stores = registry
     rpc._pub = None
+    rpc._auth_secret = "test-host-owned-secret"
     return rpc, registry
 
 
@@ -46,6 +48,8 @@ def _publish(rpc, store: str, payload: dict):
             "v": PROTOCOL_VERSION,
             "req_id": "req-1",
             "op": "bus.publish",
+            "from_plugin": "publisher",
+            "_auth": mint_rpc_token("publisher", secret="test-host-owned-secret"),
             "args": {"store": store, "topic": "all", "payload": payload},
         }
     )
