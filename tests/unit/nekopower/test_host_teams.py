@@ -227,7 +227,7 @@ async def test_a_team_of_one_commission_is_asked_about_once_however_often_it_is_
     assert (workdir / "links.txt").exists() and (workdir / "styles.css").exists()
     assert len(await _events(host, receipt.commission_id, "team_formed")) == 2
     # Allowed for that commission, and no longer once it is over.
-    assert host.task_agents._team_allowed == set() and host.task_agents._teams == set()
+    assert host.task_agents._team_allowed == set()
 
 
 @pytest.mark.parametrize("how", ["deny", "setting"])
@@ -461,8 +461,7 @@ async def test_a_leader_is_told_which_of_its_team_got_no_worktree_after_all(host
     await wait_status(host, receipt.commission_id, "done")
 
 
-@pytest.mark.parametrize("restarted", [False, True])
-async def test_a_leader_cannot_report_its_commission_done_while_its_team_is_at_work(hosts, tmp_path, restarted):
+async def test_a_leader_cannot_report_its_commission_done_while_its_team_is_at_work(hosts, tmp_path):
     go = asyncio.Event()
 
     async def wait() -> None:
@@ -477,16 +476,6 @@ async def test_a_leader_cannot_report_its_commission_done_while_its_team_is_at_w
     ])
     members = {"PART-LINKS": ScriptedLLM([[wait, *_write("links.txt", "repaired")], _report("links repaired")])}
     host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
-    if restarted:
-        # As where the host was started anew since the team was: it is told by what is on record.
-        start = host.task_agents._cb_start_team
-
-        async def and_forgets(session_id: str, payload: dict[str, Any]) -> Any:
-            started = await start(session_id, payload)
-            host.task_agents._teams.clear()
-            return started
-
-        host.task_agents._cb_start_team = and_forgets
 
     receipt = await _dispatch(host, TEAM)
     await wait_until(lambda: len(lead.requests) >= 3, what="the leader having been refused its report")
@@ -1228,7 +1217,10 @@ async def test_a_task_agent_started_for_what_was_added_while_its_changes_were_ch
         "broken links": ScriptedLLM([
             _write("links.txt", "repaired"), _report("links repaired"),
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
-            [wait, *_report("the styles are being seen to as well")],
+            # (It stops that one before it says it is done: said with that one at work, it would be refused.
+            # The second of this commission's: the inspector was the first.)
+            [wait, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-2"}}), finish("tool_calls")],
+            _report("the styles are being seen to as well"),
         ]),
         CHECK: ScriptedLLM([[until_checked, *_report("it holds")], _report("it holds still")]),
         "PART-STYLES": helper,
@@ -1255,6 +1247,7 @@ async def test_a_task_agent_started_for_what_was_added_while_its_changes_were_ch
     assert await _events(host, two.commission_id, "not_landed") == []
     more.set()
     done = await wait_status(host, two.commission_id, "done")
+    assert stopped == ["the task agent it started"]
     assert done.result_summary.startswith("the styles are being seen to as well") and (workdir / "links.txt").exists()
 
 

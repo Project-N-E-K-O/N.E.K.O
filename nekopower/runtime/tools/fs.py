@@ -44,7 +44,7 @@ from nekopower.runtime.tools.base import (
     as_int,
     define_tool,
 )
-from nekopower.runtime.loop.tools import AgentTool
+from nekopower.runtime.loop.tools import AgentTool, AgentToolResult, is_stream_pre_dispatch
 
 READ_LIMIT = 2000
 READ_MAX_LINE_LENGTH = 2000
@@ -204,12 +204,33 @@ def _format_page_ranges(pages: list[int]) -> str:
     return ", ".join(parts)
 
 
+def _record_or_defer_read(
+    file_state: FileStateTracker | None,
+    deferred_reads: list[tuple[Path, os.stat_result | None, str, bool]] | None,
+    path: Path,
+    *,
+    raw: bytes | None = None,
+    stat_result: os.stat_result | None = None,
+    sha256: str | None = None,
+    is_partial: bool = False,
+) -> None:
+    """Record a read snapshot immediately, or stage it for post-acceptance pre-dispatch commit."""
+    if deferred_reads is not None:
+        digest = sha256 if sha256 is not None else (hashlib.sha256(raw).hexdigest() if raw is not None else "")
+        if digest:
+            deferred_reads.append((FileStateTracker._canonical(path), stat_result, digest, is_partial))
+        return
+    if file_state is not None:
+        file_state.record_read(path, raw=raw, stat_result=stat_result, sha256=sha256, is_partial=is_partial)
+
+
 def read_pdf(
     path: Path,
     *,
     pages: str | None = None,
     max_bytes: int = READ_MAX_BYTES,
     file_state: FileStateTracker | None = None,
+    deferred_reads: list[tuple[Path, os.stat_result | None, str, bool]] | None = None,
 ) -> str:
     """Blocking implementation of PDF text extraction via pure-Python ``pypdf``."""
     display = str(path).encode("utf-8", errors="backslashreplace").decode("utf-8")
@@ -229,9 +250,10 @@ def read_pdf(
         raise ToolError(f'cannot read PDF "{display}": {exc}') from exc
 
     if total_pages == 0:
-        if file_state is not None:
-            # Extracted PDF view is never a complete raw binary read.
-            file_state.record_read(path, raw=raw, stat_result=fstat_info, is_partial=True)
+        # Extracted PDF view is never a complete raw binary read.
+        _record_or_defer_read(
+            file_state, deferred_reads, path, raw=raw, stat_result=fstat_info, is_partial=True
+        )
         return f"<path>{display}</path>\n<type>pdf</type>\n<content>\n(Empty PDF - 0 pages)\n</content>"
     if pages is None:
         if total_pages > PDF_MAX_PAGES_PER_CALL:
@@ -277,10 +299,11 @@ def read_pdf(
             empty_pages += 1
         used += size
 
-    if file_state is not None:
-        # Record the exact file version parsed above as a partial/extracted view
-        # so subsequent stale checks trigger and raw write cannot blindly overwrite.
-        file_state.record_read(path, raw=raw, stat_result=fstat_info, is_partial=True)
+    # Record the exact file version parsed above as a partial/extracted view
+    # so subsequent stale checks trigger and raw write cannot blindly overwrite.
+    _record_or_defer_read(
+        file_state, deferred_reads, path, raw=raw, stat_result=fstat_info, is_partial=True
+    )
 
     notes: list[str] = [f"(PDF pages shown: {_format_page_ranges(shown_pages)} of {total_pages})"]
     if empty_pages == len(shown_pages) and shown_pages:
@@ -481,6 +504,7 @@ def read_file(
     explicit_window: bool = False,
     pages: str | None = None,
     file_state: FileStateTracker | None = None,
+    deferred_reads: list[tuple[Path, os.stat_result | None, str, bool]] | None = None,
 ) -> str:
     """Blocking implementation of ``read``."""
     display = str(path).encode("utf-8", errors="backslashreplace").decode("utf-8")
@@ -500,7 +524,13 @@ def read_file(
         return rendered
 
     if pages is not None or path.suffix.lower() == ".pdf":
-        return read_pdf(path, pages=pages, max_bytes=READ_MAX_BYTES, file_state=file_state)
+        return read_pdf(
+            path,
+            pages=pages,
+            max_bytes=READ_MAX_BYTES,
+            file_state=file_state,
+            deferred_reads=deferred_reads,
+        )
 
     if explicit_window:
         try:
@@ -525,14 +555,21 @@ def read_file(
                 input_max_bytes=FILE_MAX_BYTES,
             )
             rendered = format_read_output(display, window)
-            if file_state is not None:
+            if file_state is not None or deferred_reads is not None:
                 is_partial = (
                     offset > 1
                     or window.truncated_by_bytes
                     or window.any_line_truncated
                     or (bool(window.lines) and window.lines[-1][0] < window.total_lines)
                 )
-                file_state.record_read(path, stat_result=fstat_info, sha256=sha256_hex, is_partial=is_partial)
+                _record_or_defer_read(
+                    file_state,
+                    deferred_reads,
+                    path,
+                    stat_result=fstat_info,
+                    sha256=sha256_hex,
+                    is_partial=is_partial,
+                )
             return rendered
         raw, fstat_info = textio.read_bytes_with_stat(path, verb="read", display=display, max_bytes=FILE_MAX_BYTES)
     else:
@@ -548,14 +585,21 @@ def read_file(
     rendered = format_read_output(display, window)
     if len(rendered.encode("utf-8")) > READ_MAX_BYTES:
         raise ToolError(hint)
-    if file_state is not None:
+    if file_state is not None or deferred_reads is not None:
         is_partial = (
             offset > 1
             or window.truncated_by_bytes
             or window.any_line_truncated
             or (bool(window.lines) and window.lines[-1][0] < window.total_lines)
         )
-        file_state.record_read(path, raw=raw, stat_result=fstat_info, is_partial=is_partial)
+        _record_or_defer_read(
+            file_state,
+            deferred_reads,
+            path,
+            raw=raw,
+            stat_result=fstat_info,
+            is_partial=is_partial,
+        )
     return rendered
 
 
@@ -959,7 +1003,7 @@ def _require_path(args: dict[str, Any]) -> str:
 
 
 def build_fs_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:
-    async def read(args: dict[str, Any], call: ToolCallInfo) -> str:
+    async def read(args: dict[str, Any], call: ToolCallInfo) -> str | AgentToolResult:
         del call
         path = ctx.resolve(_require_path(args))
         pages = str(args["pages"]) if args.get("pages") is not None else None
@@ -972,7 +1016,9 @@ def build_fs_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list
             raise ToolError("limit must be greater than or equal to 1")
         if limit > READ_LIMIT:
             raise ToolError(f"limit must be less than or equal to {READ_LIMIT}")
-        return await asyncio.to_thread(
+        defer = is_stream_pre_dispatch() and ctx.file_state is not None
+        deferred_reads: list[tuple[Path, os.stat_result | None, str, bool]] | None = [] if defer else None
+        text = await asyncio.to_thread(
             read_file,
             path,
             offset=offset,
@@ -980,8 +1026,19 @@ def build_fs_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list
             protected=ctx.spill.protected.get(path),
             explicit_window=explicit_window,
             pages=pages,
-            file_state=ctx.file_state,
+            file_state=None if defer else ctx.file_state,
+            deferred_reads=deferred_reads,
         )
+        if not deferred_reads:
+            return text
+
+        def _commit_read_state() -> None:
+            for canonical, st_info, digest, partial in deferred_reads:
+                ctx.file_state.record_read(
+                    canonical, stat_result=st_info, sha256=digest, is_partial=partial
+                )
+
+        return AgentToolResult(content=text).set_pre_dispatch_commit(_commit_read_state)
 
     async def write(args: dict[str, Any], call: ToolCallInfo) -> str:
         del call
@@ -1007,7 +1064,7 @@ def build_fs_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list
         )
 
     return [
-        define_tool(schemas["read"], read, parallel=True),
+        define_tool(schemas["read"], read, parallel=True, stream_pre_dispatch=True),
         define_tool(schemas["write"], write),
         define_tool(schemas["edit"], edit),
     ]

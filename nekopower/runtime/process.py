@@ -625,14 +625,60 @@ class SubprocessRuntime:
             session_id, protocol.FollowUpCommand(session_id=session_id, text=text, human=human, serial=serial)
         )
 
-    async def abort(self, session_id: str) -> None:
-        self._send_or_reject(session_id, protocol.AbortCommand(session_id=session_id))
+    async def abort(
+        self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False
+    ) -> None:
+        self._send_or_reject(
+            session_id,
+            protocol.AbortCommand(
+                session_id=session_id, keep_queue=keep_queue, spare_background_jobs=spare_background_jobs
+            ),
+        )
+
+    async def redirect(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        human: bool = True,
+        serial: int | None = None,
+        spare_background_jobs: bool = True,
+    ) -> None:
+        self._send_or_reject(
+            session_id,
+            protocol.RedirectCommand(
+                session_id=session_id,
+                text=text,
+                human=human,
+                serial=serial,
+                spare_background_jobs=spare_background_jobs,
+            ),
+        )
+
+    async def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
+        self._send_or_reject(
+            session_id,
+            protocol.AskEphemeralCommand(session_id=session_id, ask_id=ask_id, question=question),
+        )
+
+    async def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
+        self._send_or_reject(
+            session_id,
+            protocol.CancelEphemeralCommand(session_id=session_id, ask_id=ask_id),
+        )
 
     async def close(self, session_id: str) -> None:
         self._send_or_reject(session_id, protocol.CloseCommand(session_id=session_id))
 
     async def fork(
-        self, session_id: str, *, session_dir: str, source_session_id: str, source_dir: str, upto: str | None = None
+        self,
+        session_id: str,
+        *,
+        session_dir: str,
+        source_session_id: str,
+        source_dir: str,
+        upto: str | None = None,
+        pending_tool_call_id: str | None = None,
     ) -> None:
         """Have the child make the record of a new session from another's; a child is brought up for it if none runs.
 
@@ -645,6 +691,7 @@ class SubprocessRuntime:
             source_session_id=source_session_id,
             source_dir=source_dir,
             upto=upto,
+            pending_tool_call_id=pending_tool_call_id,
         )
         refusal = "the runtime is shutting down" if self._shutdowns else None
         if refusal is None:
@@ -659,8 +706,12 @@ class SubprocessRuntime:
         if self._send_or_reject(session_id, command):
             self._pending_forks.add(session_id)
 
-    async def compact(self, session_id: str) -> None:
-        self._send_or_reject(session_id, protocol.CompactCommand(session_id=session_id))
+    async def compact(
+        self, session_id: str, *, sidecar: bool = False, expires_at: float | None = None
+    ) -> None:
+        self._send_or_reject(
+            session_id, protocol.CompactCommand(session_id=session_id, sidecar=sidecar, expires_at=expires_at)
+        )
 
     async def shutdown(self) -> None:
         """Ask the child to close its sessions and exit; kill it if it does not.

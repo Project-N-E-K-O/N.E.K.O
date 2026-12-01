@@ -459,11 +459,15 @@ class TaskBrain:
         # Asking modes keep the entry discoverable; direct execution obtains
         # the same approval as a tool call through the gateway.
         plugins_forbidden = await self._permission_store.mode("plugin_entry") == "deny"
+        # A plugin still in development in the workbench is the familiars' to
+        # call, not the decision model's to select.
         return DecisionRequest(
             dispatch_text=text,
             user_text=user_text,
             lang=lang,
-            plugins=[] if plugins_forbidden else await self._without_denied_mcp(await self._registry.plugins()),
+            plugins=[] if plugins_forbidden else await self._without_denied_mcp(
+                await self._registry.plugins(include_in_development=False)
+            ),
             active=active,
             answerable=answerable,
             children=children,
@@ -576,6 +580,7 @@ class TaskBrain:
         source: str = "dispatch",
         generation: int | None = None,
         source_message_ref: str | None = None,
+        input_mode: str = "",
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
 
@@ -609,8 +614,19 @@ class TaskBrain:
         if not text:
             return Receipt(kind="nothing_active")
 
+        first_kwargs: dict[str, Any] = {"input_mode": input_mode} if input_mode else {}
         first = self._spawn(
-            self._first_round(text, user_text, lanlan_name, conversation_id, lang, source, generation, source_message_ref)
+            self._first_round(
+                text,
+                user_text,
+                lanlan_name,
+                conversation_id,
+                lang,
+                source,
+                generation,
+                source_message_ref,
+                **first_kwargs,
+            )
         )
         done, _pending = await asyncio.wait({first}, timeout=DISPATCH_FIRST_ROUND_SECONDS)
         if done:
@@ -686,6 +702,8 @@ class TaskBrain:
         source: str,
         generation: int | None = None,
         source_message_ref: str | None = None,
+        *,
+        input_mode: str = "",
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
@@ -886,6 +904,10 @@ class TaskBrain:
             # chosen who does it, more may have been said, and what the
             # sentence refers to may no longer be among what is kept.
             self._task_agents.note_filed(commission)
+            if str(input_mode or "").strip().lower() in ("audio", "voice"):
+                mark_voice = getattr(self._task_agents, "note_voice_dispatch", None)
+                if callable(mark_voice):
+                    mark_voice(commission.id)
         request.active = [item for item in request.active if item.id != commission.id]
         self._spawn(self._second_round(commission, request, triage, follows=follows), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)

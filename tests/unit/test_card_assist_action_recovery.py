@@ -127,9 +127,13 @@ async def test_card_assist_quota_exceeded_skips_llm_call(monkeypatch):
     content, err = await car._invoke_assist_detailed("hello")
 
     assert content is None
-    assert err["error"] == "AGENT_QUOTA_EXCEEDED"
-    assert err["code"] == "AGENT_QUOTA_EXCEEDED"
-    assert err["details"] == {"used": 500, "limit": 500}
+    assert err == {
+        "success": False,
+        "error": "AGENT_QUOTA_EXCEEDED",
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "message": "Free agent daily quota exceeded",
+    }
+    assert "details" not in err
     assert captured == {"ainvoke": 0, "closed": 1}
 
 
@@ -385,3 +389,177 @@ def test_chat_advice_with_direct_edit_phrase_still_recovers_actions(monkeypatch)
         "reason": "补充具体习惯",
         "value": "会偷偷把咖啡杯按顺序摆整齐",
     }]
+
+
+@pytest.mark.asyncio
+async def test_card_assist_free_agent_records_billable_tokens_and_enforces_token_cap(tmp_path, monkeypatch):
+    from utils.config_manager import ConfigManager
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {
+            "model": "free-agent-model",
+            "base_url": "https://www.lanlan.tech/text/v1",
+            "api_key": "free-access",
+        },
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 500)
+
+    invocations: list[Any] = []
+
+    class FakeResponse:
+        content = '{"reply":"ok","actions":[]}'
+        response_metadata = {
+            "token_usage": {
+                "prompt_tokens": 5_200,
+                "prompt_tokens_details": {"cached_tokens": 4_000},
+                "completion_tokens": 120,
+                "total_tokens": 5_320,
+            }
+        }
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            invocations.append(prompt)
+            return FakeResponse()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(car, "get_config_manager", lambda: cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+
+    # Call 1 succeeds and records 1,200 non-cached input (5,200 - 4,000 cached) and 120 output tokens.
+    content, err = await car._invoke_assist_detailed("hello")
+    assert err is None
+    assert content == '{"reply":"ok","actions":[]}'
+    assert invocations == ["hello"]
+    status = cm.get_agent_quota_status()
+    assert (status["used"], status["input_tokens"], status["output_tokens"]) == (1, 1_200, 120)
+
+    # Call 2 is blocked BEFORE invoking the LLM because non-cached input tokens (1,200) >= 1,000 cap,
+    # returning the same unified quota error without exposing dimension or counts.
+    content2, err2 = await car._invoke_assist_detailed("hello again")
+    assert content2 is None
+    assert invocations == ["hello"]
+    expected_err = {
+        "success": False,
+        "error": "AGENT_QUOTA_EXCEEDED",
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "message": "Free agent daily quota exceeded",
+    }
+    assert err2 == expected_err
+    assert "details" not in err2
+
+    # Output token exhaustion also produces the exact same unified error payload.
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 100_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    content3, err3 = await car._invoke_assist_detailed("hello third")
+    assert content3 is None
+    assert invocations == ["hello"]
+    assert err3 == expected_err
+    assert "details" not in err3
+
+
+@pytest.mark.asyncio
+async def test_card_assist_byok_never_records_or_enforces_token_quota(tmp_path, monkeypatch):
+    from utils.config_manager import ConfigManager
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {
+            "model": "qwen3.8-flash",
+            "base_url": "https://paid.test/v1",
+            "api_key": "sk-user-key",
+        },
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 10)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 10)
+
+    class FakeResponse:
+        content = '{"reply":"ok","actions":[]}'
+        response_metadata = {
+            "token_usage": {
+                "prompt_tokens": 50_000,
+                "completion_tokens": 5_000,
+                "total_tokens": 55_000,
+            }
+        }
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            return FakeResponse()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(car, "get_config_manager", lambda: cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+
+    content1, err1 = await car._invoke_assist_detailed("one")
+    content2, err2 = await car._invoke_assist_detailed("two")
+    assert err1 is None and content1 == '{"reply":"ok","actions":[]}'
+    assert err2 is None and content2 == '{"reply":"ok","actions":[]}'
+    assert not (tmp_path / "agent_quota.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_card_assist_closes_llm_even_when_token_recording_is_cancelled(tmp_path, monkeypatch):
+    import asyncio
+    from utils.config_manager import ConfigManager
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {
+            "model": "free-agent-model",
+            "base_url": "https://free.test/v1",
+            "api_key": "free-access",
+        },
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+
+    closed: list[bool] = []
+
+    class FakeResponse:
+        content = '{"reply":"ok","actions":[]}'
+        response_metadata = {"token_usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}}
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            return FakeResponse()
+
+        async def aclose(self):
+            closed.append(True)
+
+    async def cancelled_record(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(car, "get_config_manager", lambda: cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+    monkeypatch.setattr(car, "_record_card_assist_tokens", cancelled_record)
+
+    with pytest.raises(asyncio.CancelledError):
+        await car._invoke_assist_detailed("hello")
+    assert closed == [True]

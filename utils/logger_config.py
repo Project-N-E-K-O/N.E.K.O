@@ -91,6 +91,69 @@ def mark_project_handler(handler):
     handler._neko_pid = os.getpid()
 
 
+class _SafeStdStreamHandler(logging.StreamHandler):
+    """StreamHandler bound to a standard stream that recovers if that stream is closed.
+
+    When ``sys.stdout`` / ``sys.stderr`` is temporarily swapped and closed (for example,
+    pytest ``capsys`` in an xdist worker), a long-lived ``StreamHandler`` would otherwise
+    keep writing to the closed buffer and emit full ``Handler.handleError()`` tracebacks
+    on every subsequent log record. Rebinding to the live standard stream only when the
+    bound stream is closed avoids both closed-stream errors and redirecting logs into an
+    unrelated capture while the previously bound stream is still open.
+    """
+
+    def __init__(self, stream_name: str = "stdout") -> None:
+        if stream_name not in ("stdout", "stderr"):
+            raise ValueError(f"Unsupported standard stream: {stream_name!r}")
+        self._stream_name = stream_name
+        logging.Handler.__init__(self)
+        self.stream = getattr(sys, stream_name, None)
+
+    @staticmethod
+    def _is_open_stream(stream) -> bool:
+        return stream is not None and getattr(stream, "closed", False) is not True
+
+    def _resolve_open_stream(self):
+        if self._is_open_stream(self.stream):
+            return self.stream
+        for candidate in (
+            getattr(sys, self._stream_name, None),
+            getattr(sys, f"__{self._stream_name}__", None),
+        ):
+            if self._is_open_stream(candidate):
+                self.stream = candidate
+                return candidate
+        self.stream = None
+        return None
+
+    def flush(self) -> None:
+        self.acquire()
+        try:
+            stream = self._resolve_open_stream()
+            if stream is not None and hasattr(stream, "flush"):
+                stream.flush()
+        finally:
+            self.release()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            stream = self._resolve_open_stream()
+            if stream is None:
+                return
+            msg = self.format(record)
+            stream.write(msg + self.terminator)
+            self.flush()
+        except RecursionError:
+            raise
+        except Exception:
+            self.handleError(record)
+
+
+def create_console_stream_handler(stream_name: str = "stdout") -> logging.StreamHandler:
+    """Create a console StreamHandler that recovers if its captured std stream is closed."""
+    return _SafeStdStreamHandler(stream_name)
+
+
 def _assert_safe_log_file_target(path: str | os.PathLike[str], allowed_root: Path) -> Path:
     """Validate that allowed_root is a real directory and target is a safe non-symlink path inside it."""
     root = Path(allowed_root)
@@ -603,7 +666,7 @@ class RobustLoggerConfig:
 
         # 1. Console handler.
         try:
-            console_handler = logging.StreamHandler(sys.stdout)
+            console_handler = create_console_stream_handler("stdout")
             console_handler.setLevel(console_level)
             console_handler.setFormatter(formatter)
             mark_project_handler(console_handler)
@@ -1030,6 +1093,8 @@ MAIN_SERVER_SUPPRESSED_ENDPOINTS = [
     "/api/agent/computer_use/availability",
     "/api/agent/mcp/availability",
     "/api/steam/update-playtime",
+    # Theme Studio loader polls the palette every 1.5 s from every window.
+    "/api/theme_studio/theme.json",
     # OAuth callbacks carry short-lived code/state in the query string.  The
     # route handles them, but the raw request target must never reach access logs.
     "/oauth/callback",

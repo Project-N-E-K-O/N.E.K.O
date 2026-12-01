@@ -2494,3 +2494,107 @@ def test_load_facts_caches_migrated_v1_facts_when_writeback_os_error(tmp_path, m
     loaded_second = fs.load_facts("小天")
     assert loaded_second == loaded_first
     assert write_attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_aforget_subject_handles_unhashable_and_falsey_ids(tmp_path):
+    """Unhashable list/dict IDs must not crash aforget_subject while 0/False/typed IDs still match."""
+    import json
+    from pathlib import Path
+    from memory import cold_store
+    from memory.scopes import MemorySubject
+
+    fs, resolver = _install_resolver(str(tmp_path))
+    target_subject = MemorySubject(kind="group_chat", subject_id="100", scope="group_chat:100")
+    other_subject = MemorySubject(kind="group_chat", subject_id="200", scope="group_chat:200")
+
+    def _scoped(fid, text, subj):
+        row = _fact("placeholder", text)
+        row["id"] = fid
+        row["hash"] = f"hash-{text}"
+        row["subject_kind"] = subj.kind
+        row["subject_id"] = subj.subject_id
+        row["scope"] = subj.scope
+        return row
+
+    # Seed active facts with unhashable list/dict IDs, falsey 0/False, and 1 vs "1".
+    await _seed_facts(
+        fs,
+        "小天",
+        [
+            _scoped(["bad-list"], "unhashable list fact", target_subject),
+            _scoped(0, "zero target fact", target_subject),
+            _scoped("1", "string one other fact", other_subject),
+        ],
+    )
+    # Seed archive facts with dict ID and False ID.
+    archive_path = fs._facts_archive_path("小天")
+    Path(archive_path).write_text(
+        json.dumps(
+            [
+                _scoped({"bad": "dict"}, "unhashable dict archive", target_subject),
+                _scoped(False, "false target archive", target_subject),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    # Seed cold store with integer 1 on target subject (must not collide with "1" on other_subject).
+    cold_row = _scoped(1, "int one target cold", target_subject)
+    await cold_store.aappend(fs._character_dir("小天"), [cold_row])
+
+    pending_rows = [
+        {"candidate_id": 0, "existing_id": "keep-other"},
+        {"candidate_id": False, "existing_id": "keep-other"},
+        {"candidate_id": 1, "existing_id": "keep-other"},
+        {"candidate_id": ["bad-list"], "existing_id": {"bad": "dict"}},
+        {"candidate_id": "1", "existing_id": "other-unrelated"},
+    ]
+    await resolver._asave_pending("小天", pending_rows)
+
+    result = await resolver.aforget_subject("小天", target_subject)
+    assert result == {"pending_dedup": 3}
+
+    remaining = await resolver.aload_pending("小天")
+    assert len(remaining) == 2
+    assert remaining[0]["candidate_id"] == ["bad-list"]
+    assert remaining[1]["candidate_id"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_aforget_subject_distinguishes_int_zero_from_bool_false_across_subjects(tmp_path):
+    """Deleting int ID 0 on target_subject must preserve bool ID False on another subject."""
+    from memory.scopes import MemorySubject
+
+    fs, resolver = _install_resolver(str(tmp_path))
+    target_subject = MemorySubject(kind="group_chat", subject_id="100", scope="group_chat:100")
+    other_subject = MemorySubject(kind="group_chat", subject_id="200", scope="group_chat:200")
+
+    def _scoped(fid, text, subj):
+        row = _fact("placeholder", text)
+        row["id"] = fid
+        row["hash"] = f"hash-{text}"
+        row["subject_kind"] = subj.kind
+        row["subject_id"] = subj.subject_id
+        row["scope"] = subj.scope
+        return row
+
+    await _seed_facts(
+        fs,
+        "小天",
+        [
+            _scoped(0, "zero target fact", target_subject),
+            _scoped(False, "false other fact", other_subject),
+        ],
+    )
+    pending_rows = [
+        {"candidate_id": 0, "existing_id": "keep-other"},
+        {"candidate_id": False, "existing_id": "keep-other"},
+    ]
+    await resolver._asave_pending("小天", pending_rows)
+
+    result = await resolver.aforget_subject("小天", target_subject)
+    assert result == {"pending_dedup": 1}
+
+    remaining = await resolver.aload_pending("小天")
+    assert len(remaining) == 1
+    assert remaining[0]["candidate_id"] is False

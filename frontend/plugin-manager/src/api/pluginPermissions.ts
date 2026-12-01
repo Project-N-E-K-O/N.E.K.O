@@ -1,3 +1,4 @@
+import { getLocale } from '@/i18n'
 import { del, get, put } from './index'
 
 /** Risk tiers, most dangerous first (plugin/sdk/shared/permissions/catalog.py). */
@@ -118,6 +119,12 @@ export interface PendingPermissions {
   to_confirm?: PendingPluginItems[]
   /** Plugins with earlier decisions that still have items to decide; older servers omit it. */
   upgraded?: PendingPluginItems[]
+  /**
+   * High-risk items the scan found for plugins that declare nothing: asked
+   * before a manual start only (still listed with the inferred items on the
+   * privacy page). Older servers omit it.
+   */
+  inferred_high?: PendingPluginItems[]
   first_use: Array<{
     plugin_id: string
     permission: string
@@ -137,6 +144,13 @@ export interface PrivacyUse {
   origin_kind: string | null
   /** Network target host, when the use reported one. */
   target: string | null
+  /**
+   * Uses this record stands for (a call's summary carries its total). Older
+   * servers leave it out: read as 1. A record written inside a call while the
+   * permission store could not be read may also be counted by that call's
+   * summary.
+   */
+  count?: number
 }
 
 export interface PrivacyOverview {
@@ -194,12 +208,16 @@ export interface PrivacyGroupDetail {
 
 const base = (id: string) => `/plugin-permissions/plugins/${encodeURIComponent(id)}`
 const quiet = { suppressErrorMessage: true }
+/** Panel data (the panel and the decide / clear replies) carries declared
+ * reasons: the server resolves a per-language reason for the current UI
+ * language. Read per request, so a language switch applies to the next load. */
+const localized = () => ({ ...quiet, params: { locale: getLocale() } })
 
 export function getPermissionCatalog() {
   return get<PermissionCatalog>('/plugin-permissions/catalog', quiet)
 }
 export function getPermissionPanel(id: string) {
-  return get<PermissionPanel>(`${base(id)}/panel`, quiet)
+  return get<PermissionPanel>(`${base(id)}/panel`, localized())
 }
 /** Only the history coverage and loss time are used: one item is enough. */
 export function getPermissionAuditHistory(id: string) {
@@ -223,9 +241,9 @@ export function decidePermission(
   return put<PermissionPanel>(
     `${base(id)}/permissions/${encodeURIComponent(permission)}`,
     { state, condition },
-    quiet,
+    localized(),
   )
 }
 export function clearPermission(id: string, permission: string) {
-  return del<PermissionPanel>(`${base(id)}/permissions/${encodeURIComponent(permission)}`, quiet)
+  return del<PermissionPanel>(`${base(id)}/permissions/${encodeURIComponent(permission)}`, localized())
 }

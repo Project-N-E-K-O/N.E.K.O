@@ -850,6 +850,57 @@ async def proxy_commission_answer(commission_id: str, payload: dict = Body(...))
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
 
 
+async def _proxy_console_commission_post(
+    commission_id: str, action: str, payload: dict, *, timeout_seconds: float
+) -> JSONResponse:
+    from urllib.parse import quote
+
+    from config import AUTOSTART_CSRF_TOKEN
+    from utils.internal_http_client import InternalServiceSigningError
+
+    try:
+        client = _get_http_client()
+        r = await client.post(
+            f"{TOOL_SERVER_BASE}/console/commissions/{quote(commission_id, safe='')}/{action}",
+            json=payload,
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(timeout_seconds, connect=1.0),
+        )
+        try:
+            content = r.json()
+        except ValueError:
+            unknown = not 400 <= r.status_code < 500
+            return JSONResponse(
+                {"success": False, "error": f"tool_server responded {r.status_code}"},
+                status_code=504 if unknown else 502,
+            )
+        return JSONResponse(content, status_code=r.status_code)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.WriteError,
+        httpx.WriteTimeout,
+        httpx.LocalProtocolError,
+        InternalServiceSigningError,
+    ) as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
+
+
+@router.post('/commissions/{commission_id}/redirect')
+async def proxy_commission_redirect(commission_id: str, payload: dict = Body(...)):
+    """Soft-interrupt a working task agent and redirect it in the same hot session."""
+    return await _proxy_console_commission_post(commission_id, "redirect", payload, timeout_seconds=10.0)
+
+
+@router.post('/commissions/{commission_id}/ask_ephemeral')
+async def proxy_commission_ask_ephemeral(commission_id: str, payload: dict = Body(...)):
+    """Ask a zero-tool, non-persisted one-shot side question on an active commission."""
+    return await _proxy_console_commission_post(commission_id, "ask_ephemeral", payload, timeout_seconds=65.0)
+
+
 @router.get('/builtin/activity')
 async def proxy_builtin_activity():
     """Which commission is using the keyboard and mouse or the browser right now; for the banner."""
@@ -915,6 +966,44 @@ async def proxy_set_browser_settings(payload: dict = Body(...)):
         return r.json()
     except Exception as e:
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+
+
+@router.post('/builtin/browser/close')
+async def proxy_close_browser():
+    """Close the task agent's visible browser window (or detach when attached to the user's browser)."""
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    try:
+        client = _get_http_client()
+        r = await client.post(f"{TOOL_SERVER_BASE}/builtin/browser/close", timeout=10.0)
+        if not r.is_success:
+            return JSONResponse({"success": False, "error": f"tool_server responded {r.status_code}"}, status_code=r.status_code)
+        return r.json()
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+
+
+@router.post('/system_resume')
+async def proxy_system_resume(payload: dict = Body(default={})):
+    """Forward OS sleep/resume signal to the agent server and reset stale external HTTP pools."""
+    from utils.http.external_client import areset_external_http_client
+
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    agent_info: dict = {}
+    try:
+        client = _get_http_client()
+        r = await client.post(f"{TOOL_SERVER_BASE}/nekopower/system_resume", json=payload or {}, timeout=3.0)
+        if r.is_success:
+            agent_info = r.json()
+        else:
+            agent_info = {"success": False, "status_code": r.status_code}
+    except Exception as e:
+        agent_info = {"success": False, "error": f"proxy error: {type(e).__name__}"}
+    await areset_external_http_client()
+    return {"success": True, "agent": agent_info}
 
 
 @router.post('/admin/control')

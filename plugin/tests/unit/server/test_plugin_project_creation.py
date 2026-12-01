@@ -498,6 +498,10 @@ async def test_created_project_is_listed_from_its_live_manifest(app, tmp_path):
                 "loaded": True,
                 "running": False,
                 "problem": None,
+                "familiar_project": None,
+                "familiar_workdir": None,
+                "binding": None,
+                "in_development": False,
             }
         ]
         manifest = Path(created["project_dir"]) / "plugin.toml"
@@ -919,7 +923,7 @@ def test_every_lower_layer_error_code_is_part_of_the_api_contract():
 async def test_busy_operation_lock_is_reported_with_a_stable_code(app, tmp_path, monkeypatch):
     from plugin.server.application.plugins.operation_lock import PluginOperationBusy
 
-    async def busy(*args):
+    async def busy(*args, **kwargs):
         raise PluginOperationBusy("held")
 
     monkeypatch.setattr(service, "_register_locked", busy)

@@ -10,6 +10,7 @@ import pytest
 from services.model_workshop import market
 from services.model_workshop.paths import WorkshopError
 from tests.fake_clock import patch_module_clock
+from utils.file_utils import atomic_write_bytes, atomic_write_json
 
 OPERATION = "1" * 32
 
@@ -32,7 +33,10 @@ def test_switching_away_and_back_permanently_expires_application(config):
     path = config.get_runtime_config_path("characters.json")
     original = path.read_bytes()
     data = json.loads(original); data["当前猫娘"] = "B"
-    path.write_text(json.dumps(data)); path.write_bytes(original)
+    # Match ConfigManager.save_characters(): atomic replacement updates file identity
+    # even when A -> B -> A finishes inside one coarse Windows mtime tick.
+    atomic_write_json(path, data)
+    atomic_write_bytes(path, original)
     with pytest.raises(WorkshopError, match="target_changed"):
         row.check(config)
 

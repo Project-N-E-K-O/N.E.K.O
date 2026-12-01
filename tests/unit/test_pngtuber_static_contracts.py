@@ -1805,7 +1805,9 @@ def test_layered_pngtuber_alt_one_cycles_states_without_imported_hotkeys():
     assert "event.key === '1' || event.code === 'Digit1' || event.keyCode === 49" in cycle_hotkey_block
     assert "this.getLayeredStateCount() <= 1" in cycle_block
     assert "const stateCount = this.getLayeredStateCount();" in cycle_block
-    assert "this.setLayeredStateIndex((this.layeredStateIndex + 1) % stateCount" in cycle_block
+    assert "next = (next + 1) % stateCount" in cycle_block
+    assert "group !== 'visit-leave' && group !== 'visit-return'" in cycle_block
+    assert "this.setLayeredStateIndex(next" in cycle_block
     assert "source: 'alt-one-cycle-hotkey'" in cycle_block
 
 
@@ -1914,7 +1916,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
         source.index("        attachLayeredHotkeys()")
     ]
     restart_block = source[
-        source.index("restartLayeredAnimationLoop()"):
+        source.index("        restartLayeredAnimationLoop(options = {})"):
         source.index("        motionValue(")
     ]
     animation_loop_block = source[
@@ -1941,7 +1943,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
     assert "this.layeredBreathingFrame = null;" in constructor_block
     assert "this.layeredBreathingStart = 0;" in constructor_block
     assert "this.stopLayeredBreathingLoop();" in timers_block
-    assert "this.startLayeredAnimationLoop();" in restart_block
+    assert "this.startLayeredAnimationLoop(options);" in restart_block
     assert "this.startLayeredBreathingLoop();" in animation_loop_block
     assert "features.layered_breathing === false" in breathing_enabled_block
     assert "return this.isLayeredActive();" in breathing_enabled_block

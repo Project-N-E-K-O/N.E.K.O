@@ -101,11 +101,18 @@
       <el-form label-position="top">
         <el-form-item :label="t('knowledge.publishTitle')"><el-input v-model="publicationTitle" :disabled="publicationStarted" maxlength="120" /></el-form-item>
         <el-form-item :label="t('knowledge.publishDescription')"><el-input v-model="publicationDescription" :disabled="publicationStarted" type="textarea" maxlength="2000" :rows="4" /></el-form-item>
-        <el-checkbox v-model="publicationConfirmed" data-testid="knowledge-publish-confirm">{{ t('knowledge.publishConfirmation') }}</el-checkbox>
+        <el-checkbox v-if="publicationMarketReady" v-model="publicationConfirmed" data-testid="knowledge-publish-confirm">{{ t('knowledge.publishConfirmation') }}</el-checkbox>
       </el-form>
+      <p v-if="!publicationMarketReady" role="status">
+        {{ t(authCheck === 'loading' ? 'common.loading' : authCheck === 'unpaired' ? 'market.pairRequired' : authCheck === 'failed' ? 'market.loginFailed'
+          : marketAuthStateMessageKey || (marketAuthBusy ? 'market.loginStarted' : 'knowledge.reasons.market_auth_required')) }}
+      </p>
       <template #footer>
         <el-button :disabled="publishing" @click="publicationOpen = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :disabled="!publicationConfirmed || !publicationTitle.trim()" :loading="publishing" @click="publish">{{ t('knowledge.publishMarket') }}</el-button>
+        <el-button v-if="publicationMarketReady" type="primary" :disabled="!publicationConfirmed || !publicationTitle.trim()" :loading="publishing" @click="publish">{{ t('knowledge.publishMarket') }}</el-button>
+        <el-button v-else-if="authCheck === 'ready' && (!marketAuthStateMessageKey || marketAuth.market_state === 'token_rejected')"
+          type="primary" :loading="marketAuthBusy" @click="startMarketLogin()">{{ t('knowledge.loginToMarket') }}</el-button>
+        <el-button v-else type="primary" :loading="authCheck === 'loading' || marketAuthBusy" @click="checkPublicationAuth">{{ t('common.refresh') }}</el-button>
       </template>
     </el-dialog>
   </el-drawer>
@@ -119,6 +126,7 @@ import { useI18n } from 'vue-i18n'
 import dayjs from 'dayjs'
 import { createKnowledgePublicationId, knowledgeApi, knowledgeFailureReason, type KnowledgeDocument, type KnowledgeDocumentVersion, type KnowledgeImportResponse, type KnowledgePack, type KnowledgePackJob } from '@/api/knowledge'
 import KnowledgeSourceImport from './KnowledgeSourceImport.vue'
+import { useMarketAuth } from '@/composables/useMarketAuth'
 
 const props = defineProps<{ modelValue: boolean; pack: KnowledgePack | null; jobs: KnowledgePackJob[] }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; updated: [response?: KnowledgeImportResponse] }>()
@@ -162,6 +170,10 @@ const publicationDescription = ref('')
 const publicationConfirmed = ref(false)
 const publicationStarted = ref(false)
 const publishing = ref(false)
+const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey,
+  loadMarketAuthStatus, startMarketLogin, onExternalAccountChange } = useMarketAuth()
+const publicationMarketReady = computed(() => authCheck.value === 'ready' && marketAuth.value.authenticated && !marketAuthStateMessageKey.value)
+let marketAccountGeneration = 0
 let publicationId = ''
 // Keep uncertain requests per immutable artifact, even after opening another form.
 const publicationRequests = new Map<string, { id: string; title: string; description: string }>()
@@ -182,6 +194,14 @@ watch([() => props.modelValue, () => props.pack?.pack_id], () => {
   if (props.modelValue && props.pack) void loadDocuments()
 }, { immediate: true })
 watch(requiresAcknowledgment, () => { acknowledged.value = false })
+watch(publicationOpen, (open, _, onCleanup) => {
+  if (!open) return
+  onCleanup(onExternalAccountChange(() => {
+    marketAccountGeneration += 1
+    publicationConfirmed.value = false
+    void loadMarketAuthStatus()
+  }))
+})
 watch(() => props.jobs.map(job => `${job.job_id}:${job.state}`).join('|'), () => {
   if (props.modelValue && props.pack) void loadDocuments()
 })
@@ -333,6 +353,10 @@ async function deleteExport(job: KnowledgePackJob) {
   finally { deleting.value = '' }
 }
 
+function checkPublicationAuth() {
+  if (authCheck.value !== 'loading') void loadMarketAuthStatus()
+}
+
 function preparePublication(job: KnowledgePackJob) {
   if (!job.result || deleting.value === job.job_id) return
   const frozen = publicationRequests.get(job.result.artifact_id)
@@ -344,11 +368,13 @@ function preparePublication(job: KnowledgePackJob) {
   publicationStarted.value = Boolean(frozen)
   publicationConfirmed.value = false
   publicationOpen.value = true
+  void checkPublicationAuth()
 }
 
 async function publish() {
   const job = publicationJob.value
-  if (!job?.result || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
+  if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !publicationTitle.value.trim()) return
+  const accountGeneration = marketAccountGeneration
   publishing.value = true
   publicationStarted.value = true
   const frozen = publicationRequests.get(job.result.artifact_id) ?? {
@@ -364,7 +390,14 @@ async function publish() {
     })
     ElMessage.success(t('knowledge.publishSucceeded'))
     publicationOpen.value = false
-  } catch (error) { failure(error) }
+  } catch (error) {
+    if (knowledgeFailureReason(error) === 'market_auth_required') {
+      // An account change already triggered a status check for the new session.
+      if (accountGeneration !== marketAccountGeneration) return
+      marketAuth.value = { authenticated: false }
+      publicationConfirmed.value = false
+    } else failure(error)
+  }
   finally { publishing.value = false }
 }
 </script>

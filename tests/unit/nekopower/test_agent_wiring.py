@@ -81,6 +81,7 @@ class Wiring:
         monkeypatch.setattr(nekopower_mount, "_updates_worker", None)
         nekopower_mount.hud.clear()
         nekopower_mount._asked.clear()
+        nekopower_mount._familiar_unread.clear()
         api_runtime._turn_checks_seen.clear()
         mount.reset_for_tests()
         mount.configure(
@@ -2831,6 +2832,16 @@ async def test_the_browser_settings_start_as_the_defaults_with_the_browsers_foun
         "settings": {"mode": "own_profile", "executable": None, "headless": False},
         "modes": browser_settings.modes,
         "browsers": browser_settings.browsers,
+        "status": {
+            "open": False,
+            "connected": False,
+            "owned": False,
+            "attached": False,
+            "mode": None,
+            "pages": 0,
+            "pending_close": False,
+        },
+        "fallback_available": False,
     }
     # Reading writes nothing and closes nothing.
     assert not browser_settings.file.exists()
@@ -2847,6 +2858,16 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
         "settings": {"mode": "attach", "executable": None, "headless": False},
         "modes": browser_settings.modes,
         "browsers": browser_settings.browsers,
+        "status": {
+            "open": False,
+            "connected": False,
+            "owned": False,
+            "attached": False,
+            "mode": None,
+            "pages": 0,
+            "pending_close": False,
+        },
+        "fallback_available": False,
     }
     assert json.loads(browser_settings.file.read_text(encoding="utf-8")) == {
         "version": 1,
@@ -3113,3 +3134,153 @@ async def test_the_console_reads_the_switches_without_using_up_the_notification_
     assert hidden["switches"]["task_hud_visible"] is False
     # ``/agent/state`` hands the notification out once; this does not take it from the main page.
     assert wiring.shared.Modules.notification == "AGENT_BU_UNAVAILABLE"
+
+
+# -- who works on a task, and its level (design section 17.24) ------------------
+
+
+async def test_the_card_of_a_task_says_which_familiar_works_on_it_and_what_level_it_has(wiring):
+    from nekopower.host import mount
+
+    host = mount.get_host()
+    errand = await host.ledger.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout", title="links")
+    seen: list[tuple[Any, Any]] = []
+    for title in ("one", "two", "three"):
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await host.ledger.transition(row.id, "working")
+        await wait_until(lambda: any(task["status"] == "running" for task in wiring.updates(row.id)), what="the start")
+        running = [task for task in wiring.updates(row.id) if task["status"] == "running"][-1]
+        await host.ledger.transition(row.id, "done")
+        await wait_until(lambda: any(task["status"] == "completed" for task in wiring.updates(row.id)), what="the end")
+        done = wiring.updates(row.id)[-1]
+        seen.append((running["familiar"], done["familiar"]))
+        # What a page is given when it asks for the tasks says the same.
+        assert wiring.mount_module.hud.get(row.id)["familiar"] == done["familiar"]
+
+    def card(level: int, leveled: bool) -> dict[str, Any]:
+        return {
+            "session_id": errand.id, "preset": "scout", "title": "links", "level": level, "leveled": leveled,
+            "reached": level if leveled else None,
+        }
+
+    assert seen == [
+        (card(1, False), card(2, True)),
+        (card(2, False), card(2, False)),
+        (card(2, False), card(3, True)),
+    ]
+
+    # One no familiar works on is said so, and a plugin's task says nothing of one.
+    alone, _ = await host.ledger.create(lanlan_name="Lan", title="alone", dispatch_text="alone", source="dispatch", route="task_agent")
+    await host.ledger.transition(alone.id, "working")
+    await wait_until(lambda: any(task["status"] == "running" for task in wiring.updates(alone.id)), what="the start")
+    assert wiring.updates(alone.id)[-1]["familiar"] is None
+    undecided, _ = await host.ledger.create(lanlan_name="Lan", title="undecided", dispatch_text="undecided", source="dispatch")
+    await wait_until(lambda: bool(wiring.updates(undecided.id)), what="the task")
+    assert wiring.updates(undecided.id)[-1]["type"] == "task" and "familiar" not in wiring.updates(undecided.id)[-1]
+
+
+def test_who_works_on_a_task_is_kept_with_it_until_it_is_read_anew():
+    from app.agent_server.nekopower_mount import HudTasks
+
+    view = HudTasks()
+    view.update(_commission())
+    view._tasks["c1"]["familiar"] = {"session_id": "s", "preset": "scout", "title": "", "level": 4, "leveled": False}
+    after = view.update(_commission(status="done", ended_at=1_700_000_050.0))
+    assert after["familiar"]["level"] == 4
+    # A plugin's task has none to keep.
+    view.update(_commission(id="c2", route="plugin", plugin_id="weather", entry_id="today"))
+    assert "familiar" not in view.get("c2")
+
+
+async def test_a_task_an_earlier_process_left_is_shown_with_who_works_on_it(wiring, tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    errand = await earlier.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout", title="links")
+    rows = []
+    for title, status in (("found the links", "done"), ("stuck on one", "blocked")):
+        row, _ = await earlier.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await earlier.transition(row.id, "working")
+        await earlier.transition(row.id, status)
+        rows.append(row)
+    await earlier.close()
+
+    await wiring.mount_module.ready_host()
+
+    # Before anything of it changes: a page that asks for the tasks is told who works on it.
+    assert wiring.mount_module.hud.get(rows[1].id)["familiar"] == {
+        "session_id": errand.id, "preset": "scout", "title": "links", "level": 2, "leveled": False, "reached": None,
+    }
+    assert wiring.mount_module.hud.get(rows[0].id) is None
+
+
+async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_all_the_same(wiring, tmp_path, monkeypatch):
+    from nekopower.host import mount
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    errand = await earlier.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout")
+    rows = []
+    for title in ("stuck on one", "stuck on another"):
+        row, _ = await earlier.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await earlier.transition(row.id, "working")
+        await earlier.transition(row.id, "blocked")
+        rows.append(row)
+    await earlier.close()
+    host = mount.get_host()
+    read = host.familiar_of
+    failing = [rows[0].id]
+
+    async def breaks(commission_id: str) -> Any:
+        if commission_id in failing:
+            raise RuntimeError("the ledger is busy")
+        return await read(commission_id)
+
+    monkeypatch.setattr(host, "familiar_of", breaks)
+    await wiring.mount_module.ready_host()
+
+    # Both tasks are in view and the host is in use; the one that could not be read says nobody.
+    assert wiring.mount_module._filled_from is host
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
+    assert wiring.mount_module.hud.get(rows[1].id)["familiar"]["preset"] == "scout"
+    # A page that asks for the tasks while it still fails changes nothing, and builds nothing anew.
+    await wiring.mount_module.restore_hud()
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
+    assert wiring.mount_module._familiar_unread == {rows[0].id}
+    # Once it can be read, the next page that asks is told, with nothing of the task changing.
+    failing.clear()
+    await wiring.mount_module.restore_hud()
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+    assert wiring.mount_module._familiar_unread == set() and wiring.updates(rows[0].id) == []
+    # A reading that fails as the task changes is tried again the same way; meanwhile the card
+    # goes on naming the familiar that was read to work on it, and is not told there is none.
+    failing.append(rows[0].id)
+    await host.ledger.transition(rows[0].id, "queued")
+    await wait_until(lambda: bool(wiring.updates(rows[0].id)), what="the change")
+    assert wiring.mount_module._familiar_unread == {rows[0].id}
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+    # A task queued before a later reading came in carries who was read then: when its own
+    # reading fails, what the view holds now stands, and not what the task carried.
+    sent = len(wiring.updates(rows[0].id))
+    stale = wiring.mount_module.hud.get(rows[0].id)
+    stale["familiar"] = {**stale["familiar"], "title": "an earlier reading"}
+    wiring.mount_module._queue_update(stale)
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the queued task")
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["title"] == ""
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["title"] == ""
+    # It is read anew with the next change of the task: a change that comes after this, and a
+    # reading that goes through.
+    failing.clear()
+    sent = len(wiring.updates(rows[0].id))
+    await host.ledger.transition(rows[0].id, "working")
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the reading")
+    assert wiring.mount_module._familiar_unread == set()
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"

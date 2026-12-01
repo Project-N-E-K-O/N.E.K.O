@@ -127,7 +127,9 @@ MODELS: tuple[str, ...] = ("agent", "inherit", "advanced")
 # say what it saw (an inspector in a team, a scout that watches something
 # and wakes itself to look again). A copy is without them for another
 # reason: it answers once and is done with.
-READ_ONLY_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh", "capability_call", "note_lesson", "subagent")
+READ_ONLY_WITHHELD: tuple[str, ...] = (
+    "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent",
+)
 _WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit")
 _MEMORY_NONE_WITHHELD: tuple[str, ...] = ("note_lesson",)
 # A session reports through it: one without it could not end a commission.
@@ -141,7 +143,7 @@ NOT_FOR_CHILDREN: frozenset[str] = frozenset({"boss", "general"})
 # a file and what runs a command. It keeps what reads and searches (it has
 # to understand the work to hand it out), what reaches other sessions, and
 # what starts task agents and hands a commission over.
-LEADER_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh")
+LEADER_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh", "monitor")
 
 _FIELDS: frozenset[str] = frozenset(
     {
@@ -229,7 +231,7 @@ class Template:
         one. (The built-in inspector keeps the shell to run checks, and
         so counts.)
         """
-        return not {"write", "edit", "bash", "pwsh"} <= self.withheld()
+        return not {"write", "edit", "bash", "pwsh", "monitor"} <= self.withheld()
 
     def under(self, starter: Template) -> Template:
         """Return this preset as a task agent has it that a session of ``starter`` started.
@@ -383,10 +385,16 @@ def builtin_templates() -> dict[str, Template]:
 
 
 def known_tools() -> frozenset[str]:
-    """Return the names of the tools a template may withhold: every tool a session can be offered."""
-    from nekopower.runtime.tools import tool_schemas
+    """Return the names of the tools a template may withhold: every tool a session can be offered.
 
-    return frozenset(tool_schemas()) | frozenset(_GATEWAY_TOOLS)
+    Those reached through ``more_tools`` as well, by their own names, and
+    a whole group of them by the group's.
+    """
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+    from nekopower.runtime.tools import tool_schemas
+    from nekopower.runtime.tools.host_tools import on_demand_tools
+
+    return frozenset(tool_schemas()) | frozenset(on_demand_tools()) | frozenset(ON_DEMAND_GROUPS) | frozenset(_GATEWAY_TOOLS)
 
 
 def _one_line(value: Any) -> str:

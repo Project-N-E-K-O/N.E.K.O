@@ -302,8 +302,17 @@ def _anthropic_usage_to_dict(usage: Any) -> dict[str, Any]:
         }
     out = {str(k): v for k, v in data.items() if v is not None}
     creation = out.get("cache_creation")
-    if creation is not None and not isinstance(creation, dict) and hasattr(creation, "model_dump"):
-        out["cache_creation"] = creation.model_dump()
+    if creation is not None and not isinstance(creation, dict):
+        if hasattr(creation, "model_dump"):
+            out["cache_creation"] = creation.model_dump()
+        else:
+            sub = {
+                key: getattr(creation, key)
+                for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+                if getattr(creation, key, None) is not None
+            }
+            if sub:
+                out["cache_creation"] = sub
     return out
 
 def _merge_anthropic_usage(target: dict[str, Any], usage: Any) -> None:
@@ -1318,6 +1327,10 @@ class ChatAnthropic:
         downgrade_mode: str | None = None
         try:
             for _attempt in range(3):
+                # Map Anthropic content-block indices (which span thinking/text/tool_use)
+                # to contiguous 0-based tool_call_deltas indices while keeping replay_* on
+                # raw content-block indices.
+                tool_block_indices: dict[int, int] = {}
                 stream = self._aclient.messages.stream(**payload)
                 try:
                     async with stream as response_stream:
@@ -1335,7 +1348,8 @@ class ChatAnthropic:
                                     else:
                                         replay_blocks[int(getattr(event, "index", 0) or 0)] = replay_block
                                 if block and getattr(block, "type", "") == "tool_use":
-                                    index = int(getattr(event, "index", 0) or 0)
+                                    block_index = int(getattr(event, "index", 0) or 0)
+                                    tool_index = tool_block_indices.setdefault(block_index, len(tool_block_indices))
                                     raw_input = getattr(block, "input", None)
                                     arguments = ""
                                     if raw_input:
@@ -1344,7 +1358,7 @@ class ChatAnthropic:
                                     yield LLMStreamChunk(
                                         content="",
                                         tool_call_deltas=[{
-                                            "index": index,
+                                            "index": tool_index,
                                             "id": getattr(block, "id", "") or "",
                                             "type": "function",
                                             "function": {
@@ -1380,14 +1394,15 @@ class ChatAnthropic:
                                         yield LLMStreamChunk(content=text)
                                 elif delta and delta_type == "input_json_delta":
                                     partial_json = getattr(delta, "partial_json", "") or ""
-                                    index = int(getattr(event, "index", 0) or 0)
-                                    replay_json[index] = replay_json.get(index, "") + partial_json
+                                    block_index = int(getattr(event, "index", 0) or 0)
+                                    replay_json[block_index] = replay_json.get(block_index, "") + partial_json
                                     if partial_json:
+                                        tool_index = tool_block_indices.setdefault(block_index, len(tool_block_indices))
                                         yielded_any = True
                                         yield LLMStreamChunk(
                                             content="",
                                             tool_call_deltas=[{
-                                                "index": int(getattr(event, "index", 0) or 0),
+                                                "index": tool_index,
                                                 "id": "",
                                                 "type": "function",
                                                 "function": {"name": "", "arguments": partial_json},

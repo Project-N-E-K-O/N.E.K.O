@@ -21,6 +21,14 @@ budgets bound text that reaches a model; they are applied with
 
 import os
 
+from config.native_runtime import (
+    INTERNAL_SENSITIVE_ENV_NAMES,
+    INTERNAL_SENSITIVE_ENV_PREFIXES,
+    INTERNAL_SENSITIVE_ENV_TOKENS,
+    PROTECTED_USER_ENV_NAMES,
+    PROTECTED_USER_ENV_PREFIXES,
+)
+
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
@@ -860,8 +868,10 @@ TASK_AGENT_FORK_SECONDS = 60.0
 the most, and the time is mostly a runtime process coming up."""
 
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
-    "write", "edit", "bash", "pwsh", "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session", "more_tools",
+    "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
+    "subagent", "capability_call", "note_lesson",
+    "message_session", "schedule_wake", "ask_session", "staff",
+    "task_create", "task_update",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at
@@ -930,6 +940,13 @@ for it (owner decision D19): every request of the copy would send all of it at
 full price, where waiting sends it from the cache of the commission at work
 before it."""
 
+TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS = 20_000
+"""Maximum parent context size (in tokens) allowed for ``subagent(fork=True)``
+when the parent's prompt cache is already cold (older than
+``TASK_AGENT_FORK_CONTINUE_HOT_SECONDS``). Small cold contexts can still be
+forked cheaply; larger cold prefixes are rejected so the caller starts a fresh
+subagent instead of paying full cold re-prefill."""
+
 TASK_AGENT_FORK_HAND_BACK_TOOLS = ("write", "edit", "bash", "pwsh", "subagent", "capability_call")
 """The tools whose call in a copy hands the commission back to the session
 itself: it needs a file written, a command run, a capability called, or a
@@ -995,6 +1012,99 @@ TASK_AGENT_IDLE_COMPACT_SECONDS = 300.0
 """How long one such summing up may take, the session being opened for it
 included; cut short after that, and when a commission is to be worked on in
 the session."""
+
+TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE = True
+"""When True (default), automatic idle pre-compaction only runs for models
+where prompt caching has been observed (``cache_read > 0`` or
+``cache_write > 0``), unless the user explicitly configured
+``idle_compact_after`` for that model. Non-caching endpoints skip idle
+pre-compaction to avoid paying full-price input on sessions that may never
+resume."""
+
+MODEL_CACHE_TTL_MIN_SECONDS = 180.0
+"""Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
+
+MODEL_CACHE_TTL_MAX_SECONDS = 24 * 3600.0
+"""Wide safety ceiling for learned prompt-cache TTL estimates (24 hours).
+The 24-minute cold-start default is not an upper bound: observed warm cache
+hits past 24 minutes extend ``ttl_low`` freely up to this ceiling."""
+
+MODEL_CACHE_TTL_REMEMBERED_SECONDS = 14 * 24 * 3600.0
+"""Sliding expiration window for learned prompt-cache TTL bounds so provider
+policy changes are re-discovered automatically."""
+
+MODEL_CACHE_TTL_PRECOMPACT_RATIO = 0.85
+"""Fraction of an estimated or prior prompt-cache TTL at which warm idle
+sidecar pre-compaction is scheduled so the summary call reads warm cache."""
+
+MODEL_CACHE_TTL_ANTHROPIC_5M_SECONDS = 300.0
+MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS = 3600.0
+"""Known native Anthropic ephemeral cache TTL priors (5m default, 1h when
+``ephemeral_1h_input_tokens`` writes have been observed)."""
+
+TASK_AGENT_PRECOMPUTE_COMPACT_RATIO = 0.80
+"""During an active run, once measured context reaches this fraction of the
+compaction threshold, a background sidecar summary (``precompact.json``) is
+precomputed without mutating ``transcript.jsonl`` so crossing the threshold
+applies in <0.2s."""
+
+COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS = 8
+COMPACTION_DISCOVERED_TOOLS_MAX_TOKENS = 3_000
+"""Caps on previously discovered MCP/plugin capabilities and lazy tool groups
+re-injected after compaction so models do not forget active tools or waste a
+round on ``TOOL_GROUP_NOT_LOADED``."""
+
+PLAN_FILE_MAX_TOKENS = 4_000
+"""Maximum token budget for re-injecting `<session_dir>/plan.md` across
+compactions and plan approval."""
+
+PLAN_REMINDER_INTERVAL_TURNS = 5
+"""How often (in turns) the brief vs full plan-mode reminder rotates while
+plan mode is active."""
+
+MONITOR_MAX_PER_SESSION = 3
+"""Maximum concurrent streaming ``monitor`` processes allowed in one session."""
+
+MONITOR_BATCH_WINDOW_SECONDS = 0.2
+MONITOR_LINE_MAX_CHARS = 500
+MONITOR_BATCH_MAX_CHARS = 3_000
+MONITOR_TOKEN_BUCKET_BURST = 10
+MONITOR_TOKEN_BUCKET_REFILL_SECONDS = 2.0
+MONITOR_CONGESTION_STOP_SECONDS = 30.0
+MONITOR_DEFAULT_TIMEOUT_MS = 300_000
+MONITOR_MAX_TIMEOUT_MS = 3_600_000
+"""Rate-limiting, batching, and congestion auto-stop guardrails for the
+streaming ``monitor`` tool."""
+
+GOAL_EVALUATOR_MODEL_SLOT = "memory"
+GOAL_EVALUATOR_INPUT_MAX_TOKENS = 6_000
+GOAL_EVALUATOR_OUTPUT_MAX_TOKENS = 256
+GOAL_EVALUATOR_TIMEOUT_SECONDS = 20.0
+GOAL_EVALUATOR_MAX_REJECTIONS = 3
+"""Hard input/output/timeout/rejection bounds for the independent zero-tool
+Goal Stop LLM evaluator (uses the ``memory`` tier, fail-open on timeout or
+unavailability)."""
+
+GOAL_NO_PROGRESS_ROUNDS = 3
+"""Consecutive goal continuation rounds without tool progress before the
+runtime automatically marks the goal blocked."""
+
+GOAL_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (60.0, 300.0, 900.0)
+"""Backoff intervals (with 0-20% jitter) for retrying transient API failures
+on an armed goal before disarming."""
+
+ASK_USER_UNLOAD_AFTER_SECONDS = 600.0
+"""How long a ``waiting_user`` commission with no active waking jobs or
+monitors may sit idle before its runtime session is unloaded to free slots
+and memory; answering later cold-resumes via ``_answer_closed``."""
+
+ASK_OPTION_PREVIEW_MAX_TOKENS = 400
+"""Per-option token cap for optional ``preview`` blocks in
+``ask_user_question``."""
+
+SUBAGENT_GRACEFUL_WIND_UP_REQUESTS = 2
+"""Model turns granted to a subagent when ``interrupt_agent`` is called with
+``graceful=true`` before falling back to hard cancellation."""
 
 # -- how long a session of one commission lives --------------------------------
 
@@ -1133,6 +1243,17 @@ waits for that word. After it, the sender is told it waited in vain."""
 SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
+
+RELATED_SESSIONS_SHOWN = 2
+"""How many sessions a task agent is told of, at the most, with a commission
+that was taken as new work while other sessions did work that shares words
+with it (``TaskAgentManager._related_said``): the best matches the
+orchestrator found and did not attach it to. Each is one line: its name, its
+id, and the title of the commission it finished last."""
+
+RELATED_SESSIONS_MAX_TOKENS = 120
+"""Cap on those lines together (the note in front of them not counted); a
+name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS``."""
 
 AGENT_PAST_JOBS = 3
 """How many of the commissions a task agent finished last it is told of where it
@@ -1379,6 +1500,73 @@ moment to be handed over, before it is cut off."""
 WAKE_FAILED_RETRY_MAX_SECONDS = 3600.0
 """The longest pause between two tries to hand over something that failed
 for a reason of the host's own (it doubles from ``OUTBOX_RETRY_BASE_SECONDS``)."""
+
+WAKE_SLEEP_DETECT_SECONDS = 30.0
+"""Wall-clock vs monotonic-clock jump above which ``SessionWakes`` assumes the
+machine just resumed from sleep."""
+
+WAKE_SLEEP_RESUME_BUFFER_SECONDS = 60.0
+"""Grace period after OS sleep resume before due session wakes fire, giving
+network interfaces and proxies time to settle."""
+
+WAKE_CATCHUP_WINDOW_SECONDS = 7 * 24 * 3600.0
+"""Lookback horizon for missed self-scheduled timer wakes; older overdue timer
+wakes are voided instead of firing stale patrols."""
+
+JOB_INTERACTIVE_STALL_SECONDS = 45.0
+"""Silence threshold after which a running background command ending with an
+interactive prompt pattern emits a stall warning."""
+
+JOB_EMPTY_POLL_REMIND_THRESHOLD = 3
+"""Consecutive empty ``job_output`` polls on an active job before appending an
+anti-spin reminder."""
+
+# ---------------------------------------------------------------------------
+# Subprocess hardening (``nekopower/runtime/tools/procs.py``)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_ENV_SCRUB_EXACT_NAMES: frozenset[str] = INTERNAL_SENSITIVE_ENV_NAMES
+"""Exact environment variable names scrubbed before launching task-agent
+subprocesses (``pwsh``, ``bash``, ``monitor``, and ``dsh``). Covers internal
+N.E.K.O. control tokens, access keys, dev secrets, and host control tokens such
+as ``ANTIGRAVITY_CSRF_TOKEN``."""
+
+TASK_AGENT_ENV_SCRUB_PREFIXES: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_PREFIXES
+"""Internal namespace prefixes (case-insensitive) whose variables are scrubbed
+when their remaining name contains a sensitive segment from
+``TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS``. Ordinary user developer variables
+outside these prefixes (such as ``OPENAI_API_KEY``) are preserved by default."""
+
+TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_TOKENS
+"""Underscore-delimited segments (and unambiguous compound suffixes) that mark
+an internal variable matching ``TASK_AGENT_ENV_SCRUB_PREFIXES`` as sensitive."""
+
+TASK_AGENT_ENV_PROTECTED_NAMES: frozenset[str] = PROTECTED_USER_ENV_NAMES
+"""User runtime and toolchain variables that are never stripped from task-agent
+subprocesses (paths, home/profile dirs, temp dirs, proxies, ``VIRTUAL_ENV``),
+even if listed in custom or extra scrub rules."""
+
+TASK_AGENT_ENV_PROTECTED_PREFIXES: tuple[str, ...] = PROTECTED_USER_ENV_PREFIXES
+"""User toolchain variable prefixes (such as ``CONDA_``) that are never
+stripped from task-agent subprocesses."""
+
+TASK_AGENT_ENV_SCRUB_EXTRA_NAMES: frozenset[str] = frozenset(
+    name.strip().upper()
+    for name in os.getenv("NEKO_TASK_AGENT_ENV_SCRUB_EXTRA", "").split(",")
+    if name.strip()
+)
+"""Optional extra environment variable names to scrub in addition to the
+built-in internal rules (configurable via comma-separated
+``NEKO_TASK_AGENT_ENV_SCRUB_EXTRA`` or direct override). Empty by default so
+ordinary user developer keys (such as ``OPENAI_API_KEY``) stay available unless
+explicitly opted in."""
+
+TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES: int = 256
+"""Optional generous Win32 Job Object active-process limit applied per
+task-agent shell or monitor command tree via ``JOB_OBJECT_LIMIT_ACTIVE_PROCESS``
+to contain accidental fork bombs without OS sandboxing. Set to ``0`` to
+disable. The job object is never marked ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``
+so programs intentionally launched by the command outlive the shell."""
 
 REST_LOOK_RETRY_DELAYS: tuple[float, ...] = (0.2, 1.0)
 """The pauses before the ledger is asked again, after it could not be read,
@@ -1969,10 +2157,25 @@ TASK_AGENT_TODO_NUDGE_TURNS = 10
 """Model turns without updating or being nudged about open todo items before a
 gentle reminder is injected."""
 
+TASK_DAG_MAX_TASKS = 200
+"""Maximum number of tasks kept on one persistent task DAG board."""
+
+TASK_DAG_CONTEXT_MAX_TOKENS = 600
+"""Maximum token budget for re-anchoring open DAG tasks in runtime context or
+after context compaction."""
+
 TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO = 0.80
 """When resuming a session on a smaller-window model whose context exceeds this
 fraction of the new window, attempt one pre-compaction with the previous model
 first so the smaller window does not choke on the existing transcript."""
+
+TASK_AGENT_FALLBACK_MODEL_SLOT = ""
+"""Opt-in fallback model slot id or main-app model tier (for example
+``"slot_..."``, ``"agent_advanced"``, ``"agent_small"``, or ``"memory"``) used
+as a single-hop availability fallback after primary pre-output retries exhaust
+on non-billing/non-quota HTTP 429, 529, or 500/502/503/504. Empty (default)
+keeps automatic fallback disabled; can also be enabled via
+``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``."""
 
 MODEL_IMAGE_REFUSAL_REMEMBERED_SECONDS = 7 * 24 * 3600
 """How long "this model takes no pictures", learned from a provider's refusal,
@@ -2311,3 +2514,39 @@ DSH_RETRY_SECONDS = 300.0
 or did not load the permission guard) new commissions go to the built-in
 runtime without trying dsh again. A commission that began in dsh is tried
 there all the same: only dsh has what was said in it."""
+
+# ---------------------------------------------------------------------------
+# Task-agent media artifacts (inline delivery & image-gen plugin contract)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES = 10 * 1024 * 1024
+"""Maximum size in bytes of a single local image artifact attached to a task
+agent report for inline chat delivery."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT = 4
+"""Maximum number of validated image artifacts attached to one task agent
+report."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS = 16 * 1024 * 1024
+"""Maximum pixel area (width * height) accepted per validated image artifact,
+guarding against decompression bombs."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
+"""Maximum frame count accepted for animated GIF or WebP artifacts."""
+
+TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
+"""Maximum seconds ``_end`` waits for local media artifact collection before
+falling back to the text report without blocking event pumping."""
+
+TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
+"""Total in-memory byte ceiling of the main server's read-only task-agent
+media store (``/api/agent/media/{artifact_id}``)."""
+
+TASK_AGENT_MEDIA_STORE_TTL_SECONDS = 3600.0
+"""Retention TTL in seconds for each image registered in the task-agent
+media store."""
+
+IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
+"""Maximum number of reference images allowed by the standard image
+generation/editing plugin contract."""
+
