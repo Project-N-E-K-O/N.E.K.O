@@ -1224,6 +1224,8 @@ class TaskBrain:
                 children=[child for child in under_way if child.parent_id in live_active_ids],
             )
             also_triage = await self._decision.triage(also_triage_request)
+            if also_triage.unread:
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
             live_by_id = {item.id: item for item in live_active}
             if also_triage.kind == "stop":
                 stop_targets = [live_by_id[tid] for tid in also_triage.targets if tid in live_by_id]

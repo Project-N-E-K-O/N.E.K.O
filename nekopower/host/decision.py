@@ -1559,16 +1559,19 @@ class LexicalDecisionModel:
                                     choice_updates["user_text"] = truncate_to_tokens(
                                         stripped_r, DISPATCH_USER_TEXT_MAX_TOKENS
                                     )
-                        if request.dispatch_text.strip():
+                        if "user_text" in choice_updates:
+                            # Always align REQUEST to the stripped original user utterance when
+                            # available so a hallucinated/flipped dispatch_text paraphrase (e.g.
+                            # "yes" for user "no") cannot contradict WHAT THE USER SAID.
+                            aligned_task = truncate_to_tokens(
+                                choice_updates["user_text"], DISPATCH_TEXT_MAX_TOKENS
+                            )
+                            if aligned_task.strip():
+                                choice_updates["dispatch_text"] = aligned_task
+                        elif request.dispatch_text.strip():
                             stripped_d, matched_d = strip_also_new_clause_with_match(request.dispatch_text, also_new)
                             if matched_d and stripped_d.strip():
                                 choice_updates["dispatch_text"] = stripped_d
-                            elif "user_text" in choice_updates:
-                                fallback_task = truncate_to_tokens(
-                                    choice_updates["user_text"], DISPATCH_TEXT_MAX_TOKENS
-                                )
-                                if fallback_task.strip():
-                                    choice_updates["dispatch_text"] = fallback_task
                         if choice_updates:
                             choice_request = replace(request, **choice_updates)
                     choice = await self._read_choice(choice_request, target)

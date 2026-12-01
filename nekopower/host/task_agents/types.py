@@ -1675,6 +1675,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
     # (fence_ch, fence_len, container_min_indent)
     in_fence: tuple[str, int, int] | None = None
     list_indents: list[int] = []
+    in_paragraph = False
     bq_in_paragraph = False
     bq_in_fence: tuple[str, int] | None = None
     prev_kind = "start"
@@ -1697,6 +1698,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
             if min_indent > 0 and not is_blank and indent_cols < min_indent:
                 # Leaving the list container implicitly closes its unclosed fenced block.
                 in_fence = None
+                in_paragraph = False
                 while list_indents and indent_cols < list_indents[-1]:
                     list_indents.pop()
                 back = len(lines) - 1
@@ -1716,6 +1718,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 prev_kind = lines[-1].kind if lines else "start"
             else:
                 kind = "fenced"
+                in_paragraph = False
                 if not is_blank:
                     if min_indent > 0:
                         inner_line, char_off, synth = _strip_indent_cols(line, min_indent)
@@ -1745,6 +1748,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
         if is_blank:
             kind = "blank"
             line_container_indent = list_indents[-1] if list_indents else 0
+            in_paragraph = False
             bq_in_paragraph = False
             bq_in_fence = None
         else:
@@ -1753,7 +1757,6 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 list_indents.pop()
                 popped_list = True
 
-            in_paragraph = prev_kind == "normal" and bool(lines) and not lines[-1].is_block_boundary
             line_container_indent = list_indents[-1] if list_indents else 0
             list_fence: tuple[str, int, int, int] | None = None
             fence_open: tuple[str, int, int] | None = None
@@ -1793,6 +1796,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 kind = "fenced"
                 in_fence = (fence_open[0], fence_open[1], 0)
                 list_indents.clear()
+                in_paragraph = False
                 bq_in_paragraph = False
                 bq_in_fence = None
                 fence_action = "open"
@@ -1800,6 +1804,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
             elif list_fence is not None:
                 kind = "fenced"
                 in_fence = (list_fence[0], list_fence[1], list_fence[2])
+                in_paragraph = False
                 bq_in_paragraph = False
                 bq_in_fence = None
                 fence_action = "open"
@@ -1808,6 +1813,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 bq_inner = _strip_blockquote_prefixes(inner_line if list_indents else line)
                 if bq_inner is not None:
                     kind = "blockquote"
+                    in_paragraph = False
                     if bq_in_fence is not None:
                         bq_in_paragraph = False
                         if _match_block_fence_close(bq_inner, bq_in_fence[0], bq_in_fence[1]) is not None:
@@ -1828,17 +1834,22 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 elif bq_in_paragraph and not _is_atx_heading(line) and not _is_thematic_break(line):
                     # CommonMark lazy continuation line inside an open blockquote paragraph.
                     kind = "blockquote"
+                    in_paragraph = False
                 else:
                     bq_in_paragraph = False
                     bq_in_fence = None
                     code_base = list_indents[-1] if list_indents else 0
                     if indent_cols >= code_base + 4 and prev_kind in ("start", "blank", "indented_code", "fenced"):
                         kind = "indented_code"
+                        in_paragraph = False
                     else:
                         kind = "normal"
                         leaf_line = inner_line if list_indents else line
                         if _is_atx_heading(leaf_line) or _is_thematic_break(leaf_line):
                             is_block_boundary = True
+                            in_paragraph = False
+                        else:
+                            in_paragraph = bool(leaf_line.strip())
 
         lines.append(
             _RawLineInfo(
@@ -4191,7 +4202,7 @@ def _has_subordinate_retention_clause(
 
     for participle in participles:
         is_cjk_participle = _is_cjk_text(participle)
-        for raw_s, _raw_e in _find_word_bounded_spans(
+        for raw_s, raw_e in _find_word_bounded_spans(
             unquoted, participle, folded_text=folded, starts=starts, ends=ends
         ):
             raw_before = unquoted[:raw_s]
@@ -4208,6 +4219,7 @@ def _has_subordinate_retention_clause(
             if not before:
                 continue
             if before[-1] in _SUBORDINATE_PUNCT_BOUNDARIES and before[:-1].strip(_PERMISSION_EDGE_PUNCT):
+                after_ch = unquoted[raw_e] if raw_e < len(unquoted) else ""
                 if (
                     before[-1] == ","
                     and not is_cjk_participle
@@ -4215,6 +4227,11 @@ def _has_subordinate_retention_clause(
                     and len(before) >= 2
                     and (_is_word_char(before[-2]) or before[-2] in _COORDINATOR_PATH_JOINERS)
                     and (_is_word_char(unquoted[raw_s]) or unquoted[raw_s] in _COORDINATOR_PATH_JOINERS)
+                    and (
+                        after_ch in _COORDINATOR_PATH_JOINERS
+                        or "/" in before.rsplit(None, 1)[-1]
+                        or "\\" in before.rsplit(None, 1)[-1]
+                    )
                 ):
                     continue
                 return True
@@ -4239,12 +4256,12 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
-        PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_COMPOUND_SUFFIX,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_CONDITIONAL_STEMS,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_BOUNDARIES,
         PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX,
         PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER,
         PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS,
         PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES,
-        PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA,
         PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS,
     )
 
@@ -4270,22 +4287,31 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         return True
 
     # Japanese conditional "as soon as" suffix (e.g. todoki-shidai, kanryou-shidai)
-    # excluding ordinary noun uses (shiki-shidai, giji-shidai, shidai-sho, noun-case followers).
+    # excluding ordinary noun uses (shiki-shidai, giji-shidai, standalone shidai-sho,
+    # and noun-case followers).
     shidai = PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER
     shidai_len = len(shidai)
     doc_suffix = PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX
     doc_suffix_len = len(doc_suffix)
+    u_len = len(unquoted)
     pos = 0
     while True:
         idx = unquoted.find(shidai, pos)
         if idx < 0:
             break
         after = idx + shidai_len
-        is_noun_follower = unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS, after) or (
+        doc_after = after + doc_suffix_len
+        is_standalone_doc = (
             unquoted.startswith(doc_suffix, after)
-            and not unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA, after + doc_suffix_len)
-            and not unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_COMPOUND_SUFFIX, after + doc_suffix_len)
+            and not unquoted.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_CONDITIONAL_STEMS, 0, idx)
+            and (
+                doc_after >= u_len
+                or unquoted[doc_after].isspace()
+                or unquoted[doc_after] in _PERMISSION_EDGE_PUNCT
+                or unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_BOUNDARIES, doc_after)
+            )
         )
+        is_noun_follower = unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS, after) or is_standalone_doc
         if (
             idx > 0
             and _is_cjk_text(unquoted[idx - 1])
@@ -4392,6 +4418,17 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         norm_clause = norm[s:e]
         if not _has_unquoted_substantive_text(norm_clause):
             continue
+        if _has_subordinate_retention_in_clause(norm_clause):
+            continue
+        if span_idx + 1 < len(spans):
+            next_s, next_e = spans[span_idx + 1]
+            sep_between = norm[e:next_s].strip()
+            if (
+                sep_between
+                and all(ch in _SUBORDINATE_PUNCT_BOUNDARIES for ch in sep_between)
+                and _has_subordinate_retention_in_clause(norm[s:next_e])
+            ):
+                continue
         if _has_conditional_or_modal_clause(norm_clause):
             continue
         unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(norm_clause)
@@ -4400,6 +4437,13 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         if span_idx > 0:
             prev_s, prev_e = spans[span_idx - 1]
             if _is_bare_negation_or_retraction(norm[prev_s:prev_e], allow_bare_denial=had_additive):
+                continue
+            prev_sep = norm[prev_e:s].strip()
+            if (
+                prev_sep
+                and all(ch in _SUBORDINATE_PUNCT_BOUNDARIES for ch in prev_sep)
+                and _has_subordinate_retention_in_clause(norm[prev_s:e])
+            ):
                 continue
         check_body = _strip_non_additive_and_approval_prefixes(unbridged)
         if not check_body:
@@ -4415,6 +4459,8 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         if _has_stop_or_cancel_clause(check_body):
             continue
         if _has_coordinated_negation_or_limit_clause(check_body):
+            continue
+        if _has_subordinate_retention_in_clause(check_body):
             continue
         if _has_conditional_or_modal_clause(check_body):
             continue

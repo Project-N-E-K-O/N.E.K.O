@@ -3014,3 +3014,29 @@ async def test_read_choice_strips_grounded_also_new_and_preserves_permission_con
     req_line = next(line for line in prompt3.splitlines() if line.startswith("REQUEST: "))
     assert count_tokens(req_line.removeprefix("REQUEST: ")) <= DISPATCH_TEXT_MAX_TOKENS
 
+    # 4. Contradictory model paraphrase in dispatch_text ("yes" when user said "no"):
+    #    _read_choice always uses the stripped original user utterance as REQUEST, never "yes".
+    llm4 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+    llm4.choices = [{"answers": 1, "choice": "deny"}]
+    triage4, calls4, unread4 = await LexicalDecisionModel(llm4).read_under_way(
+        request(
+            "yes, also check the weather",
+            user_text="no, also check the weather",
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert triage4 is not None
+    assert (triage4.kind, triage4.choice, triage4.also_new, calls4, unread4) == (
+        "answer",
+        "deny",
+        "check the weather",
+        2,
+        False,
+    )
+    prompt4 = llm4.choice_calls[-1][1]["content"]
+    assert "REQUEST: no" in prompt4
+    assert "yes" not in prompt4.casefold()
+    assert "check the weather" not in prompt4
+    assert "WHAT THE USER SAID:" not in prompt4
+

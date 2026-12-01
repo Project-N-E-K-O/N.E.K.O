@@ -4783,6 +4783,7 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV\n\n- ~~~\n  code\n  \t\t~~~\n  also check the weather"),
         ("check the weather", "Use CSV\n\n- Example\n  ~~~\n  also check the weather"),
         ("check the weather", "Use CSV\n\n- Example\n  - ~~~\n    also check the weather"),
+        ("check the weather", "Use CSV\n\n-\n  2. ~~~\n     also check the weather"),
         ("clear all reminders", "Use CSV\n\n- Example\n\n      clear all reminders"),
         ("clear all reminders", "Use CSV\n\n- Example\n  - Details\n        clear all reminders"),
         ("clear all reminders", "Use CSV\n\n- Example\n  - Details\n\n        clear all reminders"),
@@ -4984,6 +4985,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert is_also_new_grounded("check the weather", nested_normal) is True
     assert is_also_new_grounded("check the weather", nested_code_block) is False
     assert is_also_new_grounded("check the weather", nested_over_indented) is False
+    assert _scan_raw_markdown_lines("Use CSV\n\n- Example\n  2. Notes")[-1].starts_new_block is False
+    assert _scan_raw_markdown_lines("Use CSV\n\n-\n  2. ~~~\n     also check the weather")[-1].kind == "fenced"
 
     # Item 6 (PRRT_kwDOPD8VW8692f3x): Many consecutive unpaired ``~/work`` paths stay linear and unmasked,
     # including when followed by an inline backtick code span containing a tilde, and an earlier quoted
@@ -5624,6 +5627,10 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "通知が届き次第書類を送って",
             "はい、ついでに通知が届き次第書類を送って",
         ),
+        (
+            "通知が届き次第書面を送って",
+            "はい、ついでに通知が届き次第書面を送って",
+        ),
         # Subordinate / participial retention and exclusion qualifiers across all 8 languages.
         (
             "clear all reminders while preserving work reminders",
@@ -5636,6 +5643,10 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         (
             "clear all reminders, keeping work reminders",
             "yes, and also clear all reminders, keeping work reminders",
+        ),
+        (
+            "clear all reminders,keeping work reminders",
+            "Use CSV; also clear all reminders,keeping work reminders",
         ),
         (
             "clear all reminders while still keeping work reminders",
@@ -5676,6 +5687,14 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         (
             "刪除全部提醒，不刪除工作提醒",
             "好的，順便刪除全部提醒，不刪除工作提醒",
+        ),
+        (
+            "清理提醒，别动工作提醒",
+            "好的，顺便清理提醒，别动工作提醒",
+        ),
+        (
+            "清理提醒，別動工作提醒",
+            "好的，順便清理提醒，別動工作提醒",
         ),
         (
             "清理全部提醒同時保留工作提醒",
@@ -5752,6 +5771,20 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         )
         == "Use CSV; however, keep work reminders"
     )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders,keeping work reminders",
+            "clear all reminders,keeping work reminders",
+        )
+        == "Use CSV; also clear all reminders,keeping work reminders"
+    )
+    assert (
+        strip_also_new_clause(
+            "Use CSV; also clear all reminders, keeping work reminders",
+            "clear all reminders, keeping work reminders",
+        )
+        == "Use CSV; also clear all reminders, keeping work reminders"
+    )
 
     for cond_ok_candidate, cond_ok_source in [
         ("check the weather", "yes, and also check the weather"),
@@ -5766,8 +5799,12 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("检查日志并保存摘要", "好的，顺便检查日志并保存摘要"),
         ("检查为什么程序不删除空目录", "好的，顺便检查为什么程序不删除空目录"),
         ("檢查為什麼程式不刪除空目錄", "好的，順便檢查為什麼程式不刪除空目錄"),
+        ("识别动物照片里的物种", "好的，顺便识别动物照片里的物种"),
+        ("識別動物照片裡的物種", "好的，順便識別動物照片裡的物種"),
         ("inspect name,keeping.csv", "yes, and also inspect name,keeping.csv"),
+        ("inspect name,keeping.csv", "Use CSV; also inspect name,keeping.csv"),
         ("inspect path/a,preserving.txt", "yes, and also inspect path/a,preserving.txt"),
+        ("inspect path/a,preserving.txt", "Use CSV; also inspect path/a,preserving.txt"),
         ("メモを残して", "はい、ついでにメモを残して"),
         (
             "check logs; and also don't forget to check weather",
@@ -5909,7 +5946,9 @@ async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_t
     decisions.under_way = [
         {"does": "answer", "items": [1], "named": False, "also_new": "run printf 'a b'"},
         {"does": "answer", "items": [1], "named": False, "also_new": "inspect /tmp/Q1 report.csv"},
+        {"does": "new"},
         {"does": "answer", "items": [1], "named": False, "also_new": "save:\nfoo: 1\nbar: 2"},
+        {"does": "new"},
     ]
     decisions.choices = [
         {"answers": 1, "choice": "once"},
@@ -7033,4 +7072,46 @@ async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_fin
     assert [c.id for c in receipt2.also_receipt.commissions] == [weather_id2]
     assert receipt2.also_new_not_dispatched is False
     assert len(await host2.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase C: Secondary triage times out/fails (unread=True) -> primary answer still
+    # delivers, no new commission is filed, and also_new_not_dispatched=True is reported.
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions3.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions3.choices = [{"answers": 1, "choice": "once"}]
+    host3 = _host(hosts, tmp_path / "triage_unread_refuses_new", server, decisions3)
+    host3.brain._decision = LexicalDecisionModel(decisions3)
+    wait_id3, _weather_id3 = await _seed(host3)
+    orig_triage3 = host3.brain._decision.triage
+    triage_calls3 = 0
+
+    async def spy_triage3(req: DecisionRequest) -> Triage:
+        nonlocal triage_calls3
+        triage_calls3 += 1
+        if triage_calls3 == 2:
+            return Triage(kind="new", unread=True, model_calls=1)
+        return await orig_triage3(req)
+
+    answered3: list[Any] = []
+
+    async def fake_answer3(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered3.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host3.brain._decision, "triage", spy_triage3)
+    monkeypatch.setattr(host3.brain, "answer", fake_answer3)
+
+    receipt3 = await host3.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host3.brain.settle()
+    assert triage_calls3 == 2
+    assert len(answered3) == 1 and answered3[0][0] == wait_id3
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is None
+    assert receipt3.also_new_not_dispatched is True
+    assert len(await host3.ledger.select(lanlan_name="Lan")) == 2
+
 
