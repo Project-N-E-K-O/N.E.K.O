@@ -172,6 +172,12 @@ export function recentUses(detail: PrivacyGroupDetail, onlyWouldBlock: boolean):
   return onlyWouldBlock ? detail.recent.filter(wouldBlock) : detail.recent
 }
 
+/** Uses a record stands for: 1 when missing or not a positive whole number. */
+function useCount(use: Pick<PrivacyUse, 'count'>): number {
+  const count = use.count
+  return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 1
+}
+
 /** Uses in a row of one plugin and one permission, shown as one line. */
 export interface UseRun {
   key: string
@@ -192,7 +198,8 @@ export interface UseRun {
  * is broken by a use of another plugin or another permission between them,
  * by a change between allowed and "would be blocked", and by another network
  * target. Filtering comes first: what is left after "only would be blocked"
- * is merged the same way.
+ * is merged the same way. A run's count adds up the uses its records stand
+ * for (a call's summary carries its total); a record without one counts 1.
  */
 export function mergeUses(uses: PrivacyUse[]): UseRun[] {
   const runs: UseRun[] = []
@@ -207,7 +214,7 @@ export function mergeUses(uses: PrivacyUse[]): UseRun[] {
       && last.wouldBlock === blocked
       && last.target === target
     ) {
-      last.count += 1
+      last.count += useCount(use)
       last.earliest = use.at
       if (last.originKind !== (use.origin_kind ?? null)) last.originKind = null
       continue
@@ -218,7 +225,7 @@ export function mergeUses(uses: PrivacyUse[]): UseRun[] {
       permission: use.permission,
       earliest: use.at,
       latest: use.at,
-      count: 1,
+      count: useCount(use),
       wouldBlock: blocked,
       target,
       originKind: use.origin_kind ?? null,
