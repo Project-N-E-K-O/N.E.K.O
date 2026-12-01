@@ -145,10 +145,18 @@
       .catch(function () { return lib; });
   }
 
+  function bindingFileName(key) {
+    if (/^[ -~]+$/.test(key)) return encodeURIComponent(key);
+    var bytes = unescape(encodeURIComponent(key)), hex = '';
+    for (var i = 0; i < bytes.length; i++) hex += ('0' + bytes.charCodeAt(i).toString(16)).slice(-2);
+    return 'u-' + hex;
+  }
+
   function loadBindings() {
     var key = modelKey();
     if (!key) return Promise.resolve(null);
-    var url = '/static/gal/stage/actions/bindings/' + encodeURIComponent(key) + '.json';
+    // Bundled asset names must be ASCII (macOS codesign): non-ASCII model keys map to a stable hex slug.
+    var url = '/static/gal/stage/actions/bindings/' + bindingFileName(key) + '.json';
     return fetch(url, { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {

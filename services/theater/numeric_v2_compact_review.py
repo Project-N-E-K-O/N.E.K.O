@@ -102,7 +102,16 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
                 or row["quote"] in (sources.get(row["candidate_ref"]) or {}).get("text", "")):
             return row
         hits = [ref for ref in allowed_refs if row["quote"] in (sources.get(ref) or {}).get("text", "")]
-        return {**row, "candidate_ref": hits[0]} if len(hits) == 1 else row
+        if len(hits) != 1:
+            return row
+        # The cause pointer must still precede the new block; otherwise a self
+        # reference would let a confirmed red-line finding be skipped downstream.
+        prior = row.get("prior_ref")
+        if isinstance(prior, str) and prior and (prior == hits[0] or (
+                prior[:1] == hits[0][:1] == "c" and prior[1:].isdigit() and hits[0][1:].isdigit()
+                and int(prior[1:]) >= int(hits[0][1:]))):
+            return row
+        return {**row, "candidate_ref": hits[0]}
     findings = [_relocate(row) for row in findings]
     reported = len(findings)
     # Findings about already-played history (h…) are outside this audit: the
@@ -196,4 +205,7 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
                 report["fixed_original_cause"][ref] = "uncertain"
         elif index >= author_count and row["verdict"] == "violation":
             report["violations"].append({key: row[key] for key in fields - {"verdict"}})
+    # The caller logs uncertainty warnings from these, not from the raw payload.
+    report["_kept_findings"] = [dict(row) for row in findings]
+    report["_verdict"] = payload["verdict"]
     return report

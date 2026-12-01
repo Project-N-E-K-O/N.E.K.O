@@ -1048,7 +1048,6 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
             'model': config['model'],
             'messages': [{'role': m.get('role'), 'content': m.get('content')}
                          for m in messages],
-            'temperature': getattr(self, '_forced_temperature', None) or options.get('temperature', 0.7),
         }
         if options.get('max_tokens'):
             # 供应商输出上限适配：工坊会请求 16000，但 DeepSeek 单次上限为 8192。
@@ -1076,7 +1075,6 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
             with urllib.request.urlopen(request, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode('utf-8', 'replace'))
         except urllib.error.HTTPError as e:
-            # M12：部分模型（如 kimi-k2.6）只接受固定 temperature，报 400 时按它要求的值重试一次
             detail = ''
             try:
                 detail = e.read().decode('utf-8', 'replace')[:300]
@@ -1092,11 +1090,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
                 self.log('model http %s%s' % (e.code, (' (%s)' % kind) if kind else ''))
             except Exception:
                 pass
-            fixed = re.search(r'only ([0-9.]+) is allowed', detail) if e.code == 400 and 'temperature' in detail else None
-            if not fixed or options.get('_temp_retry'):
-                raise RuntimeError('model_http_%s' % e.code)
-            self._forced_temperature = float(fixed.group(1))
-            return self._call_real_model_raw(messages, **dict(options, temperature=self._forced_temperature, _temp_retry=True))
+            raise RuntimeError('model_http_%s' % e.code)
         except (TimeoutError, __import__('socket').timeout):
             raise RuntimeError('model_timeout')
         except urllib.error.URLError as e:

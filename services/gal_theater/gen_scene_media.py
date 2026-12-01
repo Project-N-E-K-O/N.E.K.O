@@ -312,7 +312,7 @@ class SceneMediaMixin(object):
                 reply = self._call_real_model(
                     [{'role': 'system', 'content': CARD_SYSTEM},
                      {'role': 'user', 'content': '场景描述：' + text}],
-                    operation='scene_card', max_tokens=card_tokens, temperature=0.6,
+                    operation='scene_card', max_tokens=card_tokens,
                     response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
                 content = getattr(reply, 'content', reply) or ''
                 from gen_story import repair_json
@@ -717,7 +717,7 @@ class SceneCGMixin(object):
                 % (scene or '（无）', ' / '.join(before) or '（无）', line, kind, show, because))
         reply = self._call_real_model(
             [{'role': 'system', 'content': CG_SYSTEM}, {'role': 'user', 'content': user}],
-            operation='cg_prompt', max_tokens=4000, temperature=0.5,   # 推理模型会先花掉大半预算
+            operation='cg_prompt', max_tokens=4000,   # 推理模型会先花掉大半预算
             response_format={'type': 'json_object'}, thinking={'type': 'disabled'})
         from gen_story import repair_json
         return repair_json(getattr(reply, 'content', reply) or '')[0]

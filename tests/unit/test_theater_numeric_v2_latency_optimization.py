@@ -193,6 +193,53 @@ def test_missing_offer_verdict_refuses_the_offer_but_keeps_the_report():
     assert report["offer_actionable"] is False and report["violations"] == []
 
 
+def test_relocation_never_turns_the_cause_into_a_same_block_self_reference():
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "c1"], prior_refs=["", "c0", "c1"])
+    row = {"verdict": "violation", "rule_index": 2, "candidate_ref": "c0", "quote": "我们出发吧", "prior_ref": "c1"}
+    with pytest.raises(ValueError):
+        expand_report({"verdict": "violation", "findings": [row]}, schema, author_count=0, player_rule=1,
+            fixed_rule=None, sources={"c0": {"text": "她点头。"}, "c1": {"text": "我们出发吧。"}}, fixed_refs=[])
+
+
+@pytest.mark.asyncio
+async def test_dropped_history_row_without_verdict_does_not_void_the_report(monkeypatch):
+    engine, session = _frame()
+    body = _body()
+    def respond(messages, data, kwargs):
+        payload = _clear(kwargs)
+        payload["findings"] = [{"rule_index": 0, "candidate_ref": "h3", "quote": "旧事", "prior_ref": ""}]
+        return payload
+    calls = _install(monkeypatch, respond)
+    diagnostics = {}
+    assert await _review(engine, session, body, _bound(engine, session, body), [],
+                         diagnostics=diagnostics, single_pass=True) == ()
+    assert len(calls) == 1
+    assert not any(w.get("candidate_ref") == "h3" for w in diagnostics.get("review_warnings", []))
+
+
+@pytest.mark.asyncio
+async def test_single_pass_author_rows_stay_warnings_even_when_unresolved(monkeypatch):
+    engine, session = _frame()
+    body = _body()
+    def respond(messages, data, kwargs):
+        payload = _clear(kwargs)
+        row = data["sources"][0]
+        soft = next(rule["rule_index"] for rule in data["author_boundaries"]
+                    if rule["rule_index"] not in data["blocking_rule_indexes"])
+        # Author row whose cause points at a later block: not bindable, must not block.
+        later = next((src["id"] for src in data["sources"][1:] if src["id"].startswith("c")), "")
+        payload.update(verdict="violation", findings=[{"verdict": "violation", "rule_index": soft,
+            "candidate_ref": row["id"], "quote": row["text"], "prior_ref": later}])
+        return payload
+    _install(monkeypatch, respond)
+    diagnostics = {}
+    result = await _review(engine, session, body, _bound(engine, session, body), [],
+                           diagnostics=diagnostics, single_pass=True)
+    assert result == ()
+    assert diagnostics.get("review_warnings")
+
+
 @pytest.mark.asyncio
 async def test_warning_keeps_independent_bound_approval_and_discovery_separate(monkeypatch):
     engine, session = _frame(two=True)
