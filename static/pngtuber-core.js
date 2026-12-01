@@ -4470,11 +4470,12 @@
             let recoveryPending = false;
             const recoverPlacement = () => {
                 timer = null;
-                if (this._dragState || this._touchZoomState || this._viewportRecoveryLoadGeneration) return;
+                if (this._dragState || this._touchZoomState || this._viewportRecoveryLoadGeneration
+                    || this._goodbyeClicked || this._isInReturnState
+                    || window.isNekoModelCatTransitionActive?.() || window._nekoModelReturnEnterPromise) return;
                 recoveryPending = false;
                 if (window.pngtuberManager !== this || !canInteractWithAvatar() || !this.image
-                    || this.container?.style.display === 'none' || this._goodbyeClicked || this._isInReturnState
-                    || window.isNekoModelCatTransitionActive?.() || this._edgeSnapAnimationFrame !== null) return;
+                    || this.container?.style.display === 'none' || this._edgeSnapAnimationFrame !== null) return;
 
                 this.applyTransform();
                 const target = this.getEdgeSnapTarget({ rect: this.getStableAnchorRect() });
@@ -4485,9 +4486,10 @@
                 clearTimeout(timer);
                 timer = setTimeout(recoverPlacement, PNGTUBER_DISPLAY_RESIZE_SETTLE_MS);
             };
-            this._retryViewportRecovery = () => {
+            const retryRecovery = () => {
                 if (recoveryPending && timer === null) scheduleRecovery();
             };
+            this._retryViewportRecovery = retryRecovery;
             const onResize = () => {
                 // Electron 也会为宠物裁剪或回归球调整窗口大小。只有显示器变化时才检查整屏摆放。
                 if (!window.electronScreen || timer !== null) scheduleRecovery();
@@ -4505,6 +4507,8 @@
 
             window.addEventListener('resize', onResize);
             window.addEventListener('electron-display-changed', onDisplayChanged);
+            // 回归完成后才量模型，避免按回归球的小窗口或入场变换定位。
+            window.addEventListener('neko:cat-return-complete', retryRecovery);
             // 首次显示时也检查已有摆放。图片尚未加载时，在尺寸可读后再检查一次。
             const pendingImage = this.image && this.image === this.imageElement && !this.imageElement.complete
                 ? this.imageElement : null;
@@ -4516,6 +4520,7 @@
                 pendingImage?.removeEventListener('load', scheduleRecovery);
                 window.removeEventListener('resize', onResize);
                 window.removeEventListener('electron-display-changed', onDisplayChanged);
+                window.removeEventListener('neko:cat-return-complete', retryRecovery);
                 this._retryViewportRecovery = null;
                 this._teardownViewportRecovery = null;
             };

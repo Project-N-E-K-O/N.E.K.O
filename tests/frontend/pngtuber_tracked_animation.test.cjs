@@ -743,6 +743,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
     return {
         manager,
         image,
+        window,
         offsets: () => [manager.config.offset_x, manager.config.offset_y],
         resize(width, height) {
             window.innerWidth = width;
@@ -821,6 +822,29 @@ test('late image load recovers saved placement and hide cancels pending recovery
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [442, 280]);
 });
+
+for (const phase of ['away', 'cat transition', 'model entrance']) {
+    test(`return completion retries viewport recovery blocked during ${phase}`, () => {
+        const fixture = viewportRecoveryFixture({ electron: true });
+        const { manager, window } = fixture;
+        fixture.settle();
+        manager._isInReturnState = phase === 'away';
+        window.isNekoModelCatTransitionActive = () => phase === 'cat transition';
+        if (phase === 'model entrance') window._nekoModelReturnEnterPromise = Promise.resolve();
+
+        fixture.displayChanged({ displayId: 1, scaleFactor: 1.5 });
+        fixture.resize(1280, 720);
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [800, 350]);
+
+        manager._isInReturnState = false;
+        window.isNekoModelCatTransitionActive = () => false;
+        window._nekoModelReturnEnterPromise = null;
+        window.dispatchEvent(new Event('neko:cat-return-complete'));
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [570, 320]);
+    });
+}
 
 for (const gesture of ['pointer', 'touch']) {
     test(`viewport recovery waits for a stationary ${gesture} gesture to finish`, async () => {
