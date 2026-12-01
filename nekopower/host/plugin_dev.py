@@ -28,7 +28,10 @@ mutation guard takes it as the native caller it is.
 * ``plugin_adopt``  - binds a workbench project already there to the
   caller's project (``PUT .../familiar-project``, name and directory); its
   id is not changed;
-* ``plugin_check``  - ``POST /plugin-projects/{id}/precheck``;
+* ``plugin_check``  - ``POST /plugin-projects/{id}/precheck``, asked first
+  (``PLUGIN_RUN``); its sync stage installs the Python packages the plugin
+  declares into ``vendor/``, so those are shown to the user first as well
+  (``PLUGIN_DEPENDENCIES``), read as ``neko-plugin sync`` reads them;
 * ``plugin_run``    - ``POST /plugin/{id}/reload`` (which starts a stopped
   one), asked first (``PLUGIN_RUN``); a plugin whose locked Python packages
   are not installed is refused by the server with
@@ -303,6 +306,22 @@ def _cut(text: str, max_tokens: int = _REPORT_MAX_TOKENS) -> str:
     return truncate_to_tokens(text, max_tokens)
 
 
+def _declared_packages(source_dir: Any) -> list[str]:
+    """The packages the precheck's sync stage installs into ``vendor/``: read as ``neko-plugin sync`` reads them.
+
+    No ``pyproject.toml``, nothing is installed; one that cannot be read
+    raises, so that the check is not taken for one with no packages.
+    """
+    from plugin.neko_plugin_cli.commands.deps_cmd import _filter_external, _read_dependencies
+
+    if not source_dir:
+        raise ValueError("its folder is not known")
+    pyproject = Path(str(source_dir)) / "pyproject.toml"
+    if not pyproject.is_file():
+        return []
+    return _filter_external(_read_dependencies(pyproject))
+
+
 def _packages_line(plan: dict[str, Any]) -> str:
     # Every package the lock installs: what the user allows is the whole lock. (A long line is cut in
     # the card's one line, and shown whole before it is allowed, as a long command is.)
@@ -355,6 +374,13 @@ class _Effect:
             )
 
 
+def _held(desk: "PluginDesk", decision: PermissionDecision) -> None:
+    """Refuse to go on once the approval ``decision`` gave is over, as ``_Effect.still`` does."""
+    gate = _Effect(desk, None)
+    gate.decision = decision
+    gate.still()
+
+
 class PluginDesk:
     """Carries out the tools of the group ``plugins`` for a task agent of a project."""
 
@@ -384,6 +410,9 @@ class PluginDesk:
         # when one takes longer, the next call of the same commission takes up the same one (a
         # check runs for minutes at most). Not another commission's: it was not asked about.
         self._checks: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        # The declared packages a commission's user agreed a check may install, by plugin: asked
+        # again once the list changes (``_agree_packages``).
+        self._agreed_packages: dict[str, set[tuple[str, str]]] = {}
 
     def _now(self) -> float:
         return self._clock() if self._clock is not None else asyncio.get_running_loop().time()
@@ -501,6 +530,12 @@ class PluginDesk:
             # The call takes up the check under way.
             return
         allowed = (await self._clear_run(commission, record, project, tool=tool, ahead=True)).allow
+        if allowed and tool == "plugin_check":
+            try:
+                await self._agree_packages(commission, record, ahead=True)
+            except RuntimeError:
+                # The call says why.
+                pass
         if allowed and tool == "plugin_run" and (await self.workbench.dependencies(plugin_id)).get("pending"):
             await self._install_dependencies(commission, plugin_id, ahead=True)
 
@@ -636,7 +671,14 @@ class PluginDesk:
                 raise RuntimeError(f"not checked: {decision.reason or 'declined'}")
             try:
                 # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
-                await self._own(project, plugin_id)
+                record = await self._own(project, plugin_id)
+                # Its sync stage installs the packages it declares: those are asked about too,
+                # while the approval to run it still holds; and the binding looked at once more.
+                _held(self, decision)
+                agreed = await self._agree_packages(commission, record, ahead=False)
+                if agreed is not None:
+                    await self._own(project, plugin_id)
+                    _held(self, decision)
             except BaseException:
                 self._permissions.release_grant(decision.grant_id)
                 raise
@@ -647,6 +689,13 @@ class PluginDesk:
                     async with self._effect(commission, "plugin_check", plugin_id) as effect:
                         effect.rests_on(decision)
                         effect.still()
+                        # Read once more just before the check starts: what it installs is what was agreed
+                        # to (a change made after the answer is asked about by the next check).
+                        if await self._packages_listed(record) != (agreed or ""):
+                            raise RuntimeError(
+                                f"not checked: the Python packages {plugin_id} declares changed after they were "
+                                "agreed to; plugin_check again to be asked about them as they are now."
+                            )
                         return await self.workbench.precheck(project_id)
                 finally:
                     self._permissions.release_grant(decision.grant_id)
@@ -665,6 +714,58 @@ class PluginDesk:
             # Of the code as it was when the check began: a change made since is not in it.
             return f"(The check begun by an earlier call, of the code as it was then; check again after a change.)\n{text}"
         return text
+
+    async def _packages_listed(self, record: dict[str, Any]) -> str:
+        """The packages a check of ``record`` installs, one per line, sorted; raises when they cannot be read."""
+        plugin_id = str(record.get("plugin_id"))
+        try:
+            packages = await asyncio.to_thread(_declared_packages, record.get("source_dir"))
+        except Exception as exc:  # noqa: BLE001 - unreadable is not "no packages"
+            raise RuntimeError(
+                f"not checked: the Python packages {plugin_id} declares in its pyproject.toml could not be read "
+                f"({type(exc).__name__}: {exc}); the check installs them, so it is not run until they can be. "
+                "Fix pyproject.toml, then plugin_check again."
+            ) from None
+        return "\n".join(sorted(packages))
+
+    async def _agree_packages(self, commission: Any, record: dict[str, Any], *, ahead: bool) -> str | None:
+        """Have the user agree to the packages a check installs into ``vendor/``; the list, or None if none.
+
+        Asked when the list is not one the commission's user already agreed
+        to for this plugin, as the locked packages are before an install;
+        refused, or not readable, the check is not run (raises). ``ahead``
+        (dsh): asked only, the answer kept for the call that follows.
+        """
+        from nekopower.host.permissions import DENIED_BY_USER
+
+        plugin_id = str(record.get("plugin_id"))
+        listed = await self._packages_listed(record)
+        if not listed:
+            return None
+        agreed = (plugin_id, listed)
+        if agreed in self._agreed_packages.get(str(commission.id), set()):
+            return listed
+        # (A constraint may hold a comma: the packages are told apart by "; ".)
+        line = "; ".join(listed.split("\n"))
+        detail = {"tool": "plugin_check", "title": f"{plugin_id}: {line}"}
+        decision = await self._decide(
+            commission,
+            ("declared", plugin_id, listed),
+            lambda: self._permissions.ask_each_time(commission.id, PLUGIN_DEPENDENCIES, detail=detail),
+            ahead=ahead,
+        )
+        if ahead:
+            return listed
+        async with self._effect(commission, "plugin_dependencies", plugin_id) as effect:
+            effect.rests_on(decision)
+            if not decision.allow:
+                said = "the user declined" if decision.reason == DENIED_BY_USER else decision.reason or "declined"
+                raise RuntimeError(
+                    f"not checked: the check installs the Python packages {plugin_id} declares, and those were not "
+                    f"agreed to ({said}): {line}"
+                )
+        self._agreed_packages.setdefault(str(commission.id), set()).add(agreed)
+        return listed
 
     async def _dev_mode(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
         record = await self._own(project, arguments.get("plugin_id"))
@@ -758,6 +859,7 @@ class PluginDesk:
         """
         for item in self._rulings.pop(commission_id, []):
             self._permissions.release_grant(item.decision.grant_id)
+        self._agreed_packages.pop(str(commission_id), None)
         if not checks:
             return
         for key in [key for key in self._checks if key[0] == str(commission_id)]:
@@ -769,7 +871,7 @@ class PluginDesk:
 
     def forget_all(self) -> None:
         """At shutdown: what every commission asked ahead, and every check not taken up."""
-        for commission_id in {*self._rulings, *(key[0] for key in self._checks)}:
+        for commission_id in {*self._rulings, *self._agreed_packages, *(key[0] for key in self._checks)}:
             self.forget(commission_id)
 
     async def _decide(

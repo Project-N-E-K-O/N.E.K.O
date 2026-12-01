@@ -1362,3 +1362,153 @@ async def test_a_plugin_whose_package_plan_found_it_running_is_stopped_only_whil
     with pytest.raises(RuntimeError, match="belongs to another project"):
         await _do(setup, "plugin_run", plugin_id="weather_now")
     assert ("stop", "weather_now") not in setup.bench.calls
+
+
+# -- the packages a check installs into vendor/ ---------------------------------
+
+
+def _declare(folder: Path, *dependencies: str, raw: str | None = None) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    listed = ", ".join(f'"{item}"' for item in dependencies)
+    (folder / "pyproject.toml").write_text(
+        raw if raw is not None else f'[project]\nname = "x"\ndependencies = [{listed}]\n', encoding="utf-8"
+    )
+
+
+async def test_a_check_asks_about_the_packages_it_installs_and_a_refusal_runs_no_check(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests>=2", "n-e-k-o", "httpx")
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        return "deny" if ask.category == PLUGIN_DEPENDENCIES else "once"
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="not checked: the check installs the Python packages weather_now declares"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN, PLUGIN_DEPENDENCIES]
+    # What sync installs: the host's own package is not.
+    assert setup.asker.asked[1].detail == {"tool": "plugin_check", "title": "weather_now: httpx; requests>=2"}
+    assert not any(call[0] == "precheck" for call in setup.bench.calls)
+
+
+async def test_a_check_of_a_plugin_with_no_packages_of_its_own_asks_nothing_about_packages(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "n-e-k-o")
+    assert '"ok": true' in await _do(setup, "plugin_check", plugin_id="weather_now")
+    setup.bench.add("bare", setup.mine / "bare", "Weather")
+    # No pyproject.toml: sync installs nothing.
+    assert '"ok": true' in await _do(setup, "plugin_check", plugin_id="bare")
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN, PLUGIN_RUN]
+
+
+async def test_packages_agreed_to_are_not_asked_again_in_the_commission_until_the_list_changes(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests")
+    await _do(setup, "plugin_check", plugin_id="weather_now")
+    await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [ask.category for ask in setup.asker.asked].count(PLUGIN_DEPENDENCIES) == 1
+    _declare(setup.mine / "weather_now", "requests", "httpx")
+    await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [ask.category for ask in setup.asker.asked].count(PLUGIN_DEPENDENCIES) == 2
+    # Another commission is asked for itself.
+    await setup.desk.carry_out(
+        _commission("c2"), "plugin_check", {"plugin_id": "weather_now"}, project="Weather", workdir=str(setup.mine)
+    )
+    assert [ask.category for ask in setup.asker.asked].count(PLUGIN_DEPENDENCIES) == 3
+    # Once the commission is let go of, asked again.
+    setup.desk.forget("c1")
+    await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [ask.category for ask in setup.asker.asked].count(PLUGIN_DEPENDENCIES) == 4
+    assert [call[0] for call in setup.bench.calls].count("precheck") == 5
+
+
+async def test_a_pyproject_that_cannot_be_read_runs_no_check(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", raw="[project\ndependencies = [")
+    with pytest.raises(RuntimeError, match="could not be read"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert not any(call[0] == "precheck" for call in setup.bench.calls)
+    # Nor is the approval to run it kept.
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN]
+
+
+async def test_a_plugin_bound_elsewhere_while_its_packages_were_asked_about_is_not_checked(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests")
+    record = setup.bench.records[0]
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        if ask.category == PLUGIN_DEPENDENCIES:
+            record["familiar_project"] = "Mail"
+        return "once"
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="belongs to another project"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert not any(call[0] == "precheck" for call in setup.bench.calls)
+
+
+async def test_the_packages_of_a_check_are_asked_ahead_in_dsh_and_not_again_by_the_call(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests")
+    commission, arguments = _commission(), {"plugin_id": "weather_now"}
+    await setup.desk.carry_out(commission, "plugin_check", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN, PLUGIN_DEPENDENCIES]
+    assert '"ok": true' in await setup.desk.carry_out(commission, "plugin_check", arguments, project="Weather", workdir=str(setup.mine))
+    assert len(setup.asker.asked) == 2
+
+
+async def test_a_check_whose_run_approval_is_over_by_the_time_its_packages_are_agreed_to_is_not_run(setup, monkeypatch):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests")
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        if ask.category == PLUGIN_DEPENDENCIES:
+            # The settings are tightened while the packages are asked about.
+            monkeypatch.setattr(setup.gate, "grant_active", lambda grant_id: False)
+        return "once"
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="the approval it rested on is over"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert not any(call[0] == "precheck" for call in setup.bench.calls)
+
+
+async def test_a_check_whose_run_approval_is_over_before_its_packages_are_asked_about_asks_nothing_more(setup, monkeypatch):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests")
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        # The settings are tightened right after the start was allowed.
+        monkeypatch.setattr(setup.gate, "grant_active", lambda grant_id: False)
+        return "once"
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="the approval it rested on is over"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN]
+    assert not setup.desk._checks
+
+
+async def test_packages_declared_after_they_were_agreed_to_are_not_installed_by_that_check(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    _declare(setup.mine / "weather_now", "requests")
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        if ask.category == PLUGIN_DEPENDENCIES:
+            # Changed once the user had seen the list.
+            _declare(setup.mine / "weather_now", "requests", "httpx")
+        return "once"
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="changed after they were agreed to"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert not any(call[0] == "precheck" for call in setup.bench.calls)
+    # The next check asks about them as they are now.
+    assert '"ok": true' in await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [ask.category for ask in setup.asker.asked].count(PLUGIN_DEPENDENCIES) == 2
