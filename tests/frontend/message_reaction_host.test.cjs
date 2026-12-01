@@ -181,20 +181,72 @@ test('the read-reply memory keeps only the most recent replies', () => {
   assert.equal(events.at(-1).detail.message.unread, true);
 });
 
-test('a keyboard-pinned desktop preview ignores mouse leave and still dismisses on outside press', () => {
+test('a keyboard-pinned desktop preview leaves the pin decision to the shell and still dismisses on outside press', () => {
   const { I, window, events, header } = fixture({ withPreview: true });
   I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
   const gestures = () => events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
   header.handlers.get('focus')();
   header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
   header.handlers.get('pointerleave')({ pointerType: 'mouse' });
-  assert.deepEqual(gestures(), ['pin', 'hover']);
+  // The shell ignores `leave` while pinned; the page keeps the request so an outside press dismisses it.
+  assert.deepEqual(gestures(), ['pin', 'hover', 'leave']);
   window.dispatchEvent({ type: 'react-chat-window:closed' });
-  assert.deepEqual(gestures(), ['pin', 'hover', 'dismiss']);
+  assert.deepEqual(gestures(), ['pin', 'hover', 'leave', 'dismiss']);
 
   header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
   header.handlers.get('pointerleave')({ pointerType: 'mouse' });
-  assert.deepEqual(gestures(), ['pin', 'hover', 'dismiss', 'hover', 'leave']);
+  assert.deepEqual(gestures(), ['pin', 'hover', 'leave', 'dismiss', 'hover', 'leave']);
+});
+
+test('a hover preview still sends leave after the shell closed a pinned preview on its own', () => {
+  const { I, events, header } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  const gestures = () => events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
+  header.handlers.get('focus')();
+  // The preview's own close button / Esc closes it in the shell without notifying this page.
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  assert.deepEqual(gestures(), ['pin', 'hover', 'leave', 'hover', 'leave']);
+});
+
+test('a withdrawn last reply dismisses a pinned desktop preview', () => {
+  const { I, events, header } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  const gestures = () => events.filter(event => event.type === 'minimized-message-preview-gesture').map(event => event.detail.gesture);
+  header.handlers.get('focus')();
+  I.handleMinimizedChatMessageChange(null);
+  assert.deepEqual(gestures(), ['pin', 'dismiss']);
+  I.handleMinimizedChatMessageChange({ key: 'turn:Y', text: 'Next reply' });
+  header.handlers.get('pointerenter')({ pointerType: 'mouse', buttons: 0 });
+  header.handlers.get('pointerleave')({ pointerType: 'mouse' });
+  assert.deepEqual(gestures(), ['pin', 'dismiss', 'hover', 'leave']);
+});
+
+test('clearing the conversation forgets read reply keys', () => {
+  for (const reset of [
+    I => I.clearMessages(),
+    I => I.setMessages([]),
+  ]) {
+    const { I, window, events } = fixture({ withPreview: true });
+    I.handleMinimizedChatMessageChange({ key: 'turn:local-1', text: 'Reply' });
+    window.dispatchEvent({ type: 'react-chat-window:minimized-message-preview-read', detail: { key: 'turn:local-1' } });
+    assert.equal(events.filter(event => event.type === 'minimized-message-preview-change').at(-1).detail.message.unread, false);
+    reset(I);
+    I.handleMinimizedChatMessageChange({ key: 'turn:local-1', text: 'Reply after reload' });
+    assert.equal(events.filter(event => event.type === 'minimized-message-preview-change').at(-1).detail.message.unread, true);
+  }
+});
+
+test('a non-empty message replacement keeps read reply keys', () => {
+  const { I, window, events } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  window.dispatchEvent({ type: 'react-chat-window:minimized-message-preview-read', detail: { key: 'turn:W' } });
+  I.setMessages([message()]);
+  assert.equal(events.at(-1).detail.conversationReset, false);
+  I.handleMinimizedChatMessageChange({ key: 'turn:W', text: 'Reply' });
+  assert.equal(events.filter(event => event.type === 'minimized-message-preview-change').at(-1).detail.message.unread, false);
 });
 
 test('restoring the same preview keeps its existing unread state', () => {

@@ -61,9 +61,10 @@
 
     function scheduleClose() {
         if (desktopRequested) {
+            // The desktop shell owns the pinned state and ignores `leave` while pinned.
+            // Keep the request alive while pinned so an outside press still sends `dismiss`.
             sendGesture('leave');
-            desktopRequested = false;
-            desktopPinned = false;
+            if (!desktopPinned) desktopRequested = false;
             return;
         }
         if (I.isElectronChatWindow()) return;
@@ -76,10 +77,6 @@
         readKeys.delete(key);
         readKeys.add(key);
         if (readKeys.size > READ_KEY_LIMIT) readKeys.delete(readKeys.values().next().value);
-    }
-
-    function isPinned() {
-        return I.isElectronChatWindow() ? desktopPinned : panel?.dataset.pinned === 'true';
     }
 
     function markRead(key) {
@@ -161,7 +158,7 @@
         handle.addEventListener('pointerleave', event => {
             if (event.pointerType !== 'mouse') return;
             hovering = false;
-            if (!isPinned()) scheduleClose();
+            if (I.isElectronChatWindow() || panel?.dataset.pinned !== 'true') scheduleClose();
         });
         handle.addEventListener('focus', () => {
             if (handle.matches(':focus-visible')) showPreview('pin');
@@ -216,10 +213,14 @@
         restoredReplyKeys = event.detail?.historyRestore === true
             ? new Set(event.detail.restoredReplyKeys)
             : null;
+        if (event.detail?.conversationReset === true) readKeys.clear();
         // A snapshot can include the reply already shown as unread.
         if (message) restoredReplyKeys?.delete(message.key);
     });
-    window.addEventListener('react-chat-window:messages-cleared', () => { restoredReplyKeys = null; });
+    window.addEventListener('react-chat-window:messages-cleared', () => {
+        restoredReplyKeys = null;
+        readKeys.clear();
+    });
     window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
     window.addEventListener('neko-theme-changed', () => I.syncMinimizedChatMessage());
 
@@ -282,7 +283,7 @@
         }
         I.syncMinimizedChatMessage();
         if (!message) {
-            if (view?.isOpen()) closePreview();
+            if (desktopRequested || view?.isOpen()) closePreview();
         } else if (view?.isOpen()) {
             placePreview();
             markRead(message.key);
