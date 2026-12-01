@@ -77,6 +77,8 @@
   var holeChan = null;
   try { holeChan = new BroadcastChannel('neko-gal-curtain-hole'); } catch (e) { holeChan = null; }
   function chatScreenRect() {
+    // 对话框缩成毛球时：毛球是外壳单独的小窗，本来就浮在幕布上面——不挖洞（挖了反而露出一块桌面）
+    if (safe(function () { return global.nekoChatWindow.isCollapsed(); }, false) === true) return null;
     // 对话框真正可见的部分：历史气泡 + 输入条 + 选项（比整个窗口小得多）
     var sel = '.compact-chat-surface-frame,.compact-export-history-bubble,[class*="suggest"],[class*="theater-header"],[class*="theater-bar"],button';
     // 每个看得见的部分一个洞（顶上的「结束演绎」和下面的对话框分开挖，不留一整条竖缝）
