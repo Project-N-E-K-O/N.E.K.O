@@ -9,8 +9,25 @@
     </div>
     <router-view v-else />
     <LocaleLoadNotice />
-    <div v-if="consentState.activeRequest" class="consent-loader-host">
-      <PluginConsentDialog :onClose="closeConsentRequest(consentState.activeRequest)" />
+    <div v-if="startDialog.active" class="consent-loader-host">
+      <PermissionStartDialog
+        :key="startDialog.active.key"
+        :panel="startDialog.active.panel"
+        :pending="startDialog.active.pending"
+        :request="startDialog.active.request"
+        :plugin-name="startDialog.active.pluginName"
+        :panel-locale="startDialog.active.panelLocale"
+        start
+        :onResult="resultFor(startDialog.active.key, startDialog.active.panel.plugin_id)"
+        :onClose="closeFor(startDialog.active.key)"
+      />
+    </div>
+    <div v-if="dependencyInstall.active" class="consent-loader-host">
+      <PluginDependencyDialog
+        :key="dependencyInstall.active.pluginId"
+        :request="dependencyInstall.active"
+        @close="dependencyInstall.finish(false)"
+      />
     </div>
   </el-config-provider>
 </template>
@@ -19,18 +36,25 @@
 import { ref, watch } from 'vue'
 import { elementLocale, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
+import { PermissionStartDialog } from './components/plugin/permissionStartDialog'
+import { usePermissionStartDialog } from './stores/permissionStartDialog'
 import { deferredPanel } from './components/common/deferredPanel'
-import { usePluginConsentState, type ConsentRequest } from './stores/pluginConsentState'
+import { usePluginDependencyInstall } from './stores/pluginDependencyInstall'
 
-const consentState = usePluginConsentState()
-// Reuse the optional-panel recovery UI. The existing request v-if/nextTick
-// handoff unmounts an old loader before presenting the next queued request.
-const PluginConsentDialog = deferredPanel(() => import('./components/plugin/PluginConsentDialog.vue'))
-function closeConsentRequest(request: ConsentRequest) {
-  // A late close from an old dialog/loader must not cancel its successor.
-  return () => {
-    if (consentState.activeRequest === request) consentState.resolveConfirmation(false)
-  }
+// The dialog before a manual start. Its module is loaded before it is asked
+// for; if the loader still shows its own box, closing that box starts the
+// plugin, as a failed read does: the dialog never keeps a plugin from starting.
+const startDialog = usePermissionStartDialog()
+// Installing a plugin's uv.lock dependencies before its first start (loaded when asked for).
+const dependencyInstall = usePluginDependencyInstall()
+const PluginDependencyDialog = deferredPanel(() => import('./components/plugin/PluginDependencyDialog.vue'))
+// Each handler is bound to its own dialog: a late answer from a replaced one is dropped.
+function resultFor(key: number, pluginId: string) {
+  return (result: { start: boolean; changed: boolean }) =>
+    startDialog.answer(result.start, key, result.changed ? pluginId : undefined)
+}
+function closeFor(key: number) {
+  return () => startDialog.answer(true, key)
 }
 
 const ELEMENT_Z_INDEX = 12000

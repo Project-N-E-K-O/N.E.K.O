@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ru'
 import modelApiMessages from '../model-api/ru'
 import modelBindingsMessages from '../model-bindings/ru'
 import marketFeedbackMessages from '../market-feedback/ru'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ru'
  * Русский языковой пакет
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Развернуть боковую панель',
     dashboard: 'Панель',
     plugins: 'Плагины',
+    privacy: 'Конфиденциальность',
     metrics: 'Производительность',
     logs: 'Логи',
     runs: 'Запуски',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "Не удалось экспортировать {name}: {reason}",
     exportCancelled: "Экспорт {name} отменён",
     publishMarket: "Опубликовать в маркете",
+    loginToMarket: "Войти в аккаунт маркета",
     publishDisclosure: "После публикации весь текст и векторы пакета будут доступны другим пользователям. Исходные вложения и прошлые версии не включаются. Убедитесь, что вы вправе делиться содержимым.",
     publishTitle: "Название",
     publishDescription: "Описание",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: 'Источник зеркала',
-    description: 'Выберите способ загрузки пакетов GitHub Release из Plugin Market.',
+    description: 'Выберите способ загрузки пакетов Plugin Market и инструментов плагинов (uv и Python) из GitHub Release и доступа зависимостей плагинов к индексу PyPI.',
     close: 'Закрыть источник зеркала',
-    proxyOptional: 'GitHub Proxy (необязательно)',
+    sourceMode: 'Источник загрузки',
     direct: 'GitHub напрямую',
+    modeDirect: 'Напрямую из официальных источников (GitHub / PyPI)',
     auto: 'Автовыбор источников и параллельная загрузка',
-    specified: 'Выбрать прокси',
+    specified: 'Выбрать зеркала',
     source: 'Источник',
     autoPending: 'Маршруты выбираются по реальному пакету и уточняются во время загрузки.',
+    githubSource: 'Прокси GitHub',
+    pypiSource: 'Зеркало PyPI (зависимости плагинов)',
     resetHistory: 'Выбрать источники заново при следующей установке',
     resetSuccess: 'История очищена; следующая установка выберет источники заново.',
     resetFailed: 'Не удалось очистить недавнюю историю загрузок.',
-    notice: 'Проксируются только ссылки загрузки плагинов github.com; пакет всё равно проверяется SHA-256 из Market.',
+    notice: 'Проксируются только ссылки загрузки GitHub Release с github.com; пакеты плагинов всё равно проверяются SHA-256 из Market, uv — закреплённым в приложении SHA-256, а Python — средствами uv по встроенному в него SHA-256.',
     preferenceNotice: 'Настройки действуют на будущие задачи. Ход загрузки показывает используемые маршруты.',
     saveFailed: 'Не удалось сохранить настройки загрузки. Повторите попытку.',
     actualSources: 'Источник загрузки: {sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: 'Открывать локальные файлы можно только в настольном приложении.',
       openPathFailed: 'Не удалось открыть путь: {message}',
       unsafeTargetBlocked: 'Небезопасный целевой адрес заблокирован'
+    },
+    hostedUi: {
+      pluginNotRunning: 'Плагин не запущен. Сначала запустите плагин, затем повторите действие.'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'Run ID: {runId}',
     cancelSuccess: 'Запрос на отмену отправлен'
   },
+  pythonDependencies: {
+    startBlocked: 'Зависимости этого плагина ещё не установлены. Нажмите его собственную кнопку «Запустить», чтобы установить их.'
+  },
   status: {
     sourceMissing: 'Каталог исходников недоступен',
     running: 'Запущен',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: 'Ошибка загрузки',
     loading: 'Загрузка',
     disabled: 'Отключён',
-    pending: 'Ожидание хоста'
+    pending: 'Ожидание хоста',
+    dependenciesPending: 'Зависимости не установлены'
   },
   logLevel: {
     DEBUG: 'Отладка',

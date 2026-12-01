@@ -59,10 +59,6 @@ debug_audio/*
 *.lo
 *.loT
 *.stackdump
-pkgbuild/src/
-pkgbuild/pkg/
-pkgbuild/*.tar.gz
-pkgbuild/*.zst
 
 # 忽略 memory/store 下所有内容（含子目录和文件）
 memory/store/*
@@ -106,7 +102,6 @@ __pycache__/
 .venv
 .venv_monitor/
 .matplotlib/
-.pyinstaller-config/
 .hypothesis/
 .agent-logs/
 .kiro/
@@ -133,6 +128,7 @@ data/embedding_models/
 .kilo/
 plans/
 CLAUDE.md
+/CONTEXT.md
 /.workbuddy/
 
 # Rust: ignore target and cargo artifacts
@@ -178,11 +174,9 @@ static/react/neko-chat/*
 打包说明.txt
 runtime_hook_inflect.py
 backup/
-build*
+/build*
 !build_frontend.bat
 !build_frontend.sh
-!build-desktop*.yml
-!scripts/build-desktop-release.ps1
 metadata.package.json
 version_info.txt
 
@@ -298,3 +292,6 @@ plugin/plugins/data/user_profile_cache.json
 /docs/**/*after*.jpeg
 /docs/**/*before*.webp
 /docs/**/*after*.webp
+
+# Shared PNGTuber process locks are runtime cache files.
+.neko-pngtuber-locks/

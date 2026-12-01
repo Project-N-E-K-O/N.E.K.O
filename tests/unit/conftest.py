@@ -78,6 +78,17 @@ def _reset_shared_state():
     main_server_steamworks = (
         getattr(main_server, "steamworks", None) if had_main_server else None
     )
+    # on_startup() / runtime init flip these through ``global`` assignment; a
+    # test that leaves limited mode on makes every later request through the
+    # real ``main_server.app`` in the same worker answer 409.
+    main_server_limited_mode = (
+        (
+            main_server._main_runtime_limited_mode_enabled,
+            main_server._main_runtime_limited_mode_reason,
+        )
+        if had_main_server
+        else (False, "")
+    )
 
     try:
         yield
@@ -102,6 +113,10 @@ def _reset_shared_state():
             main_server.steamworks = (
                 main_server_steamworks if had_main_server else None
             )
+            (
+                main_server._main_runtime_limited_mode_enabled,
+                main_server._main_runtime_limited_mode_reason,
+            ) = main_server_limited_mode
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +224,65 @@ def _reset_sys_path():
 
 
 @pytest.fixture(autouse=True)
+def _reset_runtime_network_config():
+    """Restore ``config.network`` and its re-exports on ``config`` around every unit test.
+
+    ``launcher_core.runtime._reload_runtime_config_from_env`` calls
+    ``importlib.reload`` on both ``config.network`` and ``config`` in place,
+    recomputing every derived runtime global including ``AUTOSTART_CSRF_TOKEN``
+    (which falls back to ``NEKO_INSTANCE_ID`` when ``NEKO_AUTOSTART_CSRF_TOKEN``
+    is unset). A test that triggers a reload while only restoring a hand-picked
+    subset of ports and ``INSTANCE_ID`` leaves ``config.AUTOSTART_CSRF_TOKEN``
+    pointing at its fake instance id while already-imported
+    ``main_routers.system_router._shared`` still validates against the worker's
+    original token. Any later test in the same xdist worker that reads
+    ``from config import AUTOSTART_CSRF_TOKEN`` then receives 403 Forbidden
+    (issues #4310, #4313).
+
+    Snapshotting the full ``config.network`` namespace and the corresponding
+    re-exported attributes on ``config`` covers every runtime constant without a
+    checklist to keep in sync. Teardown compares by identity and skips writes
+    when nothing changed so the common path stays cheap across the unit suite.
+    """
+    network_mod = sys.modules.get("config.network")
+    config_mod = sys.modules.get("config")
+    network_snapshot = dict(vars(network_mod)) if network_mod is not None else None
+    if network_snapshot is not None and config_mod is not None:
+        config_vars = vars(config_mod)
+        config_snapshot = {
+            name: config_vars[name]
+            for name in network_snapshot
+            if not name.startswith("__") and name in config_vars
+        }
+    else:
+        config_snapshot = None
+
+    try:
+        yield
+    finally:
+        if network_mod is not None and network_snapshot is not None:
+            current_network = vars(network_mod)
+            if (
+                len(current_network) != len(network_snapshot)
+                or any(
+                    name not in current_network or current_network[name] is not value
+                    for name, value in network_snapshot.items()
+                )
+            ):
+                for name in [n for n in current_network if n not in network_snapshot]:
+                    delattr(network_mod, name)
+                for name, value in network_snapshot.items():
+                    if name not in current_network or current_network[name] is not value:
+                        setattr(network_mod, name, value)
+
+        if config_mod is not None and config_snapshot is not None:
+            current_config = vars(config_mod)
+            for name, value in config_snapshot.items():
+                if name not in current_config or current_config[name] is not value:
+                    setattr(config_mod, name, value)
+
+
+@pytest.fixture(autouse=True)
 def _reset_game_sessions(request):
     if not _needs_game_route_reset(request):
         yield
@@ -296,6 +370,32 @@ def _reset_steam_workshop_library_roots():
         manager = getattr(module, "_config_manager", None) if module is not None else None
         if manager is not None:
             manager._steam_workshop_library_roots = list(snapshot)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_geoip_probe(monkeypatch):
+    """Keep free-route config reads from contacting ip-api.com.
+
+    ``get_core_config()`` on a free route calls ``_check_non_mainland``, which
+    starts the background ``geoip-probe`` thread; its ``_ip_probe_once`` makes a
+    real HTTP request. Tests that only need a free-route config would otherwise
+    depend on the network and leave a retrying daemon thread behind. With the
+    probe never started, the region falls back to Steam / the mainland default,
+    exactly as when the probe has no verdict yet.
+    ``test_geoip_region_gate.py`` exercises the probe itself and restores the
+    real method in its own fixture.
+
+    Unlike the reset fixtures above, this one imports the module on purpose:
+    patching only an already-loaded module would miss tests that import it
+    for the first time inside the test body.
+    """
+    from utils.config_manager import core_config
+
+    monkeypatch.setattr(
+        core_config.CoreConfigMixin,
+        "_ensure_ip_probe_started",
+        staticmethod(lambda: None),
+    )
 
 
 @pytest.fixture(autouse=True)

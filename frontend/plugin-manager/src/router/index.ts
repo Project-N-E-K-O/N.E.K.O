@@ -3,7 +3,7 @@
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
-import { i18n } from '@/i18n'
+import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
 
 const routes: RouteRecordRaw[] = [
@@ -30,6 +30,12 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
+        path: 'plugins/_privacy',
+        name: 'PrivacyOverview',
+        component: () => import('@/views/PrivacyOverview.vue'),
+        meta: { titleKey: 'nav.privacy', pluginConsent: true },
+      },
+      {
         path: 'plugins/_forge',
         name: 'PluginAuthoring',
         component: () => import('@/views/PluginAuthoring.vue'),
@@ -40,7 +46,8 @@ const routes: RouteRecordRaw[] = [
         name: 'PluginList',
         component: () => import('@/views/PluginList.vue'),
         meta: {
-          titleKey: 'nav.plugins'
+          titleKey: 'nav.plugins',
+          pluginConsent: true
         }
       },
       {
@@ -48,7 +55,8 @@ const routes: RouteRecordRaw[] = [
         name: 'PluginDetail',
         component: () => import('@/views/PluginDetail.vue'),
         meta: {
-          titleKey: 'plugins.pluginDetail'
+          titleKey: 'plugins.pluginDetail',
+          pluginConsent: true
         }
       },
       {
@@ -116,7 +124,8 @@ const routes: RouteRecordRaw[] = [
         name: 'PackageManager',
         component: () => import('@/views/PackageManager.vue'),
         meta: {
-          titleKey: 'nav.packageManager'
+          titleKey: 'nav.packageManager',
+          pluginConsent: true
         }
       },
       {
@@ -178,6 +187,20 @@ router.beforeEach((to, from, next) => {
   }
 
   next()
+})
+
+// Pages that show the plugins' consent words (`meta.pluginConsent`) open once
+// those words have loaded; they are not part of the first screen.
+// The wait is bounded: a slow or failing load never holds a page for long; the
+// words still merge when they arrive, and the reactive text follows.
+router.beforeResolve(async (to) => {
+  if (!to.matched.some((record) => record.meta.pluginConsent)) return
+  try {
+    await withinConsentGate(ensurePluginConsentMessages(), undefined)
+  } catch (error) {
+    // The page still opens; the i18n missing handler retries the words.
+    console.warn('[router] plugin consent words failed to load', error)
+  }
 })
 
 watch(i18n.global.locale, () => {

@@ -39,9 +39,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
+from nekopower.host.cron import _default_monotonic
 from nekopower.host.ledger import Ledger, WakeRequest
 
 logger = logging.getLogger(__name__)
@@ -52,12 +55,40 @@ STOPPED_REASON = "everything was stopped"
 class SessionWakes:
     """Hands sessions what waits for them when it is due. See the module docstring."""
 
-    def __init__(self, ledger: Ledger, task_agents: Any, *, clock: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        ledger: Ledger,
+        task_agents: Any,
+        *,
+        clock: Callable[[], float] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        sleep_detect_seconds: float | None = None,
+        resume_buffer_seconds: float | None = None,
+    ) -> None:
         self._ledger = ledger
         self._task_agents = task_agents
         # The ledger's clock unless told otherwise: when a row is due is
         # written by it.
         self._clock = clock if clock is not None else ledger._clock
+        # When a caller injects a fake wall clock without a matching monotonic
+        # clock (common in deterministic unit tests), derive monotonic from it
+        # so artificial wall-clock advances do not falsely look like OS sleep.
+        self._explicit_mono = monotonic is not None
+        if monotonic is not None:
+            self._mono = monotonic
+        elif clock is not None:
+            self._mono = self._clock
+        else:
+            self._mono = _default_monotonic
+        self._sleep_detect = sleep_detect_seconds
+        self._resume_buffer = resume_buffer_seconds
+        self._last_wall: float | None = None
+        self._last_mono: float | None = None
+        self._last_clock_fn: Any = None
+        self._resume_not_before: float = 0.0
+        self._resume_catchup_until_wall: float = 0.0
+        self._sleep_jumps_detected = 0
+        self._clock_lock = threading.Lock()
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._closed = False
@@ -113,6 +144,75 @@ class SessionWakes:
         self._holds = max(0, self._holds - 1)
         if not self._holds:
             self.kick()
+
+    def _sleep_detect_threshold(self) -> float:
+        if self._sleep_detect is not None:
+            return self._sleep_detect
+        from config.nekopower_settings import WAKE_SLEEP_DETECT_SECONDS
+
+        return WAKE_SLEEP_DETECT_SECONDS
+
+    def _resume_buffer_duration(self) -> float:
+        if self._resume_buffer is not None:
+            return self._resume_buffer
+        from config.nekopower_settings import WAKE_SLEEP_RESUME_BUFFER_SECONDS
+
+        return WAKE_SLEEP_RESUME_BUFFER_SECONDS
+
+    def _sample_mono(self, wall_now: float) -> float:
+        if self._explicit_mono or self._clock is time.time:
+            return float(self._mono())
+        return wall_now
+
+    def _observe_clocks(self) -> tuple[float, float, float]:
+        """Sample wall and unbiased monotonic clocks, activating a post-sleep settle buffer on jump."""
+        with self._clock_lock:
+            clock_fn = self._clock
+            wall_now = float(clock_fn())
+            mono_now = self._sample_mono(wall_now)
+            if (
+                self._last_wall is not None
+                and self._last_mono is not None
+                and self._last_clock_fn is clock_fn
+            ):
+                jump = (wall_now - self._last_wall) - (mono_now - self._last_mono)
+                if jump > self._sleep_detect_threshold():
+                    self._sleep_jumps_detected += 1
+                    buf = self._resume_buffer_duration()
+                    self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+                    self._resume_catchup_until_wall = max(self._resume_catchup_until_wall, wall_now + buf)
+                    logger.info(
+                        "session wakes detected system sleep/resume jump (%.1fs); deferring handover for %.0fs",
+                        jump,
+                        buf,
+                    )
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            self._last_clock_fn = clock_fn
+            remaining = max(0.0, self._resume_not_before - mono_now)
+            return wall_now, mono_now, remaining
+
+    def notify_system_resume(self, *, buffer_seconds: float | None = None) -> float:
+        """Explicitly activate the post-resume settling buffer (e.g. from OS powerMonitor resume)."""
+        buf = self._resume_buffer_duration() if buffer_seconds is None else max(0.0, float(buffer_seconds))
+        with self._clock_lock:
+            clock_fn = self._clock
+            wall_now = float(clock_fn())
+            mono_now = self._sample_mono(wall_now)
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            self._last_clock_fn = clock_fn
+            self._sleep_jumps_detected += 1
+            self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+            self._resume_catchup_until_wall = max(self._resume_catchup_until_wall, wall_now + buf)
+            remaining = max(0.0, self._resume_not_before - mono_now)
+        if not self._closed and self._task is not None and not self._task.done():
+            self._wake.set()
+        return remaining
+
+    def in_resume_buffer(self) -> bool:
+        """Return whether wake handovers are currently deferred inside a post-sleep settling buffer."""
+        return self._observe_clocks()[2] > 0.0
 
     def kick(self) -> None:
         """Note that something may be due, or that what was held may go now. Starts the loop on first use."""
@@ -202,6 +302,7 @@ class SessionWakes:
         from config.nekopower_settings import (
             OUTBOX_RETRY_BASE_SECONDS,
             SESSION_WAKE_BATCH_ROWS,
+            WAKE_CATCHUP_WINDOW_SECONDS,
             WAKE_COALESCE_MAX_SECONDS,
             WAKE_COALESCE_SECONDS,
             WAKE_DUE_PAGE_ROWS,
@@ -227,7 +328,9 @@ class SessionWakes:
             if self._drop_upto == upto:
                 self._drop_upto = None
                 await self._forget_owed(upto)
-        now = self._clock()
+        now, _mono_now, remaining_buffer = self._observe_clocks()
+        if remaining_buffer > 0.0:
+            return now + remaining_buffer
         generation = self._generation
         # All that is due, a page after the other: with the first page
         # alone, what it leaves out would wait behind rows that are kept
@@ -256,10 +359,59 @@ class SessionWakes:
                 # (more) is handed over. What waits stays on record;
                 # ``release`` starts the next round.
                 return None
+            # Re-check clocks/resume buffer before processing each group so a
+            # resume notification arriving while awaiting ledger/handover defers
+            # remaining groups for the full settling period.
+            chk_now, _chk_mono, rem_buf = self._observe_clocks()
+            if rem_buf > 0.0:
+                return chk_now + rem_buf
             held = self._held_until.get(key)
             if held is not None and held > now:
                 later(held)
                 continue
+            # Drop timers older than the catch-up lookback window, and collapse
+            # ONLY duplicate same-note self-scheduled timers that stacked inside
+            # a genuine sleep/resume backlog (keeping distinct reminders and all
+            # non-timer wakes intact). Checked after ``_held_until`` so a busy
+            # session never loses queued timers while waiting.
+            timers = [w for w in wakes if w.reason == "timer"]
+            if timers:
+                expired_ids = [
+                    w.id
+                    for w in timers
+                    if w.due_at > 0.0
+                    and (now - w.due_at) > WAKE_CATCHUP_WINDOW_SECONDS
+                    and (now - w.created_at) > WAKE_CATCHUP_WINDOW_SECONDS
+                ]
+                expired_set = set(expired_ids)
+                live_timers = [w for w in timers if w.id not in expired_set]
+                superseded_ids: list[int] = []
+                if len(live_timers) > 1:
+                    with self._clock_lock:
+                        resume_cutoff = self._resume_catchup_until_wall
+                    if resume_cutoff > 0.0:
+                        by_note: dict[str, list[WakeRequest]] = {}
+                        for timer in live_timers:
+                            note_key = " ".join((timer.note or "").split())
+                            by_note.setdefault(note_key, []).append(timer)
+                        for same_note in by_note.values():
+                            backlog = [
+                                w for w in same_note if 0.0 < w.due_at <= resume_cutoff
+                            ]
+                            if len(backlog) <= 1:
+                                continue
+                            ordered = sorted(backlog, key=lambda w: (w.due_at, w.id))
+                            if (now - ordered[0].due_at) > WAKE_COALESCE_MAX_SECONDS:
+                                superseded_ids.extend(w.id for w in ordered[:-1])
+                if expired_ids:
+                    await self._ledger.wakes_void(expired_ids, "expired past catch-up window")
+                if superseded_ids:
+                    await self._ledger.wakes_void(superseded_ids, "superseded after sleep/downtime")
+                dropped = set(expired_ids) | set(superseded_ids)
+                if dropped:
+                    wakes = [w for w in wakes if w.id not in dropped]
+                    if not wakes:
+                        continue
             # What comes together starts one turn: wait a moment for more,
             # counted from the last that came, and not for ever.
             ready = min(
@@ -269,11 +421,21 @@ class SessionWakes:
             if ready > now:
                 later(ready)
                 continue
+            chk_now, _chk_mono, rem_buf = self._observe_clocks()
+            if rem_buf > 0.0:
+                return chk_now + rem_buf
             batch = wakes[:SESSION_WAKE_BATCH_ROWS]
             kicks = self._kicks
             try:
                 handed = await self._task_agents.hand_over(
-                    key[0], key[1], batch, still_wanted=lambda: generation == self._generation and not self._closed
+                    key[0],
+                    key[1],
+                    batch,
+                    still_wanted=lambda: (
+                        generation == self._generation
+                        and not self._closed
+                        and not self.in_resume_buffer()
+                    ),
                 )
             except asyncio.CancelledError:
                 raise
@@ -286,6 +448,12 @@ class SessionWakes:
                 later(self._held_until[key])
                 continue
             self._failures.pop(key, None)
+            after_now, _after_mono, after_rem = self._observe_clocks()
+            if after_rem > 0.0:
+                # A resume buffer became active during hand_over; stop this pass
+                # and re-check after the settling window (also ensures a wake
+                # aborted by still_wanted is retried once the buffer expires).
+                return after_now + after_rem
             if handed.outcome == "held" and self._kicks != kicks:
                 # Something changed while this was being handed over (the
                 # user answered, say): what kept it back when it was looked

@@ -143,7 +143,7 @@ class ModelConfigService:
             # First panel open (or an older document): seed under the store's
             # write lock so concurrent readers cannot create duplicate slots.
             try:
-                config = self.store.update(self._seed_change)
+                config = self.store.update(self._seed_change, skip_if_unchanged=True)
             except Exception as exc:
                 # Seeding is best-effort, like ensure_default_slots: a storage
                 # window that cannot be written (maintenance, full disk,
@@ -160,6 +160,12 @@ class ModelConfigService:
         self._seed_default_slots(config)
         return config
 
+    def _seed_if_needed(self, config: PluginModelsConfig) -> bool:
+        if config.seed_version >= HOST_SLOT_SEED_VERSION:
+            return False
+        self._seed_default_slots(config)
+        return True
+
     def ensure_default_slots(self) -> dict:
         """Best-effort startup seeding so the panel shows defaults on first open.
 
@@ -169,8 +175,8 @@ class ModelConfigService:
         try:
             if self.store.read().seed_version >= HOST_SLOT_SEED_VERSION:
                 return {"seeded": False}
-            self.store.update(self._seed_change)
-            return {"seeded": True}
+            seeded = self.store.update(self._seed_if_needed, skip_if_unchanged=True)
+            return {"seeded": seeded}
         except Exception:
             return {"seeded": False}
 

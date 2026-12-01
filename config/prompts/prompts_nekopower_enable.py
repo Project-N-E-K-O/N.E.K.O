@@ -19,7 +19,8 @@ master switch off), so it is kept short; ``tests/unit/test_task_tools_budget.py`
 holds it to a budget together with the opening sentence. The user answers in a
 NekoPower question card in the chat (``main_logic/nekopower_enable.py``); she
 hears the outcome later, as a report. What the tool says back at once is in
-``ENABLE_*``; the card in ``ENABLE_CARD_*``; the reports in ``ENABLE_REPORT_*``.
+``ENABLE_*``; the reports in ``ENABLE_REPORT_*`` (card UI copy lives in
+frontend ``static/locales/*.json`` under ``agent.ask.enableNekoPower*``).
 """
 
 ENABLE_NEKOPOWER_TOOL_NAME = "enable_nekopower"
@@ -107,28 +108,6 @@ NEKOPOWER_NAME = {
     "ru": "NekoPower",
     "es": "NekoPower",
     "pt": "NekoPower",
-}
-
-# The card the user answers ({name}: her name).
-ENABLE_CARD_TITLE = {
-    "zh": "打开喵能力",
-    "zh-TW": "打開喵能力",
-    "en": "Switch NekoPower on",
-    "ja": "にゃんパワーをオンにする",
-    "ko": "냥파워 켜기",
-    "ru": "Включить NekoPower",
-    "es": "Activar NekoPower",
-    "pt": "Ativar o NekoPower",
-}
-ENABLE_CARD_QUESTION = {
-    "zh": "{name}想打开喵能力，替你在电脑上办事。同意吗？",
-    "zh-TW": "{name}想打開喵能力，替你在電腦上辦事。同意嗎？",
-    "en": "{name} wants to switch NekoPower on to do things on the computer for you. Do you agree?",
-    "ja": "{name}がにゃんパワーをオンにして、パソコンで代わりに作業したいそうです。許可しますか？",
-    "ko": "{name}이(가) 냥파워를 켜서 컴퓨터에서 대신 일을 하고 싶어 합니다. 허락할까요?",
-    "ru": "{name} хочет включить NekoPower, чтобы делать за вас дела на компьютере. Согласны?",
-    "es": "{name} quiere activar NekoPower para hacer cosas en la computadora por ti. ¿Estás de acuerdo?",
-    "pt": "{name} quer ativar o NekoPower para fazer coisas no computador por você. Você concorda?",
 }
 
 # The reports she gets later ({text}: what the user typed instead of clicking).

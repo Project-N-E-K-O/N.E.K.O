@@ -150,6 +150,13 @@ BANNED_SYMBOLS: dict[tuple[str, str], str] = {
         "evaluated on first access via the module __getattr__; warmed in "
         "utils/module_warmup.py"
     ),
+    # Loading o200k_base (200k BPE ranks) takes ~170 ms from warm disk cache and
+    # several seconds if uncached. Module __getattr__ evaluates it lazily; it is
+    # warmed off the startup path by utils/module_warmup.py.
+    ("utils.tokenize", "DEFAULT_ENCODER"): (
+        "evaluated on first access via utils/tokenize.py __getattr__; warmed in "
+        "utils/module_warmup.py"
+    ),
 }
 
 

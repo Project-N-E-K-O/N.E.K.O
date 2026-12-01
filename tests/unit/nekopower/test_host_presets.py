@@ -32,10 +32,12 @@ from nekopower.host.ledger import CARD_AUTHORS, PRESET_OF_KIND, Ledger
 from nekopower.host.templates import builtin_templates
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
-CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "schedule_wake", "start_team", "subagent"]
+# (``staff``: the group of ``more_tools`` that changes who works on a project. It keeps the rest of that tool.)
+CHILD_WITHHELD = ["ask_session", "cron", "hand_over", "message_session", "schedule_wake", "staff", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 
@@ -92,13 +94,12 @@ def _template(directory: Path, name: str, more: str = "", body: str = "", descri
 
 
 class _Team:
-    """A lead that starts one task agent with what it is given, waits for it and reports."""
+    """A lead that starts one task agent with what it is given, ends its turn until that one handed back, and reports."""
 
     def __init__(self, start: dict[str, Any], child: list[list[Any]] | None = None) -> None:
-        self.lead = ScriptedLLM(
+        self.lead = Parent(
             [
                 [call("subagent", {"description": "look at the tests", "prompt": "Look at the tests.", **start}), finish("tool_calls")],
-                [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
                 _report("ready", "looked at"),
             ]
         )
@@ -145,10 +146,11 @@ async def test_a_session_of_one_commission_is_general_and_is_opened_as_it_always
     assert specs[0].disabled_tools == NOT_A_LEADER and specs[0].limits.max_turns is None
     assert issued == [(done.id, False)]
     assert {"write", "edit", SHELL, "subagent", "note_lesson", "capability_call"} <= set(_tools(llm))
-    # What the host tells it is what it always told, word for word, and after that the presets
-    # it can start task agents with. It is told nothing of a role.
-    own = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
-    assert own + "\n\n" + _roster("worker", "scout", "inspector", "planner") + "\n\nWorking directory: " in _system(llm)
+    # What the host tells it places static gateway guidance and presets ahead of the
+    # per-companion session frame and working directory. It is told nothing of a role.
+    session_frame = brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
+    static_head = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + _roster("worker", "scout", "inspector", "planner")
+    assert static_head + "\n\n" + session_frame + "\n\nWorking directory: " in _system(llm)
     assert "Your role" not in _system(llm)
 
 
@@ -165,9 +167,15 @@ async def test_the_session_of_a_project_is_its_lead_and_is_opened_as_it_always_w
     assert (session.kind, session.project, session.preset) == ("line", "Budget app", "general")
     assert specs[0].disabled_tools == NOT_A_LEADER and specs[0].limits.max_turns is None
     assert {"write", "edit", SHELL, "subagent", "note_lesson", "capability_call"} <= set(_tools(llm))
-    # As before, then the presets; it is told nothing of a role. What the space adds follows.
-    own = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
-    told = own + "\n\n" + _roster("worker", "scout", "inspector", "planner")
+    # Static gateway note and presets precede the dynamic companion frame; what the space adds follows.
+    session_frame = brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
+    told = (
+        brain.TASK_AGENT_BRIEF_GATEWAY_NOTE
+        + "\n\n"
+        + _roster("worker", "scout", "inspector", "planner")
+        + "\n\n"
+        + session_frame
+    )
     assert _system(llm).count(told + "\n\n") == 1
     assert "Your role:" not in _system(llm)
 
@@ -319,7 +327,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     session = await host.ledger.get_session(sub.session_id)
     assert (session.kind, session.preset, session.parent_id) == ("child", "scout", receipt.commission_id)
     assert sorted(team.child_spec.disabled_tools) == sorted(
-        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "capability_call", "note_lesson"}
+        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson"}
     )
     # Its token for the gateway finds capabilities and calls none; its lead's calls.
     assert (sub.id, True) in issued and (receipt.commission_id, False) in issued
@@ -827,6 +835,8 @@ async def test_a_task_agent_of_another_and_a_copy_do_not_say_what_a_session_take
 
     # A copy is offered the parameter (it has the tools of the session it was copied from), and writes nothing.
     assert [(await host.ledger.get_session(item.id)).duty for item in (session, theirs, copy)] == ["the budget app", "look", ""]
+    # (The task agent the lead started is over by then: while it is at work, the lead cannot say it is done.)
+    assert (await host.ledger.transition(child.id, "cancelled", reason="stopped")).applied
     assert await report(lead.id, {"status": "ready", "summary": "x", "duty": "the budget app and its charts"}) is None
     assert (await host.ledger.get_session(session.id)).duty == "the budget app and its charts"
 
@@ -972,7 +982,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.

@@ -52,56 +52,59 @@ class ModelConfigStore:
 
         return get_config_manager()
 
-    def _read(self, cm) -> PluginModelsConfig:
+    def _read_with_presence(self, cm) -> tuple[PluginModelsConfig, bool]:
         path = cm.get_runtime_config_path(CONFIG_FILENAME)
         try:
             raw = read_json_tolerating_replace(path)
         except FileNotFoundError:
-            return PluginModelsConfig()
+            return PluginModelsConfig(), False
         except (OSError, ValueError, UnicodeError) as exc:
             raise ServerDomainError(
                 "MODEL_CONFIG_READ_FAILED", "Plugin model configuration could not be read", 500
             ) from exc
         _report_retired_defaults(raw)
         try:
-            return PluginModelsConfig.model_validate(raw)
+            return PluginModelsConfig.model_validate(raw), True
         except ValidationError as exc:
             # Never include validation inputs: this document contains credentials.
             raise ServerDomainError(
                 "MODEL_CONFIG_INVALID", "Plugin model configuration is invalid; existing file was preserved", 500
             ) from exc
 
+    def _read(self, cm) -> PluginModelsConfig:
+        config, _ = self._read_with_presence(cm)
+        return config
+
     def read(self) -> PluginModelsConfig:
         return self._read(self._manager())
 
-    def update(self, change: Callable[[PluginModelsConfig], T]) -> T:
+    def update(
+        self,
+        change: Callable[[PluginModelsConfig], T],
+        *,
+        skip_if_unchanged: bool = False,
+    ) -> T:
         from utils.cloudsave_runtime import cloudsave_writable_transaction
 
         cm = self._manager()
-        failure = None
         # The transaction coordinates with cross-process storage maintenance.
         # The local lock also covers concurrent writes when cloudsave is disabled.
         with _write_lock, cloudsave_writable_transaction(cm, operation="save", target=CONFIG_FILENAME):
+            config, existed = self._read_with_presence(cm)
+            before = config.model_dump(mode="json") if (skip_if_unchanged and existed) else None
+            result = change(config)
             try:
-                config = self._read(cm)
-                result = change(config)
+                validated = PluginModelsConfig.model_validate(config.model_dump())
+            except ValidationError as exc:
+                raise ServerDomainError(
+                    "MODEL_CONFIG_INVALID", "Invalid model slot or binding references", 400
+                ) from exc
+            payload = validated.model_dump(mode="json")
+            if not (skip_if_unchanged and existed and payload == before):
                 try:
-                    validated = PluginModelsConfig.model_validate(config.model_dump())
-                except ValidationError as exc:
-                    raise ServerDomainError(
-                        "MODEL_CONFIG_INVALID", "Invalid model slot or binding references", 400
-                    ) from exc
-                try:
-                    cm.save_json_config(CONFIG_FILENAME, validated.model_dump(mode="json"))
+                    cm.save_json_config(CONFIG_FILENAME, payload)
                 except OSError as exc:
                     raise ServerDomainError(
                         "MODEL_CONFIG_WRITE_FAILED", "Plugin model configuration could not be saved", 500
                     ) from exc
-            except ServerDomainError as exc:
-                # The shared domain exception is a frozen dataclass. contextlib
-                # cannot assign its traceback while unwinding a generator-based
-                # transaction, so propagate it only after the transaction exits.
-                failure = exc
-        if failure is not None:
-            raise failure
         return result

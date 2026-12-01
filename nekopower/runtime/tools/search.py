@@ -36,6 +36,7 @@ it releases the lock while matching text and stops a match at a time limit.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import codecs
 import io
 import os
@@ -51,7 +52,7 @@ from typing import Any
 
 import regex
 
-from nekopower.runtime.loop.tools import AgentTool
+from nekopower.runtime.loop.tools import AgentTool, AgentToolResult, is_stream_pre_dispatch
 from nekopower.runtime.tools.base import (
     SpillStore,
     ToolCallInfo,
@@ -356,20 +357,65 @@ def display_path(path: Path, workdir: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def glob_files(root: Path, pattern: str, budget: _Budget, *, case_insensitive: bool) -> list[Path]:
+class GlobResults(list[Path]):
+    """Matched paths with partial-completion metadata."""
+
+    timed_out: bool = False
+
+
+def glob_files(
+    root: Path,
+    pattern: str,
+    budget: _Budget,
+    *,
+    case_insensitive: bool,
+    allow_partial: bool = False,
+) -> GlobResults:
     """Return matching files below ``root``, oldest modification first."""
     matcher = compile_glob(pattern, case_insensitive=case_insensitive)
     matched: list[tuple[int, str, Path]] = []
-    for relative, entry in _walk_files(root, budget, skip_hidden=False):
-        if not _glob_matches(matcher, relative, budget):
-            continue
-        try:
-            modified = entry.stat(follow_symlinks=False).st_mtime_ns
-        except OSError:
-            continue
-        matched.append((modified, relative, Path(entry.path)))
+    results = GlobResults()
+    pending: list[tuple[Path, str]] = [(root, "")]
+    try:
+        while pending:
+            budget.check()
+            directory, prefix = pending.pop()
+            try:
+                scandir_iter = os.scandir(directory)
+            except OSError:
+                continue
+            try:
+                with scandir_iter as entries:
+                    for entry_idx, entry in enumerate(entries):
+                        if entry_idx % 64 == 0:
+                            budget.check()
+                        name = entry.name
+                        try:
+                            if _entry_is_link(entry):
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                if name in VCS_DIRECTORIES:
+                                    continue
+                                pending.append((Path(entry.path), f"{prefix}{name}/"))
+                            elif entry.is_file(follow_symlinks=False):
+                                relative = f"{prefix}{name}"
+                                if not _glob_matches(matcher, relative, budget):
+                                    continue
+                                modified = entry.stat(follow_symlinks=False).st_mtime_ns
+                                matched.append((modified, relative, Path(entry.path)))
+                        except OSError:
+                            continue
+            except OSError:
+                # Skip directories whose iteration fails mid-scan without discarding prior results.
+                continue
+    except _Stopped:
+        if allow_partial and not budget.stop.is_set() and matched:
+            results.timed_out = True
+        else:
+            raise
     matched.sort(key=lambda item: (item[0], item[1]))
-    return [path for _modified, _relative, path in matched]
+    results.extend(path for _modified, _relative, path in matched)
+    return results
 
 
 def format_glob_output(paths: list[str], spill_path: Path | None) -> str:
@@ -398,10 +444,20 @@ class GrepMatch:
     line_number: int
     line: str
     match_start: int = 0
+    is_context: bool = False
 
 
 class GrepMatches(list[GrepMatch]):
-    incomplete = False
+    incomplete: bool = False
+    multiline_skipped_large: bool = False
+    timed_out: bool = False
+    output_capped: bool = False
+    binary_skipped: bool = False
+
+
+_MULTILINE_MAX_FILE_BYTES = 4 * 1024 * 1024
+_GREP_MAX_CONTEXT_LINES = 20
+_GREP_OUTPUT_MODES = frozenset({"content", "files_with_matches", "count"})
 
 
 def validate_include(include: str) -> None:
@@ -544,6 +600,93 @@ def _search_line(readline, literal: bytes | None, budget: _Budget, out: GrepMatc
         raw, more = readline(GREP_LINE_MAX_BYTES)
 
 
+def _search_file_multiline(
+    path: Path,
+    shown: str,
+    expression: regex.Pattern[str],
+    out: GrepMatches,
+    budget: _Budget,
+    *,
+    protected=None,
+    allow_partial: bool = False,
+) -> int:
+    """Match a multiline regex across an entire bounded file."""
+    from nekopower.runtime.tools import textio
+
+    added = 0
+    try:
+        with (protected.reader() if protected is not None else open(path, "rb")) as source:
+            sample = source.peek(BINARY_SAMPLE_BYTES)[:BINARY_SAMPLE_BYTES]
+            bom_encoding = "utf-8"
+            bom_len = 0
+            for mark, enc in textio._BOMS:
+                if sample.startswith(mark):
+                    bom_encoding = enc
+                    bom_len = len(mark)
+                    break
+            else:
+                if _NUL in sample:
+                    out.binary_skipped = True
+                    return 0
+            raw = source.read(_MULTILINE_MAX_FILE_BYTES + 1)
+            if len(raw) > _MULTILINE_MAX_FILE_BYTES:
+                # Skip rather than truncating at an artificial EOF where anchors
+                # like \Z / $ could produce false matches.
+                out.multiline_skipped_large = True
+                return 0
+            payload = raw[bom_len:] if bom_len else raw
+            if bom_len:
+                text = payload.decode(bom_encoding, errors="replace").replace("\r\n", "\n")
+            else:
+                try:
+                    text = payload.decode("utf-8").replace("\r\n", "\n")
+                except UnicodeDecodeError:
+                    legacy = textio.detect_legacy_encoding(payload)
+                    if legacy is not None:
+                        text = payload.decode(legacy, errors="replace").replace("\r\n", "\n")
+                    else:
+                        text = payload.decode("utf-8", errors="replace").replace("\r\n", "\n")
+            line_starts = [0]
+            pos = 0
+            while True:
+                idx = text.find("\n", pos)
+                if idx < 0:
+                    break
+                line_starts.append(idx + 1)
+                pos = idx + 1
+            import bisect
+
+            cursor = 0
+            while cursor <= len(text):
+                budget.check()
+                try:
+                    found = expression.search(text, cursor, timeout=budget.match_timeout())
+                except TimeoutError as exc:
+                    raise _slow_pattern("grep", budget) from exc
+                if found is None:
+                    break
+                start_offset = found.start()
+                end_offset = found.end()
+                line_idx = bisect.bisect_right(line_starts, start_offset) - 1
+                line_no = line_idx + 1
+                line_start = line_starts[line_idx]
+                line_end = text.find("\n", line_start)
+                snippet_end = max(end_offset, line_end if line_end >= 0 else len(text))
+                snippet = text[line_start:snippet_end].rstrip("\r\n").replace("\r\n", "\n")
+                out.append(GrepMatch(shown, line_no, snippet, start_offset - line_start))
+                added += len(snippet.encode("utf-8", errors="replace")) + _MATCH_LABEL_BYTES
+                if added > SEARCH_RAW_OUTPUT_MAX_BYTES or len(out) > SEARCH_MAX_MATCHES:
+                    if allow_partial:
+                        out.output_capped = True
+                        return added
+                    raise _too_much_output()
+                cursor = end_offset if end_offset > start_offset else start_offset + 1
+    except OSError:
+        # Skip unreadable or concurrently deleted files during directory grep.
+        pass
+    return added
+
+
 def _search_file(
     path: Path,
     shown: str,
@@ -551,6 +694,10 @@ def _search_file(
     out: GrepMatches,
     budget: _Budget,
     protected=None,
+    *,
+    context: int = 0,
+    multiline: bool = False,
+    allow_partial: bool = False,
 ) -> int:
     """Append the matches of one file to ``out``; return the bytes of text added.
 
@@ -559,14 +706,30 @@ def _search_file(
     long line only one bounded excerpt is returned. Literal keywords are
     searched across chunk boundaries; incomplete regex lines are omitted.
     """
+    if multiline:
+        return _search_file_multiline(
+            path, shown, expression, out, budget, protected=protected, allow_partial=allow_partial
+        )
     added = 0
     plain = expression.pattern
-    literal = plain.encode() if not any(c in plain for c in r"\.^$*+?{}[]|()") else None
+    literal = (
+        plain.encode()
+        if not (expression.flags & regex.IGNORECASE)
+        and not any(c in plain for c in r"\.^$*+?{}[]|()")
+        else None
+    )
     if literal is not None and len(literal) > GREP_LINE_MAX_BYTES:
         literal = None
+    ctx_lines = max(0, min(_GREP_MAX_CONTEXT_LINES, int(context)))
+    from collections import deque
+
+    before_buf: deque[tuple[int, str]] = deque(maxlen=ctx_lines)
+    emitted_lines: set[int] = set()
+    after_remaining = 0
     try:
         with _grep_lines(path, protected) as readline:
             if readline is None:
+                out.binary_skipped = True
                 return 0
             number = 0
             first_match = len(out)
@@ -576,6 +739,9 @@ def _search_file(
                 except _RestartSearch:
                     budget.check()
                     del out[first_match:]
+                    before_buf.clear()
+                    emitted_lines.clear()
+                    after_remaining = 0
                     number = added = 0
                     continue
                 if not raw and not cut:
@@ -604,15 +770,41 @@ def _search_file(
                 except TimeoutError as exc:
                     raise _slow_pattern("grep", budget) from exc
                 if found is None:
+                    if ctx_lines > 0:
+                        if after_remaining > 0:
+                            if number not in emitted_lines:
+                                display = line if valid else "(line is not valid UTF-8)"
+                                out.append(GrepMatch(shown, number, display, 0, is_context=True))
+                                emitted_lines.add(number)
+                                added += len(display.encode("utf-8", errors="replace")) + _MATCH_LABEL_BYTES
+                                if added > SEARCH_RAW_OUTPUT_MAX_BYTES or len(out) > SEARCH_MAX_MATCHES:
+                                    if allow_partial:
+                                        out.output_capped = True
+                                        return added
+                                    raise _too_much_output()
+                            after_remaining -= 1
+                        before_buf.append((number, line if valid else "(line is not valid UTF-8)"))
                     continue
                 # The budget is in bytes: the line as read, not its character count.
                 size = len(raw)
                 if not valid:
                     line = "(line is not valid UTF-8)"
                     size = len(line)
-                out.append(GrepMatch(shown, number, line, found.start()))
+                if ctx_lines > 0:
+                    for b_num, b_line in before_buf:
+                        if b_num not in emitted_lines:
+                            out.append(GrepMatch(shown, b_num, b_line, 0, is_context=True))
+                            emitted_lines.add(b_num)
+                            added += len(b_line.encode("utf-8", errors="replace")) + _MATCH_LABEL_BYTES
+                    before_buf.clear()
+                    after_remaining = ctx_lines
+                out.append(GrepMatch(shown, number, line, found.start(), is_context=False))
+                emitted_lines.add(number)
                 added += size + _MATCH_LABEL_BYTES
                 if added > SEARCH_RAW_OUTPUT_MAX_BYTES or len(out) > SEARCH_MAX_MATCHES:
+                    if allow_partial:
+                        out.output_capped = True
+                        return added
                     raise _too_much_output()
     except OSError:
         # Unreadable, or it went away while being read: what was found stays.
@@ -635,11 +827,30 @@ def grep_files(
     *,
     case_insensitive_globs: bool,
     protected=None,
+    context: int = 0,
+    multiline: bool = False,
+    allow_partial: bool = False,
 ) -> GrepMatches:
     """Search a file or directory, reporting any regex ranges left unsearched."""
     matches = GrepMatches()
     if protected is not None or target.is_file():
-        _search_file(target, display_path(target, workdir), expression, matches, budget, protected)
+        try:
+            _search_file(
+                target,
+                display_path(target, workdir),
+                expression,
+                matches,
+                budget,
+                protected,
+                context=context,
+                multiline=multiline,
+                allow_partial=allow_partial,
+            )
+        except _Stopped:
+            if allow_partial and not budget.stop.is_set():
+                matches.timed_out = True
+            else:
+                raise
         return matches
 
     include_matcher = (
@@ -647,25 +858,45 @@ def grep_files(
     )
     listed = _git_listed_files(target)
     links: _LinkFilter | None = None
-    if listed is None:
-        relatives = [relative for relative, _entry in _walk_files(target, budget, skip_hidden=True)]
-    else:
-        relatives = [relative for relative in listed if not _is_hidden(relative)]
-        # git lists a link as a file and looks through junctions; the walk
-        # above has already left both out.
-        links = _LinkFilter(target)
-    relatives.sort()
     total = 0
-    for relative in relatives:
-        budget.check()
-        if include_matcher is not None and not _glob_matches(include_matcher, relative, budget):
-            continue
-        if links is not None and links.reached_through_link(relative):
-            continue
-        path = target / relative
-        total += _search_file(path, display_path(path, workdir), expression, matches, budget)
-        if total > SEARCH_RAW_OUTPUT_MAX_BYTES:
-            raise _too_much_output()
+    try:
+        if listed is None:
+            relatives = [relative for relative, _entry in _walk_files(target, budget, skip_hidden=True)]
+        else:
+            relatives = [relative for relative in listed if not _is_hidden(relative)]
+            # git lists a link as a file and looks through junctions; the walk
+            # above has already left both out.
+            links = _LinkFilter(target)
+        relatives.sort()
+        for relative in relatives:
+            budget.check()
+            if include_matcher is not None and not _glob_matches(include_matcher, relative, budget):
+                continue
+            if links is not None and links.reached_through_link(relative):
+                continue
+            path = target / relative
+            total += _search_file(
+                path,
+                display_path(path, workdir),
+                expression,
+                matches,
+                budget,
+                context=context,
+                multiline=multiline,
+                allow_partial=allow_partial,
+            )
+            if matches.output_capped:
+                break
+            if total > SEARCH_RAW_OUTPUT_MAX_BYTES:
+                if allow_partial:
+                    matches.output_capped = True
+                    break
+                raise _too_much_output()
+    except _Stopped:
+        if allow_partial and not budget.stop.is_set():
+            matches.timed_out = True
+        else:
+            raise
     return matches
 
 
@@ -675,7 +906,12 @@ def format_grep_matches(matches: list[GrepMatch]) -> str:
         groups.setdefault(match.path, []).append(match)
     sections = []
     for path, group in groups.items():
-        lines = "\n".join(f"Line {match.line_number}: {match.line}" for match in group)
+        lines = "\n".join(
+            f"Line {match.line_number} (context): {match.line}"
+            if match.is_context
+            else f"Line {match.line_number}: {match.line}"
+            for match in group
+        )
         sections.append(f"{path}\n{lines}")
     return "\n\n".join(sections)
 
@@ -683,21 +919,26 @@ def format_grep_matches(matches: list[GrepMatch]) -> str:
 def format_grep_output(matches: list[GrepMatch], spill_path: Path | None) -> str:
     if not matches:
         return "No matches found"
-    previewed = [GrepMatch(m.path, m.line_number, preview_line(m.line, match_start=m.match_start)) for m in matches]
+    previewed = [
+        GrepMatch(m.path, m.line_number, preview_line(m.line, match_start=m.match_start), is_context=m.is_context)
+        for m in matches
+    ]
+    total_actual = sum(1 for m in previewed if not m.is_context)
     seen = len(previewed)
     if seen <= GREP_MAX_MATCHES:
-        noun = "match" if seen == 1 else "matches"
-        body = f"Found {seen} {noun}\n\n{format_grep_matches(previewed)}"
+        noun = "match" if total_actual == 1 else "matches"
+        body = f"Found {total_actual} {noun}\n\n{format_grep_matches(previewed)}"
         if spill_path is not None:
             body += f"\n\n(Full grep result stored at: {spill_path}. {SPILL_HINT})"
         return body
     kept = previewed[:GREP_MAX_MATCHES]
+    kept_actual = sum(1 for m in kept if not m.is_context)
     recovery = (
         f"Full grep result stored at: {spill_path}. {SPILL_HINT}"
         if spill_path is not None
         else "The complete result could not be saved; narrow pattern, path, or include to see more."
     )
-    return f"Found {len(kept)} of {seen} matches\n\n{format_grep_matches(kept)}\n\n({recovery})"
+    return f"Found {kept_actual} of {total_actual} matches\n\n{format_grep_matches(kept)}\n\n({recovery})"
 
 
 # ---------------------------------------------------------------------------
@@ -733,7 +974,7 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             raise ToolError("path must be a non-empty string when given")
         return ctx.resolve(str(raw))
 
-    async def glob(args: dict[str, Any], call: ToolCallInfo) -> str:
+    async def glob(args: dict[str, Any], call: ToolCallInfo) -> str | AgentToolResult:
         pattern = str(args["pattern"])
         if not pattern.strip():
             raise ToolError("pattern must be a non-empty string")
@@ -741,20 +982,63 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
         if not root.is_dir():
             raise ToolError(f'cannot search "{root}": not a directory')
         found = await _run_search(
-            call, "glob", glob_files, root, pattern, case_insensitive=case_insensitive
+            call,
+            "glob",
+            glob_files,
+            root,
+            pattern,
+            case_insensitive=case_insensitive,
+            allow_partial=True,
         )
         shown = [display_path(path, ctx.workdir) for path in found]
-        spill_path = None
+        timed_out = bool(getattr(found, "timed_out", False))
+
+        def _render_glob(spill_path: Path | None) -> str:
+            output = format_glob_output(shown, spill_path)
+            if timed_out:
+                output += (
+                    f"\n\n(Search timed out after {int(SEARCH_TIMEOUT_SECONDS * 1000)}ms; "
+                    "showing partial results. Narrow pattern or path for complete results.)"
+                )
+            return output
+
         if len(shown) > GLOB_MAX_RESULTS:
+            if is_stream_pre_dispatch():
+                async def _commit_glob_spill() -> AgentToolResult:
+                    sp = await asyncio.to_thread(
+                        _save_spill, ctx.spill, "glob-results", "\n".join(shown)
+                    )
+                    return AgentToolResult(content=_render_glob(sp))
+
+                return AgentToolResult().set_pre_dispatch_commit(_commit_glob_spill)
             spill_path = await asyncio.to_thread(
                 _save_spill, ctx.spill, "glob-results", "\n".join(shown)
             )
-        return format_glob_output(shown, spill_path)
+        else:
+            spill_path = None
+        return _render_glob(spill_path)
 
-    async def grep(args: dict[str, Any], call: ToolCallInfo) -> str:
+    async def grep(args: dict[str, Any], call: ToolCallInfo) -> str | AgentToolResult:
         pattern = str(args["pattern"])
         if not pattern:
             raise ToolError("pattern must be a non-empty string")
+        output_mode = str(args.get("output_mode") or "content")
+        if output_mode not in _GREP_OUTPUT_MODES:
+            raise ToolError(
+                f"invalid output_mode {output_mode!r}: expected one of 'content', 'files_with_matches', 'count'"
+            )
+        ci_flag = bool(args.get("case_insensitive", False))
+        multiline = bool(args.get("multiline", False))
+        raw_context = args.get("context", 0)
+        context_lines = int(raw_context) if raw_context is not None else 0
+        if context_lines < 0:
+            raise ToolError("context must be 0 or greater")
+        context_lines = min(_GREP_MAX_CONTEXT_LINES, context_lines)
+        raw_offset = args.get("offset", 0)
+        offset = int(raw_offset) if raw_offset is not None else 0
+        if offset < 0:
+            raise ToolError("offset must be 0 or greater")
+
         target = search_root(args)
         include = args.get("include") or None
         if include is not None:
@@ -762,8 +1046,11 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
         protected = ctx.spill.protected.get(target)
         if protected is None and not target.exists():
             raise ToolError(f'cannot search "{target}": not found')
+        flags = (regex.IGNORECASE if ci_flag else 0) | (
+            (regex.MULTILINE | regex.DOTALL) if multiline else 0
+        )
         try:
-            expression = regex.compile(pattern)
+            expression = regex.compile(pattern, flags)
         except regex.error as exc:
             raise ToolError(f"invalid regular expression: {exc}") from exc
         matches = await _run_search(
@@ -776,29 +1063,153 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             ctx.workdir,
             case_insensitive_globs=case_insensitive,
             protected=protected,
+            context=context_lines if output_mode == "content" and not multiline else 0,
+            multiline=multiline,
+            allow_partial=True,
         )
         from nekopower.runtime.tools.fs import READ_MAX_BYTES
 
-        partial = ("Very long lines were skipped for this pattern. Use a literal keyword to search them."
-                   if matches.incomplete else "")
-        preview = format_grep_output(matches, None)
-        spill_path = None
-        if (len(matches) > GREP_MAX_MATCHES or len(preview.encode("utf-8")) > READ_MAX_BYTES
-                or any(len(m.line.encode("utf-8")) > GREP_MAX_LINE_BYTES for m in matches)):
-            full = f"Found {len(matches)} matches\n\n{format_grep_matches(matches)}"
-            if partial:
-                full = partial + "\n" + full
+        if not matches and protected is None and target.is_file() and matches.binary_skipped:
+            return (
+                f'Skipped binary file "{display_path(target, ctx.workdir)}" '
+                "(contains NUL bytes); cannot search binary content with grep."
+            )
+
+        warnings: list[str] = []
+        if matches.incomplete:
+            warnings.append(
+                "Very long lines were skipped for this pattern. Use a literal keyword to search them."
+            )
+        if matches.multiline_skipped_large:
+            warnings.append(
+                f"One or more files exceeded the {_MULTILINE_MAX_FILE_BYTES // (1024 * 1024)} MiB "
+                "multiline search limit and were skipped; use single-line grep or read with offset/limit."
+            )
+        if matches.timed_out:
+            warnings.append(
+                f"Search timed out after {int(SEARCH_TIMEOUT_SECONDS * 1000)}ms; "
+                "showing partial matches. Narrow pattern, path, or include."
+            )
+        if matches.output_capped:
+            warnings.append(
+                "Output cap reached; showing partial matches. Narrow pattern, path, or include."
+            )
+        if multiline and context_lines > 0 and output_mode == "content":
+            warnings.append("Note: context lines are not included when multiline=true.")
+        warning_prefix = "\n".join(warnings)
+
+        if output_mode == "files_with_matches":
+            seen_paths: list[str] = []
+            seen_set: set[str] = set()
+            for m in matches:
+                if not m.is_context and m.path not in seen_set:
+                    seen_set.add(m.path)
+                    seen_paths.append(m.path)
+            if not seen_paths:
+                return warning_prefix if warning_prefix else "No matches found"
+            sliced = seen_paths[offset : offset + GREP_MAX_MATCHES]
+            header = (
+                f"Found {len(sliced)} of {len(seen_paths)} files (offset {offset})"
+                if offset or len(seen_paths) > GREP_MAX_MATCHES
+                else f"Found {len(seen_paths)} {'file' if len(seen_paths) == 1 else 'files'}"
+            )
+            body = f"{header}\n\n" + "\n".join(sliced)
+            return f"{warning_prefix}\n{body}" if warning_prefix else body
+
+        if output_mode == "count":
+            counts: dict[str, int] = {}
+            for m in matches:
+                if not m.is_context:
+                    counts[m.path] = counts.get(m.path, 0) + 1
+            if not counts:
+                return warning_prefix if warning_prefix else "No matches found"
+            items = list(counts.items())
+            sliced_items = items[offset : offset + GREP_MAX_MATCHES]
+            total_hits = sum(counts.values())
+            lines = [f"{p}: {c}" for p, c in sliced_items]
+            header = f"Found {total_hits} {'match' if total_hits == 1 else 'matches'} across {len(counts)} {'file' if len(counts) == 1 else 'files'}"
+            if offset or len(items) > GREP_MAX_MATCHES:
+                header += f" (showing {len(sliced_items)} files from offset {offset})"
+            body = f"{header}\n\n" + "\n".join(lines)
+            return f"{warning_prefix}\n{body}" if warning_prefix else body
+
+        # Default mode: "content"
+        total_real_matches = sum(1 for m in matches if not m.is_context)
+        if offset:
+            # Skip the first ``offset`` actual matches (not context lines) and
+            # retain only context lines adjacent to the kept matches.
+            retained_lines_by_path: dict[str, list[int]] = {}
+            seen_real = 0
+            for m in matches:
+                if not m.is_context:
+                    seen_real += 1
+                    if seen_real > offset:
+                        retained_lines_by_path.setdefault(m.path, []).append(m.line_number)
+            for nums in retained_lines_by_path.values():
+                nums.sort()
+            effective_matches: list[GrepMatch] = []
+            seen_real = 0
+            for m in matches:
+                if not m.is_context:
+                    seen_real += 1
+                    if seen_real > offset:
+                        effective_matches.append(m)
+                    elif context_lines > 0:
+                        nums = retained_lines_by_path.get(m.path)
+                        if nums:
+                            pos = bisect.bisect_left(nums, m.line_number)
+                            near_right = pos < len(nums) and abs(nums[pos] - m.line_number) <= context_lines
+                            near_left = pos > 0 and abs(nums[pos - 1] - m.line_number) <= context_lines
+                            if near_right or near_left:
+                                effective_matches.append(
+                                    GrepMatch(m.path, m.line_number, m.line, m.match_start, is_context=True)
+                                )
+                elif context_lines > 0:
+                    nums = retained_lines_by_path.get(m.path)
+                    if nums:
+                        pos = bisect.bisect_left(nums, m.line_number)
+                        near_right = pos < len(nums) and abs(nums[pos] - m.line_number) <= context_lines
+                        near_left = pos > 0 and abs(nums[pos - 1] - m.line_number) <= context_lines
+                        if near_right or near_left:
+                            effective_matches.append(m)
+        else:
+            effective_matches = list(matches)
+        preview = format_grep_output(effective_matches, None)
+        needs_spill = (
+            len(effective_matches) > GREP_MAX_MATCHES
+            or len(preview.encode("utf-8")) > READ_MAX_BYTES
+            or any(len(m.line.encode("utf-8")) > GREP_MAX_LINE_BYTES for m in effective_matches)
+        )
+
+        def _render_grep(spill_path: Path | None) -> str:
+            rendered = format_grep_output(effective_matches, spill_path)
+            if offset and effective_matches:
+                rendered = f"(Starting from offset {offset} of {total_real_matches} total matches)\n" + rendered
+            if warning_prefix:
+                rendered = warning_prefix + ("\n" + rendered if effective_matches else "")
+            if len(rendered.encode("utf-8")) <= READ_MAX_BYTES:
+                return rendered
+            notice = f"\n\n{SPILL_HINT} {spill_path}" if spill_path else "\n\nNarrow the grep pattern to see more."
+            kept = rendered.encode("utf-8")[: max(0, READ_MAX_BYTES - len(notice.encode("utf-8")))]
+            return kept.decode("utf-8", errors="ignore") + notice
+
+        if needs_spill:
+            match_word = "match" if total_real_matches == 1 else "matches"
+            full = f"Found {total_real_matches} {match_word}\n\n{format_grep_matches(matches)}"
+            if warning_prefix:
+                full = warning_prefix + "\n" + full
+            if is_stream_pre_dispatch():
+                async def _commit_grep_spill() -> AgentToolResult:
+                    sp = await asyncio.to_thread(_save_spill, ctx.spill, "grep-results", full)
+                    return AgentToolResult(content=_render_grep(sp))
+
+                return AgentToolResult().set_pre_dispatch_commit(_commit_grep_spill)
             spill_path = await asyncio.to_thread(_save_spill, ctx.spill, "grep-results", full)
-        preview = format_grep_output(matches, spill_path)
-        if partial:
-            preview = partial + ("\n" + preview if matches else "")
-        if len(preview.encode("utf-8")) <= READ_MAX_BYTES:
-            return preview
-        notice = f"\n\n{SPILL_HINT} {spill_path}" if spill_path else "\n\nNarrow the grep pattern to see more."
-        kept = preview.encode("utf-8")[:max(0, READ_MAX_BYTES - len(notice.encode("utf-8")))]
-        return kept.decode("utf-8", errors="ignore") + notice
+        else:
+            spill_path = None
+        return _render_grep(spill_path)
 
     return [
-        define_tool(schemas["glob"], glob, parallel=True),
-        define_tool(schemas["grep"], grep, parallel=True),
+        define_tool(schemas["glob"], glob, parallel=True, stream_pre_dispatch=True),
+        define_tool(schemas["grep"], grep, parallel=True, stream_pre_dispatch=True),
     ]

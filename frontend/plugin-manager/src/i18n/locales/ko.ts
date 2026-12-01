@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ko'
 import modelApiMessages from '../model-api/ko'
 import modelBindingsMessages from '../model-bindings/ko'
 import marketFeedbackMessages from '../market-feedback/ko'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ko'
  * 한국어 언어 팩
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: '사이드바 펼치기',
     dashboard: '대시보드',
     plugins: '플러그인 관리',
+    privacy: '개인정보',
     metrics: '성능 지표',
     logs: '로그',
     runs: '실행 기록',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "{name} 내보내기 실패: {reason}",
     exportCancelled: "{name} 내보내기가 취소되었습니다",
     publishMarket: "마켓에 공개",
+    loginToMarket: "마켓 계정으로 로그인",
     publishDisclosure: "공개하면 이 완성 팩의 모든 본문과 벡터를 다른 사용자가 받을 수 있습니다. 원본 첨부 파일과 이전 버전은 포함하지 않습니다. 내용을 공유할 권한을 확인하세요.",
     publishTitle: "제목",
     publishDescription: "설명",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: '미러 소스',
-    description: '플러그인 마켓에서 GitHub Release 패키지를 다운로드할 연결 방식을 선택합니다.',
+    description: '플러그인 마켓 패키지와 플러그인 도구(uv, Python)를 GitHub Release에서 다운로드하거나 플러그인 종속성을 위해 PyPI 인덱스에 접근할 때 사용할 연결 방식을 선택합니다.',
     close: '미러 소스 닫기',
-    proxyOptional: 'GitHub Proxy (선택 사항)',
+    sourceMode: '다운로드 소스',
     direct: 'GitHub 직접 연결',
+    modeDirect: '공식 소스에 직접 연결 (GitHub / PyPI)',
     auto: '자동 경로 선택 및 병렬 다운로드',
-    specified: '프록시 지정',
+    specified: '미러 지정',
     source: '미러 소스',
     autoPending: '실제 패키지로 경로를 선택하고 다운로드 중에도 조정합니다.',
+    githubSource: 'GitHub 프록시',
+    pypiSource: 'PyPI 미러(플러그인 종속성)',
     resetHistory: '다음 설치 시 경로 다시 선택',
     resetSuccess: '최근 기록을 지웠습니다. 다음 설치 시 경로를 다시 선택합니다.',
     resetFailed: '최근 전송 기록을 지우지 못했습니다.',
-    notice: 'github.com 플러그인 다운로드 링크만 프록시하며 패키지는 계속 Market의 SHA-256으로 검증합니다.',
+    notice: 'github.com Release 다운로드 링크만 프록시하며 플러그인 패키지는 계속 Market의 SHA-256으로, uv는 앱에 내장된 고정 SHA-256으로, Python은 uv가 내장한 SHA-256으로 검증합니다.',
     preferenceNotice: '설정은 이후 작업에 적용됩니다. 진행률에는 실제 사용 경로가 표시됩니다.',
     saveFailed: '다운로드 설정을 저장하지 못했습니다. 다시 시도하세요.',
     actualSources: '다운로드 경로: {sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: '로컬 파일 열기는 데스크톱 앱에서만 사용할 수 있습니다.',
       openPathFailed: '경로를 열 수 없습니다: {message}',
       unsafeTargetBlocked: '안전하지 않은 대상 URL이 차단되었습니다'
+    },
+    hostedUi: {
+      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'Run ID: {runId}',
     cancelSuccess: '취소 요청을 전송했습니다'
   },
+  pythonDependencies: {
+    startBlocked: '이 플러그인의 의존성이 아직 설치되지 않았습니다. 해당 플러그인의 "시작" 버튼을 따로 클릭해 설치하세요.'
+  },
   status: {
     sourceMissing: '소스 폴더를 사용할 수 없음',
     running: '실행 중',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: '로드 실패',
     loading: '로딩 중',
     disabled: '비활성화됨',
-    pending: '호스트 대기 중'
+    pending: '호스트 대기 중',
+    dependenciesPending: '의존성 미설치'
   },
   logLevel: {
     DEBUG: '디버그',

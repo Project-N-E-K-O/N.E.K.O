@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,11 +28,11 @@ import pytest
 from config.prompts.prompts_nekopower import REPLY_LANGUAGE_SENTENCE
 from config.prompts.prompts_nekopower_brain import (
     TASK_AGENT_FAILED_ERROR,
+    TASK_AGENT_FAILED_FALLBACK_EN,
     TASK_AGENT_FAILED_NOTICE,
-    TASK_AGENT_FAILED_TEXTS,
     TASK_AGENT_FAILED_WHY,
 )
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -85,6 +86,35 @@ def _gate() -> tuple[asyncio.Event, Any]:
         await release.wait()
 
     return release, wait
+
+
+class Parent(ScriptedLLM):
+    """A scripted model of a session that starts task agents and waits for them as it is told to: by ending its turn.
+
+    No tool waits for a task agent. What one hands back is brought to the session that started it
+    by the host: before its next request where it is in a run, and as what starts its next run
+    where it is idle. So after its first ``before`` turns (those that start them) this model ends
+    its turn, with nothing reported, for as long as fewer than ``back`` of them have handed back,
+    and goes on with its script once they have: whichever way the results came, and however early.
+
+    The requests it answered by ending its turn are in ``waits`` and not among ``requests``: how
+    many there are depends on how early a result came, and what a test reads is the turns of the
+    script.
+    """
+
+    def __init__(self, turns: list[list[Any]] | None = None, *, before: int = 1, back: int = 1) -> None:
+        super().__init__(turns)
+        self.before, self.back = before, back
+        self.waits: list[list[dict[str, Any]]] = []
+
+    async def astream(self, messages: list[dict[str, Any]], **overrides: Any):  # noqa: ANN201
+        if len(self.requests) >= self.before and json.dumps(messages).count("[child task agent ") < self.back:
+            self.waits.append(copy.deepcopy(messages))
+            for step in (say("waiting"), finish("stop")):
+                yield step
+            return
+        async for step in super().astream(messages, **overrides):
+            yield step
 
 
 # ---------------------------------------------------------------------------
@@ -375,9 +405,10 @@ RATE_LIMITED = "RateLimitError: Error code: 429 - Rate limit reached, try again 
 
 
 def _failed(said: str, lang: str, detail: str = "") -> tuple[str, str]:
-    """What she is told of a commission that failed for a reason of the host's own, and what the HUD shows."""
+    """What she is told of a commission that failed for a reason of the host's own, and the English HUD fallback."""
+    del lang
     told = TASK_AGENT_FAILED_NOTICE.format(why=TASK_AGENT_FAILED_WHY[said])
-    words = TASK_AGENT_FAILED_TEXTS[lang]
+    words = TASK_AGENT_FAILED_FALLBACK_EN
     shown = words[said]
     if detail:
         told += TASK_AGENT_FAILED_ERROR.format(detail=detail)
@@ -641,7 +672,9 @@ async def test_question_for_the_user_waits_and_the_answer_goes_back(hosts, tmp_p
     assert answered.commission_id == receipt.commission_id
     await wait_status(host, receipt.commission_id, "done")
     tool_result = llm.requests[1][-1]["content"]
-    assert json.loads(tool_result) == {
+    raw_json, sep, reminder = tool_result.partition("\n\n<system-reminder>")
+    assert sep and "read the answers carefully" in reminder.lower()
+    assert json.loads(raw_json) == {
         "answers": [{"id": "how", "selected": ["month"], "custom": "answer: by month please"}]
     }
     statuses = [event.payload["to"] for event in await _events(host, receipt.commission_id, "status")]
@@ -770,23 +803,25 @@ async def test_an_answer_held_by_a_closing_session_survives_its_runtime_going_aw
     session.run_ended = False
     assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
     assert session.held_answer == "the photos are in D:/Camera"
-    runtime = host.task_agents._runtime
-    close = runtime.close
-
-    async def unanswered_close(session_id: str) -> None:
-        pass
-
     # The host asked for the close (a stop, say; an idle runtime closes with
-    # an ordinary closed event instead) and the process went away before
-    # answering.
-    runtime.close = unanswered_close
+    # an ordinary closed event instead) and the runtime process went away
+    # before answering. Mark the host session as closing first (matching
+    # _close_session), then drop the old session from the in-process runtime
+    # without emitting its "closed" event so it is already gone when the host
+    # sees PROCESS_EXITED_ERROR and cannot race with the resumed session
+    # spawned to deliver held_answer.
     session.closing = True
+    runtime = host.task_agents._runtime
+    runtime.core._sessions[receipt.commission_id]._emit_sink = lambda _event: None
+    await runtime.close(receipt.commission_id)
+    await host.task_agents.settle()
+    assert receipt.commission_id not in runtime.core._sessions
+    assert receipt.commission_id in host.task_agents._sessions
+    assert session.held_answer == "the photos are in D:/Camera"
+
     await host.task_agents._handle(
         {"type": "ended", "session_id": receipt.commission_id, "reason": "error", "error": PROCESS_EXITED_ERROR}
     )
-    runtime.close = close
-    # Gone from the runtime too, as with its process.
-    await close(receipt.commission_id)
 
     done = await wait_status(host, receipt.commission_id, "done")
     assert done.result_summary == "sorted D:/Camera"
@@ -1469,6 +1504,8 @@ async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prom
     runtime = host.task_agents._runtime
     start, prompt, steer = runtime.start, runtime.prompt, runtime.steer
     steered: list[str] = []
+    steered_event = asyncio.Event()
+    later_tasks: list[asyncio.Task[None]] = []
     serials: dict[str, Any] = {}
     sessions: list[Any] = []
 
@@ -1481,7 +1518,9 @@ async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prom
         sessions.append(host.task_agents._sessions[commission.id])
 
         async def later() -> None:
-            await asyncio.sleep(0.01)
+            # Wait deterministically until the note queued during setup has
+            # been steered, rather than relying on a wall-clock sleep.
+            await asyncio.wait_for(steered_event.wait(), 10)
             # Refused by the number it was sent under, as a runtime says it.
             await host.task_agents._handle(
                 {
@@ -1493,17 +1532,25 @@ async def test_what_was_passed_on_while_a_start_was_set_up_is_kept_when_its_prom
                 }
             )
 
-        asyncio.get_running_loop().create_task(later())
+        later_tasks.append(asyncio.get_running_loop().create_task(later()))
 
     async def record_steer(session_id: str, text: str, **options: Any) -> None:
         serials["steer"] = options["serial"]
         steered.append(text)
+        steered_event.set()
 
     runtime.start, runtime.prompt, runtime.steer = start_with_a_note, refused_later, record_steer
-    await host.task_agents.tell(commission.id, "try again")
-    await wait_status(host, commission.id, "failed")
-    await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
-    runtime.start, runtime.prompt, runtime.steer = start, prompt, steer
+    try:
+        await host.task_agents.tell(commission.id, "try again")
+        await wait_status(host, commission.id, "failed")
+        await wait_until(lambda: commission.id not in host.task_agents._sessions, what="the session being released")
+        await asyncio.gather(*later_tasks)
+    finally:
+        for task in later_tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*later_tasks, return_exceptions=True)
+        runtime.start, runtime.prompt, runtime.steer = start, prompt, steer
 
     assert steered == ["and drive F: too"]
     # The opening text is out of the count, and the note sent after it is the first now.
@@ -2215,7 +2262,12 @@ async def test_addition_is_passed_on_to_the_running_task_agent(hosts, tmp_path):
     assert len(await host.ledger.select()) == 1
     release.set()
     await wait_status(host, receipt.commission_id, "done")
-    assert {"role": "user", "content": "also sort the photos by month"} in llm.requests[1]
+    assert any(
+        m.get("role") == "user"
+        and str(m.get("content", "")).startswith("also sort the photos by month")
+        and "<system-reminder>" in str(m.get("content", ""))
+        for m in llm.requests[1]
+    )
 
 
 async def test_a_blocked_commission_is_taken_up_again_where_it_stopped(hosts, tmp_path):
@@ -2289,6 +2341,65 @@ async def test_addition_for_a_queued_commission_goes_along_when_it_starts(hosts,
     assert request[-1]["content"].endswith("\n\nput the backup on drive E:")
 
 
+async def test_nothing_is_said_to_a_commission_while_the_end_of_its_run_writes_that_it_is_done(hosts, tmp_path):
+    llm = ScriptedLLM([[say("photos sorted"), finish()], [say("and the drafts"), finish()]])
+    host = _host(hosts, tmp_path, llm)
+    manager = host.task_agents
+    waiting: list[str] = []
+    written = manager._landing_end_written
+
+    async def recorded(commission_id: str) -> None:
+        if commission_id in manager._landing_ends:
+            waiting.append(commission_id)
+        await written(commission_id)
+
+    manager._landing_end_written = recorded
+    transition = manager._reporter.transition
+    saying: list[Any] = []
+
+    async def as_more_is_said(commission_id: str, target: str, **kwargs: Any) -> Any:
+        if target == "done" and not saying:
+            # Its run ended with no closing report, and whether more was said to it was asked a
+            # moment ago (``unless``); this is said before the write is through.
+            saying.append(asyncio.ensure_future(manager.tell(commission_id, "and skip the drafts")))
+            await wait_until(
+                lambda: saying[0].done() or commission_id in waiting, timeout=5, what="what is said being through or waiting"
+            )
+        return await transition(commission_id, target, **kwargs)
+
+    manager._reporter.transition = as_more_is_said
+    receipt = await _dispatch(host, "sort the photos")
+    done = await wait_status(host, receipt.commission_id, "done")
+    told = await asyncio.wait_for(saying[0], 5)
+
+    # Not passed on, so it is work of its own: steered in, it would start a run of a commission
+    # that is done, in a session that is closed under it, and be lost with it.
+    assert told is False and not any("and skip the drafts" in str(request) for request in llm.requests)
+    assert done.result_summary == "photos sorted"
+    assert await _events(host, receipt.commission_id, "told") == []
+    assert manager._landing_ends == {} and manager._landing_holds == {}
+
+
+async def test_what_is_said_to_a_commission_held_back_twice_at_once_waits_for_the_last_hold(hosts, tmp_path):
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    # A landing holds it back, and the end of a run is written within that (``_end``'s ``hold``);
+    # the first of them is through before the other.
+    first = manager._nothing_more_said("c1")
+    second = manager._nothing_more_said("c1")
+    first.__enter__()
+    second.__enter__()
+    waits = asyncio.ensure_future(manager._landing_end_written("c1"))
+    await asyncio.sleep(0)
+    first.__exit__(None, None, None)
+    await asyncio.sleep(0)
+
+    assert not waits.done() and "c1" in manager._landing_ends
+    second.__exit__(None, None, None)
+    await asyncio.wait_for(waits, 5)
+    assert manager._landing_ends == {} and manager._landing_holds == {}
+
+
 # ---------------------------------------------------------------------------
 # Task agents started by task agents
 # ---------------------------------------------------------------------------
@@ -2330,7 +2441,7 @@ async def test_a_child_that_fails_for_the_host_tells_its_parent_the_reason_on_re
         [
             [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
             # Held until the child has failed, so its result is in the next request.
-            [parent_wait, call("list_agents", {}, "c2"), finish("tool_calls")],
+            [parent_wait, more("list_agents", {}, "c2"), finish("tool_calls")],
             _report("ready", "the count failed"),
         ]
     )
@@ -2367,12 +2478,13 @@ async def test_a_child_that_fails_for_the_host_tells_its_parent_the_reason_on_re
 
 
 async def test_child_task_agent_runs_under_its_parent_and_reports_back_to_it(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
-            [call("list_agents", {}, "c2"), call("wait_agent", {"timeout_ms": 600_000}, "c3", index=1), finish("tool_calls")],
+            [more("list_agents", {}, "c2"), finish("tool_calls")],
             _report("ready", "there are 3 files"),
-        ]
+        ],
+        before=2,
     )
     child = ScriptedLLM([[say("3 files"), finish()]])
     specs: list[Any] = []
@@ -2393,7 +2505,9 @@ async def test_child_task_agent_runs_under_its_parent_and_reports_back_to_it(hos
     assert sub.lanlan_name == "Lan"
     # The child got its part as its work and may not start task agents itself.
     child_spec = next(spec for spec in specs if not spec.top_level)
-    assert sorted(child_spec.disabled_tools) == ["ask_session", "hand_over", "message_session", "schedule_wake", "start_team", "subagent"]
+    assert sorted(child_spec.disabled_tools) == [
+        "ask_session", "cron", "hand_over", "message_session", "schedule_wake", "staff", "start_team", "subagent",
+    ]
     assert child.requests[0][-1]["content"].startswith("Your part: count the files\nCount the files in the folder.")
     assert "another task agent" in child.requests[0][0]["content"]
     assert "You work for Lan" not in child.requests[0][0]["content"]
@@ -2435,10 +2549,9 @@ async def test_what_a_task_agent_hands_to_one_it_starts_reaches_it_whole(hosts, 
     handed = f"Count the files in the folder. {steps} Last of all, answer with the word DONE."
     # Longer than what the opening message of one of her commissions is held to.
     assert count_tokens(handed) > 2 * TASK_AGENT_BRIEF_MAX_TOKENS
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "count the files", "prompt": handed}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
             _report("ready", "counted"),
         ]
     )
@@ -2459,10 +2572,9 @@ async def test_what_a_task_agent_hands_to_one_it_starts_reaches_it_whole(hosts, 
 async def test_child_task_agent_works_inside_its_parents_folder(hosts, tmp_path, where):
     outside = tmp_path / "elsewhere"
     cwd = str(outside) if where == "outside" else "part"
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "count", "prompt": "Count the files.", "cwd": cwd}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
             _report("ready", "counted"),
         ]
     )
@@ -2552,7 +2664,8 @@ async def test_stopping_a_commission_stops_its_child_task_agents(hosts, tmp_path
     parent = ScriptedLLM(
         [
             [call("subagent", {"description": "part one", "prompt": "Do part one."}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
+            # It ends its turn: what the task agent hands back would start its next one.
+            [say("Part one has started."), finish()],
             _report("ready", "done"),
         ]
     )
@@ -2580,7 +2693,8 @@ async def test_a_task_agent_that_cannot_be_closed_does_not_keep_its_parent_open(
     parent = ScriptedLLM(
         [
             [call("subagent", {"description": "part one", "prompt": "Do part one."}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
+            # It ends its turn: what the task agent hands back would start its next one.
+            [say("Part one has started."), finish()],
             _report("ready", "done"),
         ]
     )
@@ -2915,11 +3029,10 @@ async def test_a_result_for_a_parent_back_at_work_while_it_was_looked_up_is_stee
 async def test_parent_does_not_wait_for_a_child_that_reported_blocked(hosts, tmp_path, monkeypatch, ledger):
     from nekopower.host.ledger import ACTIVE_STATUSES
 
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "open the vault", "prompt": "Open the vault."}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
-            # It ends with plain words rather than a closing report.
+            # Told that the child is stuck, it ends with plain words rather than a closing report.
             [say("The vault stays shut; everything else is done."), finish()],
         ]
     )
@@ -3568,8 +3681,18 @@ async def _ended(host: Any, commission_id: str) -> bool:
 
 
 async def _child_working(host: Any, commission_id: str) -> bool:
+    """Whether the first child task agent is working and its start is over.
+
+    The ledger says ``working`` before the start is done with the session: a
+    stop that comes in between is seen by the start, which closes the session
+    itself, rather than by the stop. Tests that look at what the stop does wait
+    for the session to be ready as well.
+    """
     children = await host.ledger.select(parent_id=commission_id)
-    return bool(children) and children[0].status == "working"
+    if not children or children[0].status != "working":
+        return False
+    session = host.task_agents._sessions.get(children[0].id)
+    return session is not None and session.ready
 
 
 async def test_a_task_agent_being_started_outlives_whoever_handed_it_over(tmp_path, hosts):
@@ -3843,11 +3966,13 @@ async def _once(commission_id: str, ask: Any) -> str:
 
 
 async def _uses_the_browser(host: Any, commission_id: str) -> None:
-    """Leave a commission as its first browser step does: allowed "once", and occupying the browser."""
+    """Leave a commission with an active desktop run grant, browser commission grant, and browser lease."""
     host.permissions.set_asker(_once)
+    assert (await host.permissions.check(commission_id, "keyboard_mouse")).allow
     assert (await host.permissions.check(commission_id, "browser")).allow
     assert await asyncio.wait_for(host.leases.acquire("browser", commission_id), 5) is None
-    assert host.permissions.run_grants(commission_id) == {("browser", None)}
+    assert host.permissions.run_grants(commission_id) == {("keyboard_mouse", None)}
+    assert host.permissions.session_grants(commission_id) == {("browser", None)}
 
 
 async def _status(host: Any, commission_id: str) -> str:
@@ -3873,6 +3998,7 @@ async def test_a_run_that_ends_lets_go_of_the_browser_and_of_what_was_allowed_on
     assert await _status(host, commission.id) == status
     assert host.leases.occupied() == {}
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -3998,10 +4124,12 @@ async def test_a_session_closed_under_a_commission_that_goes_on_ends_its_run_too
     # A runtime with nothing to do closes its idle sessions.
     runtime.say(commission.id, "ended", reason="closed")
 
-    # The commission did not end, so nothing but the end of the run lets go.
+    # The commission did not end, so nothing but the end of the run lets go;
+    # the browser's commission grant stays for the rest of this commission.
     assert await _status(host, commission.id) == "working"
     assert host.leases.occupied() == {}
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == {("browser", None)}
 
 
 async def test_a_lead_whose_run_ended_while_its_task_agent_works_leaves_the_browser_to_it(hosts, tmp_path):
@@ -4018,17 +4146,21 @@ async def test_a_lead_whose_run_ended_while_its_task_agent_works_leaves_the_brow
     )
     await host.ledger.transition(child.id, "working")
     await _uses_the_browser(host, lead.id)
-    await _uses_the_browser(host, child.id)
+    assert (await host.permissions.check(child.id, "keyboard_mouse")).allow
+    assert (await host.permissions.check(child.id, "browser")).allow
+    assert await asyncio.wait_for(host.leases.acquire("browser", child.id), 5) is None
 
     runtime.say(lead.id, "ended", reason="completed", inputs=1, text="waiting for the trains")
 
     # Not done: its task agent's result starts its next run. Its own hold on
-    # the browser and its own approval end with its run; the task agent's stay.
+    # the browser and its own run approval end with its run; the task agent's
+    # and the shared browser commission grant stay.
     assert await _status(host, lead.id) == "working"
     held = host.leases.holder("browser")
     assert (held.team, held.members) == (lead.id, {child.id})
     assert host.permissions.run_grants(lead.id) == frozenset()
-    assert host.permissions.run_grants(child.id) == {("browser", None)}
+    assert host.permissions.run_grants(child.id) == {("keyboard_mouse", None)}
+    assert host.permissions.session_grants(lead.id) == {("browser", None)}
 
 
 async def test_the_end_of_a_run_that_another_run_follows_lets_go_of_nothing(hosts, tmp_path):
@@ -4044,7 +4176,8 @@ async def test_the_end_of_a_run_that_another_run_follows_lets_go_of_nothing(host
 
     assert await _status(host, commission.id) == "working"
     assert host.leases.occupied() == {"browser": commission.id}
-    assert host.permissions.run_grants(commission.id) == {("browser", None)}
+    assert host.permissions.run_grants(commission.id) == {("keyboard_mouse", None)}
+    assert host.permissions.session_grants(commission.id) == {("browser", None)}
 
     # The run that took both texts is the one whose end lets go.
     runtime.say(commission.id, "ended", reason="completed", inputs=2, text="tidied and dusted")
@@ -4052,6 +4185,7 @@ async def test_the_end_of_a_run_that_another_run_follows_lets_go_of_nothing(host
     assert await _status(host, commission.id) == "done"
     assert host.leases.occupied() == {}
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == frozenset()
 
 
 async def test_a_run_that_ended_with_a_question_has_to_be_allowed_again_in_the_next(hosts, tmp_path):
@@ -4065,8 +4199,11 @@ async def test_a_run_that_ended_with_a_question_has_to_be_allowed_again_in_the_n
     assert host.leases.occupied() == {}
     runtime.say(commission.id, "ended", reason="completed", inputs=1, text="")
 
+    # Desktop's run grant ends with the run; the browser's commission grant stays so
+    # the commission does not ask again when the next run continues.
     assert await _status(host, commission.id) == "waiting_user"
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == {("browser", None)}
 
 
 async def test_a_task_agent_model_is_taken_to_see_pictures_unless_it_is_known_not_to(hosts, tmp_path):

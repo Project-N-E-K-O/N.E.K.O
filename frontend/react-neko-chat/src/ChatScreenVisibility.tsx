@@ -25,6 +25,21 @@ const isHiddenMessage = (
   || (message.role === 'assistant' && !!message.turnId && hiddenTurnIds.has(message.turnId)
     && !isRecommendationMessage(message));
 
+/** Host events that may start a new conversation. */
+export const CONVERSATION_RESET_EVENTS = [
+  'react-chat-window:messages-cleared',
+  'react-chat-window:set-messages',
+  'react-chat-window:messages-replaced',
+] as const;
+
+// Neither a history restore nor a sync refresh starts a new conversation, and
+// both keep every message ID, so state tied to the visible history outlives them.
+export function isConversationResetEvent(event: Event) {
+  const detail = (event as CustomEvent).detail;
+  return !(event.type === 'react-chat-window:messages-replaced' && detail?.conversationReset === false
+    && (detail?.historyRestore === true || detail?.keepClearedScreen === true));
+}
+
 export function ChatScreenVisibilityProvider({ messages, children }: {
   messages: ChatMessage[];
   children: ReactNode;
@@ -35,11 +50,8 @@ export function ChatScreenVisibilityProvider({ messages, children }: {
   useEffect(() => {
     // A real host reset starts a new conversation; a visual clear never emits it.
     const reset = (event: Event) => {
-      // Neither a history restore nor a sync refresh starts a new conversation, and
-      // both keep every message ID, so a visual clear outlives them.
-      const detail = (event as CustomEvent).detail;
-      if (event.type === 'react-chat-window:messages-replaced' && detail?.conversationReset === false
-        && (detail?.historyRestore === true || detail?.keepClearedScreen === true)) return;
+      // A visual clear outlives a history restore or sync refresh.
+      if (!isConversationResetEvent(event)) return;
       captionTurnRef.current = '';
       setHiddenMessageIds(EMPTY_HIDDEN_IDS);
       setHiddenTurnIds(EMPTY_HIDDEN_IDS);
@@ -48,15 +60,11 @@ export function ChatScreenVisibilityProvider({ messages, children }: {
       const turnId = (event as CustomEvent).detail?.turnId;
       if (turnId) captionTurnRef.current = String(turnId);
     };
-    window.addEventListener('react-chat-window:messages-cleared', reset);
-    window.addEventListener('react-chat-window:set-messages', reset);
-    window.addEventListener('react-chat-window:messages-replaced', reset);
+    CONVERSATION_RESET_EVENTS.forEach(name => window.addEventListener(name, reset));
     window.addEventListener('neko-assistant-turn-start', rememberCaptionTurn);
     window.addEventListener('neko-compact-caption-update', rememberCaptionTurn);
     return () => {
-      window.removeEventListener('react-chat-window:messages-cleared', reset);
-      window.removeEventListener('react-chat-window:set-messages', reset);
-      window.removeEventListener('react-chat-window:messages-replaced', reset);
+      CONVERSATION_RESET_EVENTS.forEach(name => window.removeEventListener(name, reset));
       window.removeEventListener('neko-assistant-turn-start', rememberCaptionTurn);
       window.removeEventListener('neko-compact-caption-update', rememberCaptionTurn);
     };

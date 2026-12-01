@@ -26,6 +26,8 @@ const api = vi.hoisted(() => ({
   getUsageLimit: vi.fn(), setUsageLimit: vi.fn(), getMcp: vi.fn(), setMcpPermission: vi.fn(),
   listCommissions: vi.fn(), listProjects: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
   getTimeline: vi.fn(), getTimelineStart: vi.fn(), getProjectBoard: vi.fn(),
+  // Nobody is shelved, and nothing is on record, unless a test says so.
+  getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -150,6 +152,24 @@ describe('what a familiar asks the user', () => {
     expect(askLines({ category: 'open_session', detail: { tool: 'brand_new' } }, t, te)[0]).toContain('brand_new')
     expect(askFacts({ category: 'open_session', detail: { preset: 'translator' } }, t, te)[0].value).toBe('translator')
     expect(askFacts({ detail: { odd: 3, nested: { a: 1 }, empty: '' } }, t, te)).toEqual([{ name: 'odd', label: 'odd', value: '3' }])
+    // A familiar proposing a change to who works on its project: who, whom and what in a sentence, and why in its own words.
+    const merge = { category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'merge', title: 'its pages are part of the cart now', by: 'Shop', member: 'Shop/general', into: 'Shop/cart',
+      project: 'Shop', member_id: 's2', into_id: 's3',
+    } }
+    expect(askLines(merge, t, te)).toEqual([
+      words.ask.staffing.merge.replace('{by}', 'Shop').replace('{member}', 'Shop/general').replace('{into}', 'Shop/cart'),
+    ])
+    expect(askFacts(merge, t, te)).toEqual([{ name: 'why', label: words.ask.facts.why, value: 'its pages are part of the cart now' }])
+    expect(askSummary(merge, t, te, 400)).toBe(askLines(merge, t, te)[0])
+    const duty = { category: 'staffing', detail: { tool: 'staff', action: 'duty', title: '', by: 'Shop', member: 'Shop/general', preset: 'scout', member_id: 's2' } }
+    expect(askLines(duty, t, te)[0]).toContain(words.home.presets.scout)
+    expect(askFacts(duty, t, te)).toEqual([])
+    // One the pages have no sentence for is said by its kind, as any other.
+    expect(askLines({ category: 'staffing', detail: { action: 'later' } }, t, te)).toEqual([words.ask.categories.staffing])
+    // Who summons a new familiar is named; which session a name stands for is not shown.
+    expect(askFacts({ category: 'open_session', detail: { tool: 'hand_over', title: 'x', preset: 'worker', by: 'Shop', member_id: 's9' } }, t, te).map(fact => fact.name))
+      .toEqual(['title', 'preset', 'by'])
     // In a list it is one short line.
     expect(askSummary(permission(), t, te).length).toBeLessThanOrEqual(80)
     expect(askSummary(permission(), t, te)).toContain('npm run build')
@@ -470,6 +490,19 @@ describe('the model of each kind of familiar', () => {
     expect(template).toContain('Translator')
     expect(template).toContain(words.roles.invalid)
     expect(document.querySelector('[data-preset="scout"]')?.textContent).toContain(words.roles.advice.scout)
+  })
+
+  it('names the advanced familiar model as the default of a kind that goes by it', async () => {
+    const view = roles()
+    view.presets.push({
+      preset: 'planner', label: '', source: 'builtin', valid: true, setting: null, default: 'advanced', can_inherit: true,
+      in_effect: { follows: null, slot: null, model: 'advanced-model', agent: false, free: false, fallback: null },
+    })
+    api.getRoleModels.mockResolvedValue(view)
+    await mount(RoleModelsTab)
+    expect(options('planner')[0]).toEqual(['', words.roles.default.replace('{what}', words.roles.advancedModel)])
+    expect(options('boss')[0]).toEqual(['', words.roles.default.replace('{what}', words.roles.agentModel)])
+    expect(document.querySelector('[data-effect="planner"]')?.textContent).toContain('advanced-model')
   })
 
   it('sets what was chosen and shows what the host then says; a choice that is refused goes back', async () => {

@@ -244,6 +244,12 @@ async def plugin_server_lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         logger.warning("Failed to write bridge token file: {}", exc)
 
+    # Plugin tool preparation runs on worker threads and submits its
+    # downloads to this loop, which owns the market's route statistics.
+    from plugin.server.infrastructure.package_download import bind_package_loop
+
+    bind_package_loop(asyncio.get_running_loop())
+
     try:
         yield
     finally:
@@ -254,8 +260,16 @@ async def plugin_server_lifespan(app: FastAPI) -> AsyncIterator[None]:
         from plugin.server.routes.model_gateway import close_model_executor
 
         await close_model_executor(app)
-        from plugin.server.infrastructure.package_download import aclose_package_http_client
+        from plugin.server.infrastructure.package_download import (
+            aclose_package_http_client,
+            bind_package_loop,
+        )
 
+        # Closed before unbinding: once unbound, a tool preparation still
+        # downloading moves to a private loop whose client replaces this one.
+        await aclose_package_http_client()
+        bind_package_loop(None)
+        # A transfer that was still running here may have opened a new one.
         await aclose_package_http_client()
         from plugin.server.routes.console_proxy import close_console_proxy
 
@@ -424,6 +438,10 @@ def build_plugin_server_app(
     app.include_router(market_bridge_router)
     from plugin.server.routes.theater_market import router as theater_market_router
     app.include_router(theater_market_router)
+    # A built-in bridge, not an installable plugin; commands stay small and
+    # desktop-authenticated package reads remain local-only.
+    from plugin.server.routes.model_market import router as model_market_router
+    app.include_router(model_market_router)
     # Keep the Host/Origin guard outside CORS and the cache-header middleware;
     # untrusted requests must not be short-circuited before the guard runs.
     from utils.instance_access import InstanceAccessMiddleware

@@ -176,6 +176,9 @@ class SpacePaths:
     def state_file(self) -> Path:
         return self.root / "state.json"
 
+    def usage_file(self) -> Path:
+        return self.root / "usage.json"
+
     def projects_dir(self) -> Path:
         return self.root / "projects"
 
@@ -254,6 +257,14 @@ class HostPaths:
     def landing_json(self) -> Path:
         """Return where what the user set about landing is kept (``landing_settings.py``)."""
         return self.root() / "landing.json"
+
+    def storage_json(self) -> Path:
+        """Return where the user's disk cleanup settings are kept (``storage.py``)."""
+        return self.root() / "storage.json"
+
+    def colony_layout_json(self) -> Path:
+        """Return where the console's familiar colony map positions are kept (``colony_layout.py``)."""
+        return self.root() / "colony_layout.json"
 
     def dsh(self) -> Path:
         """Return where dsh is installed, for a user who downloaded it (``nekopower.dsh.install``).

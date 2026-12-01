@@ -31,6 +31,7 @@ from ..system_router._shared import _validate_local_mutation_request
 from utils.file_utils import read_json_async
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.config_manager import ensure_default_yui_voice_for_free_api
+from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
@@ -46,6 +47,9 @@ CORE_CONFIG_SECRET_SENTINEL = "__NEKO_SECRET_MASKED__"
 CORE_CONFIG_MODEL_TYPES = (
     'conversation', 'memory', 'gameMain', 'gameSummary', 'recognition',
     'decision', 'vision', 'agent', 'agentAdvanced', 'agentSmall', 'gameRecognition', 'omni', 'tts', 'image',
+    # Speech-recognition slot (main_logic/asr_client/slot.py). Its transport
+    # is stored separately in asrModelTransport.
+    'asr',
 )
 
 # Model types merged away; their saved fields are dropped on the next save.
@@ -260,12 +264,25 @@ async def get_core_config_api():
             or _core_api_provider
         ).strip().lower()
         from main_logic.asr_client import (
+            AsrConfigRead,
             get_asr_core_capabilities,
             is_local_asr_available,
+            read_asr_config,
         )
         _core_asr_capabilities = get_asr_core_capabilities(
             _effective_core_api_provider
         )
+        try:
+            # The sessions' own strict read, so the panel reports what they
+            # do: the plain snapshot above reads an unreadable file as the
+            # defaults, where the slot is off.
+            _asr_config = await asyncio.to_thread(read_asr_config)
+        except Exception:
+            logger.warning('Unable to resolve the speech-recognition slot', exc_info=True)
+            _asr_config = AsrConfigRead(config=None)
+        # Unreadable: unknown (None), never "no slot" -- sessions fail closed then.
+        _asr_slot_known = _asr_config.config is not None
+        _asr_slot = _asr_config.slot
         try:
             # find_spec walks sys.path finders; keep it off the event loop.
             _local_asr_available = await asyncio.to_thread(is_local_asr_available)
@@ -300,6 +317,15 @@ async def get_core_config_api():
             # Whether the optional local ASR dependency is installed. Packaged
             # builds do not ship it, so the settings UI hides the option.
             "localAsrAvailable": _local_asr_available,
+            # The speech-recognition slot, when it overrides the Core's ASR
+            # (on every Core, the free Core included). The microphone panel
+            # shows it instead of the Core route and the local-ASR choice.
+            # None while the core config cannot be read (unknown).
+            "asrSlotActive": (_asr_slot is not None) if _asr_slot_known else None,
+            "asrSlotProvider": _asr_slot.vendor if _asr_slot is not None else None,
+            # "implemented", or why the active slot cannot run yet
+            # ("missing_credentials", "misconfigured"); sessions fail closed.
+            "asrSlotAvailability": _asr_slot.availability.value if _asr_slot is not None else None,
             "assistApi": _assist_api_provider,
             "assistApiKeyQwen": core_cfg.get('assistApiKeyQwen', '') or _fb('qwen'),
             "assistApiKeyQwenIntl": core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl'),
@@ -353,6 +379,7 @@ async def get_core_config_api():
                 for mt in CORE_CONFIG_MODEL_TYPES
                 for suffix in ('Provider', 'Url', 'Id', 'ApiKey')
             },
+            "asrModelTransport": core_cfg.get('asrModelTransport', ''),
             "gptsovitsEnabled": core_cfg.get('gptsovitsEnabled'),
             "ttsProvider": core_cfg.get('ttsProvider', ''),
             "ttsVoiceId": core_cfg.get('ttsVoiceId', ''),
@@ -560,10 +587,35 @@ async def update_core_config(request: Request):
                 else {}
             )
 
+            def _asr_slot_reads_key_book_field(field):
+                """Whether the active speech-recognition slot sends ``field``.
+
+                Asks the snapshot's own rule (``asr_slot_key_book_provider``)
+                with this save's values over the stored ones, so the entry
+                kept here is exactly the one the slot will send.
+                """
+                from utils.config_manager import _as_bool
+                from utils.config_manager.core_config import asr_slot_key_book_provider
+
+                custom_api_on = (
+                    data['enableCustomApi'] if 'enableCustomApi' in data
+                    else core_cfg.get('enableCustomApi', False)
+                )
+                # The snapshot's own switch rule, so 2 or "2" counts as on here too.
+                if not _as_bool(custom_api_on):
+                    return False
+                asr_provider = asr_slot_key_book_provider({
+                    'asrModelProvider': data.get('asrModelProvider', core_cfg.get('asrModelProvider')),
+                })
+                return bool(asr_provider) and get_core_config_provider_api_key_field(
+                    asr_provider, api_key_registry,
+                ) == field
+
             # Preserve the old core provider's authoritative key in its Key
             # Book slot before coreApiKey is repointed.  A distinct non-empty
-            # key remains authoritative only when that provider stays selected
-            # as assist; otherwise the old slot is stale and must be replaced.
+            # key remains authoritative while another feature still reads it
+            # (the assist provider, or the speech-recognition slot);
+            # otherwise the old slot is stale and must be replaced.
             if provider_changed and stored_core_api != 'free' and stored_core_api_key:
                 old_provider_field = get_core_config_provider_api_key_field(
                     stored_core_api,
@@ -574,10 +626,14 @@ async def update_core_config(request: Request):
                     if old_provider_field
                     else ''
                 )
+                old_key_still_read_elsewhere = (
+                    effective_assist_api == stored_core_api
+                    or _asr_slot_reads_key_book_field(old_provider_field)
+                )
                 if (
                     old_provider_field
                     and (
-                        effective_assist_api != stored_core_api
+                        not old_key_still_read_elsewhere
                         or not old_provider_key
                     )
                 ):
@@ -807,6 +863,82 @@ async def update_core_config(request: Request):
                     resolve_image_config(candidate)
                 except ValueError as exc:
                     return {"success": False, "error": str(exc)}
+
+        # Speech-recognition slot: reject a selection that could not run (it
+        # would only fail closed at session start), and like the image slot,
+        # never let a retained key follow an endpoint change.
+        _asr_fields = (
+            "asrModelProvider", "asrModelTransport", "asrModelUrl", "asrModelId", "asrModelApiKey"
+        )
+        from utils.config_manager import _as_bool
+
+        # With the master switch off the slot does not run, and the page
+        # hides its card: a half-filled selection must not block turning the
+        # switch off. Whenever the slot will run after this save it is checked,
+        # and the key check below applies either way.
+        asr_slot_can_run = _as_bool(
+            data["enableCustomApi"] if "enableCustomApi" in data
+            else core_cfg.get("enableCustomApi", False)
+        )
+        # Turning the switch on starts a slot saved while it was off, so it is
+        # checked even when this save sends none of the slot's fields.
+        asr_switch_turned_on = asr_slot_can_run and not _as_bool(
+            existing_core_cfg.get("enableCustomApi", False)
+        )
+        if any(field in data for field in _asr_fields) or asr_switch_turned_on:
+            from main_logic.asr_client.slot import (
+                ASR_SLOT_CUSTOM,
+                saved_custom_asr_key_may_go_to,
+                validate_asr_slot_fields,
+            )
+            if any(not isinstance(data[field], str) for field in _asr_fields if field in data):
+                return {"success": False, "error": "Speech-recognition settings must be strings"}
+            asr_candidate = {**core_cfg, **{
+                field: data[field] for field in _asr_fields[:-1] if field in data
+            }}
+            asr_error = validate_asr_slot_fields(
+                asr_candidate.get("asrModelProvider"),
+                asr_candidate.get("asrModelTransport"),
+                asr_candidate.get("asrModelUrl"),
+            ) if asr_slot_can_run else None
+            if asr_error:
+                return {"success": False, "error": asr_error}
+            # The custom key may only go where it was saved, so a retained key
+            # and the stored asrModelUrl always stay one pair. Only the custom
+            # vendor sends asrModelApiKey: a save that stays on custom must
+            # keep the key's address, and a save that leaves custom keeps the
+            # stored address (a named vendor uses its own fixed URL and
+            # follow_core none), so returning to custom later is compared
+            # against the address the key was really saved for.
+            # The rule the snapshot sends by: a hand-edited 0 is a key too.
+            asr_key_retained = bool(custom_asr_slot_key(core_cfg)) and (
+                "asrModelApiKey" not in data
+                or is_core_config_secret_placeholder(data["asrModelApiKey"])
+            )
+            new_asr_vendor = str(asr_candidate.get("asrModelProvider") or "").strip().lower()
+            if (
+                asr_key_retained
+                and new_asr_vendor == ASR_SLOT_CUSTOM
+                # An unchanged address keeps the key where it was, even a
+                # half-filled one saved with the master switch off.
+                # (compared without surrounding blanks: the page trims what it sends)
+                and str(asr_candidate.get("asrModelUrl") or "").strip()
+                != str(core_cfg.get("asrModelUrl") or "").strip()
+                and not saved_custom_asr_key_may_go_to(
+                    core_cfg.get("asrModelUrl"), asr_candidate.get("asrModelUrl"),
+                )
+            ):
+                return {
+                    "success": False,
+                    "error": "Changing speech-recognition endpoint requires replacing or clearing its API key",
+                }
+            if asr_key_retained and new_asr_vendor != ASR_SLOT_CUSTOM:
+                data.pop("asrModelUrl", None)
+            if "asrModelProvider" in data:
+                # One spelling on disk; every reader also compares case-insensitively.
+                data["asrModelProvider"] = data["asrModelProvider"].strip().lower()
+            if "asrModelTransport" in data:
+                core_cfg["asrModelTransport"] = data["asrModelTransport"].strip().lower()
 
         # Custom API configuration: Provider / Url / Id / ApiKey per model type
         for mt in CORE_CONFIG_MODEL_TYPES:
@@ -1069,9 +1201,12 @@ async def get_api_providers_config():
             tts_providers = []
 
         from utils.image_generation.config import PROVIDERS as image_providers
+        from main_logic.asr_client.slot import asr_slot_ui_metadata
 
         return {
             "image_providers": image_providers,
+            # Speech-recognition slot vendors; the dropdown is built from these.
+            "asr_slot_vendors": asr_slot_ui_metadata(),
             "success": True,
             "core_api_providers": core_providers,
             "assist_api_providers": assist_providers,

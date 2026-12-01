@@ -46,8 +46,10 @@ describe('per-language message modules', () => {
   it.each(SUPPORTED_LOCALES)('%s pack imports only its own language', (locale) => {
     const source = readFileSync(resolve(here, `locales/${locale}.ts`), 'utf8')
     const imports = [...source.matchAll(/from '\.\.\/([^']+)'/g)].map((match) => match[1]!)
-    for (const dir of [...Object.values(SPLIT_MODULES), 'plugin-consent', 'power'])
+    for (const dir of [...Object.values(SPLIT_MODULES), 'power'])
       expect(imports).toContain(`${dir}/${locale}`)
+    // The consent words load on demand (pluginConsentBundles.ts), not with the pack.
+    expect(imports.filter((path) => path.startsWith('plugin-consent/'))).toEqual([])
     // Every relative import must end in this language; a whole-module import
     // (e.g. '../authoring') would ship all eight languages with this pack.
     expect(imports.filter((path) => !path.endsWith(`/${locale}`))).toEqual([])

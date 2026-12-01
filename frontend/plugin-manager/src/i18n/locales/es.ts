@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/es'
 import modelApiMessages from '../model-api/es'
 import modelBindingsMessages from '../model-bindings/es'
 import marketFeedbackMessages from '../market-feedback/es'
@@ -9,7 +8,6 @@ import powerMessages from '../power/es'
  * Paquete de idioma español
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Expandir barra lateral',
     dashboard: 'Panel',
     plugins: 'Plugins',
+    privacy: 'Privacidad',
     metrics: 'Métricas',
     logs: 'Registros',
     runs: 'Ejecuciones',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "No se pudo exportar {name}: {reason}",
     exportCancelled: "Se canceló la exportación de {name}",
     publishMarket: "Publicar en el mercado",
+    loginToMarket: "Iniciar sesión en el mercado",
     publishDisclosure: "Al publicar, otros usuarios podrán obtener todo el texto y los vectores del paquete. No incluye adjuntos originales ni versiones anteriores. Confirma que tienes permiso para compartir el contenido.",
     publishTitle: "Título",
     publishDescription: "Descripción",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: 'Fuente espejo',
-    description: 'Elige cómo descarga Plugin Market los paquetes de GitHub Release.',
+    description: 'Elige cómo se descargan desde GitHub Release los paquetes de Plugin Market y las herramientas de plugins (uv y Python), y cómo las dependencias de plugins acceden al índice de PyPI.',
     close: 'Cerrar fuente espejo',
-    proxyOptional: 'GitHub Proxy (opcional)',
+    sourceMode: 'Origen de descarga',
     direct: 'GitHub directo',
+    modeDirect: 'Directo a las fuentes oficiales (GitHub / PyPI)',
     auto: 'Fuentes automáticas y descarga paralela',
-    specified: 'Elegir un proxy',
+    specified: 'Elegir réplicas',
     source: 'Fuente',
     autoPending: 'Las rutas se seleccionan con el paquete real y se ajustan durante la descarga.',
+    githubSource: 'Proxy de GitHub',
+    pypiSource: 'Réplica de PyPI (dependencias de plugins)',
     resetHistory: 'Elegir fuentes de nuevo en la próxima instalación',
     resetSuccess: 'Historial reciente borrado; la próxima instalación elegirá las fuentes de nuevo.',
     resetFailed: 'No se pudo borrar el historial reciente de descargas.',
-    notice: 'Solo se usan proxies para enlaces de descarga de plugins de github.com; el paquete sigue verificándose con el SHA-256 de Market.',
+    notice: 'Solo se usan proxies para enlaces de descarga de releases de github.com; los paquetes de plugins siguen verificándose con el SHA-256 de Market, uv con el SHA-256 fijo en la aplicación, y Python mediante uv con el SHA-256 que incluye.',
     preferenceNotice: 'La configuración afecta a tareas futuras. El progreso muestra las rutas en uso.',
     saveFailed: 'No se pudo guardar la configuración de descarga. Reinténtalo.',
     actualSources: 'Descargando desde {sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: 'Abrir archivos locales solo está disponible en la aplicación de escritorio.',
       openPathFailed: 'No se pudo abrir la ruta: {message}',
       unsafeTargetBlocked: 'Se bloqueó una dirección de destino no segura'
+    },
+    hostedUi: {
+      pluginNotRunning: 'El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'ID de ejecución: {runId}',
     cancelSuccess: 'Cancelación solicitada'
   },
+  pythonDependencies: {
+    startBlocked: 'Las dependencias de este complemento aún no están instaladas. Pulsa su propio botón Iniciar para instalarlas.'
+  },
   status: {
     sourceMissing: 'Directorio de código no disponible',
     running: 'En ejecución',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: 'Error de carga',
     loading: 'Cargando',
     disabled: 'Deshabilitado',
-    pending: 'Anfitrión pendiente'
+    pending: 'Anfitrión pendiente',
+    dependenciesPending: 'Dependencias sin instalar'
   },
   logLevel: {
     DEBUG: 'Depuración',

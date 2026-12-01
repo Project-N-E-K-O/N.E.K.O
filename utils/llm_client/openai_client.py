@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 import inspect
+import os
 import weakref
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
@@ -29,6 +30,58 @@ from .lifecycle import (
 )
 from .messages import LLMResponse, LLMStreamChunk, ToolCallAggregate, _normalize_messages
 from .thinking import strip_thinking_segments
+
+
+def top_logprobs_of(choice_logprobs: Any) -> list[list[tuple[str, float]]]:
+    """Candidate tokens of every content token in a choice's ``logprobs``.
+
+    Accepts the SDK object or its plain-dict form. Returns one
+    ``[(token, logprob), ...]`` list per content token, best candidate first as
+    the server sent them; empty when the reply carries no ``logprobs``.
+    """
+    if choice_logprobs is None:
+        return []
+    content = (
+        choice_logprobs.get("content") if isinstance(choice_logprobs, dict)
+        else getattr(choice_logprobs, "content", None)
+    )
+    out: list[list[tuple[str, float]]] = []
+    for tok in content or []:
+        tops = tok.get("top_logprobs") if isinstance(tok, dict) else getattr(tok, "top_logprobs", None)
+        cands: list[tuple[str, float]] = []
+        for top in tops or []:
+            text = top.get("token") if isinstance(top, dict) else getattr(top, "token", None)
+            logprob = top.get("logprob") if isinstance(top, dict) else getattr(top, "logprob", None)
+            if isinstance(text, str) and isinstance(logprob, (int, float)) and not isinstance(logprob, bool):
+                cands.append((text, float(logprob)))
+        out.append(cands)
+    return out
+
+
+def first_token_top_logprobs(raw_response: Any) -> list[tuple[str, float]]:
+    """Candidate tokens of the first content token of a raw chat completion.
+
+    *raw_response* is what :meth:`ChatOpenAI.ainvoke_raw` returns for a request
+    sent with ``logprobs=True`` and ``top_logprobs=N``. Empty when the reply has
+    no choice or no ``logprobs`` (many providers ignore the parameters).
+    """
+    choices = getattr(raw_response, "choices", None) or []
+    if not choices:
+        return []
+    per_token = top_logprobs_of(getattr(choices[0], "logprobs", None))
+    return per_token[0] if per_token else []
+
+
+def _dump_usage(usage: Any) -> dict:
+    """Convert an OpenAI SDK usage object into a plain dict, preserving ``model_extra``."""
+    if usage is None:
+        return {}
+    result = _plain_dict(usage) or {}
+    extra = getattr(usage, "model_extra", None)
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            result.setdefault(k, v)
+    return result
 
 
 def _plain_dict(value: Any) -> dict | None:
@@ -87,14 +140,19 @@ class ChatOpenAI:
         max_completion_tokens: int | None = None,
         max_tokens: int | None = None,
         model_kwargs: dict | None = None,
-        timeout: float | None = None,
-        request_timeout: float | None = None,
+        timeout: float | Any | None = None,
+        request_timeout: float | Any | None = None,
         default_headers: dict | None = None,
         enable_cache_control: bool = False,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
+        keepalive_expiry: float | None = None,
+        use_shared_http_pool: bool = True,
         **_kwargs: Any,
     ):
+        """``keepalive_expiry`` keeps idle connections open that many seconds
+        (httpx closes them after 5 s by default), for a client kept and reused
+        across calls that come further apart than that."""
         self.model = model
         self.base_url = base_url
         # Tool-calling defaults baked into instance; per-call ``overrides``
@@ -117,9 +175,28 @@ class ChatOpenAI:
         if model_kwargs and "extra_body" in model_kwargs:
             self.extra_body = {**self.extra_body, **model_kwargs["extra_body"]}
 
+        from utils.http.pool_utils import (
+            build_async_proxy_mounts,
+            build_split_http_timeout,
+            install_stale_connection_retry,
+            make_stateless_cookie_jar,
+        )
+        from .http_pool import (
+            SHARED_LLM_HTTP_POOL_KEEPALIVE_SECONDS,
+            acquire_shared_async_http_client,
+            get_active_shared_http_pool_context,
+        )
+
         _api_key = "sk-placeholder" if api_key is None else api_key
-        _timeout = timeout or request_timeout
-        client_kw: dict[str, Any] = dict(base_url=base_url, api_key=_api_key, max_retries=max_retries)
+        effective_base_url = (
+            base_url
+            if base_url is not None
+            else os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        )
+        _timeout = build_split_http_timeout(timeout)
+        if _timeout is None:
+            _timeout = build_split_http_timeout(request_timeout)
+        client_kw: dict[str, Any] = dict(base_url=effective_base_url, api_key=_api_key, max_retries=max_retries)
         if _timeout is not None:
             client_kw["timeout"] = _timeout
         # Inject neko/<version> User-Agent, overriding SDK UA (AsyncOpenAI/Python x.y.z),
@@ -129,15 +206,107 @@ class ChatOpenAI:
         from openai import AsyncOpenAI, DefaultAsyncHttpxClient, DefaultHttpxClient, OpenAI
 
         ssl_context = _get_default_ssl_context()
-        client_kw["http_client"] = DefaultAsyncHttpxClient(verify=ssl_context)
-        self._aclient = AsyncOpenAI(**client_kw)
-        client_kw["http_client"] = DefaultHttpxClient(verify=ssl_context)
-        self._client = OpenAI(**client_kw)
+        http_kw: dict[str, Any] = {"verify": ssl_context}
+        if keepalive_expiry is not None:
+            import httpx
+            from openai import DEFAULT_CONNECTION_LIMITS
+
+            http_kw["limits"] = httpx.Limits(
+                max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
+                max_keepalive_connections=DEFAULT_CONNECTION_LIMITS.max_keepalive_connections,
+                keepalive_expiry=keepalive_expiry,
+            )
+
+        self._borrowed_async_http = False
+        self._borrowed_http_release: Any = None
+        self._closed = False
+        async_http = None
+        release_borrowed: Any = None
+        pool_ctx = (
+            get_active_shared_http_pool_context()
+            if (keepalive_expiry is None and use_shared_http_pool)
+            else None
+        )
+        if pool_ctx is not None:
+            pool_loop, pool_epoch = pool_ctx
+
+            def _make_shared_async_http(proxy_mount_map: dict[str, str | None]):
+                import httpx
+                from openai import DEFAULT_CONNECTION_LIMITS
+
+                limits = httpx.Limits(
+                    max_connections=DEFAULT_CONNECTION_LIMITS.max_connections,
+                    max_keepalive_connections=DEFAULT_CONNECTION_LIMITS.max_keepalive_connections,
+                    keepalive_expiry=SHARED_LLM_HTTP_POOL_KEEPALIVE_SECONDS,
+                )
+                return DefaultAsyncHttpxClient(
+                    verify=ssl_context,
+                    limits=limits,
+                    cookies=make_stateless_cookie_jar(),
+                    mounts=build_async_proxy_mounts(
+                        proxy_mount_map,
+                        verify=ssl_context,
+                        limits=limits,
+                    ),
+                    trust_env=False,
+                )
+
+            async_http, release_borrowed = acquire_shared_async_http_client(
+                pool_loop,
+                family="openai",
+                base_url=effective_base_url,
+                api_key=_api_key,
+                default_headers=client_kw["default_headers"],
+                ssl_context=ssl_context,
+                make_client=_make_shared_async_http,
+                label="LLM HTTP",
+                expected_epoch=pool_epoch,
+            )
+
+        borrowed = async_http is not None
+        if async_http is None:
+            async_http = DefaultAsyncHttpxClient(**http_kw)
+            # Only opt pooled/warm clients (explicit keepalive_expiry) into
+            # stale-connection retry; one-shot cold clients keep pre-PR semantics.
+            if keepalive_expiry is not None:
+                async_http = install_stale_connection_retry(async_http, label="LLM HTTP")
+
+        sync_http = None
+        created_aclient = None
+        try:
+            sync_http = DefaultHttpxClient(**http_kw)
+            if keepalive_expiry is not None:
+                sync_http = install_stale_connection_retry(sync_http, label="LLM HTTP")
+
+            client_kw["http_client"] = async_http
+            created_aclient = AsyncOpenAI(**client_kw)
+            client_kw["http_client"] = sync_http
+            created_client = OpenAI(**client_kw)
+        except BaseException:
+            if release_borrowed is not None:
+                release_borrowed()
+            elif created_aclient is not None:
+                _close_async_openai_client_from_sync_best_effort(created_aclient)
+            elif not borrowed:
+                _close_async_openai_client_from_sync_best_effort(async_http)
+            if sync_http is not None:
+                try:
+                    sync_http.close()
+                except Exception:
+                    # Best-effort cleanup when constructor fails midway.
+                    pass
+            raise
+
+        self._borrowed_async_http = borrowed
+        self._borrowed_http_release = release_borrowed
+        self._aclient = created_aclient
+        self._client = created_client
         self._client_finalizer = weakref.finalize(
             self,
             _close_chat_openai_clients_best_effort,
             self._client,
-            self._aclient,
+            None if self._borrowed_async_http else self._aclient,
+            self._borrowed_http_release,
         )
 
     def _is_anthropic(self) -> bool:
@@ -210,7 +379,18 @@ class ChatOpenAI:
             overrides.pop("tool_choice", None)
         if stream:
             p["stream_options"] = {"include_usage": True}
-        # Anything else the caller passed (e.g. timeout, logit_bias) goes
+        skip_cache_write = bool(overrides.pop("skip_cache_write", False))
+        if "timeout" in overrides:
+            raw_timeout = overrides.pop("timeout")
+            if raw_timeout is None:
+                p["timeout"] = None
+            else:
+                from utils.http.pool_utils import build_split_http_timeout
+
+                split_timeout = build_split_http_timeout(raw_timeout)
+                if split_timeout is not None:
+                    p["timeout"] = split_timeout
+        # Anything else the caller passed (e.g. logit_bias) goes
         # straight through to the SDK call.
         p.update(overrides)
 
@@ -250,7 +430,11 @@ class ChatOpenAI:
         # and before the leak check (which transparently scans list-of-parts
         # content) so a promoted string still gets audited for placeholder leaks.
         if self.enable_cache_control:
-            p["messages"] = _inject_cache_control(p["messages"])
+            p["messages"] = _inject_cache_control(
+                p["messages"],
+                rolling_tail=True,
+                skip_cache_write=skip_cache_write,
+            )
 
         # Catch prompt-template leaks: literal {placeholder} that should have
         # been .format()-ed before reaching the wire. See
@@ -266,6 +450,15 @@ class ChatOpenAI:
         except Exception:
             # Detector bugs must never break the LLM call itself.
             pass
+
+        if "timeout" in p and isinstance(p["timeout"], (int, float)) and not isinstance(p["timeout"], bool):
+            from utils.http.pool_utils import build_split_http_timeout
+
+            resolved_timeout = build_split_http_timeout(p["timeout"])
+            if resolved_timeout is None:
+                p.pop("timeout", None)
+            else:
+                p["timeout"] = resolved_timeout
 
         # TEMPORARY: prompt audit log (env NEKO_LLM_PROMPT_AUDIT=1). Remove with
         # utils/llm_prompt_audit.py once budget tuning is done.
@@ -287,19 +480,24 @@ class ChatOpenAI:
             pass
         return p
 
+    def _ensure_not_closed(self) -> None:
+        if getattr(self, "_closed", False):
+            raise RuntimeError("Cannot send a request, as the client has been closed.")
+
     # --- sync / async invoke ---
 
     async def ainvoke(self, messages: Any, **overrides: Any) -> LLMResponse:
         """``overrides`` (e.g. ``max_completion_tokens=1100``) flow through
         ``_params()`` so concurrent callers on the same client don't
         clobber each other's budgets. See ``ainvoke_raw`` for details."""
+        self._ensure_not_closed()
         resp = await self._aclient.chat.completions.create(**self._params(messages, **overrides))
         # Defensive read: some upstreams (e.g. free-agent-model) return valid nonempty choices
         # with message=None; direct .message.content would crash with NoneType.
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
-        usage_dict = resp.usage.model_dump() if resp.usage else {}
+        usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
@@ -314,7 +512,7 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
-        usage_dict = resp.usage.model_dump() if resp.usage else {}
+        usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
@@ -336,6 +534,7 @@ class ChatOpenAI:
         ``max_completion_tokens`` / ``max_tokens`` / ``extra_body`` / SDK
         kwargs like ``timeout`` without touching ``self.*`` — required when
         a single client is shared across concurrent code paths."""
+        self._ensure_not_closed()
         return await self._aclient.chat.completions.create(
             **self._params(messages, **overrides)
         )
@@ -359,6 +558,7 @@ class ChatOpenAI:
           calling ``astream`` again.
         - terminal usage chunk
         """
+        self._ensure_not_closed()
         stream = await self._aclient.chat.completions.create(
             **self._params(messages, stream=True, **overrides)
         )
@@ -401,16 +601,21 @@ class ChatOpenAI:
                     getattr(delta, "reasoning_content", None) if delta else None
                 )
                 finish_reason = getattr(choice, "finish_reason", None) if choice else None
-                if content or tool_call_deltas or finish_reason or reasoning_content:
+                # Only present when the request asked for logprobs.
+                top_logprobs = top_logprobs_of(getattr(choice, "logprobs", None)) if choice else []
+                if not any(top_logprobs):
+                    top_logprobs = []  # logprobs without top_logprobs: nothing to pass on
+                if content or tool_call_deltas or finish_reason or reasoning_content or top_logprobs:
                     yield LLMStreamChunk(
                         content=content,
                         tool_call_deltas=tool_call_deltas,
                         finish_reason=finish_reason,
                         reasoning_content=reasoning_content,
+                        top_logprobs=top_logprobs or None,
                     )
                 # Terminal chunk with usage info (stream_options={"include_usage": True})
                 if chunk.usage is not None:
-                    usage_dict = chunk.usage.model_dump()
+                    usage_dict = _dump_usage(chunk.usage)
                     yield LLMStreamChunk(
                         content="",
                         usage_metadata=usage_dict,
@@ -492,6 +697,7 @@ class ChatOpenAI:
 
         Each entry carries ``id`` and, when the endpoint reports one, ``name``.
         """
+        self._ensure_not_closed()
         models: list[dict[str, str]] = []
         async for item in self._aclient.models.list():
             extra = getattr(item, "model_extra", None) or {}
@@ -505,16 +711,51 @@ class ChatOpenAI:
 
     # --- resource management ---
 
+    @property
+    def is_closed(self) -> bool:
+        """Whether the underlying async SDK client has been closed."""
+        if getattr(self, "_closed", False):
+            return True
+        checker = getattr(self._aclient, "is_closed", None)
+        if callable(checker):
+            return bool(checker())
+        return bool(checker) if isinstance(checker, bool) else False
+
     async def aclose(self) -> None:
         """Close underlying httpx clients (async path)."""
-        await self._aclient.close()
-        self._client.close()
-        self._client_finalizer.detach()
+        import asyncio
+
+        self._closed = True
+        if getattr(self, "_borrowed_async_http", False):
+            release = getattr(self, "_borrowed_http_release", None)
+            self._borrowed_http_release = None
+            close_task = None
+            try:
+                self._client.close()
+            finally:
+                if release is not None:
+                    close_task = release(defer_close=True)
+            self._client_finalizer.detach()
+            if close_task is not None:
+                await asyncio.shield(close_task)
+        else:
+            try:
+                await self._aclient.close()
+            finally:
+                self._client.close()
+            self._client_finalizer.detach()
 
     def close(self) -> None:
         """Close underlying httpx clients (sync path)."""
+        self._closed = True
         self._client.close()
-        _close_async_openai_client_from_sync_best_effort(self._aclient)
+        release = getattr(self, "_borrowed_http_release", None)
+        self._borrowed_http_release = None
+        if getattr(self, "_borrowed_async_http", False):
+            if release is not None:
+                release()
+        else:
+            _close_async_openai_client_from_sync_best_effort(self._aclient)
         self._client_finalizer.detach()
 
     async def __aenter__(self):

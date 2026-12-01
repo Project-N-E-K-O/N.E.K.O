@@ -134,6 +134,10 @@ class McpPanelState(BaseModel):
 
 class MCPClient:
     """MCP Client - manages communication with MCP Server"""
+
+    _MAX_TOOLS_LIST_PAGES = 100
+    _MAX_SERVER_INSTRUCTIONS_CHARS = 2000
+    _IDEMPOTENT_HTTP_METHODS = frozenset({"tools/list", "resources/list", "prompts/list", "ping"})
     
     def __init__(self, config: MCPServerConfig, logger=None):
         self.config = config
@@ -143,19 +147,138 @@ class MCPClient:
         self.writer: Optional[asyncio.StreamWriter] = None
         self.connected = False
         self.tools: List[MCPTool] = []
+        self.server_instructions: str = ""
         self._request_id = 0
         self._pending_requests: Dict[int, asyncio.Future] = {}
         self._read_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
+        self._tools_refresh_task: Optional[asyncio.Task] = None
+        self._tools_refresh_dirty = False
+        self._tools_generation = 0
         self._shutdown = False
         # Reconnection configuration.
         self._reconnect_attempts = 0
         self._on_disconnect_callback: Optional[Callable] = None
+        self._on_tools_changed_callback: Optional[Callable] = None
         self._content_error_pattern = re.compile(r"<error>\s*(.*?)\s*</error>", re.IGNORECASE | re.DOTALL)
         self._simplification_error_pattern = re.compile(
             r"(failed to be simplified from html|cannot be simplified to markdown)",
             re.IGNORECASE,
         )
+
+    def set_tools_changed_callback(self, callback: Callable) -> None:
+        """Set callback invoked when the server notifies ``notifications/tools/list_changed``."""
+        self._on_tools_changed_callback = callback
+
+    def _capture_initialize_instructions(self, init_payload: object) -> None:
+        """Store bounded server instructions returned by the MCP ``initialize`` handshake."""
+        if not isinstance(init_payload, dict):
+            return
+        body = init_payload.get("result") if isinstance(init_payload.get("result"), dict) else init_payload
+        raw = body.get("instructions") if isinstance(body, dict) else None
+        if isinstance(raw, str) and raw.strip():
+            self.server_instructions = raw.strip()[: self._MAX_SERVER_INSTRUCTIONS_CHARS]
+        else:
+            self.server_instructions = ""
+
+    def _parse_tools_list(self, tools_raw: object) -> List[MCPTool]:
+        parsed: List[MCPTool] = []
+        if not isinstance(tools_raw, list):
+            return parsed
+        for tool in tools_raw:
+            if not isinstance(tool, dict):
+                continue
+            parsed.append(MCPTool(
+                name=str(tool.get("name", "")),
+                description=str(tool.get("description", "")),
+                input_schema=dict(tool.get("inputSchema", {})) if isinstance(tool.get("inputSchema"), dict) else {},
+                server_name=self.config.name,
+            ))
+        return parsed
+
+    async def _fetch_all_tools(
+        self,
+        *,
+        timeout: float,
+        http_session: object | None = None,
+        http_headers: Dict[str, str] | None = None,
+    ) -> List[MCPTool]:
+        """Fetch all pages of ``tools/list`` following ``nextCursor`` with cycle and page guards."""
+        import aiohttp
+
+        collected: List[MCPTool] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        url = (self.config.url or "").rstrip("/")
+
+        for _page in range(self._MAX_TOOLS_LIST_PAGES):
+            params: Dict[str, object] = {"cursor": cursor} if cursor else {}
+            if http_session is not None:
+                self._request_id += 1
+                req_id = self._request_id
+                tools_payload = {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/list",
+                    "params": params,
+                }
+                async with http_session.post(
+                    url,
+                    json=tools_payload,
+                    headers=http_headers or {},
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status != 200:
+                        raise ValueError(f"HTTP {resp.status}: {await resp.text()}")
+                    tools_result = await self._read_http_response_payload(resp, expected_id=req_id)
+            else:
+                tools_result = await asyncio.wait_for(
+                    self._send_request("tools/list", params, timeout=timeout),
+                    timeout=timeout,
+                )
+
+            if tools_result.get("error"):
+                raise ValueError(f"Failed to list tools: {tools_result['error']}")
+
+            result_obj = tools_result.get("result")
+            if isinstance(result_obj, dict):
+                collected.extend(self._parse_tools_list(result_obj.get("tools")))
+                next_cursor = result_obj.get("nextCursor")
+            else:
+                next_cursor = None
+
+            if not isinstance(next_cursor, str) or not next_cursor:
+                break
+            if next_cursor in seen_cursors:
+                if self.logger:
+                    self.logger.warning(
+                        f"MCP server '{self.config.name}' returned repeated tools/list cursor; stopping pagination"
+                    )
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            if self.logger:
+                self.logger.warning(
+                    f"MCP server '{self.config.name}' exceeded {self._MAX_TOOLS_LIST_PAGES} tools/list pages; truncating"
+                )
+
+        return collected
+
+    async def _refresh_tools_if_latest(self, timeout: float = 30.0) -> bool:
+        """Refresh tools and return True only if this call is still the latest generation."""
+        self._tools_generation += 1
+        generation = self._tools_generation
+        refreshed = await self._fetch_all_tools(timeout=timeout)
+        if generation == self._tools_generation and self.connected and not self._shutdown:
+            self.tools = refreshed
+            return True
+        return False
+
+    async def refresh_tools(self, timeout: float = 30.0) -> List[MCPTool]:
+        """Refresh tools with a monotonic generation guard against stale concurrent updates."""
+        await self._refresh_tools_if_latest(timeout=timeout)
+        return self.tools
 
     def _extract_tool_error_message(self, payload: object) -> str | None:
         if not isinstance(payload, dict):
@@ -398,36 +521,13 @@ class MCPClient:
             
             if result.get("error"):
                 raise Exception(f"Initialize failed: {result['error']}")
+            self._capture_initialize_instructions(result)
             
             # Send the initialized notification.
             await self._send_notification("notifications/initialized", {})
             
-            # Fetch the tools list.
-            tools_result = await asyncio.wait_for(
-                self._send_request("tools/list", {}),
-                timeout=timeout
-            )
-            
-            if tools_result.get("error"):
-                raise Exception(f"Failed to list tools: {tools_result['error']}")
-            
-            # Parse tools.
-            self.tools = []
-            result_obj = tools_result.get("result")
-            tools_list: list[object] = []
-            if isinstance(result_obj, dict):
-                tools_raw = result_obj.get("tools")
-                if isinstance(tools_raw, list):
-                    tools_list = tools_raw
-            for tool in tools_list:
-                if not isinstance(tool, dict):
-                    continue
-                self.tools.append(MCPTool(
-                    name=str(tool.get("name", "")),
-                    description=str(tool.get("description", "")),
-                    input_schema=dict(tool.get("inputSchema", {})) if isinstance(tool.get("inputSchema"), dict) else {},
-                    server_name=self.config.name,
-                ))
+            # Fetch all pages of the tools list.
+            self.tools = await self._fetch_all_tools(timeout=timeout)
             
             self.connected = True
             if self.logger:
@@ -504,6 +604,7 @@ class MCPClient:
             
             if "error" in init_result:
                 raise ValueError(f"Initialize failed: {init_result['error']}")
+            self._capture_initialize_instructions(init_result)
             
             # Send the initialized notification.
             notif_payload = {
@@ -514,43 +615,13 @@ class MCPClient:
                 if resp.status >= 400:
                     raise ValueError(f"HTTP {resp.status}: {await resp.text()}")
             
-            # Fetch the tools list.
-            tools_payload = {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/list",
-                "params": {}
-            }
-            async with self._http_session.post(
-                url,
-                json=tools_payload,
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=timeout)
-            ) as resp:
-                if resp.status != 200:
-                    raise ValueError(f"HTTP {resp.status}: {await resp.text()}")
-                tools_result = await self._read_http_response_payload(resp, expected_id=2)
-
-            if "error" in tools_result:
-                raise ValueError(f"Failed to list tools: {tools_result['error']}")
-            
-            # Parse tools.
-            self.tools = []
-            result_obj = tools_result.get("result")
-            tools_list: list[object] = []
-            if isinstance(result_obj, dict):
-                tools_raw = result_obj.get("tools")
-                if isinstance(tools_raw, list):
-                    tools_list = tools_raw
-            for tool in tools_list:
-                if not isinstance(tool, dict):
-                    continue
-                self.tools.append(MCPTool(
-                    name=str(tool.get("name", "")),
-                    description=str(tool.get("description", "")),
-                    input_schema=dict(tool.get("inputSchema", {})) if isinstance(tool.get("inputSchema"), dict) else {},
-                    server_name=self.config.name,
-                ))
+            # Fetch all pages of the tools list over HTTP.
+            self._request_id = max(self._request_id, 1)
+            self.tools = await self._fetch_all_tools(
+                timeout=timeout,
+                http_session=self._http_session,
+                http_headers=headers,
+            )
             
             self.connected = True
             if self.logger:
@@ -625,32 +696,11 @@ class MCPClient:
 
             if result.get("error"):
                 raise ValueError(f"Initialize failed: {result['error']}")
+            self._capture_initialize_instructions(result)
 
             await self._send_notification("notifications/initialized", {})
 
-            tools_result = await asyncio.wait_for(
-                self._send_request("tools/list", {}, timeout=timeout),
-                timeout=timeout,
-            )
-            if tools_result.get("error"):
-                raise ValueError(f"Failed to list tools: {tools_result['error']}")
-
-            self.tools = []
-            result_obj = tools_result.get("result")
-            tools_list: list[object] = []
-            if isinstance(result_obj, dict):
-                tools_raw = result_obj.get("tools")
-                if isinstance(tools_raw, list):
-                    tools_list = tools_raw
-            for tool in tools_list:
-                if not isinstance(tool, dict):
-                    continue
-                self.tools.append(MCPTool(
-                    name=str(tool.get("name", "")),
-                    description=str(tool.get("description", "")),
-                    input_schema=dict(tool.get("inputSchema", {})) if isinstance(tool.get("inputSchema"), dict) else {},
-                    server_name=self.config.name,
-                ))
+            self.tools = await self._fetch_all_tools(timeout=timeout)
 
             self.connected = True
             if self.logger:
@@ -723,6 +773,9 @@ class MCPClient:
         
         self.reader = None
         self.tools = []
+        if self._tools_refresh_task is not None and not self._tools_refresh_task.done():
+            self._tools_refresh_task.cancel()
+        self._tools_refresh_task = None
         
         # Close the HTTP session.
         sse_response = getattr(self, "_sse_response", None)
@@ -858,6 +911,85 @@ class MCPClient:
         finally:
             self._pending_requests.pop(request_id, None)
     
+    async def _reinitialize_http_session(
+        self,
+        session: object,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        """Re-run Streamable HTTP ``initialize`` + ``notifications/initialized`` after a 404 session expiry."""
+        import aiohttp
+
+        url = (self.config.url or "").rstrip("/")
+        if not url:
+            raise Exception("URL not configured")
+        self._http_session_id = None
+        self._request_id += 1
+        init_id = self._request_id
+        init_payload = {
+            "jsonrpc": "2.0",
+            "id": init_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "neko-mcp-adapter",
+                    "version": "0.1.0",
+                },
+            },
+        }
+        headers = {
+            **self.config.headers,
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        async with session.post(
+            url,
+            json=init_payload,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=timeout),
+        ) as resp:
+            if resp.status != 200:
+                raise Exception(f"HTTP {resp.status}: {await resp.text()}")
+            init_result = await self._read_http_response_payload(resp, expected_id=init_id)
+            session_id = resp.headers.get("mcp-session-id")
+            if session_id:
+                self._http_session_id = session_id
+                headers["mcp-session-id"] = session_id
+        if "error" in init_result:
+            raise Exception(f"Re-initialize failed: {init_result['error']}")
+        self._capture_initialize_instructions(init_result)
+        notif_payload = {
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        }
+        async with session.post(
+            url,
+            json=notif_payload,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=timeout),
+        ) as resp:
+            if resp.status >= 400:
+                raise Exception(f"HTTP {resp.status}: {await resp.text()}")
+        self._http_needs_reinit = False
+
+    async def _ensure_http_session_reinitialized(
+        self,
+        session: object,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        """Serialize Streamable HTTP session re-initialization across concurrent callers."""
+        lock = getattr(self, "_http_reinit_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._http_reinit_lock = lock
+        async with lock:
+            if not getattr(self, "_http_needs_reinit", False) and getattr(self, "_http_session_id", None):
+                return
+            await self._reinitialize_http_session(session, timeout=timeout)
+
     async def _do_http_request(
         self,
         session: object,
@@ -865,10 +997,14 @@ class MCPClient:
         params: Dict[str, object],
         *,
         timeout: float = 60.0,
+        _retried_session: bool = False,
     ) -> Dict[str, object]:
         """Perform the actual HTTP request"""
         import aiohttp
         
+        if getattr(self, "_http_needs_reinit", False):
+            await self._ensure_http_session_reinitialized(session, timeout=min(timeout, 30.0))
+
         self._request_id += 1
         request_id = self._request_id
         
@@ -888,9 +1024,11 @@ class MCPClient:
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
+        sent_session_id = getattr(self, "_http_session_id", None)
+        had_session_id = bool(sent_session_id)
         # Add the session ID if present.
-        if hasattr(self, '_http_session_id') and self._http_session_id:
-            headers["mcp-session-id"] = self._http_session_id
+        if had_session_id:
+            headers["mcp-session-id"] = sent_session_id
         
         async with session.post(
             url,
@@ -898,6 +1036,44 @@ class MCPClient:
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=timeout)
         ) as resp:
+            if resp.status == 404 and had_session_id:
+                body_text = await resp.text()
+                # Only clear the session ID if no concurrent request has already
+                # re-initialized a newer session since this request was sent.
+                stale_current = getattr(self, "_http_session_id", None) == sent_session_id
+                if stale_current:
+                    self._http_session_id = None
+                    self._http_needs_reinit = True
+                # Streamable HTTP session expired: re-initialize so subsequent
+                # calls do not get stuck without a session ID, and retry ONCE
+                # for idempotent metadata methods only (never side-effectful tools/call).
+                if not _retried_session and method in self._IDEMPOTENT_HTTP_METHODS:
+                    if self.logger:
+                        self.logger.info(
+                            f"MCP HTTP session expired (404) for '{self.config.name}' on {method}; re-initializing"
+                        )
+                    await self._ensure_http_session_reinitialized(session, timeout=min(timeout, 30.0))
+                    return await self._do_http_request(
+                        session,
+                        method,
+                        params,
+                        timeout=timeout,
+                        _retried_session=True,
+                    )
+                if stale_current:
+                    try:
+                        await self._ensure_http_session_reinitialized(session, timeout=min(timeout, 30.0))
+                    except Exception as reinit_exc:
+                        # Keep _http_needs_reinit=True so the next independent
+                        # request tries to recover cleanly.
+                        self._http_needs_reinit = True
+                        if self.logger:
+                            self.logger.warning(
+                                f"MCP HTTP session recovery after 404 on {method} deferred: {reinit_exc}"
+                            )
+                raise Exception(
+                    f"HTTP 404 (MCP session expired; not retried for {method}): {body_text}"
+                )
             if resp.status != 200:
                 raise Exception(f"HTTP {resp.status}: {await resp.text()}")
             result = await self._read_http_response_payload(resp, expected_id=request_id)
@@ -1098,12 +1274,104 @@ class MCPClient:
                 self.connected = False
                 asyncio.create_task(self._on_disconnect_callback(self.config.name))
     
+    async def _send_response(
+        self,
+        request_id: object,
+        *,
+        result: object | None = None,
+        error: Dict[str, object] | None = None,
+    ) -> None:
+        """Send a JSON-RPC response to a server-initiated request over stdio or SSE."""
+        payload: Dict[str, object] = {"jsonrpc": "2.0", "id": request_id}
+        if error is not None:
+            payload["error"] = error
+        else:
+            payload["result"] = {} if result is None else result
+
+        if self.config.transport == "sse":
+            import aiohttp
+
+            session = getattr(self, "_http_session", None)
+            message_url = getattr(self, "_sse_message_url", None)
+            if session is None or not message_url:
+                return
+            try:
+                async with session.post(
+                    message_url,
+                    json=payload,
+                    headers={
+                        **self.config.headers,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    timeout=aiohttp.ClientTimeout(total=15.0),
+                ) as resp:
+                    await resp.read()
+            except Exception as exc:
+                if self.logger:
+                    self.logger.debug(f"Failed sending SSE JSON-RPC response to '{self.config.name}': {exc}")
+            return
+
+        if not self.writer:
+            return
+        try:
+            data = json.dumps(payload) + "\n"
+            self.writer.write(data.encode())
+            await self.writer.drain()
+        except Exception as exc:
+            if self.logger:
+                self.logger.debug(f"Failed sending stdio JSON-RPC response to '{self.config.name}': {exc}")
+
+    async def _handle_tools_list_changed(self) -> None:
+        """Refresh tools serially when notified via ``notifications/tools/list_changed``.
+
+        Coalesces burst notifications into a single-flight loop so an earlier
+        refresh and its callback always finish before the next refresh runs.
+        Transient refresh errors are caught inside the loop so a newer
+        notification that arrived mid-flight is never dropped.
+        """
+        if not self.connected or self._shutdown:
+            return
+        while self.connected and not self._shutdown:
+            self._tools_refresh_dirty = False
+            try:
+                applied = await self._refresh_tools_if_latest(timeout=30.0)
+                if (
+                    applied
+                    and self.connected
+                    and not self._shutdown
+                    and self._on_tools_changed_callback
+                ):
+                    await self._on_tools_changed_callback(self.config.name, self)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self.logger:
+                    self.logger.warning(
+                        f"Failed refreshing tools after list_changed for '{self.config.name}': {exc}"
+                    )
+            if not self._tools_refresh_dirty:
+                break
+
     async def _handle_message(self, message: Dict[str, object]):
-        """Handle an incoming message"""
+        """Handle an incoming JSON-RPC response, server-initiated request, or notification."""
         request_id = message.get("id")
-        
+        has_method = isinstance(message.get("method"), str) and bool(message.get("method"))
+
+        if request_id is not None and has_method:
+            # Server-initiated JSON-RPC request (e.g. ping, roots/list, sampling).
+            method = str(message.get("method"))
+            if method == "ping":
+                await self._send_response(request_id, result={})
+            else:
+                await self._send_response(
+                    request_id,
+                    error={"code": -32601, "message": f"Method not supported: {method}"},
+                )
+            return
+
         if request_id is not None:
-            # This is a response.
+            # This is a response to a client request.
             req_id_int = int(request_id) if isinstance(request_id, (int, float, str)) else 0
             future = self._pending_requests.get(req_id_int)
             if future and not future.done():
@@ -1116,6 +1384,12 @@ class MCPClient:
             method = message.get("method")
             if self.logger:
                 self.logger.debug(f"Received notification: {method}")
+            if method == "notifications/tools/list_changed" and self.connected and not self._shutdown:
+                if self._tools_refresh_task is not None and not self._tools_refresh_task.done():
+                    self._tools_refresh_dirty = True
+                else:
+                    self._tools_refresh_dirty = False
+                    self._tools_refresh_task = asyncio.create_task(self._handle_tools_list_changed())
 
 
 @neko_plugin
@@ -1155,6 +1429,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         # preventing concurrent toggles from interleaving (mapping overwrites or cleanup during registration).
         self._chat_tools_lock = asyncio.Lock()
         self._servers_config_lock = asyncio.Lock()
+        self._server_sync_locks: Dict[str, asyncio.Lock] = {}
         # Cross-plugin LLM tool-name duplicate-check cache: (fetched_at, foreign_names).
         self._foreign_llm_names_cache: Optional[tuple[float, frozenset]] = None
         
@@ -1327,7 +1602,9 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     async def _on_tool_unregister(self, tool_id: str) -> bool:
         """Gateway Core tool unregistration callback - remove the dynamic entry and chat injection."""
         async with self._chat_tools_lock:
-            await self._unregister_chat_tool_locked(tool_id)
+            chat_outcome = await self._unregister_chat_tool_locked(tool_id)
+        if chat_outcome == "failed":
+            return False
         return self.unregister_dynamic_entry(tool_id)
 
     # ------------------------------------------------------------------
@@ -2228,7 +2505,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
            connection stalls; roll back unconfirmed registrations
         """
         if self._route_engine:
-            await self._route_engine.register_server_tools(server_name, client)
+            if hasattr(self._route_engine, "sync_server_tools"):
+                await self._route_engine.sync_server_tools(server_name, client)
+            else:
+                await self._route_engine.register_server_tools(server_name, client)
         async with self._chat_tools_lock:
             await self._confirm_pending_chat_tools_locked(server_name)
 
@@ -2333,6 +2613,41 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         # Clean up the Adapter base class.
         await self.adapter_shutdown()
     
+    def _get_server_sync_lock(self, server_name: str) -> asyncio.Lock:
+        locks = getattr(self, "_server_sync_locks", None)
+        if locks is None:
+            locks = {}
+            self._server_sync_locks = locks
+        return locks.setdefault(server_name, asyncio.Lock())
+
+    async def _on_server_tools_changed(self, server_name: str, client: MCPClient) -> None:
+        """Reconcile tools when a connected MCP server notifies ``notifications/tools/list_changed``."""
+        lock = self._get_server_sync_lock(server_name)
+        async with lock:
+            if self._shutdown or self._clients.get(server_name) is not client or not client.connected:
+                return
+            try:
+                if self._route_engine and hasattr(self._route_engine, "sync_server_tools"):
+                    await self._route_engine.sync_server_tools(server_name, client)
+                    async with self._chat_tools_lock:
+                        await self._confirm_pending_chat_tools_locked(server_name)
+                else:
+                    await self._unregister_mcp_tools(server_name)
+                    await self._register_mcp_tools(server_name, client)
+                if self._shutdown or self._clients.get(server_name) is not client or not client.connected:
+                    return
+                self._server_states[server_name] = {
+                    **self._server_states.get(server_name, {}),
+                    "connected": True,
+                    "tools_count": len(client.tools),
+                    "tools": [t.name for t in client.tools],
+                }
+                self.ctx.logger.info(
+                    f"Refreshed tools for MCP server '{server_name}' ({len(client.tools)} tools)"
+                )
+            except Exception as exc:
+                self.ctx.logger.warning(f"Failed to re-register tools for MCP server '{server_name}': {exc}")
+
     async def _on_server_disconnect(self, server_name: str) -> None:
         """Server disconnect callback for automatic reconnection"""
         if self._shutdown:
@@ -2340,19 +2655,17 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         
         self.ctx.logger.warning(f"MCP server '{server_name}' disconnected")
         
-        # Update status.
-        self._server_states[server_name] = {
-            **self._server_states.get(server_name, {}),
-            "connected": False,
-            "error": "Connection lost",
-        }
-        
-        # Unregister MCP tools.
-        await self._unregister_mcp_tools(server_name)
-        
-        # Remove from clients.
-        if server_name in self._clients:
-            del self._clients[server_name]
+        lock = self._get_server_sync_lock(server_name)
+        async with lock:
+            if self._shutdown:
+                return
+            self._clients.pop(server_name, None)
+            self._server_states[server_name] = {
+                **self._server_states.get(server_name, {}),
+                "connected": False,
+                "error": "Connection lost",
+            }
+            await self._unregister_mcp_tools(server_name)
         
         # Start a reconnection task if automatic reconnection is enabled.
         if self._auto_reconnect and server_name not in self._reconnect_tasks:
@@ -2457,8 +2770,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             
             client = MCPClient(config, logger=self.ctx.logger)
             
-            # Set the disconnect callback for automatic reconnection.
+            # Set the disconnect and tools-changed callbacks.
             client.set_disconnect_callback(self._on_server_disconnect)
+            if hasattr(client, "set_tools_changed_callback"):
+                client.set_tools_changed_callback(self._on_server_tools_changed)
             
             if await client.connect(timeout=timeout):
                 if server_name not in self._servers_config:
@@ -2482,6 +2797,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                     "tools_count": len(client.tools),
                     "tools": [t.name for t in client.tools],
                     "reconnect_attempts": 0,
+                    **({"instructions": client.server_instructions} if client.server_instructions else {}),
                 }
                 
                 self.ctx.logger.info(
@@ -2529,6 +2845,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                 "transport": client.config.transport,
                 "tools_count": len(client.tools),
                 "inject_to_chat": self._is_chat_injection_enabled(server_name),
+                **({"instructions": client.server_instructions} if getattr(client, "server_instructions", "") else {}),
                 "tools": [
                     {
                         "name": t.name,
@@ -2614,6 +2931,21 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             "connecting": scheduled or server_name in self._connect_tasks,
         })
     
+    async def _disconnect_detached_client(self, server_name: str, client: MCPClient) -> None:
+        """Close a client already popped from ``_clients`` even if cleanup is cancelled."""
+        close_task = asyncio.create_task(client.disconnect())
+
+        def _consume_exception(task: asyncio.Task) -> None:
+            if not task.cancelled():
+                exc = task.exception()
+                if exc is not None:
+                    self.ctx.logger.warning(
+                        f"Detached MCP client '{server_name}' disconnect failed: {exc}"
+                    )
+
+        close_task.add_done_callback(_consume_exception)
+        await asyncio.shield(close_task)
+
     @ui.action(label=tr("actions.disconnect.label", default="Disconnect"), tone="warning", group="server", order=20, refresh_context=True)
     @plugin_entry(
         id="disconnect_server",
@@ -2633,23 +2965,31 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     )
     async def disconnect_server(self, server_name: str, **_):
         """Disconnect from the specified MCP server"""
-        if server_name not in self._clients:
-            return Err(SdkError(f"Server '{server_name}' is not connected"))
+        client = None
+        lock = self._get_server_sync_lock(server_name)
+        try:
+            async with lock:
+                client = self._clients.pop(server_name, None)
+                if client is None:
+                    return Err(SdkError(f"Server '{server_name}' is not connected"))
 
-        self._cancel_reconnect_task(server_name)
-        
-        # Unregister MCP tools.
-        await self._unregister_mcp_tools(server_name)
-        
-        # Disconnect.
-        client = self._clients.pop(server_name)
-        await client.disconnect()
-        
-        # Update status.
-        self._server_states[server_name] = {
-            "connected": False,
-            "disconnected_manually": True,
-        }
+                self._cancel_reconnect_task(server_name)
+
+                # Unregister MCP tools under the same per-server sync lock after removing
+                # the client so any queued ``notifications/tools/list_changed`` refresh
+                # sees the server is disconnected and cannot re-register stale tools.
+                await self._unregister_mcp_tools(server_name)
+
+                # Update status before releasing the lock so stale refreshes cannot clobber it.
+                self._server_states[server_name] = {
+                    "connected": False,
+                    "disconnected_manually": True,
+                }
+        finally:
+            # Always close the popped client outside the sync lock, even if
+            # unregistering tools raises or this coroutine is cancelled.
+            if client is not None:
+                await self._disconnect_detached_client(server_name, client)
 
         return Ok({"message": f"Disconnected from server '{server_name}'"})
 
@@ -2985,10 +3325,16 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
 
                 self._cancel_connect_task(name)
                 self._cancel_reconnect_task(name)
-                if name in self._clients:
-                    await self._unregister_mcp_tools(name)
-                    client = self._clients.pop(name)
-                    await client.disconnect()
+                client = None
+                lock = self._get_server_sync_lock(name)
+                try:
+                    async with lock:
+                        client = self._clients.pop(name, None)
+                        if client is not None:
+                            await self._unregister_mcp_tools(name)
+                finally:
+                    if client is not None:
+                        await self._disconnect_detached_client(name, client)
 
                 # Remove from configuration.
                 del servers_config[name]
@@ -3016,6 +3362,16 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                 "message": f"Removed {len(removed)} server(s)",
             })
     
+    async def _wait_if_connecting(self, server_name: str, max_wait: float = 5.0) -> None:
+        """Briefly wait for an in-flight connect/reconnect task before treating a server as disconnected."""
+        if server_name in self._clients:
+            return
+        task = self._connect_tasks.get(server_name) or self._reconnect_tasks.get(server_name)
+        if task is None or task.done():
+            return
+        bounded = max(0.1, min(float(max_wait), 10.0))
+        await asyncio.wait({task}, timeout=bounded)
+
     @plugin_entry(
         id="call_tool",
         name=tr("entries.callTool.name", default="Call MCP Tool"),
@@ -3049,6 +3405,8 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     ):
         """Invoke an MCP tool"""
         if server_name not in self._clients:
+            await self._wait_if_connecting(server_name)
+        if server_name not in self._clients:
             return Err(SdkError(f"Server '{server_name}' is not connected"))
         
         client = self._clients[server_name]
@@ -3080,10 +3438,13 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         """List all MCP tools"""
         tools = []
         
+        server_instructions: Dict[str, str] = {}
         for name, client in self._clients.items():
             if server_name and name != server_name:
                 continue
-            
+            instr = getattr(client, "server_instructions", "")
+            if instr:
+                server_instructions[name] = instr
             for tool in client.tools:
                 tools.append({
                     "server": name,
@@ -3093,7 +3454,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                     "entry_id": f"mcp_{name}_{tool.name}",
                 })
         
-        return Ok({"tools": tools, "total": len(tools)})
+        payload: Dict[str, object] = {"tools": tools, "total": len(tools)}
+        if server_instructions:
+            payload["server_instructions"] = server_instructions
+        return Ok(payload)
     
     @plugin_entry(
         id="gateway_invoke",

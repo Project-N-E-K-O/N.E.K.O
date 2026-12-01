@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/zh-TW'
 import modelApiMessages from '../model-api/zh-TW'
 import modelBindingsMessages from '../model-bindings/zh-TW'
 import marketFeedbackMessages from '../market-feedback/zh-TW'
@@ -9,7 +8,6 @@ import powerMessages from '../power/zh-TW'
  * 繁體中文語言包
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: '展開側邊欄',
     dashboard: '儀表板',
     plugins: '外掛管理',
+    privacy: '隱私',
     metrics: '效能指標',
     logs: '日誌',
     runs: '執行記錄',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "{name} 匯出失敗：{reason}",
     exportCancelled: "{name} 的匯出已取消",
     publishMarket: "發布到市場",
+    loginToMarket: "登入市場帳號",
     publishDisclosure: "發布後，此成品包的所有內文與向量可供其他使用者取得，不包含原始附件與歷史版本。請確認你有權分享這些內容。",
     publishTitle: "標題",
     publishDescription: "說明",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: '鏡像來源',
-    description: '選擇外掛市集下載 GitHub Release 套件時使用的連線方式。',
+    description: '選擇外掛市集的外掛套件與外掛工具（uv、Python）從 GitHub Release 下載、以及外掛相依套件存取 PyPI 索引時使用的連線方式。',
     close: '關閉鏡像來源',
-    proxyOptional: 'GitHub Proxy（選用）',
+    sourceMode: '下載來源',
     direct: 'GitHub 直連',
+    modeDirect: '直連官方來源（GitHub / PyPI）',
     auto: '自動選源與並行下載',
-    specified: '指定代理',
+    specified: '指定鏡像',
     source: '鏡像來源',
     autoPending: '安裝時依實際外掛套件選擇線路；下載中會調整。',
+    githubSource: 'GitHub 代理',
+    pypiSource: 'PyPI 鏡像（外掛相依套件）',
     resetHistory: '下次安裝重新選源',
     resetSuccess: '已清除短期記錄，下次安裝將重新選源。',
     resetFailed: '無法清除短期下載記錄。',
-    notice: '僅代理 github.com 的外掛下載連結；套件仍會依 Market 提供的 SHA-256 驗證。',
+    notice: '僅代理 github.com 的 Release 下載連結；外掛套件仍依 Market 提供的 SHA-256 驗證，uv 依應用程式內建的固定 SHA-256 驗證，Python 由 uv 依其自帶的 SHA-256 驗證。',
     preferenceNotice: '設定僅影響後續任務；下載進度顯示實際線路。',
     saveFailed: '無法儲存下載設定，請重試。',
     actualSources: '實際線路：{sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: '只有桌面應用程式裡才能開啟本機檔案。',
       openPathFailed: '無法開啟該路徑：{message}',
       unsafeTargetBlocked: '目標位址不安全，已攔截'
+    },
+    hostedUi: {
+      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'Run ID: {runId}',
     cancelSuccess: '已傳送取消請求'
   },
+  pythonDependencies: {
+    startBlocked: '此外掛的執行依賴還沒有安裝，請單獨點擊它的「啟動」按鈕來安裝。'
+  },
   status: {
     sourceMissing: '原始碼目錄無法使用',
     running: '執行中',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: '載入失敗',
     loading: '載入中',
     disabled: '已停用',
-    pending: '等待宿主'
+    pending: '等待宿主',
+    dependenciesPending: '依賴未安裝'
   },
   logLevel: {
     DEBUG: '除錯',

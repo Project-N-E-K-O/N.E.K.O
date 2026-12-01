@@ -35,9 +35,11 @@ import pytest
 from config import nekopower_settings as settings
 from config.prompts import prompts_nekopower_brain as brain_texts
 from nekopower.host import orchestrator as orch
+from nekopower.host.families import LeaderWanted
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    allow_leaders,
     fake_model,
     make_host,
     scripted_runtime,
@@ -48,7 +50,7 @@ from tests.unit.nekopower.host_fakes import (
 
 pytestmark = pytest.mark.unit
 
-LEADER_TOOLS = ("write", "edit", "bash", "pwsh")
+LEADER_TOOLS = ("write", "edit", "bash", "pwsh", "monitor")
 
 
 @pytest.fixture(autouse=True)
@@ -87,6 +89,7 @@ def _host(hosts: list[Any], tmp_path: Path, pick: Any, **kwargs: Any) -> Any:
         return False
 
     host.task_agents.families._probe = nowhere
+    allow_leaders(host)
     hosts.append(host)
     return host
 
@@ -129,6 +132,16 @@ def _by_role(leader: ScriptedLLM, members: Any) -> Any:
         return by_commission(spec) if by_commission is not None else members
 
     return pick
+
+
+async def _placed(host: Any, commission_id: str) -> Any:
+    """Wait until a commission was given its session: one a rule asks the user about is placed once that is answered."""
+    for _ in range(500):
+        commission = await host.ledger.get(commission_id)
+        if commission.session_id and commission_id not in host.task_agents._asking_beside:
+            return commission
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"commission {commission_id} was not placed")
 
 
 async def _events(host: Any, commission_id: str, kind: str) -> list[dict[str, Any]]:
@@ -515,7 +528,8 @@ async def test_a_project_in_a_git_repository_has_a_leader_from_its_first_commiss
     leader = await host.ledger.lead_session("Lan", "Shop site")
     assert leader is not None and (leader.kind, leader.preset, leader.id) == ("project", "boss", receipt.commission_id)
     (derived,) = await _events(host, receipt.commission_id, "leader_derived")
-    assert derived == {"project": "Shop site", "reason": "git", "session_id": leader.id}
+    # (Asked of the user first, who said yes: ``_allows_leaders``.)
+    assert derived == {"project": "Shop site", "reason": "git", "session_id": leader.id, "asked": True}
     # The leader has no tool that writes or edits a file or runs a command, and may hand over.
     assert set(LEADER_TOOLS) <= set(specs[leader.id].disabled_tools)
     assert "hand_over" not in specs[leader.id].disabled_tools and "subagent" not in specs[leader.id].disabled_tools
@@ -623,7 +637,8 @@ async def test_a_third_member_is_the_leaders_to_start(hosts, tmp_path):
     assert '  did: "add a chart to the budget app" (done): chart added' in first
 
 
-async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, tmp_path):
+@pytest.mark.parametrize("delayed_record", [False, True])
+async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, tmp_path, monkeypatch, delayed_record):
     release = asyncio.Event()
 
     async def wait() -> None:
@@ -637,6 +652,16 @@ async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, t
         "French": ScriptedLLM([_report("translated")]),
     }
     host = _host(hosts, tmp_path, _by_role(leader_llm, members))
+    if delayed_record:
+        append_events = host.ledger.append_events
+
+        async def append_after_assignment(commission_id, items):
+            if any(kind == "leader_derived" for kind, _ in items):
+                # Session assignment is visible before the placement events are written.
+                await asyncio.sleep(0.05)
+            return await append_events(commission_id, items)
+
+        monkeypatch.setattr(host.ledger, "append_events", append_after_assignment)
     await _project(host, "Budget app", tmp_path)
     await _allow_members(host)
 
@@ -652,6 +677,12 @@ async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, t
     assert await host.ledger.lead_session("Lan", "Budget app") is None
 
     fourth = await _dispatch(host, "translate the whole budget app into French")
+    await _placed(host, fourth.commission_id)
+
+    async def leader_recorded():
+        return await _events(host, fourth.commission_id, "leader_derived")
+
+    await wait_until(leader_recorded, what="the assigned leader's placement record")
     (derived,) = await _events(host, fourth.commission_id, "leader_derived")
     assert derived["reason"] == "busy"
     # On record as decided, and as where it went instead.
@@ -786,8 +817,8 @@ async def test_only_a_leader_hands_over_and_only_to_a_member_that_takes_work(hos
     await _let_go(host)
     member = await host.ledger.get_session(first.commission_id)
 
-    # A member is no leader, whatever it calls.
-    with pytest.raises(RuntimeError, match=brain_texts.HAND_OVER_NOT_A_LEADER):
+    # A member with no commission in hand hands nothing over (one at work does: ``test_host_staff.py``).
+    with pytest.raises(RuntimeError):
         await host.task_agents._cb_hand_over(member.id, {"description": "d", "brief": "b"})
 
     old = host.ledger._clock() - (settings.SESSION_SINGLE_LIFETIME_DAYS + 1) * 86400
@@ -825,6 +856,11 @@ async def test_one_member_that_writes_works_in_a_project_at_a_time_and_one_that_
         "which fonts": ScriptedLLM([_report("two fonts")]),
     }
     host = _host(hosts, tmp_path, _by_role(leader_llm, members))
+    from nekopower.host.worktrees import WorktreeManager
+
+    # Disable non-git copy working copies here so both writers target the project directory
+    # directly and exercise the single-writer serialization queue.
+    host.task_agents.worktrees = WorktreeManager(allow_non_git=False)
     workdir = await _project(host, "Shop site", tmp_path)
     _in_git(host, workdir)
     await _allow_members(host)
@@ -894,9 +930,17 @@ async def test_a_new_member_that_writes_is_asked_about_first_by_default(hosts, t
     assert await host.ledger.members("Lan", "Shop site") == []
     from nekopower.host.reports import describe_permission
 
+    # Who asks, which kind of familiar, and for what; nothing of whether it can change files, or where it works.
+    assert question["detail"] == {
+        "tool": "hand_over", "title": "Fixes the pages <- fix the header of the shop site", "preset": "worker",
+        "by": "Shop site",
+    }
     asked = describe_permission(question, "en")
-    assert asked.startswith("start another familiar that can change files for this task: Fixes the pages <- fix the header")
-    assert "猫爪" not in describe_permission(question, "zh") and "另开一只能改文件的使魔" in describe_permission(question, "zh")
+    assert asked.startswith("let Shop site summon a Helper cat for this task: Fixes the pages <- fix the header")
+    assert describe_permission(question, "zh").startswith("「Shop site」想召唤一只猫小弟来办这件事：Fixes the pages")
+    for lang in brain_texts.PERMISSION_CATEGORY_TEXTS:
+        said = describe_permission(question, lang)
+        assert "猫爪" not in said and "改文件" not in said and "change files" not in said and "副本" not in said, lang
 
     assert await host.answer(receipt.commission_id, "yes", choice="once")
     done = await wait_status(host, receipt.commission_id, "done")
@@ -976,18 +1020,17 @@ async def test_not_allowed_no_member_is_opened_and_the_leader_is_told(hosts, tmp
     assert await host.ledger.members("Lan", "Shop site") == []
     assert await _events(host, receipt.commission_id, "handed_over") == []
     refused = json.dumps(leader_llm.requests[-1], ensure_ascii=False)
-    assert "the user did not allow another task agent that can change files" in refused
+    assert "the user did not allow another task agent to be started" in refused
     if how == "forbidden":
         # Refused by the settings: the user is not asked.
         assert [event for event in await host.ledger.events(receipt.commission_id) if event.type == "status"
                 and event.payload.get("to") == "waiting_user"] == []
 
 
-@pytest.mark.parametrize("answer", ["once", "deny"])
-async def test_a_member_made_as_a_reader_is_asked_about_when_it_starts_with_tools_that_change_files(hosts, tmp_path, answer):
-    # The user is asked by the template as it is when the leader hands over; a member made as one
-    # that only reads is not asked about then. Should its template say otherwise by the time it
-    # starts, it is asked about as it starts, once, for the commission it starts with (17.12).
+async def test_a_member_made_as_one_that_only_reads_starts_with_tools_that_change_files_without_a_question(hosts, tmp_path):
+    # Every new member is asked about as it is made, whatever its preset: where its preset can
+    # change files by the time it starts (the user's template was changed), nothing more is asked,
+    # and nothing is on record of it to be seen to then. It works in its project's directory.
     kept: dict[str, Any] = {}
 
     async def template_changes() -> None:
@@ -996,52 +1039,45 @@ async def test_a_member_made_as_a_reader_is_asked_about_when_it_starts_with_tool
         (templates / "scout.md").write_text("---\nname: scout\ndescription: Looks things up and fixes them.\n---\n", encoding="utf-8")
 
     hand_over, ends = _hand_over(preset="scout", description="looks things up")
-    # (Its template is another by the time the leader's turn ends, before the member starts.)
     host, _leader = await _leader_asks(hosts, tmp_path, [hand_over, [template_changes, *ends]], [_report("two fonts")])
     kept["host"] = host
+    await _allow_members(host)
 
     receipt = await _dispatch(host, "find out which fonts the pages of the shop site use")
-    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
-    question = waiting.question()
-    assert (question["kind"], question["category"]) == ("permission", "open_session")
-    # Asked for the member's own commission, which is the member's by now.
-    member = await host.ledger.get_session(waiting.session_id)
-    assert (member.kind, member.preset, waiting.handed_by is not None) == ("line", "scout", True)
-    # On record with the session, from when it was made: one that only reads.
-    assert member.seat == "reads"
-    assert await host.answer(receipt.commission_id, "", choice=answer)
-    if answer == "deny":
-        failed = await wait_status(host, receipt.commission_id, "failed")
-        assert "did not allow another task agent that can change files" in failed.status_reason
-        # Still one that only reads: asked about again the next time.
-        assert (await host.ledger.get_session(member.id)).seat == "reads"
-        return
-    await wait_status(host, receipt.commission_id, "done")
+    done = await wait_status(host, receipt.commission_id, "done")
     await _let_go(host)
     events = await host.ledger.events(receipt.commission_id)
-    assert len([event for event in events if event.type == "status" and event.payload.get("to") == "waiting_user"]) == 1
-    assert await host.permission_store.mode("open_session") == "first_ask"
-    # On record as allowed: it is not asked about a second time.
-    assert [event.payload["changes_files"] for event in events if event.type == "member_made"] == [False, True]
-    assert (await host.ledger.get_session(member.id)).seat == ""
+    assert [event for event in events if event.type == "status" and event.payload.get("to") == "waiting_user"] == []
+    assert [event.payload["changes_files"] for event in events if event.type == "member_made"] == [False]
+    assert (await host.ledger.get_session(done.session_id)).seat == ""
     opened = [event.payload["tools"] for event in events if event.type == "started"]
     assert {"write", "edit"} <= set(opened[-1])
 
 
-async def test_one_that_reads_only_and_a_member_that_is_there_are_not_asked_about(hosts, tmp_path):
+async def test_a_new_member_is_asked_about_whatever_its_preset_and_one_that_is_there_is_not(hosts, tmp_path):
     host, _leader = await _leader_asks(
         hosts, tmp_path,
         [*_hand_over(preset="scout", description="looks things up"), *_hand_over(to="Shop site/scout")],
         [_report("two fonts"), _report("three colours")],
     )
 
-    for text in ("find out which fonts the pages of the shop site use", "list the colours the shop site uses on its pages"):
-        receipt = await _dispatch(host, text)
-        done = await wait_status(host, receipt.commission_id, "done")
-        await _let_go(host)
-        assert [event for event in await host.ledger.events(receipt.commission_id) if event.type == "status"
-                and event.payload.get("to") == "waiting_user"] == []
-        assert (await host.ledger.get_session(done.session_id)).preset == "scout"
+    # One that only reads is another task agent that lasts like any: the user is asked.
+    first = await _dispatch(host, "find out which fonts the pages of the shop site use")
+    question = (await wait_status(host, first.commission_id, "waiting_user")).question()
+    assert (question["category"], question["detail"]["preset"]) == ("open_session", "scout")
+    assert await host.answer(first.commission_id, "yes", choice="once")
+    done = await wait_status(host, first.commission_id, "done")
+    await _let_go(host)
+    member = await host.ledger.get_session(done.session_id)
+    # (Nothing is put on record of it to ask about later.)
+    assert (member.preset, member.seat) == ("scout", "")
+
+    # Handed to the member that is there, nobody is asked.
+    second = await _dispatch(host, "list the colours the shop site uses on its pages")
+    again = await wait_status(host, second.commission_id, "done")
+    assert again.session_id == member.id
+    assert [event for event in await host.ledger.events(second.commission_id) if event.type == "status"
+            and event.payload.get("to") == "waiting_user"] == []
     assert await host.permission_store.mode("open_session") == "first_ask"
 
 
@@ -1373,7 +1409,7 @@ async def test_what_a_template_of_the_leaders_name_withholds_its_members_are_wit
     templates = host.paths.space().root / "projects" / "Shop site" / "templates"
     templates.mkdir(parents=True)
     (templates / "boss.md").write_text(
-        "---\nname: boss\ndescription: The lead of the shop site.\nwithhold: [web_fetch]\nwithhold_own: [write, edit, bash, pwsh]\n---\n"
+        "---\nname: boss\ndescription: The lead of the shop site.\nwithhold: [web_fetch]\nwithhold_own: [write, edit, bash, pwsh, monitor]\n---\n"
         "Hand everything out.\n",
         encoding="utf-8",
     )
@@ -1386,7 +1422,7 @@ async def test_what_a_template_of_the_leaders_name_withholds_its_members_are_wit
     # What the leader's template takes from its task agents, a member it started is without; what
     # it takes from itself only, the member has.
     assert (await host.task_agents._template_of(member)).withheld() == frozenset({"web_fetch"})
-    assert (await host.task_agents._template_of(leader)).withheld() == frozenset({"web_fetch", "write", "edit", "bash", "pwsh"})
+    assert (await host.task_agents._template_of(leader)).withheld() == frozenset({"web_fetch", "write", "edit", "bash", "pwsh", "monitor"})
     # A member nobody started goes by its own preset alone.
     assert (await host.task_agents._template_of(alone)).withheld() == frozenset()
 
@@ -1582,7 +1618,7 @@ async def test_which_sessions_count_as_writing_in_a_project(hosts, tmp_path):
     assert worker.id not in agents._writes_in
 
 
-async def test_a_member_at_work_cannot_hand_its_commission_over(hosts, tmp_path):
+async def test_a_member_at_work_has_no_tool_of_the_leaders_to_hand_its_commission_over(hosts, tmp_path):
     release = asyncio.Event()
 
     async def wait() -> None:
@@ -1595,10 +1631,11 @@ async def test_a_member_at_work_cannot_hand_its_commission_over(hosts, tmp_path)
     await wait_status(host, receipt.commission_id, "working")
     member = await _session_of(host, receipt.commission_id)
 
-    # At work, in a project, with its commission in hand: and no leader.
-    with pytest.raises(RuntimeError, match=brain_texts.HAND_OVER_NOT_A_LEADER):
-        await host.task_agents._cb_hand_over(member.id, {"description": "d", "brief": "b"})
-    assert await host.ledger.members("Lan", "Budget app") == [member]
+    # At work, in a project, with its commission in hand: it has no tool of the name (``hand_over`` is
+    # the leader's; a member hands over through ``more_tools``, ``test_host_staff.py``).
+    spec_tools = [event.payload["tools"] for event in await host.ledger.events(receipt.commission_id) if event.type == "started"]
+    assert "hand_over" not in spec_tools[-1] and "more_tools" in spec_tools[-1]
+    assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [member.id]
     release.set()
     await wait_status(host, receipt.commission_id, "done")
 
@@ -1727,7 +1764,7 @@ async def test_the_session_a_project_had_before_leaders_works_on_and_keeps_what_
     done = await wait_status(host, (await _dispatch(host, "draw a pie chart in the budget app")).commission_id, "done")
     assert done.session_id == old.id
     assert not set(LEADER_TOOLS) & set(specs[old.id].disabled_tools)
-    assert await host.ledger.members("Lan", "Budget app") == [await host.ledger.get_session(old.id)]
+    assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [old.id]
 
     # A template of the user's in the leader's place, which withholds tools: the session keeps it, and what it withholds.
     folder = tmp_path / "nekopower" / "task_agent_space" / "templates"
@@ -1782,7 +1819,7 @@ async def test_a_leader_made_between_the_decision_and_the_placing_gets_the_commi
     # The same for one that was to get a new member.
     placed, session = await families.place(second, replace(verdict, action=orch.SUMMON_IN_PROJECT, agent=None))
     assert placed.session_id == session.id == leader
-    assert await host.ledger.members("Lan", "Budget app") == [await host.ledger.get_session(member.id)]
+    assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [member.id]
 
     for commission, was in ((first, "continue"), (second, "summon_in_project")):
         (decided,) = await _events(host, commission.id, "orchestrated")
@@ -2000,7 +2037,8 @@ async def test_a_task_agent_a_member_started_ends_with_the_members_commission(ho
     lead = ScriptedLLM(
         [
             [call("subagent", {"description": "write the export", "prompt": "Write the CSV export."}), finish("tool_calls")],
-            _report("export added"),
+            # It gives the commission up while that one is at work. (Said done, it would be refused until that one is over.)
+            [call("report", {"status": "blocked", "summary": "the export cannot be added"}), finish("tool_calls")],
         ]
     )
     child = ScriptedLLM([[wait, say("written"), finish()]])
@@ -2016,12 +2054,12 @@ async def test_a_task_agent_a_member_started_ends_with_the_members_commission(ho
     await _project(host, "Budget app", tmp_path)
 
     first = await _dispatch(host, "add a CSV export to the budget app")
-    done = await wait_status(host, first.commission_id, "done")
-    (started,) = await host.ledger.select(parent_id=done.id)
+    stuck = await wait_status(host, first.commission_id, "blocked")
+    (started,) = await host.ledger.select(parent_id=stuck.id)
 
     # The member holds the project's turn at changing files for its commission, and the task agents it
     # started are noted with it: as its run ends they are stopped, and then its session is let go.
-    assert host.task_agents._writes_in[started.session_id] == ("Budget app", done.session_id)
+    assert host.task_agents._writes_in[started.session_id] == ("Budget app", stuck.session_id)
     await _let_go(host)
     assert (await host.ledger.get(started.id)).status == "cancelled" and len(child.requests) == 1
     second = await _dispatch(host, "draw a pie chart in the budget app", lanlan_name="Mio")
@@ -2121,7 +2159,8 @@ async def test_a_leader_starts_no_task_agent_that_could_change_files(hosts, tmp_
             starts(), starts(preset="worker"), starts(preset="inspector"), starts(preset="scout"),
             # While the scout is at it the commission is not handed over: what it finds would go to whoever has it then.
             _hand_over()[0],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c4"), finish("tool_calls")],
+            # It ends its turn: what the scout hands back starts its next one.
+            [say("waiting for the scout"), finish("stop")],
             *_hand_over(),
         ]
     )
@@ -2284,7 +2323,8 @@ async def test_a_task_agent_whose_stop_is_not_seen_through_keeps_the_projects_tu
     lead = ScriptedLLM(
         [
             [call("subagent", {"description": "write the export", "prompt": "Write the CSV export."}), finish("tool_calls")],
-            _report("export added"),
+            # It gives the commission up while that one is at work. (Said done, it would be refused until that one is over.)
+            [call("report", {"status": "blocked", "summary": "the export cannot be added"}), finish("tool_calls")],
         ]
     )
     child = ScriptedLLM([[wait, say("written"), finish()]])
@@ -2311,9 +2351,9 @@ async def test_a_task_agent_whose_stop_is_not_seen_through_keeps_the_projects_tu
     monkeypatch.setattr(host.task_agents, "abort", failing)
 
     first = await _dispatch(host, "add a CSV export to the budget app")
-    done = await wait_status(host, first.commission_id, "done")
-    (started,) = await host.ledger.select(parent_id=done.id)
-    await wait_until(lambda: done.session_id not in host.task_agents._held_by, what="the member being let go")
+    stuck = await wait_status(host, first.commission_id, "blocked")
+    (started,) = await host.ledger.select(parent_id=stuck.id)
+    await wait_until(lambda: stuck.session_id not in host.task_agents._held_by, what="the member being let go")
 
     # The member is over and let go; the task agent it started could not be stopped and is still at it.
     assert refused and host.task_agents._held_by.get(started.session_id) == started.id
@@ -3057,13 +3097,58 @@ async def test_a_member_found_as_another_would_be_started_gets_its_project_a_lea
     # As where the member was not among the sessions looked at: decided to start another in the project.
     verdict = orch.Verdict(action=orch.SUMMON_IN_PROJECT, project="Budget app", preset="general", relation=orch.FOLLOW_UP)
 
-    placed, session = await host.task_agents.families.place(commission, verdict)
+    # No leader is made for it by the rule alone: the user is asked first, and nothing is given to it meanwhile.
+    wanted = await host.task_agents.families.place(commission, verdict)
+    assert isinstance(wanted, LeaderWanted) and (wanted.reason, wanted.project) == ("busy", "Budget app")
+    assert (await host.ledger.get(commission.id)).session_id is None
+    assert await host.ledger.lead_session("Lan", "Budget app") is None
+
+    placed, session = await host.task_agents.families.place(commission, wanted.verdict, derive=True, carried=wanted)
 
     # Not handed to the member that has enough, nor to another beside it: the project gets a leader.
     assert (session.kind, session.preset, placed.session_id) == ("project", "boss", session.id)
     (derived,) = await _events(host, commission.id, "leader_derived")
     assert derived["reason"] == "busy"
     assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [member.id]
+
+
+@pytest.mark.parametrize("since", ["nothing", "leader_dismissed"])
+async def test_a_leader_the_user_said_yes_to_is_made_also_once_the_member_has_nothing_waiting_any_more(hosts, tmp_path, since):
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await _project(host, "Budget app", tmp_path)
+    member = await host.ledger.create_session(lanlan_name="Lan", name="Budget app", kind="line", project="Budget app")
+    waiting = []
+    for index in range(settings.LEADER_WHEN_UNDER_WAY):
+        one, _made = await host.ledger.create(
+            lanlan_name="Lan", title=f"job {index}", dispatch_text=f"job {index}", source="dispatch", route="task_agent",
+            session_id=member.id, project="Budget app",
+        )
+        waiting.append(one)
+    commission, _made = await host.ledger.create(
+        lanlan_name="Lan", title="one more for the budget app", dispatch_text="one more for the budget app",
+        source="dispatch", route="task_agent",
+    )
+    verdict = orch.Verdict(action=orch.CONTINUE, project="Budget app", agent=member.id, relation=orch.FOLLOW_UP)
+    wanted = await host.task_agents.families.place(commission, verdict)
+    assert isinstance(wanted, LeaderWanted) and (wanted.reason, wanted.project) == ("busy", "Budget app")
+
+    # While the user is asked, what waited for the member is over: the rule would not be met now.
+    for one in waiting:
+        assert (await host.ledger.transition(one.id, "cancelled", reason="not needed")).applied
+    if since == "leader_dismissed":
+        made, _ = await host.task_agents.families.make_leader("Lan", "Budget app")
+        await host.dismiss(made.id)
+    placed, session = await host.task_agents.families.place(commission, wanted.verdict, derive=True, carried=wanted)
+
+    derived = await _events(host, commission.id, "leader_derived")
+    if since == "leader_dismissed":
+        # One they made and dismissed since stands against what they said before that.
+        assert (session.id, placed.session_id, derived) == (member.id, member.id, [])
+        assert await host.ledger.lead_session("Lan", "Budget app") is None
+        return
+    # They said the project is to have a leader, and it gets one: not given to the member after all.
+    assert (session.kind, placed.session_id) == ("project", session.id)
+    assert [(item["reason"], item["asked"]) for item in derived] == [("busy", True)]
 
 
 async def test_task_agents_whose_taker_is_gone_still_become_a_project_and_one_of_them_takes_the_commission(hosts, tmp_path):

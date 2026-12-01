@@ -84,17 +84,34 @@ def test_windows_registry_command_sets_repo_context(monkeypatch, tmp_path) -> No
 
     monkeypatch.setitem(__import__("sys").modules, "winreg", _WinReg)
     monkeypatch.setattr(register_protocol, "PYTHON_EXE", r"C:\Program Files\Python\python.exe")
-    monkeypatch.setattr(register_protocol, "PROJECT_ROOT", tmp_path / "N E K O")
+    project_root = tmp_path / "N E K O"
+    monkeypatch.setattr(register_protocol, "PROJECT_ROOT", project_root)
 
     assert register_protocol._register_windows() is True
 
     command = written["command"]
-    assert command.startswith("cmd.exe /d /c cd /d ")
-    assert f'"{tmp_path / "N E K O"}"' in command
-    # The assignment is quoted as ``set "PYTHONPATH=...;%PYTHONPATH%"`` so
-    # repo paths containing spaces do not leak literal quotes into the value.
-    assert f'set "PYTHONPATH={tmp_path / "N E K O"};%PYTHONPATH%"' in command
-    assert r'"C:\Program Files\Python\python.exe" -m plugin.server.market_protocol_handler "%1"' in command
+    assert "cmd.exe" not in command.lower()
+    expected_script = project_root / "plugin" / "server" / "market_protocol_handler.py"
+    assert command == f'"C:\\Program Files\\Python\\python.exe" "{expected_script}" "%1"'
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        "",
+        'C:\\bad"path\\python.exe',
+        "C:\\bad\npath\\python.exe",
+        "C:\\bad\rpath\\python.exe",
+        "C:\\bad\x00path\\python.exe",
+    ],
+)
+def test_windows_argv_quote_rejects_unsafe_values(bad_value: str) -> None:
+    with pytest.raises(ValueError):
+        register_protocol._windows_argv_quote(bad_value)
+
+
+def test_windows_argv_quote_escapes_trailing_backslashes() -> None:
+    assert register_protocol._windows_argv_quote("C:\\N E K O\\") == '"C:\\N E K O\\\\"'
 
 
 def test_macos_helper_sets_repo_context(monkeypatch, tmp_path) -> None:

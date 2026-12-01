@@ -431,8 +431,9 @@ def forget_turns_for_task_agents() -> None:
 def forget_turns_if_nekopower_is_off() -> None:
     """Drop what was kept for task agents if NekoPower is off now: called the moment a capability switch goes off.
 
-    NekoPower is off with the master switch off, and as much so with
-    the last capability switch off (``nekopower_on``). A capability
+    NekoPower is on with the master switch alone (``nekopower_on``), so a
+    capability switch going off drops nothing while the master switch is
+    on; with the master switch off, what was kept goes. A capability
     switch goes off by the user's hand and by itself (a model that
     cannot be reached, a tool that is not there any more); every
     such place puts it off by ``_shared._put_switch_off``, which
@@ -653,6 +654,7 @@ async def startup():
     # shows when a task agent first uses it, and is reported with its reason.
     _set_capability("computer_use", False, "")
     _set_capability("browser_use", False, "")
+    _set_capability("headless_browser", False, "")
     # Plugin capability = ready (embedded HTTP server is always up), but lifecycle
     # is NOT started here — it syncs with user_plugin_enabled (default OFF).
     # The lifecycle starts on-demand when the user toggles the plugin flag ON.
@@ -675,10 +677,16 @@ async def startup():
     try:
         _quota_notify_loop = asyncio.get_running_loop()
 
-        def _notify_agent_quota_exceeded(used: int, limit: int) -> None:
+        def _notify_agent_quota_exceeded(used: int, limit: int, reason: str = "requests") -> None:
             try:
                 asyncio.run_coroutine_threadsafe(
-                    _emit_main_event("agent_quota_exceeded", None, used=used, limit=limit),
+                    _emit_main_event(
+                        "agent_quota_exceeded",
+                        None,
+                        used=used,
+                        limit=limit,
+                        reason=reason,
+                    ),
                     _quota_notify_loop,
                 )
             except Exception as e:
@@ -748,12 +756,12 @@ async def shutdown():
     # seconds, leaving three seconds of cancellation grace below its 45 s cap.
     cancellation_budget = ShutdownCancellationBudget(3.0)
 
-    async def step(factory, what):
+    async def step(factory, what, *, deadline_monotonic: float | None = None):
         nonlocal cancellation
         cancellation = await run_shutdown_step(
             factory,
             what=what,
-            deadline_monotonic=None,
+            deadline_monotonic=deadline_monotonic,
             pending_cancellation=cancellation,
             cancelled_budget_seconds=3.0,
             cancellation_budget=cancellation_budget,
@@ -885,6 +893,35 @@ async def shutdown():
     except Exception as exc:
         logger.warning("[Agent] Token usage save failed during shutdown: %s", exc)
 
+    try:
+        from utils.http.pool_utils import is_loop_pool_cleanup_deferred
+
+        defer_pool_cleanup = is_loop_pool_cleanup_deferred()
+    except Exception:
+        defer_pool_cleanup = False
+
+    if not defer_pool_cleanup:
+        try:
+            from utils.llm_client.warm_pool import close_warm_chat_llms
+
+            await step(
+                close_warm_chat_llms,
+                "Agent LLM warm pool cleanup",
+                deadline_monotonic=time.monotonic() + 2.0,
+            )
+        except Exception as exc:
+            logger.debug("[Agent] llm_warm_pool cleanup failed: %s", exc)
+        try:
+            from utils.decision_client.adapters import aclose_decision_http_clients
+
+            await step(
+                aclose_decision_http_clients,
+                "Agent decision HTTP client cleanup",
+                deadline_monotonic=time.monotonic() + 2.0,
+            )
+        except Exception as exc:
+            logger.debug("[Agent] decision_http_client cleanup failed: %s", exc)
+
     logger.info("[Agent] Shutdown cleanup complete")
     await step(_emit_agent_status_update, "Agent final status")
     if cancellation is not None:
@@ -938,6 +975,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         return _disabled_receipt(lang)
     user_text = (payload or {}).get("user_text")
     conversation_id = (payload or {}).get("conversation_id")
+    input_mode = (payload or {}).get("input_mode")
     host = await ready_host()
     receipt = await host.dispatch(
         text,
@@ -947,6 +985,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         source_message_ref=payload.get("source_message_ref"),
         lang=lang,
         source="dispatch",
+        input_mode=input_mode if isinstance(input_mode, str) else "",
     )
     logger.info(
         "[NekoPower] dispatch: lanlan=%s kind=%s reason=%s model_calls=%d",
@@ -992,6 +1031,30 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
     host = await ready_host()
     lines = await host.brief(lanlan_name=lanlan_name, lang=_resolve_session_language(language))
     return {"success": True, "lines": lines}
+
+
+@app.post("/nekopower/system_resume")
+async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
+    """Notify schedulers and external HTTP pool that the OS just resumed from sleep/lock.
+
+    Never builds the host lazily if it is not yet initialized; detaches the
+    shared external HTTP pool so subsequent outbound calls open fresh sockets.
+    """
+    from utils.http.external_client import areset_external_http_client
+
+    raw_buf = (payload or {}).get("buffer_seconds") if isinstance(payload, dict) else None
+    buffer_seconds: Optional[float] = None
+    if raw_buf is not None:
+        if isinstance(raw_buf, bool) or not isinstance(raw_buf, (int, float)):
+            raise HTTPException(400, "buffer_seconds must be a number")
+        buffer_seconds = max(0.0, min(float(raw_buf), 600.0))
+
+    host = peek_host()
+    if host is not None:
+        info = await host.notify_system_resume(buffer_seconds=buffer_seconds)
+        return {"success": True, "host_active": True, **info}
+    await areset_external_http_client()
+    return {"success": True, "host_active": False}
 
 
 # ---------------------------------------------------------------------------
@@ -1080,6 +1143,10 @@ async def _console_write_browser(payload: Dict[str, Any]) -> Dict[str, Any]:
     return await set_browser_settings(payload)
 
 
+async def _console_close_browser() -> Dict[str, Any]:
+    return await close_visible_browser_route()
+
+
 # What the console pages read and change of the task agents; the plugin
 # server passes their requests on to here. Mounted at the end of the module,
 # once the browser settings routes it leans on are defined.
@@ -1087,26 +1154,27 @@ async def _console_write_browser(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.get("/builtin/activity")
 async def builtin_activity():
-    """Return which commission is using the keyboard and mouse, and which the browser, right now.
+    """Return which commission(s) are using the keyboard and mouse, and the browser, right now.
 
     The same payloads the ``builtin_activity`` events carry, for a display
     that starts late and missed them.
     """
-    from nekopower.host.capabilities import BUILTIN_GROUPS
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER, BUILTIN_GROUPS
 
-    from .nekopower_builtins import activity_payload, occupant
+    from .nekopower_builtins import activity_payload, occupants
 
     items = []
     for group in BUILTIN_GROUPS:
-        commission_id = occupant(group)
-        if commission_id:
+        if group == BUILTIN_GROUP_HEADLESS_BROWSER:
+            continue
+        for commission_id in occupants(group):
             items.append(activity_payload(group, "started", commission_id))
     return {"activity": items}
 
 
 @app.post("/builtin/stop")
 async def stop_builtin(payload: Optional[Dict[str, Any]] = None):
-    """Stop the commission that is using the keyboard and mouse or the browser.
+    """Stop the commission(s) using the keyboard and mouse or the browser.
 
     What the Esc key of the banner calls. ``group`` names one of the two;
     without it both are stopped. Stopping is what cancelling the task from
@@ -1126,7 +1194,7 @@ async def stop_builtin(payload: Optional[Dict[str, Any]] = None):
     """
     from nekopower.host.capabilities import BUILTIN_GROUPS
 
-    from .nekopower_builtins import occupant
+    from .nekopower_builtins import occupants
 
     group = (payload or {}).get("group")
     if group is not None and group not in BUILTIN_GROUPS:
@@ -1141,24 +1209,38 @@ async def stop_builtin(payload: Optional[Dict[str, Any]] = None):
     # holds both groups is not stopped twice.
     tried = set()
     for name in ([group] if group else list(BUILTIN_GROUPS)):
-        commission_id = occupant(name)
-        if not commission_id or commission_id in tried or host is None:
+        active = occupants(name)
+        if not active or host is None:
             continue
-        if meant is not None and commission_id != meant:
-            not_stopped.append({"group": name, "commission_id": commission_id})
-            logger.info("[Agent] Esc was meant for task %s; %s is used by task %s, which is left alone", meant, name, commission_id)
-            continue
-        tried.add(commission_id)
-        try:
-            commission = await host.abort(commission_id, reason="Stopped with Esc")
-        except Exception:  # noqa: BLE001 - one that cannot be ended does not keep the other groups going
-            # (Its task agent could not be closed, say: it is not said to be
-            # stopped, and the next Esc tries it again.)
-            logger.warning("[Agent] Esc could not end task %s (%s)", commission_id, name, exc_info=True)
-            continue
-        if commission is not None and commission.status == "cancelled":
-            stopped.append(commission_id)
-            logger.info("[Agent] Task %s stopped with Esc (%s)", commission_id, name)
+        if meant is not None:
+            for other in active:
+                if other != meant:
+                    not_stopped.append({"group": name, "commission_id": other})
+                    logger.info(
+                        "[Agent] Esc was meant for task %s; %s is used by task %s, which is left alone",
+                        meant,
+                        name,
+                        other,
+                    )
+            if meant not in active:
+                continue
+            targets = [meant]
+        else:
+            targets = active
+        for commission_id in targets:
+            if commission_id in tried:
+                continue
+            tried.add(commission_id)
+            try:
+                commission = await host.abort(commission_id, reason="Stopped with Esc")
+            except Exception:  # noqa: BLE001 - one that cannot be ended does not keep the other groups going
+                # (Its task agent could not be closed, say: it is not said to be
+                # stopped, and the next Esc tries it again.)
+                logger.warning("[Agent] Esc could not end task %s (%s)", commission_id, name, exc_info=True)
+                continue
+            if commission is not None and commission.status == "cancelled":
+                stopped.append(commission_id)
+                logger.info("[Agent] Task %s stopped with Esc (%s)", commission_id, name)
     answer: Dict[str, Any] = {"success": True, "stopped": stopped}
     if meant is not None:
         answer["not_stopped"] = not_stopped
@@ -1175,6 +1257,7 @@ _browser_settings_lock = threading.Lock()
 
 def _browser_settings_view() -> Dict[str, Any]:
     """Return the browser settings with the browsers found on this computer. Blocking (file checks)."""
+    from nekopower.builtin.browser.fallback import fallback_configured
     from nekopower.builtin.browser.launcher import find_browsers
     from nekopower.builtin.browser.settings import MODES, BrowserSettingsStore
 
@@ -1186,6 +1269,8 @@ def _browser_settings_view() -> Dict[str, Any]:
             {"kind": install.kind, "name": install.name, "executable": install.executable}
             for install in find_browsers()
         ],
+        "status": builtin_provider.browser_status(),
+        "fallback_available": fallback_configured(),
     }
 
 
@@ -1193,6 +1278,13 @@ def _browser_settings_view() -> Dict[str, Any]:
 async def get_browser_settings():
     """Return which browser the browser tools use and how; for the settings page of the console."""
     return await asyncio.to_thread(_browser_settings_view)
+
+
+@app.post("/builtin/browser/close")
+async def close_visible_browser_route():
+    """Close the N.E.K.O.-owned visible browser window manually, or detach if in attach mode."""
+    result = await builtin_provider.close_visible_browser()
+    return {"success": True, **result}
 
 
 @app.post("/builtin/browser/settings")
@@ -1228,37 +1320,40 @@ async def set_browser_settings(payload: Dict[str, Any]):
         headless = payload.get("headless", current.headless)
         wanted = BrowserSettings(mode=mode, executable=executable, headless=headless is True)
         store.save(wanted)
-        return _browser_settings_view(), wanted != current
+        return _browser_settings_view(), wanted != current, wanted.executable != current.executable
 
-    def apply_alone() -> tuple[Dict[str, Any], bool]:
+    def apply_alone() -> tuple[Dict[str, Any], bool, bool]:
         with _browser_settings_lock:
             return apply()
 
     try:
-        view, changed = await asyncio.to_thread(apply_alone)
+        view, changed, executable_changed = await asyncio.to_thread(apply_alone)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     # A browser named in the settings may be one the search does not find,
     # or the one it found may have been set aside: looked for afresh.
-    from .capabilities import _browser_availability, _forget_browser_search
+    from .capabilities import _browser_tracks_availability, _forget_browser_search
 
     _forget_browser_search()
-    if changed:
-        # The browser that is open was started with the settings before, and
-        # for as long as it is connected to, no other is started: whichever
-        # of them changed (the program, the window, whose browser it is),
-        # the new one only takes once that browser is closed. Said before
-        # the task that closes it has had a turn: stopping every task stops
-        # that one too, and must then close the browser itself.
+    if executable_changed:
+        # Both everyday and headless tracks run the chosen executable; close both so
+        # subsequent calls on either track start with the newly configured binary.
+        builtin_provider.browser_no_longer_wanted(track="all")
+        _create_tracked_task(_close_browser(track="all", update_capability=False))
+    elif changed:
+        # Only everyday settings (mode or legacy headless toggle) changed; keep headless untouched.
         builtin_provider.browser_no_longer_wanted()
-        _create_tracked_task(_close_browser(update_capability=False))
+        _create_tracked_task(_close_browser(track="browser", update_capability=False))
     # Whether there is a browser to drive may just have changed: said at
     # once. Left as it was (no browser found, from before one was named
     # here), the tools would stay refused until something asked again.
-    # In a worker thread: it reads the configuration from the disk.
+    # In a worker thread: it reads the configuration from the disk once for both tracks.
     started = _capability_ticket_now()
-    browser_ready, browser_reason = await asyncio.to_thread(_browser_availability)
+    (browser_ready, browser_reason), (headless_ready, headless_reason) = await asyncio.to_thread(
+        _browser_tracks_availability
+    )
     _set_capability("browser_use", browser_ready, browser_reason, started=started)
+    _set_capability("headless_browser", headless_ready, headless_reason, started=started)
     _bump_state_revision()
     await _emit_agent_status_update()
     return {"success": True, **view}
@@ -1301,4 +1396,5 @@ def hud_status(status: str) -> str:
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,
+    close_browser=_console_close_browser,
 ))

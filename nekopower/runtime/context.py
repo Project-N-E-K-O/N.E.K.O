@@ -33,7 +33,9 @@ estimated.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import re
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -85,6 +87,53 @@ class SummaryCutShort(RuntimeError):
     def __init__(self, text: str) -> None:
         super().__init__("the summary was cut short at its length limit")
         self.text = text
+
+
+class SummaryUsedToolError(RuntimeError):
+    """The model called a tool instead of writing the checkpoint summary."""
+
+
+_ANALYSIS_OPEN_RE = re.compile(r"^\s*<analysis>", re.IGNORECASE)
+_ANALYSIS_CLOSE_RE = re.compile(r"</analysis>", re.IGNORECASE)
+_SUMMARY_OPEN_RE = re.compile(r"^\s*<summary>", re.IGNORECASE)
+_SUMMARY_OUTER_CLOSE_RE = re.compile(r"</summary>\s*$", re.IGNORECASE)
+
+
+def extract_compaction_summary(raw_text: str) -> str:
+    """Strip outer ``<analysis>`` scratchpad and unwrap outer ``<summary>`` tags.
+
+    Only parses outer envelope tags so literal ``<analysis>`` or ``<summary>``
+    mentions inside the summary body are preserved verbatim. Returns ``""``
+    when the model produced only an ``<analysis>`` block (including a truncated
+    unclosed ``<analysis>`` block that never reached ``<summary>``). Preserves
+    truncated summary prose when output has already entered ``<summary>``, and
+    falls back to trimmed plain prose when the model omitted XML tags.
+    """
+    text = raw_text.strip()
+    if not text:
+        return ""
+    while True:
+        open_analysis = _ANALYSIS_OPEN_RE.match(text)
+        if open_analysis is None:
+            break
+        close_analysis = _ANALYSIS_CLOSE_RE.search(text, open_analysis.end())
+        if close_analysis is None:
+            # Cut off inside scratchpad before summary began: reject completely.
+            return ""
+        text = text[close_analysis.end() :].strip()
+        if not text:
+            return ""
+    open_summary = _SUMMARY_OPEN_RE.match(text)
+    if open_summary is not None:
+        rest = text[open_summary.end() :]
+        # Only strip a closing </summary> tag that actually closes the outer
+        # envelope (nothing but trailing whitespace follows it); a literal
+        # </summary> quoted inside a truncated summary body stays intact.
+        outer_close = _SUMMARY_OUTER_CLOSE_RE.search(rest)
+        if outer_close is not None:
+            return rest[: outer_close.start()].strip()
+        return rest.strip()
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +376,27 @@ def _fits(text: str, max_tokens: int) -> bool:
     return _count(text) <= max_tokens
 
 
+def _bound_spill_notice(sample_notice: str, raw_bytes: int, path: Path | None, cap: int) -> str:
+    """Return a spill notice bounded strictly within ``cap`` tokens."""
+    if cap <= 0:
+        return ""
+    if _count(sample_notice) <= cap:
+        return sample_notice
+    short = (
+        f"(Omitted {raw_bytes} bytes; saved to {path.name})"
+        if path is not None
+        else f"(Omitted {raw_bytes} bytes.)"
+    )
+    if _count(short) <= cap:
+        return short
+    from utils.tokenize import truncate_to_tokens
+
+    clipped = truncate_to_tokens(short, cap)
+    while clipped and _count(clipped) > cap:
+        clipped = clipped[: max(0, len(clipped) - max(1, len(clipped) // 4))]
+    return clipped
+
+
 def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | None:
     """Return the capped form of an oversized result, or ``None`` if it fits.
 
@@ -335,19 +405,47 @@ def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | 
     if _fits(text, cap):
         return None
     path = spill.save(hint, text)
-    # Leave room for the notice inside the cap.
-    budget = max(64, cap - 96)
-    kept = _split_head_tail(text, budget // 2, budget - budget // 2, texts.SPILL_GAP)
+    raw_bytes = len(text.encode("utf-8", errors="replace"))
+    if path is not None:
+        sample_notice = texts.spill_notice(raw_bytes, str(path))
+    else:
+        sample_notice = f"(Omitted {raw_bytes} bytes. The complete result could not be saved.)"
+    # Measure the actual notice (including spill path) under the active tokenizer
+    # or heuristic fallback so the combined preview + notice stays within ``cap``.
+    notice_tokens = _count(sample_notice) + 4
+    body_budget = cap - notice_tokens
+    if body_budget < 16:
+        return _bound_spill_notice(sample_notice, raw_bytes, path, cap)
+    kept = _split_head_tail(text, body_budget // 2, body_budget - body_budget // 2, texts.SPILL_GAP)
     omitted = max(
         0,
-        len(text.encode("utf-8", errors="replace"))
+        raw_bytes
         - len(kept.replace(texts.SPILL_GAP, "", 1).encode("utf-8", errors="replace")),
     )
     if path is not None:
         notice = texts.spill_notice(omitted, str(path))
     else:
         notice = f"(Omitted {omitted} bytes. The complete result could not be saved.)"
-    return f"{kept}\n\n{notice}"
+    result = f"{kept}\n\n{notice}"
+    if _count(result) > cap:
+        tightened = body_budget - (_count(result) - cap) - 4
+        if tightened < 16:
+            return _bound_spill_notice(sample_notice, raw_bytes, path, cap)
+        kept = _split_head_tail(text, tightened // 2, tightened - tightened // 2, texts.SPILL_GAP)
+        omitted = max(
+            0,
+            raw_bytes
+            - len(kept.replace(texts.SPILL_GAP, "", 1).encode("utf-8", errors="replace")),
+        )
+        notice = (
+            texts.spill_notice(omitted, str(path))
+            if path is not None
+            else f"(Omitted {omitted} bytes. The complete result could not be saved.)"
+        )
+        result = f"{kept}\n\n{notice}"
+        if _count(result) > cap:
+            return _bound_spill_notice(sample_notice, raw_bytes, path, cap)
+    return result
 
 
 # What is kept back of the cap for the text after a result's first block,
@@ -476,20 +574,164 @@ def prune_rows(rows: Sequence[Row], policy: ContextPolicy, *, include_latest: bo
     return out if changed else None
 
 
+def cap_parallel_batch_results(
+    rows: Sequence[Row],
+    *,
+    budget: int,
+    spill: SpillStore,
+    floor_tokens: int = 512,
+    skip_tools: Collection[str] = (),
+    first_whole_up_to: int = 0,
+) -> list[Row] | None:
+    """Cap combined tokens of a parallel batch of fresh tool results after the last assistant turn.
+
+    Single-tool turns are handled by Layer 1 (``cap_tool_result``). When two or
+    more cappable fresh tool results arrive together and their combined token
+    estimate exceeds ``budget``, spill the largest results down to an equal
+    share so a parallel fan-out cannot burst the context window in one step.
+    Tools exempted by single-result capping (``_UNCAPPED_TOOLS`` such as
+    ``read`` / ``read_image``) and caller-supplied ``skip_tools`` (e.g.
+    gateway-managed tools) are left untouched. Blocking.
+    """
+    if budget <= 0 or not rows:
+        return None
+    last_assistant = max((i for i, row in enumerate(rows) if row.kind == "assistant"), default=-1)
+    exempt = _UNCAPPED_TOOLS | set(skip_tools)
+    batch_indices = [
+        i
+        for i in range(last_assistant + 1, len(rows))
+        if isinstance(rows[i].message, ToolResultMessage)
+        and rows[i].message.tool_name not in exempt
+    ]
+    if len(batch_indices) < 2:
+        return None
+    sizes = {i: estimate_tokens(rows[i].message, image_tokens=0) for i in batch_indices}
+    if sum(sizes.values()) <= budget:
+        return None
+    # Water-filling: keep small results untouched and divide the remaining
+    # aggregate budget evenly across oversized siblings. Aggregate ``budget``
+    # always takes precedence over ``floor_tokens`` so large fan-outs stay
+    # within the batch/window budget under both tiktoken and heuristic counting.
+    del floor_tokens
+
+    def _water_fill(target_budget: int, current_sizes: dict[int, int]) -> tuple[list[int], int]:
+        rem = target_budget
+        over = sorted(batch_indices, key=lambda idx: current_sizes[idx])
+        while over:
+            share = rem // len(over)
+            if current_sizes[over[0]] <= share:
+                rem -= current_sizes[over[0]]
+                over.pop(0)
+            else:
+                break
+        return over, rem
+
+    uncapped, remaining_budget = _water_fill(budget, sizes)
+    if not uncapped:
+        return None
+
+    # Account for protected first blocks before splitting the remaining budget.
+    # Only keep eligible first blocks whole when all of them fit inside
+    # ``remaining_budget`` with room for per-message overhead and minimal rest
+    # or text room; otherwise fall back to strict equal-share capping so the
+    # batch respects ``budget``.
+    parts_map: dict[int, tuple[str, str] | None] = {}
+    protected_first: dict[int, int] = {}
+    for index in uncapped:
+        msg = rows[index].message
+        assert isinstance(msg, ToolResultMessage)
+        parts = first_block_and_rest(msg.content)
+        parts_map[index] = parts
+        if parts is not None and first_whole_up_to > 0:
+            first_tok = _count(parts[0])
+            if first_tok <= first_whole_up_to:
+                protected_first[index] = first_tok
+
+    overhead_total = len(uncapped) * _MESSAGE_OVERHEAD_TOKENS + len(protected_first) * 4
+    surplus = remaining_budget - sum(protected_first.values()) - overhead_total
+    protect_first = bool(protected_first) and surplus >= len(uncapped) * 64
+    if protect_first:
+        extra_cap = max(1, surplus // len(uncapped))
+    else:
+        fair = remaining_budget // len(uncapped)
+        item_cap = max(1, fair - _MESSAGE_OVERHEAD_TOKENS)
+
+    out = list(rows)
+    changed = False
+    for index in uncapped:
+        row = out[index]
+        message = row.message
+        assert isinstance(message, ToolResultMessage)
+        images = [block for block in message.content if isinstance(block, ImageContent)]
+        hint = f"{message.tool_name}-{message.tool_call_id}-batch"
+        parts = parts_map[index]
+        if protect_first and index in protected_first and parts is not None:
+            first_text, rest_text = parts
+            capped_rest = cap_result_text(rest_text, extra_cap, spill, hint)
+            if capped_rest is None:
+                continue
+            updated = message.model_copy(
+                update={"content": [TextContent(text=first_text), TextContent(text=capped_rest), *images]}
+            )
+        else:
+            cap_for_item = extra_cap if protect_first else item_cap
+            capped = cap_result_text(message.text, cap_for_item, spill, hint)
+            if capped is None:
+                continue
+            updated = message.model_copy(update={"content": [TextContent(text=capped), *images]})
+        out[index] = Row(row.entry_id, row.kind, updated)
+        changed = True
+
+    # Verify the post-cap batch total; if protected first blocks or spill notice
+    # overhead still pushed the batch over ``budget``, re-cap oversized items
+    # under strict equal shares without first-block protection.
+    post_sizes = {i: estimate_tokens(out[i].message, image_tokens=0) for i in batch_indices}
+    if sum(post_sizes.values()) > budget:
+        over, rem = _water_fill(budget, sizes)
+        if over:
+            strict_cap = max(1, (rem // len(over)) - _MESSAGE_OVERHEAD_TOKENS)
+            for index in over:
+                row = rows[index]
+                message = row.message
+                assert isinstance(message, ToolResultMessage)
+                images = [block for block in message.content if isinstance(block, ImageContent)]
+                hint = f"{message.tool_name}-{message.tool_call_id}-batch"
+                capped = cap_result_text(message.text, strict_cap, spill, hint)
+                if capped is None:
+                    continue
+                updated = message.model_copy(update={"content": [TextContent(text=capped), *images]})
+                out[index] = Row(row.entry_id, row.kind, updated)
+                changed = True
+
+    return out if changed else None
+
+
 # ---------------------------------------------------------------------------
 # Image retention
 # ---------------------------------------------------------------------------
 
 
 def retain_recent_images(
-    rows: Sequence[Row], retention: dict[str, int], pools: dict[str, str] | None = None
+    rows: Sequence[Row],
+    retention: dict[str, int],
+    pools: dict[str, str] | None = None,
+    *,
+    evict_at: dict[str, int] | None = None,
+    include_user_images: bool = False,
 ) -> list[Row] | None:
     """Keep only the newest image results of the listed tools.
 
     ``retention`` maps a tool name to how many of its results keep their
     images. Older ones get a text placeholder. ``pools`` maps a tool name to
     a pool; the tools of one pool are counted together, and the pool keeps
-    the largest number given for any of them. Returns ``None`` if unchanged.
+    the largest number given for any of them.
+
+    When ``evict_at`` is given, each named tool/pool uses hysteresis: eviction
+    for that pool is skipped (leaving older messages byte-for-byte intact for
+    prompt cache reuse) until the pool holds at least ``evict_at`` image rows,
+    at which point it batch-evicts down to ``retention``. Images evicted before
+    the model ever saw them (after the last assistant turn) receive
+    ``IMAGE_OMITTED_UNSEEN_PLACEHOLDER``. Returns ``None`` if unchanged.
     """
     if not retention:
         return None
@@ -498,21 +740,64 @@ def retain_recent_images(
     for name, count in retention.items():
         counter = pools.get(name, name)
         remaining[counter] = max(remaining.get(counter, 0), count)
+
+    def _row_counter(message: AgentMessage) -> str | None:
+        if isinstance(message, ToolResultMessage) and message.tool_name in retention:
+            if any(isinstance(block, ImageContent) for block in message.content):
+                return pools.get(message.tool_name, message.tool_name)
+        elif (
+            include_user_images
+            and "__user__" in retention
+            and isinstance(message, UserMessage)
+            and isinstance(message.content, list)
+            and any(isinstance(block, ImageContent) for block in message.content)
+        ):
+            return pools.get("__user__", "__user__")
+        return None
+
+    active_pools: set[str] | None = None
+    if evict_at:
+        pool_thresholds: dict[str, int] = {}
+        for name, threshold in evict_at.items():
+            if name in retention:
+                counter = pools.get(name, name)
+                pool_thresholds[counter] = max(pool_thresholds.get(counter, 0), int(threshold))
+        if pool_thresholds:
+            counts: dict[str, int] = {}
+            for row in rows:
+                counter = _row_counter(row.message)
+                if counter is not None:
+                    counts[counter] = counts.get(counter, 0) + 1
+            active_pools = {
+                counter
+                for counter in remaining
+                if counter not in pool_thresholds or counts.get(counter, 0) >= pool_thresholds[counter]
+            }
+            if not active_pools:
+                return None
+
+    last_assistant = max((i for i, row in enumerate(rows) if row.kind == "assistant"), default=-1)
     changed = False
     out: list[Row] = list(rows)
     for index in range(len(out) - 1, -1, -1):
         message = out[index].message
-        if not isinstance(message, ToolResultMessage) or message.tool_name not in retention:
+        counter = _row_counter(message)
+        if counter is None:
             continue
-        if not any(isinstance(block, ImageContent) for block in message.content):
+        if active_pools is not None and counter not in active_pools:
             continue
-        counter = pools.get(message.tool_name, message.tool_name)
         if remaining[counter] > 0:
             remaining[counter] -= 1
             continue
+        unseen = index > last_assistant if (last_assistant >= 0 or isinstance(message, UserMessage)) else False
+        placeholder = (
+            texts.IMAGE_OMITTED_UNSEEN_PLACEHOLDER
+            if unseen
+            else texts.IMAGE_OMITTED_PLACEHOLDER
+        )
         content = [
-            block if isinstance(block, TextContent) else TextContent(text=texts.IMAGE_OMITTED_PLACEHOLDER)
-            for block in message.content
+            block if isinstance(block, TextContent) else TextContent(text=placeholder)
+            for block in message.content  # type: ignore[union-attr]
         ]
         out[index] = Row(
             out[index].entry_id, out[index].kind, message.model_copy(update={"content": content})
@@ -542,12 +827,20 @@ class Compaction:
     complete: bool = True
 
 
-def frame_summary(summary: str) -> str:
+def frame_summary(
+    summary: str,
+    *,
+    head_truncated: bool = False,
+    has_retained_tail: bool = False,
+) -> str:
     """Wrap a model-written summary as the checkpoint the conversation continues from."""
-    return (
-        f"{texts.CHECKPOINT_PREAMBLE}\n\n{texts.SUMMARY_OPEN_TAG}\n{summary.strip()}\n"
-        f"{texts.SUMMARY_CLOSE_TAG}"
-    )
+    header_parts = [texts.CHECKPOINT_PREAMBLE]
+    if has_retained_tail:
+        header_parts.append(texts.CHECKPOINT_RETAINED_TAIL_NOTE)
+    if head_truncated:
+        header_parts.append(texts.CHECKPOINT_HEAD_TRUNCATED_NOTE)
+    header = "\n".join(header_parts)
+    return f"{header}\n\n{texts.SUMMARY_OPEN_TAG}\n{summary.strip()}\n{texts.SUMMARY_CLOSE_TAG}"
 
 
 def summary_message(stored_summary: str) -> UserMessage:
@@ -621,6 +914,10 @@ class ContextManager:
     image_retention: dict[str, int] = field(default_factory=dict)
     # Tool name -> pool; see ``retain_recent_images``.
     image_pools: dict[str, str] = field(default_factory=dict)
+    # Tool name -> hysteresis trigger count; see ``retain_recent_images``.
+    image_evict_at: dict[str, int] = field(default_factory=dict)
+    # Optional callback invoked if a summary request itself hits provider overflow.
+    on_summary_overflow: Callable[[str, int], None] | None = None
     _anchor_tokens: int | None = None
     _anchor_count: int = 0
 
@@ -649,6 +946,108 @@ class ContextManager:
             added = await estimate_many(messages[self._anchor_count:], self.policy.image_tokens)
             return self._anchor_tokens + added
         return self.fixed_tokens + await estimate_many(messages, self.policy.image_tokens)
+
+    async def context_breakdown(
+        self,
+        messages: Sequence[AgentMessage],
+        *,
+        system_tokens: int = 0,
+        tools_tokens: int = 0,
+        space_brief_tokens: int = 0,
+        snapshot: tuple[int | None, int, int, ContextPolicy] | None = None,
+    ) -> dict[str, Any]:
+        """Return a 6-part transparent breakdown matching the console /context schema."""
+        if snapshot is not None:
+            eff_anchor_tokens, eff_anchor_count, eff_fixed, eff_policy = snapshot
+        else:
+            eff_anchor_tokens = self._anchor_tokens
+            eff_anchor_count = self._anchor_count
+            eff_fixed = self.fixed_tokens
+            eff_policy = self.policy
+        anchored = eff_anchor_tokens is not None and eff_anchor_count <= len(messages)
+        if anchored:
+            assert eff_anchor_tokens is not None
+            added = await estimate_many(messages[eff_anchor_count:], eff_policy.image_tokens)
+            measured_total = eff_anchor_tokens + added
+        else:
+            measured_total = eff_fixed + await estimate_many(messages, eff_policy.image_tokens)
+        fixed = max(0, int(eff_fixed))
+        sys_tok = max(0, int(system_tokens))
+        space_tok = max(0, min(int(space_brief_tokens), sys_tok))
+        sys_base_tok = max(0, sys_tok - space_tok)
+        tools_tok = max(0, int(tools_tokens))
+        if sys_tok == 0 and tools_tok == 0 and fixed > 0:
+            sys_base_tok = fixed
+        messages_tok = max(0, measured_total - (sys_base_tok + space_tok + tools_tok))
+        window = max(0, int(eff_policy.window))
+        threshold = max(0, int(eff_policy.threshold))
+        free = max(0, threshold - measured_total)
+        free_hard = max(0, window - measured_total)
+        compact_buffer = min(max(0, window - threshold), free_hard)
+        return {
+            "system": sys_base_tok,
+            "tools": tools_tok,
+            "space_brief": space_tok,
+            "messages": messages_tok,
+            "compact_buffer": compact_buffer,
+            "free": free,
+            "free_hard": free_hard,
+            "total_used": measured_total,
+            "compaction_window": threshold,
+            "hard_limit": window,
+            "estimated": not anchored,
+        }
+
+    async def precompute(
+        self,
+        rows: Sequence[Row],
+        tokens_before: int,
+        *,
+        pinned: Collection[str] = (),
+    ) -> tuple[str, tuple[str, ...], str, str, Usage | None, bool] | None:
+        """Summarize the older prefix of ``rows`` without mutating ``transcript``.
+
+        Returns ``(stored_summary, replaced_entry_ids, anchor_entry_id,
+        tail_entry_id, usage, complete)`` or ``None`` if no summary could be
+        made or nothing qualifies to be compacted.
+        """
+        if not rows:
+            return None
+        row_list = list(rows)
+        policy = self.policy
+        image_tokens = policy.image_tokens
+
+        def _estimate_rows() -> list[int]:
+            return [estimate_tokens(row.message, image_tokens) for row in row_list]
+
+        sizes = await asyncio.to_thread(_estimate_rows)
+        estimated = sum(sizes)
+        measured = tokens_before - self.fixed_tokens
+        if estimated > 0 and measured > estimated:
+            factor = measured / estimated
+            sizes = [int(size * factor) + 1 for size in sizes]
+        cut = choose_cut(row_list, sizes, policy.retain_tokens)
+        region = row_list[:cut]
+        kept_ids = select_user_rows(region, sizes[:cut], policy.user_keep, pinned)
+        replaced = [row for row in region if row.entry_id not in kept_ids]
+        if not any(row.kind in ("assistant", "tool", "notice") for row in replaced):
+            return None
+        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=False)
+        if summary is None:
+            return None
+        stored = frame_summary(
+            summary,
+            head_truncated=head_truncated,
+            has_retained_tail=cut < len(row_list),
+        )
+        return (
+            stored,
+            tuple(row.entry_id for row in replaced),
+            replaced[-1].entry_id,
+            row_list[-1].entry_id,
+            usage,
+            complete,
+        )
 
     # -- layer 1 --------------------------------------------------------------
 
@@ -698,6 +1097,7 @@ class ContextManager:
         pinned: Collection[str] = (),
         or_drop: bool = True,
         reserve_tokens: int = 0,
+        summarize: bool = True,
     ) -> list[Compaction]:
         """Bring the conversation under the threshold; rewrites ``transcript`` in place.
 
@@ -735,7 +1135,12 @@ class ContextManager:
         before its first request, like before every request.
         """
         rows = transcript.rows()
-        trimmed = retain_recent_images(rows, self.image_retention, self.image_pools)
+        trimmed = retain_recent_images(
+            rows,
+            self.image_retention,
+            self.image_pools,
+            evict_at=self.image_evict_at or None,
+        )
         if trimmed is not None:
             transcript.rewrite(trimmed)
             self.invalidate()
@@ -753,7 +1158,15 @@ class ContextManager:
             transcript.rewrite(pruned)
             self.invalidate()
             if not force and await self.measure(transcript.messages) <= threshold:
+                if as_it_was is not None:
+                    transcript.rewrite(as_it_was)
+                    self.invalidate()
                 return []
+        if not summarize:
+            if as_it_was is not None and pruned is not None:
+                transcript.rewrite(as_it_was)
+                self.invalidate()
+            return []
 
         done: list[Compaction] = []
         # Once where the conversation could stay as it is: it is summed up
@@ -812,11 +1225,15 @@ class ContextManager:
             # Nothing but earlier summaries or oversized user text: no gain.
             return None
 
-        summary, usage, complete = await self._summarize_region(replaced, or_drop=or_drop)
+        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=or_drop)
         if summary is None:
             # No summary to be had, and nothing that has to go: left as it is.
             return None
-        stored = frame_summary(summary)
+        stored = frame_summary(
+            summary,
+            head_truncated=head_truncated,
+            has_retained_tail=cut < len(rows),
+        )
         summary_row = Row(self.new_entry_id(), "summary", summary_message(stored))
         replaced_ids = {row.entry_id for row in replaced}
         new_rows: list[Row] = []
@@ -838,20 +1255,50 @@ class ContextManager:
             complete=complete,
         )
 
+    def _summarizer_supports_retry_options(self) -> bool:
+        try:
+            params = inspect.signature(self.summarize).parameters
+        except (TypeError, ValueError):
+            return False
+        return "no_tools" in params and "retry_note" in params
+
+    async def _call_summarizer(
+        self,
+        prepared: list[AgentMessage],
+        max_tokens: int,
+        *,
+        no_tools: bool = False,
+        retry_note: str | None = None,
+    ) -> tuple[str, Usage | None]:
+        if (no_tools or retry_note is not None) and self._summarizer_supports_retry_options():
+            return await self.summarize(prepared, max_tokens, no_tools=no_tools, retry_note=retry_note)  # type: ignore[call-arg]
+        return await self.summarize(prepared, max_tokens)
+
     async def _summarize_region(
         self, region: Sequence[Row], *, or_drop: bool = True
-    ) -> tuple[str | None, Usage | None, bool]:
+    ) -> tuple[str | None, Usage | None, bool, bool]:
         """Ask the model for a checkpoint of ``region`` and say whether it is complete.
 
-        Without a whole summary: what stands in for it when ``or_drop``,
-        else None (see ``fit``).
+        Implements a 3-tier retry ladder when ``or_drop=True``:
+        1. Normal summary call (preserving prompt cache prefix with tools).
+        2. On tool-call-instead-of-summary or empty reply, retry once with tools
+           removed and an explicit plain-text-only prompt.
+        3. On provider context overflow / refusal, notify the window learner,
+           drop the oldest slice of ``prepared``, and retry once before falling
+           back to ``SUMMARY_FALLBACK``.
+
+        When ``or_drop=False`` (e.g. idle compaction), makes at most one request
+        and leaves the conversation unchanged if no complete summary comes back.
         """
+        from nekopower.runtime.model import ContextOverflowError, RequestRefusedError
+
         policy = self.policy
         # The request must fit the window itself: shrink tool results first,
         # then drop the oldest messages of the part being condensed.
         room = policy.window - policy.summary_cap - self.fixed_tokens - 2_000
         prepared, size = await asyncio.to_thread(_shrink_for_summary, list(region), policy, room)
-        if not or_drop and (len(prepared) < len(region) or size > room or _leaves_results_out(prepared)):
+        head_truncated = len(prepared) < len(region)
+        if not or_drop and (head_truncated or size > room or _leaves_results_out(prepared)):
             # The oldest messages do not fit into the request, so a summary
             # would stand for a part it was never shown; or what is left
             # (one message, which is never left out) is too long for the
@@ -860,28 +1307,119 @@ class ContextManager:
             # no call, or the second of two of one call), and the
             # summary would stand for it all the same.
             logger.warning("the part to be summed up does not fit one request; the conversation is left as it is")
-            return None, None, False
+            return None, None, False, False
+
+        def _handle_cut_short(cut: SummaryCutShort) -> tuple[str | None, Usage | None, bool, bool]:
+            cleaned = extract_compaction_summary(cut.text)
+            if not or_drop or not cleaned:
+                logger.warning("context summary was cut short at its length limit")
+                return (SUMMARY_FALLBACK if or_drop else None), None, False, head_truncated
+            logger.warning("context summary was cut short at its length limit; kept as far as it got")
+            return f"{cleaned}\n\n{SUMMARY_CUT_SHORT_NOTE}", None, False, head_truncated
+
+        supports_retry_opts = self._summarizer_supports_retry_options()
+        retry_no_tools = False
+        retry_overflow: Exception | None = None
+        summary = ""
+        usage: Usage | None = None
+
         try:
-            summary, usage = await self.summarize(prepared, policy.summary_cap)
+            summary, usage = await self._call_summarizer(prepared, policy.summary_cap)
+            cleaned = extract_compaction_summary(summary)
+            if cleaned:
+                return cleaned, usage, not head_truncated, head_truncated
+            if or_drop and supports_retry_opts:
+                retry_no_tools = True
+            else:
+                return (SUMMARY_FALLBACK if or_drop else None), usage, False, head_truncated
         except asyncio.CancelledError:
             raise
         except SummaryCutShort as cut:
-            # What it holds of limits on what may be done can be the part
-            # that is missing: not taken for a whole summary.
-            if not or_drop or not cut.text.strip():
-                logger.warning("context summary was cut short at its length limit")
-                return (SUMMARY_FALLBACK if or_drop else None), None, False
-            logger.warning("context summary was cut short at its length limit; kept as far as it got")
-            return f"{cut.text.rstrip()}\n\n{SUMMARY_CUT_SHORT_NOTE}", None, False
+            return _handle_cut_short(cut)
+        except SummaryUsedToolError as exc:
+            if or_drop and supports_retry_opts:
+                logger.warning("context summary called a tool; retrying once without tools: %s", exc)
+                retry_no_tools = True
+            elif not or_drop:
+                logger.warning("context summary failed; the conversation is left as it is: %s", exc)
+                return None, None, False, False
+            else:
+                logger.warning("context summary failed, dropping the older span instead: %s", exc)
+                return SUMMARY_FALLBACK, None, False, head_truncated
+        except (ContextOverflowError, RequestRefusedError) as exc:
+            if not or_drop:
+                logger.warning("context summary refused; the conversation is left as it is: %s", exc)
+                return None, None, False, False
+            retry_overflow = exc
         except Exception as exc:  # noqa: BLE001 - a failed summary must not fail the run
             if not or_drop:
                 logger.warning("context summary failed; the conversation is left as it is: %s", exc)
-                return None, None, False
+                return None, None, False, False
             logger.warning("context summary failed, dropping the older span instead: %s", exc)
-            return SUMMARY_FALLBACK, None, False
-        if not summary.strip():
-            return (SUMMARY_FALLBACK if or_drop else None), usage, False
-        return summary, usage, True
+            return SUMMARY_FALLBACK, None, False, head_truncated
+
+        # Tier 2: retry once with tools disabled when model invoked a tool or returned empty text.
+        if retry_no_tools:
+            try:
+                summary, usage = await self._call_summarizer(
+                    prepared,
+                    policy.summary_cap,
+                    no_tools=True,
+                    retry_note=texts.SUMMARY_NO_TOOLS_RETRY_PROMPT,
+                )
+                cleaned = extract_compaction_summary(summary)
+                if cleaned:
+                    return cleaned, usage, not head_truncated, head_truncated
+                return SUMMARY_FALLBACK, usage, False, head_truncated
+            except asyncio.CancelledError:
+                raise
+            except SummaryCutShort as cut:
+                return _handle_cut_short(cut)
+            except (ContextOverflowError, RequestRefusedError) as exc:
+                retry_overflow = exc
+            except Exception as exc:  # noqa: BLE001 - fall back cleanly
+                logger.warning("no-tools context summary retry failed: %s", exc)
+                return SUMMARY_FALLBACK, None, False, head_truncated
+
+        # Tier 3: summary request itself overflowed; drop oldest slice and retry once.
+        if retry_overflow is not None:
+            if self.on_summary_overflow is not None and isinstance(retry_overflow, ContextOverflowError):
+                try:
+                    self.on_summary_overflow(str(retry_overflow), size + self.fixed_tokens)
+                except Exception:  # noqa: BLE001 - learning the window is best effort
+                    logger.debug("reporting summary overflow window failed", exc_info=True)
+            if len(prepared) > 1:
+                drop = max(1, (len(prepared) * 2) // 5)
+                start = min(drop, len(prepared) - 1)
+                while start < len(prepared) - 1 and isinstance(prepared[start], ToolResultMessage):
+                    start += 1
+                trimmed = prepared[start:]
+                head_truncated = True
+                logger.warning(
+                    "context summary request overflowed (%s); dropping %d oldest messages and retrying once",
+                    retry_overflow,
+                    start,
+                )
+                try:
+                    summary, usage = await self._call_summarizer(
+                        trimmed,
+                        policy.summary_cap,
+                        no_tools=supports_retry_opts,
+                    )
+                    cleaned = extract_compaction_summary(summary)
+                    if cleaned:
+                        return cleaned, usage, False, head_truncated
+                except asyncio.CancelledError:
+                    raise
+                except SummaryCutShort as cut:
+                    return _handle_cut_short(cut)
+                except Exception as exc:  # noqa: BLE001 - fall back cleanly
+                    logger.warning("trimmed context summary retry failed: %s", exc)
+            else:
+                logger.warning("context summary failed, dropping the older span instead: %s", retry_overflow)
+            return SUMMARY_FALLBACK, None, False, head_truncated
+
+        return SUMMARY_FALLBACK, usage, False, head_truncated
 
 
 def _leaves_results_out(messages: Sequence[AgentMessage]) -> bool:

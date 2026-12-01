@@ -183,8 +183,18 @@ def _runtime_load_failure_sync(plugin_id: str) -> tuple[str, str] | None:
         if not isinstance(raw_meta, dict) or raw_meta.get("runtime_load_state") != "failed":
             return None
         error_type = str(raw_meta.get("runtime_load_error_type") or "unknown")
+        if error_type == "PythonDependenciesPending":
+            # Not broken: the package ships uv.lock instead of vendor/, and
+            # starting it offers to install them (plugin_lock_dependencies.py).
+            return None
         error_phase = str(raw_meta.get("runtime_load_error_phase") or "unknown")
     return error_type, error_phase
+
+
+def _needs_lock_dependencies(plugin_dir: Path) -> bool:
+    from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+    return dependencies_pending(plugin_dir)
 
 
 def _validate_rebuilt_plan(plan: Mapping[str, object], request: SourceSwitchRequest) -> None:
@@ -412,14 +422,18 @@ async def switch_builtin_source(
         stage = "validate_promoted_source"
         await validate_promoted_source()
 
-        if was_running:
+        # As in replace_plugin: an override waiting for its uv.lock
+        # dependencies stays installed and stopped instead of being started
+        # (the start would refuse) and rolled back.
+        restarted = was_running and not await asyncio.to_thread(_needs_lock_dependencies, request.target_plugin_dir)
+        if restarted:
             stage = "start_market"
             await start(request.plugin_id)
         return SourceSwitchResult(
             plugin_id=request.plugin_id,
             code="override_completed",
             effective_source="market",
-            restarted=was_running,
+            restarted=restarted,
         )
     except BaseException as exc:
         rollback_code = await _rollback_switch(

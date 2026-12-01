@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "select_shard_files.py"
 SHARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "unit-test-shards.yml"
 UNIT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "unit-tests.yml"
+RANDOM_ORDER_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "random-order-tests.yml"
 
 
 def _load_selector():
@@ -130,6 +131,37 @@ def test_shard_markers_match_the_workflows():
     full_job = UNIT_WORKFLOW.read_text(encoding="utf-8")
     expr = re.search(r'-m "(not unit_fast[^"]*)"', full_job).group(1)
     assert set(re.findall(r"not (\w+)", expr)) == set(sel.SHARD_MARKERS)
+
+
+def test_xdist_shards_do_not_restart_crashed_workers():
+    # Windows has only pytest-timeout's thread method, which ends the worker;
+    # a replacement worker would run the hung test's file again. The crash
+    # guard (tests/xdist_crash_guard.py) only acts when restarts are off.
+    workflow = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))
+    matrix = workflow["jobs"]["python-shard"]["strategy"]["matrix"]["include"]
+    parallel = [entry for entry in matrix if not re.search(r"(^| )-n 0( |$)", entry["pytest_args"])]
+    assert {entry["marker"] for entry in parallel} == {"unit_fast", "runtime"}
+    for entry in parallel:
+        assert "--max-worker-restart 0" in entry["pytest_args"], entry["name"]
+
+
+def test_random_order_parallel_step_uses_four_workers_without_restarts():
+    # -n auto starts only 2 workers on windows-latest (physical cores; #4176),
+    # too few for the nightly suite to finish within the step limit.
+    text = RANDOM_ORDER_WORKFLOW.read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["random-order-pytest"]["steps"]
+    marker_expr = '-m "not integration_serial and not frontend_contract"'
+    parallel = [step for step in steps if marker_expr in step.get("run", "")]
+    assert len(parallel) == 1
+    pytest_line = next(line for line in parallel[0]["run"].splitlines() if "uv run pytest" in line)
+    for option in ("-n 4", "--dist loadfile", "--no-loadscope-reorder", "--max-worker-restart 0"):
+        assert option in pytest_line, option
+    assert "-n auto" not in pytest_line
+    # Every header note that spells out the parallel options (the summary and
+    # the repro command) must match the step.
+    notes = [line for line in text.splitlines() if line.startswith("#") and "--dist loadfile" in line]
+    assert len(notes) >= 2 and any(marker_expr in line for line in notes)
+    assert all("-n 4 --dist loadfile --no-loadscope-reorder" in line for line in notes)
 
 
 def test_shard_job_runs_only_the_selection_with_the_marker_filter():

@@ -22,6 +22,26 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+# Ensure direct script execution (e.g. Windows protocol handler invoking the
+# file directly without PYTHONPATH) can import the top-level ``plugin`` package
+# regardless of the caller's working directory.
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPT_DIR.parents[1]
+if __name__ == "__main__":
+    # Direct script execution puts plugin/server/ on sys.path[0], where local
+    # subdirectories (e.g. websocket/, routes/, domain/) could shadow third-party packages.
+    def _is_script_dir(entry: str) -> bool:
+        if not entry:
+            return False
+        try:
+            return Path(entry).resolve() == _SCRIPT_DIR
+        except OSError:
+            return False
+
+    sys.path[:] = [entry for entry in sys.path if not _is_script_dir(entry)]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 from plugin.logging_config import get_logger
 
 logger = get_logger("server.market_protocol_handler")
@@ -81,8 +101,20 @@ def _load_bridge_info() -> dict[str, Any] | None:
     return {"token": token, "port": port}
 
 
+def _is_unsafe_uri(uri: str) -> bool:
+    if not isinstance(uri, str) or not uri:
+        return True
+    if '"' in uri:
+        return True
+    return any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in uri)
+
+
 def handle_uri(uri: str) -> int:
     """Parse and handle a neko:// URI, returning an exit code."""
+    if _is_unsafe_uri(uri):
+        logger.error("Rejected unsafe protocol URI")
+        return 1
+
     parsed = urlparse(uri)
     safe_uri = _safe_uri_for_log(parsed)
     logger.info("Handling protocol URI: {}", safe_uri)
@@ -360,7 +392,7 @@ def _load_project_dotenv(dotenv_path: Path | None = None) -> bool:
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for OS-invoked neko:// protocol handling."""
     args = sys.argv[1:] if argv is None else list(argv)
-    if not args:
+    if len(args) != 1:
         print("Usage: python -m plugin.server.market_protocol_handler <neko://...>")
         return 1
     return handle_uri(args[0])

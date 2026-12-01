@@ -219,6 +219,7 @@ class ProactiveMixin:
                 'agent_enabled',
                 'computer_use_enabled',
                 'browser_use_enabled',
+                'headless_browser_enabled',
                 'user_plugin_enabled',
             ]:
                 if k in flags and isinstance(flags[k], bool):
@@ -1728,6 +1729,7 @@ class ProactiveMixin:
                         lanlan_name=self.lanlan_name,
                         master_name=self.master_name,
                         passive=False,
+                        spoken=True,
                     )
                     delivered_ids = {
                         cb.get("_callback_delivery_id")

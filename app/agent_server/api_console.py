@@ -43,7 +43,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ _SIZE_BUDGET_SECONDS = 1.5
 # MCP servers is not among them: it is shown with the servers (``/mcp``).
 _SHOWN_CATEGORIES: tuple[str, ...] = (
     "workdir_files", "outside_read", "outside_write", "run_command",
-    "keyboard_mouse", "browser", "plugin_entry", "managed_delivery", "other", "open_session",
+    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session",
     # Another member for work that waits for a busy one: set here as well, or what was
     # allowed for good from its question could not be taken back.
     "open_beside",
@@ -108,17 +108,22 @@ def _error_code(text: Any) -> str | None:
     return "dsh_install"
 
 
-def _measure(paths: list[Path], budget: float) -> list[tuple[int | None, bool]]:
+def _measure(paths: list[Path | None], budget: float) -> list[tuple[int | None, bool]]:
     """Blocking: return ``(bytes, whole)`` for each directory; None for one that is not there."""
     deadline = time.monotonic() + budget
     measured: list[tuple[int | None, bool]] = []
     for path in paths:
-        if not path.is_dir():
+        if path is None or not path.is_dir():
             measured.append((None, True))
             continue
         total, whole = 0, True
+
+        def _on_walk_error(_exc: OSError) -> None:
+            nonlocal whole
+            whole = False
+
         try:
-            for directory, _names, files in os.walk(path):
+            for directory, _names, files in os.walk(path, onerror=_on_walk_error):
                 if time.monotonic() > deadline:
                     whole = False
                     break
@@ -126,6 +131,7 @@ def _measure(paths: list[Path], budget: float) -> list[tuple[int | None, bool]]:
                     try:
                         total += os.lstat(os.path.join(directory, name)).st_size
                     except OSError:
+                        whole = False
                         continue
         except OSError:
             whole = False
@@ -143,6 +149,7 @@ def build_console_router(
     switches: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     read_browser: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     write_browser: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+    close_browser: Callable[[], Awaitable[dict[str, Any]]] | None = None,
 ) -> APIRouter:
     """Return the ``/console`` routes over the host ``get_host`` gives.
 
@@ -163,6 +170,19 @@ def build_console_router(
         expected = token() or ""
         if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
             raise _refuse(403, "forbidden")
+
+    def parse_finite_float(raw: Any, field: str) -> float | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _refuse(400, "bad_number", field=field)
+        try:
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise _refuse(400, "bad_number", field=field) from None
+        if not math.isfinite(num):
+            raise _refuse(400, "bad_number", field=field)
+        return num
 
     router = APIRouter(prefix="/console", dependencies=[Depends(authorized)])
     # The download that was started from here, and why the last one failed
@@ -200,6 +220,14 @@ def build_console_router(
                 raise
             raise _refuse(400, "bad_browser_setting", message=str(exc.detail)) from None
         return {"success": True, **{key: value for key, value in changed.items() if key != "success"}}
+
+    @router.post("/browser/close")
+    async def close_visible_browser() -> dict[str, Any]:
+        """Close the N.E.K.O.-owned visible browser window, or detach cleanly from an attached browser."""
+        if close_browser is None:
+            raise _refuse(404, "no_browser_control")
+        result = await close_browser()
+        return {"success": True, **{key: value for key, value in result.items() if key != "success"}}
 
     # -- the runtime ------------------------------------------------------
 
@@ -384,9 +412,29 @@ def build_console_router(
     @router.get("/places")
     async def get_places() -> dict[str, Any]:
         """Return the directories the host keeps things in, and how much each holds."""
+        from nekopower.host.storage import _classify_path_safety
+
         host = await get_host()
         places = host.places()
-        measured = await asyncio.to_thread(_measure, [Path(place["path"]) for place in places], _SIZE_BUDGET_SECONDS)
+
+        def _safe_targets() -> list[Path | None]:
+            targets: list[Path | None] = []
+            host_paths = getattr(host, "paths", None)
+            host_root = host_paths.root() if host_paths is not None and callable(getattr(host_paths, "root", None)) else None
+            for place in places:
+                p = Path(place["path"])
+                if place["key"] in ("worktrees", "task_agents"):
+                    allowed = host_root if host_root is not None else p.parent
+                    if _classify_path_safety(p, allowed) != "ok":
+                        targets.append(None)
+                        continue
+                targets.append(p)
+            return targets
+
+        def _measure_places() -> list[tuple[int | None, bool]]:
+            return _measure(_safe_targets(), _SIZE_BUDGET_SECONDS)
+
+        measured = await asyncio.to_thread(_measure_places)
         return {
             "success": True,
             "places": [
@@ -403,6 +451,23 @@ def build_console_router(
         path = next((Path(place["path"]) for place in host.places() if place["key"] == key), None)
         if path is None:
             raise _refuse(400, "bad_place")
+        if key in ("worktrees", "task_agents"):
+            resolve_open = getattr(host, "resolve_storage_open_path", None)
+            if callable(resolve_open):
+                try:
+                    path = await resolve_open("place", key)
+                except FileNotFoundError:
+                    raise _refuse(404, "place_missing") from None
+                except ValueError:
+                    raise _refuse(400, "bad_place") from None
+            else:
+                from nekopower.host.storage import _classify_path_safety
+
+                safety = await asyncio.to_thread(_classify_path_safety, path, path.parent)
+                if safety == "missing":
+                    raise _refuse(404, "place_missing")
+                if safety != "ok":
+                    raise _refuse(400, "bad_place")
         if not await asyncio.to_thread(path.is_dir):
             raise _refuse(404, "place_missing")
         opener = open_directory
@@ -412,6 +477,113 @@ def build_console_router(
             await asyncio.to_thread(opener, path)
         except Exception as exc:  # noqa: BLE001 - NativeDirectoryError, with its own code
             logger.warning("showing a directory failed (exc_type=%s)", type(exc).__name__)
+            raise _refuse(500, "open_failed") from None
+        return {"success": True}
+
+    # -- disk space management --------------------------------------------
+
+    @router.get("/storage")
+    async def get_storage() -> dict[str, Any]:
+        """Return the disk space breakdown, cleanable items, and automatic cleanup settings."""
+        host = await get_host()
+        return {"success": True, **(await host.storage_overview())}
+
+    @router.post("/storage/settings")
+    async def set_storage_settings(payload: dict[str, Any]) -> dict[str, Any]:
+        """Update automatic cleanup switches and retention days for working folders and worktrees."""
+        payload = payload or {}
+        given: dict[str, Any] = {}
+        for flag_name in ("auto_clean_work_dirs", "auto_clean_worktrees"):
+            if flag_name in payload:
+                value = payload[flag_name]
+                if not isinstance(value, bool):
+                    raise _refuse(400, "bad_flag", field=flag_name)
+                given[flag_name] = value
+        for days_name in ("work_dir_kept_days", "worktree_kept_days"):
+            if days_name in payload:
+                value = payload[days_name]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise _refuse(400, "bad_number", field=days_name)
+                given[days_name] = value
+        if not given:
+            raise _refuse(400, "nothing_to_change")
+        host = await get_host()
+        try:
+            updated = await host.set_storage_settings(**given)
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(400, code if code in ("bad_flag", "out_of_range") else "out_of_range") from None
+        except OSError as exc:
+            logger.warning("storage settings could not be saved: %s", type(exc).__name__)
+            raise _refuse(409, "storage_not_saved") from None
+        return {"success": True, "settings": updated}
+
+    @router.post("/storage/work-dirs/clean")
+    async def clean_storage_work_dirs(payload: dict[str, Any]) -> dict[str, Any]:
+        """Remove selected host-owned working directories, skipping any that are in use."""
+        ids = (payload or {}).get("ids")
+        if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(x, str) and x for x in ids):
+            raise _refuse(400, "bad_ids")
+        host = await get_host()
+        try:
+            result = await host.clean_work_dirs(ids)
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(400, code if code in ("bad_ids", "bad_work_dir") else "bad_work_dir") from None
+        return {"success": True, **result}
+
+    @router.post("/storage/worktrees/clean")
+    async def clean_storage_worktrees(payload: dict[str, Any]) -> dict[str, Any]:
+        """Discard selected left-over worktrees, retry previously discarded ones, or remove orphans."""
+        ids = (payload or {}).get("ids")
+        if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(x, str) and x for x in ids):
+            raise _refuse(400, "bad_ids")
+        host = await get_host()
+        try:
+            result = await host.clean_worktrees(ids)
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(400, "bad_ids" if code == "bad_ids" else "bad_worktree") from None
+        return {"success": True, **result}
+
+    @router.post("/storage/transcripts/clean")
+    async def clean_storage_transcripts(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Clean expired session transcripts or inactive tool output caches right away."""
+        mode = (payload or {}).get("mode", "expired")
+        if mode not in ("expired", "outputs"):
+            raise _refuse(400, "bad_mode")
+        host = await get_host()
+        result = await host.clean_transcripts(mode)
+        return {"success": True, **result}
+
+    @router.post("/storage/open")
+    async def open_storage_item(payload: dict[str, Any]) -> dict[str, Any]:
+        """Show a validated host directory, working folder, or worktree in the system file manager."""
+        payload = payload or {}
+        kind = payload.get("kind")
+        item_id = payload.get("id")
+        if kind not in ("place", "work_dir", "worktree"):
+            raise _refuse(400, "bad_kind")
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise _refuse(400, "bad_name")
+        host = await get_host()
+        try:
+            path = await host.resolve_storage_open_path(kind, item_id)
+        except FileNotFoundError:
+            raise _refuse(404, "place_missing") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code == "no_worktree":
+                raise _refuse(404, code) from None
+            known = ("bad_place", "bad_work_dir", "bad_worktree", "bad_kind", "bad_name")
+            raise _refuse(400, code if code in known else "bad_name") from None
+        opener = open_directory
+        if opener is None:
+            from utils.native_directory import open_directory as opener
+        try:
+            await asyncio.to_thread(opener, path)
+        except Exception as exc:  # noqa: BLE001 - NativeDirectoryError, with its own code
+            logger.warning("showing a storage directory failed (exc_type=%s)", type(exc).__name__)
             raise _refuse(500, "open_failed") from None
         return {"success": True}
 
@@ -620,6 +792,35 @@ def build_console_router(
             raise _refuse(404, "no_entry")
         return {"success": True}
 
+    @router.post("/space/entries/{entry_id}/confirm")
+    async def confirm_entry(entry_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Promote a pending entry or restore an expired entry back to active."""
+        body = payload or {}
+        if body.get("archive_year") is not None:
+            raise _refuse(400, "space_refused")
+        project, _ = scope(body.get("project"))
+        host = await get_host()
+        entry = await space_call(host.confirm_space_entry(entry_id, project))
+        if entry is None:
+            raise _refuse(404, "no_entry")
+        return {"success": True, "entry": entry}
+
+    @router.get("/space/status")
+    async def get_space_status(project: str | None = None) -> dict[str, Any]:
+        """Return read-only space consolidation and review status."""
+        project, _ = scope(project)
+        host = await get_host()
+        return {"success": True, "status": await host.space_status(project)}
+
+    @router.post("/space/tidy")
+    async def trigger_space_tidy(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run an immediate consolidation pass on demand."""
+        body = payload or {}
+        project, _ = scope(body.get("project"))
+        host = await get_host()
+        result = await space_call(host.tidy_space(project))
+        return {"success": True, **result}
+
     @router.get("/space/removed")
     async def read_removed(project: str | None = None, archive_year: str | None = None) -> dict[str, Any]:
         """Return what is remembered of the entries the user removed, which are not kept again."""
@@ -627,6 +828,22 @@ def build_console_router(
         project, archive_year = scope(project, archive_year)
         notes = await space_call(host.space.read_notes(project, archive_year=archive_year))
         return {"success": True, "removed": notes.get("removed", [])}
+
+    @router.delete("/space/removed")
+    async def unremove_note(
+        title: str = "", project: str | None = None, archive_year: str | None = None
+    ) -> dict[str, Any]:
+        """Remove a title from the removed-entry blacklist so future lessons can be filed again."""
+        if archive_year is not None and str(archive_year).strip():
+            raise _refuse(400, "space_refused")
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            raise _refuse(400, "bad_text", field="title")
+        project, _ = scope(project)
+        host = await get_host()
+        if not await space_call(host.unremove_space_note(clean_title, project)):
+            raise _refuse(404, "not_found")
+        return {"success": True}
 
     @router.get("/space/reviews")
     async def list_reviews(project: str | None = None, archive_year: str | None = None, limit: int = 100) -> dict[str, Any]:
@@ -744,10 +961,164 @@ def build_console_router(
         if not lines:
             raise _refuse(400, "nothing_to_change")
         host = await get_host()
-        session, written = await host.ledger.write_card(session_id, by="user", **lines)
+        try:
+            session, written = await host.ledger.write_card(session_id, by="user", **lines)
+        except ValueError as exc:
+            if str(exc) != "ended":
+                raise
+            # Its task agent works in another session by now: its card is that one's.
+            raise _refuse(409, "card_ended") from None
         if session is None:
             raise _refuse(404, "no_familiar")
         return {"success": True, "written": list(written)}
+
+    @router.post("/familiars/{session_id}/rename")
+    async def rename_familiar(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Rename a familiar (its agent record and current session name)."""
+        name = text_of(payload or {}, "name", required=True)
+        if not name or not name.strip():
+            raise _refuse(400, "bad_name")
+        host = await get_host()
+        try:
+            renamed = await host.rename(session_id, name.strip())
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code == "name_taken":
+                raise _refuse(409, "name_taken") from None
+            raise _refuse(400, code if code in ("bad_name", "not_renameable") else "bad_name") from None
+        return {"success": True, **renamed}
+
+    @router.post("/familiars/{session_id}/duty")
+    async def change_duty(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Change what kind of task agent a session is (its preset), as the user asks.
+
+        It holds from the task agent's next start; ``at_work`` in the
+        answer says a run of it is under way, which goes on as it was.
+        """
+        preset = text_of(payload or {}, "preset", required=True)
+        if not preset.strip():
+            raise _refuse(400, "bad_preset")
+        host = await get_host()
+        try:
+            changed = await host.change_duty(session_id, preset.strip())
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("tree_not_landed", "changed_meanwhile", "ended"):
+                # As it stands it cannot be changed; it can once that is seen to, or looked at again.
+                raise _refuse(409, code) from None
+            raise _refuse(400, code if code in ("not_changeable", "bad_preset") else "bad_preset") from None
+        return {"success": True, **changed}
+
+    @router.post("/familiars/{session_id}/dismiss")
+    async def dismiss_familiar(session_id: str) -> dict[str, Any]:
+        """Dismiss a task agent, as the user asks: it takes no work until it is recalled. Nothing of it is removed."""
+        host = await get_host()
+        try:
+            dismissed = await host.dismiss(session_id)
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("at_work", "tree_not_landed"):
+                # As it stands it cannot be dismissed; it can once that is seen to.
+                raise _refuse(409, code) from None
+            raise _refuse(400, "not_dismissable") from None
+        return {"success": True, **dismissed}
+
+    @router.post("/familiars/{session_id}/merge")
+    async def merge_familiar(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Merge a member of a project into another one of it (``into``), as the user asks.
+
+        The one that stays takes over what the other did and what waited
+        for it; the other is no task agent of its own from then on.
+        """
+        into = text_of(payload or {}, "into", required=True)
+        if not into.strip():
+            raise _refuse(400, "not_mergeable")
+        host = await get_host()
+        try:
+            merged = await host.merge(session_id, into.strip())
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("at_work", "tree_not_landed", "ended"):
+                # As they stand they are not merged; they can be once that is seen to.
+                raise _refuse(409, code) from None
+            raise _refuse(400, "not_mergeable") from None
+        return {"success": True, **merged}
+
+    @router.post("/familiars/{session_id}/recall")
+    async def recall_familiar(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Recall a shelved task agent, as the user asks: where it was, or into the project that is named."""
+        project = text_of(payload or {}, "project")
+        if project is not None:
+            project, _ = scope(project)
+        host = await get_host()
+        try:
+            recalled = await host.recall(session_id, project.strip() if project else None)
+        except LookupError as exc:
+            # (The project that is not there is what the error says; the session otherwise.)
+            raise _refuse(404, "no_project" if project and str(exc.args[0] if exc.args else "") == project.strip() else "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("project_archived", "too_many_members", "tree_not_landed", "at_work", "leader_there"):
+                # (``leader_there``: the project it led has another leader by now.)
+                raise _refuse(409, code) from None
+            raise _refuse(400, code if code in ("not_recallable", "bad_preset") else "not_recallable") from None
+        return {"success": True, **recalled}
+
+    @router.post("/familiars/{session_id}/model")
+    async def set_familiar_model(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks; ``{"slot": null}`` takes that away.
+
+        It holds from the task agent's next start, whatever preset it is
+        given later; ``at_work`` in the answer says a run of it is under
+        way, which goes on with the model it was opened with.
+        """
+        slot = (payload or {}).get("slot")
+        if slot is not None and (not isinstance(slot, str) or not slot.strip()):
+            raise _refuse(400, "bad_value")
+        host = await get_host()
+        try:
+            changed = await host.set_model(session_id, slot.strip() if isinstance(slot, str) else None)
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("ended", "changed_meanwhile"):
+                raise _refuse(409, code) from None
+            if code in ("not_settable", "bad_value", "no_slots"):
+                raise _refuse(400, code) from None
+            # Why the slot will not do, as the settings of the presets say it (``/role-models``).
+            raise _refuse(400, code if code.replace("_", "").isalnum() else "bad_value") from None
+        return {"success": True, **changed}
+
+    @router.get("/familiars/{session_id}/resume")
+    async def get_resume(session_id: str, before: int | None = None, limit: int | None = None) -> dict[str, Any]:
+        """Return what a task agent has done so far: its commissions, the projects they were of, what became of it."""
+        if (before is not None and before < 1) or (limit is not None and limit < 1):
+            raise _refuse(400, "bad_page")
+        host = await get_host()
+        found = await host.resume(session_id, limit=limit, before=before)
+        if found is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **found}
+
+    @router.get("/library")
+    async def get_library(
+        project: str | None = None, loose: bool = False, offset: int = 0, limit: int | None = None
+    ) -> dict[str, Any]:
+        """Return the shelved task agents: of one project, those that belong to none (``loose``), or all."""
+        project, _ = scope(project)
+        if offset < 0 or (limit is not None and limit < 1):
+            raise _refuse(400, "bad_page")
+        host = await get_host()
+        return {"success": True, **(await host.library(project, None, loose=loose, limit=limit, offset=offset))}
 
     @router.post("/space/projects/description")
     async def describe_project(payload: dict[str, Any]) -> dict[str, Any]:
@@ -778,6 +1149,45 @@ def build_console_router(
             # It is over, or not one a task agent works on: nothing took the sentence.
             raise _refuse(409, "not_taken")
         return {"success": True}
+
+    @router.post("/commissions/{commission_id}/redirect")
+    async def redirect_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Soft-interrupt a working task agent and redirect it in the same hot session (LOOP-16)."""
+        body = payload or {}
+        text = text_of(body, "text", required=True)
+        if not text.strip():
+            raise _refuse(400, "bad_text", field="text")
+        spare = body.get("spare_background_jobs")
+        if spare is not None and not isinstance(spare, bool):
+            raise _refuse(400, "bad_option", field="spare_background_jobs")
+        host = await get_host()
+        if not await host.redirect(
+            commission_id, text, spare_background_jobs=True if spare is None else spare
+        ):
+            raise _refuse(409, "not_taken")
+        return {"success": True}
+
+    @router.post("/commissions/{commission_id}/ask_ephemeral")
+    async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on an active session (LOOP-19/20)."""
+        body = payload or {}
+        question = text_of(body, "question", required=True)
+        if not question.strip():
+            raise _refuse(400, "bad_text", field="question")
+        parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
+        timeout = 30.0 if parsed_timeout is None else max(1.0, min(60.0, parsed_timeout))
+        host = await get_host()
+        try:
+            answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
+        except LookupError:
+            raise _refuse(409, "not_active") from None
+        except ValueError:
+            raise _refuse(400, "bad_text", field="question") from None
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise _refuse(409, "unsupported", message=str(exc)) from None
+        return {"success": True, **answer}
 
     @router.post("/commissions/{commission_id}/answer")
     async def answer_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1000,14 +1410,90 @@ def build_console_router(
         return {"success": True, "worktrees": await host.worktrees(project)}
 
     @router.post("/worktrees/{tree_id}/land")
-    async def land_worktree(tree_id: str) -> dict[str, Any]:
-        """Merge what a worktree holds into its project's directory: once more, or for the first time where the user is asked first."""
+    async def land_worktree(tree_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        """Land what a worktree holds: working files by default, or onto a branch / pull request when requested."""
+        landing: Any = None
+        if payload:
+            strategy = payload.get("strategy", "working_files")
+            if strategy in (None, "", "working_files"):
+                landing = None
+            elif strategy == "branch":
+                from nekopower.host.worktrees import BranchCommit
+
+                branch = payload.get("branch", "")
+                message = payload.get("message", "")
+                remote = payload.get("remote")
+                base_branch = payload.get("base_branch")
+                if (
+                    not isinstance(branch, str)
+                    or not isinstance(message, str)
+                    or (remote is not None and not isinstance(remote, str))
+                    or (base_branch is not None and not isinstance(base_branch, str))
+                ):
+                    raise _refuse(400, "bad_landing")
+                landing = BranchCommit(branch=branch, message=message, remote=remote, base_branch=base_branch)
+            elif strategy == "pr":
+                from nekopower.host.worktrees import PullRequest
+
+                title = payload.get("title", "")
+                body = payload.get("body", "")
+                branch = payload.get("branch", "")
+                base_branch = payload.get("base_branch")
+                remote = payload.get("remote", "origin")
+                draft = payload.get("draft", True)
+                commit_message = payload.get("commit_message", "")
+                if (
+                    not isinstance(title, str)
+                    or not title.strip()
+                    or not isinstance(body, str)
+                    or not isinstance(branch, str)
+                    or (base_branch is not None and not isinstance(base_branch, str))
+                    or not isinstance(remote, str)
+                    or not isinstance(draft, bool)
+                    or not isinstance(commit_message, str)
+                ):
+                    raise _refuse(400, "bad_landing")
+                landing = PullRequest(
+                    title=title,
+                    body=body,
+                    branch=branch,
+                    base_branch=base_branch,
+                    remote=remote,
+                    draft=draft,
+                    commit_message=commit_message,
+                )
+            else:
+                raise _refuse(400, "bad_landing")
         host = await get_host()
         try:
-            landed = await host.land_worktree(tree_id)
+            landed = await (host.land_worktree(tree_id, landing=landing) if landing is not None else host.land_worktree(tree_id))
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}
+
+    @router.post("/worktrees/{tree_id}/resolve-conflict")
+    async def resolve_worktree_conflict(
+        tree_id: str, payload: dict[str, Any] | None = Body(default=None)
+    ) -> dict[str, Any]:
+        """Explicitly settle a non-text or structural conflict in a working copy by choosing ``worktree`` or ``project``."""
+        from nekopower.host.worktrees import WorktreeError
+
+        if not isinstance(payload, dict):
+            raise _refuse(400, "bad_resolution")
+        path = payload.get("path")
+        choose = payload.get("choose")
+        if not isinstance(path, str) or not path.strip() or choose not in ("worktree", "project"):
+            raise _refuse(400, "bad_resolution")
+        host = await get_host()
+        try:
+            resolved = await host.resolve_worktree_conflict(tree_id, path, choose=choose)
+        except (LookupError, ValueError) as exc:
+            if isinstance(exc, ValueError) and str(exc) == "bad_resolution":
+                raise _refuse(400, "bad_resolution") from None
+            raise tree_refused(exc) from None
+        except WorktreeError as exc:
+            raise _refuse(409, "conflict_resolution_failed", detail=str(exc)) from None
+        return {"success": True, **resolved}
 
     @router.post("/worktrees/{tree_id}/discard")
     async def discard_worktree(tree_id: str) -> dict[str, Any]:
@@ -1130,19 +1616,27 @@ def build_console_router(
     # -- the model each kind of task agent is sent to ------------------------
 
     @router.get("/role-models")
-    async def get_role_models() -> dict[str, Any]:
-        """Return the model setting of every preset, what it comes to, and the slots to choose from."""
+    async def get_role_models(project: str | None = None) -> dict[str, Any]:
+        """Return the model setting of every preset (globally or for ``project``), what it comes to, and selectable slots."""
+        project, _ = scope(project)
         host = await get_host()
-        return {"success": True, **(await host.role_models())}
+        view = await (host.role_models(project) if project is not None else host.role_models())
+        return {"success": True, **view}
 
     @router.post("/role-models")
     async def set_role_model(payload: dict[str, Any]) -> dict[str, Any]:
         """Set the model the new task agents of one preset are sent to; ``value`` None goes back to its default."""
         payload = payload or {}
         preset, value = payload.get("preset"), payload.get("value")
+        project, _ = scope(payload.get("project"))
         host = await get_host()
+        await there(host, project)
         try:
-            view = await host.set_role_model(preset, value)
+            view = await (
+                host.set_role_model(preset, value, project=project)
+                if project is not None
+                else host.set_role_model(preset, value)
+            )
         except ValueError as exc:
             code = str(exc)
             known = (
@@ -1154,6 +1648,30 @@ def build_console_router(
             # The file of settings is there and cannot be read: nothing was written over it.
             raise _refuse(409, "role_models_unreadable") from None
         return {"success": True, **view}
+
+    @router.get("/colony/layout")
+    async def get_colony_layout() -> dict[str, Any]:
+        """Return persisted colony map node coordinates."""
+        host = await get_host()
+        positions = await host.get_colony_layout()
+        return {"success": True, "positions": positions}
+
+    @router.put("/colony/layout")
+    async def save_colony_layout(payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist colony map node coordinates (full replace, or delta merge when ``merge`` is true)."""
+        body = payload or {}
+        positions = body.get("positions")
+        if not isinstance(positions, dict):
+            raise _refuse(400, "bad_layout")
+        merge = body.get("merge", False)
+        if not isinstance(merge, bool):
+            raise _refuse(400, "bad_flag", field="merge")
+        host = await get_host()
+        try:
+            saved = await (host.patch_colony_layout(positions) if merge else host.set_colony_layout(positions))
+        except OSError:
+            raise _refuse(409, "layout_not_saved") from None
+        return {"success": True, "positions": saved}
 
     # -- one task agent: what was said in it, what it used ---------------------
 
@@ -1209,6 +1727,15 @@ def build_console_router(
         if usage is None:
             raise _refuse(404, "no_familiar")
         return {"success": True, **usage}
+
+    @router.get("/sessions/{session_id}/context")
+    async def get_session_context(session_id: str) -> dict[str, Any]:
+        """Return a 6-part context token diagnostic breakdown for ``session_id`` (LOOP-26)."""
+        host = await get_host()
+        breakdown = await host.session_context(session_id)
+        if breakdown is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, "context": breakdown}
 
     # -- the commissions ----------------------------------------------------
 
@@ -1382,5 +1909,144 @@ def build_console_router(
         if not await host.preferences.remove(preference_id):
             raise _refuse(404, "no_preference")
         return {"success": True}
+
+    # -- built-in periodic cron jobs --------------------------------------
+
+    @router.get("/cron/jobs")
+    async def list_cron_jobs(lanlan_name: str | None = None, enabled_only: bool = False) -> dict[str, Any]:
+        """Return persisted built-in cron jobs."""
+        host = await get_host()
+        jobs = await host.list_cron_jobs(lanlan_name=lanlan_name or None, enabled_only=bool(enabled_only))
+        return {"success": True, "jobs": [job.to_json() for job in jobs]}
+
+    @router.post("/cron/jobs")
+    async def create_cron_job(payload: dict[str, Any]) -> dict[str, Any]:
+        """Create and schedule a new built-in periodic or one-shot cron job."""
+        from nekopower.host.cron import CronExpressionError
+
+        body = payload or {}
+        name = text_of(body, "name", required=True)
+        schedule = text_of(body, "schedule", required=True)
+        prompt = text_of(body, "prompt", required=True)
+        recurring = body.get("recurring", True)
+        if not isinstance(recurring, bool):
+            raise _refuse(400, "bad_flag", field="recurring")
+        enabled = body.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise _refuse(400, "bad_flag", field="enabled")
+        catch_up = body.get("catch_up", True)
+        if not isinstance(catch_up, bool):
+            raise _refuse(400, "bad_flag", field="catch_up")
+        no_expiry = body.get("no_expiry", False)
+        if not isinstance(no_expiry, bool):
+            raise _refuse(400, "bad_flag", field="no_expiry")
+        if "delivery" not in body or body["delivery"] is None:
+            delivery = "passive"
+        else:
+            raw_delivery = body["delivery"]
+            if not isinstance(raw_delivery, str):
+                raise _refuse(400, "bad_delivery")
+            delivery = raw_delivery.strip()
+        project_raw = body.get("project")
+        project = scope(project_raw)[0] if project_raw is not None else None
+        session_id = text_of(body, "session_id")
+        lanlan_name = body.get("lanlan_name")
+        if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+            lanlan_name = (await character() if character is not None else None) or ""
+        expires_at = parse_finite_float(body.get("expires_at"), "expires_at")
+        jitter_seconds = parse_finite_float(body.get("jitter_seconds"), "jitter_seconds")
+
+        host = await get_host()
+        try:
+            job = await host.create_cron_job(
+                name=name,
+                schedule=schedule,
+                prompt=prompt,
+                lanlan_name=lanlan_name,
+                recurring=recurring,
+                project=project,
+                session_id=session_id or None,
+                delivery=delivery,
+                enabled=enabled,
+                expires_at=expires_at,
+                no_expiry=no_expiry,
+                catch_up=catch_up,
+                jitter_seconds=jitter_seconds,
+            )
+        except CronExpressionError as exc:
+            raise _refuse(400, "bad_schedule", message=str(exc)) from None
+        except ValueError as exc:
+            code = str(exc)
+            if code == "too_many_jobs":
+                raise _refuse(409, "too_many_jobs") from None
+            raise _refuse(
+                400,
+                code
+                if code in ("bad_name", "bad_prompt", "bad_delivery", "expires_before_next_run", "session_project_mismatch")
+                else "bad_cron_job",
+            ) from None
+        return {"success": True, "job": job.to_json()}
+
+    @router.patch("/cron/jobs/{job_id}")
+    async def update_cron_job(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Update an existing built-in cron job."""
+        from nekopower.host.cron import CronExpressionError
+
+        body = payload or {}
+        changes: dict[str, Any] = {}
+        for str_field in ("name", "schedule", "prompt", "delivery", "session_id"):
+            if str_field in body:
+                val = text_of(body, str_field)
+                if val is None and str_field != "session_id":
+                    raise _refuse(400, "bad_text", field=str_field)
+                changes[str_field] = val
+        if "project" in body:
+            changes["project"] = scope(body["project"])[0] if body["project"] is not None else None
+        for bool_field in ("recurring", "enabled", "catch_up"):
+            if bool_field in body:
+                if not isinstance(body[bool_field], bool):
+                    raise _refuse(400, "bad_flag", field=bool_field)
+                changes[bool_field] = body[bool_field]
+        for num_field in ("expires_at", "jitter_seconds"):
+            if num_field in body:
+                changes[num_field] = parse_finite_float(body[num_field], num_field)
+        if "no_expiry" in body:
+            if not isinstance(body["no_expiry"], bool):
+                raise _refuse(400, "bad_flag", field="no_expiry")
+            if "expires_at" not in body:
+                changes["no_expiry"] = body["no_expiry"]
+        if not changes:
+            raise _refuse(400, "nothing_to_change")
+        host = await get_host()
+        try:
+            job = await host.update_cron_job(job_id, **changes)
+        except CronExpressionError as exc:
+            raise _refuse(400, "bad_schedule", message=str(exc)) from None
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(
+                400,
+                code if code in ("bad_name", "bad_prompt", "bad_delivery", "session_project_mismatch") else "bad_cron_job",
+            ) from None
+        if job is None:
+            raise _refuse(404, "no_cron_job")
+        return {"success": True, "job": job.to_json()}
+
+    @router.delete("/cron/jobs/{job_id}")
+    async def delete_cron_job(job_id: str) -> dict[str, Any]:
+        """Delete a built-in cron job."""
+        host = await get_host()
+        if not await host.delete_cron_job(job_id):
+            raise _refuse(404, "no_cron_job")
+        return {"success": True}
+
+    @router.post("/cron/jobs/{job_id}/run")
+    async def run_cron_job_now(job_id: str) -> dict[str, Any]:
+        """Trigger a built-in cron job immediately."""
+        host = await get_host()
+        result = await host.run_cron_job_now(job_id)
+        if result is None:
+            raise _refuse(404, "no_cron_job")
+        return {"success": True, **result}
 
     return router

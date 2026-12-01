@@ -270,7 +270,10 @@ async def test_probe_git_version_floor(repo: Path, manager: WorktreeManager, mon
 async def test_probe_not_a_repository(tmp_path: Path, manager: WorktreeManager) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
-    found = await manager.probe(plain)
+    # Non-git directories qualify for copy-based working copies by default, and refuse when git-only.
+    copy_probe = await manager.probe(plain)
+    assert copy_probe.usable and copy_probe.kind == "copy" and copy_probe.repo_root is None
+    found = await manager.probe(plain, allow_non_git=False)
     assert found.reason == NOT_A_REPOSITORY and "in no git repository" in found.detail
     assert (await manager.probe(tmp_path / "missing")).reason == NOT_A_REPOSITORY
 
@@ -296,7 +299,8 @@ async def test_probe_a_bare_repository_of_its_own(tmp_path: Path, manager: Workt
     assert (await manager.probe(bare)).reason == BARE_REPOSITORY
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert (await manager.probe(plain)).reason == NOT_A_REPOSITORY
+    assert (await manager.probe(plain, allow_non_git=False)).reason == NOT_A_REPOSITORY
+    assert (await manager.probe(plain)).kind == "copy"
 
 
 async def test_probe_beyond_the_search_in_a_repository_is_not_bare(
@@ -307,7 +311,8 @@ async def test_probe_beyond_the_search_in_a_repository_is_not_bare(
     deep = repo / "a" / "b" / "c"
     deep.mkdir(parents=True)
     monkeypatch.setattr(host_settings, "REPO_ROOT_SEARCH_MAX_LEVELS", 1)  # git finds it, the search does not
-    assert (await manager.probe(deep)).reason == NOT_A_REPOSITORY
+    assert (await manager.probe(deep, allow_non_git=False)).reason == NOT_A_REPOSITORY
+    assert (await manager.probe(deep)).reason != BARE_REPOSITORY
 
 
 async def test_probe_git_failed(tmp_path: Path, manager: WorktreeManager) -> None:
@@ -408,9 +413,13 @@ async def test_probe_sparse_checkout(repo: Path, manager: WorktreeManager) -> No
 async def test_unusable_directory_is_refused(tmp_path: Path, manager: WorktreeManager, base: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
+    git_only = WorktreeManager(allow_non_git=False)
     with pytest.raises(WorktreeUnavailable) as raised:
-        await manager.create(plain, base / "w1")
+        await git_only.create(plain, base / "w1")
     assert raised.value.reason == NOT_A_REPOSITORY
+    with pytest.raises(WorktreeUnavailable) as raised_ref:
+        await manager.create(plain, base / "w2", FromRef("main"))
+    assert raised_ref.value.reason == NOT_A_REPOSITORY
     with pytest.raises(WorktreeUnavailable):
         await manager.snapshot(plain)
 
@@ -1877,14 +1886,14 @@ async def test_a_directory_not_removed_entirely_keeps_what_finds_it_again(
     repo: Path, manager: WorktreeManager, base: Path, monkeypatch: Any
 ) -> None:
     tree = await manager.create(repo, base / "w1")
-    original_remove = worktrees._remove_tree
+    original_remove = worktrees._remove_worktree_dir
     shutil.rmtree(_fs(repo / ".git" / "worktrees" / "w1"))  # its registration gone (removed by hand)
-    monkeypatch.setattr(worktrees, "_remove_tree", lambda path: None)  # a file still held
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", lambda path, **kwargs: True)  # a file still held
     with pytest.raises(WorktreeError):
         await manager.remove(tree)
     assert exists(tree.path / "a.txt")
     assert git(repo, "rev-parse", f"{REF_PREFIX}w1/start").strip() == tree.start
-    monkeypatch.setattr(worktrees, "_remove_tree", original_remove)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", original_remove)
     await manager.remove(tree)  # found again by its .git file
     assert not exists(tree.path)
     assert git(repo, "for-each-ref", REF_PREFIX) == ""
@@ -1894,7 +1903,7 @@ async def test_registration_is_kept_while_the_directory_stays(
     repo: Path, manager: WorktreeManager, base: Path, monkeypatch: Any
 ) -> None:
     tree = await manager.create(repo, base / "w1")
-    monkeypatch.setattr(worktrees, "_remove_tree", lambda path: None)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", lambda path, **kwargs: True)
     with pytest.raises(WorktreeError):
         await manager.remove(tree)
     assert "w1" in registered(repo)
@@ -2619,13 +2628,13 @@ async def test_cleaning_up_after_a_failed_make_is_not_cut_short(
     import time
 
     original = manager._git
-    real = worktrees._remove_tree
+    real = worktrees._remove_worktree_dir
     removing = threading.Event()
 
-    def slow_to_clean(path: Path) -> None:
+    def slow_to_clean(path: Path, **kwargs: Any) -> bool:
         removing.set()
         time.sleep(0.5)  # cancelled again meanwhile
-        real(path)
+        return real(path, **kwargs)
 
     async def cancelled(cwd: Path, *args: str, **kwargs: Any) -> Any:
         done = await original(cwd, *args, **kwargs)
@@ -2634,7 +2643,7 @@ async def test_cleaning_up_after_a_failed_make_is_not_cut_short(
         return done
 
     monkeypatch.setattr(manager, "_git", cancelled)
-    monkeypatch.setattr(worktrees, "_remove_tree", slow_to_clean)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", slow_to_clean)
     making = asyncio.ensure_future(manager.create(repo, base / "w1"))
     assert await asyncio.to_thread(removing.wait, 30)
     making.cancel()
@@ -2690,16 +2699,16 @@ async def test_has_changes_after_a_removal_queued_first(
 
     tree = await manager.create(repo, base / "w1")
     write(tree.path / "work.txt", "x\n")
-    real = worktrees._remove_tree
+    real = worktrees._remove_worktree_dir
     holding = threading.Event()
     go_on = threading.Event()
 
-    def held_while_removing(path: Path) -> None:  # called under the lock
+    def held_while_removing(path: Path, **kwargs: Any) -> bool:  # called under the lock
         holding.set()
         go_on.wait(30)
-        real(path)
+        return real(path, **kwargs)
 
-    monkeypatch.setattr(worktrees, "_remove_tree", held_while_removing)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", held_while_removing)
     removing = asyncio.ensure_future(manager.remove(tree))
     assert await asyncio.to_thread(holding.wait, 30)
     asking = asyncio.ensure_future(manager.has_changes(tree))
@@ -3141,19 +3150,20 @@ async def test_removing_finishes_before_the_lock_is_let_go(
 
     tree = await manager.create(repo, base / "w1")
     write(tree.path / "a.txt", "worktree\n")
-    real = worktrees._remove_tree
+    real = worktrees._remove_worktree_dir
     removing = threading.Event()
     finished = []
 
-    def slow(path: Path) -> None:
+    def slow(path: Path, **kwargs: Any) -> bool:
         if _same(path, tree.path):
             removing.set()
             time.sleep(0.5)
-        real(path)
+        result = real(path, **kwargs)
         if _same(path, tree.path):
             finished.append(True)
+        return result
 
-    monkeypatch.setattr(worktrees, "_remove_tree", slow)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", slow)
     removal = asyncio.ensure_future(manager.remove(tree))
     assert await asyncio.to_thread(removing.wait, 30)
     removal.cancel()
@@ -3308,13 +3318,15 @@ async def test_a_removal_stopped_half_way_keeps_what_finds_it_again(
 ) -> None:
     tree = await manager.create(repo, base / "w1")
     write(tree.path / "locked.txt", "held by an editor\n")
-    real = worktrees._remove_tree
+    real = worktrees._remove_worktree_dir
+    real_tree = worktrees._remove_tree
 
-    def held(path: Path) -> None:  # .git first (it sorts first), then all but the held file
+    def held(path: Path, **kwargs: Any) -> bool:  # .git first (it sorts first), then all but the held file
         for entry in sorted(os.listdir(path)):
             if entry != "locked.txt":
                 target = path / entry
-                real(target) if target.is_dir() else os.remove(target)
+                real_tree(target) if target.is_dir() else os.remove(target)
+        return True
 
     original = manager._git
 
@@ -3329,13 +3341,13 @@ async def test_a_removal_stopped_half_way_keeps_what_finds_it_again(
         return await original(cwd, *args, **kwargs)
 
     monkeypatch.setattr(manager, "_git", as_git_does)
-    monkeypatch.setattr(worktrees, "_remove_tree", held)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", held)
     with pytest.raises(WorktreeError, match="its registration and refs are kept"):
         await manager.remove(tree)
     monkeypatch.setattr(manager, "_git", original)
     assert "w1" in registered(repo)  # as it says
     assert git(repo, "for-each-ref", f"{REF_PREFIX}w1/").strip()
-    monkeypatch.setattr(worktrees, "_remove_tree", real)
+    monkeypatch.setattr(worktrees, "_remove_worktree_dir", real)
     if worktrees._directory_identity(tree.path) is None:  # nothing tells it: by hand, as it would say
         shutil.rmtree(tree.path)
     await manager.remove(tree)

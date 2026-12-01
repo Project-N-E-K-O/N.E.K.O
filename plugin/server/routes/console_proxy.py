@@ -81,8 +81,16 @@ def _remote() -> bool:
 # seconds (``nekopower.host.drafts``).
 _SLOW = {
     "space/pick-directory": httpx.Timeout(135.0, connect=3.0),
+    "space/tidy": httpx.Timeout(120.0, connect=3.0),
     "familiars/draft": httpx.Timeout(60.0, connect=3.0),
+    "storage/work-dirs/clean": httpx.Timeout(120.0, connect=3.0),
+    "storage/worktrees/clean": httpx.Timeout(120.0, connect=3.0),
+    "storage/transcripts/clean": httpx.Timeout(120.0, connect=3.0),
 }
+_SLOW_SUFFIXES: tuple[tuple[str, httpx.Timeout], ...] = (
+    ("/ask_ephemeral", httpx.Timeout(70.0, connect=3.0)),
+    ("/land", httpx.Timeout(90.0, connect=3.0)),
+)
 
 
 def _console_url(path: str) -> str:
@@ -111,6 +119,11 @@ async def _forward(request: Request, path: str) -> JSONResponse:
     options: dict[str, Any] = {"params": list(request.query_params.multi_items()), "headers": {TOKEN_HEADER: csrf_token()}}
     if path in _SLOW:
         options["timeout"] = _SLOW[path]
+    else:
+        for suffix, timeout in _SLOW_SUFFIXES:
+            if path.endswith(suffix):
+                options["timeout"] = timeout
+                break
     if request.method != "GET":
         body = await request.body()
         if body:
@@ -136,7 +149,7 @@ def _main_base() -> str:
 
 # The keys of the switches a console page may set besides the one for all of
 # it. The plugins' switch is not among them: it follows the one for all.
-_SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled"})
+_SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled"})
 # Not a capability: whether the main page shows the task HUD (``app.agent_task_hud``).
 _TASK_HUD_KEY = "task_hud_visible"
 

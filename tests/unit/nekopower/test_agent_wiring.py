@@ -81,6 +81,7 @@ class Wiring:
         monkeypatch.setattr(nekopower_mount, "_updates_worker", None)
         nekopower_mount.hud.clear()
         nekopower_mount._asked.clear()
+        nekopower_mount._familiar_unread.clear()
         api_runtime._turn_checks_seen.clear()
         mount.reset_for_tests()
         mount.configure(
@@ -204,14 +205,14 @@ async def test_dispatch_with_the_master_switch_off_builds_nothing(wiring, monkey
         ({"user_plugin_enabled": True}, True),
         ({"computer_use_enabled": True}, True),
         ({"browser_use_enabled": True}, True),
-        ({}, False),
-        ({"user_plugin_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False}, False),
-        (None, False),
+        ({}, True),
+        ({"user_plugin_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False}, True),
+        (None, True),
     ],
 )
-def test_nekopower_is_on_with_the_master_switch_and_one_capability_switch(wiring, monkeypatch, flags, on):
-    # The same reading as the main server's: a session it gave no task tool
-    # to must not have anything dispatched in her name on this side.
+def test_nekopower_is_on_with_the_master_switch_alone(wiring, monkeypatch, flags, on):
+    # The same reading as the main server's: the task agent starts with the master switch
+    # alone, whatever capability switch is on.
     monkeypatch.setattr(wiring.shared.Modules, "agent_flags", flags)
 
     assert wiring.mount_module.nekopower_on() is on
@@ -219,8 +220,11 @@ def test_nekopower_is_on_with_the_master_switch_and_one_capability_switch(wiring
     assert wiring.mount_module.nekopower_on() is False
 
 
-async def test_the_master_switch_alone_dispatches_checks_and_tells_nothing(wiring, monkeypatch):
-    monkeypatch.setattr(wiring.shared.Modules, "agent_flags", {})
+async def test_with_the_master_switch_off_dispatches_checks_and_tells_nothing(wiring, monkeypatch):
+    monkeypatch.setattr(wiring.shared.Modules, "analyzer_enabled", False)
+    monkeypatch.setattr(
+        wiring.shared.Modules, "agent_flags", {"user_plugin_enabled": True, "computer_use_enabled": True}
+    )
 
     dispatched = await wiring.runtime.nekopower_dispatch({"text": "查天气", "lanlan_name": "Lan", "language": "zh-CN"})
     queried = await wiring.runtime.nekopower_query({"text": "在办什么", "lanlan_name": "Lan", "language": "en"})
@@ -233,6 +237,513 @@ async def test_the_master_switch_alone_dispatches_checks_and_tells_nothing(wirin
     assert brief == {"success": True, "lines": []}
     assert wiring.host_mount.peek_host() is None
     assert wiring.llm.calls == []
+
+
+async def test_with_the_master_switch_alone_dispatches_checks_and_tells_reach_the_host(wiring, monkeypatch):
+    # No plugin, no browser and no keyboard and mouse: the task agent side, the analyzer and the
+    # host's support are there all the same, and a task agent may ask for what it finds off.
+    monkeypatch.setattr(
+        wiring.shared.Modules,
+        "agent_flags",
+        {"user_plugin_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False},
+    )
+
+    dispatched = await wiring.runtime.nekopower_dispatch({"text": "查天气", "lanlan_name": "Lan", "language": "zh-CN"})
+    queried = await wiring.runtime.nekopower_query({"text": "在办什么", "lanlan_name": "Lan", "language": "en"})
+    brief = await wiring.runtime.nekopower_brief(lanlan_name="Lan")
+    await wiring.runtime._handle_turn_check_request(_turn("alone"))
+    await wait_until(lambda: wiring.of("turn_check_ack"), what="the acknowledgement")
+
+    assert dispatched.get("reason") != "disabled"
+    assert queried["text"] != "Cannot be done: NekoPower is switched off"
+    assert brief["success"] is True
+    assert wiring.host_mount.peek_host() is not None
+
+
+class _EnablerWorld:
+    """What the agent process's enabler reaches, replaced: the toggle route, the checks, the host."""
+
+    def __init__(self, wiring: Any, monkeypatch: Any) -> None:
+        from app.agent_server import capabilities, nekopower_builtins
+
+        self.wiring = wiring
+        self.requests: list[dict[str, Any]] = []
+        self.refreshed: list[int] = []
+        self.ready: dict[str, tuple[bool, str]] = {"browser": (True, ""), "keyboard_mouse": (True, "")}
+        # What the toggle route starts for the plugins (a coroutine function to make the task), if anything,
+        # and what runs while it awaits after the task is made.
+        self.start_plugins: Any = None
+        self.after_start: Any = None
+        # What each request handed the route to call as it writes the switch (``_on_written``).
+        self.on_written: list[Any] = []
+        flags = {"user_plugin_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False}
+        monkeypatch.setattr(wiring.shared.Modules, "agent_flags", flags)
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", None)
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_switch_offs", 0)
+
+        async def set_agent_flags(payload: dict[str, Any]) -> dict[str, Any]:
+            hand_over = payload.get("_on_plugin_task")
+            self.requests.append(
+                {key: value for key, value in payload.items() if key not in ("_on_plugin_task", "_on_written")}
+            )
+            self.on_written.append(payload.get("_on_written"))
+            for key in ("browser_use_enabled", "computer_use_enabled", "user_plugin_enabled"):
+                if key in payload:
+                    flags[key] = bool(payload[key])
+            if callable(hand_over) and payload.get("user_plugin_enabled") is True:
+                # The task the real call starts is handed over before the call awaits anything else.
+                starter = self.start_plugins() if self.start_plugins is not None else None
+                if starter is not None:
+                    monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", starter)
+                    hand_over(starter)
+                    if self.after_start is not None:
+                        await self.after_start()
+            return {"success": True}
+
+        monkeypatch.setattr(wiring.routes, "set_agent_flags", set_agent_flags)
+        monkeypatch.setattr(capabilities, "_browser_availability", lambda: self.ready["browser"])
+        monkeypatch.setattr(
+            capabilities,
+            "_keyboard_mouse_availability",
+            lambda: {"ready": self.ready["keyboard_mouse"][0], "reasons": [self.ready["keyboard_mouse"][1]]},
+        )
+        monkeypatch.setattr(nekopower_builtins, "_state", lambda name: self.ready[name])
+        monkeypatch.setattr(wiring.mount_module, "_screen_capture_needs_the_user", lambda: False)
+        monkeypatch.setattr(wiring.host_mount, "notify_plugins_changed", lambda *a, **k: self.refreshed.append(1))
+        self.enabler = wiring.mount_module._HostCapabilityEnabler()
+
+
+async def test_the_enabler_only_works_while_the_master_switch_is_on(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    monkeypatch.setattr(wiring.shared.Modules, "analyzer_enabled", False)
+
+    assert await world.enabler.can_enable("plugins") == (False, "NekoPower is switched off")
+    assert await world.enabler.enable("browser") == (False, "NekoPower is switched off")
+    assert world.requests == []
+
+
+async def test_the_enabler_looks_before_the_user_is_asked(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    world.ready["browser"] = (False, "no usable browser")
+    world.ready["keyboard_mouse"] = (False, "no input")
+
+    assert await world.enabler.can_enable("browser") == (False, "no usable browser")
+    assert await world.enabler.can_enable("keyboard_mouse") == (False, "no input")
+    assert await world.enabler.can_enable("plugins") == (True, "")
+    assert (await world.enabler.can_enable("files"))[0] is False
+    world.ready["browser"] = (True, "")
+    world.ready["keyboard_mouse"] = (True, "")
+    assert await world.enabler.can_enable("browser") == (True, "")
+    assert await world.enabler.can_enable("keyboard_mouse") == (True, "")
+    monkeypatch.setattr(wiring.mount_module, "_screen_capture_needs_the_user", lambda: True)
+    assert (await world.enabler.can_enable("keyboard_mouse"))[0] is False
+    assert world.requests == []
+
+
+@pytest.mark.parametrize(
+    "capability, flag", [("browser", "browser_use_enabled"), ("keyboard_mouse", "computer_use_enabled")]
+)
+async def test_the_enabler_turns_the_switch_on_for_this_run_only(wiring, monkeypatch, capability, flag):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    assert await world.enabler.enable(capability, lanlan_name="Lan") == (True, "")
+
+    assert world.requests == [{flag: True, "lanlan_name": "Lan", "_persist_intent": False}]
+    world.ready[capability] = (False, "gone")
+    assert await world.enabler.enable(capability, lanlan_name="Lan") == (False, "gone")
+
+
+async def test_the_enabler_hands_what_the_answer_stands_on_to_the_route_that_writes_the_switch(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    def stands() -> bool:
+        return True
+
+    assert await world.enabler.enable("browser", lanlan_name="Lan", still_valid=stands) == (True, "")
+    assert await world.enabler.enable("keyboard_mouse", lanlan_name="Lan", still_valid=stands) == (True, "")
+
+    assert world.requests == [
+        {"browser_use_enabled": True, "lanlan_name": "Lan", "_persist_intent": False, "_still_valid": stands},
+        {"computer_use_enabled": True, "lanlan_name": "Lan", "_persist_intent": False, "_still_valid": stands},
+    ]
+
+
+async def test_the_enabler_hands_it_to_the_plugins_route_and_starts_nothing_for_an_answer_that_fell(
+    wiring, monkeypatch
+):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def starting() -> tuple[bool, str]:
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(starting())
+
+    assert await world.enabler.enable("plugins", lanlan_name="Lan", still_valid=lambda: False) == (
+        False,
+        "switched off",
+    )
+    assert world.requests == [] and world.refreshed == []
+
+    def stands() -> bool:
+        return True
+
+    assert await world.enabler.enable("plugins", lanlan_name="Lan", still_valid=stands) == (True, "")
+    assert world.requests == [
+        {"user_plugin_enabled": True, "lanlan_name": "Lan", "_persist_intent": False, "_still_valid": stands}
+    ]
+
+
+async def test_a_chain_of_starts_each_ended_by_a_newer_one_is_followed_to_the_last(wiring, monkeypatch):
+    # Each start but the last is let go of once it is followed past: the tasks seen are kept, not their
+    # ``id`` (an address a task let go of may be given to a new one).
+    world = _EnablerWorld(wiring, monkeypatch)
+    superseded = wiring.routes.PLUGIN_ENABLE_SUPERSEDED
+
+    async def ended_by_a_newer_one() -> tuple[bool, str]:
+        await asyncio.sleep(0.01)
+        return False, superseded
+
+    async def second() -> tuple[bool, str]:
+        await asyncio.sleep(0.01)
+        # Ended by a still newer start, which takes the global's place as this one ends.
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(last()))
+        return False, superseded
+
+    async def last() -> tuple[bool, str]:
+        await asyncio.sleep(0.03)
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(ended_by_a_newer_one())
+
+    async def newer_starts_take_over() -> None:
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(second()))
+
+    world.after_start = newer_starts_take_over
+
+    assert await world.enabler.enable("plugins") == (True, "")
+    assert world.refreshed == [1]
+
+
+async def test_a_start_that_came_up_is_followed_to_the_newer_one_that_took_over_as_it_finished(wiring, monkeypatch):
+    # The start comes up, and while it tells the pages (an await of its own) the user switches the plugins
+    # off and on: the newer start is the one that decides, within the same time.
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+
+    async def newer() -> tuple[bool, str]:
+        await asyncio.sleep(0.02)
+        flags["user_plugin_enabled"] = False
+        return False, "no plugins are installed or enabled"
+
+    async def came_up() -> tuple[bool, str]:
+        await asyncio.sleep(0.01)
+        # Off (counted as the real ``_put_switch_off`` counts it) and on again.
+        wiring.shared.Modules.user_plugin_switch_offs += 1
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(newer()))
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(came_up())
+
+    assert await world.enabler.enable("plugins") == (False, "no plugins are installed or enabled")
+    assert world.refreshed == []
+
+
+async def test_a_start_that_came_up_is_not_followed_to_a_newer_one_made_with_the_switch_on_all_along(
+    wiring, monkeypatch
+):
+    # The user's switch sent on again while it was on (no off in between): the start that came up stands,
+    # not the newer one, which would only have the rest of the time to come up in.
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+    never = asyncio.Event()
+    newer_tasks: list[Any] = []
+
+    async def newer() -> tuple[bool, str]:
+        await never.wait()
+        return True, ""
+
+    async def came_up() -> tuple[bool, str]:
+        await asyncio.sleep(0.01)
+        flags["user_plugin_enabled"] = True
+        newer_tasks.append(asyncio.ensure_future(newer()))
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", newer_tasks[-1])
+        return True, ""
+
+    async def switch_written() -> None:
+        flags["user_plugin_enabled"] = True
+
+    world.start_plugins = lambda: asyncio.ensure_future(came_up())
+    world.after_start = switch_written
+    try:
+        assert await world.enabler.enable("plugins") == (True, "")
+    finally:
+        for task in newer_tasks:
+            task.cancel()
+        await asyncio.gather(*newer_tasks, return_exceptions=True)
+
+    assert world.refreshed == [1] and newer_tasks
+
+
+async def test_plugins_switched_off_after_they_came_up_are_told_as_switched_off_meanwhile(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+
+    async def came_up_then_off() -> tuple[bool, str]:
+        flags["user_plugin_enabled"] = False
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(came_up_then_off())
+
+    assert await world.enabler.enable("plugins") == (False, "the plugins were switched off meanwhile")
+    assert world.refreshed == []
+
+
+async def test_the_enabler_hands_on_written_to_the_route_with_what_the_answer_stands_on(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def starting() -> tuple[bool, str]:
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(starting())
+
+    def written() -> None:
+        pass
+
+    assert await world.enabler.enable("browser", still_valid=lambda: True, on_written=written) == (True, "")
+    assert await world.enabler.enable("plugins", still_valid=lambda: True, on_written=written) == (True, "")
+    # Without what the answer stands on nothing is conditional, and nothing is handed on.
+    assert await world.enabler.enable("keyboard_mouse", on_written=written) == (True, "")
+
+    assert world.on_written == [written, written, None]
+
+
+async def test_the_enabler_turns_the_plugins_on_and_tells_the_host_once_they_are_up(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def starting() -> tuple[bool, str]:
+        await asyncio.sleep(0.05)
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(starting())
+
+    assert await world.enabler.enable("plugins", lanlan_name="Lan") == (True, "")
+
+    assert world.refreshed == [1]
+    assert world.requests == [{"user_plugin_enabled": True, "lanlan_name": "Lan", "_persist_intent": False}]
+
+
+@pytest.mark.parametrize(
+    "outcome, flag_stays_on, reason",
+    [
+        ((False, "no plugins are installed or enabled"), False, "no plugins are installed or enabled"),
+        # The registry did not answer: the switch stays on for recovery, and the task agent is still told no.
+        ((False, "the plugin server did not respond in time"), True, "the plugin server did not respond in time"),
+    ],
+)
+async def test_the_enabler_does_not_say_the_plugins_are_on_when_they_did_not_come_up(
+    wiring, monkeypatch, outcome, flag_stays_on, reason
+):
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+
+    async def starting() -> tuple[bool, str]:
+        flags["user_plugin_enabled"] = flag_stays_on
+        return outcome
+
+    world.start_plugins = lambda: asyncio.ensure_future(starting())
+
+    assert await world.enabler.enable("plugins") == (False, reason)
+
+    assert world.refreshed == []
+    assert flags["user_plugin_enabled"] is flag_stays_on
+
+
+async def test_the_enabler_tells_a_task_agent_the_plugins_are_still_starting_when_they_take_too_long(
+    wiring, monkeypatch
+):
+    world = _EnablerWorld(wiring, monkeypatch)
+    monkeypatch.setattr(wiring.mount_module, "_PLUGIN_ENABLE_WAIT_SECONDS", 0.05)
+    never = asyncio.Event()
+    made: list[Any] = []
+
+    async def starting() -> tuple[bool, str]:
+        await never.wait()
+        return True, ""
+
+    def start() -> Any:
+        made.append(asyncio.ensure_future(starting()))
+        return made[-1]
+
+    world.start_plugins = start
+    try:
+        done, why = await world.enabler.enable("plugins")
+    finally:
+        for task in made:
+            task.cancel()
+        await asyncio.gather(*made, return_exceptions=True)
+
+    assert done is False and "still starting" in why and world.refreshed == []
+
+
+async def test_a_start_ended_by_a_newer_one_is_followed_to_the_newer_one(wiring, monkeypatch):
+    # Two requests to turn the plugins on, one after the other (or the user at the panel meanwhile): the
+    # first start ends with "state changed", the second comes up. The first to ask is told they are up.
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def first() -> tuple[bool, str]:
+        await asyncio.sleep(0.02)
+        return False, wiring.routes.PLUGIN_ENABLE_SUPERSEDED
+
+    async def second() -> tuple[bool, str]:
+        await asyncio.sleep(0.05)
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(first())
+
+    async def newer_start_takes_over() -> None:
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(second()))
+
+    world.after_start = newer_start_takes_over
+
+    assert await world.enabler.enable("plugins") == (True, "")
+
+    assert world.refreshed == [1]
+
+
+async def test_the_enabler_waits_for_the_start_its_own_call_made(wiring, monkeypatch):
+    # The toggle route awaits once more after it made the task (it tells the pages); the global may be
+    # another task, or none, by the time it returns. What is waited for is the task the call handed over.
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def mine() -> tuple[bool, str]:
+        await asyncio.sleep(0.02)
+        return False, "no plugins are installed or enabled"
+
+    world.start_plugins = lambda: asyncio.ensure_future(mine())
+
+    async def global_cleared() -> None:
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", None)
+
+    world.after_start = global_cleared
+
+    assert await world.enabler.enable("plugins") == (False, "no plugins are installed or enabled")
+
+    assert world.refreshed == []
+
+
+async def test_a_start_ended_by_a_newer_one_is_not_followed_once_the_switch_is_off(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+
+    async def first() -> tuple[bool, str]:
+        flags["user_plugin_enabled"] = False
+        return False, wiring.routes.PLUGIN_ENABLE_SUPERSEDED
+
+    world.start_plugins = lambda: asyncio.ensure_future(first())
+
+    done, why = await world.enabler.enable("plugins")
+
+    assert (done, why) == (False, wiring.routes.PLUGIN_ENABLE_SUPERSEDED) and world.refreshed == []
+
+
+async def test_a_request_while_the_plugins_are_starting_shares_that_start(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    wiring.shared.Modules.agent_flags["user_plugin_enabled"] = True
+
+    async def starting() -> tuple[bool, str]:
+        await asyncio.sleep(0.05)
+        return True, ""
+
+    task = asyncio.ensure_future(starting())
+    monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", task)
+
+    assert await world.enabler.enable("plugins") == (True, "")
+
+    # Not started over: another toggle would have ended the start that is under way.
+    assert world.requests == [] and task.done() and world.refreshed == [1]
+
+
+async def test_plugins_that_are_up_already_are_not_started_again(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    wiring.shared.Modules.agent_flags["user_plugin_enabled"] = True
+    done_task = asyncio.ensure_future(asyncio.sleep(0, result=(True, "")))
+    await done_task
+    monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", done_task)
+
+    assert await world.enabler.enable("plugins") == (True, "")
+
+    assert world.requests == [] and world.refreshed == [1]
+
+
+async def test_the_switch_put_off_while_the_plugins_start_is_told_as_failed(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+    flags["user_plugin_enabled"] = True
+
+    async def starting() -> tuple[bool, str]:
+        await asyncio.sleep(0.05)
+        return True, ""
+
+    monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(starting()))
+    asyncio.get_running_loop().call_later(0.01, lambda: flags.__setitem__("user_plugin_enabled", False))
+
+    done, _why = await world.enabler.enable("plugins")
+
+    assert done is False and world.refreshed == []
+
+
+async def test_a_start_that_was_cancelled_is_not_taken_for_plugins_that_are_up(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def cancelled() -> tuple[bool, str]:
+        raise asyncio.CancelledError
+
+    def start() -> Any:
+        task = asyncio.ensure_future(cancelled())
+        return task
+
+    world.start_plugins = start
+
+    done, why = await world.enabler.enable("plugins")
+
+    assert done is False and "cancelled" in why and world.refreshed == []
+
+
+async def test_a_start_that_was_cancelled_is_followed_to_the_newer_one(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def cancelled() -> tuple[bool, str]:
+        raise asyncio.CancelledError
+
+    async def newer() -> tuple[bool, str]:
+        await asyncio.sleep(0.02)
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(cancelled())
+
+    async def newer_start_takes_over() -> None:
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(newer()))
+        await asyncio.sleep(0.01)
+
+    world.after_start = newer_start_takes_over
+
+    assert await world.enabler.enable("plugins") == (True, "")
+    assert world.refreshed == [1]
+
+
+async def test_the_enabler_does_not_offer_the_keyboard_and_mouse_where_the_screen_must_be_shared_first(
+    wiring, monkeypatch
+):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    assert [world.enabler.may_request(name) for name in ("browser", "keyboard_mouse", "plugins", "files")] == [
+        True,
+        True,
+        True,
+        False,
+    ]
+    monkeypatch.setattr(wiring.mount_module, "_screen_capture_needs_the_user", lambda: True)
+    assert [world.enabler.may_request(name) for name in ("browser", "keyboard_mouse", "plugins")] == [True, False, True]
 
 
 async def test_stopping_everything_drops_a_dispatch_still_in_its_first_round(wiring, server, monkeypatch):
@@ -1463,12 +1974,21 @@ def builtins(monkeypatch: Any) -> Any:
     monkeypatch.setattr(
         _shared.Modules,
         "agent_flags",
-        {"computer_use_enabled": True, "browser_use_enabled": True, "user_plugin_enabled": True},
+        {
+            "computer_use_enabled": True,
+            "browser_use_enabled": True,
+            "headless_browser_enabled": True,
+            "user_plugin_enabled": True,
+        },
     )
     monkeypatch.setattr(
         _shared.Modules,
         "capability_cache",
-        {"computer_use": {"ready": True, "reason": ""}, "browser_use": {"ready": True, "reason": ""}},
+        {
+            "computer_use": {"ready": True, "reason": ""},
+            "browser_use": {"ready": True, "reason": ""},
+            "headless_browser": {"ready": True, "reason": ""},
+        },
     )
     monkeypatch.setattr(_shared.Modules, "agent_bridge", bridge)
     monkeypatch.setattr(_shared.Modules, "_background_tasks", set())
@@ -1476,6 +1996,7 @@ def builtins(monkeypatch: Any) -> Any:
     # Neither a desktop nor a browser exists in a test run.
     monkeypatch.setattr(nekopower_builtins.provider, "_desktop", None)
     monkeypatch.setattr(nekopower_builtins.provider, "_browser", None)
+    monkeypatch.setattr(nekopower_builtins.provider, "_headless_browser", None)
     # A use is counted in the usage statistics; a test run must not add to them.
     counted: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr("utils.instrument.counter", lambda name, value=1, **dims: counted.append((name, dims)))
@@ -1497,7 +2018,7 @@ def builtins(monkeypatch: Any) -> Any:
     nekopower_mount.hud.clear()
 
 
-KEYBOARD, BROWSER = "keyboard_mouse", "browser"
+KEYBOARD, BROWSER, HEADLESS_BROWSER = "keyboard_mouse", "browser", "headless_browser"
 
 
 def test_a_group_is_available_while_both_switches_are_on_and_its_check_passed(builtins):
@@ -1571,22 +2092,31 @@ def test_something_that_is_not_a_group_is_not_available(builtins):
     assert builtins.module._state("") == (False, "unknown")
 
 
-def test_the_provider_lists_the_computer_tool_and_the_fifteen_browser_tools(builtins):
-    from config.prompts.prompts_nekopower_builtin import BROWSER_TOOL_NAMES
+def test_the_provider_lists_the_computer_tool_and_the_seventeen_browser_tools(builtins):
+    from config.prompts.prompts_nekopower_builtin import BROWSER_TOOL_NAMES, HEADLESS_BROWSER_TOOL_NAMES
     from nekopower.builtin.provider import BuiltinToolProvider
 
     assert isinstance(builtins.provider, BuiltinToolProvider)
 
     listed = builtins.provider.available()
 
-    assert len(BROWSER_TOOL_NAMES) == 15 and all(name.startswith("browser_") for name in BROWSER_TOOL_NAMES)
-    assert [(item.id, item.group) for item in listed] == [("builtin:keyboard_mouse:computer", KEYBOARD)] + [
-        (f"builtin:browser:{name}", BROWSER) for name in BROWSER_TOOL_NAMES
-    ]
-    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES]
+    assert len(BROWSER_TOOL_NAMES) == 17 and all(name.startswith("browser_") for name in BROWSER_TOOL_NAMES)
+    assert len(HEADLESS_BROWSER_TOOL_NAMES) == 17 and all(
+        name.startswith("headless_") for name in HEADLESS_BROWSER_TOOL_NAMES
+    )
+    assert [(item.id, item.group) for item in listed] == (
+        [("builtin:keyboard_mouse:computer", KEYBOARD)]
+        + [(f"builtin:browser:{name}", BROWSER) for name in BROWSER_TOOL_NAMES]
+        + [(f"builtin:headless_browser:{name}", HEADLESS_BROWSER) for name in HEADLESS_BROWSER_TOOL_NAMES]
+    )
+    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES, *HEADLESS_BROWSER_TOOL_NAMES]
     assert all(item.available and item.unavailable_reason == "" for item in listed)
     # The ones that work from a picture, for a model that can see it.
-    assert [item.tool_name for item in listed if item.needs_images] == ["computer", "browser_take_screenshot"]
+    assert [item.tool_name for item in listed if item.needs_images] == [
+        "computer",
+        "browser_take_screenshot",
+        "headless_take_screenshot",
+    ]
 
 
 def test_the_listed_tools_carry_the_state_of_their_group_as_it_is_right_now(builtins, monkeypatch):
@@ -1604,11 +2134,26 @@ def test_the_listed_tools_carry_the_state_of_their_group_as_it_is_right_now(buil
     assert by_group == {
         KEYBOARD: {(False, "switched off")},
         BROWSER: {(False, "not ready (AGENT_BROWSER_NOT_FOUND)")},
+        HEADLESS_BROWSER: {(False, "switched off")},
     }
 
     # Nothing is remembered: the next listing reads the switches again.
-    monkeypatch.setattr(builtins.modules, "agent_flags", {"computer_use_enabled": True, "browser_use_enabled": True})
+    monkeypatch.setattr(
+        builtins.modules,
+        "agent_flags",
+        {"computer_use_enabled": True, "browser_use_enabled": True, "headless_browser_enabled": True},
+    )
+    monkeypatch.setattr(
+        builtins.modules,
+        "capability_cache",
+        {
+            "computer_use": {"ready": True},
+            "browser_use": {"ready": False, "reason": "AGENT_BROWSER_NOT_FOUND"},
+            "headless_browser": {"ready": True},
+        },
+    )
     assert {item.available for item in builtins.provider.available() if item.group == KEYBOARD} == {True}
+    assert {item.available for item in builtins.provider.available() if item.group == HEADLESS_BROWSER} == {True}
 
 
 async def test_a_call_of_a_group_that_is_switched_off_is_refused_without_touching_anything(builtins, monkeypatch):
@@ -1800,7 +2345,7 @@ async def test_the_host_is_given_the_tools_and_tells_this_process_who_uses_them(
     assert [item.tool_name for item in host.registry.builtins()] == [
         item.tool_name for item in builtins.provider.available()
     ]
-    assert len(host.registry.builtins()) == 16
+    assert len(host.registry.builtins()) == 35
 
     # A commission that occupies a group is known here, and the banner is told.
     assert await host.leases.acquire(BROWSER, commission.id, title="订票") is None
@@ -2180,6 +2725,65 @@ async def test_a_stop_without_a_commission_named_answers_as_it_always_did(wiring
     assert answer == {"success": True, "stopped": [booking]}
 
 
+async def test_multiple_commissions_using_the_browser_are_reported_and_stopped_independently(
+    wiring, builtins, monkeypatch
+):
+    host = wiring.host_mount.get_host()
+    first, second = await _working(host, "订机票"), await _working(host, "查酒店")
+    builtins.module.on_builtin_activity(BROWSER, "started", first)
+    builtins.module.on_builtin_activity(BROWSER, "started", second)
+
+    activity = await wiring.runtime.builtin_activity()
+    assert [item["commission_id"] for item in activity["activity"]] == [first, second]
+
+    # Stopping one named commission leaves the other running in the browser.
+    aborted = _spy_on_abort(host, monkeypatch)
+    one = await wiring.runtime.stop_builtin({"group": BROWSER, "commission_id": first})
+    assert one == {
+        "success": True,
+        "stopped": [first],
+        "not_stopped": [{"group": BROWSER, "commission_id": second}],
+    }
+    assert aborted == [(first, "Stopped with Esc")]
+    assert (await host.ledger.get(first)).status == "cancelled"
+    assert (await host.ledger.get(second)).status == "working"
+
+    # Stopping the browser group without a commission_id stops all remaining browser occupants.
+    builtins.module.on_builtin_activity(BROWSER, "ended", first)
+    third = await _working(host, "查天气")
+    builtins.module.on_builtin_activity(BROWSER, "started", third)
+    both = await wiring.runtime.stop_builtin({"group": BROWSER})
+    assert both == {"success": True, "stopped": [second, third]}
+    assert (await host.ledger.get(second)).status == "cancelled"
+    assert (await host.ledger.get(third)).status == "cancelled"
+
+
+async def test_browser_ending_the_latest_concurrent_occupant_reannounces_remaining_occupant(builtins):
+    builtins.module.on_builtin_activity(BROWSER, "started", "c1")
+    builtins.module.on_builtin_activity(BROWSER, "started", "c2")
+    builtins.module.on_builtin_activity(BROWSER, "ended", "c2")
+
+    assert builtins.module.occupants(BROWSER) == ["c1"]
+    assert [(event["activity"]["state"], event["activity"]["commission_id"]) for event in await builtins.sent()] == [
+        ("started", "c1"),
+        ("started", "c2"),
+        ("ended", "c2"),
+        ("started", "c1"),
+    ]
+    # Re-announcing c1 does not double-count browser usage.
+    assert len(builtins.counted) == 2
+
+    builtins.module.on_builtin_activity(BROWSER, "ended", "c1")
+    assert builtins.module.occupants(BROWSER) == []
+    assert [(event["activity"]["state"], event["activity"]["commission_id"]) for event in await builtins.sent()] == [
+        ("started", "c1"),
+        ("started", "c2"),
+        ("ended", "c2"),
+        ("started", "c1"),
+        ("ended", "c1"),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Which browser the browser tools use: the settings routes
 # ---------------------------------------------------------------------------
@@ -2228,6 +2832,16 @@ async def test_the_browser_settings_start_as_the_defaults_with_the_browsers_foun
         "settings": {"mode": "own_profile", "executable": None, "headless": False},
         "modes": browser_settings.modes,
         "browsers": browser_settings.browsers,
+        "status": {
+            "open": False,
+            "connected": False,
+            "owned": False,
+            "attached": False,
+            "mode": None,
+            "pages": 0,
+            "pending_close": False,
+        },
+        "fallback_available": False,
     }
     # Reading writes nothing and closes nothing.
     assert not browser_settings.file.exists()
@@ -2244,6 +2858,16 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
         "settings": {"mode": "attach", "executable": None, "headless": False},
         "modes": browser_settings.modes,
         "browsers": browser_settings.browsers,
+        "status": {
+            "open": False,
+            "connected": False,
+            "owned": False,
+            "attached": False,
+            "mode": None,
+            "pages": 0,
+            "pending_close": False,
+        },
+        "fallback_available": False,
     }
     assert json.loads(browser_settings.file.read_text(encoding="utf-8")) == {
         "version": 1,
@@ -2252,9 +2876,9 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
         "headless": False,
     }
     assert (await browser_settings.runtime.get_browser_settings())["settings"]["mode"] == "attach"
-    # The next call starts a browser anew, with the new settings. What the
-    # switch shows is not touched.
-    assert await browser_settings.closed() == [{"update_capability": False}]
+    # The next call starts the visible browser anew, with the new settings, leaving headless alone.
+    # What the switches show is not touched.
+    assert await browser_settings.closed() == [{"track": "browser", "update_capability": False}]
 
 
 async def test_a_change_of_one_setting_keeps_the_others(browser_settings, tmp_path):
@@ -2510,3 +3134,153 @@ async def test_the_console_reads_the_switches_without_using_up_the_notification_
     assert hidden["switches"]["task_hud_visible"] is False
     # ``/agent/state`` hands the notification out once; this does not take it from the main page.
     assert wiring.shared.Modules.notification == "AGENT_BU_UNAVAILABLE"
+
+
+# -- who works on a task, and its level (design section 17.24) ------------------
+
+
+async def test_the_card_of_a_task_says_which_familiar_works_on_it_and_what_level_it_has(wiring):
+    from nekopower.host import mount
+
+    host = mount.get_host()
+    errand = await host.ledger.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout", title="links")
+    seen: list[tuple[Any, Any]] = []
+    for title in ("one", "two", "three"):
+        row, _ = await host.ledger.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await host.ledger.transition(row.id, "working")
+        await wait_until(lambda: any(task["status"] == "running" for task in wiring.updates(row.id)), what="the start")
+        running = [task for task in wiring.updates(row.id) if task["status"] == "running"][-1]
+        await host.ledger.transition(row.id, "done")
+        await wait_until(lambda: any(task["status"] == "completed" for task in wiring.updates(row.id)), what="the end")
+        done = wiring.updates(row.id)[-1]
+        seen.append((running["familiar"], done["familiar"]))
+        # What a page is given when it asks for the tasks says the same.
+        assert wiring.mount_module.hud.get(row.id)["familiar"] == done["familiar"]
+
+    def card(level: int, leveled: bool) -> dict[str, Any]:
+        return {
+            "session_id": errand.id, "preset": "scout", "title": "links", "level": level, "leveled": leveled,
+            "reached": level if leveled else None,
+        }
+
+    assert seen == [
+        (card(1, False), card(2, True)),
+        (card(2, False), card(2, False)),
+        (card(2, False), card(3, True)),
+    ]
+
+    # One no familiar works on is said so, and a plugin's task says nothing of one.
+    alone, _ = await host.ledger.create(lanlan_name="Lan", title="alone", dispatch_text="alone", source="dispatch", route="task_agent")
+    await host.ledger.transition(alone.id, "working")
+    await wait_until(lambda: any(task["status"] == "running" for task in wiring.updates(alone.id)), what="the start")
+    assert wiring.updates(alone.id)[-1]["familiar"] is None
+    undecided, _ = await host.ledger.create(lanlan_name="Lan", title="undecided", dispatch_text="undecided", source="dispatch")
+    await wait_until(lambda: bool(wiring.updates(undecided.id)), what="the task")
+    assert wiring.updates(undecided.id)[-1]["type"] == "task" and "familiar" not in wiring.updates(undecided.id)[-1]
+
+
+def test_who_works_on_a_task_is_kept_with_it_until_it_is_read_anew():
+    from app.agent_server.nekopower_mount import HudTasks
+
+    view = HudTasks()
+    view.update(_commission())
+    view._tasks["c1"]["familiar"] = {"session_id": "s", "preset": "scout", "title": "", "level": 4, "leveled": False}
+    after = view.update(_commission(status="done", ended_at=1_700_000_050.0))
+    assert after["familiar"]["level"] == 4
+    # A plugin's task has none to keep.
+    view.update(_commission(id="c2", route="plugin", plugin_id="weather", entry_id="today"))
+    assert "familiar" not in view.get("c2")
+
+
+async def test_a_task_an_earlier_process_left_is_shown_with_who_works_on_it(wiring, tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    errand = await earlier.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout", title="links")
+    rows = []
+    for title, status in (("found the links", "done"), ("stuck on one", "blocked")):
+        row, _ = await earlier.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await earlier.transition(row.id, "working")
+        await earlier.transition(row.id, status)
+        rows.append(row)
+    await earlier.close()
+
+    await wiring.mount_module.ready_host()
+
+    # Before anything of it changes: a page that asks for the tasks is told who works on it.
+    assert wiring.mount_module.hud.get(rows[1].id)["familiar"] == {
+        "session_id": errand.id, "preset": "scout", "title": "links", "level": 2, "leveled": False, "reached": None,
+    }
+    assert wiring.mount_module.hud.get(rows[0].id) is None
+
+
+async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_all_the_same(wiring, tmp_path, monkeypatch):
+    from nekopower.host import mount
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    errand = await earlier.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout")
+    rows = []
+    for title in ("stuck on one", "stuck on another"):
+        row, _ = await earlier.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await earlier.transition(row.id, "working")
+        await earlier.transition(row.id, "blocked")
+        rows.append(row)
+    await earlier.close()
+    host = mount.get_host()
+    read = host.familiar_of
+    failing = [rows[0].id]
+
+    async def breaks(commission_id: str) -> Any:
+        if commission_id in failing:
+            raise RuntimeError("the ledger is busy")
+        return await read(commission_id)
+
+    monkeypatch.setattr(host, "familiar_of", breaks)
+    await wiring.mount_module.ready_host()
+
+    # Both tasks are in view and the host is in use; the one that could not be read says nobody.
+    assert wiring.mount_module._filled_from is host
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
+    assert wiring.mount_module.hud.get(rows[1].id)["familiar"]["preset"] == "scout"
+    # A page that asks for the tasks while it still fails changes nothing, and builds nothing anew.
+    await wiring.mount_module.restore_hud()
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
+    assert wiring.mount_module._familiar_unread == {rows[0].id}
+    # Once it can be read, the next page that asks is told, with nothing of the task changing.
+    failing.clear()
+    await wiring.mount_module.restore_hud()
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+    assert wiring.mount_module._familiar_unread == set() and wiring.updates(rows[0].id) == []
+    # A reading that fails as the task changes is tried again the same way; meanwhile the card
+    # goes on naming the familiar that was read to work on it, and is not told there is none.
+    failing.append(rows[0].id)
+    await host.ledger.transition(rows[0].id, "queued")
+    await wait_until(lambda: bool(wiring.updates(rows[0].id)), what="the change")
+    assert wiring.mount_module._familiar_unread == {rows[0].id}
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+    # A task queued before a later reading came in carries who was read then: when its own
+    # reading fails, what the view holds now stands, and not what the task carried.
+    sent = len(wiring.updates(rows[0].id))
+    stale = wiring.mount_module.hud.get(rows[0].id)
+    stale["familiar"] = {**stale["familiar"], "title": "an earlier reading"}
+    wiring.mount_module._queue_update(stale)
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the queued task")
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["title"] == ""
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["title"] == ""
+    # It is read anew with the next change of the task: a change that comes after this, and a
+    # reading that goes through.
+    failing.clear()
+    sent = len(wiring.updates(rows[0].id))
+    await host.ledger.transition(rows[0].id, "working")
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the reading")
+    assert wiring.mount_module._familiar_unread == set()
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"

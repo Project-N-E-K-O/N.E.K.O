@@ -34,6 +34,7 @@ from tests.unit.nekopower.host_fakes import (
     wait_status,
     wait_until,
 )
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 SPACE_NOTE = "From the task agent space."
 
@@ -106,20 +107,17 @@ async def test_an_empty_space_adds_nothing_to_a_task_agents_instructions(hosts, 
 
     system = _system(llm)
     assert SPACE_NOTE not in system and "task_agent_space" not in system
-    # What the host adds is how the gateway is used and whom the task agent works for, word
-    # for word, and says nothing of the commission, which is the message that opens it. What
-    # is the session's own (where it works) comes after it, and ends it: the language it
-    # answers in is named in the message that opens the commission.
-    # After that, for a session that may start task agents, the presets it may start them
-    # with (``test_host_presets.py`` has what the list says); a session of one commission is
-    # told nothing of a role of its own.
+    # What the host adds places cross-companion static guidance (gateway note, preset
+    # roster) ahead of the per-companion frame and working directory so static prompt
+    # prefixes share across companions and directories; nothing of the commission is
+    # included here, as the language is named when the commission opens.
     from config.prompts.prompts_nekopower_presets import PRESET_ROSTER_INTRO
 
-    own = TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
-    assert own + "\n\n" + PRESET_ROSTER_INTRO + "\n- worker: " in system
+    session_frame = TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
+    assert TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + PRESET_ROSTER_INTRO + "\n- worker: " in system
     presets = system.split(PRESET_ROSTER_INTRO + "\n", 1)[1].split("\n\n", 1)
     assert [line.split(":", 1)[0] for line in presets[0].splitlines()] == ["- worker", "- scout", "- inspector", "- planner"]
-    assert presets[1].startswith("Working directory: ")
+    assert presets[1].startswith(session_frame + "\n\nWorking directory: ")
     assert system.rsplit("\n\n", 1)[-1].startswith("Working directory: ")
     assert "sort the photos" not in system and "in English" not in system
     opening = llm.requests[0][-1]["content"]
@@ -409,10 +407,9 @@ async def test_taking_up_a_commission_of_a_project_keeps_the_project_from_being_
 
 
 async def test_a_child_task_agent_is_of_its_parents_project_and_gets_its_notes(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             _tool("subagent", {"description": "count the rows", "prompt": "Count the rows."}),
-            _tool("wait_agent", {}, "w1"),
             _report(),
         ]
     )
@@ -430,10 +427,9 @@ async def test_a_child_task_agent_is_of_its_parents_project_and_gets_its_notes(h
 
 
 async def test_a_child_of_a_daily_commission_stays_daily_whatever_its_words_name(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             _tool("subagent", {"description": "look at the budget app", "prompt": "Look at the budget app."}),
-            _tool("wait_agent", {}, "w1"),
             _report(),
         ]
     )

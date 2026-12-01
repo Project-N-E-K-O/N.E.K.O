@@ -21,6 +21,8 @@ from plugin.core.registry import (
     _extract_plugin_ui_config,
     _find_missing_python_requirements,
     _parse_single_plugin_config,
+    lock_dependencies_stale,
+    missing_dependencies_error_type,
     _prepare_plugin_import_roots,
     _resolve_plugin_id_conflict,
     register_plugin,
@@ -836,9 +838,13 @@ def _build_discovery_payload(
                     ctx.python_requirements,
                     search_paths=ctx.python_requirement_paths,
                 )
-                if missing_requirements:
-                    error_type = "MissingPythonDependencies"
-                    error_message = f"Unsatisfied Python dependencies: {missing_requirements}"
+                stale = not missing_requirements and lock_dependencies_stale(ctx.toml_path.parent)
+                if missing_requirements or stale:
+                    error_type = missing_dependencies_error_type(ctx.toml_path.parent)
+                    error_message = (
+                        f"Unsatisfied Python dependencies: {missing_requirements}" if missing_requirements
+                        else "Python dependencies need installing again: vendor/ was made for another uv.lock or Python"
+                    )
                     error_phase = "python_requirements"
                     entries_preview = _extract_entries_preview(
                         plugin_id,
@@ -937,7 +943,8 @@ def _validate_plugin_runtime_source_sync(
         replace(ctx, enabled=True),
         plugin_id=plugin_id,
     )
-    if payload.get("runtime_load_state") == "failed":
+    dependencies_pending = payload.get("runtime_load_error_type") == "PythonDependenciesPending"
+    if payload.get("runtime_load_state") == "failed" and not dependencies_pending:
         error_type = str(payload.get("runtime_load_error_type") or "unknown")
         error_phase = str(payload.get("runtime_load_error_phase") or "unknown")
         raise RuntimeError(
@@ -952,6 +959,12 @@ def _validate_plugin_runtime_source_sync(
             f"(malformed entry point {entry!r} during entry_validation)"
         )
     module_path, class_name = entry.split(":", 1)
+    if dependencies_pending:
+        # Its dependencies install from uv.lock on first start; importing it
+        # before that can only fail on them. Only the manifest and the entry
+        # string's form ("module:Class") are checked; the module and class
+        # are first loaded, and checked, when it starts.
+        return
     try:
         scan_plugin_metadata_isolated(
             plugin_id=plugin_id,

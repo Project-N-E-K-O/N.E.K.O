@@ -99,7 +99,12 @@ def modules(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(
         state,
         "agent_flags",
-        {"computer_use_enabled": False, "browser_use_enabled": False, "user_plugin_enabled": False},
+        {
+            "computer_use_enabled": False,
+            "browser_use_enabled": False,
+            "headless_browser_enabled": False,
+            "user_plugin_enabled": False,
+        },
     )
     monkeypatch.setattr(
         state,
@@ -107,11 +112,13 @@ def modules(monkeypatch: pytest.MonkeyPatch) -> Any:
         {
             "computer_use": {"ready": False, "reason": ""},
             "browser_use": {"ready": False, "reason": ""},
+            "headless_browser": {"ready": False, "reason": ""},
             "user_plugin": {"ready": True, "reason": ""},
         },
     )
     monkeypatch.setattr(state, "notification", None)
     monkeypatch.setattr(state, "browser_use_lifecycle_seq", state.browser_use_lifecycle_seq)
+    monkeypatch.setattr(state, "headless_browser_lifecycle_seq", state.headless_browser_lifecycle_seq)
     monkeypatch.setattr(state, "state_revision", state.state_revision)
     monkeypatch.setattr(state, "_background_tasks", _EveryTask())
     monkeypatch.setattr(nekopower_builtins, "_in_use", {})
@@ -302,7 +309,13 @@ async def test_changing_the_browser_settings_looks_for_a_browser_afresh(search, 
     await asyncio.gather(*list(capabilities._shared.Modules._background_tasks))
 
     assert capabilities._browser_dependency_status() == (True, "")
-    assert closes == [{"update_capability": False}]
+    assert closes == [{"track": "all", "update_capability": False}]
+
+    # Changing mode alone closes only the everyday browser (headless ignores mode/attach).
+    closes.clear()
+    await api_runtime.set_browser_settings({"mode": "attach"})
+    await asyncio.gather(*list(capabilities._shared.Modules._background_tasks))
+    assert closes == [{"track": "browser", "update_capability": False}]
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +437,7 @@ async def test_a_gate_that_fails_switches_the_browser_off_and_closes_it(
     assert modules.agent_flags == {
         "computer_use_enabled": False,
         "browser_use_enabled": False,
+        "headless_browser_enabled": False,
         "user_plugin_enabled": False,
     }
     assert len(scheduled) == 1
@@ -1687,3 +1701,320 @@ async def test_saving_the_browser_settings_reads_the_configuration_off_the_event
 
     # It reads files: on the event loop, a slow disk would hold up every other request meanwhile.
     assert len(asked_in) == 1 and asked_in[0] is not threading.current_thread()
+
+
+def test_agent_uvicorn_config_bounds_connection_drain_so_browser_kill_timer_fires_in_time() -> None:
+    import ast
+    from pathlib import Path
+
+    from config.nekopower_settings import (
+        AGENT_CONNECTION_DRAIN_SECONDS,
+        BROWSER_KILL_AT_SHUTDOWN_SECONDS,
+    )
+    from launcher_core.runtime import MERGED_SERVER_SHUTDOWN_TIMEOUTS
+
+    # Drain + last-resort browser kill timer must fit inside the launcher's Agent budget (8s).
+    assert 0 < AGENT_CONNECTION_DRAIN_SECONDS <= 2.0
+    assert AGENT_CONNECTION_DRAIN_SECONDS + BROWSER_KILL_AT_SHUTDOWN_SECONDS < MERGED_SERVER_SHUTDOWN_TIMEOUTS["Agent"]
+
+    root = Path(__file__).resolve().parents[2]
+    # Verify both multiprocess launcher and direct __main__ entry set timeout_graceful_shutdown.
+    for rel_path, func_name in (
+        ("launcher_core/_runtime_servers.py", "run_agent_server"),
+        ("app/agent_server/__main__.py", None),
+    ):
+        tree = ast.parse((root / rel_path).read_text(encoding="utf-8"))
+        scope: ast.AST = tree
+        if func_name is not None:
+            scope = next(
+                node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == func_name
+            )
+        uvicorn_calls = [
+            node
+            for node in ast.walk(scope)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("Config", "run")
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "uvicorn"
+        ]
+        assert uvicorn_calls, f"expected uvicorn call in {rel_path}"
+        for call in uvicorn_calls:
+            kw_names = {kw.arg for kw in call.keywords}
+            assert "timeout_graceful_shutdown" in kw_names, f"missing timeout_graceful_shutdown in {rel_path}"
+
+
+async def test_headless_browser_flag_and_end_all_closes_headless_without_touching_visible_everyday(
+    modules, search, browser, scheduled, monkeypatch
+):
+    status = await api_routes.headless_browser_availability()
+    assert status == {"enabled": True, "ready": True, "reasons": [], "provider": "nekopower"}
+    assert modules.capability_cache["headless_browser"] == {"ready": True, "reason": ""}
+
+    res = await api_routes.set_agent_flags({"headless_browser_enabled": True, "_persist_intent": False})
+    assert res["success"] is True
+    assert modules.agent_flags["headless_browser_enabled"] is True
+    assert modules.agent_flags["browser_use_enabled"] is False
+    assert scheduled == []
+
+    # Disabling headless_browser closes the headless track without keep_window (closes cleanly),
+    # even while everyday browser stays untouched.
+    headless_closed: list[int] = []
+    monkeypatch.setattr(nekopower_builtins.provider, "close_headless_browser", lambda: _coro_append(headless_closed))
+    await api_routes.set_agent_flags({"headless_browser_enabled": False, "_persist_intent": False})
+    await asyncio.gather(*scheduled)
+    scheduled.clear()
+    assert len(headless_closed) == 1 and browser.closes == 0
+
+    # At end_all when everyday visible window stays open, active headless track still closes cleanly.
+    monkeypatch.setattr(api_routes, "stop_everything", lambda *_args, **_kw: _coro_return(0))
+    monkeypatch.setattr(nekopower_builtins.provider, "browser_window_stays", lambda: True)
+    monkeypatch.setattr(nekopower_builtins.provider, "_headless_browser", object())
+    monkeypatch.setattr(nekopower_builtins.provider, "browser_unclosed", lambda **_kw: False)
+    await api_routes.admin_control({"action": "end_all"})
+    assert len(headless_closed) == 2 and browser.closes == 0
+
+    # Changing everyday mode with real _close_browser closes everyday track while keeping active headless open.
+    scheduled.clear()
+    await api_runtime.set_browser_settings({"mode": "attach"})
+    await asyncio.gather(*scheduled)
+    assert browser.closes == 1 and len(headless_closed) == 2
+
+
+async def test_overtaken_browser_disable_does_not_clobber_newer_concurrent_enable(
+    modules, search, browser, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    scheduled: list[asyncio.Task[Any]] = []
+    first_check_entered = asyncio.Event()
+    release_first_check = asyncio.Event()
+    saved_intent: dict[str, bool] = {}
+
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    # Wait asynchronously during the everyday check via a small patch on asyncio.to_thread for first call only.
+    real_to_thread = asyncio.to_thread
+    first_call = True
+
+    async def gated_to_thread(fn, *args, **kwargs):
+        nonlocal first_call
+        if fn is capabilities._browser_availability and first_call:
+            first_call = False
+            first_check_entered.set()
+            await release_first_check.wait()
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api_routes.asyncio, "to_thread", gated_to_thread)
+    monkeypatch.setattr(
+        api_routes,
+        "_create_tracked_task",
+        lambda coro: scheduled.append(asyncio.ensure_future(coro)),
+    )
+    modules.agent_flags["headless_browser_enabled"] = True
+
+    req1 = asyncio.ensure_future(
+        api_routes.set_agent_flags(
+            {
+                "browser_use_enabled": True,
+                "headless_browser_enabled": False,
+            }
+        )
+    )
+    await first_check_entered.wait()
+
+    # Newer request re-enables headless (and persists True) while req1 awaits everyday browser availability.
+    req2 = await api_routes.set_agent_flags({"headless_browser_enabled": True})
+    assert req2["agent_flags"]["headless_browser_enabled"] is True
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is True
+
+    release_first_check.set()
+    await req1
+    assert modules.agent_flags["headless_browser_enabled"] is True
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is True
+    assert agent_runtime_intent.load_intent()["browser_use_enabled"] is True
+    assert scheduled == []
+    assert browser.closes == 0
+    agent_runtime_intent.reset_cache_for_testing()
+
+
+async def test_gate_fail_preserves_explicit_false_browser_disable_and_persists_intent(
+    modules, search, browser, scheduled, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    saved_intent: dict[str, bool] = {"browser_use_enabled": True}
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+    monkeypatch.setattr(
+        api_routes,
+        "_check_agent_api_gate",
+        lambda: {"ready": False, "reasons": ["AGENT_ENDPOINT_NOT_CONFIGURED"]},
+    )
+    modules.agent_flags["browser_use_enabled"] = True
+
+    res = await api_routes.set_agent_flags(
+        {"headless_browser_enabled": True, "browser_use_enabled": False}
+    )
+    await asyncio.gather(*scheduled)
+
+    assert res["agent_flags"]["headless_browser_enabled"] is False
+    assert res["agent_flags"]["browser_use_enabled"] is False
+    assert browser.closes == 1
+    assert agent_runtime_intent.load_intent()["browser_use_enabled"] is False
+    assert "headless_browser_enabled" not in agent_runtime_intent.load_intent()
+    agent_runtime_intent.reset_cache_for_testing()
+
+
+async def test_overtaken_user_plugin_disable_does_not_clobber_newer_concurrent_enable(
+    modules, search, browser, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    first_check_entered = asyncio.Event()
+    release_first_check = asyncio.Event()
+    saved_intent: dict[str, bool] = {}
+
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    real_to_thread = asyncio.to_thread
+    first_call = True
+
+    async def gated_to_thread(fn, *args, **kwargs):
+        nonlocal first_call
+        if fn is capabilities._browser_availability and first_call:
+            first_call = False
+            first_check_entered.set()
+            await release_first_check.wait()
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api_routes.asyncio, "to_thread", gated_to_thread)
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_started", lambda *_args, **_kw: _coro_return(True))
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_stopped", lambda *_args, **_kw: _coro_return(None))
+    modules.agent_flags["user_plugin_enabled"] = True
+
+    req1 = asyncio.ensure_future(
+        api_routes.set_agent_flags(
+            {"headless_browser_enabled": True, "user_plugin_enabled": False}
+        )
+    )
+    await first_check_entered.wait()
+
+    # Newer request re-enables user_plugin while req1 awaits headless browser availability.
+    req2 = await api_routes.set_agent_flags({"user_plugin_enabled": True})
+    assert req2["agent_flags"]["user_plugin_enabled"] is True
+    newer_task = modules.user_plugin_enable_task
+    assert newer_task is not None
+
+    release_first_check.set()
+    await req1
+    if modules._persistent_tasks:
+        await asyncio.gather(*list(modules._persistent_tasks))
+
+    assert modules.agent_flags["user_plugin_enabled"] is True
+    assert modules.user_plugin_enable_task is newer_task
+    assert agent_runtime_intent.load_intent()["user_plugin_enabled"] is True
+    agent_runtime_intent.reset_cache_for_testing()
+
+
+async def test_restore_tool_flags_skips_headless_when_user_toggled_during_wayland_wait(
+    modules, search, browser, monkeypatch
+):
+    import sys
+    from app import agent_runtime_intent
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    saved_intent: dict[str, bool] = {
+        "analyzer_enabled": True,
+        "computer_use_enabled": True,
+        "browser_use_enabled": True,
+        "headless_browser_enabled": True,
+    }
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    real_to_thread = asyncio.to_thread
+
+    async def gated_cu_check(fn, *args, **kwargs):
+        if fn is capabilities._keyboard_mouse_availability:
+            entered.set()
+            await release.wait()
+            return {"ready": True, "reasons": []}
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api_routes.asyncio, "to_thread", gated_cu_check)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", lambda *_a, **_kw: _coro_return(None))
+
+    restore_task = asyncio.ensure_future(api_routes._restore_tool_flags(dict(saved_intent)))
+    await entered.wait()
+
+    # User explicitly turns off headless_browser while Wayland screen check waits.
+    await api_routes.set_agent_flags({"headless_browser_enabled": False})
+    assert modules.agent_flags["headless_browser_enabled"] is False
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is False
+
+    release.set()
+    await restore_task
+
+    assert modules.agent_flags["headless_browser_enabled"] is False
+    assert modules.agent_flags["browser_use_enabled"] is True
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is False
+    agent_runtime_intent.reset_cache_for_testing()
+
+
+async def test_do_restore_skips_headless_toggled_between_create_task_and_execution(
+    modules, search, browser, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    saved_intent: dict[str, bool] = {
+        "analyzer_enabled": True,
+        "browser_use_enabled": True,
+        "headless_browser_enabled": True,
+    }
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    async def _fake_agent_command(payload):
+        modules.analyzer_enabled = True
+        return {"success": True}
+
+    monkeypatch.setattr(api_routes, "agent_command", _fake_agent_command)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", lambda *_a, **_kw: _coro_return(None))
+
+    api_routes._reset_intent_restore_for_testing()
+    try:
+        # _do_restore_agent_intent queues _guarded_restore_tool_flags without awaiting its body.
+        await api_routes._do_restore_agent_intent()
+        assert len(api_routes._intent_restore_background_tasks) == 1
+
+        # Before the queued task starts running, user explicitly disables headless_browser.
+        await api_routes.set_agent_flags({"headless_browser_enabled": False})
+        assert modules.agent_flags["headless_browser_enabled"] is False
+
+        await asyncio.gather(*list(api_routes._intent_restore_background_tasks))
+
+        assert modules.agent_flags["headless_browser_enabled"] is False
+        assert modules.agent_flags["browser_use_enabled"] is True
+        assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is False
+    finally:
+        api_routes._reset_intent_restore_for_testing()
+        agent_runtime_intent.reset_cache_for_testing()
+
+
+async def _coro_append(target: list[int]) -> None:
+    target.append(1)
+
+
+async def _coro_return(value: Any) -> Any:
+    return value

@@ -83,8 +83,9 @@ def test_a_session_of_its_own_and_a_worker_are_opened_with_everything():
         assert item.delegates and item.remembers and not item.calls_nothing and item.max_requests is None
     # A session of its own is told nothing of a role: it is as it always was.
     assert builtin["general"].body == ""
-    # Whose model each uses by default: the task agents', or that of whoever started it.
-    assert [builtin[name].model for name in PRESETS] == ["agent", "inherit", "inherit", "inherit", "inherit", "agent"]
+    # Whose model each uses by default: the task agents', the advanced one (the planner's), or that of
+    # whoever started it.
+    assert [builtin[name].model for name in PRESETS] == ["agent", "inherit", "inherit", "inherit", "advanced", "agent"]
 
 
 def test_the_lead_has_no_tool_to_do_the_work_with_and_whoever_it_starts_has():
@@ -93,7 +94,7 @@ def test_the_lead_has_no_tool_to_do_the_work_with_and_whoever_it_starts_has():
 
     # Nothing that writes or edits a file or runs a command; what reads, searches, reaches other
     # sessions, starts task agents and remembers is its own as ever.
-    assert boss.withheld() == frozenset({"write", "edit", "bash", "pwsh"}) and not boss.writes_files
+    assert boss.withheld() == frozenset({"write", "edit", "bash", "pwsh", "monitor"}) and not boss.writes_files
     assert (boss.read_only, boss.writes, boss.memory) == (False, "inherit", "project")
     assert boss.delegates and boss.remembers and not boss.calls_nothing and boss.max_requests is None
     # Withheld from itself only: nothing of it is handed down to the task agents it starts.
@@ -144,7 +145,7 @@ def test_a_scout_and_a_planner_read_only(name):
 
     assert item.read_only and item.writes == "none" and item.memory == "project"
     assert item.withheld() == frozenset(
-        {"write", "edit", "bash", "pwsh", "capability_call", "note_lesson", "subagent"}
+        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent"}
     ) == frozenset(READ_ONLY_WITHHELD)
     # The gateway calls nothing for it, and it starts no task agents.
     assert item.calls_nothing and not item.delegates
@@ -213,13 +214,17 @@ def test_each_role_says_what_it_is_for_what_it_hands_back_and_what_it_does_not_d
     for word in (
         "start_team", "only when it is wide and comes apart cleanly", "parts that share no files",
         "Do not split what is hard rather than wide", "what has to be done in order",
-        "only one changes files in the project at a time, and splitting saves nothing",
-        "wait for it with wait_agent", "neither do nor guess a part", "read the files where it matters",
+        "With a team at work, end your turn: what each hands back starts your next one",
+        "Neither do nor guess a part", "read the files where it matters",
         "(inspect) when a mistake would be costly", "Report to the user once, for the whole",
     ):
         assert word in boss
-    # It no longer says that task agents which change files always take turns.
-    assert "a second one waits its turn" not in boss
+    # Where a commission builds on earlier work, the brief names the session that did it.
+    assert "name the session that did it and say to read it first (read_session)" in boss
+    # It no longer says that task agents which change files always take turns, nor names a tool
+    # that waits for them: there is none.
+    assert "a second one waits its turn" not in boss and "splitting saves nothing" not in boss
+    assert "wait_agent" not in boss
 
 
 def test_a_model_reads_the_lead_and_a_copy_by_english_names():
@@ -255,6 +260,11 @@ def test_a_template_file_is_read_with_all_its_fields():
         source="global",
     )
     assert made.withheld() == frozenset({"bash", "web_fetch", "write", "edit", "note_lesson"})
+
+
+@pytest.mark.parametrize("model", ["agent", "inherit", "advanced"])
+def test_a_template_file_can_name_each_default_model(model):
+    assert _parse(f"model: {model}\n").model == model
 
 
 def test_a_template_that_says_no_more_than_it_must_is_like_a_worker():
@@ -297,8 +307,9 @@ def test_a_file_that_is_no_template_says_so(text, said):
         ("base_url: http://127.0.0.1:1234/v1\n", "unknown fields: base_url"),
         ("api_key: sk-1\ntools: [bash]\n", "unknown fields: api_key, tools"),
         ("lifetime: lasting\n", "unknown fields: lifetime"),
-        ("model: gpt-9\n", "model is one of agent, inherit, not 'gpt-9'"),
-        ("model: [agent]\n", "model is one of agent, inherit"),
+        ("model: gpt-9\n", "model is one of agent, inherit, advanced, not 'gpt-9'"),
+        ("model: [agent]\n", "model is one of agent, inherit, advanced"),
+        ("model: agent_advanced\n", "model is one of agent, inherit, advanced, not 'agent_advanced'"),
         ("withhold: [bsh]\n", "withhold names no tool: bsh"),
         ("withhold: 3\n", "withhold is a list of tool names"),
         ("withhold: [bash, 3]\n", "withhold is a list of tool names"),
@@ -415,7 +426,8 @@ def test_a_wrong_file_is_listed_with_what_is_wrong_and_takes_nothing_else_down(s
     assert listed["reviewer"].valid and all(listed[name].valid for name in PRESETS)
     assert listed["doc-writer"].to_json() == {
         "name": "doc-writer", "label": "", "description": "", "avatar": "general", "source": "global",
-        "read_only": None, "writes": None, "memory": None, "model": None, "valid": False,
+        "read_only": None, "writes": None, "memory": None, "model": None, "changes_files": None,
+        "needs_builtin": None, "valid": False,
         "error": "unknown fields: tools",
     }
     with pytest.raises(TemplateError, match="unknown fields: tools"):

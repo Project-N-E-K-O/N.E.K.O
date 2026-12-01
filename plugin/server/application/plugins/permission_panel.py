@@ -8,7 +8,8 @@ Read-only views assembled from three sources, each the authority for its part:
 
 Last use comes from the call audit (``permission_usage``). No user-facing text
 is produced here: the plugin manager names permissions by id in its own
-translations. Declared reasons are passed on as written by the plugin.
+translations. Declared reasons are the plugin's own words: a reason written
+as a table of languages is resolved to the one string for the display language.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from plugin.sdk.shared.permissions.catalog import (
 from plugin.sdk.shared.permissions.declarations import (
     PermissionDeclarations,
     parse_permission_declarations,
+    resolve_text,
 )
 from plugin.server.application.plugins.capability_analysis_service import (
     read_report,
@@ -62,7 +64,7 @@ from plugin.server.application.plugins.permission_service import (
     permission_record,
     record_states,
 )
-from plugin.server.application.plugins.permission_usage import UsageIndex, usage_index
+from plugin.server.application.plugins.permission_usage import AUDIT_KEPT, UsageIndex, usage_index
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.plugin_permissions import (
     CONDITION_ANYTIME,
@@ -82,8 +84,10 @@ MANIFEST_CACHED = "cached"  # an operation held the lock: the copy read last
 MANIFEST_UNAVAILABLE = "unavailable"
 # Read, but not a manifest the host can use (not a regular file, over the
 # size limit, not valid TOML): no usable declaration, so the views infer from
-# the scan as for an invalid ``[permissions]`` table, but "any time", which
-# needs the declaration, is refused.
+# the scan as for an invalid ``[permissions]`` table (the pending list's
+# ``inferred`` items), but "any time", which needs the declaration, is
+# refused (422 PLUGIN_MANIFEST_UNUSABLE): such items can be granted "while in
+# use" only, which the rows' ``anytime_allowed: false`` tells the UI.
 MANIFEST_UNUSABLE = "unusable"
 MANIFEST_UNAVAILABLE_CODE = "PLUGIN_MANIFEST_UNAVAILABLE"
 MANIFEST_UNUSABLE_CODE = "PLUGIN_MANIFEST_UNUSABLE"
@@ -381,32 +385,77 @@ def _reconcile(declared: bool, found: bool, status: object) -> str | None:
     return None
 
 
-def _declaration(inputs: _PluginInputs, permission: str) -> dict | None:
+def _anytime_allowed(manifest_status: str, declarations, permission: str) -> bool | None:
+    """Whether "any time" may be chosen when granting ``permission`` (the
+    rule ``check_condition_allowed`` enforces); None while the manifest could
+    not be read. A required permission covers background use (it has no
+    ``background`` key of its own); an asked one only with
+    ``background = true``; with no declaration at all the item is inferred
+    from the scan and may be granted any time. An unusable manifest allows
+    "while in use" only."""
+    if manifest_status == MANIFEST_UNAVAILABLE:
+        return None
+    if manifest_status == MANIFEST_UNUSABLE:
+        return False
+    if declarations.status != "declared":
+        return True
+    item = declarations.items.get(permission)
+    return item is not None and (item.level == "require" or bool(item.background))
+
+
+def _app_locale() -> str:
+    """The app language, for a panel request that names no language."""
+    try:
+        from utils.language_utils import get_global_language_full
+
+        return str(get_global_language_full() or "en")
+    except Exception as exc:
+        logger.warning("app language unavailable, showing reasons in en: error={}", type(exc).__name__)
+        return "en"
+
+
+def _declaration(inputs: _PluginInputs, permission: str, locale: str | None) -> dict | None:
+    """What the manifest declares: ``background`` is the manifest's own key,
+    so it is false for a required permission, which covers background use
+    anyway (the row's ``anytime_allowed`` says what may be chosen). Reasons
+    are one string each; a per-language table is resolved for the display
+    language (``resolve_text`` picks the fallback when it is missing)."""
     item = inputs.declarations.items.get(permission)
     if item is None:
         return None
     return {
         "level": item.level,
-        "reason": item.reason,
+        "reason": resolve_text(item.reason, locale),
         "background": item.background,
-        "background_reason": item.background_reason,
+        "background_reason": resolve_text(item.background_reason, locale),
         "hosts": list(item.hosts),
     }
 
 
 def _unused(index: UsageIndex, inputs: _PluginInputs, permission: str, status: str, entry: dict, now: datetime):
     """``True`` / ``False`` for a granted permission whose uses are audited
-    when the audit history covers the whole period; ``None`` otherwise."""
+    when the audit history covers the whole period; ``None`` otherwise.
+
+    A ``system.*`` use is reported by the plugin process, and reports can be
+    lost (its queue full, a send failing, a batch over the host's limit;
+    reported as ``system_use_lost``): if any of the plugin's entries were lost in the
+    period, "unused" is not known for those rows (``None``). A ``False`` is
+    kept: a lost entry can hide a use, never invent one."""
     if status != "granted" or permission not in USAGE_AUDITED_PERMISSIONS:
         return None
-    if not index.covers_days(UNUSED_DAYS):
+    # Last uses outlive the audit files (the summary): their own coverage.
+    if not index.last_use_covers_days(UNUSED_DAYS):
         return None
     cutoff = now - timedelta(days=UNUSED_DAYS)
     decided = _parse_time(entry.get("decided_at"))
     if decided is not None and decided > cutoff:
         return False
     last = index.last_effective_use(inputs.plugin_id, permission)
-    return last is None or last.at < cutoff
+    if last is not None and last.at >= cutoff:
+        return False
+    if permission.startswith("system.") and index.lost_since(inputs.plugin_id, cutoff):
+        return None
+    return True
 
 
 def _parse_time(value: object) -> datetime | None:
@@ -419,7 +468,9 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _rows(inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datetime) -> list[dict]:
+def _rows(
+    inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datetime, locale: str | None
+) -> list[dict]:
     report = inputs.report
     scanned = report.get("status") in _SCANNED_STATUSES
     analysed = report.get("permissions") if scanned and isinstance(report.get("permissions"), dict) else {}
@@ -445,11 +496,13 @@ def _rows(inputs: _PluginInputs, index: UsageIndex, checks_off: bool, now: datet
                 "reconcile": _reconcile(declared, bool(findings), report.get("status"))
                 if inputs.manifest_known
                 else None,
-                "declared": _declaration(inputs, permission),
+                "declared": _declaration(inputs, permission, locale),
                 "scan": _scan_summary(permission, findings, item.get("basis")),
                 "state": resolved.status,
                 "condition": entry.get("condition") if granted else None,
                 "condition_basis": CONDITION_BASIS,
+                # Whether "any time" may be chosen for it (None: unknown now).
+                "anytime_allowed": _anytime_allowed(inputs.manifest_status, inputs.declarations, permission),
                 "legacy_any": granted and entry.get("legacy_any") is True,
                 "enforced": resolved.enforced,
                 # False: uses of this permission are not recorded, so a
@@ -559,14 +612,15 @@ def _grants_reset(record: dict) -> dict | None:
     return {"at": at if isinstance(at, str) else None, "reason": value.get("reason")}
 
 
-def plugin_panel(plugin_id: str, *, index: UsageIndex = usage_index) -> dict:
-    """Everything the permission tab and the three dialogs show for one plugin."""
+def plugin_panel(plugin_id: str, *, index: UsageIndex = usage_index, locale: str | None = None) -> dict:
+    """Everything the permission tab and the three dialogs show for one plugin.
+    Declared reasons are resolved for ``locale``, or the app language."""
     meta = _plugin_metas().get(plugin_id)
     if meta is None:
         raise _not_found(plugin_id)
     inputs = _inputs(plugin_id, meta, verify=True, budget=_LockBudget(MANIFEST_LOCK_WAIT))
     checks_off = _checks_off()
-    rows = _rows(inputs, index, checks_off, datetime.now(timezone.utc))
+    rows = _rows(inputs, index, checks_off, datetime.now(timezone.utc), locale or _app_locale())
     report = inputs.report
     return {
         "plugin_id": plugin_id,
@@ -603,7 +657,10 @@ def _all_rows(index: UsageIndex) -> list[tuple[_PluginInputs, list[dict]]]:
     out = []
     for plugin_id, meta in sorted(_plugin_metas().items()):
         inputs = _inputs(plugin_id, meta, budget=budget)
-        out.append((inputs, _rows(inputs, index, checks_off, now)))
+        # No reason text leaves the pending list or the privacy page: the app
+        # language is not looked up, and reasons resolve with the fixed
+        # fallback (``resolve_text`` with no locale) only to be dropped.
+        out.append((inputs, _rows(inputs, index, checks_off, now, None)))
     return out
 
 
@@ -648,6 +705,26 @@ def _incomplete(plugins: list[tuple[_PluginInputs, list[dict]]]) -> list[str]:
     return [inputs.plugin_id for inputs, _rows in plugins if not inputs.manifest_known]
 
 
+def _inferred_rows(inputs: _PluginInputs, rows: list[dict]) -> list[dict]:
+    """Undecided items the scan found for a plugin with no declaration of its own."""
+    if inputs.declarations.status == "declared":
+        return []
+    return [row for row in rows if row["state"] == "undecided" and row["reconcile"] == RECONCILE_UNDECLARED]
+
+
+def _inferred_high(plugins: list[tuple[_PluginInputs, list[dict]]]) -> list[dict]:
+    """The high-tier inferred items, by plugin: a plugin that declares nothing
+    is asked about these before a manual start too. They stay in ``inferred``;
+    this list is for the start dialog only and is not counted on the privacy
+    page."""
+    out = []
+    for inputs, rows in plugins:
+        items = [row["permission"] for row in _inferred_rows(inputs, rows) if row["tier"] == TIER_HIGH]
+        if items:
+            out.append({"plugin_id": inputs.plugin_id, "items": items})
+    return out
+
+
 def _pending(plugins: list[tuple[_PluginInputs, list[dict]]], index: UsageIndex) -> dict:
     to_confirm, upgraded, inferred, first_use = [], [], [], []
     records = {inputs.plugin_id: inputs.record for inputs, _rows in plugins}
@@ -672,8 +749,7 @@ def _pending(plugins: list[tuple[_PluginInputs, list[dict]]], index: UsageIndex)
             # items, collected for the user rather than asked one by one.
             inferred.extend(
                 {"plugin_id": inputs.plugin_id, "permission": row["permission"]}
-                for row in rows
-                if row["state"] == "undecided" and row["reconcile"] == RECONCILE_UNDECLARED
+                for row in _inferred_rows(inputs, rows)
             )
         else:
             items = [row["permission"] for row in rows if _needs_decision(row)]
@@ -712,9 +788,14 @@ def _pending(plugins: list[tuple[_PluginInputs, list[dict]]], index: UsageIndex)
 
 
 def pending(*, index: UsageIndex = usage_index) -> dict:
-    """The "needs you" list of the privacy page."""
+    """The "needs you" list of the privacy page, and what a manual start asks
+    about (``inferred_high`` besides ``to_confirm`` and ``upgraded``)."""
     plugins = _all_rows(index)
-    return {**_pending(plugins, index), "incomplete": _incomplete(plugins)}
+    return {
+        **_pending(plugins, index),
+        "inferred_high": _inferred_high(plugins),
+        "incomplete": _incomplete(plugins),
+    }
 
 
 def _can_use(row: dict) -> bool:
@@ -731,8 +812,18 @@ def _can_use(row: dict) -> bool:
 
 
 def _history(index: UsageIndex) -> dict:
+    """``since`` / ``covers_30d``: from when counts (``uses_7d``), recent
+    records and the audit list are complete (the audit files).
+    ``last_use_since`` / ``last_use_covers_30d``: from when ``last_used``
+    and ``unused_30d`` are (the audit files and the usage summary)."""
     since = index.history_since()
-    return {"since": since.isoformat() if since else None, "covers_30d": index.covers_days(UNUSED_DAYS)}
+    last_use_since = index.last_use_since()
+    return {
+        "since": since.isoformat() if since else None,
+        "covers_30d": index.covers_days(UNUSED_DAYS),
+        "last_use_since": last_use_since.isoformat() if last_use_since else None,
+        "last_use_covers_30d": index.last_use_covers_days(UNUSED_DAYS),
+    }
 
 
 def privacy_overview(*, index: UsageIndex = usage_index) -> dict:
@@ -851,6 +942,50 @@ def privacy_group(group_id: str, *, index: UsageIndex = usage_index) -> dict:
     }
 
 
+AUDIT_PAGE_DEFAULT = 50
+AUDIT_PAGE_MAX = 100
+
+
+def plugin_audit(
+    plugin_id: str,
+    *,
+    permission: str | None = None,
+    outcome: str | None = None,
+    offset: int = 0,
+    limit: int = AUDIT_PAGE_DEFAULT,
+    index: UsageIndex | None = None,
+) -> dict:
+    """One plugin's recorded uses, newest first, for the panel and the
+    privacy page (also for a plugin no longer installed).
+
+    Each item: time, permission, operation (the audit event or RPC operation;
+    ``call`` for uses counted per call), target summary (network: the host
+    name; files: the redacted path the audit holds; programs: the program
+    name; else None), outcome, origin, count, attribution flags and the
+    handler a background thread was started in. Nothing else of the audit
+    entry. Only the newest ``AUDIT_KEPT`` per permission are kept; pages are
+    by offset, so one may repeat an item that newer uses pushed down."""
+    index = usage_index if index is None else index
+    limit = max(1, min(int(limit), AUDIT_PAGE_MAX))
+    offset = max(0, int(offset))
+    uses, total = index.audit(plugin_id, permission=permission, outcome=outcome, offset=offset, limit=limit)
+    lost = index.lost_at(plugin_id)
+    return {
+        "plugin_id": plugin_id,
+        "permission": permission,
+        "outcome": outcome,
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "next_offset": offset + len(uses) if offset + len(uses) < total else None,
+        "kept_per_permission": AUDIT_KEPT,
+        "history": _history(index),
+        # When entries of this plugin were last lost (within 31 days), else None.
+        "lost_at": lost.isoformat() if lost is not None else None,
+        "items": [use.audit_dict() for use in uses],
+    }
+
+
 def check_refusable(permission: str, state_value: str) -> None:
     """Sending content to N.E.K.O is disclosure only: it is approved or left
     undecided, never refused (a stored refusal would still read undecided)."""
@@ -871,7 +1006,10 @@ def check_condition_allowed(plugin_id: str, permission: str, state_value: str, c
     no declaration (no manifest file, no or an invalid ``[permissions]``
     table, as in the pending list): the item is then inferred from the scan.
     A manifest that could not be read now (503) or is not usable (422) is
-    refused: what it declares is not known.
+    refused: what it declares is not known. So an item the pending list
+    infers for a plugin whose manifest is unusable can be granted "while in
+    use" only. Same rule as the panel rows' ``anytime_allowed``
+    (``_anytime_allowed``).
     """
     if state_value != "granted" or condition != CONDITION_ANYTIME:
         return
@@ -898,18 +1036,22 @@ def check_condition_allowed(plugin_id: str, permission: str, state_value: str, c
             details={"plugin_id": plugin_id, "retryable": False},
         )
     declarations, _issues = parse_permission_declarations(manifest)
-    if declarations.status != "declared":
-        return
-    item = declarations.items.get(permission)
-    # A required permission covers background use (it has no ``background``
-    # key); an asked one only with ``background = true``.
-    if item is None or not (item.level == "require" or item.background):
+    if not _anytime_allowed(status, declarations, permission):
         raise ServerDomainError(
             "PERMISSION_BACKGROUND_NOT_DECLARED",
             "The plugin does not declare background use of this permission",
             422,
             details={"plugin_id": plugin_id, "permission": permission},
         )
+
+
+def has_refused(plugin_id: str, permission: str) -> bool:
+    """Whether refusals of ``permission`` by ``plugin_id`` later than the
+    user's last answer are held (the ones the pending list shows)."""
+    record = permission_record(plugin_id)
+    stored = record.get("permissions") or {}
+    entry = stored.get(permission) if isinstance(stored.get(permission), dict) else {}
+    return usage_index.has_refused(plugin_id, permission, after=_answered_at(record, permission, entry))
 
 
 def forget_refused(plugin_id: str, permission: str) -> None:

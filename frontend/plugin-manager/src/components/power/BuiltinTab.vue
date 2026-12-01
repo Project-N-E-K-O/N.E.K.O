@@ -103,21 +103,60 @@
               <el-option v-for="found in browser.browsers" :key="found.executable" :value="found.executable" :label="found.name" />
             </el-select>
           </div>
-          <div class="row">
+          <div v-if="browser.settings.headless" class="row">
             <div class="label">
-              {{ t('power.runtime.builtin.headless') }}
-              <small>{{ t('power.runtime.builtin.headlessHint') }}</small>
+              {{ t('power.runtime.builtin.headlessLegacy') }}
+              <small>{{ t('power.runtime.builtin.headlessLegacyHint') }}</small>
             </div>
             <el-switch
               :model-value="browser.settings.headless"
               :disabled="saving"
-              :aria-label="t('power.runtime.builtin.headless')"
+              :aria-label="t('power.runtime.builtin.headlessLegacy')"
               data-testid="browser-headless"
               @change="(value: string | number | boolean) => save({ headless: value === true })"
             />
           </div>
+          <div v-if="browser.status" class="row" data-testid="browser-status-row">
+            <div class="label">
+              {{ t('power.runtime.builtin.browserWindow') }}
+              <small data-testid="browser-status-text">{{ browserStatusText }}</small>
+            </div>
+            <el-button
+              v-if="browser.status.open || browser.status.connected || browser.status.pending_close"
+              size="small"
+              type="warning"
+              plain
+              :loading="closingBrowser"
+              data-testid="browser-close-btn"
+              @click="closeBrowser"
+            >
+              {{ browser.status.attached ? t('power.runtime.builtin.detachBrowser') : t('power.runtime.builtin.closeBrowser') }}
+            </el-button>
+          </div>
+          <p v-if="browserNote" class="muted" role="status" data-testid="browser-note">{{ browserNote }}</p>
           <p class="muted">{{ t('power.runtime.builtin.changeNote') }}</p>
         </template>
+      </section>
+
+      <section class="panel">
+        <h2>{{ t('power.runtime.builtin.headlessBrowser') }}</h2>
+        <div class="row">
+          <div class="label">
+            {{ t('power.runtime.builtin.headlessBrowserSwitch') }}
+            <small>{{ t('power.runtime.builtin.headlessBrowserHint') }}</small>
+            <small v-if="reasonOf('headless_browser')" class="warn" data-testid="headless-browser-reason">
+              {{ t('power.runtime.builtin.notReady', { reason: reasonOf('headless_browser') }) }}
+            </small>
+          </div>
+          <el-switch
+            :model-value="!!switches.flags.headless_browser_enabled"
+            :loading="switching === 'headless_browser_enabled'"
+            :disabled="switching !== ''"
+            :aria-label="t('power.runtime.builtin.headlessBrowserSwitch')"
+            data-testid="switch-headless-browser"
+            @change="(value: string | number | boolean) => flip('headless_browser_enabled', value === true)"
+          />
+        </div>
       </section>
 
       <!-- Not a capability, and not held by the switch for all of it: whether the main page shows the task HUD. -->
@@ -143,11 +182,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
+import { closeVisibleBrowser, getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
 import type { BrowserSettings, BrowserView, ConsoleSwitch, Switches } from '@/api/console'
 import { describeConsoleError } from './powerFormat'
+
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const BROWSER_POLL_MS = 5000
 
 const { t, te, locale } = useI18n()
 const switches = ref<Switches | null>(null)
@@ -155,10 +197,16 @@ const browser = ref<BrowserView | null>(null)
 const loading = ref(false)
 const switching = ref('')
 const saving = ref(false)
+const closingBrowser = ref(false)
+const browserNote = ref('')
 const error = ref('')
+let alive = true
+let browserReqSeq = 0
+let browserRefreshing = false
+let browserPollTimer: ReturnType<typeof setInterval> | null = null
 
 /** Why a capability that is switched on cannot be used right now, or '' when it can or is off. */
-function reasonOf(capability: 'computer_use' | 'browser_use'): string {
+function reasonOf(capability: 'computer_use' | 'browser_use' | 'headless_browser'): string {
   const now = switches.value
   if (!now?.flags[`${capability}_enabled`]) return ''
   const state = now.capabilities[capability]
@@ -176,23 +224,49 @@ const imagesText = computed(() => {
 })
 const foundText = computed(() => {
   const found = browser.value?.browsers ?? []
-  if (!found.length) return t('power.runtime.builtin.whichNone')
+  if (!found.length) {
+    return browser.value?.fallback_available
+      ? t('power.runtime.builtin.whichFallback')
+      : t('power.runtime.builtin.whichNone')
+  }
   return t('power.runtime.builtin.whichHint', { names: found.map(item => item.name).join(', ') })
+})
+const browserStatusText = computed(() => {
+  const st = browser.value?.status
+  if (!st || (!st.open && !st.connected)) return t('power.runtime.builtin.browserIdle')
+  if (st.attached) return t('power.runtime.builtin.browserAttached', { pages: st.pages })
+  return t('power.runtime.builtin.browserRunning', { pages: st.pages })
 })
 
 async function load() {
+  const seq = ++browserReqSeq
   loading.value = true
   try {
     const [nextSwitches, nextBrowser] = await Promise.all([getSwitches(), getBrowser()])
     // An answer without them is no answer: said, rather than an empty page shown.
     if (!nextSwitches?.switches || !nextBrowser?.settings) throw new Error('incomplete answer')
     switches.value = nextSwitches.switches
-    browser.value = nextBrowser
+    if (seq === browserReqSeq) browser.value = nextBrowser
     error.value = ''
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
   } finally {
     loading.value = false
+  }
+}
+
+async function refreshBrowserStatus() {
+  if (!alive || !props.active || document.hidden || loading.value || saving.value || closingBrowser.value || browserRefreshing) return
+  browserRefreshing = true
+  const seq = ++browserReqSeq
+  try {
+    const nextBrowser = await getBrowser()
+    if (!alive || seq !== browserReqSeq || !nextBrowser?.settings) return
+    browser.value = nextBrowser
+  } catch {
+    // Ignore transient background refresh errors so existing controls stay usable.
+  } finally {
+    browserRefreshing = false
   }
 }
 
@@ -217,9 +291,12 @@ async function flip(key: ConsoleSwitch, value: boolean) {
 }
 
 async function save(change: Partial<BrowserSettings>) {
+  const seq = ++browserReqSeq
   saving.value = true
+  browserNote.value = ''
   try {
-    browser.value = await setBrowser(change)
+    const nextBrowser = await setBrowser(change)
+    if (seq === browserReqSeq) browser.value = nextBrowser
     error.value = ''
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
@@ -228,7 +305,54 @@ async function save(change: Partial<BrowserSettings>) {
   }
 }
 
-onMounted(() => void load())
+async function closeBrowser() {
+  const seq = ++browserReqSeq
+  closingBrowser.value = true
+  browserNote.value = ''
+  try {
+    const res = await closeVisibleBrowser()
+    if (res.pending_close) {
+      error.value = t('power.errors.generic')
+      browserNote.value = ''
+    } else {
+      error.value = ''
+      browserNote.value = res.detached
+        ? t('power.runtime.builtin.browserDetachedDone')
+        : res.closed
+          ? t('power.runtime.builtin.browserClosedDone')
+          : t('power.runtime.builtin.browserIdle')
+    }
+    const nextBrowser = await getBrowser()
+    if (seq === browserReqSeq && nextBrowser?.settings) browser.value = nextBrowser
+  } catch (failure) {
+    error.value = describeConsoleError(failure, t, te)
+  } finally {
+    closingBrowser.value = false
+  }
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) void refreshBrowserStatus()
+}
+
+watch(() => props.active, (active) => {
+  if (active) void refreshBrowserStatus()
+})
+
+onMounted(() => {
+  alive = true
+  void load()
+  browserPollTimer = setInterval(() => void refreshBrowserStatus(), BROWSER_POLL_MS)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => {
+  alive = false
+  if (browserPollTimer) {
+    clearInterval(browserPollTimer)
+    browserPollTimer = null
+  }
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 defineExpose({ load })
 </script>
 

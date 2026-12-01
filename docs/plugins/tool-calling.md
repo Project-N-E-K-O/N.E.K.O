@@ -565,7 +565,9 @@ returns what `main_server` answered:
 | `cleanup` | `None`, or the unregister result of the cleanup after a failed register (below). | — |
 
 `error` codes: `rejected` (register: no role accepted, e.g. the name is
-owned by another source), `plugin_stopped` (register: the plugin was
+owned by another source), `in_development` (register: the plugin belongs to
+a workbench project in development, whose tools are not offered to the main
+dialogue; nothing was sent and `cleanup` is `None`), `plugin_stopped` (register: the plugin was
 stopped while the register was in flight; whatever `main_server` may have
 stored is withdrawn by its registration id on a best-effort basis, and if
 that fails it may remain until the plugin's next cleanup), `partial_failure` (unregister: some roles
@@ -602,7 +604,10 @@ Local state follows `ok`, so the plugin and the host agree:
   async calls, and reports it in `cleanup` (it may add up to 15 s to the
   call). Other errors mean nothing was stored, so `cleanup` stays `None`.
   If `cleanup["ok"]` is false, call `unregister_llm_tool_async(name)`
-  later. After a `timeout` the cleanup is best effort: `main_server` may
+  later. After a `timeout` the cleanup is best effort: when the host sent
+  the register but lost `main_server`'s answer, the host has already tried
+  to withdraw it by registration id, so the cleanup often reports
+  `removed=False`; and `main_server` may
   still be processing the register and store the tool after the cleanup
   ran, so `removed=False` does not prove nothing is left; call
   `unregister_llm_tool_async(name)` again a little later when that

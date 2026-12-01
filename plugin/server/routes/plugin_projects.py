@@ -6,13 +6,14 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from plugin.neko_plugin_cli.core.project import PLUGIN_ID_PATTERN
 from plugin.server.application import plugin_projects as service
 from plugin.server.application import plugin_publish_status as publish_status
 from plugin.server.application import plugin_publish_tasks as publish_tasks
 from plugin.server.application import plugin_repo_tasks as repo_tasks
+from plugin.server.application import plugin_tool_environment as tool_environment
 from plugin.server.application import plugin_toolchain as toolchain
 from plugin.server.application.plugin_projects import (
     AuthoringProject,
@@ -49,12 +50,51 @@ class ProjectIdentityRequest(BaseModel):
         )
 
 
-class ProjectRequest(ProjectIdentityRequest):
+class FamiliarSettingsRequest(BaseModel):
+    """Workbench settings a project starts with; the familiar space sets them.
+
+    ``in_development`` left out means on for a project with a familiar
+    project and off for one without.
+    """
+
+    # Validated by the service (INVALID_FAMILIAR_PROJECT): set together or not at all.
+    familiar_project: str | None = None
+    familiar_workdir: str | None = None
+    in_development: StrictBool | None = None
+
+
+class ProjectRequest(ProjectIdentityRequest, FamiliarSettingsRequest):
     parent_dir: str = Field(min_length=1, max_length=4096)
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(FamiliarSettingsRequest):
     source_dir: str = Field(min_length=1, max_length=4096)
+
+
+class DevelopmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    in_development: StrictBool
+
+
+class FamiliarProjectRequest(BaseModel):
+    """Name and directory of the familiar project, both or neither; ``null`` clears it."""
+
+    model_config = ConfigDict(extra="forbid")
+    # Both default to null so a one-sided body reaches the service (400); an
+    # empty body is refused here, it must not clear the setting by accident.
+    familiar_project: str | None = None
+    familiar_workdir: str | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> "FamiliarProjectRequest":
+        if not self.model_fields_set:
+            raise ValueError("familiar_project and familiar_workdir are required")
+        # Clearing takes both nulls: a lone null must not clear the other field.
+        if self.familiar_project is None and self.familiar_workdir is None and len(
+            self.model_fields_set
+        ) < 2:
+            raise ValueError("clearing needs familiar_project and familiar_workdir both null")
+        return self
 
 
 class ProjectMetadataRequest(BaseModel):
@@ -125,18 +165,46 @@ async def preview_project(body: ProjectRequest):
 @mutation_router.post("/create", status_code=201, response_model=CreatedProject)
 async def create_plugin_project(body: ProjectRequest):
     return await _call(
-        service.create_and_register_project(body.parent_dir, body.identity())
+        service.create_and_register_project(
+            body.parent_dir,
+            body.identity(),
+            familiar_project=body.familiar_project,
+            familiar_workdir=body.familiar_workdir,
+            in_development=body.in_development,
+        )
     )
 
 
 @mutation_router.post("/register", status_code=201, response_model=AuthoringProject)
 async def register_plugin_project(body: RegisterRequest):
-    return await _call(service.register_project(body.source_dir))
+    return await _call(
+        service.register_project(
+            body.source_dir,
+            familiar_project=body.familiar_project,
+            familiar_workdir=body.familiar_workdir,
+            in_development=body.in_development,
+        )
+    )
 
 
 @mutation_router.put("/{project_id}/metadata", response_model=AuthoringProject)
 async def update_project_metadata(project_id: str, body: ProjectMetadataRequest):
     return await _call(service.update_project_metadata(project_id, ProjectMetadata(**body.model_dump())))
+
+
+@mutation_router.put("/{project_id}/in-development", response_model=AuthoringProject)
+async def set_project_development(project_id: str, body: DevelopmentRequest):
+    # A running plugin is reloaded once so the change applies at once.
+    return await _call(service.set_project_development(project_id, body.in_development))
+
+
+@mutation_router.put("/{project_id}/familiar-project", response_model=AuthoringProject)
+async def set_project_familiar_project(project_id: str, body: FamiliarProjectRequest):
+    return await _call(
+        service.set_project_familiar_project(
+            project_id, body.familiar_project, body.familiar_workdir
+        )
+    )
 
 
 @mutation_router.post("/pick-directory", response_model=PickDirectoryResponse)
@@ -160,12 +228,29 @@ async def precheck_plugin_project(project_id: str):
     return await _call(service.precheck_project(project_id))
 
 
+@router.get("/{project_id}/workflows")
+async def preview_project_workflows(project_id: str):
+    return await _call(service.update_project_workflows(project_id, apply=False))
+
+
+@mutation_router.post("/{project_id}/workflows")
+async def apply_project_workflows(project_id: str):
+    return await _call(service.update_project_workflows(project_id, apply=True))
+
+
 @router.get("/{project_id}/toolchain")
 async def plugin_project_toolchain(project_id: str):
     # Read-only and local: which of git, uv, gh are installed, the git identity
     # a commit in this project gets, and whether gh is signed in. Never returns
     # a token, only whether one is stored.
     return await _call(asyncio.to_thread(toolchain.read_project_toolchain, project_id))
+
+
+@mutation_router.post("/tool-environment")
+async def prepare_tool_environment():
+    # Idempotent: starts the one-time packaged tool-environment build.
+    status = await _call(tool_environment.start_tool_environment_preparation())
+    return status.as_dict()
 
 
 @router.get("/{project_id}/publish-status")

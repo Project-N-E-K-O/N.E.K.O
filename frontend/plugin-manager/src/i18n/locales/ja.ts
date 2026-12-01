@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ja'
 import modelApiMessages from '../model-api/ja'
 import modelBindingsMessages from '../model-bindings/ja'
 import marketFeedbackMessages from '../market-feedback/ja'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ja'
  * 日本語言語パック
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'サイドバーを展開',
     dashboard: 'ダッシュボード',
     plugins: 'プラグイン管理',
+    privacy: 'プライバシー',
     metrics: 'パフォーマンス',
     logs: 'ログ',
     runs: '実行履歴',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "{name} の書き出しに失敗しました：{reason}",
     exportCancelled: "{name} の書き出しはキャンセルされました",
     publishMarket: "マーケットに公開",
+    loginToMarket: "マーケットにログイン",
     publishDisclosure: "公開すると、この完成パックの全本文とベクトルを他の利用者が取得できます。元の添付ファイルと過去のバージョンは含みません。共有する権利があることを確認してください。",
     publishTitle: "タイトル",
     publishDescription: "説明",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: 'ミラーソース',
-    description: 'Plugin Market が GitHub Release パッケージをダウンロードするときの接続方法を選択します。',
+    description: 'Plugin Market のパッケージとプラグインツール（uv、Python）を GitHub Release からダウンロードするとき、およびプラグインの依存関係で PyPI インデックスにアクセスするときの接続方法を選択します。',
     close: 'ミラーソースを閉じる',
-    proxyOptional: 'GitHub Proxy（任意）',
+    sourceMode: 'ダウンロード元',
     direct: 'GitHub 直結',
+    modeDirect: '公式に直結（GitHub / PyPI）',
     auto: '自動選択と並列ダウンロード',
-    specified: 'プロキシを指定',
+    specified: 'ミラーを指定',
     source: 'ミラーソース',
     autoPending: '実際のパッケージで経路を選択し、ダウンロード中も調整します。',
+    githubSource: 'GitHub プロキシ',
+    pypiSource: 'PyPI ミラー（プラグインの依存関係）',
     resetHistory: '次回のインストールで経路を再選択',
     resetSuccess: '履歴を消去しました。次回のインストールで経路を再選択します。',
     resetFailed: '最近の転送履歴を消去できませんでした。',
-    notice: 'github.com のプラグインダウンロードリンクだけをプロキシします。パッケージは引き続き Market 提供の SHA-256 で検証されます。',
+    notice: 'github.com の Release ダウンロードリンクだけをプロキシします。プラグインパッケージは引き続き Market 提供の SHA-256 で、uv はアプリに組み込まれた固定の SHA-256 で、Python は uv が内蔵する SHA-256 で検証されます。',
     preferenceNotice: '設定は次回以降のタスクに適用されます。進捗には実際の使用経路を表示します。',
     saveFailed: 'ダウンロード設定を保存できません。再試行してください。',
     actualSources: 'ダウンロード元：{sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: 'ローカルファイルを開けるのはデスクトップアプリのみです。',
       openPathFailed: 'パスを開けませんでした：{message}',
       unsafeTargetBlocked: '安全でない遷移先のためブロックしました'
+    },
+    hostedUi: {
+      pluginNotRunning: 'プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'Run ID: {runId}',
     cancelSuccess: 'キャンセルリクエストを送信しました'
   },
+  pythonDependencies: {
+    startBlocked: 'このプラグインの依存関係はまだインストールされていません。このプラグインの「起動」ボタンを個別にクリックしてインストールしてください。'
+  },
   status: {
     sourceMissing: 'ソースディレクトリを利用できません',
     running: '実行中',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: '読み込み失敗',
     loading: '読み込み中',
     disabled: '無効',
-    pending: 'ホスト待ち'
+    pending: 'ホスト待ち',
+    dependenciesPending: '依存関係が未インストール'
   },
   logLevel: {
     DEBUG: 'デバッグ',

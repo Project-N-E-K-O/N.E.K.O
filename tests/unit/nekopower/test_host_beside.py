@@ -112,6 +112,14 @@ async def _busy(
     return host, trees, workdir, one, scripts, seen
 
 
+def _just_asked(host: Any, session_id: str) -> None:
+    """The member made a request a moment ago: only a warm session is copied (owner decision D19).
+
+    (Its first request here is still under way, which counts as none yet.)
+    """
+    host.task_agents._last_request_at[session_id] = asyncio.get_running_loop().time()
+
+
 async def _filed(host: Any, text: str, project: str | None = "Shop site") -> Any:
     """A commission (of the shop, unless said otherwise) handed to a task agent without her; returns what ``_dispatch`` does of it.
 
@@ -243,9 +251,9 @@ async def test_work_apart_from_what_a_busy_member_is_at_is_asked_about_and_done_
         "at_hand": FIRST,
     }
     (put,) = await outbox(host, "question")
-    assert put.payload["task_id"] == two.commission_id and "copy of its own" in put.payload["text"]
-    # (What is allowed says where it works should no copy be to be had by the time it starts.)
-    assert "in the project folder itself, in its turn, where no copy can be made" in put.payload["text"]
+    # Asked as another familiar for the task, beside the one that is busy: nothing of files or copies.
+    assert put.payload["task_id"] == two.commission_id and "beside the one that is busy" in put.payload["text"]
+    assert "copy of its own" not in put.payload["text"] and "change files" not in put.payload["text"]
     # It waits for the user where it stood in the queue, at no session, and was never at work.
     waiting = await host.ledger.get(two.commission_id)
     assert (waiting.session_id, waiting.started_at) == (None, None)
@@ -1294,7 +1302,7 @@ async def test_nobody_is_asked_where_it_no_longer_holds_by_the_time_it_is_looked
 
         def read_only(template: Any) -> Any:
             # (What it changes is said of the tools it is opened without.)
-            made = dataclasses.replace(template, withhold=(*template.withhold, "write", "edit", "bash", "pwsh"))
+            made = dataclasses.replace(template, withhold=(*template.withhold, "write", "edit", "bash", "pwsh", "monitor"))
             assert not made.changes_files
             return made
 
@@ -1486,6 +1494,7 @@ async def test_it_is_looked_at_for_another_member_only_once_it_is_not_carried_on
         hosts, tmp_path, _links([*_report("links looked at")]), decision_llm=decisions
     )
     main = await _session_of(host, one.commission_id)
+    _just_asked(host, main.id)
 
     two = await _dispatch(host, APART)
 
@@ -1517,6 +1526,7 @@ async def test_nobody_is_asked_while_it_is_still_told_whether_it_is_a_side_quest
         return True
 
     manager.set_side_question_judge(slow)
+    _just_asked(host, main.id)
     two = await _dispatch(host, APART)
     await wait_until(asked.is_set, what="it being asked whether it is a side question")
     await asyncio.sleep(0.3)

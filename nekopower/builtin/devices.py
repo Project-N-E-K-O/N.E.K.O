@@ -24,16 +24,25 @@ without blocking, and defer device I/O until an action is carried out.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
+from config.nekopower_settings import HEADLESS_BROWSER_IDLE_CLOSE_SECONDS
 from config.prompts.prompts_nekopower_builtin import (
     BROWSER_SCREENSHOT_TOOL_NAME,
     BROWSER_TOOLS,
     COMPUTER_TOOL,
     COMPUTER_TOOL_NAME,
+    HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME,
+    HEADLESS_BROWSER_TOOLS,
 )
-from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_KEYBOARD_MOUSE, Capability, builtin_tool
+from nekopower.host.capabilities import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    Capability,
+    builtin_tool,
+)
 
 if TYPE_CHECKING:
     from nekopower.builtin.browser.tools import BrowserTools
@@ -55,9 +64,28 @@ class DesktopDeviceProvider:
 class BrowserDeviceProvider:
     """Browser tools, their image requirements and the matching browser installation."""
 
+    def __init__(
+        self,
+        *,
+        headless_only: bool = False,
+        fallback_endpoint: Callable[[], Awaitable[str | None]] | None = None,
+        fallback_available: Callable[[], bool] | None = None,
+        fallback_closer: Callable[[], Awaitable[Any]] | None = None,
+        fallback_killer: Callable[[], None] | None = None,
+    ) -> None:
+        self._headless_only = bool(headless_only)
+        self._fallback_endpoint = None if self._headless_only else fallback_endpoint
+        self._fallback_available = None if self._headless_only else fallback_available
+        self._fallback_closer = None if self._headless_only else fallback_closer
+        self._fallback_killer = None if self._headless_only else fallback_killer
+
     def tools(self) -> Iterable[tuple[dict[str, Any], bool]]:
-        for definition in BROWSER_TOOLS:
-            yield definition, definition["name"] == BROWSER_SCREENSHOT_TOOL_NAME
+        definitions = HEADLESS_BROWSER_TOOLS if self._headless_only else BROWSER_TOOLS
+        screenshot_name = (
+            HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME if self._headless_only else BROWSER_SCREENSHOT_TOOL_NAME
+        )
+        for definition in definitions:
+            yield definition, definition["name"] == screenshot_name
 
     def installed(self) -> bool:
         """Blocking probe; neither opens a driver nor starts a browser."""
@@ -68,22 +96,45 @@ class BrowserDeviceProvider:
             pick_browser(BrowserSettingsStore().load().executable)
             return True
         except NoBrowserError:
+            if self._fallback_available is not None and self._fallback_available():
+                return True
             return False
 
     def open_driver(self, *, own_ports: Callable[[], Iterable[int]] | None) -> BrowserTools:
         from nekopower.builtin.browser.session import BrowserSession
         from nekopower.builtin.browser.tools import BrowserTools
 
-        return BrowserTools(BrowserSession(own_ports=own_ports))
+        if self._headless_only:
+            return BrowserTools(
+                BrowserSession(own_ports=own_ports, headless_only=True, tool_prefix="headless_"),
+                tool_prefix="headless_",
+                idle_close_seconds=HEADLESS_BROWSER_IDLE_CLOSE_SECONDS,
+            )
+        return BrowserTools(
+            BrowserSession(
+                own_ports=own_ports,
+                fallback_endpoint=self._fallback_endpoint,
+                fallback_closer=self._fallback_closer,
+                fallback_killer=self._fallback_killer,
+            )
+        )
 
 
 def registered_tools(
-    desktop: DesktopDeviceProvider, browser: BrowserDeviceProvider
+    desktop: DesktopDeviceProvider,
+    browser: BrowserDeviceProvider,
+    headless_browser: BrowserDeviceProvider | None = None,
 ) -> dict[str, dict[str, Capability]]:
     """Bind each tool to its slot's permission and lease before any driver is opened."""
     groups: dict[str, dict[str, Capability]] = {}
     registered_names: set[str] = set()
-    for group, provider in ((BUILTIN_GROUP_KEYBOARD_MOUSE, desktop), (BUILTIN_GROUP_BROWSER, browser)):
+    providers: list[tuple[str, Any]] = [
+        (BUILTIN_GROUP_KEYBOARD_MOUSE, desktop),
+        (BUILTIN_GROUP_BROWSER, browser),
+    ]
+    if headless_browser is not None:
+        providers.append((BUILTIN_GROUP_HEADLESS_BROWSER, headless_browser))
+    for group, provider in providers:
         tools: dict[str, Capability] = {}
         for definition, needs_images in provider.tools():
             name = definition.get("name")

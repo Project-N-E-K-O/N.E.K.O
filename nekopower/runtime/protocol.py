@@ -56,6 +56,8 @@ per-session ``seq`` that increases by one:
   without pictures (once per session at most); or it refused a request as
   too long and stated a context window smaller than the one the session
   was started with, which the session is managed for from then on.
+* ``model_fallback`` - the session fell back once to its configured secondary
+  model after primary pre-output retries exhausted on 429/529/5xx.
 * ``compacted``   - the conversation was summed up. The session's system
   prompt and tool definitions were put together anew after it.
 * ``taken``       - one of the texts the session was given (``prompt``,
@@ -99,6 +101,17 @@ EventSink = Callable[[dict[str, Any]], None]
 ReportStatus = Literal["progress", "waiting", "ready", "blocked", "failed"]
 ReportDelivery = Literal["proactive", "passive", "silent"]
 EndReason = Literal["completed", "aborted", "error", "closed"]
+ErrorKind = Literal[
+    "rate_limit",
+    "auth",
+    "billing",
+    "invalid_request",
+    "server_error",
+    "max_output_tokens",
+    "empty_completion",
+    "context_overflow",
+    "unknown",
+]
 
 
 class _Strict(BaseModel):
@@ -129,13 +142,25 @@ class ModelConfig(_Strict):
     # the session comes to be managed for later keeps the same part.
     compact_at: int | None = Field(default=None, ge=1_000)
     max_output_tokens: int = Field(default=8_192, ge=256)
-    request_timeout_seconds: float = Field(default=300.0, gt=0)
-    max_retries: int = Field(default=2, ge=0)
+    request_timeout_seconds: float = Field(default=180.0, gt=0)
+    max_retries: int = Field(default=1, ge=0)
     supports_images: bool = False
     # ``extra_body`` given: sent as is. Otherwise ``auto_extra_body`` decides
     # between the provider default registered in config.providers and none.
     extra_body: dict[str, Any] | None = None
     auto_extra_body: bool = True
+    # Opt-in single-hop fallback model used after primary pre-output retries
+    # exhaust on 429/529/5xx (LOOP-13). Default OFF (None).
+    fallback_model: ModelConfig | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _forbid_nested_fallback(self) -> "ModelConfig":
+        if self.fallback_model is not None and self.fallback_model.fallback_model is not None:
+            raise ValueError("fallback_model cannot chain to another fallback_model")
+        return self
+
+
+ModelConfig.model_rebuild()
 
 
 class GoalSpec(_Strict):
@@ -180,10 +205,21 @@ class TaskAgentSpec(_Strict):
     model: ModelConfig
     # Host-supplied text appended to the built-in system prompt.
     instructions: str | None = None
+    # True when ``instructions`` was encoded by the host with
+    # ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` separating static/dynamic regions.
+    instructions_encoded: bool = False
     # A host maintenance opening reuses the saved prompt until the next commission.
     idle_compaction: bool = False
     # A fresh snapshot without the workspace brief should be retried on the next opening.
     workspace_brief_unavailable: bool = False
+    # Token count of the host-injected workspace brief portion of ``instructions``
+    # (0 when no workspace brief was injected; used by diagnostic /context breakdown).
+    space_brief_tokens: int = 0
+    # What the head of the session's requests is for, by a name of the host's
+    # (the session's preset): the system prompt and the tool definitions kept
+    # with a session that were put together for another are put together anew
+    # as it is opened. Empty says nothing, and what is kept is used as it is.
+    head_of: str = ""
     # False for a task agent started by another task agent: such a session cannot
     # manage goals on the strength of the messages it receives.
     top_level: bool = True
@@ -194,12 +230,19 @@ class TaskAgentSpec(_Strict):
     disabled_tools: list[str] = Field(default_factory=list)
     # Tool name -> how many of its most recent image results stay in context.
     image_retention: dict[str, int] = Field(default_factory=dict)
+    # Tool name -> hysteresis high-water mark before batch-evicting older images
+    # down to ``image_retention`` (preserving prompt KV caches between evictions).
+    image_evict_at: dict[str, int] = Field(default_factory=dict)
     # Tool name -> pool. Tools of one pool are counted together: the pool as a
     # whole keeps that many image results (the largest number among its tools).
     image_pools: dict[str, str] = Field(default_factory=dict)
     # The host's capability gateway. Its tools are offered next to the
     # built-in ones; without it the session has the built-in tools only.
     gateway: GatewaySpec | None = None
+    # Optional shared task DAG board path (e.g. shared across a leader's team).
+    task_board_path: str | None = None
+    # Optional member identity on a shared task board (enforces owner scoping).
+    task_owner: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +297,38 @@ class FollowUpCommand(_Strict):
 class AbortCommand(_Strict):
     type: Literal["abort"] = "abort"
     session_id: str
+    # Keep queued steer/follow-up messages when soft-interrupting.
+    keep_queue: bool = False
+    # Leave background jobs and monitors running when interrupting only the foreground turn.
+    spare_background_jobs: bool = False
+
+
+class RedirectCommand(_Strict):
+    """Soft-interrupt the active run and immediately continue in the same hot session."""
+
+    type: Literal["redirect"] = "redirect"
+    session_id: str
+    text: str = Field(min_length=1)
+    human: bool = True
+    serial: int | None = None
+    spare_background_jobs: bool = True
+
+
+class AskEphemeralCommand(_Strict):
+    """Run a zero-tool, non-persisted one-shot side question reusing the live prefix."""
+
+    type: Literal["ask_ephemeral"] = "ask_ephemeral"
+    session_id: str
+    ask_id: str = Field(min_length=1)
+    question: str = Field(min_length=1)
+
+
+class CancelEphemeralCommand(_Strict):
+    """Cancel an in-flight ephemeral side question without affecting the main run."""
+
+    type: Literal["cancel_ephemeral"] = "cancel_ephemeral"
+    session_id: str
+    ask_id: str = Field(min_length=1)
 
 
 class CloseCommand(_Strict):
@@ -284,11 +359,19 @@ class ForkCommand(_Strict):
     # of it. The copy ends at the last place at or before it where no tool
     # call is left without its result.
     upto: str | None = None
+    # When set, keep an in-flight parent assistant turn containing this tool
+    # call id and synthesize placeholder tool results for unpaired sibling calls
+    # so the forked child shares the parent's exact prompt-cache prefix.
+    pending_tool_call_id: str | None = None
 
 
 class CompactCommand(_Strict):
     type: Literal["compact"] = "compact"
     session_id: str
+    # Write a precomputed sidecar (precompact.json) without mutating transcript.jsonl.
+    sidecar: bool = False
+    # Wall-clock timestamp when the provider cache for this warm sidecar expires.
+    expires_at: float | None = None
 
 
 class HostResponseCommand(_Strict):
@@ -316,6 +399,9 @@ Command = Annotated[
         SteerCommand,
         FollowUpCommand,
         AbortCommand,
+        RedirectCommand,
+        AskEphemeralCommand,
+        CancelEphemeralCommand,
         CloseCommand,
         ForkCommand,
         CompactCommand,
@@ -384,6 +470,7 @@ class ReportEvent(_SessionEvent):
     summary: str
     details: str | None = None
     delivery: ReportDelivery | None = None
+    artifacts: list[str] | None = None
 
 
 class UsageEvent(_SessionEvent):
@@ -392,6 +479,7 @@ class UsageEvent(_SessionEvent):
     output: int = 0
     cache_read: int = 0
     cache_write: int = 0
+    cache_write_1h: int | None = None
     reasoning: int | None = None
     total_tokens: int = 0
     # Size of the conversation as of this request, and the model's window.
@@ -401,6 +489,31 @@ class UsageEvent(_SessionEvent):
     # with what the session used, and says nothing of how long the
     # conversation is (``context_tokens`` is 0).
     summary: bool = False
+    # True for zero-tool ephemeral side-question requests (LOOP-19/20): counted
+    # in the ledger and metered upfront without consuming main-run wind-up turns.
+    ephemeral: bool = False
+    # True when this turn was answered by the opt-in fallback model (LOOP-13):
+    # counted for billing/quota, but excluded from primary context_tokens and
+    # primary prompt-cache TTL learning.
+    fallback: bool = Field(default=False, exclude_if=lambda value: not value)
+    # True when the prompt prefix (system prompt, tool set, or compacted head)
+    # changed since the prior main request, so a cache miss does not indicate
+    # provider cache TTL expiry.
+    prefix_changed: bool = False
+    # Wall-clock epoch seconds when this model request began (used by host
+    # prompt-cache TTL learning so generation latency never inflates ttl_low).
+    request_started_at: float | None = None
+
+
+class EphemeralAnswerEvent(_SessionEvent):
+    """Answer to one ``ask_ephemeral`` side question."""
+
+    type: Literal["ephemeral_answer"] = "ephemeral_answer"
+    ask_id: str
+    answer: str = ""
+    error: str | None = None
+    cancelled: bool = False
+    needs_disk: bool = False
 
 
 class ForkedEvent(_SessionEvent):
@@ -438,6 +551,21 @@ class ModelCapabilityEvent(_SessionEvent):
         return self
 
 
+class ModelFallbackEvent(_SessionEvent):
+    """The session switched once to its configured fallback model for this request."""
+
+    type: Literal["model_fallback"] = "model_fallback"
+    from_model: str
+    to_model: str
+    reason: str = ""
+    status_code: int | None = None
+    window_shrunk: bool = False
+    from_context_window: int | None = None
+    to_context_window: int | None = None
+    compacted: bool = False
+    adjusted_max_tokens: int | None = None
+
+
 class CompactedEvent(_SessionEvent):
     """The conversation was summed up; the session goes on from the summary."""
 
@@ -445,6 +573,9 @@ class CompactedEvent(_SessionEvent):
     # Lifetime count and pre-summary size, when the runtime measured them.
     count: int | None = 0
     tokens_before: int | None = 0
+    # True when idle pre-compaction staged a precompact.json sidecar without
+    # rewriting transcript.jsonl yet.
+    staged: bool = False
 
 
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
@@ -476,6 +607,7 @@ class EndedEvent(_SessionEvent):
     # Text of the last model response of the run.
     text: str = ""
     error: str | None = None
+    error_kind: ErrorKind | None = None
     # Up to which of the texts the session was given this run is accounted
     # for: the number of the last one it was handed when it finished. An
     # upper bound, for telling the run's texts from those of the next. That
@@ -500,6 +632,9 @@ class EndedEvent(_SessionEvent):
     # that is being stopped is not among them: whoever stopped it knows,
     # and nothing follows its end.)
     waking_jobs: int = 0
+    # True when an ``aborted`` run ended specifically to hand off immediately
+    # to a soft ``redirect`` turn in the same hot session (LOOP-16).
+    redirected: bool = False
 
 
 class ErrorEvent(_SessionEvent):
@@ -509,6 +644,9 @@ class ErrorEvent(_SessionEvent):
     # Of a text that was refused: the number it was sent under
     # (``PromptCommand.serial``), where it had one.
     serial: int | None = None
+    # Of a refused ``ask_ephemeral`` command: the request id to wake immediately.
+    ask_id: str | None = None
+    error_kind: ErrorKind | None = None
 
 
 class HostRequestEvent(_Strict):
@@ -555,7 +693,9 @@ SessionEvent = Union[
     ToolEndEvent,
     ReportEvent,
     UsageEvent,
+    EphemeralAnswerEvent,
     ModelCapabilityEvent,
+    ModelFallbackEvent,
     CompactedEvent,
     TakenEvent,
     ForkedEvent,
@@ -572,7 +712,9 @@ RuntimeEvent = Annotated[
         ToolEndEvent,
         ReportEvent,
         UsageEvent,
+        EphemeralAnswerEvent,
         ModelCapabilityEvent,
+        ModelFallbackEvent,
         CompactedEvent,
         TakenEvent,
         ForkedEvent,

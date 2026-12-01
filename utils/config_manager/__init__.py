@@ -141,7 +141,7 @@ from .persona_payload import (  # noqa: F401
 from .characters import CharactersMixin
 from .core_config import CoreConfigMixin
 from .migrations import MigrationsMixin
-from .quota import QuotaMixin
+from .quota import QuotaMixin, extract_billable_tokens  # noqa: F401
 from .storage_roots import StorageRootsMixin
 from .voice_storage import VoiceStorageMixin
 from .workshop import WorkshopMixin
@@ -160,6 +160,8 @@ class ConfigManager(
     _agent_quota_lock = threading.Lock()
     _selected_root_unavailable_recovery_override_roots: set[str] = set()
     _free_agent_daily_limit = 500 # Free quotas are not enforced only locally; local calculations reduce invalid requests and network bandwidth.
+    _free_agent_daily_input_token_limit = 2_000_000 # Daily non-cached input token limit for free Agent API (cache reads excluded).
+    _free_agent_daily_output_token_limit = 1_000_000 # Daily output token limit for free Agent API.
     # Local daily quota counts only actual free Agent models; model names match config/api_providers.json's assist free profile.
     _free_agent_model_name = "free-agent-model"
     # Throttle frontend quota-exhaustion prompts using a separate lock from _agent_quota_lock, avoiding reentry while holding the quota lock.
@@ -277,6 +279,28 @@ def get_config_manager(app_name=None, *, migrate=True):
     return _config_manager
 
 
+def peek_app_docs_dir():
+    """The runtime data root (``app_docs_dir``) without creating the config manager.
+
+    Constructing ConfigManager probes and creates the app-data directories,
+    which read-only callers must not do. This answers from the manager when
+    this process already has one; otherwise from ``NEKO_STORAGE_SELECTED_ROOT``,
+    which the launcher exports to every service it starts and which
+    ConfigManager itself takes as ``app_docs_dir`` (see
+    StorageRootsMixin.__init__; only when resolving the storage policy raises
+    does it fall back to the default root instead). None when neither is
+    available.
+    """
+    if _config_manager is not None:
+        return Path(_config_manager.app_docs_dir)
+    selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
+    if not selected_root:
+        return None
+    from utils.storage_policy import normalize_runtime_root
+
+    return normalize_runtime_root(selected_root)
+
+
 # Convenience functions
 def get_config_path(filename):
     """Get the config file path"""
@@ -293,6 +317,26 @@ def get_plugins_directory(app_name=None):
     manager = ConfigManager(app_name)
     manager.ensure_plugins_directory()
     return manager.plugins_dir
+
+
+PLUGIN_DEV_DIRECTORY_NAME = "plugin_dev"
+
+
+def get_plugin_dev_directory() -> Path:
+    """Return ``<data root>/plugin_dev/``, where familiars write plugins.
+
+    Shared by the plugin server and nekopower. A familiar project's plugins go
+    below ``plugin_dev/<familiar project>/``. Nothing is created here.
+
+    Always the *current* data root's. A storage-location migration does not
+    move it (see ``utils/storage/migration.py``): the old root's
+    ``plugin_dev`` stays where it was, its projects keep their workbench
+    records (by absolute path) and follow them, and new familiar plugins go
+    below the new root. A project at the old root whose record is gone is no
+    longer recognised as a ``plugin_dev`` one, so it does not get the
+    in-development default a missing record gets below this directory.
+    """
+    return Path(get_config_manager(migrate=False).app_docs_dir) / PLUGIN_DEV_DIRECTORY_NAME
 
 
 def load_json_config(filename, default_value=None):

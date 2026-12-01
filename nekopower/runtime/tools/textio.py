@@ -24,6 +24,7 @@ identified with confidence, which matters for GBK files on Chinese Windows.
 from __future__ import annotations
 
 import codecs
+import hashlib
 import os
 import stat
 import uuid
@@ -158,41 +159,89 @@ def split_lines(text: str) -> list[str]:
     return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
+def read_bytes_with_stat(
+    path: Path,
+    *,
+    verb: str,
+    display: str,
+    max_bytes: int | None = None,
+    limit_message: str | None = None,
+) -> tuple[bytes, os.stat_result]:
+    """Read a regular file and return ``(bytes, fstat)`` from the same open file handle."""
+    try:
+        # Pre-check path.stat() before opening so named pipes / FIFOs without a
+        # writer are rejected immediately instead of blocking in open("rb").
+        pre_info = path.stat()
+        if not stat.S_ISREG(pre_info.st_mode):
+            raise ToolError(f'cannot {verb} "{display}": not a regular file')
+        if max_bytes is not None and pre_info.st_size > max_bytes:
+            raise ToolError(
+                limit_message
+                or f'cannot {verb} "{display}": {pre_info.st_size} bytes exceeds the {max_bytes}-byte limit'
+            )
+        with path.open("rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ToolError(f'cannot {verb} "{display}": not a regular file')
+            if max_bytes is not None and info.st_size > max_bytes:
+                raise ToolError(
+                    limit_message
+                    or f'cannot {verb} "{display}": {info.st_size} bytes exceeds the {max_bytes}-byte limit'
+                )
+            if max_bytes is None:
+                raw = handle.read()
+            else:
+                raw = handle.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ToolError(
+                        limit_message or f'cannot {verb} "{display}": exceeds the {max_bytes}-byte limit'
+                    )
+            return raw, info
+    except ToolError:
+        raise
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ToolError(f'cannot {verb} "{display}": not found') from exc
+    except IsADirectoryError as exc:
+        raise ToolError(f'cannot {verb} "{display}": not a regular file') from exc
+    except PermissionError as exc:
+        raise ToolError(f'cannot {verb} "{display}": permission denied') from exc
+    except OSError as exc:
+        raise ToolError(f'cannot {verb} "{display}": {exc.strerror or exc}') from exc
+
+
 def read_bytes(path: Path, *, verb: str, display: str, max_bytes: int | None = None,
                limit_message: str | None = None) -> bytes:
     """Read a regular file, mapping the usual failures to model-facing errors."""
-    try:
-        info = path.stat()
-    except (FileNotFoundError, NotADirectoryError) as exc:
-        raise ToolError(f'cannot {verb} "{display}": not found') from exc
-    except PermissionError as exc:
-        raise ToolError(f'cannot {verb} "{display}": permission denied') from exc
-    except OSError as exc:
-        raise ToolError(f'cannot {verb} "{display}": {exc.strerror or exc}') from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise ToolError(f'cannot {verb} "{display}": not a regular file')
-    if max_bytes is not None and info.st_size > max_bytes:
-        raise ToolError(limit_message or f'cannot {verb} "{display}": {info.st_size} bytes exceeds the {max_bytes}-byte limit')
-    try:
-        if max_bytes is None:
-            return path.read_bytes()
-        with path.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ToolError(limit_message or f'cannot {verb} "{display}": exceeds the {max_bytes}-byte limit')
-        return raw
-    except PermissionError as exc:
-        raise ToolError(f'cannot {verb} "{display}": permission denied') from exc
-    except OSError as exc:
-        raise ToolError(f'cannot {verb} "{display}": {exc.strerror or exc}') from exc
+    raw, _info = read_bytes_with_stat(
+        path, verb=verb, display=display, max_bytes=max_bytes, limit_message=limit_message
+    )
+    return raw
 
 
-def write_bytes_atomic(path: Path, data: bytes, *, display: str) -> None:
+def _sibling_temp_path(path: Path) -> Path:
+    """Return a short, fixed-length sibling temporary path that never exceeds OS filename limits."""
+    return path.with_name(f".neko-tmp.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp")
+
+
+def write_bytes_atomic(
+    path: Path,
+    data: bytes,
+    *,
+    display: str,
+    expected_sha256: str | None = None,
+    must_not_exist: bool = False,
+) -> None:
     """Replace ``path`` with ``data`` through a temporary file in the same directory.
 
     Missing parent directories are created. An existing file keeps its
     permission bits. A symbolic link is written through: the file it points to
     is replaced and the link itself stays, matching how the file was read.
+    When ``must_not_exist`` is True, the file is created exclusively with
+    ``O_CREAT | O_EXCL`` so a concurrently created file is never overwritten.
+    When ``expected_sha256`` is supplied, the current file digest is re-checked
+    immediately before ``os.replace`` to narrow the TOCTOU window (note that
+    standard filesystem replace cannot eliminate an OS race between the final
+    re-check and ``os.replace``).
     """
     if path.is_symlink():
         # os.replace would swap the link itself for a regular file.
@@ -201,7 +250,56 @@ def write_bytes_atomic(path: Path, data: bytes, *, display: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    if must_not_exist:
+        # Write and fsync a sibling temp file first, then publish atomically
+        # without overwriting via os.link (kernel-atomic and exclusive on POSIX
+        # and Windows NTFS). Fall back to O_CREAT|O_EXCL on filesystems without
+        # hard-link support.
+        temporary = _sibling_temp_path(path)
+        try:
+            with open(temporary, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError as exc:
+                raise ToolError(
+                    f'cannot write "{display}": file was created externally before writing; '
+                    "read it first before overwriting"
+                ) from exc
+            except OSError:
+                # Filesystems without hard-link support (e.g. FAT32/exFAT/network mounts,
+                # which report EINVAL/ERROR_INVALID_FUNCTION on Windows or EPERM/EXDEV/
+                # ENOSYS/EOPNOTSUPP on POSIX) fall back to atomic O_CREAT|O_EXCL open.
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                except FileExistsError as exc:
+                    raise ToolError(
+                        f'cannot write "{display}": file was created externally before writing; '
+                        "read it first before overwriting"
+                    ) from exc
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                except OSError:
+                    _discard(path)
+                    raise
+        except ToolError:
+            _discard(temporary)
+            raise
+        except PermissionError as exc:
+            _discard(temporary)
+            raise ToolError(f'cannot write "{display}": permission denied') from exc
+        except OSError as exc:
+            _discard(temporary)
+            raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
+        finally:
+            _discard(temporary)
+        return
+    temporary = _sibling_temp_path(path)
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except OSError:
@@ -213,7 +311,34 @@ def write_bytes_atomic(path: Path, data: bytes, *, display: str) -> None:
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(temporary, mode)
+        if expected_sha256 is not None:
+            digest = hashlib.sha256()
+            try:
+                open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+                fd = os.open(path, open_flags)
+                try:
+                    cur_stat = os.fstat(fd)
+                    if not stat.S_ISREG(cur_stat.st_mode):
+                        raise ToolError(f'cannot write "{display}": target is no longer a regular file')
+                except Exception:
+                    os.close(fd)
+                    raise
+                with os.fdopen(fd, "rb") as current_handle:
+                    while chunk := current_handle.read(65536):
+                        digest.update(chunk)
+                current_hex = digest.hexdigest()
+            except FileNotFoundError:
+                current_hex = ""
+            if current_hex != expected_sha256:
+                _discard(temporary)
+                raise ToolError(
+                    f'cannot write "{display}": file was modified externally before replacing it; '
+                    "read it again before overwriting"
+                )
         os.replace(temporary, path)
+    except ToolError:
+        _discard(temporary)
+        raise
     except PermissionError as exc:
         _discard(temporary)
         raise ToolError(f'cannot write "{display}": permission denied') from exc

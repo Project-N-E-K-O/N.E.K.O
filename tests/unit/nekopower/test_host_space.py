@@ -1116,12 +1116,17 @@ async def test_every_part_of_the_brief_has_its_cap_and_so_has_the_whole(space, r
     for section, (header, cap) in zip(sections, caps, strict=True):
         assert section.startswith(header + "\n")
         body = section[len(header) + 1 :]
-        assert body.endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
-        kept = body[: -len(texts.SPACE_BRIEF_CUT_NOTE) - 1]
-        assert count_tokens(kept) <= cap
         if header.startswith("Index"):
+            kept, _, footer = body.rpartition("\n")
+            lines = kept.split("\n")
+            assert footer == texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(shown=len(lines), total=2000)
+            assert count_tokens(kept) <= cap
             # An index is cut between lines.
-            assert all(line.endswith("— words") for line in kept.split("\n"))
+            assert all(line.endswith("— words") for line in lines)
+        else:
+            assert body.endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
+            kept = body[: -len(texts.SPACE_BRIEF_CUT_NOTE) - 1]
+            assert count_tokens(kept) <= cap
     # What the owner was told: at most 2100 tokens, headings and the lines
     # that say where the files are included. The four parts leave room for those.
     assert SPACE_BRIEF_MAX_TOKENS == 2100
@@ -4008,7 +4013,12 @@ async def test_a_long_path_of_the_space_shortens_the_parts_and_none_ends_cut_off
     ]
     # Every part still says that it was cut, and an index still ends at a whole line.
     for section in sections:
-        assert section.endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
+        header = section.split("\n", 1)[0]
+        if header.startswith("Index"):
+            lines = section.split("\n")[1:-1]
+            assert section.endswith("\n" + texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(shown=len(lines), total=2000))
+        else:
+            assert section.endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
     last = sections[-1].split("\n")[1:-1]
     assert last and all(line == "- [project entry](memory/y.md) — words" for line in last)
     # What came off came off the last part: the others are as they were.
@@ -4183,7 +4193,7 @@ async def test_what_is_over_comes_off_the_indexes_before_it_comes_off_the_rules(
     lines = sections[1].split("\n")[1:-1]
     assert lines and all(line == "- [global entry](memory/x.md) — words" for line in lines)
     assert len(lines) < len(short[1].split("\n")[1:-1])
-    assert sections[1].endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
+    assert sections[1].endswith("\n" + texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(shown=len(lines), total=2000))
 
 
 async def test_the_rules_give_way_only_when_the_indexes_are_used_up(space, root, monkeypatch):
@@ -4542,7 +4552,7 @@ async def test_an_index_that_was_over_its_cap_gives_a_line_before_the_rules_give
     lines = index.split("\n")[1:-1]
     # Over its own cap, the index ends at a whole line well below it: there is room it does not use.
     shown = count_tokens("\n".join(lines))
-    assert len(lines) == 10 and index.endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
+    assert len(lines) == 10 and index.endswith("\n" + texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(shown=10, total=13))
     assert SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS - shown > 25
     # The path of the space is a little too long for the whole.
     monkeypatch.setattr(texts, "SPACE_BRIEF_NOTE", _a_note_that_puts_the_brief_over(texts, as_it_was, 5))
@@ -4553,7 +4563,9 @@ async def test_an_index_that_was_over_its_cap_gives_a_line_before_the_rules_give
     rules_now, index_now = brief.split("\n\n")[1:]
     # The index gave a line; the rules, which are the user's, are as they were.
     assert rules_now == rules
-    assert index_now.split("\n")[1:-1] == [line] * 9 and index_now.endswith("\n" + texts.SPACE_BRIEF_CUT_NOTE)
+    assert index_now.split("\n")[1:-1] == [line] * 9 and index_now.endswith(
+        "\n" + texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(shown=9, total=13)
+    )
 
 
 async def test_a_summary_with_a_bare_carriage_return_is_known_again_as_the_one_of_this_archiving(space, root, monkeypatch):

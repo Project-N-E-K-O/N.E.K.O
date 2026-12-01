@@ -24,13 +24,13 @@ instead of being killed.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
-from config.native_runtime import env_for_user_programs
 from nekopower.runtime.loop.tools import AgentTool
 from nekopower.runtime.tools import procs
 from nekopower.runtime.tools.base import (
@@ -42,16 +42,65 @@ from nekopower.runtime.tools.base import (
 )
 from nekopower.runtime.tools.jobs import JOB_HANDOFF, KILL_SETTLE_SECONDS, Job, render_delta
 
-# dsh pwsh-local / bash-local defaults.
+# dsh pwsh-local / bash-local defaults, plus non-interactive git hygiene.
 MAX_OUTPUT_BYTES = 64_000
-ENV_OVERRIDES = {"NO_COLOR": "1", "PAGER": "cat", "GIT_PAGER": "cat"}
+ENV_OVERRIDES = {"NO_COLOR": "1", "PAGER": "cat", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"}
 ENCODING_PREAMBLE = (
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
     "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+    "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'; "
+)
+_PS_HEADER_RE = re.compile(
+    r"^(?:param\s*\(|using\s+(?:namespace|module|assembly)\b|#requires\b|(?:begin|process|end|clean|dynamicparam)\s*\{)",
+    re.IGNORECASE,
+)
+_PS_TOP_LEVEL_ONLY_HEADER_RE = re.compile(
+    r"^(?:using\s+(?:namespace|module|assembly)\b|#requires\b)",
+    re.IGNORECASE,
+)
+_BARE_CD_RE = re.compile(
+    r"^\s*(?:cd|chdir|pushd|set-location|sl)\s+[^\n;|&]+$",
+    re.IGNORECASE,
+)
+_BARE_CD_HINT = (
+    "[Note: each command runs in a fresh shell; pass the workdir parameter instead of a standalone cd.]"
 )
 # Live progress: how often new output is forwarded and how much of it at once.
 _PROGRESS_INTERVAL_SECONDS = 0.3
 _PROGRESS_MAX_CHARS = 4000
+
+
+def _strip_ps_leading_comments(command: str) -> str:
+    """Strip leading UTF-8 BOM, whitespace, ``#`` line comments, and ``<# ... #>`` block comments."""
+    text = command.lstrip("\ufeff")
+    while True:
+        text = text.lstrip()
+        if text.startswith("<#"):
+            end = text.find("#>", 2)
+            if end == -1:
+                return text
+            text = text[end + 2 :]
+            continue
+        if text.startswith("#") and not text.lower().startswith("#requires"):
+            nl = text.find("\n")
+            if nl == -1:
+                return ""
+            text = text[nl + 1 :]
+            continue
+        return text
+
+
+def has_ps_header_statement(command: str) -> bool:
+    """Whether ``command`` begins with a PowerShell script-header construct that forbids prepending statements."""
+    return bool(_PS_HEADER_RE.match(_strip_ps_leading_comments(command)))
+
+
+def is_bare_cd_command(command: str) -> bool:
+    """Whether ``command`` is only a standalone directory change with no follow-up command."""
+    stripped = command.strip()
+    if not stripped or "\n" in stripped or any(sep in stripped for sep in (";", "&&", "||", "|")):
+        return False
+    return bool(_BARE_CD_RE.match(stripped))
 
 
 def shell_kind(platform: str) -> str:
@@ -94,13 +143,21 @@ def resolve_powershell() -> str:
 
 def shell_argv(kind: str, command: str) -> list[str]:
     if kind == "pwsh":
+        stripped = _strip_ps_leading_comments(command)
+        if _PS_TOP_LEVEL_ONLY_HEADER_RE.match(stripped):
+            payload = command
+        elif _PS_HEADER_RE.match(stripped):
+            # Invoke scriptblock with param()/begin/process/end intact after applying UTF-8 settings.
+            payload = f"{ENCODING_PREAMBLE}& {{\n{command}\n}}"
+        else:
+            payload = f"{ENCODING_PREAMBLE}{command}"
         return [
             resolve_powershell(),
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            f"{ENCODING_PREAMBLE}{command}",
+            payload,
         ]
     bash = shutil.which("bash")
     if bash is None:
@@ -160,6 +217,11 @@ def render_promoted(job: Job, output: str, timeout_ms: int) -> str:
     command_output = COMMAND_OUTPUT.get()
     if command_output is not None:
         command_output.status = marker
+    from nekopower.runtime.tools.jobs import detect_interactive_stall
+
+    stall_warning = detect_interactive_stall(job)
+    if stall_warning:
+        return f"{body}{marker}\n{stall_warning}"
     return body + marker
 
 
@@ -216,6 +278,11 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         )
         workdir = resolve_workdir(args.get("workdir"))
         background = args.get("run_in_background") is True
+        duplicate = (
+            registry.find_duplicate_background(kind, command, str(workdir))
+            if background
+            else None
+        )
         registry.ensure_capacity()
         if call.cancelled():
             raise ToolAborted
@@ -233,9 +300,9 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             process = await procs.spawn(
                 shell_argv(kind, command),
                 cwd=str(workdir),
-                # The user's command, not a backend process: it does not get the
-                # single BLAS thread the backend defaults itself to.
-                env={**env_for_user_programs(), **ENV_OVERRIDES},
+                # The user's command, not a backend process: drop injected BLAS
+                # defaults and scrub internal N.E.K.O. control secrets.
+                env={**procs.env_for_task_agent_subprocess(), **ENV_OVERRIDES},
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -250,7 +317,7 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             await registry.wait(job, KILL_SETTLE_SECONDS, _detached(call))
             registry.remove(job)
 
-        job = registry.start(kind, command, process, foreground=not background)
+        job = registry.start(kind, command, process, foreground=not background, workdir=str(workdir))
         if call.cancelled():
             # The run was aborted while the process was being created. The abort
             # stopped the jobs it could see; this one did not exist yet.
@@ -262,7 +329,13 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         if background:
             if output is not None:
                 output.retained = True
-            return f"started background job {job.id}"
+            launched = f"started background job {job.id}"
+            if duplicate is not None:
+                launched += (
+                    f"\n[Warning: an identical background {kind} command is already running as {duplicate.id}; "
+                    "if this duplicate was unintentional, inspect it with job_output or stop one with job_kill.]"
+                )
+            return launched
 
         progress = _ProgressFeed(job, call)
         outcome = await registry.wait(job, timeout_ms / 1000, call, on_tick=progress.tick)
@@ -284,7 +357,10 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             return render_promoted(job, initial_output, timeout_ms)
         progress.tick(force=True)
         registry.remove(job)
-        return render_result(job)
+        rendered = render_result(job)
+        if is_bare_cd_command(command):
+            rendered = f"{rendered}\n{_BARE_CD_HINT}"
+        return rendered
 
     return [define_tool(schemas[kind], run)]
 

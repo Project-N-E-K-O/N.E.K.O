@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/zh-CN'
 import modelApiMessages from '../model-api/zh-CN'
 import modelBindingsMessages from '../model-bindings/zh-CN'
 import marketFeedbackMessages from '../market-feedback/zh-CN'
@@ -9,7 +8,6 @@ import powerMessages from '../power/zh-CN'
  * 中文语言包
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: '展开侧边栏',
     dashboard: '仪表盘',
     plugins: '插件管理',
+    privacy: '隐私',
     metrics: '性能指标',
     logs: '日志',
     runs: '运行记录',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "{name} 导出失败：{reason}",
     exportCancelled: "{name} 的导出已取消",
     publishMarket: "发布到市场",
+    loginToMarket: "登录市场账号",
     publishDisclosure: "发布后，该成品包的全部正文和向量可供其他用户获取，不包含原始附件和历史版本。请确认你有权分享这些内容。",
     publishTitle: "标题",
     publishDescription: "说明",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: '镜像源',
-    description: '选择插件市场下载 GitHub Release 包时使用的连接方式。',
+    description: '选择插件市场的插件包和插件工具（uv、Python）从 GitHub Release 下载、以及插件依赖访问 PyPI 索引时使用的连接方式。',
     close: '关闭镜像源',
-    proxyOptional: 'GitHub Proxy（可选）',
+    sourceMode: '下载来源',
     direct: 'GitHub 直连',
+    modeDirect: '直连官方源（GitHub / PyPI）',
     auto: '自动选源与并发下载',
-    specified: '指定代理',
+    specified: '指定镜像',
     source: '镜像源',
     autoPending: '安装时按实际插件包选择线路；下载中会调整。',
+    githubSource: 'GitHub 代理',
+    pypiSource: 'PyPI 镜像（插件依赖）',
     resetHistory: '下次安装重新选源',
     resetSuccess: '已清除短期记录，下次安装将重新选源。',
     resetFailed: '无法清除短期下载记录。',
-    notice: '仅代理 github.com 的插件下载链接；包仍会按 Market 提供的 SHA-256 校验。',
+    notice: '仅代理 github.com 的 Release 下载链接；插件包仍按 Market 提供的 SHA-256 校验，uv 按应用内置的固定 SHA-256 校验，Python 由 uv 按其自带的 SHA-256 校验。',
     preferenceNotice: '设置仅影响后续任务；下方下载进度显示实际线路。',
     saveFailed: '无法保存下载设置，请重试。',
     actualSources: '实际线路：{sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: '只有桌面应用里才能打开本地文件。',
       openPathFailed: '无法打开该路径：{message}',
       unsafeTargetBlocked: '目标地址不安全，已拦截'
+    },
+    hostedUi: {
+      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'Run ID: {runId}',
     cancelSuccess: '已发送取消请求'
   },
+  pythonDependencies: {
+    startBlocked: '此插件的运行依赖还没有安装，请单独点击它的「启动」按钮来安装。'
+  },
   status: {
     sourceMissing: '源码目录不可用',
     running: '运行中',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: '加载失败',
     loading: '加载中',
     disabled: '已禁用',
-    pending: '等待宿主'
+    pending: '等待宿主',
+    dependenciesPending: '依赖未安装'
   },
   logLevel: {
     DEBUG: '调试',

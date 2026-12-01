@@ -262,6 +262,7 @@ class _Session:
     registered_device_groups: frozenset[str] | None = None
     # The focus established by accepted user instructions, if any.
     device_browser_context: bool | None = None
+    device_browser_track: str | None = None
     device_focus_input: int = 0
     # Inputs of the last completed ACP prompt that received a real model reply.
     device_completed_input: int = 0
@@ -539,6 +540,7 @@ class DshRuntime:
                 summary=str(payload.get("summary") or ""),
                 details=payload.get("details"),
                 delivery=payload.get("delivery"),
+                artifacts=payload.get("artifacts"),
             ),
         )
 
@@ -1437,11 +1439,20 @@ class DshRuntime:
     def _first_message(self, session: _Session, work: str) -> str:
         from config.prompts.prompts_nekopower import USER_LANGUAGE_GUIDANCE
         from config.prompts.prompts_nekopower_dsh import DSH_FIRST_MESSAGE, DSH_SUBAGENT_SECTION
+        from nekopower.runtime.prompt import strip_system_prompt_boundary
 
         spec = session.spec
         parts = []
-        if spec.instructions and spec.instructions.strip():
-            parts.append(spec.instructions.strip())
+        if spec.instructions:
+            cleaned_instructions = (
+                strip_system_prompt_boundary(spec.instructions)
+                if spec.instructions_encoded
+                else spec.instructions
+            )
+        else:
+            cleaned_instructions = ""
+        if cleaned_instructions:
+            parts.append(cleaned_instructions)
         if session.subagents:
             # Not in the system prompt, which every session of the process shares.
             parts.append(DSH_SUBAGENT_SECTION)
@@ -1489,28 +1500,59 @@ class DshRuntime:
             session.run = asyncio.ensure_future(self._run(session))
 
     @staticmethod
-    def _accept_device_inputs(session: _Session, texts: list[str], browser: bool | None) -> None:
+    def _accept_device_inputs(
+        session: _Session,
+        texts: list[str],
+        browser: bool | None,
+        browser_track: str | None = None,
+    ) -> None:
         # An abort can discard queued texts. Activate only what is handed to
         # the ACP turn or delivered with the result of its wait_agent call.
+        track = browser_track
         for text in texts:
             if not isinstance(text, _Given) or not text.device_instruction:
                 continue
-            from nekopower.device_intent import BUILTIN_GROUP_BROWSER, BUILTIN_GROUPS, classify_device_intent
+            from nekopower.device_intent import (
+                BUILTIN_GROUP_BROWSER,
+                BUILTIN_GROUP_HEADLESS_BROWSER,
+                BUILTIN_GROUPS,
+                classify_device_intent_with_track,
+            )
 
             registered = session.registered_device_groups
+            browser_groups = {BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER}
+            registered_browser = (registered & browser_groups) if registered is not None else set()
+            only_track = next(iter(registered_browser)) if len(registered_browser) == 1 else None
             if text.device_instruction == "opening":
                 # The catalog, not the host's opening message, selects the initial groups.
                 groups = BUILTIN_GROUPS
+                _, _, opening_track = classify_device_intent_with_track(
+                    text, browser_context=None, inherit_target=False
+                )
+                effective_opening_track = (
+                    opening_track
+                    if opening_track is not None and (registered is None or opening_track in registered)
+                    else only_track
+                )
+                if effective_opening_track is not None:
+                    track = effective_opening_track
+                    if text.number > session.device_focus_input:
+                        session.device_browser_track = effective_opening_track
             else:
                 if browser is None:
                     browser = session.spec.gateway.opening_browser_context
                 if browser is None and registered is not None:
-                    browser = registered == {BUILTIN_GROUP_BROWSER}
-                groups, target = classify_device_intent(text, browser_context=browser, inherit_target=False)
+                    browser = bool(registered) and registered <= browser_groups
+                active_track = track if track is not None else only_track
+                groups, target, next_track = classify_device_intent_with_track(
+                    text, browser_context=browser, browser_track=active_track, inherit_target=False
+                )
                 if target is not None:
                     browser = target
+                    track = next_track
                     if text.number > session.device_focus_input:
                         session.device_browser_context = target
+                        session.device_browser_track = next_track
                         session.device_focus_input = text.number
             for group in groups:
                 if registered is None or group in registered:
@@ -1565,6 +1607,7 @@ class DshRuntime:
         # A delayed receipt still belongs to the target this batch was handed
         # with; a newer instruction may change the click target meanwhile.
         browser = session.device_browser_context
+        browser_track = session.device_browser_track
         on_answered = ON_ANSWERED.get()
         if on_answered is not None:
             # Whoever serves the call says whether its answer reached dsh.
@@ -1580,16 +1623,16 @@ class DshRuntime:
             def answered(delivered: bool) -> None:
                 if delivered and session.in_turn and session.runs == of_run and session.turns == of_turn:
                     session.human_in_turn |= any(isinstance(text, _Given) and text.human for text in texts)
-                self._answered(session, texts, of_run, outcome, delivered, browser)
+                self._answered(session, texts, of_run, outcome, delivered, browser, browser_track)
 
             on_answered.append(answered)
         else:
-            self._accept_device_inputs(session, texts, browser)
+            self._accept_device_inputs(session, texts, browser, browser_track)
         return texts
 
     def _answered(
         self, session: _Session, texts: list[str], of_run: int, outcome: asyncio.Future[bool], delivered: bool,
-        browser: bool | None,
+        browser: bool | None, browser_track: str | None = None,
     ) -> None:
         """Take note of whether the answer that carried some texts reached dsh; queue them again where it did not.
 
@@ -1604,7 +1647,7 @@ class DshRuntime:
         if not outcome.done():
             outcome.set_result(delivered)
         if delivered:
-            self._accept_device_inputs(session, texts, browser)
+            self._accept_device_inputs(session, texts, browser, browser_track)
         left = session.unsettled.pop(outcome, None)
         late = left is not None
         if not delivered:
@@ -1744,7 +1787,7 @@ class DshRuntime:
                 texts, session.queue = session.queue, []
                 sent = _numbers_of(texts)
                 session.taken = max([session.taken, *sent])
-                self._accept_device_inputs(session, texts, session.device_browser_context)
+                self._accept_device_inputs(session, texts, session.device_browser_context, session.device_browser_track)
                 work = "\n\n".join(texts)
                 first = not session.briefed
                 if first:

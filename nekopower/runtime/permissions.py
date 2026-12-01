@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shlex
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,7 +73,7 @@ HOST_TOOL_CALL_CATEGORY = "host_tool"
 
 _READ_TOOLS = {"read": "file_path", "read_image": "file_path", "glob": "path", "grep": "path"}
 _WRITE_TOOLS = {"write": "file_path", "edit": "file_path"}
-_COMMAND_TOOLS = frozenset({"pwsh", "bash"})
+_COMMAND_TOOLS = frozenset({"pwsh", "bash", "monitor"})
 # The tools that write a file, for a host that rules on a path by itself.
 WRITE_TOOL_NAMES: frozenset[str] = frozenset(_WRITE_TOOLS)
 _CANCEL_POLL_SECONDS = 0.05
@@ -79,6 +81,502 @@ _CANCEL_POLL_SECONDS = 0.05
 NO_APPROVER_REASON = (
     "permission denied: this action needs the user's approval and no approver is connected"
 )
+
+
+# Narrow set of irreversible destructive or remote-download-and-execute shell
+# patterns that should never be silently bypassed by broad allow rules.
+_DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\b(?:mkfs(?:\.[a-z0-9]+)?|Clear-Disk|Format-Volume)\b|"
+            r"\bdd\b[^\n;|&]*\bof=/dev/(?!null\b|zero\b|full\b|shm/)|"
+            r"\bformat\s+[a-zA-Z]:",
+            re.IGNORECASE,
+        ),
+        "disk or filesystem formatting command",
+    ),
+    (
+        re.compile(
+            r"(?:\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da|a)?sh\b|"
+            r"\b(?:irm|iwr|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b)",
+            re.IGNORECASE,
+        ),
+        "remote download piped directly into shell execution",
+    ),
+    (
+        re.compile(r"\bgit\s+push\b[^\n;|&]*(?:\s--force(?![-\w])|\s-f\b)", re.IGNORECASE),
+        "git force push without --force-with-lease",
+    ),
+    (
+        re.compile(r"\bgit\s+reset\s+--hard\b", re.IGNORECASE),
+        "git reset --hard discards uncommitted work",
+    ),
+    (
+        re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"),
+        "fork bomb pattern",
+    ),
+)
+
+_SHELL_SEGMENT_SPLIT_RE = re.compile(r"(?:\r?\n|&&|\|\||[;|&])+")
+_BROAD_RM_EXACT_TARGETS: frozenset[str] = frozenset(
+    {
+        "/",
+        "/*",
+        "~",
+        "~/",
+        "~/*",
+        "$home",
+        "${home}",
+        "$home/",
+        "${home}/",
+        "$home/*",
+        "${home}/*",
+        "$env:userprofile",
+        "$env:userprofile\\",
+        "$env:userprofile/",
+        "$env:userprofile\\*",
+        "$env:userprofile/*",
+        "%userprofile%",
+        "%userprofile%\\",
+        "%userprofile%\\*",
+        "*",
+        ".",
+        "./",
+        "./*",
+        "..",
+        "../",
+        "../*",
+        "..\\",
+        "..\\*",
+    }
+)
+_DRIVE_ROOT_RE = re.compile(r"^[a-zA-Z]:[/\\]\*?$")
+_RM_CMD_NAMES: frozenset[str] = frozenset({"rm", "remove-item", "ri", "del", "rd", "rmdir"})
+_CMD_PREFIX_WRAPPERS: frozenset[str] = frozenset({"sudo", "env", "command", "builtin", "nohup"})
+_WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "sudo": frozenset(
+        {
+            "-u",
+            "-g",
+            "-h",
+            "-C",
+            "-p",
+            "-r",
+            "-t",
+            "-U",
+            "-T",
+            "-D",
+            "-R",
+            "--user",
+            "--group",
+            "--host",
+            "--prompt",
+            "--role",
+            "--type",
+            "--other-user",
+            "--chroot",
+            "--chdir",
+            "--close-from",
+            "--command-timeout",
+        }
+    ),
+    "env": frozenset(
+        {
+            "-u",
+            "-C",
+            "--unset",
+            "--chdir",
+        }
+    ),
+}
+_SENSITIVE_HOME_DIRS: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+# Git global options that consume the following token as their value when written
+# without ``=`` (from ``git -h`` / ``git(1)``).
+_GIT_GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--config-env",
+        "--attr-source",
+    }
+)
+# Git global options that print help/version/path metadata and exit without
+# running any following subcommand.
+_GIT_GLOBAL_INFO_FLAGS: frozenset[str] = frozenset(
+    {
+        "-h",
+        "--help",
+        "-v",
+        "--version",
+        "--exec-path",
+        "--html-path",
+        "--man-path",
+        "--info-path",
+    }
+)
+_GIT_PUSH_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-o",
+        "--push-option",
+        "--receive-pack",
+        "--exec",
+        "--repo",
+        "--recurse-submodules",
+    }
+)
+
+
+def _strip_outer_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def _split_segment_tokens(segment: str, *, posix: bool, strip_quotes: bool = True) -> list[str]:
+    try:
+        raw_tokens = shlex.split(segment, posix=posix)
+    except ValueError:
+        raw_tokens = segment.split()
+    if posix or not strip_quotes:
+        return [tok for tok in raw_tokens if tok]
+    return [_strip_outer_quotes(tok) for tok in raw_tokens if _strip_outer_quotes(tok)]
+
+
+def _split_unquoted_commas(token: str) -> list[str]:
+    """Split a PowerShell argument on unquoted commas and strip outer quotes per element."""
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    for ch in token:
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            piece = _strip_outer_quotes("".join(buf).strip())
+            if piece:
+                parts.append(piece)
+            buf = []
+        else:
+            buf.append(ch)
+    piece = _strip_outer_quotes("".join(buf).strip())
+    if piece:
+        parts.append(piece)
+    return parts
+
+
+def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
+    cleaned = _strip_outer_quotes(raw_target.strip())
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in _BROAD_RM_EXACT_TARGETS or _DRIVE_ROOT_RE.match(cleaned):
+        return True
+    if resolved_home is not None:
+        normalized = os.path.normcase(os.path.normpath(cleaned.rstrip("*")))
+        if cleaned.endswith(("/*", "\\*")):
+            base = os.path.normcase(os.path.normpath(cleaned[:-2]))
+            if base == resolved_home:
+                return True
+        if normalized == resolved_home:
+            return True
+    return False
+
+
+def _unwrap_command_tokens(tokens: list[str], *, posix: bool = True) -> tuple[str, list[str]] | None:
+    """Strip common shell prefix wrappers and env assignments, returning ``(cmd, args)``."""
+    if not tokens:
+        return None
+    tokens = list(tokens)
+    split_budget = 4
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx] if posix else _strip_outer_quotes(tokens[idx])
+        low = tok.lower()
+        if low in _CMD_PREFIX_WRAPPERS:
+            wrapper = low
+            idx += 1
+            value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
+            # Consume wrapper flags (and option-arguments like ``sudo -u root``)
+            # before inspecting the wrapped executable name.
+            while idx < len(tokens):
+                next_tok = tokens[idx] if posix else _strip_outer_quotes(tokens[idx])
+                if next_tok == "--":
+                    idx += 1
+                    break
+                if (
+                    wrapper == "command"
+                    and next_tok.startswith("-")
+                    and not next_tok.startswith("--")
+                    and ("v" in next_tok[1:] or "V" in next_tok[1:])
+                ):
+                    # ``command -v`` / ``command -V`` only queries command resolution.
+                    return None
+                if wrapper == "env" and split_budget > 0:
+                    split_arg: str | None = None
+                    consume = 0
+                    if next_tok in ("-S", "--split-string"):
+                        if idx + 1 < len(tokens):
+                            split_arg = tokens[idx + 1] if posix else _strip_outer_quotes(tokens[idx + 1])
+                            consume = 2
+                    elif next_tok.startswith("--split-string="):
+                        split_arg = next_tok.split("=", 1)[1]
+                        consume = 1
+                    elif next_tok.startswith("-") and not next_tok.startswith("--"):
+                        # Scan short flags left-to-right; stop if a value-taking flag (-u / -C)
+                        # consumes the rest of the token as its value (e.g. ``env -uSHELL``).
+                        for pos in range(1, len(next_tok)):
+                            ch = next_tok[pos]
+                            if ch in ("u", "C"):
+                                break
+                            if ch == "S":
+                                tail = next_tok[pos + 1 :]
+                                if tail:
+                                    split_arg = tail
+                                    consume = 1
+                                elif idx + 1 < len(tokens):
+                                    split_arg = tokens[idx + 1] if posix else _strip_outer_quotes(tokens[idx + 1])
+                                    consume = 2
+                                break
+                    if split_arg is not None:
+                        split_budget -= 1
+                        expanded = _split_segment_tokens(split_arg, posix=posix, strip_quotes=posix)
+                        tokens = [*tokens[:idx], *expanded, *tokens[idx + consume :]]
+                        continue
+                if next_tok in value_flags:
+                    idx += 2
+                    continue
+                if next_tok.startswith("-"):
+                    idx += 1
+                    continue
+                break
+            continue
+        if "=" in tok and not tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(tokens):
+        return None
+    head = tokens[idx] if posix else _strip_outer_quotes(tokens[idx])
+    cmd = re.split(r"[/\\]", head)[-1].lower()
+    if cmd.endswith(".exe"):
+        cmd = cmd[:-4]
+    return cmd, tokens[idx + 1 :]
+
+
+def _segment_is_destructive_rm(cmd: str, args: list[str], resolved_home: str | None, *, posix: bool = True) -> bool:
+    if cmd not in _RM_CMD_NAMES:
+        return False
+    recursive = False
+    force = False
+    targets: list[str] = []
+    end_of_flags = False
+    for raw_arg in args:
+        arg = raw_arg if posix else _strip_outer_quotes(raw_arg)
+        if not end_of_flags and arg == "--":
+            end_of_flags = True
+            continue
+        if not end_of_flags and arg.startswith("-"):
+            low = arg.lower()
+            if low in ("--recursive", "-recurse", "-r"):
+                recursive = True
+            elif low in ("--force", "-force", "-f"):
+                force = True
+            elif low.startswith(("-path:", "-path=", "-literalpath:", "-literalpath=")):
+                src = raw_arg if not posix else arg
+                _, _, rhs = src.partition(":" if ":" in src.split("=", 1)[0] else "=")
+                if rhs:
+                    if not posix:
+                        targets.extend(_split_unquoted_commas(rhs))
+                    else:
+                        targets.append(_strip_outer_quotes(rhs))
+            elif low.startswith("-") and not low.startswith("--") and not low.startswith("-path") and not low.startswith("-literalpath"):
+                flags = low[1:]
+                if "r" in flags:
+                    recursive = True
+                if "f" in flags:
+                    force = True
+            continue
+        if not end_of_flags and cmd in ("del", "rd", "rmdir") and arg.startswith("/") and len(arg) == 2:
+            flag = arg[1].lower()
+            if flag == "s":
+                recursive = True
+                continue
+            if flag in ("q", "f"):
+                force = True
+                continue
+        if not posix:
+            targets.extend(_split_unquoted_commas(raw_arg))
+        else:
+            targets.append(arg)
+    return recursive and force and any(_is_broad_delete_target(target, resolved_home) for target in targets)
+
+
+def _segment_destructive_git_reason(cmd: str, args: list[str]) -> str | None:
+    """Inspect a git command after skipping global options (``-C``, ``-c``, ``--git-dir``, etc.)."""
+    if cmd != "git":
+        return None
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--" or tok in _GIT_GLOBAL_INFO_FLAGS:
+            return None
+        if tok in _GIT_GLOBAL_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(args):
+        return None
+    subcmd = args[idx].lower()
+    sub_args = args[idx + 1 :]
+    if subcmd == "reset":
+        skip_next = False
+        for arg in sub_args:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg == "--":
+                break
+            low = arg.lower()
+            if low == "--pathspec-from-file":
+                skip_next = True
+                continue
+            if low == "--hard":
+                return "git reset --hard discards uncommitted work"
+        return None
+    if subcmd == "push":
+        has_force = False
+        has_repo_flag = False
+        skip_next = False
+        end_of_flags = False
+        positionals: list[str] = []
+        for arg in sub_args:
+            if skip_next:
+                skip_next = False
+                continue
+            if not end_of_flags and arg == "--":
+                end_of_flags = True
+                continue
+            if not end_of_flags and arg.startswith("-"):
+                low = arg.lower()
+                if low == "--repo" or low.startswith("--repo="):
+                    has_repo_flag = True
+                elif low == "--no-repo":
+                    has_repo_flag = False
+                if low in _GIT_PUSH_VALUE_FLAGS:
+                    skip_next = True
+                    continue
+                if low == "--no-force":
+                    has_force = False
+                    continue
+                if low == "--force":
+                    has_force = True
+                    continue
+                if not low.startswith("--"):
+                    # Scan short flags left-to-right; stop if ``-o`` consumes the
+                    # remainder of the token as a push option value.
+                    for ch in low[1:]:
+                        if ch == "o":
+                            break
+                        if ch == "f":
+                            has_force = True
+                            break
+                continue
+            positionals.append(arg)
+        refspecs = positionals if has_repo_flag else positionals[1:]
+        has_force_refspec = any(spec.startswith("+") and len(spec) > 1 for spec in refspecs)
+        # Explicit ``--force`` / ``-f`` or ``+<refspec>`` overrides lease safety in Git,
+        # so require approval whenever set (while plain ``--force-with-lease`` leaves both False).
+        if has_force or has_force_refspec:
+            return "git force push without --force-with-lease"
+    return None
+
+
+def _destructive_segment_reason(command: str, *, shell: str | None = None) -> str | None:
+    try:
+        resolved_home = os.path.normcase(os.path.realpath(Path.home()))
+    except (RuntimeError, OSError):
+        resolved_home = None
+    # Match tokenization to the shell dialect: POSIX shlex joins Bash quotes like
+    # /bin/"rm", while posix=False preserves Windows backslashes like C:\*.
+    # When shell is unspecified, inspect both dialects so neither bypasses checks.
+    if shell == "bash":
+        posix_modes: tuple[bool, ...] = (True,)
+    elif shell == "pwsh":
+        posix_modes = (False,)
+    else:
+        posix_modes = (True, False)
+    for posix_mode in posix_modes:
+        # Join POSIX backslash-newline continuations before splitting segments,
+        # while leaving PowerShell backslashes intact under posix_mode=False.
+        effective_cmd = re.sub(r"\\\r?\n", "", command) if posix_mode else command
+        for segment in _SHELL_SEGMENT_SPLIT_RE.split(effective_cmd):
+            stripped = segment.strip()
+            if not stripped:
+                continue
+            unwrapped = _unwrap_command_tokens(
+                _split_segment_tokens(stripped, posix=posix_mode, strip_quotes=posix_mode), posix=posix_mode
+            )
+            if unwrapped is None:
+                continue
+            cmd, args = unwrapped
+            if _segment_is_destructive_rm(cmd, args, resolved_home, posix=posix_mode):
+                return "recursive force deletion targeting root, drive, home, or wildcard"
+            git_args = args if posix_mode else [_strip_outer_quotes(arg) for arg in args]
+            git_reason = _segment_destructive_git_reason(cmd, git_args)
+            if git_reason is not None:
+                return git_reason
+    return None
+
+
+def is_destructive_command(command: str, *, shell: str | None = None) -> str | None:
+    """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None."""
+    text = command.strip()
+    if not text:
+        return None
+    segment_reason = _destructive_segment_reason(text, shell=shell)
+    if segment_reason is not None:
+        return segment_reason
+    for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
+        if pattern.search(text):
+            return reason
+    return None
+
+
+def _has_git_hooks_segment(path: Path) -> bool:
+    parts_lower = tuple(part.lower() for part in path.parts)
+    for idx in range(len(parts_lower) - 1):
+        if parts_lower[idx] == ".git" and parts_lower[idx + 1] == "hooks":
+            return True
+    return False
+
+
+def is_sensitive_write_path(path: Path) -> str | None:
+    """Return a risk reason if writing ``path`` targets git hooks or user credential stores, else None."""
+    logical = Path(os.path.normpath(os.path.abspath(path)))
+    resolved = Path(os.path.realpath(path))
+    if _has_git_hooks_segment(logical) or _has_git_hooks_segment(resolved):
+        return "writing inside .git/hooks can execute arbitrary commands on git operations"
+    try:
+        home = Path(os.path.realpath(Path.home()))
+    except (RuntimeError, OSError):
+        home = None
+    if home is not None:
+        for dirname in _SENSITIVE_HOME_DIRS:
+            sensitive_root = home / dirname
+            if is_inside(resolved, sensitive_root) or is_inside(logical, sensitive_root):
+                return f"writing inside {dirname} credential directory"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,9 +591,10 @@ class PermissionRequest:
     # Directory a command runs in: the session's working directory unless
     # the call names another one. None for tools that run no command.
     cwd: str | None = None
+    high_risk_reason: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "tool": self.tool,
             "category": self.category,
             "path": self.path,
@@ -103,6 +602,9 @@ class PermissionRequest:
             "cwd": self.cwd,
             "workdir": self.workdir,
         }
+        if self.high_risk_reason is not None:
+            payload["high_risk_reason"] = self.high_risk_reason
+        return payload
 
 
 def _real(path: Path) -> str:
@@ -146,34 +648,58 @@ def classify(
             if isinstance(override, str) and override.strip()
             else workdir
         )
+        command = str(arguments.get("command", ""))
         return PermissionRequest(
             tool,
             "run_command",
             base,
-            command=str(arguments.get("command", "")),
+            command=command,
             cwd=str(cwd),
+            high_risk_reason=is_destructive_command(command, shell=tool),
         )
     writes = tool in _WRITE_TOOLS
     if writes or tool in _READ_TOOLS:
         key = _WRITE_TOOLS[tool] if writes else _READ_TOOLS[tool]
         raw = arguments.get(key)
+        # Honor the same path -> file_path alias normalization before permission
+        # classification so an alias can never bypass outside_read/outside_write.
+        if raw is None and key == "file_path":
+            raw = arguments.get("path")
         path = resolve_path(workdir, raw) if isinstance(raw, str) and raw.strip() else workdir
+        sensitive_reason = is_sensitive_write_path(path) if writes else None
         if is_inside(path, workdir) or (not writes and any(is_inside(path, root) for root in readable)):
             category: Category = "workdir_files"
         else:
             category = "outside_write" if writes else "outside_read"
-        return PermissionRequest(tool, category, base, path=str(path))
+        # Keep the path's real category so workdir_files="deny" is never bypassed,
+        # while high_risk_reason still enforces per-call approval under "allow".
+        return PermissionRequest(tool, category, base, path=str(path), high_risk_reason=sensitive_reason)
     return PermissionRequest(tool, "other", base)
 
 
 def default_permission_decision(request: PermissionRequest) -> Decision:
     """Return the built-in decision for a request; see the module docstring."""
+    if request.high_risk_reason is not None:
+        return "ask"
     if request.category in ("outside_read", "outside_write", "run_command"):
         return "ask"
     return "allow"
 
 
 BeforeToolCall = Callable[[ToolCall], Awaitable[tuple[bool, "str | None"]]]
+
+# What is locked while plan mode is active, besides what writes files and runs commands:
+# what calls a capability, hands work out, writes to another session or to a task agent,
+# sets a wake, or changes who works on a project. By the tool's own name, whether it is
+# offered by that name or reached through ``more_tools``. Local planning tools
+# (``todo_write`` and the ``tasks`` group: ``task_list``, ``task_get``, ``task_create``,
+# ``task_update``) remain available during plan mode, matching ``todo_write``.
+_LOCKED_IN_PLAN_MODE: frozenset[str] = frozenset(
+    {
+        "capability_call", "hand_over", "start_team", "send_message", "message_session", "schedule_wake",
+        "hand", "open", "merge", "retire", "duty", "leader", "project",
+    }
+)
 
 
 def make_permission_hook(
@@ -184,6 +710,9 @@ def make_permission_hook(
     is_cancelled: Callable[[], bool],
     readable: tuple[Path, ...] = (),
     withheld: frozenset[str] = frozenset(),
+    managed: frozenset[str] = frozenset(),
+    plan_state: Any = None,
+    gateway_tools: frozenset[str] = frozenset(),
 ) -> BeforeToolCall:
     """Build the loop's before-tool hook. It returns ``(blocked, reason)``.
 
@@ -191,7 +720,9 @@ def make_permission_hook(
     anybody: the session was opened without that tool, and what answers
     the call stands in for it and carries nothing out (it says the tool
     is not available). Asked about, it would be refused, or put to the
-    user, for something that is not going to be done.
+    user, for something that is not going to be done. Tools in ``managed``
+    have their own execution-time permission check, except that the
+    code-level interactive Plan mode write lock still runs here first.
     """
 
     async def consult(payload: dict[str, Any], callback: str = "decide_permission") -> dict[str, Any] | None:
@@ -211,9 +742,67 @@ def make_permission_hook(
     async def before_tool_call(call: ToolCall) -> tuple[bool, str | None]:
         if call.name in withheld:
             return False, None
-        if call.name in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
+        # Code-level read-only lock while interactive Plan mode is active (MULTI-08).
+        # Runs BEFORE ``managed`` bypass so managed write/shell tools are still locked.
+        if plan_state is not None and getattr(plan_state, "active", False):
+            if call.name in _WRITE_TOOLS:
+                key = _WRITE_TOOLS[call.name]
+                raw = call.arguments.get(key)
+                if raw is None and key == "file_path":
+                    raw = call.arguments.get("path")
+                target = resolve_path(workdir, raw) if isinstance(raw, str) and raw.strip() else None
+                if target is not None and plan_state.is_plan_file(target):
+                    # Writing the session's own plan.md is explicitly allowed without outside_write prompt.
+                    return False, None
+                return (
+                    True,
+                    f"plan mode is active: only read-only exploration and editing {plan_state.plan_path} "
+                    "are allowed until exit_plan_mode is approved",
+                )
+            # A tool reached through ``more_tools`` is locked as the tool it is: what writes to
+            # another session or a task agent, sets a wake, or changes who works on a project.
+            reached = call.name
+            if call.name == "more_tools" and isinstance(call.arguments, dict):
+                reached = str(call.arguments.get("tool") or "").strip() or call.name
+            if call.name in _COMMAND_TOOLS or reached in _LOCKED_IN_PLAN_MODE:
+                return (
+                    True,
+                    f"plan mode is active: {reached} is locked until exit_plan_mode is approved "
+                    f"(write your plan to {plan_state.plan_path})",
+                )
+            if call.name == "subagent":
+                is_fork = call.arguments.get("fork") is True
+                preset = str(call.arguments.get("preset") or "").strip().lower()
+                if not is_fork and preset not in ("scout", "planner"):
+                    return (
+                        True,
+                        "plan mode is active: subagent is restricted to read-only presets "
+                        "(scout, planner) or fork=true until exit_plan_mode is approved",
+                    )
+            if call.name in gateway_tools and call.name != "capability_search":
+                return (
+                    True,
+                    f"plan mode is active: {call.name} is locked until exit_plan_mode is approved",
+                )
+        if call.name in managed:
+            return False, None
+        # Allow reading/writing the session's own plan.md even when plan mode just ended
+        # so the model can re-read its approved plan without outside_read friction.
+        if plan_state is not None and call.name in _READ_TOOLS:
+            key = _READ_TOOLS[call.name]
+            raw = call.arguments.get(key)
+            if raw is None and key == "file_path":
+                raw = call.arguments.get("path")
+            if isinstance(raw, str) and raw.strip() and plan_state.is_plan_file(resolve_path(workdir, raw)):
+                return False, None
+        control = call.name
+        if call.name == "more_tools" and isinstance(call.arguments, dict):
+            # A tool reached through ``more_tools`` is admitted as the tool it is: the goal
+            # tools are, whichever way they are called.
+            control = str(call.arguments.get("tool") or "").strip()
+        if control in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
             try:
-                reply = await consult({"tool": call.name, "call_id": call.id}, "task_control_begin")
+                reply = await consult({"tool": control, "call_id": call.id}, "task_control_begin")
             except Exception:
                 return True, "task control could not be registered"
             if reply is None:

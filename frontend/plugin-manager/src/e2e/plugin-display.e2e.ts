@@ -35,7 +35,19 @@ async function fixture(page: Page, kind: 'static' | 'hosted-tsx' | 'legacy', det
   await stubCorePluginManagerApis(page)
   await page.route(`${PREVIEW_ORIGIN}/plugins?*`, route => route.fulfill({ json: { plugins: [plugin] } }))
   await page.route(`${PREVIEW_ORIGIN}/plugins/display_demo*`, route => route.fulfill({ json: plugin }))
-  await page.route('**/plugin/status', route => route.fulfill({ json: { plugins: { display_demo: 'running' } } }))
+  await page.route('**/plugin/status*', route => route.fulfill({ json: { plugins: { display_demo: 'running' }, status: 'running', plugin_id: 'display_demo' } }))
+  if (detail) {
+    // PluginDetail mounts sibling config/metrics/logs tabs immediately; stub their
+    // reads so dead proxy 502s never stack ElMessage error toasts over the iframe.
+    await page.route('**/plugin/metrics/display_demo*', route => route.fulfill({ json: { plugin_id: 'display_demo', history: [] } }))
+    await page.route('**/plugin/display_demo/logs*', route => route.fulfill({ json: { plugin_id: 'display_demo', lines: [], total: 0 } }))
+    await page.route('**/api/model-config/plugins/display_demo/bindings', route => route.fulfill({ json: { plugin_id: 'display_demo', requirements: {}, bindings: {}, ready: true } }))
+    await page.route('**/api/model-config/slots', route => route.fulfill({ json: { schema_version: 1, slots: [] } }))
+    await page.route('**/plugin/display_demo/config', route => route.fulfill({ json: { plugin_id: 'display_demo', config: {}, last_modified: '2026-01-01T00:00:00Z' } }))
+    await page.route('**/plugin/display_demo/config/base/effective', route => route.fulfill({ json: { plugin_id: 'display_demo', schema: {}, config: {} } }))
+    await page.route('**/plugin/display_demo/config/profiles', route => route.fulfill({ json: { plugin_id: 'display_demo', profiles_path: 'profiles', profiles_exists: false, config_profiles: null } }))
+    await page.route('**/plugin/display_demo/config/application-state', route => route.fulfill({ json: { plugin_id: 'display_demo', config_state: 'matched' } }))
+  }
   await page.route('**/plugin/display_demo/surfaces*', route => route.fulfill({ json: {
     surfaces: kind === 'legacy' ? [] : [{ id: 'main', kind: 'panel', mode: kind, entry: kind === 'static' ? 'static/index.html' : 'ui/panel.tsx', available: true, url: kind === 'static' ? '/plugin/display_demo/ui/' : undefined }], warnings: [],
   } }))

@@ -43,6 +43,7 @@ from .results import _emit_main_event
 # a handful of file checks, asked for from the status paths.
 _BROWSER_SEARCH_TTL_SECONDS = 30.0
 _browser_search: Optional[Tuple[float, bool, str]] = None
+_headless_browser_search: Optional[Tuple[float, bool, str]] = None
 # Generation of the kept answer: bumped when it is forgotten (the browser
 # settings changed). A search that started before that writes nothing back.
 # Searches run in worker threads, so reading and writing the two is locked.
@@ -88,12 +89,40 @@ def _browser_dependency_status() -> tuple[bool, str]:
     return found, reason
 
 
+def _headless_browser_dependency_status() -> tuple[bool, str]:
+    """Return whether a real Chromium binary is available for the silent headless browser track."""
+    global _headless_browser_search
+    from .nekopower_builtins import provider
+
+    if "browser_installed" in getattr(provider, "__dict__", {}) or not callable(
+        getattr(provider, "headless_browser_installed", None)
+    ):
+        return _browser_dependency_status()
+    now = time.monotonic()
+    with _browser_search_lock:
+        kept = _headless_browser_search
+        started_in = _browser_search_seq
+    if kept is not None and now - kept[0] < _BROWSER_SEARCH_TTL_SECONDS:
+        return kept[1], kept[2]
+    try:
+        found = provider.headless_browser_installed()
+        reason = "" if found else BROWSER_NOT_FOUND
+    except Exception as exc:
+        logger.warning("[Agent] Searching for a headless browser failed: %s", exc)
+        found, reason = False, BROWSER_CHECK_FAILED
+    with _browser_search_lock:
+        if started_in == _browser_search_seq:
+            _headless_browser_search = (now, found, reason)
+    return found, reason
+
+
 def _forget_browser_search() -> None:
     """Look for a browser afresh next time; for when the browser settings changed."""
-    global _browser_search, _browser_search_seq
+    global _browser_search, _headless_browser_search, _browser_search_seq
     with _browser_search_lock:
         _browser_search_seq += 1
         _browser_search = None
+        _headless_browser_search = None
 
 
 def _agent_model_set_up() -> Tuple[bool, str]:
@@ -153,6 +182,26 @@ def _browser_availability() -> Tuple[bool, str]:
     return _browser_dependency_status()
 
 
+def _headless_browser_availability() -> Tuple[bool, str]:
+    """Return whether the headless browser tools can be used: agent model + local Chromium binary."""
+    model_ready, model_reason = _agent_model_set_up()
+    if not model_ready:
+        return False, model_reason
+    return _headless_browser_dependency_status()
+
+
+def _browser_tracks_availability() -> Tuple[Tuple[bool, str], Tuple[bool, str]]:
+    """Return ``(everyday, headless)`` browser availability with one agent-model config read.
+
+    Blocking (reads configuration and checks browser binaries): call it in a worker thread.
+    """
+    model_ready, model_reason = _agent_model_set_up()
+    if not model_ready:
+        not_ready = (False, model_reason)
+        return not_ready, not_ready
+    return _browser_dependency_status(), _headless_browser_dependency_status()
+
+
 async def _refresh_tool_capabilities() -> None:
     """Say anew whether the keyboard-and-mouse and the browser tools can be used.
 
@@ -177,6 +226,12 @@ async def _refresh_tool_capabilities() -> None:
         logger.warning("[Agent] Checking for a browser failed: %s", exc)
         browser_ready, browser_reason = False, BROWSER_CHECK_FAILED
     _set_capability("browser_use", browser_ready, browser_reason, started=started)
+    try:
+        headless_ready, headless_reason = await asyncio.to_thread(_headless_browser_availability)
+    except Exception as exc:  # noqa: BLE001 - not usable then
+        logger.warning("[Agent] Checking for a headless browser failed: %s", exc)
+        headless_ready, headless_reason = False, BROWSER_CHECK_FAILED
+    _set_capability("headless_browser", headless_ready, headless_reason, started=started)
 
 
 async def _refresh_tool_capabilities_and_tell(lanlan_name: Optional[str] = None) -> None:
@@ -217,21 +272,37 @@ async def _model_images_status() -> Dict[str, Any]:
         return {"sees": True}
 
 
-async def _set_closed_browser_capability(capability_reason: Optional[str], still_current: Callable[[], bool]) -> None:
+async def _set_closed_browser_capability(
+    capability_reason: Optional[str],
+    still_current: Callable[[], bool],
+    *,
+    track: str = "browser",
+) -> None:
     """Say what the browser tools can do now that the browser is closed.
 
     ``still_current`` is asked again after the search for a browser, which
     runs in a worker thread (it reads the settings and looks at files): the
     switch may have been set anew meanwhile, and that setting's word stands.
     """
+    from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
+
+    if track == BUILTIN_GROUP_HEADLESS_BROWSER:
+        capabilities = ("headless_browser",)
+    elif track == "all":
+        capabilities = ("browser_use", "headless_browser")
+    else:
+        capabilities = ("browser_use",)
     if capability_reason is not None:
-        _set_capability("browser_use", False, capability_reason)
+        for capability in capabilities:
+            _set_capability(capability, False, capability_reason)
         return
     started = _capability_ticket_now()
     # As every other place says it: the agent model set up, and a browser to drive.
-    browser_ready, browser_reason = await asyncio.to_thread(_browser_availability)
-    if still_current():
-        _set_capability("browser_use", browser_ready, browser_reason, started=started)
+    for capability in capabilities:
+        probe = _headless_browser_availability if capability == "headless_browser" else _browser_availability
+        browser_ready, browser_reason = await asyncio.to_thread(probe)
+        if still_current():
+            _set_capability(capability, browser_ready, browser_reason, started=started)
 
 
 async def _close_browser(
@@ -240,32 +311,52 @@ async def _close_browser(
     expected_lifecycle_seq: Optional[int] = None,
     update_capability: bool = True,
     leave_window: bool = False,
+    track: Optional[str] = None,
 ) -> None:
-    """Close the browser the browser tools started, if they started one.
+    """Close browser track(s) the browser tools started, if they started one.
 
     A browser the user is using (attach mode) is only let go of. The
     provider waits for a call under way before it closes anything.
 
-    ``leave_window`` is for when the tools stop being used (the user
+    ``leave_window`` is for when the everyday tools stop being used (the user
     switched them off, or the switch was put off for them because the agent
     model was not set up when a switch was asked to come on): a browser window they can see is left open and
     connected to, as it is after a task that ended, and they may go on
     reading what is in it. It is closed when they close it, when they
-    change the browser settings, or when the application quits. One without
-    a window is closed all the same. Decided once a call that is under way
-    is over.
+    change the browser settings, or when the application quits. Headless
+    browsers and visible browsers without a window are closed all the same.
+    Decided once a call that is under way is over.
     """
+    from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
+
     from .nekopower_builtins import provider
 
+    effective_track = (BUILTIN_GROUP_BROWSER if leave_window else "all") if track is None else track
+
     def still_current() -> bool:
-        return expected_lifecycle_seq is None or _shared.Modules.browser_use_lifecycle_seq == expected_lifecycle_seq
+        if expected_lifecycle_seq is None:
+            return True
+        if effective_track == BUILTIN_GROUP_HEADLESS_BROWSER:
+            return _shared.Modules.headless_browser_lifecycle_seq == expected_lifecycle_seq
+        return _shared.Modules.browser_use_lifecycle_seq == expected_lifecycle_seq
+
+    close_everyday = effective_track in (BUILTIN_GROUP_BROWSER, "all")
+    close_headless = effective_track == BUILTIN_GROUP_HEADLESS_BROWSER or (
+        effective_track == "all" and getattr(provider, "_headless_browser", None) is not None
+    )
+    close_headless_fn = getattr(provider, "close_headless_browser", None) if close_headless else None
 
     cancelled = False
     try:
-        if leave_window:
-            await provider.close_browser(keep_window=True)
-        else:
-            await provider.close_browser()
+        closers = []
+        if close_everyday:
+            closers.append(provider.close_browser(keep_window=True) if leave_window else provider.close_browser())
+        if callable(close_headless_fn):
+            closers.append(close_headless_fn())
+        if len(closers) == 1:
+            await closers[0]
+        elif closers:
+            await asyncio.gather(*closers)
     except asyncio.CancelledError:
         cancelled = True
         raise
@@ -273,7 +364,9 @@ async def _close_browser(
         logger.warning("[Agent] Closing the browser failed: %s", exc)
     finally:
         if not cancelled and update_capability and still_current():
-            await _set_closed_browser_capability(capability_reason, still_current)
+            await _set_closed_browser_capability(
+                capability_reason, still_current, track=effective_track
+            )
 
 
 def _agent_flags_snapshot() -> Dict[str, Any]:

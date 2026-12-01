@@ -18,6 +18,7 @@ import { CompactAskOrRecommendationPrompt, NekoPowerAskWaitingReport } from './C
 import { useNekoPowerAskDrafts } from './NekoPowerAskBlock';
 import ScreenObservationExposure from './ScreenObservationExposure';
 import MiniGameInvitePrompt from './MiniGameInvitePrompt';
+import { useMiniGameInviteResolutionRecorder } from './miniGameInviteResolutions';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
@@ -1358,6 +1359,11 @@ function CompactChatApp({
     && typeof onTheaterSuggestedInputSelect === 'function';
   const choicePromptHasOptions = compactChoiceInteractionsAllowed && !theaterActive
     && !!(choicePrompt && choicePrompt.options.length > 0);
+  // The compact bubble closes with its layer, so it records the answer as
+  // already settled: the full surface then shows the one-line trace directly.
+  const recordInviteResolution = useMiniGameInviteResolutionRecorder(
+    choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt.sessionId || '' : null,
+  );
   const galgameOptionsVisible =
     compactChoiceInteractionsAllowed && !theaterActive && galgameModeEnabled && !choicePromptHasOptions
     && (galgameOptionsLoading || galgameOptions.length > 0);
@@ -6025,6 +6031,7 @@ function CompactChatApp({
                 submittingRef.current = true;
                 try {
                   restoreCompactExportHistoryToBottomForOutgoingMessage();
+                  recordInviteResolution({ prompt: choicePrompt, option, messages, settled: true });
                   onChoiceSelect?.(option, 'mini_game_invite');
                   requestCompactChatState('default');
                 } finally {

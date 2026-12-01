@@ -633,6 +633,7 @@ async def test_defaults_of_the_design(store):
         "other": "allow",
         "keyboard_mouse": "first_ask",
         "browser": "first_ask",
+        "headless_browser": "first_ask",
         "plugin_entry": "allow",
         "managed_delivery": "first_ask",
         "mcp_server": "first_ask",
@@ -1309,63 +1310,97 @@ async def test_deny_refuses_this_request_and_changes_nothing(store):
 
 
 # ---------------------------------------------------------------------------
-# Permissions: "once" for the keyboard and mouse and for the browser lasts the run
+# Permissions: "once" for the desktop lasts the run; for the browser, the commission
 # ---------------------------------------------------------------------------
 
 
 def test_the_categories_whose_once_lasts_the_run():
-    from nekopower.host.permissions import DEFAULT_MODES, RUN_SCOPED_CATEGORIES
+    from nekopower.host.permissions import COMMISSION_SCOPED_CATEGORIES, DEFAULT_MODES, RUN_SCOPED_CATEGORIES
 
-    assert RUN_SCOPED_CATEGORIES == {"keyboard_mouse", "browser"}
-    # Both ask before the first step unless the user set them otherwise.
-    assert {DEFAULT_MODES[category] for category in RUN_SCOPED_CATEGORIES} == {"auto"}
+    assert RUN_SCOPED_CATEGORIES == {"keyboard_mouse"}
+    assert COMMISSION_SCOPED_CATEGORIES == {"browser", "headless_browser"}
+    # Both default to auto.
+    assert {DEFAULT_MODES[category] for category in RUN_SCOPED_CATEGORIES | COMMISSION_SCOPED_CATEGORIES} == {"auto"}
 
 
 @pytest.mark.parametrize("mode", ["first_ask", "always_ask"])
-@pytest.mark.parametrize("category", ["keyboard_mouse", "browser"])
-async def test_once_for_the_desktop_or_the_browser_covers_the_rest_of_the_run(store, category, mode):
-    await store.set_mode(category, mode)
+async def test_once_for_the_desktop_covers_the_rest_of_the_run(store, mode):
+    await store.set_mode("keyboard_mouse", mode)
     asker = Asker("once")
     gate = PermissionGate(store, asker)
 
-    first = await gate.check("c1", category, detail={"tool": "step one"})
-    second = await gate.check("c1", category, detail={"tool": "step two"})
-    third = await gate.check("c1", category, detail={"tool": "step three"})
+    first = await gate.check("c1", "keyboard_mouse", detail={"tool": "step one"})
+    second = await gate.check("c1", "keyboard_mouse", detail={"tool": "step two"})
+    third = await gate.check("c1", "keyboard_mouse", detail={"tool": "step three"})
 
     assert first.allow and second.allow and third.allow
     # Asked before the first step only: a task is many clicks and keys.
     assert [ask.detail for _cid, ask in asker.asked] == [{"tool": "step one"}]
-    assert gate.run_grants("c1") == {(category, None)}
+    assert gate.run_grants("c1") == {("keyboard_mouse", None)}
     # Nothing is stored for longer than the run.
-    assert await store.mode(category) == mode
+    assert await store.mode("keyboard_mouse") == mode
     assert gate.session_grants("c1") == frozenset()
 
     gate.end_run("c1")
 
     assert gate.run_grants("c1") == frozenset()
-    assert (await gate.check("c1", category, detail={"tool": "next run"})).allow
+    assert (await gate.check("c1", "keyboard_mouse", detail={"tool": "next run"})).allow
     assert [ask.detail for _cid, ask in asker.asked] == [{"tool": "step one"}, {"tool": "next run"}]
+
+
+@pytest.mark.parametrize("mode", ["auto", "first_ask", "always_ask"])
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_once_for_the_browser_covers_the_whole_commission_even_in_always_ask(store, mode, scoped):
+    await store.set_mode("browser", mode)
+    asker = Asker("once")
+    gate = PermissionGate(store, asker)
+    scope = GrantScope("builtin", "browser") if scoped else None
+
+    first = await gate.check("c1", "browser", detail={"tool": "step one"}, scope=scope, hold_once=scoped)
+    second = await gate.check("c1", "browser", detail={"tool": "step two"}, scope=scope, hold_once=scoped)
+    gate.end_run("c1")
+    after_run = await gate.check("c1", "browser", detail={"tool": "next run"}, scope=scope, hold_once=scoped)
+
+    assert first.allow and first.asked and second.allow and not second.asked
+    assert after_run.allow and not after_run.asked
+    expected_options = ("once", "deny") if mode == "always_ask" else ("always", "once", "deny")
+    assert [(ask.detail, ask.options) for _cid, ask in asker.asked] == [({"tool": "step one"}, expected_options)]
+    assert gate.session_grants("c1") == {("browser", None)}
+    assert gate.run_grants("c1") == frozenset()
+    assert await store.configured_mode("browser") == mode
+
+    # Ending the commission clears the grant; the next commission asks once again.
+    gate.end_session("c1")
+    assert gate.session_grants("c1") == frozenset()
+    again = await gate.check("c1", "browser", detail={"tool": "after end"}, scope=scope, hold_once=scoped)
+    assert again.allow and again.asked and len(asker.asked) == 2
 
 
 async def test_once_for_the_run_covers_neither_another_category_nor_another_commission(store):
     asker = Asker("once")
     gate = PermissionGate(store, asker)
 
-    assert (await gate.check("c1", "browser")).allow
     assert (await gate.check("c1", "keyboard_mouse")).allow
+    assert (await gate.check("c1", "browser")).allow
+    assert (await gate.check("c2", "keyboard_mouse")).allow
     assert (await gate.check("c2", "browser")).allow
+    assert (await gate.check("c1", "keyboard_mouse")).allow
     assert (await gate.check("c1", "browser")).allow
 
     assert [(cid, ask.category) for cid, ask in asker.asked] == [
-        ("c1", "browser"),
         ("c1", "keyboard_mouse"),
+        ("c1", "browser"),
+        ("c2", "keyboard_mouse"),
         ("c2", "browser"),
     ]
-    # One commission's run ending leaves the other's as it is.
+    # One commission's run ending leaves the other's run grant and browser commission grants intact.
     gate.end_run("c1")
-    assert gate.run_grants("c2") == {("browser", None)}
-    assert (await gate.check("c2", "browser")).allow
-    assert len(asker.asked) == 3
+    assert gate.run_grants("c2") == {("keyboard_mouse", None)}
+    assert gate.session_grants("c1") == {("browser", None)}
+    assert gate.session_grants("c2") == {("browser", None)}
+    assert (await gate.check("c2", "keyboard_mouse")).allow
+    assert (await gate.check("c1", "browser")).allow
+    assert len(asker.asked) == 4
 
 
 async def test_once_for_the_run_does_not_cover_a_task_agent_the_commission_started(store):
@@ -1377,22 +1412,181 @@ async def test_once_for_the_run_does_not_cover_a_task_agent_the_commission_start
     asker = Asker("once")
     gate = PermissionGate(store, asker, parent_of=parent_of)
 
-    assert (await gate.check("lead", "browser")).allow
-    assert (await gate.check("child", "browser")).allow
-    assert (await gate.check("lead", "browser")).allow
-    assert (await gate.check("child", "browser")).allow
+    assert (await gate.check("lead", "keyboard_mouse")).allow
+    assert (await gate.check("child", "keyboard_mouse")).allow
+    assert (await gate.check("lead", "keyboard_mouse")).allow
+    assert (await gate.check("child", "keyboard_mouse")).allow
 
     # The task agent has runs of its own, so it asks for itself.
     assert [cid for cid, _ask in asker.asked] == ["lead", "child"]
-    assert gate.run_grants("lead") == gate.run_grants("child") == {("browser", None)}
+    assert gate.run_grants("lead") == gate.run_grants("child") == {("keyboard_mouse", None)}
 
     # "For this session" is what the lead's task agents share.
     gate.end_run("lead")
     gate.end_run("child")
     asker.choice = "session"
-    assert (await gate.check("lead", "browser")).allow
-    assert (await gate.check("child", "browser")).allow
+    assert (await gate.check("lead", "keyboard_mouse")).allow
+    assert (await gate.check("child", "keyboard_mouse")).allow
     assert [cid for cid, _ask in asker.asked] == ["lead", "child", "lead"]
+
+
+@pytest.mark.parametrize("mode", ["first_ask", "always_ask"])
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_once_for_the_browser_covers_the_commission_and_its_task_agents_even_in_always_ask(store, mode, scoped):
+    await store.set_mode("browser", mode)
+    parents = {"child": "lead", "sibling": "lead"}
+
+    async def parent_of(commission_id: str) -> Any:
+        return parents.get(commission_id)
+
+    asker = Asker("once")
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+    scope = GrantScope("builtin", "browser") if scoped else None
+
+    # Even if a child asks first, one approval covers the whole commission team.
+    assert (await gate.check("child", "browser", scope=scope, hold_once=scoped)).allow
+    assert (await gate.check("lead", "browser", scope=scope, hold_once=scoped)).allow
+    assert (await gate.check("sibling", "browser", scope=scope, hold_once=scoped)).allow
+    gate.end_run("child")
+    gate.end_run("lead")
+    assert (await gate.check("lead", "browser", scope=scope, hold_once=scoped)).allow
+    assert [cid for cid, _ask in asker.asked] == ["child"]
+
+    # External input isolates that branch from the shared team approval.
+    gate.received_external_input("sibling")
+    assert (await gate.check("sibling", "browser", scope=scope, hold_once=scoped)).allow
+    assert [cid for cid, _ask in asker.asked] == ["child", "sibling"]
+
+
+async def test_auto_reuses_open_browser_window_and_tightening_revokes_only_auto_reuse(store):
+    scope = GrantScope("builtin", "browser")
+    asker = Asker("once")
+    gate = PermissionGate(store, asker)
+    open_window = True
+
+    reused = await gate.check("c1", "browser", scope=scope, hold_once=True, allow_on_auto=lambda: open_window)
+    assert reused.allow and not reused.asked and reused.reused and gate.grant_active(reused.grant_id)
+    assert asker.asked == []
+
+    # Widening auto -> allow keeps the in-flight auto-reuse grant active.
+    await store.set_mode("browser", "allow")
+    assert gate.grant_active(reused.grant_id)
+
+    # Back to auto and issue another auto-reuse grant; tightening auto -> first_ask revokes it.
+    await store.set_mode("browser", "auto")
+    reused2 = await gate.check("c2", "browser", scope=scope, hold_once=True, allow_on_auto=lambda: open_window)
+    assert reused2.allow and reused2.reused and gate.grant_active(reused2.grant_id)
+    await store.set_mode("browser", "first_ask")
+    assert not gate.grant_active(reused2.grant_id)
+
+    # Explicit first_ask and always_ask still ask even when a window is already open.
+    asked_first = await gate.check("c3", "browser", scope=scope, hold_once=True, allow_on_auto=lambda: open_window)
+    assert asked_first.allow and asked_first.asked and not asked_first.reused
+    await store.set_mode("browser", "always_ask")
+    asked_always = await gate.check("c4", "browser", scope=scope, hold_once=True, allow_on_auto=lambda: open_window)
+    assert asked_always.allow and asked_always.asked and not asked_always.reused
+
+    # Deny always refuses even when a window is open.
+    await store.set_mode("browser", "deny")
+    denied = await gate.check("c5", "browser", scope=scope, hold_once=True, allow_on_auto=lambda: open_window)
+    assert not denied.allow and denied.reason == DENIED_BY_SETTINGS
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_auto_open_browser_reuse_still_asks_after_external_input(store, scoped):
+    parents = {
+        "child": "lead",
+        "grandchild": "child",
+        "sibling": "lead",
+        "persisted_child": ("persisted_root", True),
+    }
+
+    async def parent_of(commission_id: str) -> Any:
+        return parents.get(commission_id)
+
+    asker = Asker("once")
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+    scope = GrantScope("builtin", "browser") if scoped else None
+
+    # A root commission that received external input cannot reuse an open window silently.
+    gate.received_external_input("isolated_root")
+    first_root = await gate.check(
+        "isolated_root", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    second_root = await gate.check(
+        "isolated_root", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    assert first_root.allow and first_root.asked and not first_root.reused
+    assert second_root.allow and not second_root.asked and not second_root.reused
+
+    # External input on a child branch blocks auto reuse for that branch and its descendants,
+    # while leaving clean siblings and the untouched lead able to reuse the open window.
+    gate.received_external_input("child")
+    child_first = await gate.check("child", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True)
+    grandchild_after = await gate.check(
+        "grandchild", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    sibling_clean = await gate.check("sibling", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True)
+    lead_clean = await gate.check("lead", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True)
+    assert child_first.allow and child_first.asked and not child_first.reused
+    assert grandchild_after.allow and not grandchild_after.asked and not grandchild_after.reused
+    assert sibling_clean.allow and not sibling_clean.asked and sibling_clean.reused
+    assert lead_clean.allow and not lead_clean.asked and lead_clean.reused
+
+    # Persisted external input reported by parent_of also blocks auto reuse.
+    persisted = await gate.check(
+        "persisted_child", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    assert persisted.allow and persisted.asked and not persisted.reused
+    assert [cid for cid, _ask in asker.asked] == ["isolated_root", "child", "persisted_child"]
+
+
+async def test_unscoped_browser_session_grant_is_revoked_when_settings_tighten_to_always_ask(store):
+    await store.set_mode("browser", "first_ask")
+    asker = Asker("once")
+    gate = PermissionGate(store, asker)
+
+    first = await gate.check("c1", "browser")
+    covered = await gate.check("c1", "browser")
+    assert first.allow and first.asked and covered.allow and not covered.asked
+
+    # Tightening first_ask -> always_ask invalidates the earlier unscoped browser grant.
+    await store.set_mode("browser", "always_ask")
+    reasked = await gate.check("c1", "browser")
+    covered_again = await gate.check("c1", "browser")
+    assert reasked.allow and reasked.asked and covered_again.allow and not covered_again.asked
+    assert [ask.options for _cid, ask in asker.asked] == [("always", "once", "deny"), ("once", "deny")]
+
+
+async def test_unscoped_browser_approval_is_not_shared_if_intermediate_ancestor_gets_external_input(store):
+    parents = {"grandchild": "child", "child": "lead", "sibling": "lead"}
+
+    async def parent_of(commission_id: str) -> Any:
+        return parents.get(commission_id)
+
+    asked: list[str] = []
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        asked.append(commission_id)
+        if commission_id == "grandchild":
+            gate.received_external_input("child")
+        return "once"
+
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+
+    # While grandchild awaits the user's answer, child receives external input.
+    # The stale answer must not be written onto lead's shared session grants.
+    first = await gate.check("grandchild", "browser")
+    assert first.allow and first.asked
+    assert gate.session_grants("lead") == frozenset()
+
+    # Lead and sibling therefore still have to ask on their own; once lead approves,
+    # sibling shares that clean team approval.
+    lead_decision = await gate.check("lead", "browser")
+    sibling_decision = await gate.check("sibling", "browser")
+    assert lead_decision.allow and lead_decision.asked
+    assert sibling_decision.allow and not sibling_decision.asked
+    assert asked == ["grandchild", "lead"]
 
 
 async def test_the_end_of_the_commission_drops_what_was_allowed_for_its_run(store):
@@ -1453,6 +1647,7 @@ async def test_declining_leaves_nothing_for_the_run(store):
 
     assert not (await gate.check("c1", "browser")).allow
     assert gate.run_grants("c1") == frozenset()
+    assert gate.session_grants("c1") == frozenset()
     asker.choice = "once"
     assert (await gate.check("c1", "browser")).allow
 
@@ -1460,18 +1655,35 @@ async def test_declining_leaves_nothing_for_the_run(store):
 
 
 async def test_an_answer_wider_than_offered_lasts_the_run_where_once_does(store):
+    await store.set_mode("keyboard_mouse", "always_ask")
+    asker = Asker("always")
+    gate = PermissionGate(store, asker)
+
+    assert (await gate.check("c1", "keyboard_mouse")).allow
+    assert (await gate.check("c1", "keyboard_mouse")).allow
+
+    # Narrowed to "once", which for keyboard_mouse is the run.
+    assert len(asker.asked) == 1
+    assert asker.asked[0][1].options == ("once", "deny")
+    assert gate.run_grants("c1") == {("keyboard_mouse", None)}
+    assert gate.session_grants("c1") == frozenset()
+    assert await store.mode("keyboard_mouse") == "always_ask"
+
+
+async def test_an_answer_wider_than_offered_for_the_browser_lasts_the_commission_without_saving(store):
     await store.set_mode("browser", "always_ask")
     asker = Asker("always")
     gate = PermissionGate(store, asker)
 
     assert (await gate.check("c1", "browser")).allow
+    gate.end_run("c1")
     assert (await gate.check("c1", "browser")).allow
 
-    # Narrowed to "once", which for the browser is the run.
+    # Narrowed to "once", which for the browser covers the whole commission without saving "allow".
     assert len(asker.asked) == 1
     assert asker.asked[0][1].options == ("once", "deny")
-    assert gate.run_grants("c1") == {("browser", None)}
-    assert gate.session_grants("c1") == frozenset()
+    assert gate.session_grants("c1") == {("browser", None)}
+    assert gate.run_grants("c1") == frozenset()
     assert await store.mode("browser") == "always_ask"
 
 
@@ -1523,3 +1735,92 @@ def test_the_question_about_opening_the_browser_again_is_worded_in_every_languag
     names = PERMISSION_OPTION_NAMES[lang]
     assert names["once"] in text and names["deny"] in text
     assert names["always"] not in text and names["session"] not in text
+    assert words["headless_browser"] and words["headless_browser"] != words["browser"]
+    assert words["enable_headless_browser"] and words["enable_headless_browser"] != words["enable_browser"]
+
+
+async def test_headless_browser_permission_is_commission_scoped_and_independent_from_browser(store):
+    await store.set_mode("headless_browser", "first_ask")
+    await store.set_mode("browser", "first_ask")
+    asker = Asker("always")
+    gate = PermissionGate(store, asker)
+
+    first_headless = await gate.check("c1", "headless_browser")
+    assert first_headless.allow
+    assert await store.mode("headless_browser") == "allow"
+    assert await store.mode("browser") == "first_ask"
+
+    # Allowing headless_browser must never approve taking over / opening the everyday browser.
+    asker.choice = "deny"
+    assert not (await gate.check("c2", "browser")).allow
+    assert (await gate.check("c2", "headless_browser")).allow
+
+
+async def test_unscoped_check_with_allow_on_auto_is_fail_closed_on_lineage_error(store):
+    """PR #4231 Optional #2: unscoped check with allow_on_auto is fail-closed when parent_of fails."""
+    await store.set_mode("browser", "auto")
+    asker = Asker("once")
+
+    async def broken_parent(_cid: str) -> str:
+        raise RuntimeError("ledger broken")
+
+    gate = PermissionGate(store, asker, parent_of=broken_parent)
+    decision = await gate.check("c1", "browser", allow_on_auto=lambda: True)
+    assert (decision.allow, decision.reason) == (False, DENIED_NO_ANSWER)
+    assert asker.asked == []
+
+    # Without allow_on_auto, unscoped lookup errors still fall back safely to [commission_id].
+    run_cmd = await gate.check("c1", "run_command")
+    assert run_cmd.allow
+    assert len(asker.asked) == 1
+
+
+async def test_unscoped_check_only_tracks_sharing_ancestors_without_reviving_ended_ancestors(store):
+    """PR #4231 Optional #3: unrelated ended ancestors do not create _lives or revoke child grants."""
+    await store.set_mode("browser", "always_ask")
+    asker = Asker("session")
+    # boss links up to root with external=True so _sharing_lineage is ["child", "boss"], excluding "root".
+    parents: dict[str, tuple[str | None, bool]] = {
+        "child": ("boss", False),
+        "boss": ("root", True),
+    }
+
+    async def parent_of(cid: str) -> tuple[str | None, bool] | None:
+        return parents.get(cid)
+
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+    gate.end_session("root")
+    assert "root" not in gate._lives
+
+    first = await gate.check("child", "browser")
+    assert first.allow and len(asker.asked) == 1
+    assert "root" not in gate._lives
+
+    # Ending the non-sharing root ancestor must not disturb child's grant.
+    gate.end_session("root")
+    assert "root" not in gate._lives
+    second = await gate.check("child", "browser")
+    assert second.allow and len(asker.asked) == 1
+
+
+async def test_session_and_run_grants_drop_entries_invalidated_by_tightened_settings(store):
+    """PR #4231 Optional #4: session_grants and scoped run_grants drop stale revisions immediately."""
+    await store.set_mode("browser", "always_ask")
+    await store.set_mode("headless_browser", "always_ask")
+    await store.set_mode("keyboard_mouse", "always_ask")
+    asker = Asker("session")
+    gate = PermissionGate(store, asker)
+
+    assert (await gate.check("c1", "browser")).allow
+    assert (await gate.check("c1", "headless_browser")).allow
+    asker.choice = "once"
+    assert (await gate.check("c1", "keyboard_mouse", scope=GrantScope("desktop", "click"))).allow
+    assert gate.session_grants("c1") == {("browser", None), ("headless_browser", None)}
+    assert gate.run_grants("c1") == {("keyboard_mouse", None)}
+
+    # Tighten settings via store: revision bumps, so inspection drops stale grants before next check().
+    await store.set_mode("browser", "deny")
+    await store.set_mode("headless_browser", "deny")
+    await store.set_mode("keyboard_mouse", "deny")
+    assert gate.session_grants("c1") == frozenset()
+    assert gate.run_grants("c1") == frozenset()

@@ -22,13 +22,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # --max-worker-restart 0 on the two xdist lanes, as in unit-tests.yml:
+        # Windows has only pytest-timeout's thread method, which ends the
+        # worker; without the flag xdist re-queues the timed-out test with the
+        # rest of its file and it can hang for another 300 s on every
+        # replacement worker. With 0 the first crash ends the run red: a crash
+        # while running a test is reported as a failure (exit 1), and a crash
+        # before the worker reported its collection is turned from exit 0/5
+        # into 1 by tests/xdist_crash_guard.py (loaded by tests/conftest.py).
         include:
           - name: unit-fast
             marker: unit_fast
-            pytest_args: "-n auto --dist loadfile"
+            pytest_args: "-n auto --dist loadfile --max-worker-restart 0"
           - name: runtime
             marker: runtime
-            pytest_args: "-n 2 --dist loadfile"
+            pytest_args: "-n 2 --dist loadfile --max-worker-restart 0"
           - name: integration-serial
             marker: integration_serial
             pytest_args: "-n 0"
@@ -36,15 +44,15 @@ jobs:
             marker: frontend_contract
             pytest_args: "-n 0"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
@@ -55,6 +63,11 @@ jobs:
         run: |
           uv pip install pyclipper==1.4.0
           uv pip install kaldi-native-fbank==1.22.3
+
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
       - name: Prepare isolated pytest temp directory
         shell: pwsh
@@ -104,15 +117,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
@@ -131,7 +144,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # No filter: blob:none here. A partial clone lazily fetches any
           # missing commit too, so the audit would also reach revisions the
@@ -139,12 +152,12 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           enable-cache: true
 
@@ -195,20 +208,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
       - name: Run frontend contract tests
         run: |
+          node --test tests/frontend/power_save_model_cat_transition.test.cjs static/yui-guide-avatar-standin.test.cjs
           node --test static/voice-identity.test.cjs static/voice-readiness.test.cjs
           node --test tests/frontend/asr_input_delivery_status.test.cjs
           node --test tests/frontend/audio_message_host.test.cjs
           node --test tests/frontend/audio_message_visit.test.cjs
           node --test tests/frontend/mic_recovery_route.test.cjs
           node --test tests/frontend/voice_preparing_toast.test.cjs
+          node --test tests/frontend/pngtuber_tracked_animation.test.cjs
+          node --test tests/frontend/pngtuber_downloads.test.cjs
+          node --test tests/frontend/pngtuber_preview_type_switch_race.test.cjs
           node --test tests/frontend/feedback_devices.test.cjs tests/frontend/feedback_information.test.cjs
           node --test tests/frontend/remote_voice_manager.test.cjs tests/frontend/voice_manager_review.test.cjs tests/frontend/api_key_secret_masking.test.cjs tests/frontend/remote_voice_page_diagnostics.test.cjs
           node --test tests/frontend/voice_preview.test.cjs
@@ -223,6 +240,7 @@ jobs:
           node --test tests/frontend/vrm_shadow_bounds.test.cjs
           node --test tests/frontend/three_host_model_drag_ownership.test.cjs
           node --test tests/frontend/live2d_lipsync_ownership.test.cjs tests/frontend/live2d_expression_lipsync.test.cjs tests/frontend/live2d_audio_ownership.test.cjs tests/frontend/live2d_guide_lipsync.test.cjs
+          node --test tests/frontend/theme_studio_panel_state.test.cjs
           # tests/unit/*.test.js 是 pytest 永不收集的 node:test 文件；用 glob
           # 而非手列清单，新增文件无法再静默绕过 CI。
           node --test tests/unit/*.test.js
@@ -254,11 +272,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -272,7 +290,13 @@ jobs:
           assert len(pinned) == len(names), 'Browser test dependencies must be locked'
           subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
           PY
-          python -m playwright install --with-deps chromium
+          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps chromium; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
+            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
+            sleep 30
+          done
 
       - name: Run shared cat interactions on the actual page
         run: >-
@@ -290,18 +314,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install Playwright and Chromium
         run: |
           python -m pip install playwright==1.63.0
-          python -m playwright install --with-deps chromium
+          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
+          for attempt in 1 2 3; do
+            if python -m playwright install --with-deps chromium; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
+            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
+            sleep 30
+          done
 
       - name: Run social hub presence menu browser regressions
         run: python tests/frontend/test_social_hub_presence_browser.py -v
@@ -311,9 +341,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -323,7 +353,13 @@ jobs:
         working-directory: frontend/plugin-manager
         run: |
           npm ci --no-audit --no-fund
-          npx --no-install playwright install --with-deps chromium
+          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
+          for attempt in 1 2 3; do
+            if npx --no-install playwright install --with-deps chromium; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
+            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
+            sleep 30
+          done
 
       - name: Run actual remote voice manager page
         env:
@@ -345,7 +381,7 @@ jobs:
 
       - name: Retain remote voice Chromium diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: remote-voice-chromium-${{ github.run_attempt }}
           path: |
@@ -359,16 +395,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
       - name: Install fixed Playwright test runtime and Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
-          "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium
+          # Retry: apt mirrors behind --with-deps occasionally fail transiently.
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium; then break; fi
+            if [ "$attempt" -eq 3 ]; then echo "::error::playwright install failed after 3 attempts"; exit 1; fi
+            echo "::warning::playwright install failed (attempt $attempt/3), retrying in 30s"
+            sleep 30
+          done
 
       - name: Run actual enrollment page and AudioWorklet with fixed quiet speech
         env:
@@ -382,9 +424,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -431,13 +473,23 @@ jobs:
           node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/voice_recovery_electron.cjs
           if ($LASTEXITCODE -ne 0) { throw "Voice recovery Electron test failed ($LASTEXITCODE)." }
 
+      - name: Run PNGTuber state handoffs with real Electron decoding
+        shell: pwsh
+        env:
+          NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/pngtuber-state-electron
+          NEKO_TEST_ELECTRON_MODULE: ${{ runner.temp }}/voice-readiness-electron/node_modules/electron
+        run: |
+          node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/pngtuber_state_electron.cjs
+          if ($LASTEXITCODE -ne 0) { throw "PNGTuber state handoff Electron test failed ($LASTEXITCODE)." }
+
       - name: Retain remote voice Electron diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: remote-voice-electron-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/remote-voice-electron
             ${{ runner.temp }}/voice-preview-electron
             ${{ runner.temp }}/voice-recovery-electron
+            ${{ runner.temp }}/pngtuber-state-electron
           if-no-files-found: warn

@@ -38,7 +38,7 @@ from config.prompts.prompts_nekopower import REPLY_LANGUAGE_SENTENCE
 from nekopower.host.conversation import ROLE_CHARACTER, ROLE_USER, RecentConversation, Turn, excerpt_lines
 from nekopower.host.reports import tokens_text
 from nekopower.host.task_agents import ForkRefused
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -235,7 +235,7 @@ async def test_a_session_is_copied_into_one_that_answers_from_what_the_other_kno
                     call("write", {"file_path": "notes.txt", "content": "x"}, "call-w"),
                     call("capability_call", {"name": "computer", "arguments": {"action": "type"}}, "call-c", index=1),
                     call("note_lesson", {"title": "photos", "body": "sorted by year"}, "call-n", index=2),
-                    call("schedule_wake", {"delay_seconds": 600, "note": "look again"}, "call-s", index=3),
+                    more("schedule_wake", {"delay_seconds": 600, "note": "look again"}, "call-s", index=3),
                     _used(1_200, 30),
                     finish("tool_calls"),
                 ],
@@ -290,8 +290,10 @@ async def test_a_session_is_copied_into_one_that_answers_from_what_the_other_kno
     assert {"write", "capability_call", "capability_search"} <= set(_tool_names(scripts["where does the sorting stand"].overrides[0]))
     ended = {event.payload["tool_name"]: event.payload for event in await _events(host, asked.id, "tool_end")}
     # (Nor does it set itself a wake, which would keep its commission under way.)
-    for withheld in ("write", "capability_call", "note_lesson", "schedule_wake"):
+    for withheld in ("write", "capability_call", "note_lesson"):
         assert ended[withheld]["is_error"] and f"{withheld} is not available right now" in ended[withheld]["text"]
+    # (Reached through more_tools, and not to be had there either: the same is said of it.)
+    assert ended["more_tools"]["is_error"] and "schedule_wake is not available right now" in ended["more_tools"]["text"]
     assert not (Path(copy.workdir) / "notes.txt").exists()
     # Nor does the gateway carry anything out for it, whatever a session is opened with.
     assert issued == [(first.id, False), (asked.id, True)]
@@ -1127,9 +1129,9 @@ def _words(count: int, prefix: str) -> str:
 
 async def _small_window() -> dict[str, Any]:
     # A window small enough that a few long answers are something to sum up, and large enough
-    # that they are not summed up before the test asks for it: the session of a project is told
-    # of its role and of the presets, some 500 tokens the window has to hold besides.
-    return {"model": "fake-model", "api_key": "free-access", "context_window": 17_000, "max_output_tokens": 2_000}
+    # that they are not summed up before the test asks for it: holds the aligned system prompt,
+    # tool definitions, role/preset brief, and a few long turns with headroom for compaction.
+    return {"model": "fake-model", "api_key": "free-access", "context_window": 24_000, "max_output_tokens": 2_000}
 
 
 def _long_work(summary: str, context: int = 9_000) -> list[list[Any]]:
@@ -1189,6 +1191,7 @@ def _idle_on(monkeypatch: Any, *, after: float = 0.05, min_tokens: int = 5_000) 
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_ENABLED", True)
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS", after)
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_MIN_TOKENS", min_tokens)
+    monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE", False)
 
 
 async def _idle_work_over(host: Any) -> None:
@@ -1800,12 +1803,13 @@ async def test_a_session_of_one_commission_is_summed_up_like_one_of_a_project_un
     assert await manager._idle_compact(project.id) is True
     assert len(export.requests) == 6
 
-    # Before that it is summed up like any: the clock goes back to a day after it ended.
+    # One-off single sessions are skipped by idle compaction (Decision 1), while project sessions
+    # are still idle-compacted until they expire.
     monkeypatch.setattr(host.ledger, "_clock", lambda: real() + 86_400.0)
-    assert await manager._idle_compact(single.id) is True
-    assert len(weather.requests) == 6
+    assert await manager._idle_compact(single.id) is False
+    assert len(weather.requests) == 5
     session = await host.ledger.get_session(single.id)
-    assert (session.kind, session.status) == ("single", "closed") and session.compacted_at is not None
+    assert (session.kind, session.status) == ("single", "closed") and session.compacted_at is None
 
 
 async def test_a_summing_up_that_got_no_whole_summary_is_not_tried_again_by_itself_and_stops_after_three(
@@ -1989,7 +1993,7 @@ async def test_a_session_that_waited_is_not_summed_up_when_the_task_model_is_ano
     async def model() -> dict[str, Any] | None:
         if current["model"] is None:
             return None
-        return {"model": current["model"], "api_key": "free-access", "context_window": 16_000, "max_output_tokens": 2_000}
+        return {"model": current["model"], "api_key": "free-access", "context_window": 24_000, "max_output_tokens": 2_000}
 
     host = _host(hosts, tmp_path, _scripts_by_session({"add a CSV export": export}), task_agent_model=model)
     await host.space.touch_project("Budget app")
@@ -2522,10 +2526,11 @@ async def test_which_sessions_are_summed_up_while_idle_is_told_by_what_the_ledge
 
     assert allowed()
     assert not manager._idle_compact_allowed(None, now, after)
-    # Every session that goes on being handed commissions, the one of a project and the one of a single
-    # commission alike; not what a task agent started for part of its work, nor a copy. And it holds its
-    # conversation in the built-in runtime.
-    assert [allowed(kind=kind) for kind in ("project", "single", "child", "fork")] == [True, True, False, False]
+    # Long-lived project and line sessions are idle-compacted; one-off single sessions,
+    # child helpers, and forks are skipped. And it holds its conversation in the built-in runtime.
+    assert [allowed(kind=kind) for kind in ("project", "line", "single", "child", "fork")] == [
+        True, True, False, False, False
+    ]
     assert not allowed(runtime="dsh")
     # Closed: not at work, not waiting, not being summed up already, and not emptied.
     assert [allowed(status=status) for status in ("running", "waiting", "compacting", "cleared")] == [False] * 4
@@ -3374,10 +3379,10 @@ async def test_told_to_hand_over_a_task_agent_that_asks_the_user_something_is_to
     stuck = await wait_status(host, first.id, "blocked")
     await _let_go(host)
     said = _user_messages(llm.requests[2])
-    # What it was told went with the run it was told in; it is told again, with what it has left
-    # by now, and so hands over instead of going on working.
+    # The earlier sent notice stays in mid-history for prompt-cache stability (LOOP-04);
+    # the fresh notice with updated remaining requests is appended at the tail.
     again = brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left - 1)
-    assert said[-1] == again and told not in said and "answer: in the folder Sorted" in said
+    assert said[-1] == again and told in said and "answer: in the folder Sorted" in said
     assert stuck.result_summary == "half of the photos are sorted, in Sorted"
     # The user was asked once, and the requests it had left were counted on.
     assert len(await _events(host, first.id, "usage_refused")) == 1
@@ -3648,9 +3653,10 @@ async def test_told_to_hand_over_a_task_agent_whose_session_was_closed_while_it_
     # What the user answered is what the session that was opened anew is handed.
     assert any("in the folder Sorted" in message for message in said)
     # Not asked about usage a second time: what was refused for the round stands, the task agent
-    # goes on with what it had left, and is told again to hand over.
+    # goes on with what it had left, and is told again to hand over (earlier sent notice stays in
+    # mid-history for prompt-cache stability, LOOP-04).
     assert said[-1] == brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left - 1)
-    assert brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left) not in said
+    assert brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left) in said
     assert stuck.result_summary == "half of the photos are sorted, in Sorted"
     assert len(await _events(host, first.id, "usage_refused")) == 1
     # (Asked again, it would have waited for that answer and not come to an end.)
@@ -6229,3 +6235,36 @@ async def test_a_record_that_cannot_be_read_after_its_write_failed_leaves_the_se
         await host.set_project_workdir("Budget app", str(new))
     assert (await host.space.read_project("Budget app"))[1] is False
     assert (await host.ledger.get_session(lan.id)).workdir == str(new)
+
+
+@pytest.mark.parametrize(("preset", "reads_only"), [("scout", True), ("general", False)])
+async def test_the_token_of_the_request_that_sums_an_idle_session_up_calls_nothing_where_its_preset_does_not(
+    hosts, tmp_path, monkeypatch, preset, reads_only
+):
+    _idle_on(monkeypatch, after=30.0)
+    summary = [say("## Current Work\n- the CSV export was looked at"), _used(7_000, 60), finish()]
+    export = ScriptedLLM([*_long_work("export looked at"), summary])
+    host = _host(hosts, tmp_path, _scripts_by_session({"look at the CSV export": export}), task_agent_model=_small_window)
+    member = (await host.open_session("Lan", "Budget app", preset=preset))["session_id"]
+    issued: list[tuple[str, bool]] = []
+    issue = host.gateway.issue
+
+    def issuing(grant: str, **kwargs: Any) -> str:
+        issued.append((grant, bool(kwargs.get("reads_only", False))))
+        return issue(grant, **kwargs)
+
+    host.gateway.issue = issuing
+    manager = host.task_agents
+    first = (await _dispatch(host, "look at the CSV export of the budget app")).commissions[0]
+    await wait_status(host, first.id, "done")
+    await _let_go(host)
+    assert (await host.ledger.get(first.id)).session_id == member
+    await wait_until(lambda: member in manager._idle_timers, what="the timer")
+    monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS", 0.05)
+    await manager._schedule_idle_compact(member)
+
+    await wait_until(lambda: len(export.requests) == 6, what="the request that sums it up")
+    await _idle_work_over(host)
+
+    # As for a commission: not left to the list of its tools to keep it from calling.
+    assert issued == [(first.id, reads_only), (f"session:{member}", reads_only)]

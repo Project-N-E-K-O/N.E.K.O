@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/en-US'
 import modelApiMessages from '../model-api/en-US'
 import modelBindingsMessages from '../model-bindings/en-US'
 import marketFeedbackMessages from '../market-feedback/en-US'
@@ -9,7 +8,6 @@ import powerMessages from '../power/en-US'
  * English language pack
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Expand sidebar',
     dashboard: 'Dashboard',
     plugins: 'Plugins',
+    privacy: 'Privacy',
     metrics: 'Metrics',
     logs: 'Logs',
     runs: 'Runs',
@@ -266,6 +265,7 @@ export default {
     exportFailed: "Export of {name} failed: {reason}",
     exportCancelled: "Export of {name} was cancelled",
     publishMarket: "Publish to market",
+    loginToMarket: "Sign in to the market",
     publishDisclosure: "Publishing makes all text and vectors in this finished pack available to other users. Original attachments and historical versions are not included. Check that you have permission to share the content.",
     publishTitle: "Title",
     publishDescription: "Description",
@@ -578,18 +578,21 @@ export default {
   },
   mirrorSource: {
     title: 'Mirror Source',
-    description: 'Choose how Plugin Market downloads GitHub Release packages.',
+    description: 'Choose how Plugin Market packages and plugin tools (uv and Python) are downloaded from GitHub Release, and how plugin dependencies reach the PyPI index.',
     close: 'Close mirror source',
-    proxyOptional: 'GitHub Proxy (optional)',
+    sourceMode: 'Download source',
     direct: 'GitHub Direct',
+    modeDirect: 'Direct to official sources (GitHub / PyPI)',
     auto: 'Automatic sources and parallel download',
-    specified: 'Choose a proxy',
+    specified: 'Choose mirrors',
     source: 'Source',
     autoPending: 'Routes are selected using the actual package and adjusted during download.',
+    githubSource: 'GitHub proxy',
+    pypiSource: 'PyPI mirror (plugin dependencies)',
     resetHistory: 'Choose sources again on next install',
     resetSuccess: 'Recent transfer history cleared; the next install will select sources again.',
     resetFailed: 'Could not clear the recent transfer history.',
-    notice: 'Only github.com plugin download links are proxied; the package is still verified with the SHA-256 from Market.',
+    notice: 'Only github.com release download links are proxied; plugin packages are still verified with the SHA-256 from Market, uv with the SHA-256 pinned in the app, and Python by uv with the SHA-256 built into it.',
     preferenceNotice: 'Settings affect future tasks. Download progress shows the routes actually in use.',
     saveFailed: 'Could not save download settings. Please retry.',
     actualSources: 'Downloading from {sources}',
@@ -845,6 +848,9 @@ export default {
       openPathNoBridge: 'Opening local files is only available in the desktop app.',
       openPathFailed: 'Could not open the path: {message}',
       unsafeTargetBlocked: 'Blocked unsafe target URL'
+    },
+    hostedUi: {
+      pluginNotRunning: 'The plugin is not running. Start the plugin before using this action.'
     }
   },
   package: {
@@ -1124,6 +1130,9 @@ export default {
     cancelConfirmMessage: 'Run ID: {runId}',
     cancelSuccess: 'Cancel requested'
   },
+  pythonDependencies: {
+    startBlocked: 'This plugin\'s dependencies are not installed yet. Click its own Start button to install them.'
+  },
   status: {
     sourceMissing: 'Source directory unavailable',
     running: 'Running',
@@ -1132,7 +1141,8 @@ export default {
     loadFailed: 'Load Failed',
     loading: 'Loading',
     disabled: 'Disabled',
-    pending: 'Pending Host'
+    pending: 'Pending Host',
+    dependenciesPending: 'Dependencies not installed'
   },
   logLevel: {
     DEBUG: 'Debug',

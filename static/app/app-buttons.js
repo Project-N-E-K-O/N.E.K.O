@@ -778,6 +778,100 @@
     // Backward compat
     window.addScreenshotToList = mod.addScreenshotToList;
 
+    /**
+     * Persist a captured screenshot to the local Pictures folder.
+     * Failures are non-fatal: the screenshot stays in the pending list.
+     * @param {string} dataUrl
+     * @returns {Promise<{status: 'saved'|'unavailable'|'failed', path?: string, reason?: string}>}
+     */
+    var screenshotSaveAvailable = null;
+    var screenshotSaveProbeSeq = 0;
+
+    mod.resetScreenshotSaveAvailability = function resetScreenshotSaveAvailability() {
+        screenshotSaveProbeSeq += 1;
+        screenshotSaveAvailable = null;
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
+        window.addEventListener('storage', function (event) {
+            if (event && event.key === 'nekoScreenshotLocalSaveSync') {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
+    }
+
+    mod.saveScreenshotToDisk = function saveScreenshotToDisk(dataUrl) {
+        if (!dataUrl || typeof dataUrl !== 'string') {
+            return Promise.resolve({ status: 'failed', reason: 'invalid payload' });
+        }
+        // Ask once per page whether this client may write to the server's
+        // Pictures folder, so remote clients never upload an unsent capture.
+        var probeSeq = screenshotSaveProbeSeq;
+        var availability = screenshotSaveAvailable === null
+            ? fetch('/api/screenshot/available', { credentials: 'same-origin', cache: 'no-store' })
+                .then(function (response) {
+                    return response.json().catch(function () { return null; });
+                })
+                .then(function (parsed) {
+                    var usable = !!(parsed && parsed.available && parsed.enabled);
+                    // Keep only the positive result; re-probe after the user
+                    // enables the setting instead of caching "off" forever.
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = usable ? true : null;
+                    }
+                    return usable;
+                })
+                .catch(function () {
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = null;
+                    }
+                    return false;
+                })
+            : Promise.resolve(screenshotSaveAvailable);
+        return availability.then(function (available) {
+            if (!available || probeSeq !== screenshotSaveProbeSeq) {
+                return {
+                    status: 'unavailable',
+                    reason: probeSeq !== screenshotSaveProbeSeq ? 'stale_probe' : 'remote_client'
+                };
+            }
+            var controller = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+            return fetch('/api/screenshot/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ data: dataUrl }),
+                signal: controller ? controller.signal : undefined
+            }).then(function (response) {
+                return response.json().catch(function () { return null; }).then(function (parsed) {
+                    if (response.ok && parsed && parsed.success) {
+                        console.info('[screenshot] saved locally', parsed.path || '');
+                        return { status: 'saved', path: parsed.path || '' };
+                    }
+                    var reason = (parsed && (parsed.error || parsed.detail)) || ('HTTP ' + response.status);
+                    if (response.status === 403) {
+                        // The probe passed but the write was rejected (for
+                        // example the setting was turned off or a proxy
+                        // rewrote the peer): re-probe on the next capture.
+                        screenshotSaveAvailable = null;
+                        return { status: 'unavailable', reason: reason };
+                    }
+                    console.warn('[screenshot] local save failed', reason);
+                    return { status: 'failed', reason: reason };
+                });
+            }).catch(function (error) {
+                console.warn('[screenshot] local save failed', error);
+                return {
+                    status: 'failed',
+                    reason: error && error.message ? error.message : String(error)
+                };
+            }).finally(function () {
+                if (timer) clearTimeout(timer);
+            });
+        });
+    };
+
     // 按钮截图与多窗口/F4 代理回传共用同一条入列路径，保证都在裁剪完成后才压缩，
     // 也避免独立 Chat 把全分辨率 data URL 长期留在附件列表中。
     mod.enqueueCapturedScreenshotResult = async function enqueueCapturedScreenshotResult(result) {
@@ -785,12 +879,24 @@
         var avatarPos = result.dataUrl === result.originalDataUrl ? result.avatarPos : null;
         var compactDataUrl = await mod.compressScreenshotDataUrlTo720p(result.dataUrl);
         mod.addScreenshotToList(compactDataUrl, avatarPos, { source: 'screenshot' });
+        var message = window.t
+            ? window.t('app.screenshotAdded')
+            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001';
         if (typeof window.showStatusToast === 'function') {
-            window.showStatusToast(
-                window.t ? window.t('app.screenshotAdded') : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
-                3000
-            );
+            window.showStatusToast(message, 3000);
         }
+        // The local save is best-effort and runs after this path returns, so
+        // it never delays the button re-enable or the "click send" hint. The
+        // same toast is updated once the save resolves.
+        mod.saveScreenshotToDisk(result.dataUrl).then(function (save) {
+            if (!save || save.status === 'unavailable') return;
+            var suffix = save.status === 'saved'
+                ? (window.t ? window.t('app.screenshotSavedShort') : 'Saved locally (cleaned while the app runs)')
+                : (window.t ? window.t('app.screenshotSaveFailedShort') : 'Local save failed');
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(message + ' \u00B7 ' + suffix, 4000);
+            }
+        });
         return true;
     };
 
@@ -1204,6 +1310,34 @@
         }
     };
     window.analyzeEmotion = mod.analyzeEmotion;
+
+    /**
+     * Collect a reaction the analysis answered as pending (its emoji comes after the avatar emotion).
+     * @param {string} token
+     * @returns {Promise<Object|null>} the reaction ({emoji, author}) or null
+     */
+    mod.fetchEmotionReaction = async function fetchEmotionReaction(token) {
+        if (!token) return null;
+        try {
+            var headers = { 'Content-Type': 'application/json' };
+            var sec = window.nekoLocalMutationSecurity;
+            if (sec && typeof sec.getMutationHeaders === 'function') {
+                try { Object.assign(headers, await sec.getMutationHeaders()); } catch (_) { }
+            }
+            var response = await fetch('/api/emotion/reaction', {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify({ token: token })
+            });
+            if (!response.ok) return null;
+            var result = await response.json();
+            return (result && result.reaction) || null;
+        } catch (error) {
+            console.warn('[Emotion] reaction fetch failed', error);
+            return null;
+        }
+    };
+    window.fetchEmotionReaction = mod.fetchEmotionReaction;
 
     /**
      * Apply an emotion to the Live2D model.

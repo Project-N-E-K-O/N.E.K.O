@@ -1065,6 +1065,14 @@
     }
 
     function appendReactChatBlocks(payload, tailPlacement) {
+        // In Electron multi-window mode the Pet window ('/') owns the raw
+        // WebSocket and forwards frames to /chat and /chat_full mirrors while
+        // never opening its own React chat overlay. Skip appending here on the
+        // Pet window so image cards never duplicate or fetch media off-screen.
+        if (window.__NEKO_MULTI_WINDOW__ === true
+                && !/^\/chat(?:_full)?(?:\/|$)/.test((window.location && window.location.pathname) || '')) {
+            return false;
+        }
         if (payload && payload.reply_tail && !tailPlacement) {
             return !!(window.nekoReplyTail && window.nekoReplyTail.enqueue(payload));
         }
@@ -1088,11 +1096,36 @@
         var meta = payload && payload.metadata ? payload.metadata : {};
         var sourceName = typeof meta.source_name === 'string' ? meta.source_name.trim() : '';
         var sourceKind = typeof meta.source === 'string' && meta.source ? meta.source : 'plugin';
-        var messageIdPrefix = payload.request_id
-            ? 'plugin-blocks-' + String(payload.request_id)
-            : 'plugin-blocks';
+        var requestId = payload && payload.request_id ? String(payload.request_id).trim() : '';
+        var messageId = '';
+        if (sourceKind === 'task_agent' && requestId && !tailPlacement) {
+            messageId = requestId.indexOf('task-media:') === 0
+                ? requestId
+                : 'task-media-' + requestId;
+            var hostMessages = host && typeof host.getState === 'function'
+                ? ((host.getState() && host.getState().messages) || [])
+                : [];
+            var existingHostMsg = hostMessages.find(function (m) { return m && m.id === messageId; });
+            if (existingHostMsg) {
+                if (host && typeof host.updateMessage === 'function') {
+                    host.updateMessage(messageId, { blocks: blocks });
+                }
+                return true;
+            }
+            var pendingMsg = _pendingHostMessages.find(function (m) { return m && m.id === messageId; });
+            if (pendingMsg) {
+                pendingMsg.blocks = blocks;
+                _tryFlushPendingHostMessages();
+                return true;
+            }
+        } else {
+            var messageIdPrefix = requestId
+                ? 'plugin-blocks-' + requestId
+                : 'plugin-blocks';
+            messageId = nextReactMessageId(messageIdPrefix);
+        }
         var message = {
-            id: nextReactMessageId(messageIdPrefix),
+            id: messageId,
             role: 'system',
             // The schema requires a NON-EMPTY author, so neither undefined nor
             // "" renders at all — the push would be dropped in validation.

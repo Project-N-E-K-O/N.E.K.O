@@ -38,15 +38,43 @@ identity paragraphs.)
 
 from __future__ import annotations
 
+import re
+import secrets
 from collections.abc import Collection
 
 from config.prompts import prompts_nekopower as texts
 
 _PLATFORM_NAMES = {"win32": "Windows", "darwin": "macOS", "linux": "Linux"}
+_BOUNDARY_ESCAPE_RE = re.compile(r"(\\*)(" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
+_BOUNDARY_SPLIT_RE = re.compile(r"(?<!\\)" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY))
+_BOUNDARY_UNESCAPE_RE = re.compile(r"\\+(?=" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
+
+
+def wrap_system_reminder(body: str, tag: str = "system-reminder") -> str:
+    """Wrap runtime guidance in an XML-like tag while escaping any closing tag inside ``body``."""
+    safe = texts.escape_closing_tag(body, tag)
+    return f"<{tag}>\n{safe}\n</{tag}>"
+
+
+def frame_untrusted_notification(kind: str, preamble: str, body: str) -> str:
+    """Frame untrusted process output with a random nonce fence and 4-space indentation.
+
+    Keeping this helper in ``nekopower.runtime`` preserves strict runtime/host
+    layering while preventing background stdout/stderr from spoofing user input
+    or breaking out of system notification blocks.
+    """
+    nonce = secrets.token_hex(8)
+    tag = f"{kind}-{nonce}"
+    indented = "\n".join(f"    {line}" if line else "" for line in body.splitlines())
+    return f"{preamble}\n<<<BEGIN {tag}>>>\n{indented}\n<<<END {tag}>>>"
 
 
 def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:
     """Apply dsh's wording variants for tools that are not offered together."""
+    if name == "read_image" and "report" not in offered:
+        return text.replace(
+            ", and attach final output paths cleanly via report `artifacts`", ""
+        )
     if name == "write" and "edit" not in offered:
         return text.replace(" and prefer edit for targeted changes", "")
     if name == "grep" and "read" not in offered:
@@ -61,14 +89,57 @@ def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:
     return text
 
 
+def escape_system_prompt_boundary(text: str) -> str:
+    """Escape literal boundary sentinels in caller-supplied prompt text."""
+    if not text or texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in text:
+        return text
+    return _BOUNDARY_ESCAPE_RE.sub(lambda match: f"\\{match.group(0)}", text)
+
+
+def _unescape_system_prompt_boundary(text: str) -> str:
+    """Restore escaped literal boundary sentinels back to their original text."""
+    if not text or texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in text:
+        return text
+    return _BOUNDARY_UNESCAPE_RE.sub(lambda match: match.group(0)[1:], text)
+
+
+def split_system_prompt(system: str) -> tuple[str, str]:
+    """Split an assembled system prompt at the assembler's ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``.
+
+    Returns ``(static, dynamic)`` with empty strings when a side is absent.
+    If no unescaped boundary sentinel is present, the whole text is treated
+    as unencoded static prose and returned verbatim.
+    """
+    match = _BOUNDARY_SPLIT_RE.search(system)
+    if match is None:
+        return system.strip(), ""
+    static = _unescape_system_prompt_boundary(system[: match.start()]).strip()
+    dynamic = _unescape_system_prompt_boundary(system[match.end() :]).strip()
+    return static, dynamic
+
+
+def strip_system_prompt_boundary(system: str) -> str:
+    """Return ``system`` with the assembler's boundary sentinel collapsed to a blank line."""
+    static, dynamic = split_system_prompt(system)
+    return "\n\n".join(part for part in (static, dynamic) if part)
+
+
 def build_system_prompt(
     *,
     tool_names: Collection[str],
     workdir: str,
     platform: str,
     instructions: str | None = None,
+    instructions_encoded: bool = False,
 ) -> str:
-    """Return the system prompt for a session offering ``tool_names``."""
+    """Return the system prompt for a session offering ``tool_names``.
+
+    Static global rules and tool sections precede ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``,
+    and per-companion/space/environment sections follow it so Anthropic clients can
+    cache the global prefix independently of session-local details. Set
+    ``instructions_encoded=True`` only when ``instructions`` carries host-inserted
+    ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` markers and escaped literals.
+    """
     offered = set(tool_names)
     shell = "pwsh" if "pwsh" in offered else "bash" if "bash" in offered else "(none)"
     environment = (
@@ -76,19 +147,31 @@ def build_system_prompt(
         .replace("<<PLATFORM>>", _PLATFORM_NAMES.get(platform, platform))
         .replace("<<SHELL>>", shell)
     )
-    parts = [texts.TASK_AGENT_IDENTITY]
+    static_parts = [texts.TASK_AGENT_IDENTITY]
     for name, triggers, text in texts.TOOL_GUIDANCE_SECTIONS:
         if any(trigger in offered for trigger in triggers):
-            parts.append(_tool_paragraph(name, text, offered))
+            static_parts.append(_tool_paragraph(name, text, offered))
     if "report" in offered:
-        parts.append(texts.REPORT_GUIDANCE)
+        static_parts.append(texts.REPORT_GUIDANCE)
     if "note_lesson" in offered:
-        parts.append(texts.NOTE_LESSON_GUIDANCE)
+        static_parts.append(texts.NOTE_LESSON_GUIDANCE)
     if "report" in offered or "ask_user_question" in offered:
         # Which language that is, is said with each commission.
-        parts.append(texts.USER_LANGUAGE_GUIDANCE)
+        static_parts.append(texts.USER_LANGUAGE_GUIDANCE)
+    dynamic_parts: list[str] = []
     if instructions and instructions.strip():
-        parts.append(instructions.strip())
+        if instructions_encoded:
+            inst_static, inst_dynamic = split_system_prompt(instructions)
+            if inst_static:
+                static_parts.append(inst_static)
+            if inst_dynamic:
+                dynamic_parts.append(inst_dynamic)
+        else:
+            dynamic_parts.append(instructions.strip())
     # What is this session's own comes last; see the module docstring.
-    parts.append(environment)
-    return "\n\n".join(parts)
+    dynamic_parts.append(environment)
+    escaped_static = "\n\n".join(escape_system_prompt_boundary(part) for part in static_parts)
+    escaped_dynamic = "\n\n".join(escape_system_prompt_boundary(part) for part in dynamic_parts)
+    return (
+        f"{escaped_static}\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\n{escaped_dynamic}"
+    )

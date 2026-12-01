@@ -26,6 +26,19 @@ Changes from upstream:
 * ``session/storage.py`` carries two ``noqa: ASYNC_BLOCK`` comments for this
   repository's blocking-call guard. Its coroutines do file work without
   suspending; the runtime drives them in a worker thread.
+* Side-effect-aware interrupted tool results (``loop.py``, ``harness.py``,
+  ``tool_history.py``): synthetic results distinguish queued calls skipped
+  before execution (no side effects), calls interrupted mid-execution (possible
+  partial side effects), and calls orphaned by crash/persistence loss (outcome
+  unknown); duplicate-result repair still recognizes legacy interruption text.
+* Streaming pre-dispatch for pure read-only tools (``loop.py``, ``harness.py``,
+  ``tools.py``): tools opting into ``stream_pre_dispatch=True`` (alongside
+  ``execution_mode="parallel"``) may start running under the shared
+  ``MAX_PARALLEL_TOOL_CALLS`` semaphore as soon as ``ToolCallEndEvent`` arrives
+  during streaming, gated by ``can_pre_dispatch`` and closed at the first
+  non-eligible call; results emit in exact original call order after
+  ``AssistantDoneEvent``, and any stream error, abort, or cancellation cancels
+  and awaits in-flight tasks cleanly.
 
 Everything else keeps upstream behavior: ``prompt`` / ``steer`` /
 ``follow_up`` / ``cancel``, the tool hooks, ``finish_turn`` and the repair of

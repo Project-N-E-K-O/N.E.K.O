@@ -1,15 +1,16 @@
 <template>
   <div class="ask" data-testid="familiar-ask" :data-shape="shape">
-    <strong>{{ beside ? t('power.ask.beside.heading') : t('power.space.familiars.asks') }}</strong>
+    <strong>{{ fromHost ? t('power.ask.beside.heading') : t('power.space.familiars.asks') }}</strong>
     <!-- Its questions, each with what it offers to pick from; anything else it asks, as lines. -->
     <template v-if="shape === 'questions'">
       <div v-for="(item, index) in questions" :key="item.id" class="question" :data-question="item.id">
-        <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${item.text}` : item.text }}</p>
-        <div v-if="item.options.length" class="options" role="group" :aria-label="item.text">
+        <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item)}` : questionText(item) }}</p>
+        <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item)">
           <button
-            v-for="option in item.options" :key="option.label" type="button" class="option"
+            v-for="(option, optionIndex) in item.options" :key="option.label" type="button" class="option"
             :class="{ on: isPicked(item, option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.label)"
-            :disabled="held" :data-option="option.label" @click="pick(item, option.label)"
+            :disabled="held || isPlanOptionBlocked(option, optionIndex, item.options.length)" :data-option="option.label"
+            @click="pick(item, option.label, isPlanReviseOption(option, optionIndex, item.options.length))"
           >
             <span class="label">{{ option.label }}</span>
             <span v-if="option.description" class="about">{{ option.description }}</span>
@@ -19,6 +20,18 @@
     </template>
     <p v-for="(line, index) in shape === 'questions' ? [] : lines" :key="index" class="text" data-testid="familiar-asked">{{ line }}</p>
     <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon class="warning" data-testid="ask-warning" />
+
+    <!-- Full plan preview for plan-mode approvals: expanded by default so the full plan is visible before approval. -->
+    <details v-if="planText" class="plan-preview" data-testid="ask-plan-preview" :open="planOpen" @toggle="onPlanToggle">
+      <summary class="plan-head">
+        <span>{{ t('power.ask.planPreview') }}</span>
+        <span v-if="planPath" class="muted plan-path">{{ planPath }}</span>
+        <button type="button" class="copy" data-testid="ask-copy-plan" @click.prevent="copyPlan">
+          {{ copiedPlan ? t('power.ask.copied') : t('power.ask.copy') }}
+        </button>
+      </summary>
+      <pre ref="planTextEl" class="whole plan-body" data-testid="ask-plan-text" tabindex="0">{{ planText }}</pre>
+    </details>
 
     <!-- What it wants to be allowed to do, whole: a long command is never shown cut here. -->
     <template v-if="whole">
@@ -38,10 +51,10 @@
         <el-button
           v-for="option in ask.options"
           :key="option"
-          :type="option !== 'deny' ? 'primary' : beside ? 'info' : 'danger'"
+          :type="option !== 'deny' ? 'primary' : mild ? 'info' : 'danger'"
           plain
           :loading="busy === `choice:${option}`"
-          :disabled="held"
+          :disabled="held || (cronPayloadMissing && option !== 'deny')"
           :data-choice="option"
           @click="choose(option)"
         >{{ choiceLabel(ask, option, t, te) }}</el-button>
@@ -56,10 +69,10 @@
       </div>
       <div class="say">
         <el-input
-          v-model="reply" :placeholder="t(shape === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder')"
+          v-model="reply" :disabled="planBlocked" :placeholder="t(shape === 'words' ? 'power.space.familiars.answerPlaceholder' : 'power.ask.addPlaceholder')"
           data-testid="familiar-reply" @keydown="enterKey.down" @keyup.enter="enterKey.up(send)"
         />
-        <el-button type="primary" :loading="busy === 'answer'" :disabled="!ready || held" data-testid="familiar-answer" @click="send">
+        <el-button type="primary" :loading="busy === 'answer'" :disabled="!ready || held || planBlocked" data-testid="familiar-answer" @click="send">
           {{ t('power.space.familiars.answer') }}
         </el-button>
       </div>
@@ -73,7 +86,8 @@ import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
 import {
-  askFacts, askLines, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation, isBeside, useTookPlace,
+  askFacts, askLines, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation, isBeside, isHostAsk,
+  isStaffing, useTookPlace,
 } from './ask'
 import type { AskQuestion, GivenAnswer } from './ask'
 
@@ -104,16 +118,57 @@ function holdBack(ms: number) {
 // Drawn anew for a commission that showed another question a moment ago: held back as well, and
 // for what is left of that moment where it is this one that was taken away and is drawn again.
 holdBack(tookPlace(props.place, props.ask.id))
+const planOpen = ref(true)
+const planText = computed(() => (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim() ? props.ask.plan_text : ''))
+const planPath = computed(() => (typeof props.ask.plan_path === 'string' ? props.ask.plan_path.trim() : ''))
+const planSummary = computed(() => (typeof props.ask.plan_summary === 'string' ? props.ask.plan_summary.trim() : ''))
+const isPlanApproval = computed(() => props.ask.plan_approval === true || Boolean(planText.value))
+const planBlocked = computed(() => isPlanApproval.value && (!planText.value || !planOpen.value))
 const held = computed(() => props.busy !== '' || settling.value)
+
+function isPlanReviseOption(option: { role?: string }, index: number, total: number): boolean {
+  if (option.role === 'revise') return true
+  if (option.role === 'approve') return false
+  return total > 1 && index === total - 1
+}
+function isPlanOptionBlocked(option: { role?: string }, index: number, total: number): boolean {
+  return planBlocked.value && !isPlanReviseOption(option, index, total)
+}
 const copied = ref(false)
+const copiedPlan = ref(false)
 const wholeText = ref<HTMLElement | null>(null)
+const planTextEl = ref<HTMLElement | null>(null)
+
+function onPlanToggle(event: Event) {
+  planOpen.value = Boolean((event.target as HTMLDetailsElement | null)?.open)
+}
+function questionText(item: AskQuestion): string {
+  const trimmedPlan = planText.value.trim()
+  if (trimmedPlan) {
+    if (planSummary.value && item.text === `${planSummary.value}\n\n${trimmedPlan}`) {
+      return planSummary.value
+    }
+    if (item.text.trim() === trimmedPlan) {
+      return item.header || t('power.ask.planPreview')
+    }
+  }
+  return item.text
+}
 
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
+const cronPayloadMissing = computed(() => {
+  const command = props.ask.detail?.command
+  return props.ask.category === 'cron_schedule' && (typeof command !== 'string' || !command.trim())
+})
 const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
 const beside = computed(() => isBeside(props.ask))
+// NekoPower's own question, and no familiar's: of another beside a busy one, or of a leader for a project.
+const fromHost = computed(() => isHostAsk(props.ask))
+// Refusing it stops nothing: the work waits, or goes on as it would have.
+const mild = computed(() => beside.value || isStaffing(props.ask))
 const hint = computed(() => besideHint(props.ask, t, te))
 const shape = computed(() => askShape(props.ask))
 const questions = computed(() => askQuestions(props.ask))
@@ -123,10 +178,10 @@ const somePicked = computed(() => Object.values(picked.value).some(labels => lab
 const ready = computed(() => Boolean(reply.value.trim()) || (shape.value === 'questions' && somePicked.value))
 
 const isPicked = (item: AskQuestion, label: string) => (picked.value[item.id] ?? []).includes(label)
-function pick(item: AskQuestion, label: string) {
-  if (held.value) return
+function pick(item: AskQuestion, label: string, allowWhenPlanBlocked = false) {
+  if (held.value || (planBlocked.value && !allowWhenPlanBlocked)) return
   if (quick.value) {
-    emit('answer', { selected: { [item.id]: [label] }, text: reply.value })
+    emit('answer', { selected: { [item.id]: [label] }, text: planBlocked.value ? '' : reply.value })
     return
   }
   const had = picked.value[item.id] ?? []
@@ -134,7 +189,7 @@ function pick(item: AskQuestion, label: string) {
   picked.value = { ...picked.value, [item.id]: now }
 }
 function choose(option: string) {
-  if (held.value) return
+  if (held.value || (cronPayloadMissing.value && option !== 'deny')) return
   emit('answer', { choice: option, note: reply.value.trim() || undefined })
 }
 function confirm(yes: boolean) {
@@ -146,27 +201,45 @@ function confirm(yes: boolean) {
 const enterKey = useEnterKey()
 function send() {
   // Enter sends no more than the button would: nothing while an answer is on its way.
-  if (held.value || !ready.value) return
+  if (held.value || planBlocked.value || !ready.value) return
   if (shape.value === 'questions' && somePicked.value) emit('answer', { selected: picked.value, text: reply.value })
   else emit('answer', { text: reply.value })
 }
+function selectAllText(box: HTMLElement | null) {
+  const marked = window.getSelection()
+  if (!box || !marked) return
+  const all = document.createRange()
+  all.selectNodeContents(box)
+  marked.removeAllRanges()
+  marked.addRange(all)
+  box.focus()
+}
 async function copy() {
   if (!whole.value) return
+  const askId = props.ask.id
   try {
     await navigator.clipboard.writeText(whole.value.text)
+    if (props.ask.id !== askId) return
     copied.value = true
   } catch {
+    if (props.ask.id !== askId) return
     // No clipboard here (a page that is not served safely has none): all of the text is marked
     // instead, so that the keys copy it and it shows that nothing was copied yet.
     copied.value = false
-    const box = wholeText.value
-    const marked = window.getSelection()
-    if (!box || !marked) return
-    const all = document.createRange()
-    all.selectNodeContents(box)
-    marked.removeAllRanges()
-    marked.addRange(all)
-    box.focus()
+    selectAllText(wholeText.value)
+  }
+}
+async function copyPlan() {
+  if (!planText.value) return
+  const askId = props.ask.id
+  try {
+    await navigator.clipboard.writeText(planText.value)
+    if (props.ask.id !== askId) return
+    copiedPlan.value = true
+  } catch {
+    if (props.ask.id !== askId) return
+    copiedPlan.value = false
+    selectAllText(planTextEl.value)
   }
 }
 // Another question: what was typed for the last one is not its answer.
@@ -174,6 +247,8 @@ watch(() => props.ask.id, () => {
   reply.value = ''
   picked.value = {}
   copied.value = false
+  copiedPlan.value = false
+  planOpen.value = true
   holdBack(tookPlace(props.place, props.ask.id, true))
 })
 onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
@@ -188,6 +263,10 @@ defineExpose({ clear: () => { reply.value = ''; picked.value = {} } })
 .whole-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .copy { font: inherit; font-size: 12px; color: var(--el-color-primary); background: none; border: 0; padding: 0; cursor: pointer; }
 .whole { margin: 4px 0 8px; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.6 Consolas, Menlo, monospace; border-radius: 8px; background: var(--el-fill-color); }
+.plan-preview { margin: 8px 0; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; background: var(--el-bg-color); padding: 6px 10px; }
+.plan-head { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
+.plan-path { font-weight: 400; font-family: Consolas, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.plan-body { max-height: 280px; margin-bottom: 2px; word-break: break-word; }
 .facts { margin: 0 0 8px; font-size: 12px; }
 .facts div { display: flex; gap: 8px; }
 .facts dt { flex: none; color: var(--el-text-color-secondary); }

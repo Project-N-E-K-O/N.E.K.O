@@ -22,7 +22,11 @@ from plugin._types.isolated_metadata import (
     IsolatedPluginMetadata,
     handler_key_belongs_to_plugin as _handler_key_belongs_to_plugin,
 )
-from plugin.server.application.plugins.project_sources import preflight_source, project_source_dir
+from plugin.server.application.plugins.project_sources import (
+    plugin_in_development,
+    preflight_source,
+    project_source_dir,
+)
 from plugin.core.registry import (
     _collect_plugin_python_requirements,
     _collect_plugin_python_requirement_paths,
@@ -102,6 +106,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     set_runtime_override,
 )
 from plugin.server.messaging.lifecycle_events import emit_lifecycle_event
+from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
 from plugin.settings import (
     BUILTIN_PLUGIN_CONFIG_ROOT,
     PLUGIN_AUTOSTART_CONCURRENCY,
@@ -827,6 +832,29 @@ def _resolve_registered_config_path_sync(plugin_meta: dict[str, object] | None) 
         return Path(config_path_obj)
 
 
+def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> str | None:
+    """Why a plugin installing from uv.lock is not ready to start; None when it is.
+
+    Missing dependencies, a lock-installed vendor/ made for another Python
+    (the host was updated; its compiled wheels may not load), or a
+    pyproject.toml that cannot be read: the dependency status reads that as
+    not installed too, so the start gate must not let it through.
+    """
+    from plugin.core.registry import is_builtin_plugin_dir
+    from plugin.server.application.plugin_lock_dependencies import unreadable_declaration
+
+    try:
+        if not lock_install_applies(plugin_dir) or is_builtin_plugin_dir(plugin_dir):
+            return None
+        if missing:
+            return "missing"
+        if lock_vendor_stale(plugin_dir):
+            return "stale"
+        return None if unreadable_declaration(plugin_dir) is None else "unreadable"
+    except OSError:
+        return None
+
+
 def _registered_load_failure_error(plugin_id: str, plugin_meta: dict[str, object] | None) -> ServerDomainError | None:
     if not isinstance(plugin_meta, dict) or plugin_meta.get("runtime_load_state") != "failed":
         return None
@@ -1362,6 +1390,27 @@ class PluginLifecycleService:
                 config_path,
                 current_plugin_id,
             )
+            lock_pending = await asyncio.to_thread(
+                _lock_dependencies_pending, config_path.parent, bool(unsatisfied_python_requirements),
+            )
+            if lock_pending is not None:
+                # The package ships uv.lock instead of vendor/: the plugin
+                # manager offers to install them (plugin_lock_dependencies.py).
+                raise _to_domain_error(
+                    code="PLUGIN_PYTHON_DEPENDENCIES_PENDING",
+                    message=(
+                        f"Plugin '{current_plugin_id}' needs its Python dependencies installed from its uv.lock "
+                        + (
+                            f"first: {unsatisfied_python_requirements}" if lock_pending == "missing"
+                            else "again: its vendor/ was installed for another Python or platform"
+                            if lock_pending == "stale"
+                            else "first, and its pyproject.toml cannot be read"
+                        )
+                    ),
+                    status_code=400,
+                    plugin_id=current_plugin_id,
+                    error_type="PythonDependenciesPending",
+                )
             if unsatisfied_python_requirements:
                 raise _to_domain_error(
                     code="PLUGIN_PYTHON_DEPENDENCIES_MISSING",
@@ -2061,9 +2110,14 @@ class PluginLifecycleService:
         plugin_id: str,
         *,
         only_if_running: bool = False,
+        skip_in_development: bool = False,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
+
+        ``skip_in_development`` also serves the watcher: a workbench project
+        switched to in development after the watcher collected it is left as
+        it is, checked here under the lock (the switch reloads it itself).
 
         ``only_if_running`` serves the hot-reload watcher: it checked running outside the lock,
         but a user may have stopped the plugin before this recheck. Without the parameter,
@@ -2073,6 +2127,15 @@ class PluginLifecycleService:
         _emit_lifecycle_event(event_type="plugin_reload_requested", plugin_id=plugin_id)
         if not only_if_running:
             _hot_reload_failed.discard(plugin_id)
+        if skip_in_development and await asyncio.to_thread(plugin_in_development, plugin_id):
+            _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+            return {
+                "success": True,
+                "plugin_id": plugin_id,
+                "skipped": True,
+                "reason": "in_development",
+                "message": "Plugin in development",
+            }
 
         # Keep a running project instance when its edited source cannot load.
         await _preflight_project_source(plugin_id)

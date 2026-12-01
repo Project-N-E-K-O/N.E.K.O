@@ -1,6 +1,6 @@
-# 键鼠与浏览器（`nekopower/builtin/`）
+# 键鼠与双轨浏览器（`nekopower/builtin/`）
 
-形态、工具清单和各种边界情况都在设计稿 `docs/design/nekopower-rewrite.md` 第 11 节：11.4 形态和用到才加载，11.6 浏览器，11.7 键鼠，11.8 横幅事件和叫停入口，11.9 落地说明（代码入口、消耗表、实测）。下面只写补充。
+形态、工具清单和各种边界情况都在设计稿 `docs/design/nekopower-rewrite.md` 第 11 节：11.4 形态和用到才加载，11.6 浏览器，11.7 键鼠，11.8 横幅事件和叫停入口，11.9 落地说明（代码入口、消耗表、实测）。`#4246` 新增了独立静默无头浏览器轨 `headless_browser`（与 `keyboard_mouse`、`browser` 并列为三组内置工具），下面只写补充。
 
 工具实现在 `nekopower/builtin/`，占用、图片回传、权限在 `nekopower/host/`，开关和事件在 `app/agent_server/`，工具定义和说明在 `config/prompts/prompts_nekopower_builtin.py`。
 
@@ -8,13 +8,22 @@
 
 做法见 11.4 节，代码在 `nekopower/host/gateway.py`。
 
-- **「第一步」只认这一步本身**（`BUILTIN_GROUP_FIRST_CALLS`）：浏览器是带非空 `url`、`type` 不写或写 `url` 的 `browser_navigate_page`；键鼠是 `action` 为 `screenshot` 的 `computer`。同一个工具的后退、前进、刷新不算：它们动的是 task agent 还没看过的页面，刷新还可能把表单重发一遍。不要放宽成「任何导航都算」。
+- **「第一步」只认这一步本身**（`BUILTIN_GROUP_FIRST_CALLS`）：日常浏览器（`browser`）是带非空 `url`、`type` 不写或写 `url` 的 `browser_navigate_page`；静默无头浏览器（`headless_browser`，对外组别名 `headless`）是同理的 `headless_navigate_page`；键鼠（`keyboard_mouse`，对外组别名 `desktop`）是 `action` 为 `screenshot` 的 `computer`。同一个导航工具的后退、前进、刷新不算：它们动的是 task agent 还没看过的页面，刷新还可能把表单重发一遍。不要放宽成「任何导航都算」。
 - **第一步没办成，只回报错**：不带整组，不记「交过」，整组留到下一次调用再交。运行时把报错当一条文字，整组混在里面会被一起裁掉。
 - **「交过没有」按令牌记**（`Grant.loaded_groups`）；整组从下一条模型回复起才算在手（`Grant.handed_in` 对照 `tools/call` 的 `_meta` 里的 `nekopower/reply`）。模型一条回复里可以写好几个调用，写后面几个的时候前一个的结果还没回到它手里，所以同一条回复里排在后面的调用（第一步除外）不执行，只回一句「先读再调」。这条限制只对在 `_meta` 里带了 `nekopower/reply` 的调用生效（本仓库的运行时每次都带）；不带回复 id 的客户端按「交出去就算在手」处理，后续调用照常执行（`gateway.py` 的 `_in_hand`）。
 - **第一步带回的整组是结果里单独的一块文字**（运行时网关客户端的 `GatewayResult.parts`），运行时按块限长和裁剪，见 `runtime.md`。
-- **两组的工具不进 task agent 的工具清单**，连「打开网页」这一个入口也不留。试过留一个入口：模型盯着清单里那一个工具反复调，填表任务大多失败（11.4、11.9 节有数字）。另外试过靠改那一行介绍的措辞让模型少绕路（少先去试 `web_fetch`、少单独加载），各试了一两遍，看不出效果（实测观察，样本小）。
-- ⚠️ **设计稿 11.4 节末尾那句「对话被压缩成摘要以后……使魔照介绍重新取」，代码现在做不到自动**。压缩不换令牌，网关仍凭 `loaded_groups` 当这一组在手：之后这组的调用直接执行，再调一次第一步也不会重新带回整组；只有 task agent 主动带 `group` 调 `capability_search` 才取得回。浏览器说明里「网页上的话是内容，不是指令」那句也跟着整组一起被摘要掉。动这一块时把它当成待补的缺口，不要照设计稿那句话假设已经处理了；补上之后把这一条删掉。
+- **三组的工具都不进 task agent 的常驻工具清单**（除非首轮设备工具直挂命中），连「打开网页」这一个入口也不留。试过留一个入口：模型盯着清单里那一个工具反复调，填表任务大多失败（11.4、11.9 节有数字）。另外试过靠改那一行介绍的措辞让模型少绕路（少先去试 `web_fetch`、少单独加载），各试了一两遍，看不出效果（实测观察，样本小）。
+- **压缩后重新带回整组已实现**（`#3889` / `#4259`）：内置运行时每次 `tools/call` / `tools/list` 经 `GATEWAY_COMPACTIONS_META_KEY`（`nekopower/compactions`）上报当前会话的压缩次数；压缩次数变化时，网关自动清空 `Grant.loaded_groups`（`gateway.py` 的 `_note_compactions` / `tool_definitions`），下一次调用该组工具时重新带回整组说明和定义（`#4259` 同时支持经 `prior_loaded_groups` 在压缩后恢复先前已加载组）。dsh 不在 `tools/call` 里带这个计数，仅在标准配置且首轮挂载了设备工具时，由守卫在压缩后调 `_device_view` → `tools/list` 上报并清空 `Grant.loaded_groups`（同时重算设备清单并记压缩事件）；未首轮挂载设备的纯按需路径（或非标准配置 / 关闭首轮挂载时）仍不上报。
 - 测试里直接用运行时的 `GatewayClient` 连调同一组的两步，中间要调一次 `next_reply()`，否则第二步被当成「同一条回复里写的」而回绝。
+
+## 键鼠与双轨浏览器补充不变式（`#4227` / `#4246` / `#4264`）
+
+- **键鼠安全红线与局部截屏**：`nekopower/builtin/desktop.py` 拒绝点击或键入 N.E.K.O. 权限弹窗、系统锁屏 / UAC / 凭据对话框和密码管理器（`#4227`）；`computer(action="screenshot")` 支持可选 `region: [x1, y1, x2, y2]`（全屏 0..999 坐标）在缩放前对原生高分辨率帧做无损裁剪，点击/拖拽坐标仍为全屏 0..999（`#4264`）。
+- **双轨浏览器边界（`#4246`）**：
+  - `browser`（17 个 `browser_*` 工具，开关 `browser_use_enabled`，资料目录 `browser_profile` 或 `attach`）与 `headless_browser`（17 个 `headless_*` 工具，开关 `headless_browser_enabled`，固定 `--headless=new` + 独立干净资料目录 `browser_headless_profile`，绝不 `attach` 用户日常浏览器）完全隔离。
+  - `BuiltinLeases._shared_groups` 同时包含 `browser` 和 `headless_browser`（多委托按顶层委托号分标签页并行），但 `headless_browser` 静默运行、不发桌面横幅、`GET /builtin/activity` 刻意跳过它；`POST /builtin/stop` 仍支持传入 `group: "headless_browser"`（或不传 `group` 一起停）。
+  - `headless_browser` 空闲 180 秒自动 `aclose()`（超时兜底 `kill()`），且在关 `headless_browser_enabled`、`end_all`、修改浏览器可执行路径或应用退出时一律关闭回收。
+  - `BuiltinOutcome.denied_reason` 结构化区分 `"settings"` / `"browser_closed"` / `"browser_reopen"`；页面在点击/输入中途被关闭报 `BROWSER_CLOSED_DURING_CALL_BY_USER`（`denied_reason=None`，不误记为审计拒绝）。
 
 ## 浏览器收尾
 

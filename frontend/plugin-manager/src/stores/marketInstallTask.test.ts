@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { fetchBridge } from '@/api/marketBridge'
+import * as i18nModule from '@/i18n'
 import { useMarketInstallTaskStore, type MarketInstallContext } from './marketInstallTask'
 
 vi.mock('@/api/marketBridge', () => ({
@@ -167,6 +168,27 @@ describe('market install task store — tracking', () => {
     await tick()
 
     await expect(p).resolves.toEqual({ ok: false, aborted: true })
+  })
+
+  it('reports a failure as aborted when the dialog closed while its words loaded', async () => {
+    vi.mocked(fetchBridge).mockResolvedValueOnce(task({
+      task_id: 't', status: 'failed', stage: 'install', progress: 0.5,
+      error_code: 'plugin_permissions_write_failed',
+    }) as never)
+    let release!: () => void
+    const ready = vi.spyOn(i18nModule, 'messageKeyReady').mockImplementation(
+      (key) => new Promise((resolve) => { release = () => resolve(key) }),
+    )
+
+    const store = useMarketInstallTaskStore()
+    const p = store.track('t', context(), 'panel')
+    await tick()
+    expect(ready).toHaveBeenCalledWith('pluginConsent.errors.writeFailed')
+
+    store.dismiss()
+    release()
+    await expect(p).resolves.toEqual({ ok: false, aborted: true })
+    ready.mockRestore()
   })
 
   it('leaves the task terminal after the 404 lockout so later installs still work', async () => {

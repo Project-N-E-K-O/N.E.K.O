@@ -177,6 +177,14 @@ from tests.storage_root_env_guard import (  # noqa: E402
     pytest_sessionstart,  # noqa: F401
 )
 
+# xdist crash guard (tests/xdist_crash_guard.py): with --max-worker-restart 0 (Windows CI), a
+# worker that crashes before reporting its collection would otherwise end the run green with no
+# test run. Hooks are discovered by name; the import has no explicit call site but is not dead code.
+from tests.xdist_crash_guard import (  # noqa: E402
+    pytest_sessionfinish,  # noqa: F401
+    pytest_testnodedown,  # noqa: F401
+)
+
 
 @pytest.fixture
 def real_root_resolution():
@@ -213,6 +221,12 @@ def pytest_configure(config):
 
     if not config.pluginmanager.is_registered(teardown_watchdog):
         config.pluginmanager.register(teardown_watchdog, "neko-teardown-watchdog")
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # A plugin of its own for the same reason as the watchdog above.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
     config.addinivalue_line("markers", "manual: requires human supervision and real API/screen/browser")
     config.addinivalue_line("markers", "unit: unit tests")
     config.addinivalue_line("markers", "frontend: frontend integration tests")

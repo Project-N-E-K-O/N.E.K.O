@@ -1907,6 +1907,20 @@
                 if (emotionResult && emotionResult.emotion) {
                     if (typeof window.applyMessageReactionFromEmotion === 'function') {
                         try { window.applyMessageReactionFromEmotion(reactionTarget, emotionResult); } catch (_) { }
+                        // The emoji may come after the avatar emotion; collect it without holding the avatar.
+                        if (reactionTarget && emotionResult.reaction_pending
+                                && typeof window.fetchEmotionReaction === 'function') {
+                            window.fetchEmotionReaction(emotionResult.reaction_pending).then(function (reaction) {
+                                if (!reaction) return;
+                                try {
+                                    window.applyMessageReactionFromEmotion(reactionTarget, {
+                                        emotion: emotionResult.emotion,
+                                        confidence: emotionResult.confidence,
+                                        reaction: reaction
+                                    });
+                                } catch (_) { }
+                            });
+                        }
                     }
                     console.log(window.t('console.emotionAnalysisComplete'), emotionResult);
                     if (typeof window.applyEmotion === 'function') window.applyEmotion(emotionResult.emotion);
@@ -2559,19 +2573,32 @@
      * only bypasses completed cache data; the generation fence remains a
      * defensive guard around request publication.
      */
-    function publishCoreApiCapability(provider, capability, localAsrAvailable) {
+    function publishCoreApiCapability(provider, capability, localAsrAvailable, asrSlot) {
         var previousProvider = S.coreApiProvider || '';
         var previousCapability = S.coreApiSupportsIndependentAsr;
         var previousLocalAsrAvailable = S.localAsrAvailable;
+        var previousAsrSlot = [S.asrSlotActive, S.asrSlotProvider, S.asrSlotAvailability].join('|');
         S.coreApiProvider = typeof provider === 'string' ? provider : '';
         S.coreApiSupportsIndependentAsr =
             typeof capability === 'boolean' ? capability : null;
         S.localAsrAvailable =
             typeof localAsrAvailable === 'boolean' ? localAsrAvailable : null;
+        // The speech-recognition slot from API settings. It overrides the Core
+        // route and the panel's independent-ASR choices; unknown stays null.
+        asrSlot = asrSlot && typeof asrSlot === 'object' ? asrSlot : {};
+        S.asrSlotActive = typeof asrSlot.active === 'boolean' ? asrSlot.active : null;
+        S.asrSlotProvider = S.asrSlotActive && typeof asrSlot.provider === 'string'
+            ? asrSlot.provider
+            : '';
+        S.asrSlotAvailability = S.asrSlotActive && typeof asrSlot.availability === 'string'
+            ? asrSlot.availability
+            : '';
         if (
             previousProvider !== S.coreApiProvider
             || previousCapability !== S.coreApiSupportsIndependentAsr
             || previousLocalAsrAvailable !== S.localAsrAvailable
+            || previousAsrSlot
+                !== [S.asrSlotActive, S.asrSlotProvider, S.asrSlotAvailability].join('|')
         ) {
             try {
                 window.dispatchEvent(new CustomEvent(
@@ -2640,7 +2667,12 @@
                     ? data.effectiveCoreApi
                     : data.coreApi,
                 data.supportsIndependentAsr,
-                data.localAsrAvailable
+                data.localAsrAvailable,
+                {
+                    active: data.asrSlotActive,
+                    provider: data.asrSlotProvider,
+                    availability: data.asrSlotAvailability
+                }
             );
         }).catch(function (error) {
             console.warn('[Core API] Failed to refresh ASR capability:', error);
@@ -3031,6 +3063,45 @@
         // ---- onopen ----
         S.socket.onopen = function () {
             if (S.socket !== _thisSocket) return;
+            // Discard cached builtin activity from any previous connection so a task whose
+            // `ended` event was missed while disconnected cannot be resurrected after reconnect,
+            // then restore any currently active occupations from the backend snapshot without
+            // overwriting fresher live WebSocket events.
+            window._agentBuiltinActivity = {};
+            window._agentBuiltinActivities = Object.create(null);
+            window._agentBuiltinActivitySeen = Object.create(null);
+            window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
+            var builtinActivityEpoch = window._agentBuiltinActivityEpoch;
+            if (typeof fetch === 'function') {
+                fetch('/api/agent/builtin/activity')
+                    .then(function (r) { return r && r.ok ? r.json() : null; })
+                    .then(function (payload) {
+                        if (S.socket !== _thisSocket || window._agentBuiltinActivityEpoch !== builtinActivityEpoch) return;
+                        if (!payload || !Array.isArray(payload.activity)) return;
+                        var seen = window._agentBuiltinActivitySeen || Object.create(null);
+                        payload.activity.forEach(function (item) {
+                            if (!item || !item.group || item.state !== 'started') return;
+                            if (seen[item.group]) return;
+                            if (item.commission_id != null && seen[item.group + '\0' + String(item.commission_id)]) return;
+                            if (!window._agentBuiltinActivity) window._agentBuiltinActivity = {};
+                            if (!window._agentBuiltinActivities) window._agentBuiltinActivities = Object.create(null);
+                            if (item.group === 'browser') {
+                                var groupMap = window._agentBuiltinActivities[item.group];
+                                if (!groupMap) {
+                                    groupMap = Object.create(null);
+                                    window._agentBuiltinActivities[item.group] = groupMap;
+                                }
+                                if (item.commission_id != null) {
+                                    groupMap[item.commission_id] = item;
+                                }
+                            }
+                            if (!window._agentBuiltinActivity[item.group]) {
+                                window._agentBuiltinActivity[item.group] = item;
+                            }
+                        });
+                    })
+                    .catch(function () { });
+            }
             // 连接断开期间挂起的问话不会补发：连上时读一次现在还在等的。
             if (window.NekoPowerAsk) { try { window.NekoPowerAsk.sync(); } catch (_) {} }
             // session_ended_by_server latches suppressAssistantStreamUntilNextSession
@@ -3368,6 +3439,11 @@
 
             try {
                 var response = preParsedResponse || JSON.parse(event.data);
+                // UI activity is independent of assistant turns, voice and tutorial state.
+                if (response.type === 'reviewed_input_activity') {
+                    window.appProactive?.receiveReviewedInputActivity?.(response);
+                    return;
+                }
                 // 串门帧（visit_*）统一再派发一份给 static/visit/ 下的脚本（口型 / pacer）；
                 // 只派发、不 return，各类型的处理分支照常往下走
                 if (typeof response.type === 'string' && response.type.indexOf('visit_') === 0) {
@@ -5088,8 +5164,7 @@
                     }
                     try {
                         var masterOn = !!flags.agent_enabled;
-                        var anyChildOn = !!(flags.computer_use_enabled || flags.browser_use_enabled || flags.user_plugin_enabled);
-                        if (masterOn && anyChildOn && typeof window.startAgentTaskPolling === 'function' && !isGoodbyeUiSuppressed()) {
+                        if (masterOn && typeof window.startAgentTaskPolling === 'function' && !isGoodbyeUiSuppressed()) {
                             window.startAgentTaskPolling();
                         }
                         var curName2 = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
@@ -5147,7 +5222,41 @@
 
                 // -------- agent_notification --------
                 } else if (response.type === 'agent_notification') {
+                    var renderAgentUiNoticePart = function (part) {
+                        if (typeof part === 'string') return part;
+                        if (!part || typeof part !== 'object') return '';
+                        if (Array.isArray(part.parts)) {
+                            return part.parts.map(renderAgentUiNoticePart).join(typeof part.joiner === 'string' ? part.joiner : '');
+                        }
+                        if (typeof part.key === 'string' && part.key) {
+                            var rawParams = part.params && typeof part.params === 'object' ? part.params : null;
+                            var resolved = null;
+                            if (rawParams) {
+                                resolved = {};
+                                Object.keys(rawParams).forEach(function (k) {
+                                    var v = rawParams[k];
+                                    resolved[k] = (v && typeof v === 'object') ? renderAgentUiNoticePart(v) : v;
+                                });
+                            }
+                            var translated = '';
+                            try {
+                                if (typeof window.t === 'function') translated = window.t(part.key, resolved || {});
+                            } catch (_) { translated = ''; }
+                            if (typeof translated === 'string' && translated && translated !== part.key) return translated;
+                            return typeof part.fallback === 'string' ? part.fallback : '';
+                        }
+                        return typeof part.fallback === 'string' ? part.fallback : '';
+                    };
                     var notifMsg = typeof response.text === 'string' ? response.text : '';
+                    if (response.ui_notice && typeof response.ui_notice === 'object' && typeof window.t === 'function') {
+                        var uiBody = Array.isArray(response.ui_notice.parts)
+                            ? response.ui_notice.parts.map(renderAgentUiNoticePart).join('')
+                            : renderAgentUiNoticePart(response.ui_notice);
+                        var uiPrefix = typeof response.ui_notice.prefix_text === 'string' ? response.ui_notice.prefix_text : '';
+                        var uiJoiner = typeof response.ui_notice.joiner === 'string' ? response.ui_notice.joiner : '\n\n';
+                        var uiCombined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+                        if (uiCombined) notifMsg = uiCombined;
+                    }
                     if (notifMsg) {
                         if (typeof window.setFloatingAgentStatus === 'function') window.setFloatingAgentStatus(notifMsg, response.status || 'completed');
                         if (typeof window.maybeShowContentFilterModal === 'function') window.maybeShowContentFilterModal(notifMsg);
@@ -5243,8 +5352,45 @@
                     try {
                         var activity = response.activity || {};
                         if (!window._agentBuiltinActivity) window._agentBuiltinActivity = {};
+                        if (!window._agentBuiltinActivities) window._agentBuiltinActivities = Object.create(null);
+                        if (!window._agentBuiltinActivitySeen) window._agentBuiltinActivitySeen = Object.create(null);
                         if (activity.group) {
-                            if (activity.state === 'started') {
+                            if (activity.commission_id != null) {
+                                window._agentBuiltinActivitySeen[activity.group + '\0' + String(activity.commission_id)] = true;
+                            } else {
+                                window._agentBuiltinActivitySeen[activity.group] = true;
+                            }
+                            if (activity.group === 'browser') {
+                                var groupActivities = window._agentBuiltinActivities[activity.group];
+                                if (!groupActivities) {
+                                    groupActivities = Object.create(null);
+                                    window._agentBuiltinActivities[activity.group] = groupActivities;
+                                }
+                                if (activity.state === 'started') {
+                                    if (activity.commission_id != null) {
+                                        groupActivities[activity.commission_id] = activity;
+                                    }
+                                    window._agentBuiltinActivity[activity.group] = activity;
+                                } else {
+                                    if (activity.commission_id != null) {
+                                        delete groupActivities[activity.commission_id];
+                                    } else {
+                                        groupActivities = Object.create(null);
+                                        window._agentBuiltinActivities[activity.group] = groupActivities;
+                                    }
+                                    var remainingIds = Object.keys(groupActivities);
+                                    if (remainingIds.length > 0) {
+                                        window._agentBuiltinActivity[activity.group] = groupActivities[remainingIds[remainingIds.length - 1]];
+                                    } else {
+                                        delete window._agentBuiltinActivities[activity.group];
+                                        var keptBrowserActivity = window._agentBuiltinActivity[activity.group];
+                                        if (!keptBrowserActivity || activity.commission_id == null
+                                            || keptBrowserActivity.commission_id === activity.commission_id) {
+                                            delete window._agentBuiltinActivity[activity.group];
+                                        }
+                                    }
+                                }
+                            } else if (activity.state === 'started') {
                                 window._agentBuiltinActivity[activity.group] = activity;
                             } else {
                                 // 上一个任务的「结束」可能比下一个任务的「开始」晚到：
@@ -6417,6 +6563,10 @@
                 console.log('[WS] stale onclose skipped (socket already replaced)');
                 return;
             }
+            window._agentBuiltinActivity = {};
+            window._agentBuiltinActivities = Object.create(null);
+            window._agentBuiltinActivitySeen = Object.create(null);
+            window._agentBuiltinActivityEpoch = (window._agentBuiltinActivityEpoch || 0) + 1;
             console.log(window.t('console.websocketClosed'));
             if (window.nekoVoiceCaptureReadiness) window.nekoVoiceCaptureReadiness.disconnected();
             removeExternalAsrPreview();

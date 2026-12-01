@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import threading
 
 from config import PERSONA_RENDER_ENCODING
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ logger = logging.getLogger(__name__)
 # failed permanently — caching the failure avoids retrying disk IO on
 # every render.
 _ENCODERS: dict = {}
+_ENCODER_LOCK = threading.Lock()
+_MISSING = object()
 
 # One-shot warning latch (per process). Set on the first heuristic
 # fallback so we don't spam the log on subsequent calls.
@@ -57,33 +60,52 @@ _FALLBACK_WARNED = False
 _HEURISTIC_VERSION = "v2"
 
 
-def _get_encoder(encoding: str):
+def _get_encoder(encoding: str, *, cache_failure: bool = True):
     """Return the cached `tiktoken.Encoding` for `encoding`, or `None`
     if tiktoken / the data file is unavailable. Emits a one-shot warning
     on the first failure so packaging issues surface in logs.
+
+    When ``cache_failure`` is False (background startup warmup), exceptions
+    are re-raised without caching ``None`` or tripping ``_FALLBACK_WARNED``
+    so a transient boot-time network error cannot lock the process into
+    heuristic fallback permanently.
     """
     global _FALLBACK_WARNED
-    if encoding in _ENCODERS:
-        return _ENCODERS[encoding]
-    try:
-        import tiktoken
-        enc = tiktoken.get_encoding(encoding)
-        _ENCODERS[encoding] = enc
-        return enc
-    except Exception as e:  # noqa: BLE001 — any failure → fallback path
-        # Cache the failure so we don't retry per-call. ``None`` is a
-        # legal sentinel here because the caller treats it as "use
-        # heuristic".
-        _ENCODERS[encoding] = None
-        if not _FALLBACK_WARNED:
-            logger.warning(
-                "tiktoken 不可用 (%s)，降级到启发式 token 计数；如果这是"
-                "打包产物，请检查 Nuitka/PyInstaller 配置是否包含 tiktoken "
-                "encoding 文件",
-                e,
-            )
-            _FALLBACK_WARNED = True
-        return None
+    cached = _ENCODERS.get(encoding, _MISSING)
+    if cached is not _MISSING:
+        return cached
+    with _ENCODER_LOCK:
+        cached = _ENCODERS.get(encoding, _MISSING)
+        if cached is not _MISSING:
+            return cached
+        try:
+            import tiktoken
+            try:
+                enc = tiktoken.get_encoding(encoding)
+            except FileExistsError:
+                # On Windows, tiktoken's read_file_cached uses os.rename(tmp, cache_path)
+                # and re-raises FileExistsError when TIKTOKEN_CACHE_DIR is explicitly set
+                # and a concurrent process finishes writing the same blob first. The cache
+                # file now exists on disk, so one retry loads it cleanly.
+                enc = tiktoken.get_encoding(encoding)
+            _ENCODERS[encoding] = enc
+            return enc
+        except Exception as e:  # noqa: BLE001 — any failure → fallback path
+            if not cache_failure:
+                raise
+            # Cache the failure so we don't retry per-call. ``None`` is a
+            # legal sentinel here because the caller treats it as "use
+            # heuristic".
+            _ENCODERS[encoding] = None
+            if not _FALLBACK_WARNED:
+                logger.warning(
+                    "tiktoken 不可用 (%s)，降级到启发式 token 计数；如果这是"
+                    "打包产物，请检查 Nuitka/PyInstaller 配置是否包含 tiktoken "
+                    "encoding 文件",
+                    e,
+                )
+                _FALLBACK_WARNED = True
+            return None
 
 
 def _count_tokens_heuristic(text: str) -> int:
@@ -164,6 +186,11 @@ def truncate_to_tokens(
     """
     if not text or max_tokens <= 0:
         return "" if max_tokens <= 0 else text
+    # Every byte-level BPE token covers at least one UTF-8 byte (and every
+    # Unicode code point encodes to at least one UTF-8 byte), so check char
+    # length first to avoid encoding long inputs just to reject them.
+    if len(text) <= max_tokens and len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
+        return text
     enc = _get_encoder(encoding)
     if enc is None:
         return _truncate_to_tokens_heuristic(text, max_tokens)
@@ -292,6 +319,8 @@ def truncate_head_tail_tokens(
     total = head_tokens + tail_tokens
     if total <= 0:
         return ""
+    if len(text) <= total and len(text.encode("utf-8", errors="surrogatepass")) <= total:
+        return text
     enc = _get_encoder(encoding)
     tokens = None
     if enc is None:
@@ -420,5 +449,13 @@ def _reset_fallback_warned_for_tests() -> None:
     assert the warning fires on first heuristic use without leaking state.
     Not part of the public API."""
     global _FALLBACK_WARNED
-    _FALLBACK_WARNED = False
-    _ENCODERS.clear()
+    with _ENCODER_LOCK:
+        _FALLBACK_WARNED = False
+        _ENCODERS.clear()
+
+
+def __getattr__(name: str) -> object:
+    """Lazily warm the default tiktoken encoding for background startup warmup."""
+    if name == "DEFAULT_ENCODER":
+        return _get_encoder(PERSONA_RENDER_ENCODING, cache_failure=False)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -116,17 +116,27 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # script (no package); we treat it specially in PACKAGE_OF_FILE.
 #
 # ``services`` holds domain services. Its Memory-owned knowledge subtree has
-# an independent logical node; the other services (chat sync, theater runtime)
-# are Main-side and used by main_logic, main_routers and app. ``services/theater_workshop`` is
-# the source-only author host, separate from the theater runtime. ``launcher_core``
+# an independent logical node; the other services (chat sync, proactive
+# feedback, theater runtime) are Main-side and used by main_logic,
+# main_routers and app. A Main-side package belongs in ``services`` only if it
+# meets all three conditions (otherwise it is a ``utils`` helper or belongs in
+# ``main_logic``):
+#   1. it owns concrete domain state, a protocol or a lifecycle, beyond what a
+#      generic ``utils`` helper does;
+#   2. it never imports ``main_logic``, ``main_routers`` or ``app``; host
+#      capabilities are pushed down through late-binding ``host.py`` hooks;
+#   3. it is a standalone subsystem, or shared by several subsystems/routers.
+# ``services/theater_workshop`` is the source-only author host, separate from
+# the theater runtime and not shipped in the desktop bundle. ``launcher_core``
 # is launcher.py's bootstrap and imports app directly. ``nekopower`` is the
 # base that runs task agents (it took over from the former ``brain`` package)
-# and sits at the top of the stack.
+# and sits at the top of the stack. ``theme_studio`` is the built-in theme
+# editor service: it only reads ``utils`` and is used by main_routers / app.
 
 LAYERS: List[Tuple[int, Set[str]]] = [
     (0, {"config", "steamworks"}),
     (1, {"utils"}),
-    (2, {"knowledge", "memory", "main_logic", "services"}),
+    (2, {"knowledge", "memory", "main_logic", "services", "theme_studio"}),
     (3, {"main_routers"}),
     (4, {"plugin"}),
     (5, {"nekopower"}),
@@ -190,6 +200,7 @@ FORBIDDEN_EDGES: List[Tuple[str, str, str]] = [
             "services",
             "main_routers",
             "plugin",
+            "theme_studio",
         )
     ),
     # The built-in tools (keyboard and mouse, browser) drive the desktop and
@@ -206,6 +217,7 @@ FORBIDDEN_EDGES: List[Tuple[str, str, str]] = [
             "services",
             "main_routers",
             "plugin",
+            "theme_studio",
         )
     ),
     # The NekoPower host (task brain, task agents, gateway) reaches plugins over
@@ -223,6 +235,7 @@ FORBIDDEN_EDGES: List[Tuple[str, str, str]] = [
             ("main_routers", "the NekoPower host reaches the main dialogue through its outbox only"),
             ("services", "the NekoPower host uses only config, utils, the plugin package and its runtime"),
             ("steamworks", "the NekoPower host uses only config, utils, the plugin package and its runtime"),
+            ("theme_studio", "the NekoPower host uses only config, utils, the plugin package and its runtime"),
         )
     ),
 ]
@@ -262,7 +275,6 @@ EXCLUDE_DIRS = {
     "assets",
     "static",
     "templates",
-    "specs",
     # Tests are excluded: test code legitimately reaches across layers
     # (e.g. a unit test for utils may stub a main_routers symbol). Test-only
     # imports do NOT participate in the production dependency graph.

@@ -484,6 +484,7 @@ host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带
 | `cleanup` | `None`，或注册失败后清理用的那次注销的结果（见下） | — |
 
 `error` 错误码：`rejected`（注册：没有 role 接受，例如名字已被其他 source 占用）、
+`in_development`（注册：插件属于开发中的工作台项目，它的工具不提供给主对话；什么都没发，`cleanup` 为 `None`）、
 `plugin_stopped`（注册：请求还在途中时插件被停止了；`main_server` 可能已存下的那条注册会按注册 id 尽力撤回，撤回失败时可能残留到该插件下一次清理）、
 `partial_failure`（注销：部分 role 失败）、`main_server_unavailable`（请求没能送到 `main_server`，什么都没生效）、
 `main_server_error`（HTTP 状态码 >= 400，例如 role 不存在）、`timeout`（没拿到能用的回复：`request_timeout` 内 host 没回复、请求已发出后
@@ -499,6 +500,7 @@ host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带
   `host_unavailable` 或 `plugin_stopped`（host 自己的撤回可能失败）失败后，SDK 会对这个名字补发一次注销，和这个名字的其他 async 调用按顺序排队，
   结果放在 `cleanup` 里（最多让这次调用多花 15 秒）。其他错误说明什么都没存下，`cleanup` 为 `None`。
   `cleanup["ok"]` 为假时，之后再调 `unregister_llm_tool_async(name)`。`timeout` 之后的清理只能尽力：
+  host 发出了注册却没拿到 `main_server` 的回复时，会先按注册 ID 尝试撤回，所以清理常常报 `removed=False`；而且
   `main_server` 可能还在处理那次注册、在清理之后才存下工具，所以 `removed=False` 不能证明什么都没留下；
   在意的话过一会儿再调一次 `unregister_llm_tool_async(name)`。被取消的注册只回滚本地，不补发注销。
 - 每次 `register_llm_tool_async` 都带一个自己的注册 ID，它的补发清理和之后的 `unregister_llm_tool_async`

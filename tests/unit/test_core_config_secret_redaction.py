@@ -25,6 +25,7 @@ _ASSIST_API_KEY_FIELDS = (
 _MODEL_TYPES = (
     'conversation', 'memory', 'gameMain', 'gameSummary', 'recognition',
     'decision', 'vision', 'agent', 'agentAdvanced', 'agentSmall', 'gameRecognition', 'omni', 'tts', 'image',
+    'asr',
 )
 
 _MODEL_API_KEY_FIELDS = tuple(
@@ -895,3 +896,537 @@ def test_chatgpt_save_rejects_missing_model_and_unsupported_slots(config_manager
     })))
     assert result['success'] is False
     assert config_manager.load_json_config('core_config.json', {}) == original
+
+
+_ASR_SAVED = {
+    "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+    "enableCustomApi": True,
+    "asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081/v1",
+    "asrModelId": "gigaam-v3", "asrModelApiKey": "private-asr-key",
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("key_fields", [
+    {},  # key omitted
+    {"asrModelApiKey": "__NEKO_SECRET_MASKED__"},
+])
+def test_asr_endpoint_change_requires_new_key(config_manager, core_config_router, key_fields):
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelUrl": "http://elsewhere:9000/v1", **key_fields,
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == "http://lan-box:8081/v1"
+    assert saved["asrModelApiKey"] == "private-asr-key"
+
+
+@pytest.mark.unit
+def test_asr_endpoint_change_guards_a_hand_edited_zero_key(config_manager, core_config_router):
+    # A key written as the number 0 is still a key the slot sends
+    # ("Bearer 0"), so it may not move to another address either.
+    _write_core_config(config_manager, {**_ASR_SAVED, "asrModelApiKey": 0})
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelUrl": "http://elsewhere:9000/v1",
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == "http://lan-box:8081/v1"
+    assert saved["asrModelApiKey"] == 0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("url", [
+    "http://lan-box:8081/v1",
+    "http://lan-box:8081/v1/",
+    "http://lan-box:8081/v1/audio/transcriptions",
+])
+def test_asr_same_endpoint_round_trip_keeps_the_key(config_manager, core_config_router, url):
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "custom", "asrModelUrl": url,
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is True
+    assert config_manager.load_json_config("core_config.json", {})["asrModelApiKey"] == "private-asr-key"
+
+
+@pytest.mark.unit
+def test_asr_endpoint_change_with_a_new_key_is_saved(config_manager, core_config_router):
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelUrl": "http://elsewhere:9000/v1", "asrModelApiKey": "",
+    })))
+    assert result["success"] is True
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == "http://elsewhere:9000/v1"
+    assert saved["asrModelApiKey"] == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("vendor", ["openai", "follow_core"])
+@pytest.mark.parametrize("key_fields", [
+    {},  # key omitted
+    {"asrModelApiKey": "__NEKO_SECRET_MASKED__"},
+])
+def test_asr_key_stays_saved_when_the_slot_leaves_custom(
+    config_manager, core_config_router, vendor, key_fields
+):
+    # Only the custom vendor sends asrModelApiKey, so moving the slot to a
+    # named vendor or "follow" sends it nowhere: no reason to refuse the save
+    # or to make the user clear a key they may want back later.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": vendor, "asrModelUrl": "", **key_fields,
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelProvider"] == vendor
+    assert saved["asrModelApiKey"] == "private-asr-key"
+    # The key keeps the address it was saved for.
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+
+
+@pytest.mark.unit
+def test_named_vendor_slot_model_change_is_saved(config_manager, core_config_router):
+    # Two empty URLs on a named vendor are not an endpoint change.
+    _write_core_config(config_manager, {
+        **_ASR_SAVED, "asrModelProvider": "qwen", "asrModelUrl": "",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "qwen", "asrModelUrl": "", "asrModelId": "qwen3-asr-flash",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["asrModelId"] == "qwen3-asr-flash"
+
+
+def _openai_asr_default_url():
+    from main_logic.asr_client.slot import ASR_SLOT_VENDORS
+
+    return ASR_SLOT_VENDORS["openai"].default_url
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("vendor_url, custom_url", [
+    # The vendor save clears the URL, then custom asks for a new address.
+    ("", "http://elsewhere:9000/v1"),
+    # The vendor save itself carries the new address (a direct API call).
+    ("http://elsewhere:9000/v1", "http://elsewhere:9000/v1"),
+    # A direct API call that posts the vendor's fixed URL and keeps the key,
+    # then asks custom for that same URL. (The settings page clears the key
+    # on a vendor change, so it never retains one here.)
+    (_openai_asr_default_url(), _openai_asr_default_url()),
+])
+def test_retained_asr_key_never_reaches_a_new_endpoint_through_a_detour(
+    config_manager, core_config_router, vendor_url, custom_url
+):
+    # custom A -> named vendor -> custom B: the key saved for A must not be
+    # carried to B by masked round trips, whatever the vendor save carried.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    detour = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "openai", "asrModelUrl": vendor_url,
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert detour["success"] is True, detour
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "custom", "asrModelUrl": custom_url,
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelProvider"] == "openai"
+    assert saved["asrModelApiKey"] == "private-asr-key"
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("vendor_url", ["", _openai_asr_default_url()])
+def test_retained_asr_key_still_returns_to_its_own_endpoint(
+    config_manager, core_config_router, vendor_url
+):
+    # Leaving custom for a vendor and coming back to the key's own address
+    # keeps the key: the detour guard must not cost the user their key.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    for fields in (
+        {"asrModelProvider": "openai", "asrModelUrl": vendor_url},
+        {"asrModelProvider": "custom", "asrModelUrl": _ASR_SAVED["asrModelUrl"]},
+    ):
+        result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+            **fields, "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        })))
+        assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelProvider"] == "custom"
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+    assert saved["asrModelApiKey"] == "private-asr-key"
+
+
+@pytest.mark.unit
+def test_leaving_custom_with_a_new_key_takes_the_submitted_url(
+    config_manager, core_config_router
+):
+    # The stored URL is only held while the old key is retained.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "openai", "asrModelUrl": "", "asrModelApiKey": "",
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == ""
+    assert saved["asrModelApiKey"] == ""
+
+
+@pytest.mark.unit
+def test_asr_provider_is_saved_in_one_spelling(config_manager, core_config_router):
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": " Qwen ",
+    })))
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["asrModelProvider"] == "qwen"
+
+
+@pytest.mark.unit
+def test_get_reports_an_unknown_asr_slot_when_the_config_cannot_be_read(
+    config_manager, core_config_router, monkeypatch
+):
+    # The sessions fail closed on an unreadable config; the panel must say
+    # "unknown" (None), not "no slot" (False).
+    import main_logic.asr_client as asr_client
+
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+
+    def _unreadable():
+        raise asr_client.AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable")
+
+    monkeypatch.setattr(asr_client, "_read_core_config", _unreadable)
+    response = asyncio.run(core_config_router.get_core_config_api())
+    assert response["asrSlotActive"] is None
+    assert response["asrSlotProvider"] is None
+    assert response["asrSlotAvailability"] is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("vendor, saved", [
+    ("follow_core", True),
+    ("", True),
+    # A named vendor still reads the transport, so it is still refused.
+    ("glm", False),
+])
+def test_a_leftover_asr_transport_only_blocks_a_slot_that_reads_it(
+    config_manager, core_config_router, vendor, saved
+):
+    # A transport the save API never writes (a hand-edited file) must not
+    # block switching back to "follow": the slot then reads none of it.
+    _write_core_config(config_manager, {
+        **_ASR_SAVED, "asrModelProvider": "qwen", "asrModelTransport": "stream",
+        "asrModelApiKey": "",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": vendor,
+    })))
+    assert result["success"] is saved, result
+    stored = config_manager.load_json_config("core_config.json", {})["asrModelProvider"]
+    assert stored == (vendor if saved else "qwen")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fields", [
+    {"asrModelProvider": "deepseek"},
+    {"asrModelProvider": "custom", "asrModelUrl": "192.168.1.5:8081"},
+    {"asrModelProvider": "custom", "asrModelUrl": ""},
+    {"asrModelProvider": "qwen", "asrModelTransport": "stream"},
+    {"asrModelProvider": 1},
+])
+def test_asr_slot_that_could_not_run_is_rejected(config_manager, core_config_router, fields):
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True,
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
+    assert result["success"] is False
+    assert "asrModelProvider" not in config_manager.load_json_config("core_config.json", {})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stored_switch, submitted_switch, saved", [
+    (False, None, True),   # the switch stays off
+    (True, False, True),   # this save turns it off
+    (False, True, False),  # this save turns it on: the slot must be able to run
+    (True, None, False),   # the switch stays on
+])
+def test_a_half_filled_custom_asr_url_only_blocks_a_save_that_runs_the_slot(
+    config_manager, core_config_router, stored_switch, submitted_switch, saved
+):
+    # With the master switch off the slot does not run and the page hides its
+    # card, so an unfinished custom URL there must not block the save.
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": stored_switch,
+    })
+    fields = {"asrModelProvider": "custom", "asrModelUrl": "192.168.1.5:8081", "asrModelApiKey": ""}
+    if submitted_switch is not None:
+        fields["enableCustomApi"] = submitted_switch
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
+    assert result["success"] is saved, result
+    stored = config_manager.load_json_config("core_config.json", {})
+    assert stored.get("asrModelUrl") == ("192.168.1.5:8081" if saved else None)
+
+
+@pytest.mark.unit
+def test_a_saved_asr_key_cannot_follow_a_new_url_with_the_switch_off(
+    config_manager, core_config_router
+):
+    # Turning the switch off relaxes only the "can the slot run" check: a
+    # retained key still stays paired with the address it was saved for.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "enableCustomApi": False, "asrModelProvider": "custom",
+        "asrModelUrl": "http://elsewhere:9000/v1",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+    assert saved["enableCustomApi"] is True
+
+
+_ASR_FREE_CORE = {"coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+
+
+def _save(core_config_router, fields):
+    return asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("url", "saved"), [("192.168.1.5:8081", False), ("http://lan-box:8081", True)])
+def test_turning_the_switch_on_checks_a_slot_saved_while_it_was_off(
+    config_manager, core_config_router, url, saved
+):
+    # A half-filled slot may be stored with the switch off; a later save that
+    # only turns the switch on must not start it unchecked.
+    _write_core_config(config_manager, {**_ASR_FREE_CORE, "enableCustomApi": False})
+    assert _save(core_config_router, {
+        "enableCustomApi": False, "asrModelProvider": "custom", "asrModelUrl": url, "asrModelApiKey": "",
+    })["success"] is True
+    result = _save(core_config_router, {"enableCustomApi": True})
+    assert result["success"] is saved, result
+    assert config_manager.load_json_config("core_config.json", {})["enableCustomApi"] is saved
+
+
+@pytest.mark.unit
+def test_an_unrelated_save_with_the_switch_already_on_is_not_blocked_by_the_slot(
+    config_manager, core_config_router
+):
+    # Only turning the switch on re-checks a stored slot: a client that never
+    # sends the slot fields must still save its own settings.
+    _write_core_config(config_manager, {
+        **_ASR_FREE_CORE, "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "lan-box:8081",
+    })
+    assert _save(core_config_router, {"enableCustomApi": True, "disableTts": True})["success"] is True
+
+
+@pytest.mark.unit
+def test_a_half_filled_draft_with_its_key_saves_again_until_the_url_changes(
+    config_manager, core_config_router
+):
+    # The key stays with the address it was saved for: an unchanged address,
+    # even one the slot could not use yet, moves it nowhere.
+    _write_core_config(config_manager, {**_ASR_FREE_CORE, "enableCustomApi": False})
+    draft = {"enableCustomApi": False, "asrModelProvider": "custom", "asrModelUrl": "lan-box:8081"}
+    assert _save(core_config_router, {**draft, "asrModelApiKey": "draft-key"})["success"] is True
+    masked = {**draft, "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL}
+    assert _save(core_config_router, masked)["success"] is True
+    assert config_manager.load_json_config("core_config.json", {})["asrModelApiKey"] == "draft-key"
+
+    moved = _save(core_config_router, {**masked, "asrModelUrl": "lan-box:9090"})
+    assert moved["success"] is False
+    assert config_manager.load_json_config("core_config.json", {})["asrModelUrl"] == "lan-box:8081"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fields", [
+    {"asrModelProvider": "follow_core"},
+    {"asrModelProvider": "qwen", "asrModelTransport": "request"},
+    {"asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081"},
+])
+def test_valid_asr_slot_is_saved(config_manager, core_config_router, fields):
+    # With the switch on, so the save really goes through the slot check.
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True,
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    for field, value in fields.items():
+        assert saved[field] == value, field
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("url,availability", [
+    ("http://lan-box:8081", "implemented"),
+    ("lan-box:8081", "misconfigured"),  # saved by an older build
+])
+def test_get_reports_the_asr_slot_and_its_availability(
+    config_manager, core_config_router, url, availability
+):
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": url,
+    })
+    response = asyncio.run(core_config_router.get_core_config_api())
+    assert response["asrSlotActive"] is True
+    assert response["asrSlotProvider"] == "custom"
+    assert response["asrSlotAvailability"] == availability
+
+
+def _non_asr_model_slot_types():
+    from main_routers.config_router.core_config import CORE_CONFIG_MODEL_TYPES
+
+    return [model_type for model_type in CORE_CONFIG_MODEL_TYPES if model_type != "asr"]
+
+
+def _switch_core_from_qwen_to_gemini(config_manager, core_config_router, slot_fields):
+    # Core qwen -> gemini while assist is openai: the qwen Key Book entry has
+    # no reader left in the assist rule, so the old rule overwrites it with
+    # the Core key unless the speech-recognition slot still sends it.
+    _write_core_config(config_manager, {
+        "coreApi": "qwen", "assistApi": "openai", "coreApiKey": "sk-core-qwen",
+        "assistApiKeyQwen": "sk-slot-qwen", "assistApiKeyGemini": "sk-gemini",
+        "assistApiKeyOpenai": "sk-openai",
+        "enableCustomApi": True, **slot_fields,
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "coreApi": "gemini", "assistApi": "openai",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": True,
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["coreApi"] == "gemini"
+    return saved
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("spelling", ["qwen", "Qwen", " QWEN "])
+def test_core_switch_keeps_the_key_book_entry_the_asr_slot_sends(
+    config_manager, core_config_router, spelling
+):
+    # Any spelling the slot resolver accepts (it compares case-insensitively)
+    # is protected too: the save rule asks the snapshot's own helper.
+    saved = _switch_core_from_qwen_to_gemini(
+        config_manager, core_config_router, {"asrModelProvider": spelling},
+    )
+    assert saved["assistApiKeyQwen"] == "sk-slot-qwen"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model_type", _non_asr_model_slot_types())
+def test_core_switch_leaves_other_slot_types_to_the_existing_rule(
+    config_manager, core_config_router, model_type
+):
+    # Only the speech-recognition slot widens the rule. Every other slot type
+    # (TTS keeps its key outside the Key Book altogether) behaves exactly as
+    # before the slot existed: the stale entry takes the Core key.
+    saved = _switch_core_from_qwen_to_gemini(
+        config_manager, core_config_router, {f"{model_type}ModelProvider": "qwen"},
+    )
+    assert saved["assistApiKeyQwen"] == "sk-core-qwen"
+
+
+@pytest.mark.unit
+def test_core_switch_protects_exactly_the_entry_the_snapshot_sends(config_manager):
+    # Drift guard: for every named vendor, the Key Book field the save rule
+    # protects is the field whose key the snapshot hands the slot.
+    from main_logic.asr_client.slot import ASR_SLOT_CUSTOM, ASR_SLOT_VENDORS
+    from main_routers.config_router.core_config import (
+        get_core_config_provider_api_key_field,
+    )
+    from utils.api_config_loader import get_config
+    from utils.config_manager.core_config import asr_slot_key_book_provider
+
+    registry = get_config().get("api_key_registry", {})
+    for vendor in ASR_SLOT_VENDORS:
+        if vendor == ASR_SLOT_CUSTOM:
+            continue
+        cfg = {"coreApi": "free", "assistApi": "free", "enableCustomApi": True,
+               "asrModelProvider": vendor.upper()}
+        protected_field = get_core_config_provider_api_key_field(
+            asr_slot_key_book_provider(cfg), registry,
+        )
+        assert protected_field, vendor
+        _write_core_config(config_manager, {**cfg, protected_field: f"sk-{vendor}"})
+        snapshot = config_manager.get_core_config()
+        assert snapshot["ASR_MODEL_API_KEY"] == f"sk-{vendor}", vendor
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("switch", [True, False, 1, 0, 2, "2", "true", " ON ", "false", "off", ""])
+def test_core_switch_reads_the_master_switch_like_the_snapshot(
+    config_manager, core_config_router, switch
+):
+    # Drift guard: whether the slot "still sends" the entry follows the
+    # snapshot's own switch rule, so a value the snapshot reads as on (2,
+    # "2") keeps the entry and one it reads as off lets the old rule apply.
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "enableCustomApi": switch,
+    })
+    slot_on = config_manager.get_core_config()["ENABLE_CUSTOM_API"]
+    _write_core_config(config_manager, {
+        "coreApi": "qwen", "assistApi": "openai", "coreApiKey": "sk-core-qwen",
+        "assistApiKeyQwen": "sk-slot-qwen", "assistApiKeyGemini": "sk-gemini",
+        "assistApiKeyOpenai": "sk-openai",
+        "enableCustomApi": switch, "asrModelProvider": "qwen",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "coreApi": "gemini", "assistApi": "openai",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": switch,
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["assistApiKeyQwen"] == ("sk-slot-qwen" if slot_on else "sk-core-qwen")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("enable_custom_api", [False, True])
+def test_core_switch_still_replaces_an_entry_nothing_else_reads(
+    config_manager, core_config_router, enable_custom_api
+):
+    # Existing rule: with no other reader the old Core's entry is stale. A
+    # slot only counts while per-feature models are on.
+    _write_core_config(config_manager, {
+        "coreApi": "qwen", "assistApi": "openai", "coreApiKey": "sk-core-qwen",
+        "assistApiKeyQwen": "sk-stale-qwen", "assistApiKeyGemini": "sk-gemini",
+        "assistApiKeyOpenai": "sk-openai",
+        "enableCustomApi": enable_custom_api,
+        "asrModelProvider": "qwen" if not enable_custom_api else "openai",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "coreApi": "gemini", "assistApi": "openai",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": enable_custom_api,
+    })))
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["assistApiKeyQwen"] == "sk-core-qwen"
+
+
+@pytest.mark.unit
+def test_a_draft_url_with_surrounding_blanks_keeps_its_key(config_manager, core_config_router):
+    # Stored through the API with blanks around it; the page sends it back
+    # trimmed. That is the same address, so the key stays with it.
+    _write_core_config(config_manager, {
+        **_ASR_FREE_CORE, "enableCustomApi": False,
+        "asrModelProvider": "custom", "asrModelUrl": " lan-box:8081 ", "asrModelApiKey": "draft-key",
+    })
+    result = _save(core_config_router, {
+        "enableCustomApi": False, "asrModelProvider": "custom", "asrModelUrl": "lan-box:8081",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["asrModelApiKey"] == "draft-key"

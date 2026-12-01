@@ -11,7 +11,10 @@
           {{ shownName }}
           <span class="state">{{ stateLabel }}</span>
         </span>
-        <span class="title">{{ shownTitle }}</span>
+        <span class="sub">
+          <span class="title">{{ shownTitle }}</span>
+          <LevelBadge v-if="card.level" :level="card.level" bar />
+        </span>
         <span v-if="line" class="line">{{ line }}</span>
       </span>
     </button>
@@ -28,6 +31,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BoardCard } from '@/api/console'
 import AskBox from '../AskBox.vue'
+import LevelBadge from '../LevelBadge.vue'
 import type { GivenAnswer } from '../ask'
 import { FAMILIAR_FACES, familiarLook, presetName } from '../powerFormat'
 
@@ -69,6 +73,7 @@ const line = computed(() => props.card.doing || props.card.duty)
 .words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-weight: 600; }
 .state { flex: none; font-size: 12px; font-weight: 500; color: var(--el-text-color-secondary); }
+.sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .title { font-size: 12px; color: var(--el-text-color-secondary); }
 .line { font-size: 12px; line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .familiar--working { border-color: var(--el-color-success); }
