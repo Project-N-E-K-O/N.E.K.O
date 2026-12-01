@@ -388,13 +388,16 @@ _ENGLISH_RE = re.compile(
 # fun.", "Pretending to be happy is hard.").
 _ENGLISH_PRETEND_REQUEST_RE = re.compile(
     r"(?:"
-    r"(?:(?:can|could|would|will)\s+you|would\s+you\s+mind|let['’]s|let\s+us)\s+"
+    r"(?:(?:can|could|would|will)\s+you|would\s+you\s+mind|let(?:\s+me|\s+us|['’]s))\s+"
     r"(?:please\s+)?(?:pretend|pretending)\s+to\s+be\s+[A-Za-z]"
-    r"|(?:(?:is|are|was|were|am)|[A-Za-z]+['’](?:m|re|s))\s+pretending\s+to\s+be\s+"
+    r"|^(?:(?:today|tonight|now|then|so|just|ok(?:ay)?|please)\s*(?:,)?\s*)*"
+    r"(?:you|i|we|he|she|they)(?:['’](?:m|re|s)|\s+(?:am|are|is))\s+pretending\s+to\s+be\s+"
     r"(?:a|an|the)?\s*"
     + _ENGLISH_ROLE_NOUN
     + _ENGLISH_ROLE_END
-    + r"|^(?:today\s+|now\s+|so\s+|just\s+|ok(?:ay)?\s+|please\s+|then\s+)*pretend\s+to\s+be\s+"
+    + r"|^(?:(?:[A-Za-z][A-Za-z0-9_'-]*|i|you|he|she|they|we)\s+"
+    r"(?:said|says|asked|yelled|shouted|wrote|whispered)\s*:\s*)?"
+    r"(?:(?:today|tonight|now|then|so|just|ok(?:ay)?|please)\s*(?:,)?\s*)*pretend\s+to\s+be\s+"
     r"(?:a|an|the|my|your|our|his|her|their)?\s*"
     r"(?!(?:is|was|are|were|am|can|seems|feels|makes|made|helps|means)\b)"
     r"[A-Za-z][A-Za-z0-9_'-]*"
