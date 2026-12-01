@@ -157,30 +157,94 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(parts)
 
 
+def _separate_adjacent_closing_braces(text: str) -> str:
+    """Insert a space between adjacent ``}`` outside quotes so ``robust_json_loads`` keeps nested objects intact."""
+    out: list[str] = []
+    quote: str | None = None
+    escape = False
+    for ch in text:
+        if escape:
+            out.append(ch)
+            escape = False
+            continue
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\":
+                escape = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            continue
+        if ch == "}" and out and out[-1] == "}":
+            out.append(" ")
+        out.append(ch)
+    return "".join(out)
+
+
+def _loads_refine_json(fragment: str):
+    """Parse ``fragment`` via ``robust_json_loads``, retrying with separated nested ``}}`` if needed."""
+    try:
+        return robust_json_loads(fragment)
+    except json.JSONDecodeError as first_err:
+        spaced = _separate_adjacent_closing_braces(fragment)
+        if spaced != fragment:
+            try:
+                return robust_json_loads(spaced)
+            except json.JSONDecodeError:
+                # Retry failed; fall through to re-raise the original JSONDecodeError.
+                pass
+        raise first_err
+
+
+def _skip_non_action_ascii_bracket(fragment: str, start: int) -> int:
+    """Return index past a short ASCII non-action bracket like ``[0]``, or ``-1`` to scan it.
+
+    Skips short closed ASCII bracket spans containing at least one non-space,
+    non-comma character and no ``{``, ``[``, ``"``, ``'``, or non-ASCII
+    characters (such as prose index citations ``[0]``), so they do not burn
+    the unfenced scan budget. Returns ``-1`` for ``[]``, ``[,]``, ``[{...}]``,
+    unclosed/long brackets, and non-ASCII-prefixed arrays that
+    ``robust_json_loads`` can repair.
+    """
+    limit = min(len(fragment), start + 64)
+    has_content = False
+    for k in range(start + 1, limit):
+        ch = fragment[k]
+        if not ch.isascii() or ch in "{[\"'":
+            return -1
+        if ch == "]":
+            return (k + 1) if has_content else -1
+        if not ch.isspace() and ch != ",":
+            has_content = True
+    return -1
+
+
 def _find_next_action_array_start(fragment: str, pos: int) -> int:
-    """Return the index of the next ``[`` followed (after optional whitespace) by ``{`` or ``]``, or ``-1``."""
+    """Return the index of the next ``[`` that may start a JSON action array, or ``-1``."""
     n = len(fragment)
     while pos < n:
         start = fragment.find("[", pos)
         if start == -1:
             return -1
-        k = start + 1
-        while k < n and fragment[k].isspace():
-            k += 1
-        if k < n and fragment[k] in "{]":
-            return start
-        pos = start + 1
+        skip_to = _skip_non_action_ascii_bracket(fragment, start)
+        if skip_to != -1:
+            pos = skip_to
+            continue
+        return start
     return -1
 
 
 def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
     """Scan ``fragment`` for balanced JSON action arrays (non-empty list of dicts or ``[]``).
 
-    Skips prose index citations such as ``[0]`` in O(1) without spending scan
-    budget (only ``[`` followed after optional whitespace by ``{`` or ``]``
-    counts toward the 64-attempt limit). Raises ``json.JSONDecodeError`` if the
-    scan attempt budget is exhausted while another action-array start remains
-    in the tail.
+    Skips short ASCII non-action brackets such as ``[0]`` without spending scan
+    budget, while still scanning ``[]``, ``[,]``, ``[{...}]``, unclosed/long
+    brackets, and non-ASCII-prefixed arrays repairable by ``robust_json_loads``.
+    Raises ``json.JSONDecodeError`` if the 64-attempt scan budget is exhausted
+    while another candidate bracket start remains in the tail.
     """
     dict_list_candidates: list[list] = []
     empty_list_seen = False
@@ -221,7 +285,7 @@ def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
             continue
         candidate = fragment[start : end + 1]
         try:
-            parsed = robust_json_loads(candidate)
+            parsed = _loads_refine_json(candidate)
         except json.JSONDecodeError:
             i = start + 1
             continue
@@ -250,7 +314,7 @@ def parse_refine_json(raw: str):
     """
     text = raw.strip()
     try:
-        return robust_json_loads(text)
+        return _loads_refine_json(text)
     except json.JSONDecodeError as first_err:
         last_err = first_err
 
@@ -270,7 +334,7 @@ def parse_refine_json(raw: str):
         inner = close_re.sub("", body, count=1).strip()
         if inner:
             try:
-                parsed = robust_json_loads(inner)
+                parsed = _loads_refine_json(inner)
                 if isinstance(parsed, list):
                     return parsed
                 non_list_fallback = parsed
@@ -292,7 +356,7 @@ def parse_refine_json(raw: str):
         if not inner:
             continue
         try:
-            parsed = robust_json_loads(inner)
+            parsed = _loads_refine_json(inner)
             if isinstance(parsed, list):
                 fenced_lists.append(parsed)
                 parsed_list_spans.append((start, end))

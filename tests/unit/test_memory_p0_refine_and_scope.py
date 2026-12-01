@@ -176,6 +176,10 @@ def _stamp_vec(entry: dict, vec: list[float]) -> dict:
             + '\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ok"}}]\n```',
             [{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ok"}}],
         ),
+        (
+            'Final answer: [결{"action": "modify", "source_id": "p1", "produce": {"text": "保留"}}]',
+            [{"action": "modify", "source_id": "p1", "produce": {"text": "保留"}}],
+        ),
     ],
 )
 def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
@@ -205,6 +209,15 @@ def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
         ),
         (
             'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ex"}}]\n```\n```text\nFinal answer: []\n```',
+            "ambiguous",
+        ),
+        (
+            'Example:\n```json\n[{"action": "discard", "source_id": "p1"}]\n```\n'
+            'Final answer: [결{"action": "modify", "source_id": "p1", "produce": {"text": "保留"}}]',
+            "ambiguous",
+        ),
+        (
+            'Example:\n```json\n[{"action": "discard", "source_id": "p1"}]\n```\nFinal answer: [ , ]',
             "ambiguous",
         ),
         (
