@@ -531,6 +531,70 @@ function stabilizeParsedCallbackIdentities(
 }
 
 export function parseChatWindowProps<T extends Record<string, unknown> | undefined>(input: T) {
-  const parsed = chatWindowPropsSchema.parse(input ?? {}) as ChatWindowSchemaProps;
+  const source: Record<string, unknown> = input ?? {};
+  // Fast path: valid props are parsed exactly once, as before.
+  const result = chatWindowPropsSchema.safeParse(source);
+  if (result.success) {
+    return stabilizeParsedCallbackIdentities(input, result.data as ChatWindowSchemaProps);
+  }
+  // The host does not validate message blocks, so one malformed block used to
+  // make every later render throw until the message scrolled out. Drop the
+  // invalid blocks (or the whole message when nothing valid is left) and parse
+  // again. Anything else that is invalid still throws, as before.
+  const repaired = Array.isArray(source.messages)
+    ? { ...source, messages: dropInvalidChatMessageParts(source.messages) }
+    : source;
+  const parsed = chatWindowPropsSchema.parse(repaired) as ChatWindowSchemaProps;
   return stabilizeParsedCallbackIdentities(input, parsed);
+}
+
+// The host rebuilds message objects on every render, so remember reported
+// message ids: a bad message that stays on screen is logged once, not per render.
+const reportedInvalidMessageIds = new Set<string>();
+const REPORTED_INVALID_MESSAGE_ID_LIMIT = 500;
+
+function reportInvalidChatMessage(raw: unknown, index: number, detail: Record<string, unknown>) {
+  const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined;
+  if (typeof id === 'string' && id) {
+    const reportKey = `${id}:${String(detail.action)}`;
+    if (reportedInvalidMessageIds.has(reportKey)) return;
+    if (reportedInvalidMessageIds.size >= REPORTED_INVALID_MESSAGE_ID_LIMIT) reportedInvalidMessageIds.clear();
+    reportedInvalidMessageIds.add(reportKey);
+  }
+  // Structure only (index, counts, zod issue codes and paths), never message content.
+  console.warn('[neko-chat] skipped invalid chat message data', { index, ...detail });
+}
+
+function issueSummary(error: z.ZodError) {
+  return error.issues.slice(0, 5).map(issue => ({ code: issue.code, path: issue.path.slice(0, 3).map(String).join('.') }));
+}
+
+export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
+  const kept: unknown[] = [];
+  messages.forEach((raw, index) => {
+    const whole = chatMessageSchema.safeParse(raw);
+    if (whole.success) {
+      kept.push(raw);
+      return;
+    }
+    const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
+    const blocks = record && Array.isArray(record.blocks) ? record.blocks : null;
+    if (record && blocks && blocks.length > 0) {
+      const validBlocks = blocks.filter(block => messageBlockSchema.safeParse(block).success);
+      if (validBlocks.length > 0 && validBlocks.length < blocks.length) {
+        const repaired = { ...record, blocks: validBlocks };
+        if (chatMessageSchema.safeParse(repaired).success) {
+          reportInvalidChatMessage(raw, index, {
+            action: 'dropped_blocks',
+            droppedBlocks: blocks.length - validBlocks.length,
+            totalBlocks: blocks.length,
+          });
+          kept.push(repaired);
+          return;
+        }
+      }
+    }
+    reportInvalidChatMessage(raw, index, { action: 'dropped_message', issues: issueSummary(whole.error) });
+  });
+  return kept;
 }

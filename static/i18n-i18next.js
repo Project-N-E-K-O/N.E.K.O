@@ -1058,6 +1058,34 @@
     }
 
     /**
+     * Write a plain-text translation into a [data-i18n] element.
+     *
+     * Assigning textContent drops every child element, so markup such as the
+     * Steam Workshop agreement link would turn into plain text. When the
+     * element has child elements and its own (direct) non-blank text node,
+     * only that first text node is replaced and the children are kept.
+     * Elements without children, or whose text lives only inside children,
+     * keep the previous textContent behaviour. Only the first own text node
+     * is translated, so markup must not split one key's sentence across
+     * several text nodes.
+     */
+    function setI18nPlainText(element, text) {
+        if (element.children && element.children.length > 0) {
+            const ownTextNode = Array.from(element.childNodes).find(node => (
+                node.nodeType === 3 && node.nodeValue.trim() !== ''
+            ));
+            if (ownTextNode) {
+                const original = ownTextNode.nodeValue;
+                const leading = original.match(/^\s*/)[0];
+                const trailing = original.slice(leading.length).match(/\s*$/)[0];
+                ownTextNode.nodeValue = leading + text + trailing;
+                return;
+            }
+        }
+        element.textContent = text;
+    }
+
+    /**
      * 更新页面文本的函数
      */
     function updatePageTexts() {
@@ -1162,7 +1190,7 @@
                 sanitize(tempDiv);
                 element.innerHTML = tempDiv.innerHTML;
             } else {
-                element.textContent = text;
+                setI18nPlainText(element, text);
             }
         });
 
