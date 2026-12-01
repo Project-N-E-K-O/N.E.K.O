@@ -29,7 +29,6 @@ Covers:
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from datetime import datetime, timedelta
@@ -45,6 +44,7 @@ from config import (
     WEAK_MEMORY_AUTO_CONFIRM_DAYS,
 )
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, build_permanent_suppression
+from memory.persona.fusion import ExternalMemoryFusionError
 from memory.persona.rendering import RenderingMixin
 from memory.scopes import MemorySubject
 from tests.unit.test_persona_external_import import _FusionHarness, _candidates
@@ -219,6 +219,57 @@ async def test_archive_sweep_skips_suppressed_terminal_and_non_legacy_entries():
     pm_arch_ids = [(call.args[1], call.args[2]) for call in fake_pm.aarchive_persona_entry.await_args_list]
     assert pm_inc_ids == [("master", "p_eligible")]
     assert pm_arch_ids == [("master", "p_eligible")]
+
+
+@pytest.mark.asyncio
+async def test_archive_write_methods_refuse_permanently_suppressed_under_lock(tmp_path):
+    """Both aarchive_persona_entry and aarchive_reflection must refuse
+    permanently suppressed entries under lock (closing the TOCTOU window)."""
+    env = _install(str(tmp_path))
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    # Persona side
+    persona = await env.pm.aensure_persona(NAME)
+    sup_persona = {
+        **env.pm._normalize_entry("Suppressed persona tombstone"),
+        "id": "p_sup_toctou",
+        **_retired(),
+    }
+    persona.setdefault("master", {}).setdefault("facts", []).append(sup_persona)
+    await env.pm.asave_persona(NAME, persona)
+
+    archived_persona = await env.pm.aarchive_persona_entry(
+        NAME, "master", "p_sup_toctou", skip_pinned=True,
+    )
+    assert archived_persona is False
+    reloaded_persona = await env.pm.aensure_persona(NAME)
+    assert any(
+        e.get("id") == "p_sup_toctou" and PERMANENT_SUPPRESSION_KEY in e
+        for e in reloaded_persona.get("master", {}).get("facts", [])
+    )
+
+    # Reflection side
+    sup_refl = {
+        "id": "r_sup_toctou",
+        "text": "Suppressed reflection tombstone",
+        "entity": "master",
+        "status": "confirmed",
+        "source_fact_ids": [],
+        "created_at": now_iso,
+        "reinforcement": 0.0,
+        "disputation": 5.0,
+        "disp_last_signal_at": now_iso,
+        **_retired(),
+    }
+    await env.engine.asave_reflections(NAME, [sup_refl])
+
+    archived_refl = await env.engine.aarchive_reflection(NAME, "r_sup_toctou")
+    assert archived_refl is False
+    reloaded_refls = await env.engine._aload_reflections_full(NAME)
+    assert any(
+        r.get("id") == "r_sup_toctou" and PERMANENT_SUPPRESSION_KEY in r
+        for r in reloaded_refls
+    )
 
 
 # ── 2. memory/persona/corrections.py ────────────────────────────────────
@@ -490,6 +541,133 @@ async def test_external_fusion_excludes_and_preserves_suppressed_and_protected_e
     assert any(e.get("text") == "Fused updated external impression." for e in final_facts)
 
 
+@pytest.mark.asyncio
+async def test_external_fusion_reimport_is_noop_when_all_entries_suppressed():
+    """When every entry from import A is permanently suppressed, re-importing
+    unchanged A must stay a strict no-op (0 LLM calls, no resurrected entry)."""
+    cands_a = _candidates("Workspace A note 1", "Workspace A note 2")
+    harness = _FusionHarness(
+        {"master": {"facts": []}},
+        stub_fused=[{"text": "Fused impression from A.", "importance": 8}],
+    )
+    first = await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    assert first == {"added": 1, "skipped": 0, "fused": True}
+    assert harness.llm_call_count == 1
+
+    # Permanently suppress all entries produced by import A.
+    for entry in harness.persona["master"]["facts"]:
+        entry.update(_retired())
+
+    reimport = await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    assert reimport == {"added": 0, "skipped": len(cands_a), "fused": False}
+    assert harness.llm_call_count == 1
+    assert harness.save_count == 1
+    assert len(harness.persona["master"]["facts"]) == 1
+    assert PERMANENT_SUPPRESSION_KEY in harness.persona["master"]["facts"][0]
+
+
+@pytest.mark.asyncio
+async def test_external_fusion_reimport_is_noop_when_all_entries_protected():
+    """When every entry from import A is marked protected, re-importing
+    unchanged A must stay a strict no-op (0 LLM calls)."""
+    cands_a = _candidates("Protected workspace note")
+    harness = _FusionHarness(
+        {"master": {"facts": []}},
+        stub_fused=[{"text": "Fused protected impression.", "importance": 9}],
+    )
+    first = await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    assert first == {"added": 1, "skipped": 0, "fused": True}
+    assert harness.llm_call_count == 1
+
+    for entry in harness.persona["master"]["facts"]:
+        entry["protected"] = True
+
+    reimport = await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    assert reimport == {"added": 0, "skipped": len(cands_a), "fused": False}
+    assert harness.llm_call_count == 1
+    assert harness.save_count == 1
+    assert len(harness.persona["master"]["facts"]) == 1
+    assert harness.persona["master"]["facts"][0]["protected"] is True
+
+
+@pytest.mark.asyncio
+async def test_external_fusion_preserves_suppressed_fingerprint_across_subsequent_import():
+    """After import A is permanently suppressed and import B folds in, A's
+    tombstone stays untouched and excluded from B's LLM input, B's digest
+    carries A's fingerprint, and re-importing A remains a no-op."""
+    cands_a = _candidates("Retired source A line")
+    cands_b = _candidates("Fresh source B line")
+    fp_a = _FusionHarness._fusion_fingerprint(cands_a)
+    fp_b = _FusionHarness._fusion_fingerprint(cands_b)
+
+    harness = _FusionHarness(
+        {"master": {"facts": []}},
+        stub_fused=[{"text": "Digest A.", "importance": 7}],
+    )
+    await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    tombstone_a = harness.persona["master"]["facts"][0]
+    tombstone_a.update(_retired())
+    tombstone_a_id = tombstone_a["id"]
+
+    harness._stub_fused = [{"text": "Digest B.", "importance": 8}]
+    res_b = await harness.afuse_external_facts("Neko", "master", cands_b, "hermes")
+    assert res_b == {"added": 1, "skipped": 0, "fused": True}
+    assert harness.llm_call_count == 2
+
+    # B's LLM input excluded the suppressed tombstone from A.
+    b_sent_texts = [c["text"] for c in harness.fusion_inputs[1]]
+    assert b_sent_texts == ["Fresh source B line"]
+
+    # Tombstone A stays intact and Digest B carries both fingerprints.
+    facts = harness.persona["master"]["facts"]
+    assert any(
+        e.get("id") == tombstone_a_id and PERMANENT_SUPPRESSION_KEY in e
+        for e in facts
+    )
+    digest_b = next(e for e in facts if e.get("text") == "Digest B.")
+    assert set(digest_b["external_import"]["folded_fingerprints"]) == {fp_a, fp_b}
+
+    # Re-importing unchanged A after B still stays a strict no-op.
+    reimport_a = await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    assert reimport_a == {"added": 0, "skipped": len(cands_a), "fused": False}
+    assert harness.llm_call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["suppress", "protect"])
+async def test_external_fusion_cas_rejects_concurrent_suppression_or_protection(mutation):
+    """If a live external entry is suppressed or protected while Phase 2 runs
+    unlocked, Phase 3 CAS must raise ExternalMemoryFusionError instead of
+    resurrecting or overwriting it."""
+    cands_a = _candidates("Source A line")
+    cands_b = _candidates("Source B line")
+    harness = _FusionHarness(
+        {"master": {"facts": []}},
+        stub_fused=[{"text": "Digest A.", "importance": 7}],
+    )
+    await harness.afuse_external_facts("Neko", "master", cands_a, "openclaw")
+    live_a = harness.persona["master"]["facts"][0]
+
+    def _mutate_during_phase2():
+        if mutation == "suppress":
+            live_a.update(_retired())
+        else:
+            live_a["protected"] = True
+
+    harness._stub_fused = [{"text": "Stale digest folding A + B.", "importance": 8}]
+    harness.fusion_side_effect = _mutate_during_phase2
+
+    with pytest.raises(ExternalMemoryFusionError):
+        await harness.afuse_external_facts("Neko", "master", cands_b, "hermes")
+
+    # Original mutated entry survives intact; stale digest was never saved.
+    facts = harness.persona["master"]["facts"]
+    assert len(facts) == 1
+    assert facts[0] is live_a
+    assert harness.save_count == 1
+    assert not any(e.get("text") == "Stale digest folding A + B." for e in facts)
+
+
 # ── 4. memory/persona/rendering.py ──────────────────────────────────────
 
 
@@ -552,6 +730,96 @@ def test_persona_view_for_subjects_filters_non_legacy_entries_in_legacy_sections
     ]
     # Source persona list remains untouched.
     assert len(persona["master"]["facts"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_render_hides_scoped_reflection_using_raw_persona_while_excluding_stray_body(tmp_path):
+    """_prepare_render must pass raw persona to retired_persona_hides so a
+    retired Group-A-stamped entry stripped from master.facts still hides a
+    same-worded Group-A reflection, while never rendering in master and while
+    corrupt/unstamped rows hide nothing."""
+    env = _install(str(tmp_path))
+    group_a = MemorySubject.group_chat("qq", "100")
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    persona = {
+        "master": {
+            "facts": [
+                {**env.pm._normalize_entry("Private live habit"), "id": "p_priv_live"},
+                {
+                    **env.pm._normalize_entry("Group A retired rule"),
+                    "id": "p_stray_group_retired",
+                    **group_a.as_entry_fields(),
+                    **_retired(),
+                },
+                {
+                    **env.pm._normalize_entry("Corrupt retired line"),
+                    "id": "p_corrupt_retired",
+                    "subject_kind": "group_chat",
+                    **_retired(),
+                },
+            ],
+        },
+        group_a.persona_section_key: {
+            **group_a.as_entry_fields(),
+            "facts": [
+                {
+                    **env.pm._normalize_entry("Group A live note"),
+                    "id": "p_group_live",
+                    **group_a.as_entry_fields(),
+                },
+            ],
+        },
+    }
+    await env.pm.asave_persona(NAME, persona)
+
+    confirmed = [
+        {
+            "id": "r_group_hidden",
+            "text": "Group A retired rule",
+            "entity": "relationship",
+            "status": "confirmed",
+            "created_at": now_iso,
+            "reinforcement": 2.0,
+            "disputation": 0.0,
+            "rein_last_signal_at": now_iso,
+            **group_a.as_entry_fields(),
+        },
+        {
+            "id": "r_group_visible",
+            "text": "Group A active impression",
+            "entity": "relationship",
+            "status": "confirmed",
+            "created_at": now_iso,
+            "reinforcement": 2.0,
+            "disputation": 0.0,
+            "rein_last_signal_at": now_iso,
+            **group_a.as_entry_fields(),
+        },
+        {
+            "id": "r_priv_visible_despite_corrupt",
+            "text": "Corrupt retired line",
+            "entity": "relationship",
+            "status": "confirmed",
+            "created_at": now_iso,
+            "reinforcement": 2.0,
+            "disputation": 0.0,
+            "rein_last_signal_at": now_iso,
+        },
+    ]
+
+    rendered = await env.pm.arender_persona_markdown(
+        NAME,
+        pending_reflections=[],
+        confirmed_reflections=confirmed,
+        subjects=[group_a],
+        include_legacy_private=True,
+    )
+    assert "Group A retired rule" not in rendered
+    assert "Private live habit" in rendered
+    assert "Group A live note" in rendered
+    assert "Group A active impression" in rendered
+    assert "Corrupt retired line" in rendered
 
 
 # ── 5. memory/reflection/promotion.py ───────────────────────────────────
@@ -671,8 +939,12 @@ async def test_arecheck_one_legacy_reflection_guards_and_loads_archived_facts(tm
     env = _install(str(tmp_path))
     group = MemorySubject.group_chat("qq", "100")
 
-    # Put the private source fact ONLY in facts_archive.json (absent from active facts.json),
-    # and put a group fact with a distinct ID + another group fact sharing the archived ID in active facts.json.
+    # Place the private source fact ONLY in facts_archive.json (absent from active
+    # facts.json), followed by a group-scoped fact sharing the SAME id
+    # ("f_archived_priv"). Because load_facts_full appends active then archive,
+    # indexing all_facts before filtering by scope would let the later same-ID
+    # group fact overwrite the private archived fact; f_group_leak in facts.json
+    # separately verifies that distinct cross-scope IDs cannot leak into the prompt.
     char_dir = os.path.join(str(tmp_path), NAME)
     os.makedirs(char_dir, exist_ok=True)
     with open(os.path.join(char_dir, "facts_archive.json"), "w", encoding="utf-8") as fh:
@@ -684,6 +956,14 @@ async def test_arecheck_one_legacy_reflection_guards_and_loads_archived_facts(tm
                     "entity": "master",
                     "created_at": "2026-01-10T00:00:00",
                     "absorbed": True,
+                },
+                {
+                    "id": "f_archived_priv",
+                    "text": "Same-ID group fact that must not shadow private archived fact",
+                    "entity": "group_chat",
+                    "created_at": "2026-01-11T00:00:00",
+                    "absorbed": True,
+                    **group.as_entry_fields(),
                 },
             ],
             fh,
@@ -754,6 +1034,7 @@ async def test_arecheck_one_legacy_reflection_guards_and_loads_archived_facts(tm
     assert len(captured_prompts) == 1
     assert "Valid third v1 reflection" in captured_prompts[0]
     assert "Archived private fact about Kyoto trip" in captured_prompts[0]
+    assert "Same-ID group fact that must not shadow private archived fact" not in captured_prompts[0]
     assert "Group secret that must not enter private recheck" not in captured_prompts[0]
 
     reloaded = {r["id"]: r for r in await env.engine._aload_reflections_full(NAME)}

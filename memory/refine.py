@@ -122,9 +122,13 @@ def parse_refine_json(raw: str):
                 non_list_fallback = parsed
                 has_non_list_fallback = True
             except json.JSONDecodeError:
+                # Fall through to inner fenced-block and balanced-array extraction.
                 pass
 
     # 2. Extract fenced code blocks embedded inside surrounding prose.
+    #    Collect all fenced list blocks and take the LAST one so an illustrative
+    #    example block followed by a final fenced ``[]`` returns ``[]``.
+    fenced_lists: list[list] = []
     for match in _FENCED_BLOCK_RE.finditer(text):
         inner = match.group(1).strip()
         if not inner:
@@ -132,12 +136,14 @@ def parse_refine_json(raw: str):
         try:
             parsed = robust_json_loads(inner)
             if isinstance(parsed, list):
-                return parsed
-            if not has_non_list_fallback:
+                fenced_lists.append(parsed)
+            elif not has_non_list_fallback:
                 non_list_fallback = parsed
                 has_non_list_fallback = True
         except json.JSONDecodeError:
             continue
+    if fenced_lists:
+        return fenced_lists[-1]
 
     # 3. Extract balanced JSON action arrays embedded in prose without fences.
     #    Ignore prose index citations such as ``[0]`` by requiring action-array
@@ -191,6 +197,10 @@ def parse_refine_json(raw: str):
             elif all(isinstance(item, dict) for item in parsed):
                 dict_list_candidates.append(parsed)
 
+    if dict_list_candidates and empty_list_seen:
+        raise json.JSONDecodeError(
+            "ambiguous refine action arrays in prose", text, 0,
+        )
     if dict_list_candidates:
         return dict_list_candidates[-1]
     if empty_list_seen:

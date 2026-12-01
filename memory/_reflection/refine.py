@@ -24,71 +24,91 @@ from memory.speaker_trust import (
 )
 
 _SCOPE_FIELDS = ("subject_kind", "subject_id", "scope")
+_PROVENANCE_KEYS = (
+    "speaker_id",
+    "speaker_label",
+    "speaker_trust",
+    "speaker_entity_id",
+    "speaker_provenance_mixed",
+)
 
 
-def _carry_scope_and_provenance(target: dict, srcs: list[dict]) -> dict:
+def _carry_scope_and_provenance(
+    target: dict,
+    srcs: list[dict],
+    extra_facts=(),
+) -> dict:
     """Carry scope descriptor and speaker provenance onto a derived reflection.
 
-    Scoped reflections must retain ``subject_kind``, ``subject_id``, and
-    ``scope`` across split/merge so they never silently downgrade into
-    ``legacy_private`` and leak into private chat. Corrupt partial scope
-    descriptors stay fail-closed rather than losing their present fields, and
-    merging across distinct scopes raises :class:`MemoryScopeError`.
+    Both scope validation and speaker provenance folding run across ``srcs``
+    plus any ``extra_facts`` (keeping ``srcs[0]`` first as the representative
+    for ``provenance_of_entries``). Scoped reflections retain ``subject_kind``,
+    ``subject_id``, and ``scope`` so they never downgrade into
+    ``legacy_private``; corrupt partial descriptors stay fail-closed; and
+    combining entries across distinct scopes raises :class:`MemoryScopeError`
+    before ``target`` is mutated. Stale provenance keys on ``target`` are
+    cleared before writing the folded provenance so an in-place modify never
+    retains single-speaker trust/id after turning mixed.
     """
-    if not srcs:
+    entries = [row for row in (*srcs, *(extra_facts or ())) if isinstance(row, dict)]
+    if not entries:
         return target
 
     descriptors: list[tuple] = []
     matched_subject = None
     partial_items: tuple[tuple[str, object], ...] = ()
-    for src in srcs:
-        if not isinstance(src, dict):
-            continue
-        if is_legacy_private_entry(src):
+    for row in entries:
+        if is_legacy_private_entry(row):
             descriptors.append(("legacy",))
             continue
-        subject = subject_from_entry(src)
+        subject = subject_from_entry(row)
         if subject is not None:
             descriptors.append(("subject", subject.key, subject.scope))
             matched_subject = subject
             continue
         partial = tuple(
-            (field, src.get(field))
+            (field, row.get(field))
             for field in _SCOPE_FIELDS
-            if src.get(field) is not None
+            if row.get(field) is not None
         )
         descriptors.append(("partial", partial))
         partial_items = partial
 
-    unique_descriptors = set(descriptors)
-    if len(unique_descriptors) > 1:
+    first_descriptor = descriptors[0]
+    if any(desc != first_descriptor for desc in descriptors[1:]):
         raise MemoryScopeError("cannot merge reflections across different scopes")
-    if unique_descriptors:
-        kind = next(iter(unique_descriptors))[0]
-        if kind == "subject" and matched_subject is not None:
-            target.update(matched_subject.as_entry_fields())
-        elif kind == "partial":
-            for field, value in partial_items:
-                target[field] = value
 
-    folded_provenance = provenance_of_entries(srcs)
-    if folded_provenance:
-        target.update(folded_provenance)
-    else:
+    # Compute folded provenance BEFORE mutating ``target`` (``target`` may be
+    # ``srcs[0]`` during in-place modify).
+    new_provenance = provenance_of_entries(entries)
+    if not new_provenance:
         # Fallback for older/fixture scoped rows carrying label or trust
         # without a stable speaker_id (provenance_of_entries requires speaker_id).
-        dict_srcs = [src for src in srcs if isinstance(src, dict)]
-        labels = [str(src.get("speaker_label") or "").strip() for src in dict_srcs]
+        labels = [str(row.get("speaker_label") or "").strip() for row in entries]
         non_empty_labels = [label for label in labels if label]
         if non_empty_labels:
-            if len(non_empty_labels) == len(dict_srcs) and len(set(non_empty_labels)) == 1:
-                target["speaker_label"] = non_empty_labels[0][:64]
+            if len(non_empty_labels) == len(entries) and len(set(non_empty_labels)) == 1:
+                new_provenance["speaker_label"] = non_empty_labels[0][:64]
             else:
-                target["speaker_provenance_mixed"] = True
-                return target
-        trusts = [finite_trust_score(src.get("speaker_trust")) for src in dict_srcs]
-        if trusts and all(score is not None for score in trusts):
-            target["speaker_trust"] = min(normalize_trust(score) for score in trusts)
+                new_provenance["speaker_provenance_mixed"] = True
+        if not new_provenance.get("speaker_provenance_mixed"):
+            trusts = [finite_trust_score(row.get("speaker_trust")) for row in entries]
+            if trusts and all(score is not None for score in trusts):
+                new_provenance["speaker_trust"] = min(
+                    normalize_trust(score) for score in trusts
+                )
+
+    kind = first_descriptor[0]
+    if kind == "subject" and matched_subject is not None:
+        target.update(matched_subject.as_entry_fields())
+    elif kind == "partial":
+        for field, value in partial_items:
+            target[field] = value
+
+    for key in _PROVENANCE_KEYS:
+        target.pop(key, None)
+    if new_provenance:
+        target.update(new_provenance)
 
     return target
 
@@ -98,20 +118,33 @@ def _carry_user_backing(target: dict, srcs: list[dict], extra_facts=()) -> dict:
 
     ``fact_source_counts`` is summed (absent when a source predates it, see
     ``merge_fact_source_counts``) and ``counted_fact_ids`` united with it;
-    both backing counters, ``user_confirm_count`` and
+    facts already counted on ``srcs`` are deduplicated out of ``extra_facts``
+    so callers may pass all absorbed facts without double-counting.
+    Both backing counters, ``user_confirm_count`` and
     ``user_fact_reinforce_count``, keep the maximum (the rule
     ``memory.evidence.merged_evidence_state`` uses), so a split or merge
     neither invents nor drops the user's backing that
     ``memory.evidence.awaits_user_signal`` checks.
     """
-    counts = merge_fact_source_counts(srcs, extra_facts)
+    already_counted: set[str] = set()
+    for src in srcs:
+        already_counted |= counted_fact_ids(src)
+    deduped_extra: list[dict] = []
+    seen_extra_ids: set[str] = set()
+    for fact in extra_facts or ():
+        if not isinstance(fact, dict):
+            continue
+        fid = fact.get("id")
+        if isinstance(fid, str) and fid:
+            if fid in already_counted or fid in seen_extra_ids:
+                continue
+            seen_extra_ids.add(fid)
+        deduped_extra.append(fact)
+
+    counts = merge_fact_source_counts(srcs, deduped_extra)
     if counts is not None:
         target["fact_source_counts"] = counts
-        counted: set[str] = set()
-        for src in srcs:
-            counted |= counted_fact_ids(src)
-        counted |= {f["id"] for f in extra_facts if isinstance(f, dict) and f.get("id")}
-        target["counted_fact_ids"] = sorted(counted)
+        target["counted_fact_ids"] = sorted(already_counted | seen_extra_ids)
     for key in ("user_confirm_count", "user_fact_reinforce_count"):
         target[key] = max(
             (int(src.get(key, 0) or 0) for src in srcs),
@@ -240,7 +273,7 @@ def build_merge_reflection(
         if any(source.get("auto_confirmed") for source in srcs):
             built["auto_confirmed"] = True
     built.update(merged_evidence_state(srcs))
-    _carry_scope_and_provenance(built, srcs)
+    _carry_scope_and_provenance(built, srcs, absorbed_facts)
     return normalizer(_carry_user_backing(
         built,
         srcs,

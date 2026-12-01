@@ -163,14 +163,24 @@ class ExternalFusionMixin:
         # ── Phase 1 (locked): snapshot the external-import bucket + folded-fingerprint idempotency check ──
         async with self._get_alock(name):
             persona = await self._aensure_persona_locked(name)
-            existing_external = [
+            all_external = [
                 f for f in self._get_section_facts(persona, entity)
-                if self._is_mutable_external_entry(f)
+                if isinstance(f, dict) and f.get("source") == "external_import"
             ]
-            base_folded = self._collect_folded_fingerprints(existing_external)
+            # Collect folded fingerprints across ALL external-import entries
+            # (including permanently suppressed tombstones and protected rows):
+            # if every entry from a prior import was retired or protected,
+            # re-importing the unchanged source must remain a strict no-op
+            # instead of calling the fusion LLM and resurrecting retired text.
+            base_folded = self._collect_folded_fingerprints(all_external)
             if fingerprint in base_folded:
                 # This source was already folded into the bucket in this version → strict idempotent no-op; do not call the LLM
                 return {"added": 0, "skipped": len(cands), "fused": False}
+            existing_external = [
+                f for f in all_external
+                if self._is_mutable_external_entry(f)
+            ]
+            base_mutable_snapshot = self._mutable_external_snapshot(existing_external)
             existing_texts = [
                 str(f.get("text") or "").strip()
                 for f in existing_external
@@ -213,14 +223,23 @@ class ExternalFusionMixin:
         async with self._get_alock(name):
             persona = await self._aensure_persona_locked(name)
             section_facts = self._get_section_facts(persona, entity)
-            current_external = [
+            current_all_external = [
                 f for f in section_facts
+                if isinstance(f, dict) and f.get("source") == "external_import"
+            ]
+            current_external = [
+                f for f in current_all_external
                 if self._is_mutable_external_entry(f)
             ]
-            # CAS: Phase 2 fused against a base_folded snapshot. If a concurrent import changes the external bucket
-            # (the folded set changes), this result is stale (it would lose the other import's additions) → raise a retryable error,
-            # never overwrite silently. Re-importing the same source still uses the idempotent skip above.
-            if self._collect_folded_fingerprints(current_external) != base_folded:
+            # CAS: Phase 2 fused against both the folded-fingerprint set (across
+            # all external entries) and the mutable external bucket snapshot. If
+            # a concurrent import changes folded fingerprints OR introspection /
+            # protection mutates the live external entries while Phase 2 ran
+            # unlocked, bail retriably instead of clobbering or resurrecting them.
+            if (
+                self._collect_folded_fingerprints(current_all_external) != base_folded
+                or self._mutable_external_snapshot(current_external) != base_mutable_snapshot
+            ):
                 raise ExternalMemoryFusionError(
                     f"persona fusion base changed under concurrent import: {name}/{entity}"
                 )
@@ -279,6 +298,22 @@ class ExternalFusionMixin:
             and not is_permanently_suppressed(entry)
             and not entry.get("protected")
         )
+
+    @staticmethod
+    def _mutable_external_snapshot(entries: list[dict]) -> list[tuple[str | None, str]]:
+        """Capture identity and text of mutable external entries for Phase-3 CAS.
+
+        Detects concurrent permanent suppression, protection, text rewrites, or
+        additions/removals that happen while Phase 2 runs unlocked, even when
+        ``folded_fingerprints`` on disk remain unchanged.
+        """
+        return [
+            (
+                str(f.get("id")) if f.get("id") is not None else None,
+                str(f.get("text") or "").strip(),
+            )
+            for f in entries
+        ]
 
     @staticmethod
     def _fusion_fingerprint(candidates: list[dict]) -> str:

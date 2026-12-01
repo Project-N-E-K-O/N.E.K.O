@@ -1492,7 +1492,7 @@ class RenderingMixin:
             persona_view, suppressed_text_set,
             subjects,
             include_legacy_private,
-            retired_hides=self.retired_persona_hides(persona_view),
+            retired_hides=self.retired_persona_hides(persona),
         )
         return _RenderPrep(
             persona_view=persona_view,

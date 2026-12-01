@@ -142,12 +142,60 @@ def _stamp_vec(entry: dict, vec: list[float]) -> dict:
             '```JSON\n[{"action": "discard", "source_id": "r1"}]',
             [{"action": "discard", "source_id": "r1"}],
         ),
+        (
+            'Example:\n```json\n[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}]\n```\nFinal:\n```json\n[]\n```',
+            [],
+        ),
+        (
+            'Considering [0] and [1], merge them:\n[{"action": "merge", "source_ids": ["r1", "r2"], "absorbed_from_fact_ids": [], "produce": {"text": "merged"}}]\nDone.',
+            [{"action": "merge", "source_ids": ["r1", "r2"], "absorbed_from_fact_ids": [], "produce": {"text": "merged"}}],
+        ),
     ],
 )
 def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
     from memory.refine import parse_refine_json
 
     assert parse_refine_json(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "ambiguous_raw",
+    [
+        'Example: [{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}]\nFinal answer: []',
+        '[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}] Note: return [] when nothing to do.',
+    ],
+)
+@pytest.mark.asyncio
+async def test_parse_refine_json_rejects_ambiguous_prose_action_and_empty_array(
+    ambiguous_raw, monkeypatch,
+):
+    from memory import thinking_llm
+    from memory.refine import MemoryRefineEngine, annotate_entry, parse_refine_json
+
+    with pytest.raises(json.JSONDecodeError, match="ambiguous"):
+        parse_refine_json(ambiguous_raw)
+
+    # End-to-end: _resolve_cluster treats ambiguous prose as parse failure and never calls apply_fn.
+    cm = MagicMock()
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "m", "api_key": "k", "base_url": "https://x",
+    })
+    with patch("memory.refine.get_embedding_service", return_value=_EmbedStub()):
+        engine = MemoryRefineEngine(cm)
+
+    monkeypatch.setattr(
+        thinking_llm,
+        "ainvoke_thinking",
+        AsyncMock(return_value=(SimpleNamespace(content=ambiguous_raw), None)),
+    )
+    apply_fn = AsyncMock()
+    cluster = [
+        annotate_entry({"id": "r1", "text": "one"}, type_="reflection", entity="master"),
+        annotate_entry({"id": "r2", "text": "two"}, type_="reflection", entity="master"),
+    ]
+    ok = await engine._resolve_cluster("master", cluster, "h_ambig", apply_fn)
+    assert ok is False
+    apply_fn.assert_not_awaited()
 
 
 def test_parse_refine_json_raises_json_decode_error_on_garbage():
@@ -352,7 +400,7 @@ async def test_persona_refine_loop_bumps_attempts_when_all_actions_rejected(
     monkeypatch.setattr(runtime, "reflection_engine", refl_engine, raising=False)
     monkeypatch.setattr(runtime, "fact_store", fs, raising=False)
     monkeypatch.setattr("memory.organizer._gate", None)
-    monkeypatch.setattr("memory.refine.get_embedding_service", lambda: _EmbedStub())
+    monkeypatch.setattr("memory.refine.get_embedding_service", _EmbedStub)
     monkeypatch.setattr(
         thinking_llm,
         "ainvoke_thinking",
@@ -403,7 +451,7 @@ async def test_reflection_refine_loop_bumps_attempts_when_all_actions_rejected(
     monkeypatch.setattr(runtime, "reflection_engine", refl_engine, raising=False)
     monkeypatch.setattr(runtime, "fact_store", fs, raising=False)
     monkeypatch.setattr("memory.organizer._gate", None)
-    monkeypatch.setattr("memory.refine.get_embedding_service", lambda: _EmbedStub())
+    monkeypatch.setattr("memory.refine.get_embedding_service", _EmbedStub)
     monkeypatch.setattr(
         thinking_llm,
         "ainvoke_thinking",
@@ -635,6 +683,17 @@ def test_build_split_reflection_preserves_scope_provenance_and_confirmed_at():
     assert partial_piece.get("subject_id") == "qq:111"
     assert is_legacy_private_entry(partial_piece) is False
 
+    # Unhashable corrupt scope value (e.g. list) survives split without TypeError.
+    unhashable_src = {
+        "id": "r_unhashable", "text": "x and y", "status": "pending",
+        "subject_id": [],
+    }
+    unhashable_piece = build_split_reflection(
+        unhashable_src, {"text": "x"}, "master", now, split_count=2, **kwargs,
+    )
+    assert unhashable_piece.get("subject_id") == []
+    assert is_legacy_private_entry(unhashable_piece) is False
+
     # Label/trust-only source without speaker_id still retains label & trust.
     label_only_src = {
         "id": "r_label_only", "text": "x and y", "status": "confirmed",
@@ -709,6 +768,11 @@ def test_build_merge_reflection_preserves_scope_provenance_confirmed_at_and_bloc
         build_merge_reflection([s1, s_group_b], [], {"text": "leak"}, "master", now, **kwargs)
     with pytest.raises(MemoryScopeError):
         build_merge_reflection([s1, s_private], [], {"text": "leak"}, "master", now, **kwargs)
+    # Distinct unhashable corrupt descriptors raise MemoryScopeError (not TypeError).
+    corrupt_a = {"id": "c1", "text": "a", "status": "pending", "subject_id": []}
+    corrupt_b = {"id": "c2", "text": "b", "status": "pending", "subject_id": ["x"]}
+    with pytest.raises(MemoryScopeError):
+        build_merge_reflection([corrupt_a, corrupt_b], [], {"text": "leak"}, "master", now, **kwargs)
 
 
 @pytest.mark.asyncio
@@ -768,6 +832,305 @@ async def test_reflection_apply_refine_scoped_split_and_merge_never_leak_to_priv
         "h_sc_cross",
     )
     assert cross_applied == 0
+    after_cross = await refl_engine.aload_reflections("小天")
+    after_cross_by_id = {r["id"]: r for r in after_cross}
+    assert after_cross_by_id["r_sc_2"]["text"] == "group tea daily"
+    assert subject_from_entry(after_cross_by_id["r_sc_2"]) == GROUP_A
+    assert after_cross_by_id["r_sc_2"].get("last_refine_cluster_hash") is None
+    assert after_cross_by_id["r_other_group"]["text"] == "other group note"
+    assert subject_from_entry(after_cross_by_id["r_other_group"]) == GROUP_B
+    assert after_cross_by_id["r_other_group"].get("last_refine_cluster_hash") is None
+    assert all(r.get("text") != "bad" for r in after_cross)
+
+
+def test_build_merge_reflection_folds_absorbed_facts_provenance_and_scope():
+    from memory._reflection.refine import build_merge_reflection
+
+    now = datetime(2026, 6, 15, 12, 0, 0)
+    kwargs = {"id_factory": lambda text: f"ref_{text}", "normalizer": lambda e: e}
+    s1 = {
+        "id": "r1",
+        "text": "Alice likes coffee",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-05-01T10:00:00",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f1"],
+        "counted_fact_ids": ["f1"],
+        "fact_source_counts": {"user": 1, "ai": 0},
+        "speaker_id": "qq:1001",
+        "speaker_label": "Alice",
+        "speaker_trust": 0.9,
+        "speaker_entity_id": "ent_alice",
+        **GROUP_A.as_entry_fields(),
+    }
+    s2 = {
+        "id": "r2",
+        "text": "Alice drinks espresso",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-05-02T10:00:00",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f2"],
+        "counted_fact_ids": ["f2"],
+        "fact_source_counts": {"user": 1, "ai": 0},
+        "speaker_id": "qq:1001",
+        "speaker_label": "Alice",
+        "speaker_trust": 0.8,
+        "speaker_entity_id": "ent_alice",
+        **GROUP_A.as_entry_fields(),
+    }
+
+    # 1) Absorbing a same-scope fact from a different speaker marks mixed and omits single-speaker keys.
+    bob_fact = {
+        "id": "f_bob",
+        "text": "Bob said Alice prefers dark roast",
+        "speaker_id": "qq:2002",
+        "speaker_label": "Bob",
+        "speaker_trust": 0.4,
+        **GROUP_A.as_entry_fields(),
+    }
+    merged_mixed = build_merge_reflection(
+        [s1, s2], ["f_bob"], {"text": "Alice prefers dark roast espresso"},
+        "master", now, absorbed_facts=[bob_fact], **kwargs,
+    )
+    assert subject_from_entry(merged_mixed) == GROUP_A
+    assert merged_mixed.get("speaker_provenance_mixed") is True
+    for key in ("speaker_id", "speaker_trust", "speaker_label", "speaker_entity_id"):
+        assert key not in merged_mixed
+    assert merged_mixed["fact_source_counts"] == {"user": 3, "ai": 0}
+
+    # 2) Absorbing a same-speaker lower-trust fact keeps speaker_id and lowers trust to min.
+    alice_low_fact = {
+        "id": "f_alice_low",
+        "text": "Alice drinks cold brew",
+        "speaker_id": "qq:1001",
+        "speaker_label": "Alice",
+        "speaker_trust": 0.55,
+        "speaker_entity_id": "ent_alice",
+        **GROUP_A.as_entry_fields(),
+    }
+    merged_same = build_merge_reflection(
+        [s1, s2], ["f_alice_low"], {"text": "Alice drinks cold brew and espresso"},
+        "master", now, absorbed_facts=[alice_low_fact], **kwargs,
+    )
+    assert subject_from_entry(merged_same) == GROUP_A
+    assert merged_same.get("speaker_provenance_mixed") is not True
+    assert merged_same["speaker_id"] == "qq:1001"
+    assert merged_same["speaker_label"] == "Alice"
+    assert merged_same["speaker_trust"] == pytest.approx(0.55)
+    assert merged_same["speaker_entity_id"] == "ent_alice"
+
+    # 3) Absorbing an already-counted fact does NOT double-count fact_source_counts,
+    #    yet still participates in provenance folding.
+    already_counted_bob_fact = {
+        "id": "f1",
+        "text": "already counted fact from another speaker",
+        "speaker_id": "qq:2002",
+        "speaker_label": "Bob",
+        "speaker_trust": 0.3,
+        **GROUP_A.as_entry_fields(),
+    }
+    merged_no_double = build_merge_reflection(
+        [s1, s2], ["f1"], {"text": "merged without double count"},
+        "master", now, absorbed_facts=[already_counted_bob_fact], **kwargs,
+    )
+    assert merged_no_double["fact_source_counts"] == {"user": 2, "ai": 0}
+    assert merged_no_double.get("speaker_provenance_mixed") is True
+    assert "speaker_id" not in merged_no_double
+    assert "speaker_trust" not in merged_no_double
+
+    # 4) Absorbing a fact from another scope (or legacy private) raises MemoryScopeError.
+    group_b_fact = {
+        "id": "f_other_scope",
+        "text": "fact from group B",
+        "speaker_id": "qq:1001",
+        "speaker_trust": 0.8,
+        **GROUP_B.as_entry_fields(),
+    }
+    private_fact = {"id": "f_private", "text": "legacy private fact"}
+    with pytest.raises(MemoryScopeError):
+        build_merge_reflection(
+            [s1, s2], ["f_other_scope"], {"text": "cross scope"},
+            "master", now, absorbed_facts=[group_b_fact], **kwargs,
+        )
+    with pytest.raises(MemoryScopeError):
+        build_merge_reflection(
+            [s1, s2], ["f_private"], {"text": "cross scope private"},
+            "master", now, absorbed_facts=[private_fact], **kwargs,
+        )
+
+
+@pytest.mark.asyncio
+async def test_reflection_apply_refine_merge_and_modify_fold_absorbed_fact_provenance_and_scope(
+    tmp_path,
+):
+    from memory.refine import annotate_entry
+
+    _, _, refl_engine, _ = _install_stores(str(tmp_path))
+
+    def _scoped_refl(rid: str, text: str, counted: list[str]) -> dict:
+        return refl_engine._normalize_reflection({
+            "id": rid,
+            "text": text,
+            "entity": "master",
+            "status": "confirmed",
+            "confirmed_at": "2026-05-01T08:00:00",
+            "auto_confirmed": True,
+            "source_fact_ids": list(counted),
+            "counted_fact_ids": list(counted),
+            "fact_source_counts": {"user": len(counted), "ai": 0},
+            "created_at": "2026-05-01T08:00:00",
+            "speaker_id": "qq:1001",
+            "speaker_label": "Alice",
+            "speaker_trust": 0.9,
+            "speaker_entity_id": "ent_alice",
+            **GROUP_A.as_entry_fields(),
+        })
+
+    r1 = _scoped_refl("r_m1", "Alice likes coffee", ["f_existing"])
+    r2 = _scoped_refl("r_m2", "Alice drinks latte", ["f_m2"])
+    r3 = _scoped_refl("r_mod_mixed", "Alice enjoys matcha", ["f_mod_existing"])
+    r4 = _scoped_refl("r_mod_same", "Alice enjoys oolong", ["f_mod_same"])
+    r5 = _scoped_refl("r_cross_guard", "Alice enjoys jazz", ["f_cross"])
+    await refl_engine.asave_reflections("小天", [r1, r2, r3, r4, r5])
+
+    # Fact already counted on r1, plus a new different-speaker fact in GROUP_A.
+    f_existing_bob = annotate_entry(
+        {
+            "id": "f_existing",
+            "text": "already counted fact",
+            "speaker_id": "qq:2002",
+            "speaker_label": "Bob",
+            "speaker_trust": 0.4,
+            **GROUP_A.as_entry_fields(),
+        },
+        type_="fact",
+        entity="master",
+    )
+    f_bob_new = annotate_entry(
+        {
+            "id": "f_bob_new",
+            "text": "Bob confirmed matcha preference",
+            "speaker_id": "qq:2002",
+            "speaker_label": "Bob",
+            "speaker_trust": 0.35,
+            **GROUP_A.as_entry_fields(),
+        },
+        type_="fact",
+        entity="master",
+    )
+    f_alice_low = annotate_entry(
+        {
+            "id": "f_alice_low",
+            "text": "Alice confirmed oolong",
+            "speaker_id": "qq:1001",
+            "speaker_label": "Alice",
+            "speaker_trust": 0.5,
+            "speaker_entity_id": "ent_alice",
+            **GROUP_A.as_entry_fields(),
+        },
+        type_="fact",
+        entity="master",
+    )
+    f_group_b = annotate_entry(
+        {
+            "id": "f_group_b",
+            "text": "Group B secret fact",
+            "speaker_id": "qq:1001",
+            "speaker_label": "Alice",
+            "speaker_trust": 0.9,
+            **GROUP_B.as_entry_fields(),
+        },
+        type_="fact",
+        entity="master",
+    )
+
+    cluster = [
+        annotate_entry(r, type_="reflection", entity="master")
+        for r in (r1, r2, r3, r4, r5)
+    ] + [f_existing_bob, f_bob_new, f_alice_low, f_group_b]
+
+    # 1) Cross-scope merge and cross-scope modify are rejected cleanly without mutating targets.
+    cross_actions = [
+        {
+            "action": "merge",
+            "source_ids": ["r_m1", "r_m2"],
+            "absorbed_from_fact_ids": ["f_group_b"],
+            "produce": {"text": "should be rejected"},
+        },
+        {
+            "action": "modify",
+            "source_id": "r_cross_guard",
+            "absorbed_from_fact_ids": ["f_group_b"],
+            "produce": {"text": "should not mutate"},
+            "reason": "cross_scope",
+        },
+    ]
+    assert await refl_engine.apply_refine_actions(
+        "小天", "master", cluster, cross_actions, "h_cross_facts",
+    ) == 0
+    after_cross = {r["id"]: r for r in await refl_engine.aload_reflections("小天")}
+    assert after_cross["r_cross_guard"]["text"] == "Alice enjoys jazz"
+    assert after_cross["r_cross_guard"]["speaker_id"] == "qq:1001"
+    assert after_cross["r_cross_guard"]["speaker_trust"] == pytest.approx(0.9)
+    assert not after_cross["r_cross_guard"].get("modification_history")
+    assert after_cross["r_cross_guard"].get("last_refine_cluster_hash") is None
+
+    # 2) Same-scope merge & modify fold absorbed-fact provenance and avoid double-counting.
+    valid_actions = [
+        {
+            "action": "merge",
+            "source_ids": ["r_m1", "r_m2"],
+            "absorbed_from_fact_ids": ["f_existing", "f_bob_new"],
+            "produce": {"text": "merged coffee latte"},
+        },
+        {
+            "action": "modify",
+            "source_id": "r_mod_mixed",
+            "absorbed_from_fact_ids": ["f_bob_new"],
+            "produce": {"text": "Alice enjoys matcha (updated)"},
+            "reason": "absorbed bob fact",
+        },
+        {
+            "action": "modify",
+            "source_id": "r_mod_same",
+            "absorbed_from_fact_ids": ["f_alice_low"],
+            "produce": {"text": "Alice enjoys oolong (updated)"},
+            "reason": "absorbed alice low trust fact",
+        },
+    ]
+    assert await refl_engine.apply_refine_actions(
+        "小天", "master", cluster, valid_actions, "h_fold_facts",
+    ) == 3
+
+    reloaded = await refl_engine.aload_reflections("小天")
+    by_text = {r["text"]: r for r in reloaded}
+
+    merged = by_text["merged coffee latte"]
+    assert subject_from_entry(merged) == GROUP_A
+    assert merged.get("speaker_provenance_mixed") is True
+    for key in ("speaker_id", "speaker_trust", "speaker_label", "speaker_entity_id"):
+        assert key not in merged
+    # f_existing was already counted on r1; only f_bob_new adds +1 (1 + 1 + 1 = 3).
+    assert merged["fact_source_counts"] == {"user": 3, "ai": 0}
+    assert sorted(merged["counted_fact_ids"]) == ["f_bob_new", "f_existing", "f_m2"]
+
+    mod_mixed = by_text["Alice enjoys matcha (updated)"]
+    assert subject_from_entry(mod_mixed) == GROUP_A
+    assert mod_mixed.get("speaker_provenance_mixed") is True
+    for key in ("speaker_id", "speaker_trust", "speaker_label", "speaker_entity_id"):
+        assert key not in mod_mixed
+    assert mod_mixed["fact_source_counts"] == {"user": 2, "ai": 0}
+
+    mod_same = by_text["Alice enjoys oolong (updated)"]
+    assert subject_from_entry(mod_same) == GROUP_A
+    assert mod_same.get("speaker_provenance_mixed") is not True
+    assert mod_same["speaker_id"] == "qq:1001"
+    assert mod_same["speaker_label"] == "Alice"
+    assert mod_same["speaker_trust"] == pytest.approx(0.5)
+    assert mod_same["speaker_entity_id"] == "ent_alice"
+    assert mod_same["fact_source_counts"] == {"user": 2, "ai": 0}
 
 
 # ── 5. Three-state scope invariant in cold_store & long_term_sync ────
