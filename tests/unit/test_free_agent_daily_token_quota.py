@@ -3837,3 +3837,92 @@ async def test_model_switch_precompact_service_dispatch_prioritizes_service_free
         mgr._service_free.pop(sid3, None)
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_fit_required_contextvar_isolates_concurrent_background_precompute_summarize(tmp_path):
+    """Foreground _fit_required() must propagate summary_required via ContextVar so a concurrently
+    interleaved background _run_precompute_sidecar() task still sends optional summary_required=False
+    (skipping on deny_summary) while foreground _fit_required() sends summary_required=True."""
+    from unittest.mock import patch
+    from nekopower.runtime.loop.messages import UserMessage
+    from nekopower.runtime.model import LLMClientProvider
+    from nekopower.runtime.protocol import ModelConfig
+    from nekopower.runtime.session import _SUMMARY_REQUIRED, TaskAgentSession, _SummaryQuotaStopped
+    from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, make_spec
+
+    budget_calls: list[dict[str, Any]] = []
+
+    class _IsolationBridge:
+        capabilities = frozenset({"budget"})
+
+        async def call(self, _session_id: str, op: str, payload: dict[str, Any]) -> Any:
+            assert op == "budget"
+            budget_calls.append(dict(payload))
+            if payload.get("summary_required"):
+                return {"stop": True}
+            if payload.get("summary"):
+                return {"deny_summary": True}
+            return None
+
+    free_cfg = ModelConfig(
+        model="free-agent-model",
+        base_url="http://free.test/v1",
+        api_key="free-access",
+        context_window=64_000,
+        max_output_tokens=4_096,
+    )
+    rt_dir = tmp_path / "rt_ctxvar_isolation"
+    rt_dir.mkdir(parents=True, exist_ok=True)
+    spec = make_spec(rt_dir, model=free_cfg)
+    llm = ScriptedLLM([])
+
+    async def factory() -> ScriptedLLM:
+        return llm
+
+    provider = LLMClientProvider(spec.model, client_factory=factory)
+    recorder = Recorder()
+    session = await TaskAgentSession.open(spec, _IsolationBridge(), recorder, model=provider)
+    try:
+        # Ensure transcript has at least one row so _run_precompute_sidecar enters context.precompute.
+        seed_msg = UserMessage(content="seed row for precompute")
+        session.harness.message_list.append(seed_msg)
+        session._record(seed_msg)
+        assert session.transcript.rows()
+        fg_entered = asyncio.Event()
+        release_fg = asyncio.Event()
+
+        async def fg_fit(*, force: bool = False) -> None:
+            del force
+            fg_entered.set()
+            await release_fg.wait()
+            await session._summarize([UserMessage(content="foreground required chunk")], max_tokens=256)
+
+        async def bg_precompute(_self: Any, *_a: Any, **_kw: Any) -> Any:
+            await session._summarize([UserMessage(content="background optional chunk")], max_tokens=256)
+            return None
+
+        session._fit = fg_fit  # type: ignore[method-assign]
+        fg_task = asyncio.create_task(session._fit_required(force=True))
+        await fg_entered.wait()
+
+        # Run background precompute while foreground is actively suspended inside _fit_required().
+        with patch.object(type(session.context), "precompute", bg_precompute):
+            bg_task = asyncio.create_task(session._run_precompute_sidecar())
+            await bg_task
+
+        assert budget_calls == [{"quota_only": True, "summary": True}]
+
+        # Now let foreground _fit_required() invoke _summarize(): must send summary_required=True and stop.
+        release_fg.set()
+        with pytest.raises(_SummaryQuotaStopped):
+            await fg_task
+
+        assert budget_calls == [
+            {"quota_only": True, "summary": True},
+            {"quota_only": True, "summary": True, "summary_required": True},
+        ]
+        assert _SUMMARY_REQUIRED.get() is False
+        assert len(llm.requests) == 0
+    finally:
+        await session.close()

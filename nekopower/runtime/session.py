@@ -203,6 +203,9 @@ MAX_EMPTY_COMPLETION_NUDGES = 2
 MAX_INVALID_TOOL_NUDGES = 2
 MAX_TOTAL_RECOVERY_NUDGES = 4
 _INPUT_POLL_SECONDS = 0.1
+_SUMMARY_REQUIRED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_nekopower_summary_required", default=False
+)
 _REPLY_LANGUAGE_RE = re.compile(
     r"questions with their options, in ([^,.\n]+), whatever language",
 )
@@ -650,7 +653,6 @@ class TaskAgentSession(SessionInbox):
             self._model.prepare_fallback = self._prepare_model_fallback
             self._model.allow_fallback = self._allow_model_fallback
         self._summarize_with_fallback = False
-        self._summary_required_depth = 0
         self._fallback_quota_blocked: bool = False
         self._summary_usage_emitted: int = 0
         self._persisted_managed_context = False
@@ -2659,10 +2661,13 @@ class TaskAgentSession(SessionInbox):
             return
         tokens_before = await self._size()
         pinned = self._pinned()
+        token = _SUMMARY_REQUIRED.set(False)
         try:
             computed = await self.context.precompute(rows, tokens_before, pinned=pinned)
         except (_SummaryQuotaStopped, _SummaryQuotaSkipped):
             return
+        finally:
+            _SUMMARY_REQUIRED.reset(token)
         if computed is None or self._closing or self._abort_requested or self._summarize_with_fallback:
             return
         stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
@@ -2759,11 +2764,11 @@ class TaskAgentSession(SessionInbox):
 
     async def _fit_required(self, **kwargs: Any) -> None:
         """Invoke ``_fit(**kwargs)`` while marking any summary request it issues as mandatory."""
-        self._summary_required_depth += 1
+        token = _SUMMARY_REQUIRED.set(True)
         try:
             await self._fit(**kwargs)
         finally:
-            self._summary_required_depth -= 1
+            _SUMMARY_REQUIRED.reset(token)
 
     async def _fit(
         self,
@@ -3397,7 +3402,7 @@ class TaskAgentSession(SessionInbox):
         ):
             deny_summary_flag: list[bool] = []
             required_now = bool(
-                self._summary_required_depth > 0 if summary_required is None else summary_required
+                _SUMMARY_REQUIRED.get() if summary_required is None else summary_required
             )
             if await self._budget_spent(
                 signal,
