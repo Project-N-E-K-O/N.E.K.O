@@ -84,6 +84,26 @@ describe('malformed chat messages', () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the valid actions, logs block totals, and never keeps a system message on actions alone', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const retry = { id: 'retry', label: 'Retry', action: 'retry' };
+    const mixedActions = {
+      ...textMessage('act-2', 'body'),
+      blocks: [{ type: 'text', text: 'body' }, { type: 'text', text: 1 }],
+      actions: [retry, { id: 'broken' }],
+    };
+    const systemActionsOnly = {
+      ...textMessage('sys-1', 'unused'), role: 'system', blocks: [{ type: 'text', text: 2 }], actions: [retry],
+    };
+
+    const kept = dropInvalidChatMessageParts([mixedActions, systemActionsOnly]) as Array<Record<string, unknown>>;
+
+    expect(kept.map(message => message.id)).toEqual(['act-2']);
+    expect(kept[0].actions).toEqual([retry]);
+    expect(warn.mock.calls[0][1]).toMatchObject({ action: 'repaired', droppedBlocks: 1, totalBlocks: 2, droppedActions: 1 });
+    expect(warn.mock.calls[1][1]).toMatchObject({ action: 'dropped_message' });
+  });
+
   it('logs a message without id once, and logs again when a different problem shows up', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const noId = () => ({ ...textMessage('', 'no id here') });
@@ -146,12 +166,18 @@ describe('ChatErrorBoundary', () => {
     act(() => { root.render(<ChatErrorBoundary resetKey={3}><Child fail /></ChatErrorBoundary>); });
     expect(warn).toHaveBeenCalledTimes(1);
 
-    act(() => { root.render(<ChatErrorBoundary resetKey={4}><Child fail={false} /></ChatErrorBoundary>); });
+    // A different error before recovery is still reported.
+    const TypeFail = () => { throw new TypeError('other private text'); };
+    act(() => { root.render(<ChatErrorBoundary resetKey={4}><TypeFail /></ChatErrorBoundary>); });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private text');
+
+    act(() => { root.render(<ChatErrorBoundary resetKey={5}><Child fail={false} /></ChatErrorBoundary>); });
     expect(container.textContent).toBe('child ok');
 
-    // After a successful render a new failure is reported again.
-    act(() => { root.render(<ChatErrorBoundary resetKey={5}><Child fail /></ChatErrorBoundary>); });
-    expect(warn).toHaveBeenCalledTimes(2);
+    // After a successful render the same failure is reported again.
+    act(() => { root.render(<ChatErrorBoundary resetKey={6}><TypeFail /></ChatErrorBoundary>); });
+    expect(warn).toHaveBeenCalledTimes(3);
 
     act(() => root.unmount());
   });

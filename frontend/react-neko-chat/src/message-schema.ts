@@ -572,17 +572,33 @@ function reportInvalidChatMessage(raw: unknown, index: number, error: z.ZodError
 }
 
 // Optional message fields that can be dropped without losing what the user reads.
+// turnId is left out on purpose: screen visibility hides assistant messages by
+// turn, so dropping it could show a message that should stay hidden.
 const DROPPABLE_OPTIONAL_MESSAGE_FIELDS = new Set([
   'createdAt', 'avatarLabel', 'avatarUrl', 'actions', 'reaction', 'status', 'sortKey',
 ]);
 
-function repairChatMessage(record: Record<string, unknown>): { message: Record<string, unknown>; droppedBlocks: number; droppedFields: number } | null {
+type RepairedChatMessage = {
+  message: Record<string, unknown>;
+  droppedBlocks: number;
+  totalBlocks: number;
+  droppedActions: number;
+  droppedFields: number;
+};
+
+function repairChatMessage(record: Record<string, unknown>): RepairedChatMessage | null {
   const repaired: Record<string, unknown> = { ...record };
   let droppedBlocks = 0;
+  let droppedActions = 0;
   if (Array.isArray(record.blocks)) {
     const validBlocks = record.blocks.filter(block => messageBlockSchema.safeParse(block).success);
     droppedBlocks = record.blocks.length - validBlocks.length;
     repaired.blocks = validBlocks;
+  }
+  if (Array.isArray(record.actions)) {
+    const validActions = record.actions.filter(action => messageActionSchema.safeParse(action).success);
+    droppedActions = record.actions.length - validActions.length;
+    repaired.actions = validActions;
   }
   let droppedFields = 0;
   const first = chatMessageSchema.safeParse(repaired);
@@ -596,11 +612,18 @@ function repairChatMessage(record: Record<string, unknown>): { message: Record<s
     if (!chatMessageSchema.safeParse(repaired).success) return null;
   }
   // A message whose every block was invalid would render as an empty bubble;
-  // keep it only when it still has actions to show.
+  // keep it only when it still has actions to show. System bubbles do not
+  // render message actions, so they are never kept on actions alone.
   const blocks = repaired.blocks as unknown[];
   const actions = repaired.actions as unknown[] | undefined;
-  if (droppedBlocks > 0 && blocks.length === 0 && !actions?.length) return null;
-  return { message: repaired, droppedBlocks, droppedFields };
+  if (droppedBlocks > 0 && blocks.length === 0 && (!actions?.length || repaired.role === 'system')) return null;
+  return {
+    message: repaired,
+    droppedBlocks,
+    totalBlocks: blocks.length + droppedBlocks,
+    droppedActions,
+    droppedFields,
+  };
 }
 
 export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
@@ -617,6 +640,8 @@ export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
       reportInvalidChatMessage(raw, index, whole.error, {
         action: 'repaired',
         droppedBlocks: repaired.droppedBlocks,
+        totalBlocks: repaired.totalBlocks,
+        droppedActions: repaired.droppedActions,
         droppedFields: repaired.droppedFields,
       });
       kept.push(repaired.message);
