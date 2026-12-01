@@ -332,20 +332,116 @@ async def test_correction_keep_new_blocks_resurrection_of_retired_text(tmp_path)
     assert resolved == 2
 
     facts = persona["master"]["facts"]
-    # Blocked hollow wording: old entry removed, tombstone preserved, NO live resurrection.
+    # Blocked hollow wording: old entry is retained (not dropped), tombstone
+    # stays preserved, NO live resurrection is added, and cid_blocked is stamped.
     hollow_matches = [e for e in facts if e.get("text") == "User always feels deeply bonded"]
     assert len(hollow_matches) == 1
     assert hollow_matches[0]["id"] == "p_hollow"
     assert PERMANENT_SUPPRESSION_KEY in hollow_matches[0]
-    assert not any(e.get("text") == "User rarely chats at night" for e in facts)
+    retained_old = [e for e in facts if e.get("text") == "User rarely chats at night"]
+    assert len(retained_old) == 1
+    assert "cid_blocked" in (retained_old[0].get("applied_correction_ids") or [])
 
-    # Stale retirement does not block restatement: fresh live entry is appended.
+    # Stale retirement does not block restatement: old entry replaced by fresh live entry.
+    assert not any(e.get("text") == "User works in Tokyo" for e in facts)
     kyoto_live = [
         e for e in facts
         if e.get("text") == "User currently works in Kyoto"
         and PERMANENT_SUPPRESSION_KEY not in e
     ]
     assert len(kyoto_live) == 1
+
+
+@pytest.mark.asyncio
+async def test_correction_keep_new_blocked_retains_old_entry_and_cids(tmp_path):
+    """When keep_new is blocked by a wording-retired tombstone, old entries
+    must be preserved in place (including normalizing bare legacy strings)
+    and stamped with both inherited and new correction IDs."""
+    env = _install(str(tmp_path))
+    live_tea = {
+        **env.pm._normalize_entry("喜欢喝茶"),
+        "id": "p_tea",
+        "applied_correction_ids": ["cid_prev"],
+        "applied_correction_id": "cid_prev",
+    }
+    tombstone_coffee = {
+        **env.pm._normalize_entry("喜欢喝咖啡"),
+        "id": "p_coffee_ret",
+        **_retired(issue="hollow"),
+    }
+    tombstone_juice = {
+        **env.pm._normalize_entry("喜欢喝果汁"),
+        "id": "p_juice_ret",
+        **_retired(issue="redundant"),
+    }
+    persona = {
+        "master": {
+            "facts": [
+                live_tea,
+                tombstone_coffee,
+                "喜欢喝牛奶",  # bare legacy string
+                tombstone_juice,
+            ],
+        },
+    }
+    await env.pm.asave_persona(NAME, persona)
+
+    corrections = [
+        {
+            "correction_id": "cid_keep_new",
+            "entity": "master",
+            "old_text": "喜欢喝茶",
+            "new_text": "喜欢喝咖啡",
+            "created_at": datetime.now().isoformat(),
+        },
+        {
+            "correction_id": "cid_keep_new_str",
+            "entity": "master",
+            "old_text": "喜欢喝牛奶",
+            "new_text": "喜欢喝果汁",
+            "created_at": datetime.now().isoformat(),
+        },
+    ]
+    resolved = await env.pm._apply_correction_results_locked(
+        NAME,
+        persona,
+        corrections,
+        {0, 1},
+        [
+            {"index": 0, "action": "keep_new"},
+            {"index": 1, "action": "keep_new"},
+        ],
+    )
+    assert resolved == 2
+
+    facts = persona["master"]["facts"]
+
+    # Dict old entry retained with both inherited and new correction IDs; retired wording not resurrected.
+    tea_entries = [e for e in facts if isinstance(e, dict) and e.get("text") == "喜欢喝茶"]
+    assert len(tea_entries) == 1
+    assert tea_entries[0]["id"] == "p_tea"
+    assert "cid_prev" in (tea_entries[0].get("applied_correction_ids") or [])
+    assert "cid_keep_new" in (tea_entries[0].get("applied_correction_ids") or [])
+    coffee_live = [
+        e for e in facts
+        if isinstance(e, dict)
+        and e.get("text") == "喜欢喝咖啡"
+        and PERMANENT_SUPPRESSION_KEY not in e
+    ]
+    assert coffee_live == []
+
+    # Bare-string old entry retained, normalized to dict in place, and stamped with cid_keep_new_str.
+    milk_entries = [e for e in facts if isinstance(e, dict) and e.get("text") == "喜欢喝牛奶"]
+    assert len(milk_entries) == 1
+    assert milk_entries[0].get("id")
+    assert "cid_keep_new_str" in (milk_entries[0].get("applied_correction_ids") or [])
+    juice_live = [
+        e for e in facts
+        if isinstance(e, dict)
+        and e.get("text") == "喜欢喝果汁"
+        and PERMANENT_SUPPRESSION_KEY not in e
+    ]
+    assert juice_live == []
 
 
 @pytest.mark.asyncio

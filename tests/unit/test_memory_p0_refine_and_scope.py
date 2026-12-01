@@ -170,6 +170,12 @@ def _stamp_vec(entry: dict, vec: list[float]) -> dict:
             '````json\n[{"action": "modify", "source_id": "r1", "produce": {"text": "uses ```py\\nx=1\\n``` blocks"}}]\n````',
             [{"action": "modify", "source_id": "r1", "produce": {"text": "uses ```py\nx=1\n``` blocks"}}],
         ),
+        (
+            "Notes "
+            + " ".join("[0]" for _ in range(70))
+            + '\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ok"}}]\n```',
+            [{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ok"}}],
+        ),
     ],
 )
 def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
@@ -203,12 +209,18 @@ def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
         ),
         (
             'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ex"}}]\n```\n'
-            + " ".join("[0]" for _ in range(65))
+            + " ".join("[0]" for _ in range(70))
+            + "\nFinal answer: []",
+            "ambiguous",
+        ),
+        (
+            'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "ex"}}]\n```\n'
+            + " ".join("[{broken" for _ in range(65))
             + "\nFinal answer: []",
             "scan budget exhausted",
         ),
         (
-            "Notes " + " ".join("[0]" for _ in range(65)) + " Final answer: []",
+            "Notes " + " ".join("[{broken" for _ in range(65)) + " Final answer: []",
             "scan budget exhausted",
         ),
     ],
@@ -821,6 +833,67 @@ def test_build_merge_reflection_preserves_scope_provenance_confirmed_at_and_bloc
     corrupt_b = {"id": "c2", "text": "b", "status": "pending", "subject_id": ["x"]}
     with pytest.raises(MemoryScopeError):
         build_merge_reflection([corrupt_a, corrupt_b], [], {"text": "leak"}, "master", now, **kwargs)
+
+
+def test_build_merge_reflection_confirmed_at_chronological_and_auto_confirmed_rules():
+    from memory._reflection.refine import build_merge_reflection
+
+    now = datetime(2026, 6, 15, 12, 0, 0)
+    kwargs = {"id_factory": lambda text: f"ref_{text}", "normalizer": lambda e: e}
+
+    # Mixed timezone confirmed_at: +02:00 at 11:00 is 09:00 UTC (chronologically earlier
+    # than 10:00Z despite sorting later lexicographically).
+    src_utc = {
+        "id": "r_utc",
+        "text": "user likes tea",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-04-01T10:00:00Z",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f1"],
+    }
+    src_plus2 = {
+        "id": "r_plus2",
+        "text": "user drinks green tea",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-04-01T11:00:00+02:00",
+        "auto_confirmed": True,
+        "source_fact_ids": ["f2"],
+    }
+    merged_all_auto = build_merge_reflection(
+        [src_utc, src_plus2], [], {"text": "user loves green tea"}, "master", now, **kwargs,
+    )
+    assert merged_all_auto["confirmed_at"] == "2026-04-01T11:00:00+02:00"
+    assert merged_all_auto["auto_confirmed"] is True
+
+    # User-confirmed + auto-confirmed must NOT downgrade the merge to auto_confirmed.
+    src_user_confirmed = {
+        "id": "r_user",
+        "text": "user likes tea",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-04-01T10:00:00Z",
+        "source_fact_ids": ["f1"],
+    }
+    merged_mixed_confirm = build_merge_reflection(
+        [src_user_confirmed, src_plus2], [], {"text": "user loves tea"}, "master", now, **kwargs,
+    )
+    assert merged_mixed_confirm["confirmed_at"] == "2026-04-01T11:00:00+02:00"
+    assert "auto_confirmed" not in merged_mixed_confirm
+
+    # Auto-confirmed + pending: all confirmed sources are auto-confirmed -> keeps auto_confirmed=True.
+    src_pending = {
+        "id": "r_pending",
+        "text": "user drinks oolong",
+        "entity": "master",
+        "status": "pending",
+        "source_fact_ids": ["f3"],
+    }
+    merged_auto_plus_pending = build_merge_reflection(
+        [src_plus2, src_pending], [], {"text": "user drinks tea"}, "master", now, **kwargs,
+    )
+    assert merged_auto_plus_pending["auto_confirmed"] is True
 
 
 @pytest.mark.asyncio

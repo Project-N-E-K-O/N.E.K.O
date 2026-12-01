@@ -8,8 +8,9 @@
   ``None == None`` deadlock on corrupt-subject rows and clearing stuck
   ``_near_dup_pending`` markers when ``_aenqueue_near_dup_pairs`` skips all
   incoming pairs.
-- ``memory.evidence_handlers``: ``ShardCorruptError`` pauses reconciler replay
-  without advancing the sentinel or executing downstream events until repaired.
+- ``memory.evidence_handlers``: ``ShardCorruptError`` skips active-view removal
+  and returns ``False`` so the entry stays intact in the active view while
+  trailing events continue replaying normally.
 """
 from __future__ import annotations
 
@@ -380,11 +381,11 @@ async def test_aenqueue_near_dup_pairs_acks_pending_when_all_pairs_have_none_dom
     assert all("_near_dup_pending" not in r for r in reloaded)
 
 
-# ── memory.evidence_handlers: Reconciler pause-and-resume ordering ──────────
+# ── memory.evidence_handlers: Reconciler trailing-event resilience ──────────
 
 
 @pytest.mark.asyncio
-async def test_reconciler_blocks_downstream_events_on_corrupt_shard_until_repaired(
+async def test_reconciler_keeps_active_entry_and_replays_trailing_event_on_corrupt_shard(
     tmp_path,
 ):
     from memory.event_log import (
@@ -460,25 +461,19 @@ async def test_reconciler_blocks_downstream_events_on_corrupt_shard_until_repair
     archive_dir = re_eng._reflections_archive_dir("小天")
     os.makedirs(archive_dir, exist_ok=True)
     shard_path = os.path.join(archive_dir, shard_name)
+    corrupt_payload = "not valid json"
     with open(shard_path, "w", encoding="utf-8") as fh:
-        fh.write("not valid json")
+        fh.write(corrupt_payload)
 
-    # Corrupt shard pauses replay at prior_id; downstream tail_id must NOT run yet.
-    assert await rec.areconcile("小天") == 0
-    assert ev.read_sentinel("小天") == prior_id
-    mid_rows = await re_eng.aload_reflections("小天", include_archived=True)
-    by_id = {r["id"]: r for r in mid_rows}
-    assert "r_arch" in by_id
-    assert by_id["r_tail"]["reinforcement"] == 1.0
-
-    # Repair shard -> both events replay in order and sentinel reaches tail_id.
-    with open(shard_path, "w", encoding="utf-8") as fh:
-        json.dump([], fh)
-
-    assert await rec.areconcile("小天") == 2
+    # Corrupt shard makes E1 skip Step 3 and return False: r_arch stays intact
+    # in the active view, the corrupt shard is untouched, and trailing tail_id
+    # replays normally with sentinel reaching tail_id (avoiding live-write orphan).
+    assert await rec.areconcile("小天") == 1
     assert ev.read_sentinel("小天") == tail_id
+    assert ev.replay_paused_in_process("小天") is False
     final_rows = await re_eng.aload_reflections("小天", include_archived=True)
-    assert [r["id"] for r in final_rows] == ["r_tail"]
-    assert final_rows[0]["reinforcement"] == 3.5
+    by_id = {r["id"]: r for r in final_rows}
+    assert "r_arch" in by_id
+    assert by_id["r_tail"]["reinforcement"] == 3.5
     with open(shard_path, encoding="utf-8") as fh:
-        assert any(e.get("id") == "r_arch" for e in json.load(fh))
+        assert fh.read() == corrupt_payload

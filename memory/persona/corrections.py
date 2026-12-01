@@ -1365,26 +1365,59 @@ class CorrectionsMixin:
                             _stamp_applied_cid(new_entry, item_cid)
                             section_facts.append(new_entry)
             elif action == 'keep_new':
-                old_entries = [
-                    e for e in section_facts
+                old_matches = [
+                    (j, e) for j, e in enumerate(section_facts)
                     if (e.get('text', '') if isinstance(e, dict) else str(e)) == old_text
                     and _entry_in_scope(e)
                     and not is_permanently_suppressed(e)
                 ]
+                old_entries = [e for _, e in old_matches]
                 inherited_cids: list[str] = []
                 for old_entry in old_entries:
                     for cid in _applied_cids(old_entry):
                         if cid not in inherited_cids:
                             inherited_cids.append(cid)
-                section_facts[:] = [
-                    e for e in section_facts
-                    if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
-                    or not _entry_in_scope(e)
-                    or is_permanently_suppressed(e)
-                ]
-                live_new_match = _find_live_entry(new_text)
-                if live_new_match is None:
-                    if not _is_blocked_by_retirement(new_text):
+                has_other_live_new = (
+                    new_text != old_text and _find_live_entry(new_text) is not None
+                )
+                if not has_other_live_new and _is_blocked_by_retirement(new_text):
+                    # Replacement wording is blocked by permanent suppression:
+                    # retain old_entries in place instead of deleting them, and
+                    # stamp item_cid / inherited_cids so replay dedup stays intact
+                    # (aligned with the merge branch above).
+                    target_entry = None
+                    if old_matches:
+                        first_idx, retained = old_matches[0]
+                        prev_retained_id = id(retained)
+                        if not isinstance(retained, dict):
+                            retained = self._normalize_entry_for_section(
+                                persona, entity, retained,
+                            )
+                            if item_subject is not None:
+                                retained.update(item_subject.as_entry_fields())
+                            retained = self._normalize_entry(retained)
+                            if isinstance(retained, dict):
+                                _ensure_entry_id(retained)
+                            section_facts[first_idx] = retained
+                            _redirect_replaced_entries(
+                                {prev_retained_id}, retained,
+                            )
+                        if isinstance(retained, dict):
+                            _stamp_applied_cid(
+                                retained,
+                                item_cid,
+                                inherited=inherited_cids,
+                            )
+                        target_entry = retained
+                else:
+                    section_facts[:] = [
+                        e for e in section_facts
+                        if (e.get('text', '') if isinstance(e, dict) else str(e)) != old_text
+                        or not _entry_in_scope(e)
+                        or is_permanently_suppressed(e)
+                    ]
+                    live_new_match = _find_live_entry(new_text)
+                    if live_new_match is None:
                         replacement = _stamped_new_entry(new_text)
                         from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
                         if preference == 'new':
@@ -1411,49 +1444,47 @@ class CorrectionsMixin:
                         section_facts.append(replacement)
                         target_entry = replacement
                     else:
-                        target_entry = None
-                else:
-                    existing_idx, existing = live_new_match
-                    if not isinstance(existing, dict):
-                        existing = self._normalize_entry_for_section(
-                            persona, entity, existing,
+                        existing_idx, existing = live_new_match
+                        if not isinstance(existing, dict):
+                            existing = self._normalize_entry_for_section(
+                                persona, entity, existing,
+                            )
+                            if item_subject is not None:
+                                existing.update(item_subject.as_entry_fields())
+                        if old_entries and preference == 'new':
+                            from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
+                            prior_history = (
+                                list(old_entries[0].get('version_history') or [])
+                                if isinstance(old_entries[0], dict)
+                                else []
+                            )
+                            existing['version_history'] = (
+                                list(existing.get('version_history') or [])
+                                + prior_history
+                                + [
+                                    _history_snapshot(
+                                        old_text, 'old', 'trust_superseded',
+                                    )
+                                ]
+                            )[-_VH_MAX:]
+                        target_entry = _fold_into_live_entry(
+                            existing_idx,
+                            existing,
+                            include_old_source=False,
+                            inherited_cids=inherited_cids,
                         )
-                        if item_subject is not None:
-                            existing.update(item_subject.as_entry_fields())
-                    if old_entries and preference == 'new':
-                        from config import PERSONA_VERSION_HISTORY_MAX as _VH_MAX
-                        prior_history = (
-                            list(old_entries[0].get('version_history') or [])
-                            if isinstance(old_entries[0], dict)
-                            else []
-                        )
-                        existing['version_history'] = (
-                            list(existing.get('version_history') or [])
-                            + prior_history
-                            + [
-                                _history_snapshot(
-                                    old_text, 'old', 'trust_superseded',
-                                )
-                            ]
-                        )[-_VH_MAX:]
-                    target_entry = _fold_into_live_entry(
-                        existing_idx,
-                        existing,
-                        include_old_source=False,
-                        inherited_cids=inherited_cids,
-                    )
-                redirected_ids = {id(e) for e in old_entries}
-                if live_new_match is not None:
-                    redirected_ids.add(id(live_new_match[1]))
-                _redirect_replaced_entries(redirected_ids, target_entry)
-                if (
-                    old_entries
-                    and new_text != old_text
-                    and isinstance(target_entry, dict)
-                ):
-                    replaced_old_entries[
-                        (entity, item_scope_key, old_text)
-                    ] = target_entry
+                    redirected_ids = {id(e) for e in old_entries}
+                    if live_new_match is not None:
+                        redirected_ids.add(id(live_new_match[1]))
+                    _redirect_replaced_entries(redirected_ids, target_entry)
+                    if (
+                        old_entries
+                        and new_text != old_text
+                        and isinstance(target_entry, dict)
+                    ):
+                        replaced_old_entries[
+                            (entity, item_scope_key, old_text)
+                        ] = target_entry
             elif action == 'keep_old':
                 # When trust arbitration selects the old observation, the new observation must not silently disappear: embed it in the winner's
                 # version_history, preserving full text, speaker, and trust so it can be manually restored.
@@ -1893,6 +1924,11 @@ class CorrectionsMixin:
                     )
                 )
 
+                # Unlike automated batch resolution, manual UI resolution
+                # (keep_both / keep_new / merge) intentionally does not apply
+                # _is_blocked_by_retirement so an explicit user decision can
+                # override an automated introspection retirement while leaving
+                # existing tombstones untouched.
                 if action == "keep_old" or already_applied:
                     pass
                 elif action == "keep_both":

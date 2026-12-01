@@ -333,10 +333,18 @@ def build_merge_reflection(
             ts for source in srcs
             if isinstance((ts := source.get("confirmed_at")), str) and ts.strip()
         ]
-        built["confirmed_at"] = (
-            min(confirmed_times) if confirmed_times else now.isoformat()
-        )
-        if any(source.get("auto_confirmed") for source in srcs):
+        parsed_confirmed = [
+            parsed for ts in confirmed_times
+            if (parsed := _parse_oldest_at(ts)) is not None
+        ]
+        if parsed_confirmed:
+            built["confirmed_at"] = min(parsed_confirmed, key=lambda item: item[0])[1]
+        elif confirmed_times:
+            built["confirmed_at"] = min(confirmed_times)
+        else:
+            built["confirmed_at"] = now.isoformat()
+        confirmed_srcs = [s for s in srcs if s.get("status") == "confirmed"]
+        if confirmed_srcs and all(s.get("auto_confirmed") for s in confirmed_srcs):
             built["auto_confirmed"] = True
     merged_oldest = _merged_source_facts_oldest_at(srcs, fact_source_ids, absorbed_facts)
     if merged_oldest is not None:

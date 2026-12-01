@@ -635,11 +635,12 @@ def make_reflection_archive_handler(reflection_engine):
         # ``ShardCorruptError`` instead of silently returning False.
         # We MUST NOT proceed to step 3 in that case — removing the
         # entry from the active view when we couldn't verify the shard
-        # would lose the only remaining copy. Log and re-raise so
-        # EventLog.apply_and_advance does NOT advance the sentinel and
-        # Reconciler pauses replay with the view intact; the next
-        # reconciler boot will retry once the operator has repaired
-        # (or removed) the corrupt shard.
+        # would lose the only remaining copy. Skip Step 3 and return
+        # False so the entry stays intact in the active view for
+        # ``_periodic_archive_sweep_loop`` to re-archive later, and
+        # trailing events E2..En continue replaying normally rather than
+        # pausing and risking being orphaned by the next live
+        # ``record_and_save`` (``memory/event_log.py:1157-1180``).
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -656,9 +657,9 @@ def make_reflection_archive_handler(reflection_engine):
             except ShardCorruptError as e:
                 logger.warning(
                     f"[ArchiveHandler] {name}: 目标分片损坏，保留 active view "
-                    f"中的 reflection_id={rid} 待人工修复后重放: {e}"
+                    f"中的 reflection_id={rid} 供后续重归档: {e}"
                 )
-                raise
+                return False
 
         # Step 3: remove from the active view (the original handler
         # behavior — still idempotent).
@@ -728,10 +729,12 @@ def make_persona_archive_handler(persona_manager):
         # entry_snapshot (round-1 logs).
         #
         # Coderabbit PR #934 round-3 Major (twin of reflection handler):
-        # corrupt target shard raises ``ShardCorruptError`` — log and
-        # re-raise so EventLog.apply_and_advance does NOT advance the
-        # sentinel and the persona view stays untouched until the shard
-        # is repaired and replayed.
+        # corrupt target shard raises ``ShardCorruptError`` — skip Step 3
+        # and return False so the entry stays intact in the persona view
+        # for ``_periodic_archive_sweep_loop`` to re-archive later, and
+        # trailing events E2..En continue replaying normally rather than
+        # pausing and risking being orphaned by the next live
+        # ``record_and_save`` (``memory/event_log.py:1157-1180``).
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -748,9 +751,9 @@ def make_persona_archive_handler(persona_manager):
             except ShardCorruptError as e:
                 logger.warning(
                     f"[ArchiveHandler] {name}: 目标分片损坏，保留 persona "
-                    f"{entity_key}/{entry_id} 待人工修复后重放: {e}"
+                    f"{entity_key}/{entry_id} 供后续重归档: {e}"
                 )
-                raise
+                return False
 
         # Step 3: persona main-view removal.
         path = persona_manager._persona_path(name)

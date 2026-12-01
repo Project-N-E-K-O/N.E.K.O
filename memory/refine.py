@@ -157,12 +157,30 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(parts)
 
 
+def _find_next_action_array_start(fragment: str, pos: int) -> int:
+    """Return the index of the next ``[`` followed (after optional whitespace) by ``{`` or ``]``, or ``-1``."""
+    n = len(fragment)
+    while pos < n:
+        start = fragment.find("[", pos)
+        if start == -1:
+            return -1
+        k = start + 1
+        while k < n and fragment[k].isspace():
+            k += 1
+        if k < n and fragment[k] in "{]":
+            return start
+        pos = start + 1
+    return -1
+
+
 def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
     """Scan ``fragment`` for balanced JSON action arrays (non-empty list of dicts or ``[]``).
 
-    Ignores prose index citations such as ``[0]`` by requiring action-array
-    shape (empty list or list of dicts). Raises ``json.JSONDecodeError`` if the
-    scan attempt budget is exhausted while unscanned ``[`` characters remain.
+    Skips prose index citations such as ``[0]`` in O(1) without spending scan
+    budget (only ``[`` followed after optional whitespace by ``{`` or ``]``
+    counts toward the 64-attempt limit). Raises ``json.JSONDecodeError`` if the
+    scan attempt budget is exhausted while another action-array start remains
+    in the tail.
     """
     dict_list_candidates: list[list] = []
     empty_list_seen = False
@@ -170,8 +188,9 @@ def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
     i = 0
     attempts = 0
     while i < n and attempts < 64:
-        start = fragment.find("[", i)
+        start = _find_next_action_array_start(fragment, i)
         if start == -1:
+            i = n
             break
         attempts += 1
         depth = 0
@@ -212,7 +231,7 @@ def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
                 empty_list_seen = True
             elif all(isinstance(item, dict) for item in parsed):
                 dict_list_candidates.append(parsed)
-    if i < n and fragment.find("[", i) != -1:
+    if i < n and _find_next_action_array_start(fragment, i) != -1:
         raise json.JSONDecodeError(
             "refine action array scan budget exhausted", fragment, i,
         )
