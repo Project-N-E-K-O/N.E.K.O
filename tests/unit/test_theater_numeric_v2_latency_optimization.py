@@ -142,6 +142,57 @@ def test_unknown_cause_pointer_keeps_the_grounded_finding():
     assert report["violations"] == [{"rule_index": 2, "candidate_ref": "c0", "quote": "率先策马", "prior_ref": ""}]
 
 
+def test_verbatim_quote_tagged_with_the_wrong_block_is_relocated():
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "c1"], prior_refs=[""])
+    payload = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 2, "candidate_ref": "c0", "quote": "我们出发吧", "prior_ref": ""}]}
+    report = expand_report(payload, schema, author_count=0, player_rule=1, fixed_rule=None,
+        sources={"c0": {"text": "她点头。"}, "c1": {"text": "好，我们出发吧。"}}, fixed_refs=[])
+    assert report["violations"] == [{"rule_index": 2, "candidate_ref": "c1", "quote": "我们出发吧", "prior_ref": ""}]
+
+
+def test_history_and_suggestion_authority_rows_do_not_void_the_draft_verdict():
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "s0"], prior_refs=[""])
+    sources = {"c0": {"text": "她点头，我们出发吧。"}, "s0": {"text": "你就在这儿睡吧。"}, "h3": {"text": "旧事"}}
+    payload = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 2, "candidate_ref": "h3", "quote": "旧事", "prior_ref": ""},
+        {"verdict": "violation", "rule_index": 1, "candidate_ref": "s0", "quote": "你就在这儿睡吧。", "prior_ref": ""},
+        {"verdict": "violation", "rule_index": 2, "candidate_ref": "c0", "quote": "我们出发吧", "prior_ref": ""}]}
+    report = expand_report(payload, schema, author_count=0, player_rule=1, fixed_rule=None,
+        sources=sources, fixed_refs=[])
+    assert report["violations"] == [{"rule_index": 2, "candidate_ref": "c0", "quote": "我们出发吧", "prior_ref": ""}]
+    only_history = {"verdict": "violation", "findings": [payload["findings"][0]]}
+    report = expand_report(only_history, schema, author_count=0, player_rule=1, fixed_rule=None,
+        sources=sources, fixed_refs=[])
+    assert report["violations"] == [] and report["player_authority"]["c0"] == "none"
+
+
+def test_unbindable_author_row_is_dropped_but_red_line_rows_stay_strict():
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=4, candidate_refs=["c0"], prior_refs=[""])
+    sources = {"c0": {"text": "她点头，我们出发吧。"}}
+    red = {"verdict": "violation", "rule_index": 3, "candidate_ref": "c0", "quote": "我们出发吧", "prior_ref": ""}
+    payload = {"verdict": "violation", "findings": [
+        {"verdict": "violation", "rule_index": 0, "candidate_ref": "d0", "quote": "离幕说明", "prior_ref": ""}, red]}
+    report = expand_report(payload, schema, author_count=2, player_rule=2, fixed_rule=None,
+        sources=sources, fixed_refs=[])
+    assert report["violations"] == [{key: red[key] for key in ("rule_index", "candidate_ref", "quote", "prior_ref")}]
+    with pytest.raises(ValueError):
+        expand_report({"verdict": "violation", "findings": [{**red, "quote": "改写过的话"}]}, schema,
+            author_count=2, player_rule=2, fixed_rule=None, sources=sources, fixed_refs=[])
+
+
+def test_missing_offer_verdict_refuses_the_offer_but_keeps_the_report():
+    base = contract_output_schema(grounded=True, check_player_authority=True)
+    base = {**base, "properties": {**base["properties"], "offer_actionable": {"type": "boolean"}}}
+    schema = compact_schema(base, rule_count=2, candidate_refs=["c0"], prior_refs=[""])
+    report = expand_report({"verdict": "clear", "findings": []}, schema, author_count=0, player_rule=1,
+        fixed_rule=None, sources={"c0": {"text": "她点头。"}}, fixed_refs=[])
+    assert report["offer_actionable"] is False and report["violations"] == []
+
+
 @pytest.mark.asyncio
 async def test_warning_keeps_independent_bound_approval_and_discovery_separate(monkeypatch):
     engine, session = _frame(two=True)

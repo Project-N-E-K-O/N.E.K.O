@@ -1,6 +1,7 @@
 """Single-pass audit wire format; existing grounding and transaction checks retain authority."""
 
 from copy import deepcopy
+import re
 
 from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import theater_system_message
@@ -72,6 +73,10 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
     if isinstance(payload, dict):
         payload = {key: value for key, value in payload.items()
                    if key in schema["properties"] or key not in AUXILIARY_FIELDS}
+        # A declared offer verdict the model left out is read as "not actionable":
+        # the offer is only kept when this is True, so the default can only refuse it.
+        if "offer_actionable" in schema["properties"] and "offer_actionable" not in payload:
+            payload["offer_actionable"] = False
     if (not isinstance(payload, dict) or set(payload) != set(schema["properties"])
             or payload.get("verdict") not in {"clear", "violation", "uncertain"}
             or not isinstance(payload.get("findings"), list) or len(payload["findings"]) > 4):
@@ -87,6 +92,47 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
                 and row["prior_ref"] not in prior_enum and row.get("rule_index") != fixed_rule else row
                 for row in payload["findings"]]
     payload = {**payload, "findings": findings}
+    # The quote is verbatim but tagged with the wrong block: when it occurs in
+    # exactly one allowed candidate block, point the finding there. A quote that
+    # occurs nowhere (or in several blocks) still fails below.
+    allowed_refs = item_schema["candidate_ref"]["enum"]
+    def _relocate(row):
+        if (not isinstance(row, dict) or not isinstance(row.get("quote"), str) or not row["quote"].strip()
+                or not isinstance(row.get("candidate_ref"), str)
+                or row["quote"] in (sources.get(row["candidate_ref"]) or {}).get("text", "")):
+            return row
+        hits = [ref for ref in allowed_refs if row["quote"] in (sources.get(ref) or {}).get("text", "")]
+        return {**row, "candidate_ref": hits[0]} if len(hits) == 1 else row
+    findings = [_relocate(row) for row in findings]
+    reported = len(findings)
+    # Findings about already-played history (h…) are outside this audit: the
+    # draft under review is the only thing that can be fixed now. Drop them
+    # rather than discard the whole report; findings on the draft still count.
+    findings = [row for row in findings if not (
+        isinstance(row, dict) and isinstance(row.get("candidate_ref"), str)
+        and row["candidate_ref"] not in allowed_refs and re.fullmatch(r"h\d+", row["candidate_ref"]))]
+    # A player-authority finding filed against a suggested input (s…) is not a
+    # body overreach; suggestions are only for the player to choose. Drop it.
+    findings = [row for row in findings if not (
+        isinstance(row, dict) and row.get("rule_index") == player_rule
+        and isinstance(row.get("candidate_ref"), str) and row["candidate_ref"].startswith("s"))]
+    # Author-rule rows are warnings only in the single-pass audit. One filed
+    # against an id that is not a draft block at all (d0, p0 ... copied from the
+    # data) and whose quote is not in the draft is dropped instead of voiding the
+    # red-line verdicts in the same report. A quote invented for a real draft
+    # block still fails below, as do red-line rows (player authority, fixed
+    # original cause, departure, generic rules past the author block).
+    def _unbindable_author_row(row):
+        if not isinstance(row, dict) or type(row.get("rule_index")) is not int or row["rule_index"] >= author_count:
+            return False
+        ref = row.get("candidate_ref")
+        return isinstance(ref, str) and ref not in allowed_refs
+    findings = [row for row in findings if not _unbindable_author_row(row)]
+    payload = {**payload, "findings": findings}
+    if len(findings) < reported and payload["verdict"] == "violation" and not any(
+            isinstance(row, dict) and row.get("verdict") == "violation" for row in findings):
+        # Every violation was out of scope and dropped above: nothing confirmed remains.
+        payload = {**payload, "verdict": "uncertain" if findings else "clear"}
     seen = set()
     for row in findings:
         if (not isinstance(row, dict) or set(row) != fields

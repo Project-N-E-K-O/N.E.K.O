@@ -1023,8 +1023,13 @@ async def _verify_contract_boundaries(
                 diagnostics["grounded_findings"] = len(findings)
             if single_pass:
                 if (audit_quote_errors or player_authority_bad_refs or player_authority_unrepairable
-                        or author_protocol_invalid or scope_protocol_invalid):
+                        or scope_protocol_invalid):
                     raise _ev.NumericV2EvaluatorOutputError("numeric_v2_contract_check_invalid")
+                if author_protocol_invalid:
+                    # In single-pass mode author rules only produce nonblocking warnings
+                    # (see ``blocking`` below). A malformed author row is recorded as such
+                    # a warning instead of voiding the red-line verdicts of the same report.
+                    warn_uncertain("author_protocol")
                 blocking = {_ev._PLAYER_AUTHORITY_RULE, _ev._UNREVEALED_STORY_RULE}
                 if has_route_rule:
                     blocking.add(required[route_rule_index])

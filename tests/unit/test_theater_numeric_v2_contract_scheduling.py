@@ -204,7 +204,8 @@ async def test_required_review_remains_inside_whole_turn_deadline_and_keeps_orig
 @pytest.mark.parametrize("contract,full_review,evaluation,expected_reserve", [
     (False, False, False, 8.5), (False, False, True, 8.5),
     (True, True, True, 8.5), (False, True, True, 8.5),
-    (True, False, True, 8.5), (True, False, False, 8.5),
+    # Required contract review reserves one full audit wait (timeout + 0.5 s).
+    (True, False, True, 15.5), (True, False, False, 15.5),
 ])
 async def test_extra_generation_reserve_only_applies_to_required_contract_review(
     tmp_path, monkeypatch, contract, full_review, evaluation, expected_reserve,
