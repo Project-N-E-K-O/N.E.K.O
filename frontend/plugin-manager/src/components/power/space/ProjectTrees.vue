@@ -12,7 +12,7 @@
       <p class="muted">{{ t('power.trees.waitingHint') }}</p>
     </template>
     <!-- What came of the last thing the user did to one that is not listed any more: one that is says it itself. -->
-    <p v-if="said" class="said" role="status" data-testid="trees-said">{{ said }}</p>
+    <p v-if="said" class="said" role="status" data-testid="trees-said">{{ said }}<a v-if="saidPrUrl" :href="saidPrUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="trees-said-pr-link">{{ saidPrUrl }}</a></p>
     <p v-if="error" class="error" role="alert" data-testid="trees-error">{{ error }}</p>
     <TreeActions
       v-for="item in waiting"
@@ -20,6 +20,7 @@
       :tree="item"
       :title="[item.session_name, item.title].filter(Boolean).join(' · ')"
       @changed="changed"
+      @delivering="onDelivering"
     />
   </section>
 </template>
@@ -46,11 +47,15 @@ const { t, te } = useI18n()
 const trees = ref<Worktree[]>([])
 const error = ref('')
 // What came of the last thing done to one, and which one.
-const last = ref({ tree: '', said: '' })
+const last = ref({ tree: '', said: '', prUrl: '' })
 const said = computed(() => (waiting.value.some(item => item.id === last.value.tree) ? '' : last.value.said))
+const saidPrUrl = computed(() => (waiting.value.some(item => item.id === last.value.tree) ? '' : last.value.prUrl))
+const deliveringIds = ref<string[]>([])
 let turn = 0
 
-const waiting = computed(() => trees.value.filter(item => ['held', 'unlanded', 'kept'].includes(item.state)))
+const waiting = computed(() => trees.value.filter(item => (
+  ['held', 'unlanded', 'kept'].includes(item.state) || deliveringIds.value.includes(item.id)
+)))
 // How many a project may have; unknown until read (a service from before it says nothing of it).
 const most = ref(0)
 // Every one on record holds a place, those the user sees to included.
@@ -68,6 +73,7 @@ async function load() {
     const listed = (await listWorktrees(props.project)).worktrees
     if (mine !== turn) return
     trees.value = listed
+    deliveringIds.value = deliveringIds.value.filter(id => listed.some(item => item.id === id))
     error.value = ''
   } catch (failure) {
     if (mine !== turn) return
@@ -75,14 +81,23 @@ async function load() {
   }
 }
 
-function changed(tree: string, what: string) {
-  last.value = { tree, said: what }
+function onDelivering(tree: string, active: boolean) {
+  if (active) {
+    if (!deliveringIds.value.includes(tree)) deliveringIds.value = [...deliveringIds.value, tree]
+  } else {
+    deliveringIds.value = deliveringIds.value.filter(id => id !== tree)
+  }
+}
+
+function changed(tree: string, what: string, prUrl = '') {
+  last.value = { tree, said: what, prUrl }
   void load()
 }
 
 watch(() => props.project, () => {
   trees.value = []
-  last.value = { tree: '', said: '' }
+  deliveringIds.value = []
+  last.value = { tree: '', said: '', prUrl: '' }
   void load()
 }, { immediate: true })
 watch(() => props.refresh, () => void load())
@@ -103,5 +118,6 @@ h4 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
 .muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
 .full { margin: 0 0 4px; font-size: 13px; color: var(--el-color-warning); }
 .said { margin: 4px 0 0; font-size: 12px; color: var(--el-color-success); }
+.pr-link { margin-left: 6px; color: var(--el-color-primary); word-break: break-all; }
 .error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 12px; }
 </style>

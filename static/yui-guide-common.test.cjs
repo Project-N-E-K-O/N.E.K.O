@@ -897,10 +897,12 @@ test('app interpage sends external chat pet reports through the command bus', ()
         '    function applyYuiGuideChatCursor',
         1
     )[0];
-    const standaloneChatBlock = source.split('    if (isStandaloneChatPage()) {')[1].split(
-        '    // =====================================================================\n    // postMessage listeners',
-        1
-    )[0];
+    const listenersSource = fs.readFileSync(
+        path.join(repoRoot, 'static', 'app', 'app-interpage', 'listeners-and-api.js'), 'utf8'
+    );
+    const standaloneInit = /^    if \(I\.isStandaloneChatPage\(\)\) \{/m.exec(listenersSource);
+    assert.ok(standaloneInit, 'standalone chat must initialize its listeners');
+    const standaloneChatBlock = getBalancedBlockFrom(listenersSource, standaloneInit.index).replace(/\bI\./g, '');
 
     assert.match(source, /function getYuiGuideBridgeCommandBus\(\) \{/);
     assert.match(source, /window\.YuiGuideCommon[\s\S]*createTutorialBridgeCommandBus/);

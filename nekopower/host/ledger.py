@@ -164,7 +164,7 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 # the user set which model it is sent to, or took that away again.
 # ``merged``: it took over what another did, which is no task agent any more.
 # ``level_up``: it has done enough to reach a level (``growth.py``).
-AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up")
+AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # The kinds her commissions of a project are worked on in, one after the other.
 PROJECT_KINDS: tuple[str, ...] = ("project", "line")
 # The preset a session has when whoever makes it names none, by its kind
@@ -2556,7 +2556,8 @@ class Ledger:
         the move brought the commission's task agent to a level
         (``Transition.level_up``), and returns the payload to store:
         whether a level is reached is known only in this transaction.
-        It runs on the ledger's thread.
+        It runs on the ledger's thread. Should it raise, the reports
+        are stored as they were given: the move stands either way.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -2569,7 +2570,13 @@ class Ledger:
                 return moved
             stored = reports
             if moved.level_up is not None and leveled is not None:
-                stored = [(kind, leveled(kind, payload, moved.level_up)) for kind, payload in reports]
+                try:
+                    stored = [(kind, leveled(kind, payload, moved.level_up)) for kind, payload in reports]
+                except Exception:  # noqa: BLE001 - a sentence about a level never costs the move and its report
+                    # (Raised here it would take the whole transaction back: the commission would
+                    # stay at work with nothing reported.)
+                    logger.warning("telling of the level commission %s brought failed", commission_id, exc_info=True)
+                    stored = reports
             ids = tuple(self._outbox_insert(conn, commission_id, kind, payload) for kind, payload in stored)
             return replace(moved, outbox_ids=ids)
 
@@ -3989,12 +3996,32 @@ class Ledger:
                     continue
                 commission = min(under, key=rank)
                 in_hand[session.id] = commission
-                calls = conn.execute(
-                    "SELECT payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
-                    "ORDER BY seq DESC LIMIT ?) WHERE type = 'tool_start' ORDER BY seq DESC",
+                raw_events = conn.execute(
+                    "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
+                    "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
                     (commission.id, int(events_each)),
                 ).fetchall()
-                tool_calls[commission.id] = tuple(_load(row["payload"]) for row in calls)
+                end_errors: dict[str, bool] = {}
+                started_calls: list[dict[str, Any]] = []
+                for row in raw_events:
+                    payload = _load(row["payload"])
+                    if not isinstance(payload, dict):
+                        continue
+                    if row["type"] == "tool_end":
+                        call_id = str(payload.get("tool_call_id") or "")
+                        if call_id and call_id not in end_errors:
+                            end_errors[call_id] = bool(payload.get("is_error"))
+                    elif row["type"] == "tool_start":
+                        call_id = str(payload.get("tool_call_id") or "")
+                        if call_id:
+                            payload = dict(payload)
+                            if call_id in end_errors:
+                                payload["_settled"] = True
+                                payload["_is_error"] = end_errors[call_id]
+                            else:
+                                payload["_settled"] = False
+                        started_calls.append(payload)
+                tool_calls[commission.id] = tuple(started_calls)
             done = conn.execute(
                 "SELECT project, COUNT(*) AS done FROM commissions WHERE status = 'done' AND parent_id IS NULL "
                 f"AND project IS NOT NULL AND ended_at >= ?{who} GROUP BY project",
@@ -4482,6 +4509,51 @@ class Ledger:
             self._event_of_session(conn, session.id, "dismissed", {"session": session.id, "by": by})
             kept = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
             return session, kept, True
+
+        return await self.run(work)
+
+    async def rename_agent(
+        self, session_id: str, name: str, *, by: str = "user"
+    ) -> tuple[Session | None, Agent | None, bool]:
+        """Rename a familiar (its ``agents`` row and current ``sessions`` row).
+
+        Raises ``ValueError("bad_name")`` for blank or over-long names,
+        ``ValueError("not_renameable")`` for non-familiar sessions or superseded
+        sessions, and ``ValueError("name_taken")`` when another session of the
+        same character already holds that name.
+        """
+        if by not in PRESET_CHANGERS:
+            raise ValueError(f"unknown renamer of a task agent {by!r}")
+        clean = " ".join(str(name or "").split())
+        if not clean or len(clean) > 64:
+            raise ValueError("bad_name")
+
+        def work(conn: sqlite3.Connection) -> tuple[Session | None, Agent | None, bool]:
+            session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if session is None:
+                return None, None, False
+            agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
+            if session.kind not in AGENT_KINDS or agent is None or agent.session_id != session.id:
+                raise ValueError("not_renameable")
+            if session.name == clean and agent.name == clean:
+                return session, agent, False
+            clash = conn.execute(
+                "SELECT id FROM sessions WHERE lanlan_name = ? AND name = ? AND id != ? LIMIT 1",
+                (session.lanlan_name, clean, session.id),
+            ).fetchone()
+            if clash is not None:
+                raise ValueError("name_taken")
+            old_name = session.name
+            try:
+                conn.execute("UPDATE sessions SET name = ? WHERE id = ?", (clean, session.id))
+            except sqlite3.IntegrityError:
+                raise ValueError("name_taken") from None
+            conn.execute("UPDATE agents SET name = ? WHERE id = ?", (clean, agent.id))
+            self._agent_event(conn, agent.id, session.id, "renamed", {"by": by, "was": old_name, "name": clean})
+            self._event_of_session(conn, session.id, "renamed", {"session": session.id, "by": by, "was": old_name, "name": clean})
+            updated_session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
+            updated_agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
+            return updated_session, updated_agent, True
 
         return await self.run(work)
 

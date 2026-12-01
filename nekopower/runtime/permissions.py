@@ -688,6 +688,19 @@ def default_permission_decision(request: PermissionRequest) -> Decision:
 
 BeforeToolCall = Callable[[ToolCall], Awaitable[tuple[bool, "str | None"]]]
 
+# What is locked while plan mode is active, besides what writes files and runs commands:
+# what calls a capability, hands work out, writes to another session or to a task agent,
+# sets a wake, or changes who works on a project. By the tool's own name, whether it is
+# offered by that name or reached through ``more_tools``. Local planning tools
+# (``todo_write`` and the ``tasks`` group: ``task_list``, ``task_get``, ``task_create``,
+# ``task_update``) remain available during plan mode, matching ``todo_write``.
+_LOCKED_IN_PLAN_MODE: frozenset[str] = frozenset(
+    {
+        "capability_call", "hand_over", "start_team", "send_message", "message_session", "schedule_wake",
+        "hand", "open", "merge", "retire", "duty", "leader", "project",
+    }
+)
+
 
 def make_permission_hook(
     *,
@@ -746,17 +759,15 @@ def make_permission_hook(
                     f"plan mode is active: only read-only exploration and editing {plan_state.plan_path} "
                     "are allowed until exit_plan_mode is approved",
                 )
-            if call.name in _COMMAND_TOOLS or call.name in (
-                "capability_call",
-                "hand_over",
-                "start_team",
-                "send_message",
-                "message_session",
-                "schedule_wake",
-            ):
+            # A tool reached through ``more_tools`` is locked as the tool it is: what writes to
+            # another session or a task agent, sets a wake, or changes who works on a project.
+            reached = call.name
+            if call.name == "more_tools" and isinstance(call.arguments, dict):
+                reached = str(call.arguments.get("tool") or "").strip() or call.name
+            if call.name in _COMMAND_TOOLS or reached in _LOCKED_IN_PLAN_MODE:
                 return (
                     True,
-                    f"plan mode is active: {call.name} is locked until exit_plan_mode is approved "
+                    f"plan mode is active: {reached} is locked until exit_plan_mode is approved "
                     f"(write your plan to {plan_state.plan_path})",
                 )
             if call.name == "subagent":
@@ -784,9 +795,14 @@ def make_permission_hook(
                 raw = call.arguments.get("path")
             if isinstance(raw, str) and raw.strip() and plan_state.is_plan_file(resolve_path(workdir, raw)):
                 return False, None
-        if call.name in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
+        control = call.name
+        if call.name == "more_tools" and isinstance(call.arguments, dict):
+            # A tool reached through ``more_tools`` is admitted as the tool it is: the goal
+            # tools are, whichever way they are called.
+            control = str(call.arguments.get("tool") or "").strip()
+        if control in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
             try:
-                reply = await consult({"tool": call.name, "call_id": call.id}, "task_control_begin")
+                reply = await consult({"tool": control, "call_id": call.id}, "task_control_begin")
             except Exception:
                 return True, "task control could not be registered"
             if reply is None:

@@ -371,6 +371,16 @@ const messages: AuthoringMessages = {
   submissionRevisionFailed: '無法提交新一稿。',
   submissionRevisionStale: '投稿在 Market 上已有變化，已重新讀取。請確認後再提交新一稿。',
   submissionWorkspaceLoadFailed: '無法讀取 Market 審核意見。',
+  familiarAuthored: '使魔寫的',
+  familiarAuthoredTitle: '開啟使魔專案「{project}」',
+  familiarProject: '所屬使魔專案',
+  inDevelopment: '開發中',
+  inDevelopmentHint: '開啟時，聊天裡交辦的工作不會自動選用這個外掛，主對話也不註冊它的工具，修改原始碼不會自動重新載入；使魔仍能呼叫它。',
+  inDevelopmentReloaded: '已切換，外掛已重新載入。',
+  inDevelopmentReloadFailed: '已切換，但外掛未能重新載入，目前已停止。',
+  bindingInvalid: '綁定失效',
+  bindingInvalidHint: '無法確認專案資料夾符合使魔專案「{project}」的綁定要求：它應當就是使魔專案的目錄，或直接在該目錄下一層。工作台不會自動修改或移除它。',
+  invalidFamiliarProject: '所屬使魔專案的名稱或目錄不可用。',
 }
 
 export default messages

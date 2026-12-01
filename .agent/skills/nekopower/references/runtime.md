@@ -45,8 +45,23 @@
 
 工作目录写在 task agent 的系统提示里（`prompt.py` 拼的环境段）。做改动前后的消耗对比时，两组要用同一个工作目录（跑测试脚本时就是同一个 `--basetemp`）。目录不同，每次请求会差几十 token，两组数就不是同一个条件，差出来的请求次数、耗时也不能算到改动头上。
 
-## 会话沿用打开时的工具定义
+## 会话沿用打开时的工具定义与 Prompt Cache 边界
 
-会话打开时把系统提示词和工具定义存进 `system.json`，再打开时沿用存下的那份，到下一次摘要才换成现在的；执行用的一直是现在的实现（`session.py` 的 `_adopt`）。所以给已有的工具**加必填参数**以后，旧会话的模型没被告知过这一项，调用会在参数检查那一步报 `missing required`，直到下一次摘要。
+- 会话打开时把系统提示词和会话级工具定义存进 `system.json`（`nekopower/runtime/snapshot.py`，当前 `_VERSION = 5`），再打开时通常沿用存下的那份，到下一次摘要、改职能后的下一次开工、或**工作目录迁移**（快照里的 `workdir` 与当前工作目录不同时，重开即立刻调用 `_renew_snapshot(REASON_MOVED)`，不等摘要或改职能）才重拼；执行用的一直是现在的实现（`session.py` 的 `_adopt`）。版本不同的快照当作没有，下次打开自动重拼一次。需区分**委托级设备工具**：已加载设备工具组且 `gateway.device_list_dirty` 置位时，运行时会在下一次请求前刷新委托级设备工具定义，不必等待摘要。
+- **静态/动态缓存边界（`#4244`）**：`SYSTEM_PROMPT_DYNAMIC_BOUNDARY` 把跨会话不变的全局前缀（身份、工具说明、汇报/记经验/语言规则、网关提示、预设清单与正文）和动态尾部（伴侣名、使魔空间简报、环境段）分开；Anthropic 路径发两块 `system`（静态块带 `cache_control: {"type": "ephemeral", "scope": "global"}`，支持拒绝 `scope` 时降级），OpenAI 兼容和 dsh 剥离哨兵拼接。历史 `notice:usage` 保留在前缀里不就地删改，摘要和 `ask_ephemeral` 透传 `skip_cache_write=True`。
+- **截图滞回淘汰（`#4224`）**：`TASK_AGENT_SCREENSHOTS_KEPT = 3`、`TASK_AGENT_SCREENSHOTS_EVICT_AT = 7`——攒到 7 张才一次性裁回最近 3 张，避免每来一张新截图就改写历史破坏 KV Cache。多图请求遭 413 / 图片载荷拒绝时按最旧优先剥离旧图重试，不把多图超限计入 `_picture_refusals` 永久致盲视觉（`#4264`）。
+- 产品还没上线，没有要照顾的旧会话：给已有工具加必填参数就照常加，执行时照样强求，不为旧会话留放宽（owner 2026-11-19 定；PR #3760 曾为 `note_lesson` 的 `confidence` 加过放宽，按这个决定去掉了）。上线以后再遇到，先问 owner。
 
-产品还没上线，没有要照顾的旧会话：加必填参数就照常加，执行时照样强求，不为旧会话留放宽（owner 2026-11-19 定；PR #3760 曾为 `note_lesson` 的 `confidence` 加过放宽，按这个决定去掉了）。上线以后再遇到，先问 owner。
+## 流式自愈、压缩升级与暖预压缩（`#4224` / `#4259`）
+
+- **流式看门狗与 5 态断流恢复**：`LLMClientProvider._stream` 带 90 秒流式空闲看门狗（`TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS = 90.0`）、最多 `TASK_AGENT_STREAM_MAX_RETRIES = 3` 次流式退避重试（含 404 回退非流式），断流后按已得完整工具调用 / 已得正文 / 半截参数 / 零输出分态恢复；识别 `input + max_tokens > context_limit` 报错时单次预夹紧 `max_completion_tokens` 重试而不误触发整段压缩。
+- **3 层摘要重试与熔断**：摘要指令隔离 `<analysis>` 与 `<summary>`（落盘前剥离 `<analysis>`）；遇失败时走 3 层阶梯重试（禁工具重试、`or_drop=True` 时渐进裁头并回调窗口学习器，保留 `or_drop=False` 空闲压缩单请求契约），并带连续快速自压缩熔断器。
+- **暖预压缩 Sidecar（`nekopower/runtime/precompact.py`）**：对观测到走缓存的模型，在自学习缓存 TTL 过期前（或活跃运行达 80% 阈值时）异步写入非破坏性 `precompact.json`；热归来丢弃保留热前缀，冷归来零额外 LLM 调用直接消费。换到更小窗口模型且 `context_tokens > new_window * 0.80` 时，先用旧模型尽力预压缩一次（fail-open）。
+
+## 核心工具、交互式编排与安全底线（`#4227` / `#4259` / `#4262` / `#4264`）
+
+- **文件与搜索工具**：`fs.py` 的 `read` 支持 64 MiB 大文件按需流式分页读和纯 Python `pypdf` PDF 分页读（`pages=`），带 `FileStateTracker` 拒绝外部修改后的陈旧写/编及局部读后的盲目覆写，`edit` 支持弯引号归一与 `\uXXXX` 兜底；`base.py` 在校验前执行无损 `coerce_arguments`；`search.py` 的工具入口传 `allow_partial=True` 超时返回已收集部分结果；`SpillStore.save` 对外网工具外溢落盘文件经 `utils/download_safety.py` 清洗文件名并写 Windows NTFS `:Zone.Identifier`（MotW）。
+- **Plan 模式（`nekopower/runtime/tools/plan.py`）**：`enter_plan_mode` / `exit_plan_mode` 激活期间由 `runtime/permissions.py` 实施代码级写锁，允许读取其他文件进行只读探索，写入仅限 `<session_dir>/plan.md`；`more_tools` 内部调用按实际工具名判定锁定（`_LOCKED_IN_PLAN_MODE`），支持跨压缩重注和经 `plan_approval` 回调审批。
+- **事件流监控 `monitor`（`nekopower/runtime/tools/monitor.py`）**：单会话最多 3 个并发，200ms 批处理、单行 500 / 单批 3000 字符上限、令牌桶限流、持续拥塞 30 秒自动停、nonce 防注入封装 `notice:monitor`，走 `run_command` 权限门控；只读 / leader / fork 默认禁用。
+- **按需工具组与子使魔做薄（`#4262`）**：`wait_agent` 已从双运行时移除；`sessions` / `agents` / `goal` / `staff` 四组统一经顶层 `more_tools` 按需读取与调用（`goal` 为运行时本地组）；`session._only_waiting_remains` 允许仅剩等待（`subagent`、`start_team`、`hand_over`、`schedule_wake`、`ask_session`、`hand`、`open`、带回音的 `message_session`）时合法空结束本轮。
+- **软重定向、零落盘侧问与目标停止评审（`#4259`）**：`redirect()` 保留局部 `<interrupted-output>` 原地改向不取消委托；`ask_ephemeral` / `cancel_ephemeral` 零工具零落盘侧问；`evaluate_goal_stop` 经宿主 `goal_evaluate` 回调做独立完成度评审。

@@ -89,9 +89,10 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any
 
+from nekopower.host import _copy_trees
 from nekopower.host.growth import standing
 from nekopower.host.ledger import PROJECT_KINDS, BoardRows, Commission, Ledger, Session, Tree
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
@@ -114,11 +115,12 @@ _TREE_AT_WORK: frozenset[str] = frozenset({"landing", "resolving"})
 _TREE_WAITS: frozenset[str] = frozenset({"held", "unlanded"})
 
 # Tool calls that say nothing of what a session is at: its reports, and the
-# todo list, which is read for the item in progress instead.
-_NOT_A_STEP: frozenset[str] = frozenset({"report", "todo_write"})
+# todo list / task DAG writes, which are read for the item in progress instead.
+_NOT_A_STEP: frozenset[str] = frozenset({"report", "todo_write", "task_create", "task_update"})
 # What a tool was called on, by the argument that says so, the first that is there.
 _OBJECT_KEYS: tuple[str, ...] = (
     "file_path", "path", "command", "pattern", "url", "query", "name", "description", "session", "agent",
+    "subject", "task_id",
 )
 _PATH_KEYS: frozenset[str] = frozenset({"file_path", "path"})
 _USAGE: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
@@ -156,6 +158,86 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
     return args if isinstance(args, dict) else {}
 
 
+_OUTER_CUT_KEYS: frozenset[str] = frozenset({"tool", "group"})
+_ARG_CUT_KEYS: frozenset[str] = frozenset((*_OBJECT_KEYS, "status", "active_form"))
+_ALL_CUT_KEYS: frozenset[str] = _OUTER_CUT_KEYS | _ARG_CUT_KEYS
+_WS_RE = re.compile(r"\s*")
+_WS_COMMA_RE = re.compile(r"[\s,]*")
+
+
+def _scan_shallow_object(
+    text: str,
+    start: int,
+    wanted_strings: frozenset[str],
+    *,
+    capture_todos: bool = False,
+    capture_arguments_start: bool = False,
+) -> tuple[dict[str, Any], int | None]:
+    """Scan direct depth-1 fields of a possibly-truncated JSON object starting at ``start``."""
+    decoder = json.JSONDecoder()
+    pos = _WS_RE.match(text, start).end()
+    if pos >= len(text) or text[pos] != "{":
+        return {}, None
+    pos += 1
+    found: dict[str, Any] = {}
+    arguments_start: int | None = None
+    while pos < len(text):
+        pos = _WS_COMMA_RE.match(text, pos).end()
+        if pos >= len(text) or text[pos] == "}":
+            break
+        if text[pos] != '"':
+            break
+        try:
+            key, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+        if not isinstance(key, str):
+            break
+        pos = _WS_RE.match(text, pos).end()
+        if pos >= len(text) or text[pos] != ":":
+            break
+        pos = _WS_RE.match(text, pos + 1).end()
+        if pos >= len(text):
+            break
+        if capture_arguments_start and key == "arguments" and text[pos] == "{":
+            arguments_start = pos
+            try:
+                _val, pos = decoder.raw_decode(text, pos)
+            except ValueError:
+                break
+            continue
+        if capture_todos and key == "todos" and text[pos] == "[":
+            items: list[Any] = []
+            arr_pos = pos + 1
+            while arr_pos < len(text):
+                arr_pos = _WS_COMMA_RE.match(text, arr_pos).end()
+                if arr_pos >= len(text) or text[arr_pos] == "]":
+                    break
+                try:
+                    item, arr_pos = decoder.raw_decode(text, arr_pos)
+                except ValueError:
+                    arr_pos = len(text)
+                    break
+                items.append(item)
+            found["todos"] = items
+            if arr_pos < len(text) and text[arr_pos] == "]":
+                pos = arr_pos + 1
+                continue
+            break
+        if key in wanted_strings and text[pos] == '"':
+            try:
+                value, pos = decoder.raw_decode(text, pos)
+            except ValueError:
+                break
+            found[key] = value
+            continue
+        try:
+            _ignored, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            break
+    return found, arguments_start
+
+
 def _read_cut(text: str) -> dict[str, Any]:
     """Return what can still be read of tool arguments that were cut off where they were stored.
 
@@ -164,39 +246,51 @@ def _read_cut(text: str) -> dict[str, Any]:
     a long passage replaced, a long todo list. That is no JSON any more,
     and it is just then that the user wants to see which file it is. The
     short fields that say what a tool was called on usually stand at the
-    beginning, whole: each is read by its name. Of a todo list, the items
-    that are whole.
+    beginning, whole: each is read by its name at its own JSON nesting
+    level so nested objects (such as ``metadata.status``) cannot shadow
+    direct ``arguments`` fields. Of a todo list, the items that are whole.
     """
-    decoder = json.JSONDecoder()
-    found: dict[str, Any] = {}
-    for key in _OBJECT_KEYS:
-        at = re.search(rf'"{key}"\s*:\s*(?=")', text)
-        if at is None:
-            continue
-        try:
-            value, _end = decoder.raw_decode(text, at.end())
-        except ValueError:
-            continue  # the value itself is where it was cut
-        found[key] = value
-    listed = re.search(r'"todos"\s*:\s*\[', text)
-    if listed is not None:
-        items: list[Any] = []
-        at = listed.end()
-        while True:
-            at = re.compile(r"[\s,]*").match(text, at).end()
-            try:
-                item, at = decoder.raw_decode(text, at)
-            except ValueError:
-                break
-            items.append(item)
-        found["todos"] = items
-    return found
+    outer, arguments_start = _scan_shallow_object(
+        text,
+        0,
+        _ALL_CUT_KEYS,
+        capture_todos=True,
+        capture_arguments_start=True,
+    )
+    if arguments_start is not None:
+        inner, _ = _scan_shallow_object(
+            text,
+            arguments_start,
+            _ARG_CUT_KEYS,
+            capture_todos=True,
+            capture_arguments_start=False,
+        )
+        result: dict[str, Any] = {k: outer[k] for k in _OUTER_CUT_KEYS if k in outer}
+        result["arguments"] = inner
+        return result
+    return outer
+
+
+def _unwrap_call(call: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Return ``(effective_tool_name, effective_args)``, unwrapping ``more_tools`` when it invokes a tool."""
+    name = str(call.get("tool_name") or "")
+    args = _arguments(call)
+    if name == "more_tools":
+        reached = args.get("tool")
+        if isinstance(reached, str) and reached.strip():
+            if "arguments" in args:
+                given = args.get("arguments")
+                return reached.strip(), (given if isinstance(given, dict) else {})
+            # Truncated ``more_tools`` JSON recovered by ``_read_cut`` carries flat keys.
+            return reached.strip(), {k: v for k, v in args.items() if k != "tool"}
+    return name, args
 
 
 def _step(call: dict[str, Any]) -> str:
     """Return a tool call in a few words: the tool, and what it was called on when its arguments say."""
-    name = str(call.get("tool_name") or "")
-    args = _arguments(call)
+    name, args = _unwrap_call(call)
+    if name == "more_tools" and isinstance(args.get("group"), str) and args["group"].strip():
+        return f"{name}: {args['group'].strip()}"
     for key in _OBJECT_KEYS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
@@ -205,6 +299,82 @@ def _step(call: dict[str, Any]) -> str:
                 value = "/".join(PurePath(value.replace("\\", "/")).parts[-2:])
             return f"{name}: {' '.join(value.split())}"
     return name
+
+
+def _active_progress(calls: tuple[dict[str, Any], ...]) -> str | None:
+    """Return the active display phrase from the latest ``todo_write`` or task DAG update."""
+    ended_tasks: set[str] = set()
+    # Track active_form and subject separately so an explicit ``active_form=""``
+    # clears any older active_form and falls back to subject.
+    latest_active_form: dict[str, str] = {}
+    latest_subject: dict[str, str] = {}
+    pending_task_id: str | None = None
+    pending_needs_subject_only = False
+    todos_seen = False
+    for call in calls:
+        name, args = _unwrap_call(call)
+        if name == "todo_write":
+            if call.get("_is_error"):
+                continue
+            if not todos_seen and pending_task_id is None:
+                todos_seen = True
+                listed = args.get("todos")
+                for item in listed if isinstance(listed, list) else []:
+                    if isinstance(item, dict) and item.get("status") == "in_progress":
+                        label = str(item.get("active_form") or "").strip() or str(item.get("content") or "").strip()
+                        if label:
+                            return label
+            continue
+        if name == "task_update":
+            if call.get("_is_error") or call.get("_settled") is False:
+                continue
+            tid = str(args.get("task_id") or "").strip()
+            status = str(args.get("status") or "").strip()
+            has_active_form = "active_form" in args
+            raw_active = str(args.get("active_form") or "").strip() if has_active_form else ""
+            raw_subject = str(args.get("subject") or "").strip()
+            if tid:
+                if has_active_form and tid not in latest_active_form:
+                    latest_active_form[tid] = raw_active
+                if raw_subject and tid not in latest_subject:
+                    latest_subject[tid] = raw_subject
+            if pending_task_id is not None:
+                if tid == pending_task_id:
+                    if pending_needs_subject_only:
+                        if raw_subject:
+                            return raw_subject
+                    else:
+                        if has_active_form:
+                            if raw_active:
+                                return raw_active
+                            if raw_subject:
+                                return raw_subject
+                            pending_needs_subject_only = True
+                        elif raw_subject:
+                            return raw_subject
+                continue
+            if status in ("completed", "deleted", "pending") and tid:
+                ended_tasks.add(tid)
+                continue
+            if status == "in_progress" and tid not in ended_tasks:
+                if tid and tid in latest_active_form:
+                    if latest_active_form[tid]:
+                        return latest_active_form[tid]
+                    if latest_subject.get(tid):
+                        return latest_subject[tid]
+                    pending_task_id = tid
+                    pending_needs_subject_only = True
+                    continue
+                resolved = raw_active or (latest_subject.get(tid) if tid else "") or raw_subject
+                if resolved:
+                    return resolved
+                if tid:
+                    pending_task_id = tid
+                    pending_needs_subject_only = has_active_form and not raw_active
+                continue
+    if pending_task_id is not None:
+        return f"task #{pending_task_id}"
+    return None
 
 
 def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...]) -> str:
@@ -218,16 +388,12 @@ def doing_of(commission: Commission | None, calls: tuple[dict[str, Any], ...]) -
     if commission is None:
         return ""
     parts = [_cut(commission.title, BOARD_DOING_PART_MAX_TOKENS)]
-    todos = next((call for call in calls if call.get("tool_name") == "todo_write"), None)
-    if todos is not None:
-        listed = _arguments(todos).get("todos")
-        for item in listed if isinstance(listed, list) else []:
-            if isinstance(item, dict) and item.get("status") == "in_progress" and item.get("content"):
-                parts.append(_cut(item["content"], BOARD_DOING_PART_MAX_TOKENS))
-                break
+    active = _active_progress(calls)
+    if active:
+        parts.append(_cut(active, BOARD_DOING_PART_MAX_TOKENS))
     # (A call that names no tool is no step either: the one before it is the last.)
     last = next(
-        (call for call in calls if (name := str(call.get("tool_name") or "")) and name not in _NOT_A_STEP), None
+        (call for call in calls if (name := _unwrap_call(call)[0]) and name not in _NOT_A_STEP), None
     )
     if last is not None:
         parts.append(_cut(_step(last), BOARD_DOING_PART_MAX_TOKENS))
@@ -259,6 +425,7 @@ def card_of(
     team: str | None = None,
     shelved: str = "",
     level: dict[str, int] | None = None,
+    tree_kind: str | None = None,
 ) -> dict[str, Any]:
     """Return the card of one session.
 
@@ -333,6 +500,7 @@ def card_of(
         "tree": (
             {
                 "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": tree.state,
+                "kind": tree_kind or "git",
                 "rounds": tree.rounds, "checks": tree.checks, "conflicts": list(tree.conflicts),
                 "reason": tree.reason, "project_dir": tree.project_dir, "commission_id": tree.commission_id,
             }
@@ -532,17 +700,36 @@ class Board:
             logger.warning("reading the templates for the board failed", exc_info=True)
             whole, templates = False, {}
 
-        # The git worktrees on record, by the session each was made for.
+        # The git worktrees (or non-git directory copies) on record, by the session each was made for.
         trees: dict[str, list[Tree]] = {}
+        tree_paths: dict[str, str] = {}
         try:
             for tree in await self._ledger.trees():
                 if tree.session_id:
                     trees.setdefault(tree.session_id, []).append(tree)
+                    if tree.path:
+                        tree_paths[tree.id] = tree.path
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - the cards are shown without them
             logger.warning("reading the git worktrees for the board failed", exc_info=True)
             whole = False
+
+        def _classify_tree_kinds() -> dict[str, str]:
+            kinds: dict[str, str] = {}
+            for tid, raw_path in tree_paths.items():
+                path = Path(raw_path)
+                try:
+                    is_copy = (
+                        _copy_trees.copy_meta_dir(path).exists()
+                        or _copy_trees.read_copy_meta(path, strict=True) is not None
+                    )
+                    kinds[tid] = "copy" if is_copy else "git"
+                except (OSError, ValueError):
+                    kinds[tid] = "copy"
+            return kinds
+
+        tree_kinds = await asyncio.to_thread(_classify_tree_kinds) if tree_paths else {}
         # Leaders that have task agents they started on the board: a team, told by the
         # commission the leader is at (by the leader itself while it is at none).
         teams = {
@@ -566,13 +753,15 @@ class Board:
         def card(session: Session) -> dict[str, Any]:
             commission = rows.in_hand.get(session.id)
             scope = session.project if session.project != DEFAULT_PROJECT else None
+            chosen_tree = tree_of(trees.get(session.id, []), commission)
             return card_of(
                 session,
                 commission,
                 rows.tool_calls.get(commission.id, ()) if commission is not None else (),
                 templates.get(scope, {}).get(session.preset),
                 model,
-                tree=tree_of(trees.get(session.id, []), commission),
+                tree=chosen_tree,
+                tree_kind=tree_kinds.get(chosen_tree.id) if chosen_tree is not None else None,
                 team=teams.get(session.id) or (teams.get(session.parent_id or "") if session.kind == "child" else None),
                 shelved=shelved(session),
                 level=standing(rows.done[session.agent_id]) if session.agent_id in rows.done else None,

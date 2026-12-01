@@ -34,9 +34,12 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
+from config import nekopower_settings
+from config.native_runtime import env_for_user_programs
 from utils import process_creation
 
 logger = logging.getLogger(__name__)
@@ -54,6 +57,56 @@ _CREATE_NO_WINDOW = 0x08000000
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_SUSPEND_RESUME = 0x0800
+_JOB_OBJECT_BASIC_LIMIT_INFORMATION = 2
+_JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
+_DWORD_MAX = 0xFFFFFFFF
+_JOB_BASIC_LIMIT_INFO_TYPE: type | None = None
+
+
+def env_for_task_agent_subprocess(
+    environ: Mapping[str, str] | None = None,
+    *,
+    extra_names: Collection[str] = (),
+) -> dict[str, str]:
+    """Return a clean environment for a task-agent subprocess.
+
+    Strips injected OpenBLAS defaults and scrubs internal N.E.K.O. and host
+    control secrets using the active rules in ``config.nekopower_settings``,
+    while preserving protected user runtime/toolchain variables and ordinary
+    user developer variables unless explicitly added to extra scrub rules.
+    """
+    configured_extra = nekopower_settings.TASK_AGENT_ENV_SCRUB_EXTRA_NAMES
+    combined_extra = (*configured_extra, *extra_names) if extra_names else configured_extra
+    return env_for_user_programs(
+        environ,
+        exact_names=nekopower_settings.TASK_AGENT_ENV_SCRUB_EXACT_NAMES,
+        sensitive_prefixes=nekopower_settings.TASK_AGENT_ENV_SCRUB_PREFIXES,
+        sensitive_tokens=nekopower_settings.TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS,
+        protected_names=nekopower_settings.TASK_AGENT_ENV_PROTECTED_NAMES,
+        protected_prefixes=nekopower_settings.TASK_AGENT_ENV_PROTECTED_PREFIXES,
+        extra_names=combined_extra,
+    )
+
+
+def _job_basic_limit_info_type(ctypes_mod: Any, wintypes_mod: Any) -> type:
+    """Return the cached Win32 ``JOBOBJECT_BASIC_LIMIT_INFORMATION`` structure."""
+    global _JOB_BASIC_LIMIT_INFO_TYPE
+    if _JOB_BASIC_LIMIT_INFO_TYPE is None:
+        class _JobObjectBasicLimitInformation(ctypes_mod.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes_mod.c_int64),
+                ("PerJobUserTimeLimit", ctypes_mod.c_int64),
+                ("LimitFlags", wintypes_mod.DWORD),
+                ("MinimumWorkingSetSize", ctypes_mod.c_size_t),
+                ("MaximumWorkingSetSize", ctypes_mod.c_size_t),
+                ("ActiveProcessLimit", wintypes_mod.DWORD),
+                ("Affinity", ctypes_mod.c_size_t),
+                ("PriorityClass", wintypes_mod.DWORD),
+                ("SchedulingClass", wintypes_mod.DWORD),
+            ]
+
+        _JOB_BASIC_LIMIT_INFO_TYPE = _JobObjectBasicLimitInformation
+    return _JOB_BASIC_LIMIT_INFO_TYPE
 
 
 def _incomplete_suffix(data: bytes) -> int:
@@ -224,21 +277,31 @@ class OutputBuffer:
 
 
 class _WindowsJob:
-    """A Job Object used only to terminate a command's process tree on request.
+    """A Job Object used to terminate a command's process tree and cap fork bombs.
 
-    It is not marked kill-on-close: a program the command launched on purpose
-    (an editor, a browser) must outlive the shell that started it.
+    It is never marked kill-on-close: a program the command launched on purpose
+    (an editor, a browser) must outlive the shell that started it. An optional
+    generous ``JOB_OBJECT_LIMIT_ACTIVE_PROCESS`` cap is applied when configured
+    and fails open if the OS or an outer Job Object rejects it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_active_processes: int | None = None) -> None:
         import ctypes
         import ctypes.wintypes
 
         wintypes = ctypes.wintypes
         self._ctypes = ctypes
+        self._wintypes = wintypes
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -255,6 +318,62 @@ class _WindowsJob:
         self._handle = kernel32.CreateJobObjectW(None, None)
         self._lock = threading.Lock()
         self.assigned = False
+        self.active_process_limit: int | None = None
+
+        raw_limit = (
+            nekopower_settings.TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES
+            if max_active_processes is None
+            else max_active_processes
+        )
+        if isinstance(raw_limit, bool):
+            logger.debug("ignoring boolean TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES value: %r", raw_limit)
+            limit = 0
+        else:
+            try:
+                limit = int(raw_limit) if raw_limit is not None else 0
+            except (TypeError, ValueError):
+                logger.debug("ignoring invalid TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES value: %r", raw_limit)
+                limit = 0
+        if limit > 0 and self._handle:
+            self._apply_active_process_limit(limit)
+
+    def _apply_active_process_limit(self, limit: int) -> bool:
+        """Apply an active-process limit to the Job Object without kill-on-close.
+
+        Fails open (logs at debug level and returns False) if the OS or a
+        nested Job Object rejects ``SetInformationJobObject``.
+        """
+        if not self._handle or limit <= 0:
+            return False
+        capped = min(limit, _DWORD_MAX)
+        try:
+            info_cls = _job_basic_limit_info_type(self._ctypes, self._wintypes)
+            info = info_cls()
+            # CRITICAL INVARIANT: never set JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            # (0x2000). Programs intentionally launched by the command (editors,
+            # browsers, daemons) must outlive the shell when its job handle closes.
+            info.LimitFlags = _JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            info.ActiveProcessLimit = capped
+            ok = bool(
+                self._kernel32.SetInformationJobObject(
+                    self._handle,
+                    _JOB_OBJECT_BASIC_LIMIT_INFORMATION,
+                    self._ctypes.byref(info),
+                    self._ctypes.sizeof(info),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - fail-open on Win32 or nested-job errors
+            logger.debug("failed to apply Win32 job active-process cap (%d): %s", capped, exc)
+            return False
+        if not ok:
+            logger.debug(
+                "SetInformationJobObject rejected active-process cap (%d), winerror=%s",
+                capped,
+                self._ctypes.get_last_error(),
+            )
+            return False
+        self.active_process_limit = capped
+        return True
 
     def adopt_and_resume(self, pid: int) -> None:
         """Put the suspended process ``pid`` in the job, then let it run.

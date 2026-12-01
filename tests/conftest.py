@@ -221,6 +221,12 @@ def pytest_configure(config):
 
     if not config.pluginmanager.is_registered(teardown_watchdog):
         config.pluginmanager.register(teardown_watchdog, "neko-teardown-watchdog")
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # A plugin of its own for the same reason as the watchdog above.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
     config.addinivalue_line("markers", "manual: requires human supervision and real API/screen/browser")
     config.addinivalue_line("markers", "unit: unit tests")
     config.addinivalue_line("markers", "frontend: frontend integration tests")

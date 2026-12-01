@@ -22,12 +22,24 @@ The five tools that reach other sessions and set a wake (``list_sessions``,
 ``read_session``, ``message_session``, ``schedule_wake``, ``ask_session``)
 hand back what the host worded: it is the host that knows the sessions,
 counts what may be sent, and frames what another session left.
+
+Not every tool built here is offered by its name. Those needed only now
+and then are reached through ``more_tools``, by group
+(``ON_DEMAND_GROUPS`` of ``prompts_nekopower_tools.py``): what looks after
+the task agents a session started, what reaches other sessions, the goal
+tools (which the runtime builds and hands in), and what changes who works
+on a project. Such a tool is the same tool it would be by name: built
+from its definition, its arguments checked against it, carried out by the
+same callback. Only where a model reads of it differs: one line of
+``more_tools`` for its group, and the whole of it when the group is asked for.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from nekopower.runtime.host import offers_subagents
@@ -41,9 +53,6 @@ from nekopower.runtime.tools.base import (
     text_result,
 )
 
-WAIT_AGENT_MIN_MS = 10_000
-WAIT_AGENT_MAX_MS = 3_600_000
-WAIT_AGENT_DEFAULT_MS = 30_000
 _AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 # report statuses that end the turn: the loop stops when every tool result of
 # the batch asks for it, so the tool is meant to be called on its own.
@@ -57,6 +66,25 @@ def _compact(value: Any) -> str:
 def _host_note(reply: dict[str, Any]) -> str:
     message = reply.get("message")
     return f" {message}" if isinstance(message, str) and message.strip() else ""
+
+
+def normalize_cron_tool_args(args: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize raw ``cron`` tool arguments so pre-clearance and real calls produce the same payload."""
+    if not isinstance(args, Mapping):
+        raise ValueError("cron arguments must be a mapping")
+    action = str(args.get("action") or "").strip().lower()
+    if action not in ("list", "create", "update", "delete"):
+        raise ValueError("action must be one of: list, create, update, delete")
+    payload: dict[str, Any] = {"action": action}
+    for key in ("job_id", "name", "schedule", "prompt", "project", "delivery"):
+        if key in args and args[key] is not None:
+            payload[key] = str(args[key])
+    for key in ("recurring", "enabled", "catch_up", "no_expiry"):
+        if key in args and args[key] is not None:
+            if not isinstance(args[key], bool):
+                raise ValueError(f"{key} must be a boolean")
+            payload[key] = args[key]
+    return payload
 
 
 def render_answers(
@@ -112,7 +140,23 @@ def render_answers(
     return rendered
 
 
-def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:
+def build_host_tools(
+    ctx: ToolContext,
+    schemas: dict[str, dict[str, Any]],
+    *,
+    local: Mapping[str, Sequence[AgentTool]] | None = None,
+    disabled: Iterable[str] = (),
+) -> list[AgentTool]:
+    """Build the tools the host carries out, and ``more_tools`` with the groups this session has.
+
+    ``local`` is what the runtime itself puts into a group (the goal
+    tools). ``disabled`` names what the session is opened without: a tool
+    reached through ``more_tools`` is left out of its group by its own
+    name, and a whole group by the group's. (A tool offered by name is
+    left out by whoever takes this list, as every other tool is.)
+    """
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS as groups
+
     host = ctx.host
     capabilities = host.capabilities
     session_id = ctx.session_id
@@ -218,12 +262,19 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 )
                 if feedback is not None:
                     return text_result(feedback, terminate=None)
-            payload = {
+            payload: dict[str, Any] = {
                 "status": status,
                 "summary": summary,
                 "details": str(args["details"]) if args.get("details") else None,
                 "delivery": str(args["delivery"]) if args.get("delivery") else None,
             }
+            raw_artifacts = args.get("artifacts")
+            if raw_artifacts is None:
+                raw_artifacts = args.get("media")
+            if isinstance(raw_artifacts, list):
+                artifacts = [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
+                if artifacts:
+                    payload["artifacts"] = artifacts
             told = dict(payload)
             if args.get("duty"):
                 # What the session says it takes from now on: for the host,
@@ -237,12 +288,20 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
 
         schema = schemas["report"]
         if ctx.top_level:
-            # A session of its own has a card to say what it takes on; a
-            # task agent another one started has none of its own to write.
-            from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+            # A top-level session reports directly to the user (inline media
+            # artifacts) and maintains its own card (`duty`); a child task agent
+            # started by another task agent reports only back to its parent.
+            from config.prompts.prompts_nekopower_tools import (
+                REPORT_ARTIFACTS_PARAMETER,
+                REPORT_DUTY_PARAMETER,
+            )
 
             parameters = dict(schema["parameters"])
-            parameters["properties"] = {**parameters["properties"], "duty": REPORT_DUTY_PARAMETER}
+            parameters["properties"] = {
+                **parameters["properties"],
+                "artifacts": REPORT_ARTIFACTS_PARAMETER,
+                "duty": REPORT_DUTY_PARAMETER,
+            }
             schema = {**schema, "parameters": parameters}
         tools.append(define_tool(schema, report))
 
@@ -306,6 +365,17 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         ]
         note_schema = {**note_schema, "parameters": note_params}
         tools.append(define_tool(note_schema, note_lesson))
+
+    hidden = set(disabled)
+    # The tools reached through ``more_tools``, by group: built as the others
+    # are, and carried out by that tool instead of being offered by name.
+    carried: dict[str, dict[str, AgentTool]] = {}
+
+    def on_demand(group: str, name: str, implementation: Any) -> None:
+        if group in hidden or name in hidden:
+            return
+        schema = groups[group]["tools"][name]
+        carried.setdefault(group, {})[name] = define_tool({"name": name, **schema}, implementation)
 
     if offers_subagents(capabilities):
 
@@ -375,24 +445,14 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 return f"graceful wrap-up requested for agent {agent}"
             return f"interrupt requested for agent {agent}"
 
-        async def wait_agent(args: dict[str, Any], call: ToolCallInfo) -> str:
-            timeout_ms = int(args.get("timeout_ms", WAIT_AGENT_DEFAULT_MS))
-            if not WAIT_AGENT_MIN_MS <= timeout_ms <= WAIT_AGENT_MAX_MS:
-                raise ToolError(
-                    f"timeout_ms must be from {WAIT_AGENT_MIN_MS} through {WAIT_AGENT_MAX_MS}"
-                )
-            arrived = await run_cancellable(ctx.inbox.wait_for_input(timeout_ms / 1000), call)
-            return _compact({"timedOut": not arrived})
-
-        tools.extend(
-            [
-                define_tool(schemas["subagent"], subagent),
-                define_tool(schemas["list_agents"], list_agents),
-                define_tool(schemas["send_message"], send_message),
-                define_tool(schemas["interrupt_agent"], interrupt_agent),
-                define_tool(schemas["wait_agent"], wait_agent),
-            ]
-        )
+        tools.append(define_tool(schemas["subagent"], subagent))
+        if "subagent" not in hidden or ("start_team" in capabilities and "start_team" not in hidden):
+            # What looks after the task agents a session started is for one that starts them:
+            # with ``subagent``, or as a team (a leader opened without ``subagent`` still has
+            # its team to list, speak to and stop).
+            on_demand("agents", "list_agents", list_agents)
+            on_demand("agents", "send_message", send_message)
+            on_demand("agents", "interrupt_agent", interrupt_agent)
 
     def said(reply: dict[str, Any], key: str) -> str:
         text = reply.get(key)
@@ -413,7 +473,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             }
             return said(await ask_host("session_list", payload, call), "text")
 
-        tools.append(define_tool(schemas["list_sessions"], list_sessions, parallel=True))
+        on_demand("sessions", "list_sessions", list_sessions)
 
     if "session_read" in capabilities:
 
@@ -431,7 +491,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             payload = {"session": session, "what": what, "query": query, "at": int(at) if at is not None else None}
             return said(await ask_host("session_read", payload, call), "text")
 
-        tools.append(define_tool(schemas["read_session"], read_session, parallel=True))
+        on_demand("sessions", "read_session", read_session)
 
     if "session_send" in capabilities:
 
@@ -443,7 +503,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             payload = {"to": to, "message": message, "notify_when_done": bool(args.get("notify_when_done", False))}
             return said(await ask_host("session_send", payload, call), "message")
 
-        tools.append(define_tool(schemas["message_session"], message_session))
+        on_demand("sessions", "message_session", message_session)
 
     if "wake_schedule" in capabilities:
 
@@ -456,7 +516,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 raise ToolError("delay_seconds must be a positive number of seconds")
             return said(await ask_host("wake_schedule", {"delay_seconds": delay, "note": note}, call), "message")
 
-        tools.append(define_tool(schemas["schedule_wake"], schedule_wake))
+        on_demand("sessions", "schedule_wake", schedule_wake)
 
     if "session_ask" in capabilities:
 
@@ -467,7 +527,18 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 raise ToolError("session and question must be non-empty strings")
             return said(await ask_host("session_ask", {"session": session, "question": question}, call), "message")
 
-        tools.append(define_tool(schemas["ask_session"], ask_session))
+        on_demand("sessions", "ask_session", ask_session)
+
+    if "session_cron" in capabilities:
+
+        async def cron(args: dict[str, Any], call: ToolCallInfo) -> str:
+            try:
+                payload = normalize_cron_tool_args(args)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+            return said(await ask_host("session_cron", payload, call), "message")
+
+        on_demand("sessions", "cron", cron)
 
     if "hand_over" in capabilities:
 
@@ -504,59 +575,107 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                     }
                 )
             payload = {"parts": wanted, "inspect": args.get("inspect") is True}
-            return said(await ask_host("start_team", payload, call), "message")
+            if ctx.tasks is not None and not ctx.tasks.shared:
+                # Require any deferred private-board clear or epoch reconciliation to finish
+                # before spawning teammates, then promote the board to shared mode BEFORE the
+                # host spawns the first member so even a partial-start exception or cancellation
+                # cannot leave the leader able to wipe tasks written by already-started members.
+                await asyncio.to_thread(ctx.tasks.ensure_ready_for_shared)
+                ctx.tasks.set_shared(True)
+            result = await ask_host("start_team", payload, call)
+            return said(result, "message")
 
         tools.append(define_tool(schemas["start_team"], start_team))
 
-    groups = on_demand_groups(capabilities)
-    if groups and "more_tools" in schemas:
+    if "staff" in capabilities:
+        # Who works on a project: the host carries each one out, by its name in the group.
 
-        async def more_tools(args: dict[str, Any], call: ToolCallInfo) -> str:
+        def staff(name: str) -> Any:
+            async def carry_out(args: dict[str, Any], call: ToolCallInfo) -> str:
+                return said(await ask_host("staff", {"tool": name, "arguments": dict(args)}, call), "message")
+
+            return carry_out
+
+        for name in groups["staff"]["tools"]:
+            on_demand("staff", name, staff(name))
+
+    for group, built in (local or {}).items():
+        # The runtime's own (the goal tools): built where the session is, carried out here.
+        for tool in built:
+            if group not in hidden and tool.name not in hidden:
+                carried.setdefault(group, {})[tool.name] = tool
+
+    # In the order the groups are written down in, whichever was built first.
+    carried = {name: carried[name] for name in groups if carried.get(name)}
+    if carried and "more_tools" in schemas:
+
+        async def more_tools(args: dict[str, Any], call: ToolCallInfo) -> AgentToolResult | str:
             wanted = str(args.get("tool") or "").strip()
             if not wanted:
                 group = str(args.get("group") or "").strip()
-                if group not in groups:
-                    raise ToolError(f"no group {group!r}; the groups are: {', '.join(groups)}")
-                return group_text(group, groups[group])
-            owner = next((name for name, group in groups.items() if wanted in group["tools"]), None)
+                if group not in carried:
+                    raise ToolError(f"no group {group!r}; the groups are: {', '.join(carried)}")
+                return group_text(group, groups[group]["guidance"], carried[group])
+            owner = next((name for name, held in carried.items() if wanted in held), None)
             if owner is None:
+                if wanted in on_demand_tools():
+                    # One this session is opened without (it is told of the group, and which of
+                    # its tools are not for it): answered as any tool that is not there is.
+                    from config.prompts.prompts_nekopower import TOOL_UNAVAILABLE
+
+                    raise ToolError(TOOL_UNAVAILABLE.replace("<<NAME>>", wanted))
                 raise ToolError(
-                    f"no tool {wanted!r}; call with `group` alone to read a group's tools ({', '.join(groups)})"
+                    f"no tool {wanted!r}; call with `group` alone to read a group's tools ({', '.join(carried)})"
                 )
             given = args.get("arguments")
             if given is None:
                 given = {}
             if not isinstance(given, dict):
                 raise ToolError("arguments must be an object")
-            schema = groups[owner]["tools"][wanted]
+            tool = carried[owner][wanted]
             missing = [
                 name
-                for name in schema["parameters"].get("required", [])
+                for name in tool.parameters.get("required", [])
                 if not str(given.get(name) if given.get(name) is not None else "").strip()
             ]
             if missing:
-                raise ToolError(f"{wanted} needs {', '.join(missing)}.\n{tool_text(wanted, schema)}")
-            return said(await ask_host(owner, {"tool": wanted, "arguments": dict(given)}, call), "message")
+                raise ToolError(f"{wanted} needs {', '.join(missing)}.\n{tool_text(tool)}")
+            return await tool.execute(call.id, dict(given), call.signal, call.on_update)
 
-        tools.append(define_tool(schemas["more_tools"], more_tools))
+        tools.append(define_tool(more_tools_schema(schemas["more_tools"], carried), more_tools))
 
     return tools
 
 
-def on_demand_groups(capabilities: frozenset[str]) -> dict[str, dict[str, Any]]:
-    """Return the groups of ``more_tools`` a host with ``capabilities`` carries out, by name."""
+def on_demand_tools() -> dict[str, str]:
+    """Return every tool that is reached through ``more_tools``, with the group it is in."""
     from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
 
-    return {name: group for name, group in ON_DEMAND_GROUPS.items() if name in capabilities}
+    return {tool: name for name, group in ON_DEMAND_GROUPS.items() for tool in group["tools"]}
 
 
-def tool_text(name: str, schema: dict[str, Any]) -> str:
+def more_tools_schema(schema: dict[str, Any], carried: dict[str, Any]) -> dict[str, Any]:
+    """Return the definition of ``more_tools`` for a session that has the groups ``carried``: its head, and one line for each."""
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    lines = [schema["description"]]
+    for name, held in carried.items():
+        line = f"- {name}: {ON_DEMAND_GROUPS[name]['line']}"
+        without = [tool for tool in ON_DEMAND_GROUPS[name]["tools"] if tool not in held]
+        if without:
+            # The line names every tool of the group; this session is opened without some.
+            line += f" Not for this session: {', '.join(without)}."
+        lines.append(line)
+    return {**schema, "description": "\n".join(lines)}
+
+
+def tool_text(tool: AgentTool) -> str:
     """Return one tool of a group as a model reads it: what it does, and what it takes."""
-    return f"{name}: {schema['description']}\n  arguments: {_compact(schema['parameters'])}"
+    return f"{tool.name}: {tool.description}\n  arguments: {_compact(tool.parameters)}"
 
 
-def group_text(name: str, group: dict[str, Any]) -> str:
+def group_text(name: str, guidance: str, tools: dict[str, AgentTool]) -> str:
     """Return a group of ``more_tools`` as a model reads it when it asks for it: what is said of it, then its tools."""
-    lines = [f"Group {name}. {group['guidance']}", "Call one with `tool` and `arguments`:"]
-    lines.extend(tool_text(tool, schema) for tool, schema in group["tools"].items())
+    lines = [f"Group {name}. {guidance}", "Call one with `tool` and `arguments`:"]
+    lines.extend(tool_text(tool) for tool in tools.values())
     return "\n".join(lines)

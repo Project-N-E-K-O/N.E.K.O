@@ -647,7 +647,7 @@ ensure_ssl_certificates() {
     return 0
 }
 
-# setup_nginx_proxy sets up and writes the Nginx main and site configuration for the container, creating proxy rules (including WebSocket support), static file serving, a health endpoint, removes the client request body size limit, and validates the resulting configuration.
+# setup_nginx_proxy sets up and writes the Nginx main and site configuration for the container, creating proxy rules (including WebSocket support), static file serving, a health endpoint, bounded request body limits with streaming proxy, and validates the resulting configuration.
 setup_nginx_proxy() {
     echo "🌐 Setting up Nginx reverse proxy..."
     
@@ -808,7 +808,7 @@ migrate_legacy_bootstrap_config() {
     # mount), seed the new runtime root before setup_configuration decides
     # whether a bootstrap file exists.  An explicit force update intentionally
     # wins over this compatibility path.
-    local LEGACY_CONFIG_FILE="/app/config/core_config.json"
+    local LEGACY_CONFIG_FILE="${NEKO_LEGACY_CONFIG_FILE:-/app/config/core_config.json}"
     local CONFIG_ROOT="${NEKO_STORAGE_SELECTED_ROOT:-${XDG_DATA_HOME:-/home/neko/.local/share}/N.E.K.O}"
     local RUNTIME_CONFIG_FILE="$CONFIG_ROOT/config/core_config.json"
     local RUNTIME_CONFIG_DIR="$(dirname "$RUNTIME_CONFIG_FILE")"
@@ -819,7 +819,7 @@ migrate_legacy_bootstrap_config() {
     fi
 
     mkdir -p "$RUNTIME_CONFIG_DIR"
-    if ! TEMP_CONFIG_FILE=$(mktemp "$RUNTIME_CONFIG_DIR/.core_config.json.migrate.XXXXXX"); then
+    if ! TEMP_CONFIG_FILE=$(umask 077 && mktemp "$RUNTIME_CONFIG_DIR/.core_config.json.migrate.XXXXXX"); then
         echo "❌ Failed to create a temporary file for legacy configuration migration"
         return 1
     fi
@@ -828,7 +828,12 @@ migrate_legacy_bootstrap_config() {
         echo "❌ Failed to copy legacy configuration into the persistent runtime root"
         return 1
     fi
-    if ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
+    if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$TEMP_CONFIG_FILE"; then
+        rm -f "$TEMP_CONFIG_FILE"
+        echo "❌ Failed to set ownership on migrated configuration file"
+        return 1
+    fi
+    if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
         rm -f "$TEMP_CONFIG_FILE"
         echo "❌ Failed to finalize legacy configuration migration"
         return 1
@@ -848,8 +853,13 @@ setup_configuration() {
     mkdir -p "$CONFIG_DIR"
     
     # 只有在配置文件不存在或强制更新时才生成
-    if [ ! -f "$CORE_CONFIG_FILE" ] || [ -n "${NEKO_FORCE_ENV_UPDATE}" ]; then
-        cat > "$CORE_CONFIG_FILE" <<EOF
+    if [ ! -f "$CORE_CONFIG_FILE" ] || [ -n "${NEKO_FORCE_ENV_UPDATE:-}" ]; then
+        local TEMP_CONFIG_FILE=""
+        if ! TEMP_CONFIG_FILE=$(umask 077 && mktemp "$CONFIG_DIR/.core_config.json.XXXXXX"); then
+            echo "❌ Failed to create a temporary configuration file"
+            return 1
+        fi
+        if ! cat > "$TEMP_CONFIG_FILE" <<EOF
 {
   "coreApiKey": "${NEKO_CORE_API_KEY:-}",
   "coreApi": "${NEKO_CORE_API:-qwen}",
@@ -864,8 +874,30 @@ setup_configuration() {
   "mcpToken": "${NEKO_MCP_TOKEN:-}"
 }
 EOF
+        then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to write temporary configuration file"
+            return 1
+        fi
+        if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$TEMP_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to set ownership on configuration file"
+            return 1
+        fi
+        if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$CORE_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to install configuration file"
+            return 1
+        fi
         echo "✅ Configuration file created/updated"
     else
+        if [ -f "$CORE_CONFIG_FILE" ] && [ ! -L "$CORE_CONFIG_FILE" ]; then
+            if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$CORE_CONFIG_FILE"; then
+                echo "⚠️ Failed to set ownership on existing configuration file; permissions were not tightened: $CORE_CONFIG_FILE"
+            elif ! chmod 600 "$CORE_CONFIG_FILE"; then
+                echo "⚠️ Failed to tighten permissions to 600 on existing configuration file: $CORE_CONFIG_FILE"
+            fi
+        fi
         echo "📄 Using existing configuration"
     fi
     
@@ -897,6 +929,10 @@ setup_dependencies() {
     echo "   Installing Python dependencies using uv..."
     
     # 检查是否存在uv.lock
+    local -a uv_dev_args=(--no-dev)
+    if [ "${NEKO_INSTALL_DEV_DEPS:-0}" = "1" ]; then
+        uv_dev_args=()
+    fi
     #
     # 带 --frozen：镜像里的 uv.lock 与 pyproject.toml 是同一个 commit 的，运行时
     # 只需要补齐/校验环境，不该重新解析依赖（那会联网、且可能改掉锁）。缺锁时才
@@ -909,20 +945,20 @@ setup_dependencies() {
         # 锁过期时 --locked 会失败，那不是配置错误，是"源码比锁新"：退回普通
         # sync 重新解析并告警，让容器起得来，而不是把开发挡在门外。
         # 生产镜像里两者一致，这条永不触发。
-        if ! uv sync --locked; then
+        if ! uv sync --locked "${uv_dev_args[@]+"${uv_dev_args[@]}"}"; then
             echo "⚠️ uv sync --frozen 失败：容器里的 pyproject.toml 与 uv.lock 不一致"
             echo "   常见于把源码挂进容器做开发（源码比锁新）。退回普通 uv sync 重新解析依赖。"
             echo "   生产镜像里两者应当一致；若未挂载源码也出现本提示，请检查镜像版本。"
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         fi
     else
         # 如果没有锁定文件，尝试初始化
         if [ -f "pyproject.toml" ]; then
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         else
             echo "⚠️ No pyproject.toml found. Initializing project..."
             uv init --non-interactive
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         fi
     fi
     

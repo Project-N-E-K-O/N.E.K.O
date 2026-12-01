@@ -379,6 +379,13 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "you just edited or wrote just to verify — those calls track file state and report failures.",
     ),
     (
+        "read_image",
+        ("read_image",),
+        "When delivering a visual artifact (image, chart, poster, or rendered page), inspect it "
+        "once with read_image before reporting, and attach final output paths cleanly via report "
+        "`artifacts`.",
+    ),
+    (
         "write",
         ("write",),
         "Read an existing file before overwriting it with write and prefer edit for targeted "
@@ -427,40 +434,28 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "URLs or embed secrets in paths or query strings. Cite the URL as a markdown link when "
         "you use its content.",
     ),
+    # (The paragraph of the goal tools is not here: they are reached through
+    # ``more_tools``, and it is read with their group, ``ON_DEMAND_GROUPS``.)
     (
-        "goal",
-        ("create_goal",),
-        "create_goal may infer goal intent from a direct human request in any language. After "
-        "session resume or fork, an active goal is disarmed: when a human asks to continue or "
-        "resume in any wording or language, use update_goal action resume to rearm it. Mark "
-        "complete only when the objective is actually achieved. Mark blocked only after the same "
-        "blocking condition persists for at least 3 consecutive goal rounds, and report that "
-        "concrete condition in blocked_reason; difficulty, uncertainty, or useful remaining work "
-        "is not blocked.",
-    ),
-    (
-        # packages/subagent/tool-subagent/src/index.ts renders the first
-        # sentence from the visible delegation tools; with `subagent` alone it
-        # reads as below (the snapshot also lists `subagent_fork`, which the
-        # built-in runtime does not have).
+        # Ours, after packages/subagent/tool-subagent/src/index.ts: what the
+        # definition of ``subagent`` says of writing a prompt is not said
+        # again here. A task agent started with it is one piece of work,
+        # whose result the host brings back: nothing waits for it with a tool.
         "subagent",
         ("subagent",),
-        "Start independent delegations with `subagent` together in one assistant message and "
-        "continue useful work while they run. When only waiting for their results remains, end "
-        "your turn instead of sleeping or polling; the next result starts a new turn. Never "
-        "delegate understanding: write self-contained prompts with file paths, line numbers, what "
-        "you already learned or ruled out, and what specifically to change (give exact commands for "
-        "lookups, clear questions for investigations). Don't race: while an agent is running you "
-        "know nothing about its findings — never fabricate or predict results; give status, not a "
-        "guess. Trust but verify: inspect actual modified files or check outputs before reporting "
-        "delegated edits as done. Collect the subagent results required to complete the task "
-        "before giving the user a final answer.\n"
+        "A task agent you start with `subagent` does one piece of the work and hands back one "
+        "result. Start independent pieces together in one assistant message and continue useful "
+        "work of your own while they run. When only waiting for their results remains, end your "
+        "turn instead of sleeping or polling: each result is brought to you, and the next one "
+        "starts a new turn. Do not report the commission done while one is still at work. Don't "
+        "race: while one is running you know nothing about its findings — never fabricate or "
+        "predict results; give status, not a guess. Trust but verify: inspect actual modified "
+        "files or check outputs before reporting delegated edits as done.\n"
         "\n"
-        "Agents may use different working directories; changes to shared files affect other "
-        "agents. Split parallel write work into disjoint file or directory scopes. Bash, "
-        "formatters, code generators, and scripts can overwrite concurrent edits without "
-        "conflict detection; coordinate their changes explicitly. The agent integrating the work "
-        "must review the final diff and run relevant tests.",
+        "Task agents may work in the same files as you: split parallel write work into disjoint "
+        "file or directory scopes. Formatters, code generators, and scripts can overwrite "
+        "concurrent edits without conflict detection. Whoever integrates the work reviews the "
+        "final diff and runs the relevant tests.",
     ),
     # The keyboard-and-mouse tool and the browser tools have no paragraph
     # here: they are not among the tools a session is offered, and how they
@@ -477,8 +472,9 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     # paragraphs with it.
 )
 
-# The number of consecutive goal rounds named in the goal paragraph above and
-# enforced by update_goal (dsh tool-goal default ``blockedAfterConsecutiveRounds``).
+# The number of consecutive goal rounds named in what is said of the goal tools
+# (the group ``goal`` of ``ON_DEMAND_GROUPS``) and enforced by update_goal (dsh
+# tool-goal default ``blockedAfterConsecutiveRounds``).
 GOAL_BLOCKED_AFTER_ROUNDS = 3
 
 # ---------------------------------------------------------------------------
@@ -691,6 +687,7 @@ def runtime_context_notice(
     model_name: str | None = None,
     plan_status: str | None = None,
     goal_ended_sentinel: str | None = None,
+    open_tasks: "list[str] | None" = None,
 ) -> str:
     """Return the notice carrying facts that change while a session runs (ours).
 
@@ -723,6 +720,12 @@ def runtime_context_notice(
             lines.extend(f"- [{status}] {content}" for status, content in open_todos)
         else:
             lines.append("Todo list: (none)")
+    if open_tasks is not None:
+        if open_tasks:
+            lines.append("Task board:")
+            lines.extend(f"- {item}" for item in open_tasks)
+        else:
+            lines.append("Task board: (none)")
     if not lines:
         return ""
     body = escape_closing_tag("\n".join(lines), "runtime_context")
@@ -790,6 +793,15 @@ TODO_IDLE_NUDGE = (
     "Reminder: you have open items on your todo list and have not updated it recently. Keep "
     "the todo list accurate with todo_write as steps finish or change."
 )
+TASK_DAG_IDLE_NUDGE = (
+    "Reminder: you have open tasks on your task board and have not updated them recently. Keep "
+    "task statuses current via more_tools (task_update / task_list) as steps finish or unblock."
+)
+TODO_AND_TASKS_IDLE_NUDGE = (
+    "Reminder: you have open items on your todo list and task board that have not been updated "
+    "recently. Keep them accurate with todo_write and more_tools (task_update / task_list)."
+)
+TASK_DAG_COMPACTION_HEADER = "Open tasks preserved across compaction (update via more_tools group tasks):"
 
 # ---------------------------------------------------------------------------
 # Repeated-call reminders: dsh packages/guard/repeat-tool-reminder/src/index.ts
@@ -839,6 +851,9 @@ def goal_round_prompt(objective_json: str, round_number: int, max_rounds: int) -
         "claiming completion, gather evidence that the whole objective is achieved, read the current "
         "goal, and mark it complete. If work remains, leave the goal active for the next round. Follow "
         "the configured goal-tool policy before reporting a blocker.\n"
+        # Ours: where the goal tools are, which a session is not offered by name.
+        "The goal tools are reached through more_tools: call it with `tool` (get_goal, update_goal) "
+        "and `arguments`.\n"
         "</goal_round>"
     )
 
@@ -964,7 +979,8 @@ PLAN_MODE_ENTERED_GUIDANCE = (
     "approved.\n"
     "Plan file: <<PLAN_PATH>>\n"
     "Workflow:\n"
-    "1. Explore the codebase using read-only tools (read, grep, glob, list_sessions, read_session).\n"
+    "1. Explore the codebase using read-only tools (read, grep, glob; list_sessions and read_session "
+    "through more_tools).\n"
     "2. Design a concrete, minimal, verifiable implementation plan.\n"
     "3. Write or update the plan in <<PLAN_PATH>>.\n"
     "4. Call exit_plan_mode to submit the plan for user approval. Do NOT use ask_user_question or "
@@ -1038,3 +1054,20 @@ SUBAGENT_GRACEFUL_WIND_UP_NOTICE = (
     "or edits. Summarize what you have completed, any concrete findings or changed files, and any "
     "remaining gaps, then finish within your next 1-2 turns."
 )
+
+
+def model_fallback_window_notice(
+    from_model: str,
+    to_model: str,
+    from_window: int,
+    to_window: int,
+    *,
+    compacted: bool = False,
+) -> str:
+    """Return a concise notice when an availability fallback switches to a smaller context window."""
+    action = "Older context was compacted to fit." if compacted else "Output tokens were clamped to fit."
+    return (
+        f"This request fell back from {from_model} ({from_window:,} token window) "
+        f"to {to_model} ({to_window:,} token window) due to upstream unavailability. "
+        f"{action} Keep this response concise."
+    )

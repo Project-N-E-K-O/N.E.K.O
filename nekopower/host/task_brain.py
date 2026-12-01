@@ -459,11 +459,15 @@ class TaskBrain:
         # Asking modes keep the entry discoverable; direct execution obtains
         # the same approval as a tool call through the gateway.
         plugins_forbidden = await self._permission_store.mode("plugin_entry") == "deny"
+        # A plugin still in development in the workbench is the familiars' to
+        # call, not the decision model's to select.
         return DecisionRequest(
             dispatch_text=text,
             user_text=user_text,
             lang=lang,
-            plugins=[] if plugins_forbidden else await self._without_denied_mcp(await self._registry.plugins()),
+            plugins=[] if plugins_forbidden else await self._without_denied_mcp(
+                await self._registry.plugins(include_in_development=False)
+            ),
             active=active,
             answerable=answerable,
             children=children,

@@ -47,4 +47,8 @@ jobs:
       windows_only: true
       previous_portable_release: ${{ inputs.previous_portable_release }}
       allow_fork_build: ${{ inputs.allow_fork_build }}
-    secrets: inherit
+    secrets:
+      ELECTRON_REPO_TOKEN: ${{ secrets.ELECTRON_REPO_TOKEN }}
+      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY: ${{ secrets.PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY }}
