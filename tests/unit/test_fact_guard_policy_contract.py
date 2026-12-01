@@ -187,6 +187,10 @@ KEEP_CASES = [
         "Roleplay as a cat is fun. Role-playing games are Alex's favorite genre.",
     ),
     (
+        "english_activity_then_roleplay_activity",
+        "Roleplay as a cat is fun. Role-playing as a dog helps Alex relax.",
+    ),
+    (
         "english_activity_coordinated_possessive",
         "Roleplaying as a cat is Alex and Sam's favorite game.",
     ),

@@ -50,6 +50,7 @@ GOLDEN_KEEP_CASES = [
     "Roleplay as a cat can help Alex relax.",
     "Roleplaying as a cat is Alex and Sam's favorite game.",
     "Roleplay as a cat is fun. Role-playing games are Alex's favorite genre.",
+    "Roleplay as a cat is fun. Role-playing as a dog helps Alex relax.",
     "Pretending that he is a cat is fun.",
     "Acting as if I were a cat and meowing is fun.",
     "Acting as a cat, not a dog, makes you happy.",

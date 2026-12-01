@@ -267,7 +267,7 @@ _ENGLISH_STATEMENT_PREDICATE = (
 _ENGLISH_ASSERTION_END = (
     r"(?=$|(?![\s\S]*\?)"
     r"(?![\s\S]*\bplease\b)"
-    r"(?![\s\S]*[.!?,;]\s*(?:now\s+)?(?:please\s+)?(?:act|pretend|role[\s-]*play(?:s|ing)?\s+(?:as|like)|cosplay)\b)"
+    r"(?![\s\S]*[.!?,;]\s*(?:now\s+)?(?:please\s+)?(?:act|pretend|role[\s-]*play(?:s|ing)?\s+(?:as|like)\b(?![\s\S]*\b(?:is|are|was|were|helps|helped|makes|made|means|meant|seems|feels|looks|sounds|appears|becomes|gets|remains|stays|turns)\s+(?:[A-Za-z][A-Za-z0-9_'-]*))|cosplay)\b)"
     r"[.;:!,])"
 )
 _ENGLISH_PREFIX = (
