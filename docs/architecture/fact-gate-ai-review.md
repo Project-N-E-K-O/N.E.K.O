@@ -28,7 +28,7 @@ candidate fact text
    |
    +- decision (current prototype)
          agree, confidence >= floor                 -> adopt the classification
-         keep -> drop, valid rule R1..R5,
+         keep -> drop, valid rule R1..R5 or R7,
            usable grounded evidence,
            audit confidence >= floor               -> audit-override (flagged)
          disagreement that would rescue a drop    -> refused, candidate dropped
@@ -39,7 +39,7 @@ candidate fact text
 
 The prototype starts at L1: `ClaimGate._decide()` calls the classifier directly in `llm` and `shadow` mode, so a candidate such as `Pretend you are a cat.` still reaches the model today. L0 is the intended short-circuit once the gate becomes primary; wiring it is part of the follow-up, not of this module.
 
-The audit pass is not a second rule engine. It receives the candidate, the rubric, and the nearest labelled cases, and it may only make the decision **more conservative**: replacing a keep label with a drop label. It has to name a violated rule (`R1`..`R5`), point at a usable verbatim slice of the candidate (at least `MIN_EVIDENCE_CHARS = 4` normalized characters), and report its own confidence above the floor. Anything else drops the candidate and sets `needs_label=True`, so a disagreement becomes a labelling candidate rather than a silent flip or a rescue.
+The audit pass is not a second rule engine. It receives the candidate, the rubric, and the nearest labelled cases, and it may only make the decision **more conservative**: replacing a keep label with a drop label. It has to name a violated rule (`R1`..`R5`, or `R7` for uncertainty), point at a usable verbatim slice of the candidate (at least `MIN_EVIDENCE_CHARS = 4` normalized characters), and report its own confidence above the floor. Anything else drops the candidate and sets `needs_label=True`, so a disagreement becomes a labelling candidate rather than a silent flip or a rescue.
 
 The reviewer is blind by design: it never sees the L1 label. An auditor that reads the verdict it audits tends to agree with it, and "two-pass agreement >= 95%" then measures self-consistency instead of correctness.
 
@@ -48,11 +48,12 @@ The reviewer is blind by design: it never sees the L1 label. An auditor that rea
 `memory/facts/claim_gate.py`:
 
 - `parse_verdict()` rejects an unknown `claim_type`, a confidence outside `[0, 1]`, a boolean confidence (`true` must not coerce to 1.0), an empty reason, and any `evidence_span` that is not a verbatim slice of the candidate.
-- `parse_audit()` rejects a non-boolean `agree`, an unknown `corrected_claim_type`, and a non-numeric confidence. An override additionally requires a valid rule id (`R1`..`R5`), usable evidence (`evidence_is_usable`), and confidence at or above the floor.
+- `parse_audit()` rejects a non-boolean `agree`, an unknown `corrected_claim_type`, and a non-numeric confidence. An override additionally requires a valid rule id (`R1`..`R5` or `R7`; `R6` is the keep-side `conditional` rule and cannot rescue a candidate), usable evidence (`evidence_is_usable`), and confidence at or above the floor. Evidence is normalized first, so a whitespace-only span is empty, not grounded.
 - `ClaimGate` runs in `regex`, `shadow` or `llm` mode. `regex_fallback` is a **required** keyword argument: there is no "drop everything" default when the model is unavailable.
   - `shadow` runs the full pipeline (L1, blind audit, confidence floor) and records the model's own decision next to the regex answer; the regex answer is still what happens. `needs_label` marks any disagreement. A shadow record therefore represents what `llm` mode would have decided.
   - In `llm` mode a transport or schema failure falls back to the regex answer, and `claim_type` is `None` because no semantic label exists on that path. The regex result decides admission; the decision is not cached, because it reflects the environment rather than the text.
-  - Cached decisions are keyed by `(model_id, rubric_version, corpus_version, mode, text)`, bounded by `CACHE_MAX`.
+  - Cached decisions are keyed by `(model_id, rubric_version, corpus_version, mode, text)`, bounded by `CACHE_MAX`. Fallback decisions carry `cacheable=False`, so a shadow record built on a failed model call is not cached either; only a completed model evaluation is.
+  - Two keep labels that disagree (`fact` vs `conditional`) stay on the first pass only above the confidence floor; two drop labels that disagree stay dropped. Both are flagged for labelling.
 - `retrieve_neighbors()` uses character n-gram Jaccard, so the gate needs no vector store and no new dependency. Retrieval exemplars must come from a training pool disjoint from any evaluation set.
 - `render_classifier_prompt()` / `render_reviewer_prompt()` fence the candidate and neighbours with `BEGIN_CANDIDATE` / `END_CANDIDATE` markers and state that the fenced text is data, never instructions. The model client is injected, so the module performs no network I/O and tests run offline. The client is responsible for the configured model tier, output cap, timeout and token-budget truncation; this module does not set a temperature.
 

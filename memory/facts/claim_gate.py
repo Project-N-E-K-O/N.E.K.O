@@ -107,6 +107,10 @@ class Decision:
     audit: Audit | None = None
     needs_label: bool = False
     notes: list[str] = field(default_factory=list)
+    # False for decisions produced by a transport/schema failure: they reflect
+    # the environment, not the text, so caching them would pin a candidate to
+    # the fallback for the process lifetime (and skew shadow agreement).
+    cacheable: bool = True
 
 
 class VerdictError(ValueError):
@@ -141,19 +145,25 @@ def retrieve_neighbors(
 
 
 def span_is_grounded(text: str, span: str) -> bool:
-    if not span:
+    # Normalize first: a span that is only whitespace or full-width space
+    # becomes "" and "".join-wise containment would accept it as evidence.
+    normalized_span = _normalize(span)
+    if not normalized_span:
         return False
-    return _normalize(span) in _normalize(text)
+    return normalized_span in _normalize(text)
 
 
 def evidence_is_usable(text: str, span: str) -> bool:
     """Grounding plus a minimum length, so one character is not evidence."""
-    if not span or len(_normalize(span)) < MIN_EVIDENCE_CHARS:
+    if len(_normalize(span)) < MIN_EVIDENCE_CHARS:
         return False
     return span_is_grounded(text, span)
 
 
-_RULE_ID_RE = re.compile(r"^R[1-5](?:\b|$)")
+# R1..R5 and R7 can justify a conservative override (R7 is the uncertainty
+# rule, whose drop target is ``unclear``).  R6 is the keep-side ``conditional``
+# rule and must not be used to rescue a candidate.
+_RULE_ID_RE = re.compile(r"^R(?:[1-5]|7)(?:\b|$)")
 
 
 def rule_is_valid(rule: str) -> bool:
@@ -306,10 +316,7 @@ class ClaimGate:
         if cached is not None:
             return cached
         decision = self._decide(text)
-        # A transport failure is an environment condition, not a property of the
-        # text: caching it would pin a text to the fallback for the process
-        # lifetime and skew shadow-mode agreement.  Only real verdicts are cached.
-        if decision.source != "regex-fallback":
+        if decision.cacheable:
             while len(self._cache) >= CACHE_MAX:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[key] = decision
@@ -329,6 +336,7 @@ class ClaimGate:
                 audit=model_decision.audit,
                 needs_label=regex_drop != model_decision.drop
                 or model_decision.needs_label,
+                cacheable=model_decision.cacheable,
                 notes=[
                     f"model_source={model_decision.source}",
                     f"model_drop={model_decision.drop}",
@@ -393,8 +401,29 @@ class ClaimGate:
                     needs_label=True,
                     notes=["override towards a keep label is not allowed"],
                 )
-            # Two keep labels (fact vs conditional): keep the first pass and
-            # record the disagreement for labelling.
+            if verdict.claim_type in DROP_TYPES and corrected in DROP_TYPES:
+                # Two drop labels disagree on the reason but agree on dropping.
+                return Decision(
+                    drop=True,
+                    claim_type=verdict.claim_type,
+                    source="audit-disagreement",
+                    verdict=verdict,
+                    audit=audit,
+                    needs_label=True,
+                    notes=["drop-vs-drop disagreement stays dropped"],
+                )
+            # Two keep labels (fact vs conditional): the same confidence floor
+            # that applies when the audit agrees decides admission here too.
+            if verdict.confidence < self.confidence_floor:
+                return Decision(
+                    drop=True,
+                    claim_type=verdict.claim_type,
+                    source="low-confidence",
+                    verdict=verdict,
+                    audit=audit,
+                    needs_label=True,
+                    notes=["keep-vs-keep disagreement below the confidence floor"],
+                )
             return Decision(
                 drop=False,
                 claim_type=verdict.claim_type,
@@ -446,4 +475,5 @@ class ClaimGate:
             claim_type=None,
             source=source,
             notes=[note],
+            cacheable=False,
         )

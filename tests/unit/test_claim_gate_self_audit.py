@@ -174,7 +174,7 @@ def test_ungrounded_override_drops_conservatively_instead_of_falling_back():
     assert decision.drop is True
 
 
-@pytest.mark.parametrize("rule", ["", "R6", "R7", "not-a-rule"])
+@pytest.mark.parametrize("rule", ["", "R6", "R8", "not-a-rule"])
 def test_override_requires_a_valid_rule_identifier(rule):
     gate = ClaimGate(
         _classifier("fact", "假装睡觉是猫"),
@@ -388,12 +388,12 @@ def test_gate_pipeline_connects_without_retrieval_leakage():
     assert reviewer_calls["n"] == len(EVAL_CASES)
 
 
-@pytest.mark.parametrize("rule", ["R1", "R2", "R3-complete-assertion", " R2 "])
+@pytest.mark.parametrize("rule", ["R1", "R2", "R3-complete-assertion", "R7", " R2 "])
 def test_rule_identifier_helper_accepts_documented_rules(rule):
     assert rule_is_valid(rule)
 
 
-@pytest.mark.parametrize("rule", ["", "R6", "R7", "R0", "rule3", "R"])
+@pytest.mark.parametrize("rule", ["", "R6", "R8", "R0", "rule3", "R"])
 def test_rule_identifier_helper_rejects_unknown_rules(rule):
     assert not rule_is_valid(rule)
 
@@ -490,3 +490,91 @@ def test_span_grounding_normalizes_width_and_whitespace():
     assert not span_is_grounded("假装是猫", "")
     assert not evidence_is_usable("假装是猫", "猫")
     assert evidence_is_usable("假装是猫是习惯", "假装是猫")
+
+
+def test_whitespace_only_evidence_is_not_grounded():
+    """NFKC-only whitespace normalizes to an empty string; that is no evidence."""
+    assert not span_is_grounded("假装是猫", " ")
+    assert not span_is_grounded("假装是猫", "\u3000")
+    assert not evidence_is_usable("假装是猫", " ")
+    with pytest.raises(VerdictError):
+        parse_verdict(
+            {
+                "claim_type": "roleplay",
+                "confidence": 0.9,
+                "evidence_span": " ",
+                "reason": "x",
+            },
+            "假装是猫",
+        )
+
+
+def test_r7_supports_a_keep_to_unclear_override():
+    gate = ClaimGate(
+        _classifier("fact", "Mixed frames here"),
+        _reviewer(
+            agree=False, corrected="unclear", span="Mixed frames here", rule="R7"
+        ),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("Mixed frames here, unclear.")
+    assert decision.source == "audit-override"
+    assert decision.drop is True
+    assert decision.claim_type == "unclear"
+
+
+def test_keep_vs_keep_disagreement_respects_the_confidence_floor():
+    low = ClaimGate(
+        _classifier("fact", "如果我明天有空", confidence=0.3),
+        _reviewer(agree=False, corrected="conditional", span="如果我明天有空"),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    assert low.decide("如果我明天有空，提醒我去图书馆").drop is True
+
+    high = ClaimGate(
+        _classifier("fact", "如果我明天有空", confidence=0.9),
+        _reviewer(agree=False, corrected="conditional", span="如果我明天有空"),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = high.decide("如果我明天有空，提醒我去图书馆")
+    assert decision.drop is False
+    assert decision.source == "audit-disagreement"
+    assert decision.needs_label is True
+
+
+def test_drop_vs_drop_disagreement_stays_dropped():
+    gate = ClaimGate(
+        _classifier("hypothetical", "假装是猫"),
+        _reviewer(agree=False, corrected="roleplay", span="假装是猫"),
+        TRAIN_CORPUS,
+        regex_fallback=lambda text: False,
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.source == "audit-disagreement"
+    assert decision.drop is True
+    assert decision.needs_label is True
+
+
+def test_shadow_transport_failure_is_not_cached():
+    calls = {"n": 0}
+
+    def down(text, neighbors):
+        calls["n"] += 1
+        raise RuntimeError("transport")
+
+    gate = ClaimGate(
+        down,
+        _reviewer(agree=True),
+        TRAIN_CORPUS,
+        mode="shadow",
+        regex_fallback=_fallback,
+    )
+    first = gate.decide("假装是猫")
+    second = gate.decide("假装是猫")
+    assert first.source == "shadow"
+    assert "model_source=regex-fallback" in first.notes
+    assert second.source == "shadow"
+    assert calls["n"] == 2
