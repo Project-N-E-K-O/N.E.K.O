@@ -3883,6 +3883,8 @@ async def test_fit_required_contextvar_isolates_concurrent_background_precompute
     provider = LLMClientProvider(spec.model, client_factory=factory)
     recorder = Recorder()
     session = await TaskAgentSession.open(spec, _IsolationBridge(), recorder, model=provider)
+    created_tasks: list[asyncio.Task[Any]] = []
+    release_fg = asyncio.Event()
     try:
         # Ensure transcript has at least one row so _run_precompute_sidecar enters context.precompute.
         seed_msg = UserMessage(content="seed row for precompute")
@@ -3890,7 +3892,6 @@ async def test_fit_required_contextvar_isolates_concurrent_background_precompute
         session._record(seed_msg)
         assert session.transcript.rows()
         fg_entered = asyncio.Event()
-        release_fg = asyncio.Event()
 
         async def fg_fit(*, force: bool = False) -> None:
             del force
@@ -3904,11 +3905,13 @@ async def test_fit_required_contextvar_isolates_concurrent_background_precompute
 
         session._fit = fg_fit  # type: ignore[method-assign]
         fg_task = asyncio.create_task(session._fit_required(force=True))
+        created_tasks.append(fg_task)
         await fg_entered.wait()
 
         # Run background precompute while foreground is actively suspended inside _fit_required().
         with patch.object(type(session.context), "precompute", bg_precompute):
             bg_task = asyncio.create_task(session._run_precompute_sidecar())
+            created_tasks.append(bg_task)
             await bg_task
 
         assert budget_calls == [{"quota_only": True, "summary": True}]
@@ -3925,4 +3928,10 @@ async def test_fit_required_contextvar_isolates_concurrent_background_precompute
         assert _SUMMARY_REQUIRED.get() is False
         assert len(llm.requests) == 0
     finally:
+        release_fg.set()
+        for task in created_tasks:
+            if not task.done():
+                task.cancel()
+        if created_tasks:
+            await asyncio.gather(*created_tasks, return_exceptions=True)
         await session.close()
