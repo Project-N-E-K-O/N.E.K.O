@@ -3045,14 +3045,38 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: var(--neko-appearance-text);
 }
 
-:root[data-neko-appearance~="surface"] :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
-  background-color: color-mix(in srgb, var(--neko-appearance-surface) var(--neko-appearance-panel_opacity, 100%), transparent);
+:root:is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) {
+  --neko-appearance-overlay: linear-gradient(var(--neko-appearance-tint, transparent), var(--neko-appearance-tint, transparent)), var(--neko-appearance-background_image_id, none);
 }
 
-/* Let the themed surface remain visible through the native paint layers. */
-:root:is([data-neko-appearance~="surface"], [data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .chat-body,
-:root:is([data-neko-appearance~="surface"], [data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .compact-chat-surface-frame::before {
+:root[data-neko-appearance~="surface"] :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
+  background-color: color-mix(in srgb, var(--neko-appearance-surface) var(--neko-appearance-panel_opacity, 100%), transparent);
+  background-image: var(--neko-appearance-overlay, none);
+  background-position: center;
+  background-size: cover;
+}
+
+/* A replacement surface takes over from the native paint layers. */
+:root[data-neko-appearance~="surface"] .chat-body,
+:root[data-neko-appearance~="surface"] .compact-chat-surface-frame::before {
   background: transparent;
+}
+
+/* Without a replacement surface, paint overlays above the native fill. */
+:root:not([data-neko-appearance~="surface"]):is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .chat-window:not(.chat-surface-mode-compact) .chat-body {
+  background-image: var(--neko-appearance-overlay);
+  background-position: center;
+  background-size: cover;
+}
+
+:root:not([data-neko-appearance~="surface"]):is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .compact-chat-surface-frame:is([data-compact-chat-state="default"], [data-compact-chat-state="options"], [data-compact-chat-state="input"]) {
+  --neko-appearance-compact-base: var(--compact-chat-capsule-surface-bg);
+}
+
+:root:not([data-neko-appearance~="surface"]):is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) .compact-chat-surface-frame::before {
+  background-image: var(--neko-appearance-overlay), var(--neko-appearance-compact-base, var(--compact-chat-surface-bg));
+  background-position: center;
+  background-size: cover;
 }
 
 :root[data-neko-appearance~="assistant_bubble"] .message-bubble-assistant {
@@ -3063,12 +3087,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   background: color-mix(in srgb, var(--neko-appearance-user_bubble) var(--neko-appearance-bubble_opacity, 100%), transparent);
 }
 
-:root:is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
-  background-image: linear-gradient(var(--neko-appearance-tint, transparent), var(--neko-appearance-tint, transparent)), var(--neko-appearance-background_image_id, none);
-  background-position: center;
-  background-size: cover;
-}
-
-:root[data-neko-appearance~="blur_px"] :is(.chat-window, .compact-chat-surface-frame) {
+:root[data-neko-appearance~="blur_px"] :is(.chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame) {
   backdrop-filter: blur(var(--neko-appearance-blur_px));
 }

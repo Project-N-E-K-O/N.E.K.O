@@ -117,6 +117,85 @@ def test_chat_theme_preserves_native_avatar_popup_colors(page: Page, theme: str,
     assert chat_background_alphas == [0, 0]
 
 
+@pytest.mark.parametrize(("effect", "value", "layer"), [
+    ("tint", "#aa663355", "rgba(170, 102, 51,"),
+    ("background_image_id", 'url("http://neko.test/missing.png")', "missing.png"),
+])
+def test_chat_overlay_keeps_native_fill_and_compact_blur_stays_on_the_capsule(
+    page: Page, effect: str, value: str, layer: str,
+):
+    page.route("http://neko.test/missing.png", lambda route: route.fulfill(status=404))
+    page.set_content("""
+        <section id="full" class="chat-window">
+            <div id="messages" class="chat-body">Message</div>
+        </section>
+        <section id="compact" class="chat-window chat-surface-mode-compact">
+            <div id="capsule" class="compact-chat-surface-frame" data-compact-chat-state="default">Chat</div>
+        </section>
+    """)
+    page.add_style_tag(path=PROJECT_ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(path=PROJECT_ROOT / "static/css/dark-mode.css")
+    page.evaluate("() => { document.documentElement.dataset.theme = 'dark' }")
+    messages = page.locator("#messages")
+    capsule = page.locator("#capsule")
+    native_full_fill = messages.evaluate("node => getComputedStyle(node).backgroundColor")
+    native_capsule_fill = capsule.evaluate("node => getComputedStyle(node, '::before').backgroundImage")
+    assert native_full_fill != "rgba(0, 0, 0, 0)"
+    assert native_capsule_fill.startswith("linear-gradient(")
+
+    page.evaluate("""([effect, value]) => {
+        const root = document.documentElement;
+        root.dataset.nekoAppearance = effect + ' blur_px';
+        root.style.setProperty('--neko-appearance-' + effect, value);
+        root.style.setProperty('--neko-appearance-blur_px', '12px');
+    }""", [effect, value])
+
+    expect(messages).to_have_css("background-color", native_full_fill)
+    assert layer in messages.evaluate("node => getComputedStyle(node).backgroundImage")
+    capsule_layers = capsule.evaluate("node => getComputedStyle(node, '::before').backgroundImage")
+    assert layer in capsule_layers
+    assert capsule_layers.endswith(native_capsule_fill)
+    expect(page.locator("#full")).to_have_css("backdrop-filter", "blur(12px)")
+    expect(page.locator("#compact")).to_have_css("backdrop-filter", "none")
+    expect(capsule).to_have_css("backdrop-filter", "blur(12px)")
+
+
+@pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "unreachable"])
+def test_host_appearance_retries_quickly_and_clears_revoked_or_expired_snapshots(page: Page, revoke: bool):
+    page.clock.install(time="2026-01-01T00:00:00Z")
+    page.clock.pause_at("2026-01-01T00:00:05Z")
+    page.evaluate("""revoke => {
+        let requests = 0;
+        window.fetch = async () => {
+            requests += 1;
+            if (requests === 1) {
+                return new Response(JSON.stringify({ version: 1, light: { tint: '#aa663355' } }), {
+                    headers: { 'X-Neko-Appearance-Version': '1' },
+                });
+            }
+            if (requests === 2) throw new DOMException('Request timed out', 'TimeoutError');
+            if (requests >= 4 && revoke) return new Response(null, { status: 204 });
+            return new Response(null, { status: 503 });
+        };
+        window.appearanceRequests = () => requests;
+    }""", revoke)
+    page.add_script_tag(path=PROJECT_ROOT / "static/js/host-appearance.js")
+    root = page.locator("html")
+    expect(root).to_have_attribute("data-neko-appearance", "tint")
+
+    for requests in (2, 3):
+        page.clock.run_for(3000)
+        assert page.evaluate("window.appearanceRequests()") == requests
+        expect(root).to_have_attribute("data-neko-appearance", "tint")
+
+    page.clock.run_for(3000)
+    assert page.evaluate("window.appearanceRequests()") == 4
+    if not revoke:
+        expect(root).to_have_attribute("data-neko-appearance", "tint")
+        page.clock.run_for(1000)
+    assert root.get_attribute("data-neko-appearance") is None
+
+
 @pytest.mark.parametrize("viewport", VIEWPORTS)
 @pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
 def test_avatar_button_parts_smoke_each_backend_and_layout(

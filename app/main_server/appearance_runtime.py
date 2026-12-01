@@ -29,6 +29,8 @@ async def appearance_snapshot() -> Response:
         async with asyncio.timeout(1), get_internal_http_client().stream(
             "GET", url, timeout=1.0, follow_redirects=False,
         ) as upstream:
+            if upstream.status_code >= 500:
+                return Response(status_code=503, headers=_HEADERS)
             if upstream.status_code != 200 or upstream.headers.get(_VERSION_HEADER) != "1":
                 return Response(status_code=204, headers=_HEADERS)
             body = bytearray()
@@ -37,5 +39,5 @@ async def appearance_snapshot() -> Response:
                     return Response(status_code=204, headers=_HEADERS)
                 body.extend(chunk)
     except (TimeoutError, httpx.HTTPError):
-        return Response(status_code=204, headers=_HEADERS)
+        return Response(status_code=503, headers=_HEADERS)
     return Response(bytes(body), media_type="application/json", headers={**_HEADERS, _VERSION_HEADER: "1"})

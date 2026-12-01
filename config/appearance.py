@@ -1,4 +1,9 @@
-"""Host-owned opt-in for the private theme provider."""
+"""Host-owned opt-in for the private theme provider.
+
+Market installs can match either the approved listing ID or the approved
+package SHA-256, even when both are configured. Imported packages must match
+the approved SHA-256.
+"""
 
 import os
 import re

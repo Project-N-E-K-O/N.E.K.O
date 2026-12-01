@@ -117,6 +117,18 @@ async def test_market_approval_requires_the_approved_listing_and_a_package_diges
     assert denied.value.code == "PERMISSION_DENIED"
 
 
+@pytest.mark.parametrize(("listing_id", "package_pin", "expected"), [
+    ("42", "b" * 64, _DIGEST),
+    ("43", _DIGEST, _DIGEST),
+    ("43", "b" * 64, None),
+])
+def test_market_install_can_match_either_configured_approval(market_install, monkeypatch, listing_id, package_pin, expected):
+    market_install.source_detail = replace(market_install.source_detail, plugin_market_id=listing_id)
+    monkeypatch.setenv(_APPROVAL, package_pin)
+
+    assert appearance._approved_digest(_PLUGIN) == expected
+
+
 @pytest.mark.asyncio
 async def test_market_approval_survives_an_upgrade_without_serving_the_old_snapshot(market_install, monkeypatch):
     plugin_server = FastAPI()
@@ -200,6 +212,28 @@ async def test_host_receives_only_active_private_snapshots(approved_install, mon
         await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
         await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": None})
         assert (await viewer.get(_HOST_ROUTE)).status_code == 204
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError, httpx.ReadTimeout, httpx.ConnectError, None])
+async def test_host_distinguishes_temporary_snapshot_failure_from_revocation(approved_install, monkeypatch, failure):
+    def unreachable(_request):
+        if failure is not None:
+            raise failure("Snapshot host unavailable")
+        return httpx.Response(500)
+
+    host = FastAPI()
+    host.include_router(appearance_runtime.router)
+    transport = httpx.ASGITransport(app=host, client=("127.0.0.1", 40000))
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(unreachable)) as upstream,
+        httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as viewer,
+    ):
+        monkeypatch.setattr(appearance_runtime, "get_internal_http_client", lambda: upstream)
+        response = await viewer.get(_HOST_ROUTE)
+
+    assert response.status_code == 503
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.asyncio

@@ -6,9 +6,13 @@
   const colorPattern = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
   const imagePattern = /^[0-9a-f]{64}$/;
   const prefix = '--neko-appearance-';
+  const activePollMs = 3000;
+  const idlePollMs = 15000;
+  const snapshotRetentionMs = 10000;
   let current = null;
   let applied = new Map();
   let timer = null;
+  let expiryTimer = null;
   let fetching = false;
 
   function render() {
@@ -43,26 +47,39 @@
     applied = values;
   }
 
+  function applySnapshot(snapshot) {
+    clearTimeout(expiryTimer);
+    current = snapshot;
+    if (current) {
+      // Bound the lifetime of a cached snapshot when the host is unreachable.
+      expiryTimer = setTimeout(() => applySnapshot(null), snapshotRetentionMs);
+    }
+    render();
+  }
+
   async function refresh() {
     if (document.hidden || fetching) return;
     clearTimeout(timer);
     fetching = true;
-    let snapshot = null;
+    let delay = activePollMs;
     try {
       const response = await fetch('/api/appearance/theme.json', {
         signal: AbortSignal.timeout(1500),
       });
-      if (response.status === 200 && response.headers.get('X-Neko-Appearance-Version') === '1') {
-        const candidate = await response.json();
-        if (candidate?.version === 1) snapshot = candidate;
+      if (response.status === 204) {
+        applySnapshot(null);
+        delay = idlePollMs;
+      } else if (response.status < 500) {
+        const candidate = response.status === 200 && response.headers.get('X-Neko-Appearance-Version') === '1'
+          ? await response.json()
+          : null;
+        applySnapshot(candidate?.version === 1 ? candidate : null);
       }
     } catch {
-      // Unavailable state restores native styling.
+      // Keep the last accepted snapshot until it expires, and retry sooner.
     } finally {
-      current = snapshot;
-      render();
       fetching = false;
-      timer = setTimeout(refresh, current ? 3000 : 15000);
+      timer = setTimeout(refresh, delay);
     }
   }
 
