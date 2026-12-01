@@ -11281,7 +11281,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 @media (prefers-reduced-motion: reduce) {
   .mini-game-invite-action,
   .mini-game-invite-collapse,
-  .mini-game-invite-collapse > .mini-game-invite { transition: none; animation: none; }
+  .mini-game-invite-collapse > .mini-game-invite,
+  /* Same specificity as the exit animations above, so this wins by order. */
+  .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected,
+  .mini-game-invite[data-invite-selected] .mini-game-invite-action:not(.is-selected) { transition: none; animation: none; }
 }
 [data-theme="dark"] .mini-game-invite { background: #252d3d; border-color: #48566d; color: #e6ebf2; }
 [data-theme="dark"] .mini-game-invite-icon { background: #354664; }

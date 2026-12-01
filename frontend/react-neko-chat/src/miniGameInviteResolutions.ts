@@ -56,6 +56,9 @@ function getSnapshot() {
 // choice, so it must not evict older traces; the cap is applied on confirm.
 export function recordMiniGameInviteResolution(resolution: MiniGameInviteResolution) {
   if (!resolution.sessionId) return;
+  // A window that only ever showed the compact bubble never subscribes, so the
+  // reset listener must not depend on a subscriber being mounted.
+  installConversationResetListener();
   const rest = resolutions.filter(item => item.sessionId !== resolution.sessionId);
   emit([...rest, resolution]);
 }

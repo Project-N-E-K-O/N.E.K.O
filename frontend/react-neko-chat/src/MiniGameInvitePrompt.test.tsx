@@ -228,7 +228,19 @@ describe('mini-game invitation layout', () => {
   });
 
   it('turns off every invite transition under prefers-reduced-motion', () => {
-    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.mini-game-invite-action,\s*\.mini-game-invite-collapse,\s*\.mini-game-invite-collapse > \.mini-game-invite \{ transition: none; animation: none; \}/);
+    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.mini-game-invite-action,\s*\.mini-game-invite-collapse,\s*\.mini-game-invite-collapse > \.mini-game-invite,[^{]*\.mini-game-invite\[data-invite-selected\] \.mini-game-invite-action\.is-selected,\s*\.mini-game-invite\[data-invite-selected\] \.mini-game-invite-action:not\(\.is-selected\) \{ transition: none; animation: none; \}/);
+  });
+});
+
+describe('mini-game invitation trace store', () => {
+  it('clears records on a conversation reset even when nothing ever subscribed (compact-only window)', async () => {
+    vi.resetModules();
+    const store = await import('./miniGameInviteResolutions');
+    store.recordMiniGameInviteResolution({ sessionId: 'compact-only', choice: 'accept', gameType: 'soccer', label: 'Play now',
+      anchorMessageId: 'assistant-invite-line', prompt, settled: true });
+    expect(store.getMiniGameInviteResolutionsForTests()).toHaveLength(1);
+    window.dispatchEvent(new CustomEvent('react-chat-window:messages-cleared'));
+    expect(store.getMiniGameInviteResolutionsForTests()).toHaveLength(0);
   });
 });
 
