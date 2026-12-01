@@ -12,6 +12,14 @@
         <code>{{ project.error }}</code>
       </details>
     </el-alert>
+    <el-alert
+      v-if="project.binding === 'invalid'"
+      :title="t('authoring.bindingInvalidHint', { project: project.familiar_project ?? '' })"
+      type="warning"
+      :closable="false"
+      show-icon
+      data-testid="authoring-binding-invalid"
+    />
     <section class="authoring-details-panel">
       <header class="authoring-details-header">
         <h3>{{ t('authoring.projectInfo') }}</h3>
@@ -111,6 +119,22 @@
         <el-descriptions-item :label="t('authoring.source')" :span="2">
           <code>{{ project.source_dir }}</code>
         </el-descriptions-item>
+        <el-descriptions-item :label="t('authoring.familiarProject')">
+          <AuthoringFamiliarTags v-if="project.familiar_project" :project="project" detailed />
+          <span v-else class="authoring-muted">{{ t('common.noData') }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item :label="t('authoring.inDevelopment')">
+          <div class="authoring-development">
+            <el-switch
+              :model-value="project.in_development"
+              :loading="switchingDevelopment"
+              :aria-label="t('authoring.inDevelopment')"
+              data-testid="authoring-in-development-switch"
+              @change="setDevelopment"
+            />
+            <span class="authoring-muted">{{ t('authoring.inDevelopmentHint') }}</span>
+          </div>
+        </el-descriptions-item>
       </el-descriptions>
     </section>
   </div>
@@ -124,10 +148,13 @@ import { ElMessage } from 'element-plus'
 import { Download, Edit } from '@element-plus/icons-vue'
 import { buildPluginCli, downloadPluginPackage } from '@/api/pluginCli'
 import {
+  listPluginProjects,
+  setPluginProjectDevelopment,
   updatePluginProjectMetadata,
   type AuthoringProject,
   type PluginProjectMetadata,
 } from '@/api/pluginProjects'
+import AuthoringFamiliarTags from '@/components/authoring/AuthoringFamiliarTags.vue'
 import { useProjectErrorMessage, projectDirectoryName } from '@/composables/useAuthoringProjects'
 import { formatHttpError } from '@/utils/request'
 
@@ -151,6 +178,7 @@ const saving = ref(false)
 const saveFailure = useLocalizedError(describeError, 'saveFailed')
 const saveError = saveFailure.message
 const packing = ref(false)
+const switchingDevelopment = ref(false)
 const draft = reactive<PluginProjectMetadata>({
   name: '',
   version: '',
@@ -197,6 +225,49 @@ async function buildPackage() {
     )
   } finally {
     packing.value = false
+  }
+}
+
+/**
+ * The project as it is right now: the listed one may be stale (started,
+ * stopped or switched elsewhere since), and it decides which notice follows
+ * the switch. Falls back to the listed one when the list cannot be read.
+ */
+async function currentProject(): Promise<AuthoringProject> {
+  try {
+    const current = (await listPluginProjects()).find(
+      (project) => project.project_id === props.project.project_id
+    )
+    if (current) return current
+  } catch {
+    // Keep the listed state.
+  }
+  return props.project
+}
+
+/** Turn the development state on or off; the server reloads a running plugin once. */
+async function setDevelopment(value: string | number | boolean) {
+  if (switchingDevelopment.value) return
+  switchingDevelopment.value = true
+  try {
+    const target = value === true
+    const before = await currentProject()
+    const updated = await setPluginProjectDevelopment(props.project.project_id, target)
+    emit('updated', updated)
+    // Running before and stopped in the answer: whatever happened in between,
+    // the plugin did not come back, so that is reported from the answer itself.
+    // A reload is only claimed when the state changed from the one just read
+    // and the plugin still runs; otherwise the notice is the plain saved one.
+    if (before.running && !updated.running) {
+      ElMessage.warning(t('authoring.inDevelopmentReloadFailed'))
+    } else {
+      const reloaded = before.running && before.in_development !== target
+      ElMessage.success(t(reloaded ? 'authoring.inDevelopmentReloaded' : 'authoring.saved'))
+    }
+  } catch (error) {
+    ElMessage.error(describeError(error, 'saveFailed'))
+  } finally {
+    switchingDevelopment.value = false
   }
 }
 
