@@ -1179,13 +1179,19 @@ async def test_whose_each_plugin_is_counts_only_a_binding_that_holds():
             {"plugin_id": "a", "familiar_project": "Weather", "binding": "valid"},
             {"plugin_id": "b", "familiar_project": "Weather", "binding": "invalid"},
             {"plugin_id": "c", "familiar_project": None, "binding": None},
+            # Two projects of the workbench with one id (``id_taken``) that do not agree: not known.
+            {"plugin_id": "d", "familiar_project": "Weather", "binding": "valid"},
+            {"plugin_id": "d", "familiar_project": None, "binding": None},
+            {"plugin_id": "e", "familiar_project": "Weather", "binding": "valid"},
+            {"plugin_id": "e", "familiar_project": "Weather", "binding": "valid"},
         ])
 
     def factory(**kwargs: Any) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
 
     bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
-    assert await bench.familiar_projects() == {"a": "Weather", "b": None, "c": None}
+    # Bound to no project (``NO_PROJECT``), unlike one whose binding does not hold.
+    assert await bench.familiar_projects() == {"a": "Weather", "b": None, "c": "", "d": None, "e": "Weather"}
 
 
 # -- review (maintainer, round 1) -------------------------------------------------------------
@@ -1512,3 +1518,21 @@ async def test_packages_declared_after_they_were_agreed_to_are_not_installed_by_
     # The next check asks about them as they are now.
     assert '"ok": true' in await _do(setup, "plugin_check", plugin_id="weather_now")
     assert [ask.category for ask in setup.asker.asked].count(PLUGIN_DEPENDENCIES) == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[project]\ndependencies = ["requests>=2", "N_E.K-O>=1", "httpx[http2] ; python_version>\'3\'", " ", 3, "pkg @ https://x/y.whl", "  zope.interface >=2  ", "typing_extensions", "n_e_k_o"]\n',
+        '[project]\nname = "x"\n',
+        '[project]\ndependencies = "requests"\n',
+        'project = 1\n',
+        '[tool.x]\ndependencies = ["requests"]\n[dependency-groups]\ndev = ["pytest"]\n[project.optional-dependencies]\nx = ["rich"]\n',
+    ],
+)
+def test_the_packages_a_check_lists_are_the_ones_sync_installs(tmp_path, text):
+    from nekopower.host.plugin_dev import _declared_packages
+    from plugin.neko_plugin_cli.commands import deps_cmd
+
+    (tmp_path / "pyproject.toml").write_text(text, encoding="utf-8")
+    assert _declared_packages(tmp_path) == deps_cmd._filter_external(deps_cmd._read_dependencies(tmp_path / "pyproject.toml"))

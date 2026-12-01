@@ -222,3 +222,16 @@ async def test_one_put_in_development_for_another_project_while_the_user_was_ask
     result = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
     assert result.get("isError") and "belongs to another project now" in _text(result)
     assert not server.run_requests
+
+
+@pytest.mark.parametrize("project", ["Mail", None, "_daily"])
+async def test_one_bound_to_no_project_is_served_to_every_commission_as_before(host, server, project):
+    from nekopower.host.capabilities import NO_PROJECT
+
+    _catalog(server, {"hello_tool": NO_PROJECT}, host)
+    commission = await _commission(host, project=project)
+    host.gateway.issue(commission.id, project=commission.project)
+    grant = host.gateway._by_commission[commission.id]
+    assert TOOL in await _seen(host, grant)
+    called = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
+    assert not called.get("isError") and "Hello, Lan" in _text(called)

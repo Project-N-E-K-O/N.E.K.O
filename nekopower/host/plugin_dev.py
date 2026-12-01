@@ -168,16 +168,24 @@ class Workbench:
         """Which task agent project each workbench plugin is bound to, by plugin id (``GET /plugin-projects``).
 
         For the gateway, which serves a plugin in development to its own
-        project alone. Read with a short wait: the listing waits for it.
+        project alone, and one bound to none to every task agent
+        (``NO_PROJECT``). Read with a short wait: the listing waits for it.
+        None where it cannot be told: a binding that does not hold, or two
+        projects of the workbench with the plugin's id that do not agree.
         """
+        from nekopower.host.capabilities import NO_PROJECT
+
         listed = await self._request("GET", "/plugin-projects", timeout=FAMILIAR_PROJECTS_SECONDS)
         owners: dict[str, str | None] = {}
         for item in listed if isinstance(listed, list) else []:
             if isinstance(item, dict) and item.get("plugin_id"):
-                owner = item.get("familiar_project")
-                # Only a binding that holds makes it a project's.
-                valid = isinstance(owner, str) and owner and item.get("binding") == "valid"
-                owners[str(item["plugin_id"])] = owner if valid else None
+                plugin_id, owner = str(item["plugin_id"]), item.get("familiar_project")
+                if owner is None or owner == "":
+                    found: str | None = NO_PROJECT
+                else:
+                    # Only a binding that holds makes it a project's.
+                    found = owner if isinstance(owner, str) and item.get("binding") == "valid" else None
+                owners[plugin_id] = found if owners.get(plugin_id, found) == found else None
         return owners
 
     async def create(
@@ -306,20 +314,41 @@ def _cut(text: str, max_tokens: int = _REPORT_MAX_TOKENS) -> str:
     return truncate_to_tokens(text, max_tokens)
 
 
+# What ``neko-plugin sync`` leaves out as given by the host (``deps_cmd._HOST_PROVIDED``).
+_HOST_PROVIDED_PACKAGES = frozenset({"n-e-k-o"})
+
+
 def _declared_packages(source_dir: Any) -> list[str]:
     """The packages the precheck's sync stage installs into ``vendor/``: read as ``neko-plugin sync`` reads them.
 
-    No ``pyproject.toml``, nothing is installed; one that cannot be read
-    raises, so that the check is not taken for one with no packages.
+    The same rules as ``deps_cmd._read_dependencies`` and ``_filter_external``
+    (the host reaches the plugin server over HTTP and does not import its
+    CLI; a test holds the two together): ``[project].dependencies`` alone,
+    without the host's own package. No ``pyproject.toml``, nothing is
+    installed; one that cannot be read raises, so that the check is not
+    taken for one with no packages.
     """
-    from plugin.neko_plugin_cli.commands.deps_cmd import _filter_external, _read_dependencies
+    import re
+    import tomllib
 
     if not source_dir:
         raise ValueError("its folder is not known")
     pyproject = Path(str(source_dir)) / "pyproject.toml"
     if not pyproject.is_file():
         return []
-    return _filter_external(_read_dependencies(pyproject))
+    with pyproject.open("rb") as handle:
+        project = tomllib.load(handle).get("project")
+    declared = project.get("dependencies") if isinstance(project, dict) else None
+    if not isinstance(declared, list):
+        return []
+    packages = []
+    for item in declared:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        name = re.split(r"[<>=!~;\[\s@]", item.strip(), maxsplit=1)[0].strip()
+        if re.sub(r"[-_.]+", "-", name).lower() not in _HOST_PROVIDED_PACKAGES:
+            packages.append(item.strip())
+    return packages
 
 
 def _packages_line(plan: dict[str, Any]) -> str:
@@ -696,6 +725,8 @@ class PluginDesk:
                                 f"not checked: the Python packages {plugin_id} declares changed after they were "
                                 "agreed to; plugin_check again to be asked about them as they are now."
                             )
+                        # (And the approval once more, after that read.)
+                        effect.still()
                         return await self.workbench.precheck(project_id)
                 finally:
                     self._permissions.release_grant(decision.grant_id)

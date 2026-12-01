@@ -2666,11 +2666,16 @@ def _serves(grant: Grant, capability: Capability) -> bool:
     commission's is what the host filed it under (``Grant.project``),
     compared as the task agent space compares names. One of no project
     (``_daily``, or none) is served none of them, nor is anyone when it is
-    not known whose the plugin is.
+    not known whose the plugin is. One bound to no project is served to
+    every commission, as before there were projects of plugins
+    (``NO_PROJECT``).
     """
     if not capability.in_development:
         return True
+    from nekopower.host.capabilities import NO_PROJECT
     from nekopower.host.space import normalize_name
 
     owner = capability.development_project
+    if owner == NO_PROJECT:
+        return True
     return bool(grant.project and owner and normalize_name(owner) == normalize_name(grant.project))

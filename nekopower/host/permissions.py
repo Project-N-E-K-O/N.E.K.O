@@ -164,10 +164,14 @@ OPEN_BESIDE = "open_beside"
 # Asked first by default, as a new member is.
 PLUGIN_RUN = "plugin_run"
 
-# Not a category of the settings: the Python packages a plugin of the
-# workbench locks (``uv.lock``) are listed to the user before they are
-# installed, each time (``nekopower.host.plugin_dev``). The plugin server
-# installs them as for any plugin it is asked to start.
+# Not a category of the settings, and no answer is kept as a rule: the
+# Python packages a plugin of the workbench locks (``uv.lock``) are listed to
+# the user before they are installed for a start, and the packages it
+# declares before a check installs them into ``vendor/``
+# (``nekopower.host.plugin_dev``). A start asks each time it installs; a
+# check does not ask again, within one commission, about a list of one plugin
+# the user already agreed to. The plugin server installs them as for any
+# plugin it is asked to start.
 PLUGIN_DEPENDENCIES = "plugin_dependencies"
 
 # Not a category of the settings: asked each time it comes up, whatever the

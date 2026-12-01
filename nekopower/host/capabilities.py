@@ -103,6 +103,10 @@ BROWSER_NO_LONGER_OPEN = (
 DEVELOPMENT_OWNERS_TTL_SECONDS = 2.0
 
 
+# ``Capability.development_project`` of a plugin in development no task agent project is bound to.
+NO_PROJECT = ""
+
+
 @dataclass(frozen=True, slots=True)
 class Capability:
     """One thing a commission can use."""
@@ -135,7 +139,9 @@ class Capability:
     needs_images: bool = False
     # A plugin entry of a workbench project in development (``in_development`` of the plugin
     # list), and the task agent project it is bound to (the workbench's ``familiar_project``):
-    # served through the gateway to that project's task agents alone.
+    # served through the gateway to that project's task agents alone. ``NO_PROJECT`` for one
+    # bound to none, served to every task agent as before; None when it is not known whose it
+    # is (its binding does not hold, or the workbench did not say), served to none.
     in_development: bool = False
     development_project: str | None = None
 
