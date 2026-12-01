@@ -901,15 +901,22 @@ class TaskBrain:
             if is_permission:
                 if also_new_rejected:
                     from nekopower.host.task_agents.types import (
-                        strip_deferred_also_new_clauses,
+                        has_unprotected_deferred_also_new_clause,
                         within_grounding_budget,
                     )
 
                     grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
                     if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
                         answer_kwargs["user_text"] = ""
+                    elif has_unprotected_deferred_also_new_clause(anchor_text):
+                        return Receipt(
+                            kind="ambiguous",
+                            commissions=[target],
+                            model_calls=calls,
+                            also_new_not_dispatched=True,
+                        )
                     else:
-                        answer_kwargs["user_text"] = strip_deferred_also_new_clauses(anchor_text)
+                        answer_kwargs["user_text"] = anchor_text
                 else:
                     answer_kwargs["user_text"] = anchor_text
             if also_new:

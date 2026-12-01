@@ -5930,16 +5930,18 @@ async def test_also_new_stop_or_cancel_clause_never_dispatches_new_task(server, 
         "en",
         "dispatch",
     )
-    resolved = await asyncio.wait_for(asking, 5)
     await host.brain.settle()
 
-    assert resolved == "once"
-    assert receipt.kind == "answered"
+    # Fail closed rather than approving prematurely or leaking the unrelated stop directive to clean tmp.
+    assert receipt.kind == "ambiguous"
     assert receipt.also_receipt is None
     assert receipt.also_new_not_dispatched is True
+    assert not asking.done()
     assert RECEIPT_TEXTS["en"]["also_new_not_dispatched"] in receipt.text("en")
     after_ids = {item.id for item in await host.ledger.select(lanlan_name="Lan")}
     assert after_ids == before_ids
+    assert await mgr.answer(waiting_comm.id, "deny", "deny") is True
+    assert await asyncio.wait_for(asking, 5) == "deny"
 
 
 async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_to_end(
@@ -7299,14 +7301,16 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
         heavy_calls.append("extract_permission_note")
         raise AssertionError("extract_permission_note must be skipped for >budget paste")
 
-    def forbid_strip_deferred(*_args, **_kwargs):
-        heavy_calls.append("strip_deferred_also_new_clauses")
-        raise AssertionError("strip_deferred_also_new_clauses must be skipped for >budget paste")
+    def forbid_has_unprotected_deferred(*_args, **_kwargs):
+        heavy_calls.append("has_unprotected_deferred_also_new_clause")
+        raise AssertionError("has_unprotected_deferred_also_new_clause must be skipped for >budget paste")
 
     monkeypatch.setattr(task_agent_types, "is_also_new_grounded", forbid_grounded)
     monkeypatch.setattr(task_agent_types, "extract_verbatim_also_new_text", forbid_verbatim)
     monkeypatch.setattr(task_agent_types, "extract_permission_note", forbid_note)
-    monkeypatch.setattr(task_agent_types, "strip_deferred_also_new_clauses", forbid_strip_deferred)
+    monkeypatch.setattr(
+        task_agent_types, "has_unprotected_deferred_also_new_clause", forbid_has_unprotected_deferred
+    )
     monkeypatch.setattr(task_agent_callbacks, "extract_permission_note", forbid_note)
 
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
@@ -7452,12 +7456,17 @@ async def test_visible_query_commissions_caps_recent_select_limit(server, hosts,
     assert all("limit" not in call for call in active_calls)
 
 
-async def test_permission_rejected_also_new_strips_deferred_side_task_while_preserving_constraints(
+async def test_permission_rejected_also_new_fails_closed_on_unprotected_clauses_while_preserving_constraints(
     server, hosts, tmp_path, monkeypatch
 ):
     from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
     from nekopower.host.permissions import PermissionAsk
-    from nekopower.host.task_agents.types import _Session
+    from nekopower.host.task_agents.types import (
+        _Session,
+        _has_sov_restrictive_particle,
+        has_unprotected_deferred_also_new_clause,
+        is_also_new_grounded,
+    )
 
     decisions = FakeDecisionLLM()
     host = _host(hosts, tmp_path, server, decisions)
@@ -7479,7 +7488,7 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
 
     monkeypatch.setattr(mgr, "tell", spy_tell)
 
-    async def _run_case(user_reply: str, rewritten_also_new: str):
+    async def _run_allowed_case(user_reply: str, rewritten_also_new: str):
         told.clear()
         decisions.under_way = [
             {"does": "answer", "items": [1], "named": False, "also_new": rewritten_also_new}
@@ -7504,190 +7513,189 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         await host.brain.settle()
         return receipt, resolved, list(told)
 
-    # 1. Pure approval + paraphrased additive side task -> choice delivered, side task NOT leaked to tell().
-    r1, res1, told1 = await _run_case("Yes; also read the report", "summarize the report")
-    assert res1 == "once"
-    assert r1.kind == "answered"
-    assert r1.also_receipt is None
-    assert r1.also_new_not_dispatched is True
-    assert told1 == []
+    async def _run_fail_closed_case(user_reply: str, rewritten_also_new: str):
+        told.clear()
+        decisions.under_way = [
+            {"does": "answer", "items": [1], "named": False, "also_new": rewritten_also_new}
+        ]
+        decisions.choices = [{"answers": 1, "choice": "once"}]
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        waiting_row = await wait_status(host, commission.id, "waiting_user")
 
-    # 2. Same-task constraint + paraphrased additive side task -> constraint forwarded, side task stripped.
-    r2, res2, told2 = await _run_case(
-        "yes, only delete tmp files; also read the report", "summarize the report"
-    )
-    assert res2 == "once"
-    assert r2.kind == "answered"
-    assert r2.also_receipt is None
-    assert r2.also_new_not_dispatched is True
-    assert told2 == [(commission.id, "only delete tmp files")]
+        async def _req(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+            return DecisionRequest(
+                dispatch_text=user_reply,
+                user_text=user_reply,
+                raw_user_text=user_reply,
+                active=[waiting_row],
+                plugins=await host.registry.plugins(),
+                task_agent_available=True,
+            )
 
-    # 3. Protected safety constraints introduced by "also" are NEVER stripped when also_new is ungrounded.
+        monkeypatch.setattr(host.brain, "_request", _req)
+        receipt = await host.brain._first_round(user_reply, user_reply, "Lan", None, "en", "dispatch")
+        await host.brain.settle()
+        still_waiting = not asking.done()
+        seen_told = list(told)
+        assert await mgr.answer(commission.id, "deny", "deny") is True
+        assert await asyncio.wait_for(asking, 5) == "deny"
+        return receipt, still_waiting, seen_told
+
+    # 1. Open-set positive safety instructions and unsplit side tasks fail closed (ambiguous):
+    #    permission is NOT prematurely approved, zero side tasks leak to tell(), and zero safety
+    #    constraints are silently stripped.
+    for fail_reply, model_also in (
+        # Positive safety instructions (open set) with paraphrased / ungrounded also_new
+        ("yes, also make sure to keep the logs", "keep the logs"),
+        ("yes, also ask me before deleting anything", "confirm before deleting"),
+        ("yes, plus please be careful with the prod folder", "handle prod folder carefully"),
+        ("yes, also back up the database first", "back up the database"),
+        ("可以，另外记得先备份数据库", "备份数据库"),
+        # Pure approval + unsplit side task or mixed constraint + unsplit side task
+        ("Yes; also read the report", "summarize the report"),
+        ("Yes. By the way, read the report", "summarize the report"),
+        ("yes, only delete tmp files; also read the report", "summarize the report"),
+        ("yes, also delete only tmp files; also read the report", "summarize the report"),
+        ("yes, also make sure not to delete backups; also read the report", "summarize the report"),
+        ("Yes; also read the 'not found' report", "summarize the report"),
+        ("Yes; also don't forget to read the report", "summarize the report"),
+        ("好，顺便别忘了读一下报告", "总结报告"),
+        ("はい、ついでにレポートを読むのを忘れないで", "レポートを要約して"),
+        ("はい、ついでに「消さない」について調べるのを忘れないで", "レポートを要約して"),
+        ("네, 아참 보고서 읽는 거 잊지 마", "보고서 요약해"),
+        ("네, 또 우유 사는 거 잊지 말고", "우유 사기"),
+        ("好，顺便画一只猫", "画一幅猫的画"),
+        ("好，顺便识别这张图", "分析图片内容"),
+        ("네, 아참 안내서 읽어줘", "안내서 요약해"),
+    ):
+        assert has_unprotected_deferred_also_new_clause(fail_reply) is True, fail_reply
+        r_fc, still_waiting, told_fc = await _run_fail_closed_case(fail_reply, model_also)
+        assert r_fc.kind == "ambiguous", (fail_reply, r_fc)
+        assert r_fc.also_receipt is None, (fail_reply, r_fc)
+        assert r_fc.also_new_not_dispatched is True, (fail_reply, r_fc)
+        assert still_waiting is True, fail_reply
+        assert told_fc == [], (fail_reply, told_fc)
+
+    # 2. Protected safety constraints with ungrounded also_new still approve and forward verbatim notes.
     for reply, expected_substr in (
+        ("yes, only delete tmp files", "only delete tmp files"),
         ("yes, also don't delete backups", "don't delete backups"),
         ("yes, also only touch tmp", "only touch tmp"),
         ("yes, also keep work reminders", "keep work reminders"),
+        ("Yes; also mount read-only", "mount read-only"),
+        ("Yes; alias rm='rm -i'", "alias rm='rm -i'"),
+        ("네, 또 tmp 파일만을 삭제해", "tmp 파일만을 삭제해"),
+        ("네, 또 백업은 지우지 말고", "백업은 지우지 말고"),
+        ("네, 또 백업 안 지우는 거 잊지 말고", "백업 안 지우는 거 잊지 말고"),
+        ("はい、ついでに「tmp」だけ消して", "「tmp」だけ消して"),
+        ("はい、ついでにバックアップを消さないことを忘れないで", "バックアップを消さないことを忘れないで"),
+        ("네, 아참 백업 지우지 않는 거 잊지 마", "백업 지우지 않는 거 잊지 마"),
     ):
-        r_safe, res_safe, told_safe = await _run_case(reply, "clear all reminders")
-        assert res_safe == "once"
-        assert r_safe.kind == "answered"
-        assert r_safe.also_new_not_dispatched is True
-        assert len(told_safe) == 1 and told_safe[0][0] == commission.id
-        assert expected_substr in told_safe[0][1]
+        assert has_unprotected_deferred_also_new_clause(reply) is False, reply
+        r_safe, res_safe, told_safe = await _run_allowed_case(reply, "clear all reminders")
+        assert res_safe == "once", (reply, res_safe)
+        assert r_safe.kind == "answered", (reply, r_safe)
+        assert r_safe.also_receipt is None, (reply, r_safe)
+        assert r_safe.also_new_not_dispatched is True, (reply, r_safe)
+        assert len(told_safe) == 1 and told_safe[0][0] == commission.id, (reply, told_safe)
+        assert expected_substr in told_safe[0][1], (reply, told_safe)
 
-    # 4. Bare additive bridge with punctuation ("Yes. By the way, read the report") -> stripped cleanly.
-    r4, res4, told4 = await _run_case("Yes. By the way, read the report", "summarize the report")
-    assert res4 == "once"
-    assert r4.kind == "answered"
-    assert r4.also_new_not_dispatched is True
-    assert told4 == []
-
-    # 5. Multiple deferred additive clauses strip in one pass while keeping trailing/interleaved constraints.
-    from nekopower.host.task_agents.types import (
-        _has_sov_restrictive_particle,
-        extract_permission_note,
-        is_also_new_grounded,
-        strip_deferred_also_new_clauses,
-    )
-
-    multi_stripped = strip_deferred_also_new_clauses(
-        "Yes; also read the report; only delete tmp files; also check the weather"
-    )
-    assert extract_permission_note(multi_stripped) == "only delete tmp files"
-    assert extract_permission_note(strip_deferred_also_new_clauses("好，只删 tmp，顺便查一下天气")) == "只删 tmp"
-    assert extract_permission_note(strip_deferred_also_new_clauses("好，顺便读一下报告")) == ""
-    assert "别动备份" in extract_permission_note(strip_deferred_also_new_clauses("好，另外别动备份"))
-
-    # 6. Chained bare additive bridges (e.g. "By the way, also, ...") strip pure side tasks
-    #    while preserving safety constraints preceded by a second additive bridge across all 8 languages.
-    assert extract_permission_note(strip_deferred_also_new_clauses("Yes. By the way, also, read the report")) == ""
-    assert extract_permission_note(strip_deferred_also_new_clauses("好。顺便，另外，读一下报告")) == ""
-    assert extract_permission_note(strip_deferred_also_new_clauses("はい。ちなみに、あとレポートを読んで")) == ""
-    assert extract_permission_note(strip_deferred_also_new_clauses("네. 아참, 또 보고서 읽어줘")) == ""
-    for guarded_reply, expected_token in (
-        ("Yes. By the way, also don't delete backups", "don't delete backups"),
-        ("Yes. By the way, also, don't delete backups", "don't delete backups"),
-        ("Yes. By the way, also only touch tmp", "only touch tmp"),
-        ("Yes. By the way, also keep work reminders", "keep work reminders"),
-        ("好。顺便，也别删备份", "别删备份"),
-        ("好。另外，也只删 tmp", "只删 tmp"),
-        ("好。另外，也別刪備份", "別刪備份"),
-        ("はい。ちなみに、あとtmpだけ消して", "tmpだけ消して"),
-        ("네. 아참, 또 tmp만 삭제해", "tmp만 삭제해"),
-        ("Да. Кстати, еще не удаляй бэкапы", "не удаляй бэкапы"),
-        ("Sí. Por cierto, también no borres las copias", "no borres las copias"),
-        ("Sim. Aliás, também não apague os backups", "não apague os backups"),
+    # 3. Direct predicate coverage: chained bare bridges, multilingual embedded constraints,
+    #    and reminder-wrapped safety constraints across all 8 languages.
+    for unprotected_sample in (
+        "Yes; also read the report; only delete tmp files; also check the weather",
+        "好，只删 tmp，顺便查一下天气",
+        "好，顺便读一下报告",
+        "Yes. By the way, also, read the report",
+        "好。顺便，另外，读一下报告",
+        "はい。ちなみに、あとレポートを読んで",
+        "네. 아참, 또 보고서 읽어줘",
+        "好，也确保不要删备份；另外顺便读一下报告",
+        "好，顺便确保不要删备份；另外读一下报告",
+        "好，也确保仅删除 tmp；顺便查一下天气",
+        "好，顺便确保仅删除 tmp；另外查一下天气",
+        "はい、あと絶対にバックアップを消さないで；ついでにレポートを読んで",
+        "はい、あと削除しないで確認して；ついでにレポートを読んで",
+        "はい、ついでにバックアップを消さないことを忘れないで；あとレポートを読んで",
+        "네, 그리고 백업은 절대 삭제하지 마; 아참 보고서 읽어줘",
+        "네, 아참 백업은 안 지워도 돼; 또 보고서 읽어줘",
+        "네, 아참 백업 지우지 않는 거 잊지 마; 또 보고서 읽어줘",
+        "Yes; also mount read-only; also read the report",
     ):
-        kept_note = extract_permission_note(strip_deferred_also_new_clauses(guarded_reply))
-        assert expected_token in kept_note, (guarded_reply, kept_note)
+        assert has_unprotected_deferred_also_new_clause(unprotected_sample) is True, unprotected_sample
 
-    # 7. English shell `alias` command must never collide with Portuguese "aliás".
+    for protected_only_sample in (
+        "好，另外别动备份",
+        "好，顺便确保不要删备份",
+        "好，顺便确保仅删除 tmp",
+        "はい、あと削除しないで確認して",
+        "네, 아참 백업은 안 지워도 돼",
+        "Yes. By the way, also don't delete backups",
+        "Yes. By the way, also, don't delete backups",
+        "Yes. By the way, also only touch tmp",
+        "Yes. By the way, also keep work reminders",
+        "好。顺便，也别删备份",
+        "好。另外，也只删 tmp",
+        "好。另外，也別刪備份",
+        "はい。ちなみに、あとtmpだけ消して",
+        "はい。ちなみに、あと「tmp」だけ消して",
+        "네. 아참, 또 tmp만 삭제해",
+        "Да. Кстати, еще не удаляй бэкапы",
+        "Sí. Por cierto, también no borres las copias",
+        "Sim. Aliás, também não apague os backups",
+        "Yes; also don't forget to keep backups",
+        "Yes; also don't forget to preserve logs",
+        "Yes; also don't forget to skip prod",
+        "Yes; also don't forget to delete only tmp files",
+        "Yes; also don't forget to make sure not to delete backups",
+        "Yes. By the way, also don't forget to keep backups",
+        "好，顺便别忘了只删 tmp",
+        "好，顺便别忘了别删备份",
+        "好，顺便别忘了保留备份",
+        "好，顺便別忘了別刪備份",
+        "Да, заодно не забудь сохранить бэкапы",
+        "Sí, además no te olvides de conservar las copias",
+        "Sim, além disso não se esqueça de manter os backups",
+        "はい、ついでにバックアップを残すのを忘れないで",
+        "네, 아참 백업 남겨두는 거 잊지 마",
+        "네, 아참 백업 보존하는 거 잊지 마",
+    ):
+        assert has_unprotected_deferred_also_new_clause(protected_only_sample) is False, protected_only_sample
+
+    # 4. English shell `alias` command must never collide with Portuguese "aliás".
     assert is_also_new_grounded("rm='rm -i'", "Yes; alias rm='rm -i'") is False
-    assert extract_permission_note(strip_deferred_also_new_clauses("Yes; alias rm='rm -i'")) == "alias rm='rm -i'"
 
-    # 8. Quoted targets immediately preceding Japanese/Korean restrictive particles ("だけ"/"のみ"/"만")
-    #    are recognized identically to bare targets, while particles inside quotes or after spaces stay ignored.
-    for quoted_restrictive in (
+    # 5. SOV restrictive particles: quoted targets + Korean case/auxiliary particles after "만"
+    #    match, while particles inside quotes, after spaces, or inside ordinary words stay False.
+    for sov_match in (
         "tmpだけ消して",
         "「tmp」だけ消して",
         "「tmp」のみ残して",
         '"tmp"だけ消して',
         "'tmp'만 삭제해",
         "`tmp`だけ消して",
+        "tmp 파일만을 삭제해",
+        "tmp 파일만은 남겨줘",
+        "tmp 폴더만으로 제한해",
+        "'tmp'만을 삭제해",
+        "tmp 파일만이라도 남겨줘",
     ):
-        assert _has_sov_restrictive_particle(quoted_restrictive) is True, quoted_restrictive
-    assert _has_sov_restrictive_particle("「tmpだけ消して」") is False
-    assert _has_sov_restrictive_particle("「tmp」 だけ") is False
-    for ja_quoted_reply in (
-        "はい、ついでに「tmp」だけ消して",
-        "はい。ちなみに、あと「tmp」だけ消して",
+        assert _has_sov_restrictive_particle(sov_match) is True, sov_match
+    for sov_non_match in (
+        "「tmpだけ消して」",
+        "「tmp」 だけ",
+        "만들다",
+        "만나다",
+        "설명서만큼",
+        "만족",
+        "만약",
+        "천만원",
+        "일만이천",
     ):
-        kept_ja = extract_permission_note(strip_deferred_also_new_clauses(ja_quoted_reply))
-        assert "「tmp」だけ消して" in kept_ja, (ja_quoted_reply, kept_ja)
+        assert _has_sov_restrictive_particle(sov_non_match) is False, sov_non_match
 
-    # 9. Mid-clause embedded negation/limit constraints inside an additive clause stay protected
-    #    while unrelated side tasks, quoted negations, benign CJK/Hangul words, and reminder side
-    #    tasks still strip cleanly.
-    r_emb1, res_emb1, told_emb1 = await _run_case(
-        "yes, also delete only tmp files; also read the report",
-        "summarize the report",
-    )
-    assert res_emb1 == "once"
-    assert r_emb1.kind == "answered"
-    assert r_emb1.also_new_not_dispatched is True
-    assert len(told_emb1) == 1 and told_emb1[0][0] == commission.id
-    assert "delete only tmp files" in told_emb1[0][1]
-    assert "read the report" not in told_emb1[0][1]
-
-    r_emb2, res_emb2, told_emb2 = await _run_case(
-        "yes, also make sure not to delete backups; also read the report",
-        "summarize the report",
-    )
-    assert res_emb2 == "once"
-    assert r_emb2.kind == "answered"
-    assert r_emb2.also_new_not_dispatched is True
-    assert len(told_emb2) == 1 and told_emb2[0][0] == commission.id
-    assert "make sure not to delete backups" in told_emb2[0][1]
-    assert "read the report" not in told_emb2[0][1]
-
-    for multi_reply, must_keep, must_drop in (
-        ("好，也确保不要删备份；另外顺便读一下报告", "不要删备份", "读一下报告"),
-        ("好，顺便确保不要删备份；另外读一下报告", "不要删备份", "读一下报告"),
-        ("好，也确保仅删除 tmp；顺便查一下天气", "仅删除 tmp", "查一下天气"),
-        ("好，顺便确保仅删除 tmp；另外查一下天气", "仅删除 tmp", "查一下天气"),
-        ("はい、あと絶対にバックアップを消さないで；ついでにレポートを読んで", "バックアップを消さないで", "レポートを読んで"),
-        ("はい、あと削除しないで確認して；ついでにレポートを読んで", "削除しないで確認して", "レポートを読んで"),
-        ("네, 그리고 백업은 절대 삭제하지 마; 아참 보고서 읽어줘", "삭제하지 마", "보고서 읽어줘"),
-        ("네, 아참 백업은 안 지워도 돼; 또 보고서 읽어줘", "안 지워도 돼", "보고서 읽어줘"),
-    ):
-        kept_multi = extract_permission_note(strip_deferred_also_new_clauses(multi_reply))
-        assert must_keep in kept_multi, (multi_reply, kept_multi)
-        assert must_drop not in kept_multi, (multi_reply, kept_multi)
-
-    for benign_side_task in (
-        "Yes; also read the report",
-        "Yes; also read the 'not found' report",
-        "Yes; also don't forget to read the report",
-        "好，顺便别忘了读一下报告",
-        "はい、ついでにレポートを読むのを忘れないで",
-        "네, 아참 보고서 읽는 거 잊지 마",
-        "好，顺便画一只猫",
-        "好，顺便识别这张图",
-        "네, 아참 안내서 읽어줘",
-    ):
-        r_benign, res_benign, told_benign = await _run_case(benign_side_task, "summarize the report")
-        assert res_benign == "once"
-        assert r_benign.kind == "answered"
-        assert r_benign.also_new_not_dispatched is True
-        assert told_benign == [], (benign_side_task, told_benign)
-
-    # 10. Reminder-wrapped safety constraints ("don't forget to keep/preserve/skip/only/don't ...")
-    #     remain protected across all 8 languages while pure reminder side tasks above strip cleanly.
-    for reminder_constraint, expected_fragment in (
-        ("Yes; also don't forget to keep backups", "keep backups"),
-        ("Yes; also don't forget to preserve logs", "preserve logs"),
-        ("Yes; also don't forget to skip prod", "skip prod"),
-        ("Yes; also don't forget to delete only tmp files", "delete only tmp files"),
-        ("Yes; also don't forget to make sure not to delete backups", "make sure not to delete backups"),
-        ("Yes. By the way, also don't forget to keep backups", "keep backups"),
-        ("好，顺便别忘了只删 tmp", "只删 tmp"),
-        ("好，顺便别忘了别删备份", "别删备份"),
-        ("好，顺便别忘了保留备份", "保留备份"),
-        ("好，顺便別忘了別刪備份", "別刪備份"),
-        ("Да, заодно не забудь сохранить бэкапы", "сохранить бэкапы"),
-        ("Sí, además no te olvides de conservar las copias", "conservar las copias"),
-        ("Sim, além disso não se esqueça de manter os backups", "manter os backups"),
-        ("はい、ついでにバックアップを残すのを忘れないで", "バックアップを残すのを忘れないで"),
-        ("はい、ついでにバックアップを消さないことを忘れないで", "バックアップを消さないことを忘れないで"),
-        ("네, 아참 백업 남겨두는 거 잊지 마", "백업 남겨두는 거 잊지 마"),
-        ("네, 아참 백업 보존하는 거 잊지 마", "백업 보존하는 거 잊지 마"),
-        ("네, 아참 백업 지우지 않는 거 잊지 마", "백업 지우지 않는 거 잊지 마"),
-    ):
-        kept_rem = extract_permission_note(strip_deferred_also_new_clauses(reminder_constraint))
-        assert expected_fragment in kept_rem, (reminder_constraint, kept_rem)
-
-    # 11. Verbatim grounding parity: is_also_new_grounded() rejects reminder-wrapped safety constraints
-    #     across EN/ZH/JA/KO while still accepting ordinary reminder side tasks.
+    # 6. Verbatim grounding parity: reminder-wrapped safety constraints rejected across EN/ZH/JA/KO,
+    #    while ordinary reminder side tasks (including Korean "잊지 말고") remain grounded.
     for blocked_also, blocked_source in (
         ("don't forget to keep backups", "Yes; also don't forget to keep backups"),
         ("don't forget to delete only tmp files", "Yes; also don't forget to delete only tmp files"),
@@ -7698,6 +7706,7 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         ("バックアップを消さないことを忘れないで", "はい、ついでにバックアップを消さないことを忘れないで"),
         ("백업 남겨두는 거 잊지 마", "네, 아참 백업 남겨두는 거 잊지 마"),
         ("백업 지우지 않는 거 잊지 마", "네, 아참 백업 지우지 않는 거 잊지 마"),
+        ("백업 안 지우는 거 잊지 말고", "네, 또 백업 안 지우는 거 잊지 말고"),
     ):
         assert is_also_new_grounded(blocked_also, blocked_source) is False, (blocked_also, blocked_source)
 
@@ -7707,42 +7716,9 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
         ("レポートを読むのを忘れないで", "はい、ついでにレポートを読むのを忘れないで"),
         ("「消さない」について調べるのを忘れないで", "はい、ついでに「消さない」について調べるのを忘れないで"),
         ("보고서 읽는 거 잊지 마", "네, 아참 보고서 읽는 거 잊지 마"),
+        ("우유 사는 거 잊지 말고", "네, 또 우유 사는 거 잊지 말고"),
     ):
         assert is_also_new_grounded(allowed_also, allowed_source) is True, (allowed_also, allowed_source)
-
-    # 12. End-to-end deferred stripping for JA nominalized negation, KO negation stem, quoted JA negation,
-    #     and hyphenated "mount read-only" safety constraint preservation.
-    for e2e_reply, must_keep, must_drop in (
-        (
-            "はい、ついでにバックアップを消さないことを忘れないで；あとレポートを読んで",
-            "バックアップを消さないことを忘れないで",
-            "レポートを読んで",
-        ),
-        (
-            "네, 아참 백업 지우지 않는 거 잊지 마; 또 보고서 읽어줘",
-            "백업 지우지 않는 거 잊지 마",
-            "보고서 읽어줘",
-        ),
-        (
-            "Yes; also mount read-only; also read the report",
-            "mount read-only",
-            "read the report",
-        ),
-    ):
-        r_e2e, res_e2e, told_e2e = await _run_case(e2e_reply, "summarize the report")
-        assert res_e2e == "once"
-        assert r_e2e.kind == "answered"
-        assert r_e2e.also_new_not_dispatched is True
-        assert len(told_e2e) == 1 and told_e2e[0][0] == commission.id
-        assert must_keep in told_e2e[0][1], (e2e_reply, told_e2e)
-        assert must_drop not in told_e2e[0][1], (e2e_reply, told_e2e)
-
-    assert (
-        extract_permission_note(
-            strip_deferred_also_new_clauses("はい、ついでに「消さない」について調べるのを忘れないで")
-        )
-        == ""
-    )
 
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 

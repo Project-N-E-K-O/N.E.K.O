@@ -4403,6 +4403,8 @@ def _has_subordinate_retention_clause(
 def _has_subordinate_retention_in_clause(clause: str) -> bool:
     """Return whether ``clause`` carries an unquoted subordinate or participial retention/exclusion qualifier."""
     effective_clause = _strip_leading_reminder_allow_prefix(clause)
+    if _is_sov_reminder_allow_suffix(effective_clause):
+        effective_clause = _strip_sov_reminder_allow_suffix(effective_clause)
     unquoted = _strip_quoted_text(effective_clause)
     if not unquoted.strip():
         return False
@@ -4465,6 +4467,8 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
     )
 
     effective_clause = _strip_leading_reminder_allow_prefix(clause)
+    if _is_sov_reminder_allow_suffix(effective_clause):
+        effective_clause = _strip_sov_reminder_allow_suffix(effective_clause)
     unquoted = _strip_quoted_text(effective_clause)
     if not unquoted.strip():
         return False
@@ -4746,6 +4750,18 @@ def strip_also_new_clause_with_match(text: str, also_new: str) -> tuple[str, boo
     return _slice_raw_from_norm(raw, starts, ends, 0, len(norm)), False
 
 
+_KO_RESTRICTIVE_FOLLOWING_PARTICLES: tuple[str, ...] = (
+    "\uc774\ub77c\ub3c4",
+    "\uc73c\ub85c",
+    "\uc5d0\uc11c",
+    "\uc744",
+    "\uc740",
+    "\uc774",
+    "\ub3c4",
+    "\uc5d0",
+)
+
+
 def _has_sov_restrictive_particle(clause: str) -> bool:
     """Return whether ``clause`` contains an unquoted Japanese/Korean restrictive 'only' postposition."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_SOV_RESTRICTIVE_PARTICLES
@@ -4769,6 +4785,11 @@ def _has_sov_restrictive_particle(clause: str) -> bool:
             ):
                 if not is_hangul or end == u_len or not _is_word_char(unquoted[end]):
                     return True
+                for follower in _KO_RESTRICTIVE_FOLLOWING_PARTICLES:
+                    if unquoted.startswith(follower, end):
+                        after_follower = end + len(follower)
+                        if after_follower == u_len or not _is_word_char(unquoted[after_follower]):
+                            return True
             pos = idx + 1
     return False
 
@@ -4818,6 +4839,8 @@ def _permission_embedded_negation_or_limit_lexicon() -> tuple[
 def _has_embedded_negation_or_limit(clause: str) -> bool:
     """Return whether ``clause`` contains an unquoted mid-clause negation or limit modifier."""
     effective = _strip_leading_reminder_allow_prefix(clause)
+    if _is_sov_reminder_allow_suffix(effective):
+        effective = _strip_sov_reminder_allow_suffix(effective)
     unquoted = _strip_quoted_text(effective)
     if not unquoted.strip():
         return False
@@ -4998,27 +5021,27 @@ def _is_protected_permission_constraint(body: str) -> bool:
     )
 
 
-def strip_deferred_also_new_clauses(text: str) -> str:
-    """Remove additive-bridged side-task clauses when ``also_new`` was deferred, preserving safety constraints.
+def has_unprotected_deferred_also_new_clause(text: str) -> bool:
+    """Return whether ``text`` carries an additive-bridged clause not recognized as a protected constraint.
 
     Used on permission replies when an ``also_new`` candidate was rejected so
-    unsplit side tasks (e.g. ``"Yes; also read the report"``) are not leaked
-    via ``tell()`` to the original commission, while genuine same-task
-    constraints (e.g. ``"yes, only delete tmp files"``, ``"yes, also don't
-    delete backups"``, ``"yes, also keep work reminders"``) remain intact.
+    ``TaskBrain._first_round()`` fails closed (``ambiguous``) rather than
+    silently dropping an open-set positive safety instruction (e.g.
+    ``"yes, also back up the database first"``) or leaking an unsplit side task
+    (e.g. ``"Yes; also read the report"``) via ``tell()``.
     """
     raw = _normalize_line_endings(text)
     if not raw.strip():
-        return ""
+        return False
     norm, starts, ends = _normalize_for_match_with_map(raw)
     if not norm:
-        return ""
+        return False
     raw_lines = _scan_raw_markdown_lines(raw)
     raw_depths, strike_mask = _scan_enclosure_and_strike(raw, _lines=raw_lines)
     norm_depths = _map_raw_depths_to_norm(raw_depths, starts, ends)
     spans = _expanded_top_level_clauses(norm, depths=norm_depths)
     if not spans:
-        return raw
+        return False
 
     def _span_blocked(span_s: int, span_e: int) -> bool:
         if norm_depths[span_s] != 0 or norm_depths[span_e] != 0:
@@ -5032,7 +5055,6 @@ def strip_deferred_also_new_clauses(text: str) -> str:
                 return True
         return _is_blockquote_span(norm, span_s, span_e)
 
-    drop_spans: list[tuple[int, int]] = []
     idx = 0
     while idx < len(spans):
         s, e = spans[idx]
@@ -5040,13 +5062,11 @@ def strip_deferred_also_new_clauses(text: str) -> str:
             idx += 1
             continue
         clause = norm[s:e]
-        drop_start = s
         check_clause = clause
         # Handle unpunctuated leading approval + additive bridge (e.g. "yes also read the report").
         if idx == 0:
             offset = _strip_approval_prefix_offset(clause)
             if offset is not None and offset > 0:
-                drop_start = s + offset
                 check_clause = clause[offset:]
         body, _stripped_any, stripped_additive = _strip_bridge_prefix_detailed(check_clause)
         if not stripped_additive:
@@ -5054,7 +5074,7 @@ def strip_deferred_also_new_clauses(text: str) -> str:
             continue
         if body:
             if not _is_protected_permission_constraint(check_clause) and not _is_protected_permission_constraint(body):
-                drop_spans.append((drop_start, e))
+                return True
             idx += 1
             continue
         # Bare additive bridge clause (e.g. "By the way, read the report" or
@@ -5077,38 +5097,12 @@ def strip_deferred_also_new_clauses(text: str) -> str:
             if not _is_protected_permission_constraint(next_clause) and not _is_protected_permission_constraint(
                 next_body
             ):
-                drop_spans.append((drop_start, next_e))
+                return True
             end_idx += 1
             break
         idx = end_idx
 
-    if not drop_spans:
-        return raw
-    if len(drop_spans) == 1:
-        return _splice_out_span_raw(raw, norm, starts, ends, drop_spans[0][0], drop_spans[0][1])
-
-    kept_parts: list[str] = []
-    cursor = 0
-    for drop_s, drop_e in drop_spans:
-        seg = norm[cursor:drop_s]
-        if cursor > 0:
-            trimmed_left = _trim_splice_left(seg)
-            seg_start = cursor + (len(seg) - len(trimmed_left))
-            seg = trimmed_left
-        else:
-            seg_start = 0
-        trimmed_right = _trim_splice_right(seg)
-        if trimmed_right:
-            kept_parts.append(_slice_raw_from_norm(raw, starts, ends, seg_start, seg_start + len(trimmed_right)))
-        filler_len = _consume_trailing_also_new_fillers(norm[drop_e:])
-        cursor = drop_e + filler_len
-    if cursor < len(norm):
-        tail = norm[cursor:]
-        trimmed_tail = _trim_splice_left(tail)
-        if trimmed_tail:
-            tail_start = len(norm) - len(trimmed_tail)
-            kept_parts.append(_slice_raw_from_norm(raw, starts, ends, tail_start, len(norm)))
-    return "; ".join(part for part in kept_parts if part)
+    return False
 
 
 def strip_also_new_clause(text: str, also_new: str) -> str:
