@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging PNGTuber locale keys (#4178) with unified free-agent quota copy.
-    const LOCALE_VERSION = '2026-12-01-merge-free-agent-quota-pngtuber';
+    // Refresh caches after merging main (PNGTuber + free-agent quota copy) with the ASR slot locale keys.
+    const LOCALE_VERSION = '2026-12-01-asr-slot-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

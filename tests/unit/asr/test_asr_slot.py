@@ -283,7 +283,7 @@ def test_vendor_slot_ignores_the_derived_assist_keys() -> None:
 def _write_core_config(cm, data: dict) -> None:
     import json
 
-    with open(str(cm.get_config_path("core_config.json")), "w", encoding="utf-8") as f:
+    with open(str(cm.get_runtime_config_path("core_config.json")), "w", encoding="utf-8") as f:
         json.dump(data, f)
     cm._core_config_cache = None
 
@@ -1155,6 +1155,122 @@ def test_custom_model_list_is_returned_untagged() -> None:
 def test_failed_model_list_is_passed_through() -> None:
     failure = {"success": False, "error_code": "timeout"}
     assert model_catalog._tag_asr_models(failure, "qwen") == failure
+
+
+@pytest.mark.parametrize(
+    ("core_cfg", "provider_key", "submitted_key", "expected_key"),
+    [
+        # Legacy config without coreApi: defaults to qwen, matching asr_slot_vendor_key.
+        ({"coreApiKey": "legacy-qwen-key"}, "qwen", "__NEKO_SECRET_MASKED__", "legacy-qwen-key"),
+        ({"coreApiKey": "legacy-qwen-key"}, "openai", "__NEKO_SECRET_MASKED__", ""),
+        ({"coreApiKey": "free-access"}, "qwen", "__NEKO_SECRET_MASKED__", ""),
+        # Explicit Key Book entry wins over coreApiKey when masked.
+        (
+            {"coreApi": "qwen", "coreApiKey": "core-qwen", "assistApiKeyQwen": "book-qwen"},
+            "qwen",
+            "__NEKO_SECRET_MASKED__",
+            "book-qwen",
+        ),
+        # Blank key means cleared in the form: never silently reuse the saved key.
+        ({"assistApiKeyQwen": "book-qwen"}, "qwen", "", ""),
+        ({"assistApiKeyQwen": "book-qwen"}, "qwen", "   ", ""),
+        # Typed plaintext key wins directly.
+        ({"assistApiKeyQwen": "book-qwen"}, "qwen", "typed-qwen", "typed-qwen"),
+    ],
+)
+def test_asr_model_list_resolves_vendor_key_like_connectivity_test(
+    core_cfg, provider_key, submitted_key, expected_key
+) -> None:
+    api_config = {
+        "assist_api_providers": {
+            "qwen": {"openrouter_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+            "openai": {"openrouter_url": "https://api.openai.com/v1"},
+        },
+        "api_key_registry": {
+            "qwen": {"config_field": "assistApiKeyQwen"},
+            "openai": {"config_field": "assistApiKeyOpenai"},
+        },
+    }
+    target = model_catalog._resolve_provider_target(
+        model_catalog.ModelListRequest(
+            provider_key=provider_key, api_key=submitted_key, model_type="asr"
+        ),
+        core_cfg,
+        api_config,
+    )
+    assert target["api_key"] == expected_key
+
+    # Parity check with the connectivity test whenever a key is expected.
+    conn_outcome = asr_connectivity._resolve_test_endpoint(
+        asr_connectivity.AsrConnectivityTestRequest(
+            provider_key=provider_key, api_key=submitted_key
+        ),
+        core_cfg,
+        api_config,
+    )
+    if expected_key:
+        assert isinstance(conn_outcome, AsrSlotEndpoint)
+        assert conn_outcome.api_key == expected_key
+    else:
+        assert conn_outcome["error_code"] == "key_required"
+
+
+async def test_asr_model_list_seeds_default_model_on_successful_empty_catalog(
+    config_manager, monkeypatch
+) -> None:
+    _write_core_config(config_manager, {"coreApiKey": "legacy-qwen"})
+    resolved = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+    async def empty_fetch(url, api_key, provider_type):
+        return {
+            "success": False,
+            "error": "上游没有返回任何模型",
+            "error_code": "empty",
+            "resolved_url": url,
+        }
+
+    monkeypatch.setattr(model_catalog, "_fetch_models", empty_fetch)
+
+    # Named ASR vendor with a default model succeeds with the default seeded.
+    asr_result = await model_catalog.list_models(
+        model_catalog.ModelListRequest(
+            provider_key="qwen", api_key="__NEKO_SECRET_MASKED__", model_type="asr"
+        )
+    )
+    assert asr_result["success"] is True
+    assert asr_result["asr_filtered"] is True
+    assert asr_result["models"] == [{"id": "qwen3-asr-flash", "asr": True}]
+    assert asr_result["resolved_url"] == resolved
+
+    # Non-ASR and custom ASR endpoints still report empty as a failure.
+    chat_result = await model_catalog.list_models(
+        model_catalog.ModelListRequest(
+            provider_key="qwen", api_key="__NEKO_SECRET_MASKED__", model_type="conversation"
+        )
+    )
+    assert chat_result["success"] is False
+    assert chat_result["error_code"] == "empty"
+
+    custom_result = await model_catalog.list_models(
+        model_catalog.ModelListRequest(
+            url="http://lan-box:8081/v1", api_key="", model_type="asr"
+        )
+    )
+    assert custom_result["success"] is False
+    assert custom_result["error_code"] == "empty"
+
+    # Real failures (e.g. auth) are never turned into a seeded default list.
+    async def auth_fail(url, api_key, provider_type):
+        return {"success": False, "error": "unauthorized", "error_code": "auth_failed"}
+
+    monkeypatch.setattr(model_catalog, "_fetch_models", auth_fail)
+    failed = await model_catalog.list_models(
+        model_catalog.ModelListRequest(
+            provider_key="qwen", api_key="__NEKO_SECRET_MASKED__", model_type="asr"
+        )
+    )
+    assert failed["success"] is False
+    assert failed["error_code"] == "auth_failed"
 
 
 def test_model_list_reads_the_custom_base_url(monkeypatch) -> None:
