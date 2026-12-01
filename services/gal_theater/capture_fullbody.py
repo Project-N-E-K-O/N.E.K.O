@@ -1,10 +1,10 @@
-"""从 Live2D 模型截一张全身正面参考图（白底），存到 assets/cast/<id>/fullbody.png。
+"""Capture a front-facing full-body reference image (white background) of a Live2D model into assets/cast/<id>/fullbody.png.
 
-用法：python capture_fullbody.py <角色id> [模型路径]
-  模型路径不给：用剧场里的 Yui（yui-sister）。
-  给了（主程序角色卡里的 live2d 路径，如 /workshop/<id>/Blue cat/Blue cat.model3.json）：
-  在剧场页面里换成这个模型再截——模型文件从主程序 48911 取（3200 桥不托管创意工坊目录）。
-需要 3200 服务在跑。截完自动裁边、居中到 3:4 白底。"""
+Usage: python capture_fullbody.py <character_id> [model_path]
+  No model path: use the theater's Yui (yui-sister).
+  With a model path (the live2d path from the main app's character card, e.g. /workshop/<id>/Blue cat/Blue cat.model3.json):
+  swap to that model in the theater page before capturing -- model files are fetched from the main app on 48911 (the 3200 bridge does not serve the workshop directory).
+Requires the 3200 service to be running. The capture is auto-cropped and centered on a 3:4 white canvas."""
 import os
 import sys
 from playwright.sync_api import sync_playwright

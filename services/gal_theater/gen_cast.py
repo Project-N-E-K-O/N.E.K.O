@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""M25 小剧场角色卡：数据从主程序角色卡来，三视图由生图 API 建，存在剧场里，CG 出人物时拿它当参考。
+"""M25 theater character cards: data comes from the main app's character cards, turnarounds are built by the image API, stored in the theater, and used as references when a CG shows the character.
 
-一张角色卡 = static/vn/assets/cast/<cid>/
-    card.json        名字、主程序里的设定（性格 / 口吻 / 背景…原样带过来，只读）、模型路径、外观一句话、各文件状态
-    face.png         主程序「卡面」图（/api/characters/catgirl/<名>/card-face）
-    fullbody.png     全身参考：优先用该角色自己的 Live2D 模型在无头浏览器里截一张正面全身；截不到用卡面
-    turnaround.png   三视图（正 / 侧 / 背），生图 API 的 /images/edits 以 fullbody 为参考生成
-cid = 名字的短哈希（中文名不进路径），card.json 里存原名。
+One character card = static/vn/assets/cast/<cid>/
+    card.json        name, settings from the main app (personality / tone / background... copied verbatim, read-only), model path, one-line appearance, per-file status
+    face.png         the main app's "card face" image (/api/characters/catgirl/<name>/card-face)
+    fullbody.png     full-body reference: preferably a front full-body capture of the character's own Live2D model in a headless browser; falls back to the card face
+    turnaround.png   turnaround sheet (front / side / back), generated via the image API's /images/edits using fullbody as reference
+cid = short hash of the name (non-ASCII names stay out of paths); card.json stores the original name.
 
-接口：
-  GET  /theater-gen/cast                 列表（主程序里的全部角色 + 剧场里已建卡的状态）
-  GET  /theater-gen/cast/<cid>           一张卡
-  POST /theater-gen/cast/build {name, force?}   建卡（异步）：拉数据 → 截全身 → 生三视图
-  GET  /theater-gen/cast/job/<id>        建卡进度
-CG 侧：gen_scene_media 出图时按画面里出现的角色名找卡，取 turnaround（没有就 fullbody / face）当参考。
+Endpoints:
+  GET  /theater-gen/cast                 list (all characters in the main app + status of cards built in the theater)
+  GET  /theater-gen/cast/<cid>           one card
+  POST /theater-gen/cast/build {name, force?}   build a card (async): fetch data -> capture full body -> generate turnaround
+  GET  /theater-gen/cast/job/<id>        build progress
+CG side: when gen_scene_media renders, it looks up cards by character names in the shot and uses turnaround (else fullbody / face) as reference.
 """
 from __future__ import annotations
 
@@ -66,8 +66,8 @@ def _get_bytes(path, timeout=15):
 
 
 def resolve_model_url(model_path):
-    """角色卡里存的 model_path 有几种写法（'Blue cat/Blue cat.model3.json'、'/workshop/.../x.model3.json'、'mkw/mkw.model3.json'），
-    用主程序的模型清单（/api/live2d/models）换成 48911 上能直接加载的地址。"""
+    """The model_path stored in a character card comes in several forms ('Blue cat/Blue cat.model3.json', '/workshop/.../x.model3.json', 'mkw/mkw.model3.json');
+    use the main app's model list (/api/live2d/models) to turn it into a URL loadable directly from 48911."""
     if not model_path:
         return None
     mp = urllib.parse.unquote(str(model_path)).replace(chr(92), '/')
@@ -105,7 +105,7 @@ def write_card(cid, card):
 
 
 def ref_for_names(text):
-    """CG 用：画面 / 台词里出现了哪个有卡的角色，就返回它的参考图（三视图优先）。没有命中返回 None。"""
+    """For CG: return the reference image (turnaround preferred) of whichever carded character appears in the shot / dialogue; None if nothing matches."""
     if not os.path.isdir(CAST_DIR):
         return None, None
     t = str(text or '')
@@ -128,7 +128,7 @@ def ref_for_names(text):
 
 
 class CastMixin(object):
-    """混入 GenService：依赖 self._image_config / self.log / self.authoring_names。"""
+    """Mixin for GenService: depends on self._image_config / self.log / self.authoring_names."""
 
     def _cast_state(self):
         st = getattr(self, '_cast_st', None)

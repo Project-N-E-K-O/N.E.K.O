@@ -1,18 +1,19 @@
 # -*- coding: utf-8 -*-
-"""动作库的文本匹配（A3 共用核心）。
+"""Text matching against the action library (shared A3 core).
 
-给一段中文描写（或一整句台词），用动作库的 tags 做**最长优先**匹配，
-返回动作 id 序列。既供 pkg2vn 转换器使用，也是 B3「一句话预览」本地路径的
-同一套规则（WP-B 可以照这份逻辑移植到 JS，或直接调用同一份数据）。
+Given a Chinese description (or a whole line of dialogue), match it against the
+action library's tags **longest-first** and return a sequence of action ids.
+Used both by the pkg2vn converter and as the same rule set for B3's local
+"one-line preview" path (WP-B can port this logic to JS or reuse the same data).
 
-规则：
-  1. 把输入按标点切成小段；
-  2. 每段里扫描所有动作的 tags，记录命中位置与长度；
-  3. 按「长 tag 优先、靠前优先」贪心选取，不重复覆盖同一位置；
-  4. 同一动作在一段里只保留一次；
-  5. 结果按在原文中出现的先后排序。
+Rules:
+  1. Split the input into short segments at punctuation;
+  2. In each segment, scan every action's tags and record hit position and length;
+  3. Greedily pick hits "longest tag first, earlier first", never covering a position twice;
+  4. Keep each action at most once per segment;
+  5. Sort results by their order of appearance in the source text.
 
-无副作用、纯函数，便于单元测试。
+Side-effect free pure functions, easy to unit test.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ QUOTE_RE = re.compile(r'[「『"“"]([^」』"”"]+)[」』"”"]')
 
 
 class ActionMatcher(object):
-    """动作标签匹配器。"""
+    """Action tag matcher."""
 
     def __init__(self, library):
         self.actions = library.get('actions') or []
@@ -60,7 +61,7 @@ class ActionMatcher(object):
 
     # ---- 主接口 ----
     def match(self, text, max_actions=4):
-        """返回 [{id, tag, at}]，按位置升序。"""
+        """Return [{id, tag, at}] sorted by position ascending."""
         if not text:
             return []
         segments = [s for s in SPLIT_RE.split(str(text)) if s]
@@ -84,16 +85,16 @@ class ActionMatcher(object):
         return [h['id'] for h in self.match(text, max_actions)]
 
     def best(self, text):
-        """只取最匹配的一个动作 id（用于节点级默认动作）。"""
+        """Return only the single best-matching action id (used as a node-level default action)."""
         got = self.match(text, max_actions=1)
         return got[0]['id'] if got else None
 
     # ---- 段落内匹配 ----
     def _match_segment(self, seg):
-        """先给每个动作算「本段命中总覆盖长度」，按 覆盖长度*权重 排序后贪心占位。
+        """Score each action by its total covered length in this segment, sort by coverage * weight, then claim positions greedily.
 
-        这样「害羞地转过身去」里 turn_away 命中「害羞」+「转身」（4 字）
-        会胜过 shy.basic 只命中「害羞」（2 字）。
+        This way, for a phrase meaning "turning away shyly", turn_away hitting both "shy" and
+        "turn away" (4 chars) beats shy.basic hitting only "shy" (2 chars).
         """
         # 1) 收集每个动作在本段的所有 tag 命中位置
         per_action = {}
@@ -148,7 +149,7 @@ class ActionMatcher(object):
 
 
     def _support_score(self, aid, seg, picked):
-        """共享标签的支撑度：1.0 = 有独立证据，0.45 = 只靠共享标签。"""
+        """Support score for shared tags: 1.0 = independent evidence, 0.45 = shared tags only."""
         action = self.by_id.get(aid) or {}
         tags = [t for t in (action.get('tags') or []) if t]
         hit_tags = [sp[2] for sp in picked]
@@ -168,7 +169,7 @@ class ActionMatcher(object):
 
 
 def _category_weight(category):
-    """情绪/姿态类更具体，优先于纯表情。"""
+    """Emotion/pose categories are more specific, so they outrank plain expressions."""
     return {
         'stage': 5, 'emo': 4, 'pose': 4, 'gest': 3, 'react': 3,
         'look': 2, 'idle': 1, 'expr': 0,
@@ -176,10 +177,10 @@ def _category_weight(category):
 
 
 def extract_say_and_action_text(text):
-    """把一句话拆成 (台词, 动作描写)。
+    """Split a sentence into (dialogue, action description).
 
-    引号里的内容当台词；引号外当动作描写。
-    没有引号时全部当动作描写，台词为空。
+    Text inside quotes is dialogue; text outside is action description.
+    Without quotes, everything is action description and dialogue is empty.
     """
     if not text:
         return '', ''

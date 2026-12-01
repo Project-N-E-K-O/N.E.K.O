@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""S2 生成服务：本地 HTTP 服务，把「一句描述」变成可安装的剧本包。
+"""S2 generation service: a local HTTP service that turns "one description" into an installable story package.
 
-运行在源码副本的 .venv 中（工坊依赖 pydantic 等源码侧模块）：
+Runs in the source copy's .venv (the workshop depends on source-side modules such as pydantic):
   python gen_service.py ^
       --allow-model-calls --max-calls-per-job 20
 
-安全与额度约定：
-  - 只监听 127.0.0.1:3210；
-  - **没有 --allow-model-calls 时，创建任务一律 403**，绝不偷偷调用模型；
-  - 同一时间只允许一个任务（否则 409 gen_busy）；
-  - 每个任务有硬调用上限，超限即中止；
-  - 密钥 / base_url / prompt 正文绝不写日志、不进响应；
-  - 生成用 conversation 槽位（与演出同一个），可用 --model-slot 覆盖。
+Safety and quota rules:
+  - Listens only on 127.0.0.1:3210;
+  - **Without --allow-model-calls, job creation always returns 403**; the model is never called behind your back;
+  - Only one job at a time (otherwise 409 gen_busy);
+  - Each job has a hard call limit and aborts when exceeded;
+  - Keys / base_url / prompt bodies are never logged or returned in responses;
+  - Generation uses the conversation slot (same as playback); override with --model-slot.
 
-接口（见 docs/theater-gen-plan-20261122.md 第四节 S2）：
+Endpoints (see docs/theater-gen-plan-20261122.md section 4, S2):
   GET  /theater-gen/health
   POST /theater-gen/jobs
   GET  /theater-gen/jobs/{id}
@@ -71,7 +71,7 @@ API_PREFIX = '/theater-gen'
 import gal_paths  # noqa: E402  M45 路径可配置
 PROXY = gal_paths.use_system_proxy()  # noqa: E402  M50 外网（图像接口）走系统代理，本机直连
 def _workshop(sub):
-    """M45：主程序新版把剧本工坊从 services/theater_workshop 挪到了顶层 theater_workshop——两种布局都认。"""
+    """M45: newer main app versions moved the story workshop from services/theater_workshop to top-level theater_workshop -- accept both layouts."""
     import importlib
     try:
         return importlib.import_module('theater_workshop.' + sub)
@@ -101,7 +101,7 @@ def _json_bytes(obj):
 
 
 def host_of(base_url):
-    """从 base_url 里只取主机名（用于 /health 诊断，不含路径与协议细节）。"""
+    """Extract only the hostname from base_url (for /health diagnostics, without path or scheme details)."""
     try:
         parsed = urllib.request.urlparse(str(base_url))
         return parsed.hostname or None
@@ -110,10 +110,10 @@ def host_of(base_url):
 
 
 def _inject_authoring_names(config_manager, names):
-    """让 numeric_v2_authoring_names(cm) 返回给定快照，而不是从隔离根读。
+    """Make numeric_v2_authoring_names(cm) return the given snapshot instead of reading from the isolated root.
 
-    只影响传给工坊的这个 config_manager 实例（模块级函数被临时替换后立即还原），
-    不修改任何源码文件，也不影响其他进程。
+    Only affects the config_manager instance passed to the workshop (the module-level function is temporarily replaced and restored right after);
+    no source files are modified and other processes are unaffected.
     """
     try:
         import services.theater.numeric_v2_identity as identity
@@ -132,7 +132,7 @@ def _inject_authoring_names(config_manager, names):
 
 
 def _restore_authoring_names(config_manager):
-    """还原被 _inject_authoring_names 临时替换的模块函数。"""
+    """Restore the module function temporarily replaced by _inject_authoring_names."""
     original = getattr(config_manager, '_gen_authoring_names_patch', None)
     if original is None:
         return
@@ -148,7 +148,7 @@ def _restore_authoring_names(config_manager):
 
 
 def redact(text, secrets):
-    """把已知秘密（密钥/base_url）替换掉，保证日志与响应不含原文。"""
+    """Replace known secrets (key/base_url) so logs and responses never contain the originals."""
     out = str(text)
     for secret in secrets:
         if secret and len(str(secret)) >= 4:
@@ -157,9 +157,9 @@ def redact(text, secrets):
 
 
 class _FakeStoryBuilder(object):
-    """试导入用：构造一个合法的框架提纲（角色名取自传入快照）。
+    """For trial imports: build a valid framework outline (character names taken from the provided snapshot).
 
-    与 gen_probe.py 里的实现同源，但这里独立一份，避免服务依赖探针脚本。
+    Same origin as the implementation in gen_probe.py, but kept as a separate copy so the service does not depend on the probe script.
     """
 
     CEILINGS = ('guarded', 'cooperative', 'trusted')
@@ -314,7 +314,7 @@ class _FakeStoryBuilder(object):
 
 
 def _prompt_payload(content):
-    """把工坊请求提示词还原成字段字典（自包含，不依赖 tests/）。"""
+    """Restore a workshop request prompt into a field dict (self-contained, no dependency on tests/)."""
     text = str(content)
     sections = {
         label: json.loads(payload)
@@ -335,7 +335,7 @@ def _prompt_payload(content):
 
 
 class Job(object):
-    """一个生成任务的状态机。"""
+    """State machine for one generation job."""
 
     def __init__(self, description, title, length_preset, use_memory,
                  tone, boundaries, max_calls):
@@ -404,7 +404,7 @@ class Job(object):
 # ---------------------------------------------------------------- 服务核心
 
 class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMediaMixin, SceneCGMixin, SavedStoryMixin, StoryAssetsMixin, CastMixin, ProgressMixin, ExprBindingMixin):
-    """把工坊 + 记忆 + 本体导入串起来。"""
+    """Ties together the workshop, memory, and runtime import."""
 
     def __init__(self, *, root, allow_model_calls, max_calls_per_job,
                  max_input_tokens, model_slot, upstream, logger=None,
@@ -446,14 +446,14 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
     # ---- 环境准备 ----
     # ---- B1：读取用户真实配置（在切到隔离根之前）----
     def capture_user_profile(self):
-        """从**用户默认存储根**读取模型配置与创作名字，结果只保存在内存。
+        """Read model config and authoring names from the **user's default storage root**; results are kept in memory only.
 
-        必须在 prepare_storage_root() **之前**调用：一旦设置了
-        NEKO_STORAGE_SELECTED_ROOT，ConfigManager 就会指向隔离工作区，
-        那里没有用户的 core_config，模型会退回到出厂默认值（B1）。
+        Must be called **before** prepare_storage_root(): once
+        NEKO_STORAGE_SELECTED_ROOT is set, ConfigManager points at the isolated workspace,
+        which has no user core_config, so the model would fall back to factory defaults (B1).
 
-        只取 4 个字段，api_key 单独保存在 _model_config 里；
-        这个快照**绝不**写进隔离根、绝不落盘、绝不进日志。
+        Only 4 fields are taken; api_key is stored separately in _model_config;
+        this snapshot is **never** written to the isolated root, to disk, or to logs.
         """
         if NEKO_SRC not in sys.path:
             sys.path.insert(0, NEKO_SRC)
@@ -518,7 +518,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return dict(profile)
 
     def authoring_names(self):
-        """给工坊的创作名字（来自内存快照，不从隔离根读）。"""
+        """Authoring names for the workshop (from the in-memory snapshot, not read from the isolated root)."""
         profile = self._user_profile or {}
         return {
             'catgirl_name': profile.get('catgirl_name') or '角色',
@@ -526,7 +526,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         }
 
     def prepare_storage_root(self):
-        """设置环境变量，使 ConfigManager 指向隔离根（不碰用户存储）。"""
+        """Set environment variables so ConfigManager points at the isolated root (user storage untouched)."""
         for path in (self.workspace_root, self.anchor_root):
             parent = os.path.dirname(path)
             if parent and not os.path.isdir(parent):
@@ -537,9 +537,9 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         os.environ['NEKO_STORAGE_ANCHOR_ROOT'] = self.anchor_root
 
     def make_config_manager(self):
-        """创建指向隔离根的 ConfigManager。
+        """Create a ConfigManager pointing at the isolated root.
 
-        单测里可以被替换成假实现，从而**绝不**触碰用户真实存储根。
+        Unit tests can replace this with a fake so the user's real storage root is **never** touched.
         """
         if NEKO_SRC not in sys.path:
             sys.path.insert(0, NEKO_SRC)
@@ -547,7 +547,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return ConfigManager()
 
     def load_model_config(self):
-        """读取 conversation 槽位；密钥只留在内存。"""
+        """Read the conversation slot; the key stays in memory only."""
         if NEKO_SRC not in sys.path:
             sys.path.insert(0, NEKO_SRC)
         cm = self.make_config_manager()
@@ -614,7 +614,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
     TTS_CACHE_MAX = 400
 
     def _tts_endpoint(self):
-        """从用户 core_config 读 TTS 地址 / 模型 / 音色（只读，不读 key 以外的秘密；本地服务通常不需要 key）。"""
+        """Read TTS URL / model / voice from the user's core_config (read-only; no secrets beyond the key; local services usually need no key)."""
         try:
             path = os.path.join(self.root, 'config', 'core_config.json')
             with open(path, 'r', encoding='utf-8') as f:
@@ -633,7 +633,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
                 'voice': cfg.get('ttsVoiceId') or 'default', 'key': cfg.get('ttsModelApiKey') or ''}
 
     def tts(self, payload):
-        """POST /theater-gen/tts {text} → audio/wav（缓存相同文本）。失败返回 JSON 说明原因。"""
+        """POST /theater-gen/tts {text} -> audio/wav (identical text is cached). On failure returns JSON explaining why."""
         import hashlib
         text = str((payload or {}).get('text') or '').strip()
         if not text:
@@ -731,8 +731,8 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return 'e'   # e en eng er 等
 
     def warm_tts(self):
-        """M14：启动后在后台合成一句很短的话，把本机 TTS 的模型加载 / 首次推理（约 30 秒）提前做掉，
-        用户点开演时第一句就不用干等。只在本机 TTS 已配置时进行，失败无所谓。"""
+        """M14: after startup, synthesize a very short phrase in the background to get local TTS model loading / first inference (~30 s) out of the way,
+        so the first line does not stall when the user starts a show. Only runs when local TTS is configured; failures are ignored."""
         def run():
             t0 = time.time()
             try:
@@ -746,8 +746,8 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
     def set_model_calls(self, payload):
         """POST /theater-gen/model-calls {enabled: bool}
 
-        只影响本进程内存中的开关，重启后回到启动参数。假模型模式下保持假模型（不会产生真实调用）。
-        开启时若还没读过用户的模型配置，会读一次（只读）。返回当前状态。
+        Only affects this process's in-memory switch; a restart reverts to the startup arguments. In fake-model mode it stays fake (no real calls).
+        When enabling, reads the user's model config once (read-only) if not yet loaded. Returns the current state.
         """
         enabled = bool((payload or {}).get('enabled'))
         with self.lock:
@@ -809,7 +809,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
 
     # ---- 生成主流程 ----
     def _run_job(self, job):
-        """后台线程：memory → workshop → compile → validate → export。"""
+        """Background thread: memory -> workshop -> compile -> validate -> export."""
         try:
             self._run_job_impl(job)
             # 生成结束（ready / failed 等）就释放生成锁；安装是独立操作，
@@ -952,9 +952,9 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
             _restore_authoring_names(cm)
 
     def guarded_model_call(self, job, messages, **options):
-        """受限的模型调用：检查取消标记与调用预算，更新进度，再调真实端点。
+        """Guarded model call: check the cancel flag and call budget, update progress, then call the real endpoint.
 
-        抽成独立方法是为了能单独做单元测试（工坊的假宿主不会真的调用模型）。
+        Split out as its own method so it can be unit tested (the workshop's fake host never actually calls a model).
         """
         if job.cancel_token:
             raise RuntimeError('gen_job_cancelled')
@@ -974,9 +974,9 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return reply
 
     def _accumulate_usage(self, job, reply):
-        """接口②：把模型回复里的 token 用量累加进任务状态。
+        """Interface (2): add the token usage from a model reply to the job state.
 
-        假模型/未上报 usage 时保持 0，不影响流程。
+        Stays 0 for the fake model / when usage is not reported; does not affect the flow.
         """
         try:
             usage = getattr(reply, 'usage', None)
@@ -1006,13 +1006,13 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return brief[:12000]
 
     def _call_real_model(self, messages, **options):
-        """调用模型。
+        """Call the model.
 
-        fake_model 模式：走本地脚本化模型（零网络、零额度）。
-        正常模式：调用 conversation 槽位（OpenAI 兼容端点）。
-        M22：剧本一到，每个场景卡 / 每张 CG 提示词会同时发起，step-3.5-flash 直接 429 限流。
-        这里加一个全局闸门：同时最多 2 个请求、两次请求至少隔 1.2 秒；碰到 429 退避重试（最多 3 次）。
-        剧本大纲 / 台词这类用户在等的调用优先（operation 以 story 开头的不排在素材后面）。
+        fake_model mode: use the local scripted model (zero network, zero quota).
+        Normal mode: call the conversation slot (OpenAI-compatible endpoint).
+        M22: once a script arrives, every scene card / CG prompt fires at once and step-3.5-flash immediately returns 429.
+        A global gate is added here: at most 2 concurrent requests, at least 1.2 s apart; back off and retry on 429 (up to 3 times).
+        Calls the user is waiting on (story outline / dialogue) take priority (operations starting with story are not queued behind assets).
         """
         if self.fake_model:
             return self._fake_model_reply(messages, **options)
@@ -1125,7 +1125,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
 
     # ---- 假模型（试导入专用）----
     def _fake_model_reply(self, messages, **options):
-        """按 operation 返回工坊需要的最小合法 JSON；不读不写网络。"""
+        """Return the minimal valid JSON the workshop needs for each operation; no network reads or writes."""
         ModelReply = _workshop('sdk').ModelReply
 
         web = _FakeStoryBuilder(self.authoring_names())
@@ -1212,13 +1212,13 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return best, best_score
 
     def script(self, payload):
-        """POST /theater-gen/script。
+        """POST /theater-gen/script.
 
         {text, use_ai?, length?: short|standard, template_id?}
-          - template_id：直接返回该模板（零调用）
-          - use_ai 且允许真实调用：1 次模型调用生成分场剧本（source=ai）
-          - 否则 / 模型失败：按关键词选最接近的模板（source=template）
-        返回的剧本只含「谁说了什么、情绪、动作、高潮、场景环境」；镜头/特效由前端导演层编排。
+          - template_id: return that template directly (zero calls)
+          - use_ai and real calls allowed: 1 model call generates a scene-by-scene script (source=ai)
+          - otherwise / model failure: pick the closest template by keywords (source=template)
+        The returned script only contains "who said what, emotion, action, climax, scene environment"; camera/effects are arranged by the frontend director layer.
         """
         payload = payload or {}
         text = str(payload.get('text') or '').strip()
@@ -1295,7 +1295,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return self.sanitize_script(data, matcher)
 
     def sanitize_script(self, data, matcher=None):
-        """校验并修补模型给的剧本：未知情绪/动作删除，说话人不在 cast 的改旁白。"""
+        """Validate and repair the model's script: drop unknown emotions/actions, and turn speakers not in cast into narration."""
         repairs = []
         if not isinstance(data, dict):
             return None, ['not_object']
@@ -1365,12 +1365,12 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return script, repairs
 
     def compose(self, payload):
-        """POST /theater-gen/compose。
+        """POST /theater-gen/compose.
 
-        有 action library 时：
-          - fake_model 或不允许真实调用 → 纯本地匹配（source=local）
-          - 允许真实调用 → 调一次模型（source=ai）
-        无论哪条路径，最终 id 都必须存在于动作库中。
+        With an action library:
+          - fake_model or real calls not allowed -> purely local matching (source=local)
+          - real calls allowed -> one model call (source=ai)
+        Either way, every final id must exist in the action library.
         """
         text = str((payload or {}).get('text') or '').strip()
         if not text:
@@ -1437,7 +1437,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return catalog
 
     def _action_matcher(self):
-        """惰性加载动作匹配器（失败缓存为 None，不重复尝试）。"""
+        """Lazily load the action matcher (a failure is cached as None and not retried)."""
         with self.lock:
             if self._matcher_loaded:
                 return self._matcher_cache
@@ -1456,7 +1456,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         return matcher
 
     def _compose_with_model(self, text, matcher):
-        """给模型看动作库的 id+name+intent，要求返回 id 数组。"""
+        """Show the model the action library's id+name+intent and ask for an array of ids."""
         catalogue = []
         for action in matcher.actions:
             catalogue.append('%s | %s | %s' % (
@@ -1512,14 +1512,14 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
     # ---- 安装 ----
     @staticmethod
     def ensure_runtime_compat(story):
-        """把包修补到本体 0.9.1 可接受的最小集合。
+        """Patch the package up to the minimal set accepted by runtime 0.9.1.
 
-        已知差异（2026-11-22 实测二分定位）：
-          0.9.1 要求 route_gates[].transition_contract.must_deliver **必须非空**；
-          源码副本（11-19）与官方校验器允许空数组，所以只有本体导入时才暴露。
+        Known difference (bisected on 2026-11-22):
+          0.9.1 requires route_gates[].transition_contract.must_deliver to be **non-empty**;
+          the source copy (11-19) and the official validator allow an empty array, so it only surfaces on runtime import.
 
-        只补空数组，不改已有内容，不动任何剧情文本。
-        返回被修改的 gate 数量。
+        Only fills empty arrays; never changes existing content or any story text.
+        Returns the number of gates modified.
         """
         fixed = 0
         for node in (story.get('nodes') or []):
@@ -1596,7 +1596,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
                             'error': job.error}
 
     def post_to_runtime(self, path, payload_bytes, method='POST'):
-        """用内存中的 CSRF 令牌调用本体接口（也可用于 DELETE）。"""
+        """Call the runtime API with the in-memory CSRF token (also usable for DELETE)."""
         token = self.csrf_token()
         headers = {
             'Content-Type': 'application/json; charset=utf-8',
@@ -1640,9 +1640,9 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
 
     # ---- 接口④：下载剧本包 ----
     def download_job(self, job_id):
-        """只在 ready 或「failed 且 runtime_contract_rejected」时返回包体。
+        """Return the package only when ready, or when "failed with runtime_contract_rejected".
 
-        这是本体拒收时用户手动取回剧本包的唯一途径。
+        This is the only way for the user to manually retrieve the package when the runtime rejects it.
         """
         with self.lock:
             job = self.jobs.get(job_id)
@@ -1956,9 +1956,9 @@ def build_parser():
 
 
 def _ensure_venv():
-    """M18：生成服务依赖源码副本 .venv 里的 pydantic / pypinyin。
-    被别的 Python（例如 Orkas 自带的运行时）启动时，自动换成 .venv 的解释器重新执行，
-    否则「AI 写剧本」会在策划大纲一步报 No module named 'pydantic'。"""
+    """M18: the generation service depends on pydantic / pypinyin in the source copy's .venv.
+    When launched by another Python (e.g. Orkas's bundled runtime), re-exec automatically with the .venv interpreter;
+    otherwise "AI story writing" fails at the outline step with No module named 'pydantic'."""
     try:
         import pydantic  # noqa: F401
         return

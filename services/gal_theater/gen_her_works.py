@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""小剧场 GAL · 她自己写的剧本（M54）
+"""GAL theater: stories she writes herself (M54)
 
-两样东西，都要用户点头才会做：
-  ① 节日 / 生日礼物  用户同意后，节日（主程序的节假日表：春节、中秋、情人节、圣诞……）和他的生日前几天，
-                      她趁后台空闲自己写一部 GAL（剧本 + 全部素材备齐），藏着不给看；到了那一天才出现在「我的剧本」，
-                      并在聊天里跟他说一声。还没问过时，离某个节日 / 生日两周内她会先在聊天里问一次能不能这么做。
-  ② 记忆 GAL         用户打开开关后，大约每 7 天，她从你们的记忆里挑一段她觉得最值得演的，演成一部 GAL；写好就出现、跟他说。
+Two features, both only with the user's consent:
+  (1) Holiday / birthday gifts  Once the user agrees, a few days before a holiday (from the main app's holiday table: Spring Festival, Mid-Autumn, Valentine's Day, Christmas...) or his birthday,
+                      she writes a GAL on her own while the backend is idle (script + all assets ready) and keeps it hidden; it only appears in "My Stories" on the day,
+                      and she mentions it in chat. If not yet asked, within two weeks of a holiday / birthday she first asks once in chat whether she may do this.
+  (2) Memory GAL      Once the user turns it on, roughly every 7 days she picks the memory she finds most worth staging and turns it into a GAL; it appears as soon as it is done and she tells him.
 
-「后台空闲」= 用户没在生成剧本、没有素材任务在跑、可提交内存够、CPU 不忙；离日子只剩 1 天还没写就不挑了，有空就写。
-状态存 DATA/her_works.json；她写的剧本在收藏里 source='her'，带 gift 字段（kind / occasion / date / deliver_on / delivered）。
+"Backend idle" = the user is not generating a story, no asset job is running, enough commit memory is free, and the CPU is not busy; with only 1 day left she stops waiting and writes whenever possible.
+State lives in DATA/her_works.json; her stories are in the saved list with source='her' and a gift field (kind / occasion / date / deliver_on / delivered).
 
-  GET  /theater-gen/her              设置 + 接下来的日子 + 正在写什么
+  GET  /theater-gen/her              settings + upcoming dates + what she is currently writing
   POST /theater-gen/her {occasions?, birthday?, memory_gal?, answer?}
-  POST /theater-gen/her/run {kind: memory|occasion, occasion?, date?}   立刻写一部（测试 / 用户点「现在就写一部」）
+  POST /theater-gen/her/run {kind: memory|occasion, occasion?, date?}   write one right now (testing / user clicks "write one now")
 """
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def _note(d, text):
 
 
 def _cpu_busy(sample=1.0):
-    """系统 CPU 占用（0–1），读不到返回 0。"""
+    """System CPU usage (0-1); returns 0 if unavailable."""
     try:
         class FT(ctypes.Structure):
             _fields_ = [('lo', ctypes.c_ulong), ('hi', ctypes.c_ulong)]
@@ -112,7 +112,7 @@ def _cpu_busy(sample=1.0):
 
 
 class HerWorksMixin(object):
-    """混入 GenService：依赖 story / saved_put / assets_start / assets_status / _commit_free_gb / authoring_names。"""
+    """Mixin for GenService: depends on story / saved_put / assets_start / assets_status / _commit_free_gb / authoring_names."""
 
     # ---------------------------------------------------------------- 日子
     def _host_post(self, path, body):
@@ -124,7 +124,7 @@ class HerWorksMixin(object):
             return json.loads(r.read().decode('utf-8'))
 
     def her_upcoming(self, d=None, days=40):
-        """接下来 days 天里的日子：[{key, kind, name, date, days}]（按日期）"""
+        """Dates within the next `days` days: [{key, kind, name, date, days}] (sorted by date)"""
         d = d or _load()
         today = _today()
         out = []
@@ -178,7 +178,7 @@ class HerWorksMixin(object):
         return self.her_get()
 
     def her_run(self, payload):
-        """立刻写一部（不等空闲、不等日子）。kind=occasion 时交付日就是 date（默认今天）。"""
+        """Write one right now (no waiting for idle or for the date). For kind=occasion the delivery date is `date` (default today)."""
         payload = payload or {}
         kind = payload.get('kind')
         if kind not in ('memory', 'occasion'):
@@ -317,7 +317,7 @@ class HerWorksMixin(object):
             _save(d)
 
     def _her_say(self, hint):
-        """让她在聊天里自己说（主程序的主动消息通道，respond：只给提示，她用自己的话说）。"""
+        """Have her speak in chat herself (via the main app's proactive message channel, respond mode: we only give a hint, she says it in her own words)."""
         try:
             r = self._host_post('/gal-host/say', {'text': hint})
             return bool(r.get('ok'))
@@ -327,7 +327,7 @@ class HerWorksMixin(object):
 
     # ---------------------------------------------------------------- 写
     def _her_pipeline(self, text, title_hint, gift):
-        """一句话 → 剧本 → 保存 → 素材全部备好（同用户生成那条路）。返回 saved_id 或 None。"""
+        """One-line prompt -> script -> save -> all assets ready (same path as user generation). Returns saved_id or None."""
         code, res = self.story({'text': text, 'use_ai': True, 'length': 'short', 'use_memory': True, 'talk': True})
         if code != 200 or res.get('source') != 'ai':
             raise RuntimeError('story_failed:%s' % (res.get('fallback_reason') or res.get('reason')))
@@ -345,7 +345,7 @@ class HerWorksMixin(object):
         return sid
 
     def _her_assets(self, sid, story):
-        """把这部剧的素材全部备齐（同用户生成那条路），等到做完。"""
+        """Prepare all assets for this story (same path as user generation) and wait until done."""
         code, a = self.assets_start({'story': story, 'saved_id': sid})
         if code < 300 and a.get('id'):
             t0 = time.time()
@@ -418,7 +418,7 @@ class HerWorksMixin(object):
             self._her_job = None
 
     def _her_pick_memory(self, d):
-        """从记忆里挑一段她觉得最值得演的：先按重要度 / 和他有关粗筛，再让模型挑一段并写成一句话剧情。"""
+        """Pick the memory she finds most worth staging: pre-filter by importance / relevance to him, then let the model pick one and write it as a one-line plot."""
         import hashlib
         import gen_memory
         name = gen_memory.read_current_catgirl(self.root)

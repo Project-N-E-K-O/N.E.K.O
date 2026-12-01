@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""M10 场景素材生成：一句话 → 背景图 + BGM。
+"""M10 scene asset generation: one sentence -> background image + BGM.
 
-流程（每个场景一次）：
-  ① 场景描述（一句话，或剧本里的 setting/time/weather/mood）
-     → 文本模型（conversation 槽位）写成 JSON 场景卡：
-        bg.prompt    给生图模型的英文提示词（只写环境，不写人物）
-        bgm.*        BGM 描述（情绪 / 调式 / BPM / 乐器 / 能量曲线 / 时长）
-  ② 背景：主程序配置的图像模型（imageModelProvider，OpenAI Images 协议），
-          读 48911 /api/config/core_api 拿配置（密钥只在内存）→ POST {url}/images/generations
-  ③ BGM：为她而唱插件自带的 ACE-Step worker（instrumental），本地 GPU，约 25 秒
-  ④ 落盘到 static/vn/assets/gen/，前端用 /static/vn/assets/gen/<名字>.<扩展名> 直接引用
-  ⑤ 缓存：同一段描述（规范化后哈希）不重复生图 / 生曲
+Flow (once per scene):
+  (1) Scene description (one sentence, or setting/time/weather/mood from the script)
+     -> the text model (conversation slot) writes a JSON scene card:
+        bg.prompt    English prompt for the image model (environment only, no characters)
+        bgm.*        BGM description (mood / mode / BPM / instruments / energy curve / duration)
+  (2) Background: the image model configured in the main app (imageModelProvider, OpenAI Images protocol);
+          read 48911 /api/config/core_api for the config (key kept in memory only) -> POST {url}/images/generations
+  (3) BGM: the ACE-Step worker bundled with the singing plugin (instrumental), local GPU, about 25 seconds
+  (4) Saved under static/vn/assets/gen/; the frontend references /static/vn/assets/gen/<name>.<ext> directly
+  (5) Cache: the same description (hashed after normalization) is never rendered / composed twice
 
-异步任务：POST 返回 media_id，前端轮询 GET /theater-gen/media/<id>。
-任何一步失败都不影响演出：前端按原来的教室图 / 两首旧 BGM 兜底。
+Async jobs: POST returns media_id; the frontend polls GET /theater-gen/media/<id>.
+A failure at any step does not break the show: the frontend falls back to the original classroom image / two old BGM tracks.
 """
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ def norm_key(text):
 
 
 def local_card(text):
-    """模型拿不到场景卡时，按场景描述里的氛围 / 天气 / 时间拼一张（规则同 CARD_SYSTEM）。"""
+    """When the model cannot provide a scene card, build one from the mood / weather / time in the scene description (same rules as CARD_SYSTEM)."""
     t = str(text or '')
 
     def has(*ws):
@@ -146,7 +146,7 @@ def local_card(text):
 
 
 def bgm_seconds(lines):
-    """场景台词数 → BGM 时长：按 6 秒/句估算场景长度，夹在 45–150 秒；没有台词数时 90 秒。"""
+    """Scene line count -> BGM duration: estimate 6 seconds per line, clamped to 45-150 seconds; 90 seconds when the count is unknown."""
     try:
         n = int(lines or 0)
     except (TypeError, ValueError):
@@ -157,8 +157,8 @@ def bgm_seconds(lines):
 
 
 class SceneMediaMixin(object):
-    """混入 GenService：依赖 self._call_real_model / self.allow_model_calls / self.fake_model /
-    self.upstream / self.log / self._model_config / self.capture_user_profile。"""
+    """Mixin for GenService: depends on self._call_real_model / self.allow_model_calls / self.fake_model /
+    self.upstream / self.log / self._model_config / self.capture_user_profile."""
 
     # ------------------------------------------------------------ 状态
     def _media_state(self):
@@ -344,7 +344,7 @@ class SceneMediaMixin(object):
 
     # ------------------------------------------------------------ ② 背景
     def _image_config(self):
-        """从主程序读图像模型配置（只在内存，不落盘不写日志）。"""
+        """Read the image model config from the main app (memory only; never saved to disk or logged)."""
         # 48911 /api/config/core_api 只返回打码后的密钥（__NEKO_SECRET_MASKED__），不能直接用；
         # 真实配置在主程序当前存储根的 config/core_config.json（存储根从 /api/storage/location/status 读）
         raw = self._read_core_config()
@@ -421,7 +421,7 @@ class SceneMediaMixin(object):
         raise RuntimeError('image_bad_response')
 
     def _gen_checked(self, cfg, prompt, ref=None, note=None):
-        """出图 → 质检；不过关换更保守的画风重画一次，两张取分高的。返回 (img, score, used_prompt)。"""
+        """Render -> quality check; if it fails, re-render once in a more conservative style and keep the higher-scoring one. Returns (img, score, used_prompt)."""
         def call(pr):
             if ref:
                 return IQ.image_edit_call(cfg, pr, ref, IMAGE_SIZE)
@@ -447,7 +447,7 @@ class SceneMediaMixin(object):
 
     @staticmethod
     def _compact(img):
-        """→ (bytes, ext)。背景 / 插图存 JPEG：体积降到约 1/8，开场不再等图。"""
+        """-> (bytes, ext). Backgrounds / CGs are stored as JPEG: about 1/8 the size, so the opening no longer waits on images."""
         try:
             import io
             from PIL import Image
@@ -479,7 +479,7 @@ class SceneMediaMixin(object):
     # ------------------------------------------------------------ ③ BGM
     @staticmethod
     def _commit_free_gb():
-        """系统还能再提交多少虚拟内存（GB）：提交上限 - 已提交。ACE 一次要 ~12 GB，不够就别启动，否则整机报「内存不足」。"""
+        """How much virtual memory the system can still commit (GB): commit limit - committed. ACE needs ~12 GB per run; do not start if short, or the whole machine hits "out of memory"."""
         class MS(ctypes.Structure):
             _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
                         ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
@@ -495,8 +495,8 @@ class SceneMediaMixin(object):
             return 99.0
 
     def _wait_for_memory(self, need_gb=16.0, limit=600):
-        """M29：内存不够时先等别的大任务（IndexTTS 合成 / 另一首 BGM）退掉，最多等 10 分钟；还不够就放弃这首，
-        场景用配乐库里最接近的一首兜底——宁可这一场不换新歌，也不把整机拖进「内存不足」。"""
+        """M29: when memory is short, first wait for other big jobs (IndexTTS synthesis / another BGM) to exit, up to 10 minutes; if still short, give up on this track
+        and fall back to the closest track in the music library -- better to skip a new song for this scene than to drag the whole machine into "out of memory"."""
         t0 = time.time()
         while True:
             free = self._commit_free_gb()
@@ -580,7 +580,7 @@ def _img_ext(img):
 
 
 class SceneCGMixin(object):
-    """POST /theater-gen/cg {scene, before:[两句], line, cg:{kind,show,because}} → 异步出图（复用 media 任务表）"""
+    """POST /theater-gen/cg {scene, before:[two lines], line, cg:{kind,show,because}} -> async render (reuses the media job table)"""
 
     def cg_start(self, payload):
         payload = payload or {}
@@ -700,7 +700,7 @@ class SceneCGMixin(object):
             self._media_note(job, '差分失败：%s' % str(e)[:100])
 
     def cg_variants_of(self, base):
-        """这张 CG 已经有的差分：{emotion: url}"""
+        """Variants this CG already has: {emotion: url}"""
         out = {}
         name = os.path.basename(str(base or ''))
         for v in self._media_state()['index'].values():

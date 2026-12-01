@@ -1,23 +1,23 @@
 # -*- coding: utf-8 -*-
-"""M22 图片质量：统一画风、按氛围选风格、参考角色卡出 CG、出图后质检重画。
+"""M22 image quality: unified art style, mood-based style selection, CG with character-card references, and post-render quality checks with retries.
 
-为什么要这一层（2026-11-25 用户反馈 + 实测）：
-  · GPT 生图在「复杂、元素多、光源多」的提示词下容易：整体发糊、细节糊成一坨、
-    满屏高光 / 镜面反光、颜色互相渗透融成一片。
-  · CG 出图要先请文本模型写提示词；step-3.5-flash 限流（429）/ 推理吃掉预算（空正文）时整张 CG 失败，
-    前端就只能显示「插图卡」（一段文字），用户看到的就是「用文字代替图片」。
-  · CG 里的人物只靠文字描述外貌，画出来不像她。
+Why this layer exists (2026-11-25 user feedback + measurements):
+  - With "complex, many elements, many light sources" prompts, GPT image generation tends to: blur overall, smear details into a mess,
+    fill the frame with highlights / specular reflections, and bleed colors into each other.
+  - CG rendering first asks the text model for a prompt; when step-3.5-flash is rate-limited (429) / reasoning eats the budget (empty body), the whole CG fails,
+    and the frontend can only show an "illustration card" (a text blurb), so the user sees "text instead of a picture".
+  - Characters in CGs were described by text alone, so they did not look like her.
 
-做法：
-  ① STYLE_BASE：所有图共用的画风底座（干净赛璐璐、清晰线稿、有限色板、柔和单一主光源、低反光），
-     再加 NEGATIVE（明确不要的东西）。氛围 → STYLE_MOOD 选一组光线 / 色调（不是越复杂越好）。
-  ② 提示词瘦身：把文本模型写的长提示词截到核心（地点 + 3 个道具 + 光线），删掉「highly detailed / intricate /
-     glossy / reflections / volumetric」这类会把画面推向糊和高光的词。
-  ③ CG：有角色卡（assets/cast/<id>/turnaround.png 三视图，没有就用 fullbody.png）时走 /images/edits，
-     把角色参考图一起传给模型；提示词里写「和参考图是同一个人」。
-  ④ CG 提示词：文本模型失败（429 / 空 / 坏 JSON）时，用「场景 + 画面描述 + 类型」在本地拼，不再整张失败。
-  ⑤ 质检：出图后算清晰度（边缘方差）、高光占比、色彩分离度；不过关就换一组更保守的风格重画一次，
-     两张取分高的。分数写进结果，后台可看。
+Approach:
+  (1) STYLE_BASE: a shared style base for all images (clean cel shading, crisp line art, limited palette, a single soft key light, low reflectivity),
+     plus NEGATIVE (things explicitly unwanted). Mood -> STYLE_MOOD picks a lighting / color set (more complex is not better).
+  (2) Prompt slimming: trim the text model's long prompt to its core (location + 3 props + lighting) and drop words like "highly detailed / intricate /
+     glossy / reflections / volumetric" that push the image toward blur and highlights.
+  (3) CG: when a character card exists (assets/cast/<id>/turnaround.png turnaround, else fullbody.png), use /images/edits
+     and pass the character reference to the model; the prompt states "same person as the reference image".
+  (4) CG prompt: when the text model fails (429 / empty / bad JSON), build one locally from "scene + shot description + type" instead of failing the whole image.
+  (5) Quality check: after rendering, compute sharpness (edge variance), highlight ratio, and color separation; if it fails, re-render once with a more conservative style
+     and keep the higher-scoring of the two. Scores are written into the result for the admin view.
 """
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def re_any(t, *ws):
 
 
 def slim(prompt, keep=55):
-    """去掉会导致发糊 / 高光的词，截到前 keep 个英文词左右（核心：地点 + 几样东西 + 光线）。"""
+    """Remove words that cause blur / highlights and trim to roughly the first `keep` English words (core: location + a few objects + lighting)."""
     p = BAD_WORDS.sub('', str(prompt or ''))
     p = re.sub(r'\s*,\s*,+', ', ', p)
     p = re.sub(r'(,\s*)?(empty scene|no people|no characters|no text|no watermark)(,\s*)?', ', ', p, flags=re.I)
@@ -122,14 +122,14 @@ def build_cg_prompt(body, kind, scene_text, has_ref):
 
 
 def local_cg_body(scene, show, kind):
-    """文本模型拿不到 CG 提示词时，在本地拼一个能用的（中文画面描述直接交给生图模型，它看得懂）。"""
+    """When the text model cannot provide a CG prompt, build a usable one locally (the Chinese shot description goes straight to the image model, which understands it)."""
     return 'Scene: %s. What happens: %s.' % (scene or 'indoors', show)
 
 
 # ---------------------------------------------------------------- 质检
 def score_image(raw):
-    """返回 {sharp, highlight, colors, ok, why}。阈值来自 2026-11-25 对已有 29 张背景的实测：
-    清晰度 <1000 的那张肉眼就是糊的；高光 >1.5% 已经很晃眼；饱和度边缘强度 <14 说明颜色融成一片（清楚的图在 18~36）。"""
+    """Return {sharp, highlight, colors, ok, why}. Thresholds come from measuring the existing 29 backgrounds on 2026-11-25:
+    the one with sharpness <1000 is visibly blurry; highlights >1.5% are already glaring; saturation edge strength <14 means colors have merged (clear images are 18~36)."""
     try:
         from PIL import Image, ImageFilter, ImageStat
     except Exception:
@@ -156,7 +156,7 @@ def score_image(raw):
 
 
 def better(a, b):
-    """两张图的分数谁更好（过关优先，其次清晰度高、高光少）。"""
+    """Which of two image scores is better (passing first, then higher sharpness, then fewer highlights)."""
     if a['ok'] != b['ok']:
         return a if a['ok'] else b
     sa = a.get('sharp', 0) - a.get('highlight', 0) * 300
@@ -174,7 +174,7 @@ def cast_ref(cast_id='yui'):
 
 
 def image_edit_call(cfg, prompt, ref_path, size):
-    """OpenAI 兼容 /images/edits：带角色参考图出图。"""
+    """OpenAI-compatible /images/edits: render with a character reference image."""
     with open(ref_path, 'rb') as f:
         ref = f.read()
     bnd = uuid.uuid4().hex

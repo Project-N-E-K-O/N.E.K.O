@@ -1,24 +1,24 @@
 # -*- coding: utf-8 -*-
-"""S1 记忆提炼：把当前猫娘的 persona / facts 提炼成一小段可用于 brief 的文字。
+"""S1 memory distillation: condense the current catgirl's persona / facts into a short text usable in a brief.
 
-只读，绝无写入；只读**当前猫娘**；只用标准库。
+Read-only, never writes; reads only the **current catgirl**; standard library only.
 
-设计要点（见 docs/theater-gen-plan-20261122.md 第四節 S1）：
-  - 读取范围：memory/<当前猫娘>/persona.json 的 relationship + master 两个分区；
-    以及 facts.json 里 importance 最高的若干条。
-  - 只保留 text（以及排序用的 importance / entity），
-    **丢弃 embedding / hash / id / 时间戳 / 各种内部计数**。
-  - 隐私过滤：手机号、邮箱、身份证、门牌号等一律剔除。
-  - 长度封顶：memory_text ≤ max_chars，relationship_text ≤ 1500。
-  - 猫娘名必须来自 config/characters.json 的「当前猫娘」，且拒绝路径穿越。
+Design notes (see docs/theater-gen-plan-20261122.md section 4, S1):
+  - Scope: the relationship + master sections of memory/<current catgirl>/persona.json,
+    plus the highest-importance entries from facts.json.
+  - Keep only text (plus importance / entity for ranking),
+    **dropping embedding / hash / id / timestamps / all internal counters**.
+  - Privacy filter: phone numbers, emails, ID numbers, street addresses, etc. are all removed.
+  - Length caps: memory_text <= max_chars, relationship_text <= 1500.
+  - The catgirl name must come from the "current catgirl" in config/characters.json, and path traversal is rejected.
 
-对外只有一个函数：
+Single public function:
     build_memory_brief(catgirl_name, description, *, root=None,
                        max_chars=3000, max_facts=12, max_items_per_section=6)
         -> {"memory_text": str, "relationship_text": str, "sources": [...],
             "filtered": int, "truncated": bool}
 
-探测/单元测试时可以传 root 指向临时目录，永不读用户的真实记忆。
+For probes / unit tests, pass root pointing at a temp directory; the user's real memory is never read.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ class MemoryUnavailable(Exception):
 # ---------------------------------------------------------------- 名字与路径
 
 def safe_name(name):
-    """校验猫娘名：拒绝空、超长、路径穿越与控制字符。"""
+    """Validate a catgirl name: reject empty, overlong, path traversal, and control characters."""
     if not isinstance(name, str):
         raise MemoryUnavailable('catgirl_name_invalid')
     value = name.strip()
@@ -96,7 +96,7 @@ def safe_name(name):
 
 
 def read_current_catgirl(root):
-    """从 config/characters.json 读取「当前猫娘」；不存在则报错。"""
+    """Read the "current catgirl" from config/characters.json; raise if missing."""
     path = os.path.join(root, 'config', 'characters.json')
     if not os.path.isfile(path):
         raise MemoryUnavailable('characters_config_missing', path)
@@ -112,7 +112,7 @@ def read_current_catgirl(root):
 
 
 def memory_dir(root, catgirl_name):
-    """返回 memory/<猫娘>/ 的绝对路径，并再次确认没有越界。"""
+    """Return the absolute path of memory/<catgirl>/, re-checking that it stays inside the root."""
     name = safe_name(catgirl_name)
     base = os.path.abspath(os.path.join(root, 'memory'))
     target = os.path.abspath(os.path.join(base, name))
@@ -134,7 +134,7 @@ def _load_json(path):
 
 
 def _is_private(text):
-    """命中任一隐私正则则视为不可外传。"""
+    """Treat the text as non-shareable if it matches any privacy regex."""
     for pattern in PRIVATE_PATTERNS:
         if pattern.search(text):
             return True
@@ -149,7 +149,7 @@ def _clean(text):
 
 
 def _safe_item(raw, extra_keys=()):
-    """把一条记忆压成 {text, importance?, entity?}，丢弃所有内部字段。"""
+    """Reduce a memory entry to {text, importance?, entity?}, dropping all internal fields."""
     if not isinstance(raw, dict):
         return None
     text = _clean(raw.get('text'))
@@ -173,7 +173,7 @@ def _safe_item(raw, extra_keys=()):
 
 
 def load_persona_sections(catgirl_dir):
-    """读取 persona.json 的 relationship / master 两个分区。"""
+    """Read the relationship / master sections of persona.json."""
     data = _load_json(os.path.join(catgirl_dir, 'persona.json')) or {}
     out = {}
     for section in ('relationship', 'master'):
@@ -188,7 +188,7 @@ def load_persona_sections(catgirl_dir):
 
 
 def load_facts(catgirl_dir, limit=400):
-    """读取 facts.json，按 importance 降序取前 limit 条（丢掉所有 embedding）。"""
+    """Read facts.json and take the top `limit` entries by importance descending (dropping all embeddings)."""
     data = _load_json(os.path.join(catgirl_dir, 'facts.json'))
     if not isinstance(data, list):
         return []
@@ -207,7 +207,7 @@ def load_facts(catgirl_dir, limit=400):
 # ---------------------------------------------------------------- 关键词排序
 
 def keywords_of(description):
-    """从描述里抽关键词：中文按 2-4 字滑窗，英文/数字按单词。"""
+    """Extract keywords from a description: 2-4 character sliding windows for Chinese, whole words for English/digits."""
     if not description:
         return []
     text = str(description)
@@ -246,7 +246,7 @@ def score_item(item, keywords):
 
 
 def rank(items, keywords):
-    """按 (关键词命中数, importance) 降序；稳定排序保持原顺序。"""
+    """Sort by (keyword hits, importance) descending; the stable sort keeps original order on ties."""
     indexed = list(enumerate(items))
     indexed.sort(key=lambda pair: (score_item(pair[1], keywords),
                                    -pair[0]), reverse=True)
@@ -256,7 +256,7 @@ def rank(items, keywords):
 # ---------------------------------------------------------------- 组装
 
 def _join_capped(items, prefix, max_chars):
-    """把若干条文字拼进 prefix，超出 max_chars 就截断（按条边界）。"""
+    """Append entries to prefix, truncating at entry boundaries once max_chars is exceeded."""
     lines = []
     used = len(prefix)
     for item in items:
@@ -273,14 +273,14 @@ def _join_capped(items, prefix, max_chars):
 def build_memory_brief(catgirl_name, description, *, root=None,
                        max_chars=3000, max_facts=12,
                        max_items_per_section=6, facts_limit=400):
-    """提炼当前猫娘的可用记忆。
+    """Distill the current catgirl's usable memories.
 
-    返回 dict：
-        memory_text        给 brief 用的记忆段落（≤ max_chars）
-        relationship_text  给 setup.relationship 用的关系段落（≤ 1500）
-        sources            来源键名列表（不含正文，便于验收对照）
-        filtered           被隐私过滤的条目数
-        truncated          是否发生过截断
+    Returns a dict:
+        memory_text        memory paragraph for the brief (<= max_chars)
+        relationship_text  relationship paragraph for setup.relationship (<= 1500)
+        sources            list of source keys (no body text, for acceptance checks)
+        filtered           number of entries removed by the privacy filter
+        truncated          whether any truncation happened
     """
     if root is None:
         raise MemoryUnavailable('storage_root_required')
@@ -376,7 +376,7 @@ def build_memory_brief(catgirl_name, description, *, root=None,
 
 
 def _count_private(catgirl_dir):
-    """统计被隐私过滤掉的原始条目数（只报数量，不带内容）。"""
+    """Count raw entries removed by the privacy filter (count only, no content)."""
     total = 0
     persona = _load_json(os.path.join(catgirl_dir, 'persona.json')) or {}
     for section in ('relationship', 'master', 'neko'):
@@ -396,7 +396,7 @@ def _count_private(catgirl_dir):
 
 
 def main(argv=None):
-    """命令行预览（默认只读当前猫娘，可用 --root 指定隔离根做测试）。"""
+    """Command-line preview (reads only the current catgirl by default; use --root for an isolated test root)."""
     import argparse
     ap = argparse.ArgumentParser(description='提炼当前猫娘的可用记忆')
     ap.add_argument('description', nargs='?', default='', help='用户描述')

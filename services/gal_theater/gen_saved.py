@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""M21 剧本收藏：生成 / 编辑好的剧本存到磁盘，之后随时打开再演。
+"""M21 saved stories: generated / edited stories are saved to disk so they can be reopened and played anytime.
 
-存放：_demo_env/gen_workspace/saved_stories/<id>.json（一个剧本一个文件，含剧情图 + 元数据）
-接口（全部经 3200 桥转发到 gen_service）：
-  GET  /theater-gen/saved                    列表（只返回元数据，不含剧情）
-  GET  /theater-gen/saved/<id>               取一个（含剧情）
-  POST /theater-gen/saved                    保存 {story, title?, id?(覆盖), note?}
-  POST /theater-gen/saved/<id>/delete        删除（不用 DELETE 方法，桥只放行 GET/POST）
-  POST /theater-gen/saved/<id>/warm          预热：把这部剧女主的全部台词在后台合成好（语音缓存到磁盘）
+Storage: _demo_env/gen_workspace/saved_stories/<id>.json (one file per story, with story graph + metadata)
+Endpoints (all forwarded to gen_service via the 3200 bridge):
+  GET  /theater-gen/saved                    list (metadata only, no story content)
+  GET  /theater-gen/saved/<id>               get one (with story content)
+  POST /theater-gen/saved                    save {story, title?, id?(overwrite), note?}
+  POST /theater-gen/saved/<id>/delete        delete (not the DELETE method; the bridge only allows GET/POST)
+  POST /theater-gen/saved/<id>/warm          warm up: synthesize all of the heroine's lines in the background (voice cached to disk)
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ _DESC_HEAD = r'^(她|{name})[^。！？…「『“：:]{0,30}(说|道|问|喊|�
 
 
 def speak_text(text, speaker=''):
-    """M50：和 vn-voice.js 的 clean() 一模一样——只留真正说出口的话。预热的缓存键要和播放时一致才命中。"""
+    """M50: identical to clean() in vn-voice.js -- keep only what is actually spoken. Warm-up cache keys must match playback to hit."""
     t = str(text or '')
     t = re.sub(r'[（(][^）)]*[）)]', '', t)
     t = re.sub(r'[【\[〔][^】\]〕]*[】\]〕]', '', t)
@@ -51,7 +51,7 @@ def speak_text(text, speaker=''):
 
 
 def heroine_lines(story, heroine='', player=''):
-    """剧本里所有女主台词（含选项回应），按节点顺序，去重。语音预热用。"""
+    """All heroine lines in the story (including choice responses), in node order, deduplicated. Used for voice warm-up."""
     nodes = story.get('nodes') or []
     if isinstance(nodes, dict):
         nodes = [dict(v, id=k) for k, v in nodes.items()]
@@ -76,7 +76,7 @@ def heroine_lines(story, heroine='', player=''):
 
 
 class SavedStoryMixin(object):
-    """混入 GenService：依赖 self.tts / self.authoring_names / self.log。"""
+    """Mixin for GenService: depends on self.tts / self.authoring_names / self.log."""
 
     def _saved_lock(self):
         lk = getattr(self, '_saved_lk', None)
@@ -184,7 +184,7 @@ class SavedStoryMixin(object):
         return st
 
     def saved_warm(self, sid, lines=None):
-        """后台把台词逐句合成（已在磁盘缓存的直接命中，几毫秒）。进度写回剧本文件的 voice 字段。"""
+        """Synthesize lines one by one in the background (lines already cached on disk hit in milliseconds). Progress is written back to the story file's voice field."""
         if lines is None:
             code, rec = self.saved_get(sid)
             if code != 200:
@@ -235,7 +235,7 @@ class SavedStoryMixin(object):
         return 200, {'ok': True, 'state': job['state'], 'done': job['done'], 'failed': job['failed'], 'total': job['total']}
 
     def warm_lines(self, payload):
-        """POST /theater-gen/voice/warm {key, lines[]}：没保存的剧本也能预热（生成完立刻调）"""
+        """POST /theater-gen/voice/warm {key, lines[]}: lets unsaved stories warm up too (called right after generation)"""
         payload = payload or {}
         key = str(payload.get('key') or 'live')[:40]
         lines = [str(x)[:300] for x in (payload.get('lines') or []) if str(x).strip()][:400]

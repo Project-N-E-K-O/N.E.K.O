@@ -1,23 +1,23 @@
 # -*- coding: utf-8 -*-
-"""M23 剧本素材一次备齐：剧本一生成 / 一保存，就在服务端把全部背景图和 CG 生成好，并写回剧本。
+"""M23 prepare all story assets at once: as soon as a story is generated / saved, render all backgrounds and CGs server-side and write them back into the story.
 
-为什么要这一层（2026-11-25 实测）：
-  · 之前插图是播到那一句时浏览器才去要，生成要 40–60 秒，玩家只能看到「插图卡」文字；
-  · 浏览器只在本次页面里记住结果，保存的剧本里没有图片地址，重开就得重新要；
-  · 剧本里的 {heroine} / {player} 占位在不同地方有时替换、有时不替换，缓存键对不上，同一张图重复生成。
+Why this layer exists (measured 2026-11-25):
+  - Previously the browser only requested a CG when that line played; rendering takes 40-60 s, so players only saw a text "illustration card";
+  - The browser only remembered results within the current page; saved stories had no image URLs, so reopening meant requesting again;
+  - The {heroine} / {player} placeholders were substituted in some places but not others, so cache keys mismatched and the same image was rendered repeatedly.
 
-做法：
-  POST /theater-gen/assets {story, saved_id?}  → 异步任务 as-xxxx
-     ① 按场景（地点/时间/天气/氛围/场景名）生成背景，已有就复用；
-     ② 每个带 cg 的台词生成插图，已有就复用；
-     ③ 结果写回：节点 bg_url、台词 cg.url（saved_id 给了就直接写进收藏文件）。
-  M50：一部剧「全部备好再给人看」——除了背景和插图，还备齐：
-     ④ 插图的表情差分（这张图停留期间她会出现的表情，同一张图换脸）；
-     ⑤ 每个场景的配乐（BGM）；
-     ⑥ 她的每一句台词的语音（磁盘缓存，开演时直接命中）。
-     want: ['bg','cg','variant','bgm','voice'] 可以只要其中几样；进度按类别给（by_type）。
-  GET  /theater-gen/assets/<id>  → {state, done, total, items[...], story(写回了地址的剧本)}
-服务端串行处理（图像接口一次一张，避免把图像接口和文本模型同时打满），已生成的直接命中缓存。
+Approach:
+  POST /theater-gen/assets {story, saved_id?}  -> async job as-xxxx
+     (1) generate backgrounds per scene (location/time/weather/mood/scene name), reusing existing ones;
+     (2) generate a CG for each line with cg, reusing existing ones;
+     (3) write results back: node bg_url, line cg.url (written straight into the saved file when saved_id is given).
+  M50: a story is "fully prepared before anyone sees it" -- besides backgrounds and CGs, also prepare:
+     (4) CG expression variants (expressions she shows while this CG is on screen, same image with a different face);
+     (5) music (BGM) for each scene;
+     (6) voice for every one of her lines (disk cache, hit directly at showtime).
+     want: ['bg','cg','variant','bgm','voice'] can request a subset; progress is reported per category (by_type).
+  GET  /theater-gen/assets/<id>  -> {state, done, total, items[...], story (story with URLs written back)}
+Processed serially on the server (one image at a time, to avoid saturating the image API and text model together); already-generated items hit the cache.
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def fill_names(t, names):
 
 
 class StoryAssetsMixin(object):
-    """混入 GenService：依赖 SceneMediaMixin / SceneCGMixin 的 _media_state / _media_run / _cg_run / _media_save_index。"""
+    """Mixin for GenService: depends on SceneMediaMixin / SceneCGMixin's _media_state / _media_run / _cg_run / _media_save_index."""
 
     def _assets_state(self):
         st = getattr(self, '_assets_st', None)
@@ -199,7 +199,7 @@ class StoryAssetsMixin(object):
                     job['total'] += 1
 
     def _asset_bg(self, it):
-        """复用 scene media 的缓存与生成（同一句描述只生成一次）。"""
+        """Reuse scene media caching and generation (the same description is generated only once)."""
         key = GSM.norm_key(it['text'])
         ms = self._media_state()
         cached = ms['index'].get(key) or {}

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""M41 剧本里的自由对话：GAL 剧本演到某一节的末尾，弹出输入框，玩家自己打字，她按这一节的处境现场回应。
+"""M41 free talk inside a story: at the end of a section in a GAL story, an input box pops up, the player types freely, and she responds live according to the situation of that section.
 
-剧本节点可以带 talk：{goal: 这一段她在意 / 想要什么, hint: 给玩家的提示, turns: 最多聊几轮}
-（一句话生成时由大纲写出；没写的节点在前端打开「自由对话」时用梗概兜底）。
+A story node may carry talk: {goal: what she cares about / wants in this part, hint: hint for the player, turns: max number of turns}
+(written by the outline during one-line generation; nodes without it fall back to the synopsis when the frontend opens "free talk").
 
-接口：POST /theater-gen/talk
+Endpoint: POST /theater-gen/talk
   {title, heroine, player, node:{title, setting, time, weather, mood, summary, talk}, lines:[{who, text}],
    message, affection, turn, use_memory}
-  → {ok, beats:[{who: heroine|null, text, emotion, action?, cg?}], affection: -2..2, flag?, done, note}
-她的回应只交给前端演：表情 / 动作 / 插图都由前端同一套导演规则处理；好感变化记进本场运行时，后面的好感分流会用到。
+  -> {ok, beats:[{who: heroine|null, text, emotion, action?, cg?}], affection: -2..2, flag?, done, note}
+Her response is handed to the frontend to perform: expressions / actions / CGs all go through the same director rules; affection changes are recorded in this scene's runtime and used by later affection routing.
 """
 from __future__ import annotations
 

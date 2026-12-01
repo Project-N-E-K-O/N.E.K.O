@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""小剧场 GAL 外挂的路径表（M45）。
+"""Path table for the GAL theater add-on (M45).
 
-所有目录都可以用环境变量改；没设时用外置 demo（_demo_env）原来的位置，3200 那套照旧能跑。
-插件（neko_gal_theater）启动服务时会把这些变量设成插件自己的目录。
+Every directory can be overridden by an environment variable; when unset, the external demo (_demo_env) locations are used so the 3200 setup keeps working.
+The plugin (neko_gal_theater) sets these variables to its own directories when it starts the service.
 
-  NEKO_GAL_HOME      外挂根目录（含 app/、data/、actions/、presets/）；demo 下就是 _demo_env
-  NEKO_GAL_APP       网页根目录（index.html + static/vn/…）；demo 下是 _demo_env/yui_demo
-  NEKO_GAL_DATA      用户数据（保存的剧本、进度、语音缓存、表情绑定…）；demo 下是 _demo_env/gen_workspace
-  NEKO_GAL_NEKO_SRC  主程序源码根（读模型配置 / 记忆用，只读）
-  NEKO_GAL_UPSTREAM  主程序地址（默认 http://127.0.0.1:48911）
-  NEKO_GAL_ACE_*     「为她而唱」的 ACE-Step 环境（背景配乐用；没有就不生成配乐）
-  NEKO_GAL_PYENV     截全身图用的 Python（带 playwright）
+  NEKO_GAL_HOME      add-on root (contains app/, data/, actions/, presets/); _demo_env in the demo
+  NEKO_GAL_APP       web root (index.html + static/vn/...); _demo_env/yui_demo in the demo
+  NEKO_GAL_DATA      user data (saved stories, progress, voice cache, expression bindings...); _demo_env/gen_workspace in the demo
+  NEKO_GAL_NEKO_SRC  main app source root (read-only, for model config / memory)
+  NEKO_GAL_UPSTREAM  main app address (default http://127.0.0.1:48911)
+  NEKO_GAL_ACE_*     ACE-Step environment from the singing plugin (for background music; no music is generated without it)
+  NEKO_GAL_PYENV     Python used for full-body captures (with playwright)
 """
 import os
 
@@ -49,8 +49,8 @@ ACE_WORK = _env('NEKO_GAL_ACE_WORK', os.path.join(DATA, 'scene_bgm'))
 
 
 def use_system_proxy():
-    """M50：主程序用 start_noproxy 起（NO_PROXY=*），生成服务子进程跟着不走代理，连不上境外图像接口。
-    只在本进程里：环境里没配代理、而 Windows 系统代理开着且端口能连上时，外网请求走系统代理，本机地址照旧直连。"""
+    """M50: the main app is started via start_noproxy (NO_PROXY=*), so the generation subprocess bypasses proxies and cannot reach overseas image APIs.
+    In this process only: if no proxy is configured in the environment but the Windows system proxy is enabled and reachable, route external requests through it; local addresses still connect directly."""
     if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy'):
         return None
     try:

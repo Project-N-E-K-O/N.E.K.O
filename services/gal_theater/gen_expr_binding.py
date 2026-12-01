@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""M34 表情绑定：任何 Live2D 模型第一次上台时自动生成一份「情绪 → 表情」绑定，存下来，之后直接用。
+"""M34 expression binding: the first time any Live2D model goes on stage, auto-generate an "emotion -> expression" binding, save it, and reuse it afterwards.
 
-一个模型一个文件 gen_workspace/expr_bindings/<key>.json，key = 模型 model3.json 地址的哈希：
+One file per model at gen_workspace/expr_bindings/<key>.json, key = hash of the model3.json URL:
     {model, name, auto: true/false, updated,
-     verify: {情绪: 画面变化量},            # 自动校验：真的渲染出来对比中性脸，变化太小的绑定会被换掉
+     verify: {emotion: visual change amount},  # auto-check: render and compare against the neutral face; bindings with too little change get replaced
      bind:  {happy|sad|angry|surprised: [{src, id/file, name, k}] }}
-src: expr（模型自带表情文件）/ param（按显示名认出的效果参数，如「脸红」「哭哭」）/ synth（标准参数合成）
-auto=false 表示用户在面板里手动改过，自动流程不再覆盖。
+src: expr (the model's own expression file) / param (effect parameter recognized by display name, e.g. "blush", "crying") / synth (synthesized from standard parameters)
+auto=false means the user edited it manually in the panel; the automatic flow will not overwrite it.
 
-接口：
+Endpoints:
   GET  /theater-gen/expr-binding/<key>
   POST /theater-gen/expr-binding/<key>   {model, name, bind, verify?, auto?}
-  GET  /theater-gen/expr-binding         列表
+  GET  /theater-gen/expr-binding         list
 """
 from __future__ import annotations
 

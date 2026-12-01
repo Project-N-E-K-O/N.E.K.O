@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""M26 小剧场游玩进度：按剧本分开存在服务端（不再只存在浏览器里）。
+"""M26 theater play progress: stored server-side per story (no longer only in the browser).
 
-一部剧本一个文件 gen_workspace/progress/<key>.json：
-    slots     存档位：auto（自动，停在哪一句）、quick（快速存档）、1..12（手动）
-              每个存档 = {say: 第几句, choices: [一路上选了第几项…], rk: 这一句在剧本里的位置（节点:第几拍）,
+One file per story at gen_workspace/progress/<key>.json:
+    slots     save slots: auto (autosave, where you stopped), quick (quick save), 1..12 (manual)
+              each save = {say: line index, choices: [option index picked at each choice...], rk: position of this line in the story (node:beat),
                          who, text, node, vars{affection, flags, path}, thumb, title, at}
-              读档时前端从头重编剧本、按 choices 把选择重放一遍、快进到第 say 句——背景 / 音乐 / 插图 / 好感都由重放还原
-    read      已读台词：{节点:第几拍: 1}（SKIP 只跳过这里有的句子）
-    cg        CG 鉴赏：看过的插图（按 节点:第几拍 区分，带图片地址和出图那一句）
-    endings   结局收集：{节点: {type, title, at, count}}
-key：保存过的剧本用 sv-xxxxxxxxxx（和收藏同 id）；没保存的（模板 / 刚生成的）用 tp-<标题哈希>。
+              on load the frontend recompiles the story from scratch, replays the choices, and fast-forwards to line `say` -- background / music / CG / affection are all restored by replay
+    read      lines already read: {node:beat: 1} (SKIP only skips lines present here)
+    cg        CG gallery: CGs seen (keyed by node:beat, with image URL and the line that triggered it)
+    endings   endings collected: {node: {type, title, at, count}}
+key: saved stories use sv-xxxxxxxxxx (same id as in the saved list); unsaved ones (templates / freshly generated) use tp-<title hash>.
 
-接口：
+Endpoints:
   GET  /theater-gen/progress/<key>
   POST /theater-gen/progress/<key> {op: save|delete|read|cg|ending|clear, ...}
 """
@@ -57,7 +57,7 @@ def read_progress(key):
 
 
 def progress_summary(key):
-    """给剧本列表用：有没有自动存档（「继续」）、收集进度。"""
+    """For the story list: whether an autosave exists ("Continue") and collection progress."""
     if not os.path.exists(_path(key)):
         return None
     d = read_progress(key)
@@ -89,7 +89,7 @@ def _clean_slot(data):
 
 
 class ProgressMixin(object):
-    """混入 GenService。"""
+    """Mixin for GenService."""
 
     def _prog_lock(self):
         lk = getattr(self, '_prog_lk', None)

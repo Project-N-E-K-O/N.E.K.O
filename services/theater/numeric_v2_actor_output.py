@@ -126,7 +126,7 @@ def _require_block_types(
 def _close_unclosed_actions(text: str) -> str:
     """Close a micro-action the model left open before the next one starts.
 
-    Models occasionally write "(动作一 ... (动作二) 对白": the first parenthesis
+    Models occasionally write "(action one ... (action two) dialogue": the first parenthesis
     is never closed, so the whole draft was rejected. When an opener appears
     while another is still open, the open one ends right there. Nothing else is
     rewritten; anything still unbalanced stays invalid.

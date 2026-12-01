@@ -1,25 +1,25 @@
 # -*- coding: utf-8 -*-
-"""M5 剧情图生成：一句话 → 有分支 / 支线 / 多结局、以人物记忆为铺垫的长剧本。
+"""M5 story graph generation: one sentence -> a long script with branches / side routes / multiple endings, grounded in character memories.
 
-由 gen_service.GenService 混入（StoryGenMixin），不单独运行。
+Mixed into gen_service.GenService (StoryGenMixin); not run standalone.
 
-流程（每一步都是一次模型调用；模型不可用时整套走本地模板）：
-  ① plan     —— 读当前猫娘的记忆摘要（gen_memory，只读、已脱敏）→ 让模型先列「可用的记忆钩子」，
-                再给出剧情图大纲：节点、谁跟谁相连、哪个选项通向哪里、哪些是支线、几个结局，
-                以及每个节点要用哪条记忆、埋什么伏笔、在哪里回收。
-  ② write    —— 按大纲逐个节点写台词（同一次调用里批量写 4–6 个节点，控制总调用次数）。
-  ③ sanitize —— 校验整张图：悬空跳转、自环、不可达节点、结局数量、选项数量，统一修补。
+Flow (each step is one model call; when no model is available the whole thing uses local templates):
+  (1) plan     -- read the current catgirl's memory summary (gen_memory, read-only, redacted) -> have the model first list "usable memory hooks",
+                then give the story graph outline: nodes, which connects to which, which choice leads where, which are side routes, how many endings,
+                and for each node which memory to use, what to foreshadow, and where to pay it off.
+  (2) write    -- write dialogue node by node from the outline (4-6 nodes batched per call to limit total calls).
+  (3) sanitize -- validate the whole graph: dangling jumps, self-loops, unreachable nodes, ending count, choice count; repair uniformly.
 
-篇幅（length）决定规模，而不是句子长度：
-  short   3–5 个节点、1 个选项点、2 个结局            ≈ 2 次调用
-  medium  6–9 个节点、2–3 个选项点、1 条支线、3 个结局  ≈ 3 次调用
-  long    10–15 个节点、4+ 个选项点、2 条支线、4 个结局（含真结局，需好感路由）≈ 4–5 次调用
+Length determines scale, not sentence length:
+  short   3-5 nodes, 1 choice point, 2 endings                                   ~ 2 calls
+  medium  6-9 nodes, 2-3 choice points, 1 side route, 3 endings                  ~ 3 calls
+  long    10-15 nodes, 4+ choice points, 2 side routes, 4 endings (incl. a true ending gated by affection) ~ 4-5 calls
 
-扩写（不重写整本）：
-  expand  {story, node_id, mode}  mode = branch（在该节点后加一个新选项与新分支）
-                                         chapter（在该节点后插入一段可选章节，结束后回到原路线）
-                                         ending（给该节点加一个新结局分支）
-                                         deepen（把该节点写长写细，保持出入口不变）
+Expansion (without rewriting the whole script):
+  expand  {story, node_id, mode}  mode = branch  (add a new choice and branch after the node)
+                                         chapter (insert an optional chapter after the node, returning to the original route afterwards)
+                                         ending  (add a new ending branch to the node)
+                                         deepen  (write the node longer and richer, keeping its entries/exits unchanged)
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ class StepFailed(Exception):
 
 
 def repair_json(text):
-    """尽量把被截断或带杂质的 JSON 修成可解析的：去掉代码块围栏，截到最后一个完整对象，补齐括号。
-    返回 (obj, repaired:bool)；完全无法解析时抛 ValueError。"""
+    """Best-effort repair of truncated or noisy JSON into something parseable: strip code fences, cut to the last complete object, close brackets.
+    Returns (obj, repaired: bool); raises ValueError if it cannot be parsed at all."""
     t = (text or '').strip()
     if t.startswith('```'):
         t = t.strip('`')
@@ -141,7 +141,7 @@ EMOTION_NEAR = {
 
 
 def clean_cg(cg, beat_index, is_ending):
-    """校验一张插图；不合格返回 (None, 原因)。"""
+    """Validate one CG; returns (None, reason) if invalid."""
     if not isinstance(cg, dict):
         return None, None
     kind = cg.get('kind')
@@ -172,8 +172,8 @@ def _sid(v, fallback):
 
 
 class StoryGenMixin(object):
-    """需要宿主提供：_call_real_model / _action_matcher / authoring_names / root / log /
-    SCRIPT_EMOTIONS / _model_config / _profile_captured / capture_user_profile / fake_model / allow_model_calls。"""
+    """Requires the host to provide: _call_real_model / _action_matcher / authoring_names / root / log /
+    SCRIPT_EMOTIONS / _model_config / _profile_captured / capture_user_profile / fake_model / allow_model_calls."""
 
     STORY_EMOTIONS = ('neutral', 'happy', 'laugh', 'surprised', 'shy', 'sad', 'pout',
                       'speechless', 'flustered', 'sparkle', 'afraid', 'tearful', 'determined',
@@ -182,8 +182,8 @@ class StoryGenMixin(object):
 
     # ------------------------------------------------------------------ 记忆
     def story_memory(self, text, max_chars=1600):
-        """当前猫娘的记忆摘要（只读、已隐私过滤）。返回 (memory_text, relationship_text, sources)。
-        正文只进提示词，不进日志、不进响应。"""
+        """Memory summary of the current catgirl (read-only, privacy-filtered). Returns (memory_text, relationship_text, sources).
+        The body only goes into prompts, never into logs or responses."""
         try:
             import gen_memory
             name = gen_memory.read_current_catgirl(self.root)
@@ -204,8 +204,8 @@ class StoryGenMixin(object):
         return None
 
     def _json_call(self, system, user, operation, max_tokens, budget=None, retries=RETRIES):
-        """调用模型并拿回 JSON。失败（网络、截断、坏 JSON）时重试；截断时第二次把输出上限放大。
-        budget：{'calls': n, 'log': [...]}，用于统计调用次数与记录每一步。"""
+        """Call the model and get JSON back. Retries on failure (network, truncation, bad JSON); on truncation the second attempt raises the output limit.
+        budget: {'calls': n, 'log': [...]}, used to count calls and record each step."""
         last = 'unknown'
         tokens = max_tokens
         for attempt in range(retries + 1):
@@ -259,7 +259,7 @@ class StoryGenMixin(object):
     def story(self, payload):
         """POST /theater-gen/story  {text, length?, use_memory?, use_ai?}
 
-        返回 {ok, source: ai|template, story, plan_notes, memory_used, calls, repairs}
+        Returns {ok, source: ai|template, story, plan_notes, memory_used, calls, repairs}
         """
         payload = payload or {}
         text = str(payload.get('text') or '').strip()
@@ -464,7 +464,7 @@ class StoryGenMixin(object):
 
     # ------------------------------------------------------------------ 异步任务（长篇不阻塞请求）
     def story_start(self, payload):
-        """POST /theater-gen/story/start —— 同 /story 的参数，立刻返回 job_id，后台生成。"""
+        """POST /theater-gen/story/start -- same parameters as /story; returns job_id immediately and generates in the background."""
         import threading
         import uuid
         jobs = self.__dict__.setdefault('_story_jobs', {})
@@ -609,10 +609,10 @@ class StoryGenMixin(object):
     EDIT_FIELDS = ('title', 'setting', 'time', 'weather', 'mood', 'summary', 'beats', 'choices', 'talk')
 
     def edit(self, payload):
-        """POST /theater-gen/edit {story, node_ids:[...] | [] = 全剧, instruction, fields?}
+        """POST /theater-gen/edit {story, node_ids:[...] | [] = whole story, instruction, fields?}
 
-        只改范围内的节点；出口目标（goto / next / route / ending）不允许改到不存在的节点，
-        范围外的节点原样保留。返回整张剧情图 + 改了哪些节点。"""
+        Only nodes in scope are changed; exit targets (goto / next / route / ending) may not point to nonexistent nodes,
+        and nodes outside the scope are kept as-is. Returns the whole story graph + which nodes changed."""
         payload = payload or {}
         story = payload.get('story')
         instruction = str(payload.get('instruction') or '').strip()[:600]
@@ -687,7 +687,7 @@ class StoryGenMixin(object):
 
     # ------------------------------------------------------------------ 校验
     def sanitize_story(self, data, matcher=None, require_beats=True):
-        """校验并修补剧情图。返回 (story, repairs)。"""
+        """Validate and repair the story graph. Returns (story, repairs)."""
         repairs = []
         if not isinstance(data, dict):
             return {'title': '小剧场', 'cast': [], 'start': None, 'nodes': []}, ['not_object']

@@ -1,22 +1,22 @@
 # -*- coding: utf-8 -*-
-"""小剧场 GAL · 素材来源（M52）
+"""GAL theater: asset sources (M52)
 
-上线给很多用户：图片和配乐不能用我们的接口，用户自己决定从哪来——
-  图片（背景 / 插图 / 表情差分）：
-    api     用主程序「API 设置」里填的图像接口（检测到填了才能选）
-    upload  自己上传：编辑器里每个节点放背景图、每张插图放图片
-  配乐：
-    plugin  用「为她而唱」插件（装了才能选）按场景作曲
-    upload  自己上传：编辑器里每个节点放一首
-    none    不要生成的配乐（演出用内置配乐）
-  语音：只读显示——用主程序的本机 TTS（不在这里改）。
+Shipped to many users: images and music cannot use our APIs, so the user decides where they come from --
+  Images (backgrounds / CGs / expression variants):
+    api     use the image API filled in under the main app's "API settings" (selectable only when detected)
+    upload  upload your own: a background per node and an image per CG in the editor
+  Music:
+    plugin  compose per scene with the singing plugin (selectable only when installed)
+    upload  upload your own: one track per node in the editor
+    none    no generated music (shows use the built-in tracks)
+  Voice: display only -- uses the main app's local TTS (not changed here).
 
-  GET  /theater-gen/sources            → 当前选择 + 各来源能不能用
+  GET  /theater-gen/sources            -> current selection + availability of each source
   POST /theater-gen/sources {image?, music?}
-  POST /theater-gen/upload {kind: bg|cg|bgm, name, data(base64)} → {url}
+  POST /theater-gen/upload {kind: bg|cg|bgm, name, data(base64)} -> {url}
 
-选择存在用户数据目录 sources.json；服务端各个出图 / 作曲入口都按它把关（source_allows），
-所以「自己上传」模式下演出时也不会偷偷去调接口。
+The choice is stored in sources.json in the user data directory; every server-side render / compose entry point checks it (source_allows),
+so in "upload your own" mode no API gets called behind your back during a show either.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ _lock = threading.Lock()
 
 
 def sniff(data):
-    """→ (类别, 扩展名)；认不出返回 (None, None)。只认常见格式，按文件头判断，不信文件名。"""
+    """-> (category, extension); returns (None, None) if unrecognized. Only common formats, detected by file header, never trusting the filename."""
     h = data[:16]
     if h[:8] == b'\x89PNG\r\n\x1a\n':
         return 'image', 'png'
@@ -60,7 +60,7 @@ def sniff(data):
 
 
 class SourcesMixin(object):
-    """混入 GenService：依赖 SceneMediaMixin 的 _image_config / _compact。"""
+    """Mixin for GenService: depends on SceneMediaMixin's _image_config / _compact."""
 
     def _sources_prefs(self):
         try:
@@ -101,7 +101,7 @@ class SourcesMixin(object):
         return {'available': bool(ep), 'why': None if ep else '主程序没配置本机语音（TTS），台词会按文字长度对口型、不出声'}
 
     def source_allows(self, what):
-        """image / music：用户选了接口 / 插件，并且真的能用。"""
+        """image / music: the user chose the API / plugin and it is actually usable."""
         p = self._sources_prefs()
         if what == 'image':
             return p['image'] == 'api' and self._image_status()['available']
@@ -135,7 +135,7 @@ class SourcesMixin(object):
         return self.sources_get()
 
     def upload(self, payload):
-        """用户自己的背景 / 插图 / 配乐。存进生成素材目录（和生成的图同一处托管），返回地址。"""
+        """The user's own background / CG / music. Stored in the generated-assets directory (served alongside generated images); returns the URL."""
         payload = payload or {}
         kind = payload.get('kind')
         if kind not in ('bg', 'cg', 'bgm'):
