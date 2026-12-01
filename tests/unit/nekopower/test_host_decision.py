@@ -2927,7 +2927,10 @@ async def test_read_under_way_grounds_also_new_against_raw_user_text_and_rejects
     )
 
 
-async def test_read_choice_strips_grounded_also_new_and_preserves_permission_constraint():
+async def test_read_choice_strips_grounded_also_new_and_preserves_permission_constraint(monkeypatch):
+    from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
     build = _waiting("c1", "run build", _BUILD)
 
     # 1. Verbatim user/dispatch text: _read_choice receives only the stripped permission answer
@@ -2977,4 +2980,37 @@ async def test_read_choice_strips_grounded_also_new_and_preserves_permission_con
     prompt2 = llm2.choice_calls[-1][1]["content"]
     assert "REQUEST: yes, use JSON only" in prompt2
     assert "weather" not in prompt2.casefold()
+
+    # 3. >800-token raw_user_text whose 800-token truncation cuts in the middle of also_new:
+    #    both user_text and fallback dispatch_text sync from stripped raw_user_text within budget.
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+    prefix = "yes, use JSON only "
+    partial_also = "; also check the "
+    pad_len = DISPATCH_USER_TEXT_MAX_TOKENS - len(prefix) - len(partial_also)
+    raw_long = f"{prefix}{'z' * pad_len}; also check the weather"
+    trunc_user = truncate_to_tokens(raw_long, DISPATCH_USER_TEXT_MAX_TOKENS)
+    assert trunc_user.endswith(partial_also)
+    llm3 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+    llm3.choices = [{"answers": 1, "choice": "once"}]
+    req3 = DecisionRequest(
+        dispatch_text="user approves using JSON only and wants to look up local weather",
+        user_text=trunc_user,
+        raw_user_text=raw_long,
+        active=[build],
+        task_agent_available=True,
+    )
+    triage3, calls3, unread3 = await LexicalDecisionModel(llm3).read_under_way(req3)
+    assert triage3 is not None
+    assert (triage3.kind, triage3.choice, triage3.also_new, calls3, unread3) == (
+        "answer",
+        "once",
+        "check the weather",
+        2,
+        False,
+    )
+    prompt3 = llm3.choice_calls[-1][1]["content"]
+    assert "check the" not in prompt3
+    assert "weather" not in prompt3.casefold()
+    req_line = next(line for line in prompt3.splitlines() if line.startswith("REQUEST: "))
+    assert count_tokens(req_line.removeprefix("REQUEST: ")) <= DISPATCH_TEXT_MAX_TOKENS
 

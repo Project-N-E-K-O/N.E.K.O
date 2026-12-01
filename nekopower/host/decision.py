@@ -1539,7 +1539,10 @@ class LexicalDecisionModel:
                     # was unclear (``choice is None``).
                     choice_request = request
                     if also_new:
-                        from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+                        from config.nekopower_settings import (
+                            DISPATCH_TEXT_MAX_TOKENS,
+                            DISPATCH_USER_TEXT_MAX_TOKENS,
+                        )
                         from nekopower.host.task_agents.types import strip_also_new_clause_with_match
                         from utils.tokenize import truncate_to_tokens
 
@@ -1552,13 +1555,17 @@ class LexicalDecisionModel:
                             stripped_r, matched_r = strip_also_new_clause_with_match(request.raw_user_text, also_new)
                             if matched_r and stripped_r.strip():
                                 choice_updates["raw_user_text"] = stripped_r
+                                if "user_text" not in choice_updates:
+                                    choice_updates["user_text"] = truncate_to_tokens(
+                                        stripped_r, DISPATCH_USER_TEXT_MAX_TOKENS
+                                    )
                         if request.dispatch_text.strip():
                             stripped_d, matched_d = strip_also_new_clause_with_match(request.dispatch_text, also_new)
                             if matched_d and stripped_d.strip():
                                 choice_updates["dispatch_text"] = stripped_d
-                            elif "user_text" in choice_updates or "raw_user_text" in choice_updates:
-                                fallback_task = choice_updates.get("user_text") or truncate_to_tokens(
-                                    choice_updates["raw_user_text"], DISPATCH_USER_TEXT_MAX_TOKENS
+                            elif "user_text" in choice_updates:
+                                fallback_task = truncate_to_tokens(
+                                    choice_updates["user_text"], DISPATCH_TEXT_MAX_TOKENS
                                 )
                                 if fallback_task.strip():
                                     choice_updates["dispatch_text"] = fallback_task
