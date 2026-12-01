@@ -29,6 +29,7 @@ DROP_CASES = [
     ),
     ("cjk_unspecified_third_party_role", "如果一个人是猫"),
     ("english_invitation", "Let's pretend to be a cat."),
+    ("english_in_character_frame", "In character, Alex pretends to be a cat."),
     ("english_as_if", "Act as if I were a cat."),
     ("english_third_person_roleplay", "He roleplays as a cat."),
     ("english_subjunctive", "Were I a cat, I would sleep all day."),
@@ -174,6 +175,32 @@ KEEP_CASES = [
     ("cjk_ordinary_preference", "用户喜欢喝咖啡"),
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
+    (
+        "english_habitual_pretend_when",
+        "She pretends to be asleep when her mom calls.",
+    ),
+    (
+        "english_habitual_pretend_around",
+        "He pretends to be fine around his parents.",
+    ),
+    (
+        "english_in_character_creation",
+        "In character creation, Alex prefers elves.",
+    ),
+    ("english_in_character_design", "In character design, Alex likes cats."),
+    (
+        "english_progressive_pretend",
+        "She is pretending to be asleep.",
+    ),
+    ("english_past_progressive_pretend", "He was pretending to be fine."),
+    (
+        "english_pretend_in_context",
+        "She pretends to be a cat in the school play.",
+    ),
+    (
+        "english_habitual_pretend_meetings",
+        "They pretend to be busy during meetings.",
+    ),
     (
         "english_imagining_activity_assertion",
         "Imagining a cat helps Alex relax.",

@@ -294,7 +294,7 @@ _ENGLISH_RE = re.compile(
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
-    r"|in\s+character|role[\s-]*play(?:s|ing)?\s+as"
+    r"|in\s+character\b(?=$|[.,;:!?])|role[\s-]*play(?:s|ing)?\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|if\s+only\s+(?:i|you|we)\s+(?:were|was|am|are)\s+(?:a|an|the)?\s*"
@@ -330,7 +330,7 @@ _ENGLISH_RE = re.compile(
     r"|act(?:s|ing)?\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds\s+(?=[^.,;:!?])|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
-    r"|pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
+    r"|(?<!is\s)(?<!was\s)(?<!are\s)(?<!were\s)pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)(?=$|[.,;:!?]|\s+(?:and|to|then)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
