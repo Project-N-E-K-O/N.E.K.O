@@ -467,7 +467,16 @@ class PluginDesk:
     # -- what the workbench says of this project ----------------------------
 
     async def _find(self, plugin_id: str) -> dict[str, Any] | None:
-        return next((item for item in await self.workbench.projects() if item.get("plugin_id") == plugin_id), None)
+        """The workbench project of a plugin; refused when two carry its id (``id_taken``): which one the
+        plugin server runs under that id cannot be told from here, and it may be another project's."""
+        found = [item for item in await self.workbench.projects() if item.get("plugin_id") == plugin_id]
+        if len(found) > 1:
+            raise RuntimeError(
+                f"{len(found)} projects of the workbench carry the plugin id {plugin_id!r}, so which one runs under "
+                "it cannot be told: nothing is done with it from here. Tell the user to remove or rename one of them "
+                "in the workbench."
+            )
+        return found[0] if found else None
 
     async def _own(self, project: str, plugin_id: str) -> dict[str, Any]:
         """Return the workbench record of a plugin bound to ``project`` with a binding that holds; refuse any other."""

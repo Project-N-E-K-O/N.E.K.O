@@ -1536,3 +1536,15 @@ def test_the_packages_a_check_lists_are_the_ones_sync_installs(tmp_path, text):
 
     (tmp_path / "pyproject.toml").write_text(text, encoding="utf-8")
     assert _declared_packages(tmp_path) == deps_cmd._filter_external(deps_cmd._read_dependencies(tmp_path / "pyproject.toml"))
+
+
+@pytest.mark.parametrize("tool", ["plugin_run", "plugin_check", "plugin_try", "plugin_dev_mode", "plugin_adopt"])
+async def test_a_plugin_id_two_workbench_projects_carry_is_not_touched(setup, tool):
+    # One is this project's; the other, with the same id (``id_taken``), is another's and may be the one that runs.
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.add("weather_now", setup.theirs / "weather_now", "Mail", running=True)
+    extra = {"entry": "run"} if tool == "plugin_try" else {"on": False} if tool == "plugin_dev_mode" else {}
+    with pytest.raises(RuntimeError, match="2 projects of the workbench carry the plugin id"):
+        await _do(setup, tool, plugin_id="weather_now", **extra)
+    assert setup.asker.asked == []
+    assert [call[0] for call in setup.bench.calls] == ["list"]
