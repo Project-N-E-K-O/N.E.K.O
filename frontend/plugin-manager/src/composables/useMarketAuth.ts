@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { openExternalUrl } from '@/utils/openExternal'
-import { MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
+import { clearLegacyBridgeTokenStorage, MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 
 type MarketOAuthState =
   | 'ready'
@@ -74,7 +74,8 @@ export function useMarketAuth() {
   const marketAccountSummaryBusy = ref(false)
   const marketAuthBusy = ref(false)
   const marketLogoutBusy = ref(false)
-  const bridgeToken = ref(localStorage.getItem('neko_bridge_token') || '')
+  const bridgeToken = ref('')
+  clearLegacyBridgeTokenStorage()
   let marketAuthPollTimer: number | null = null
   let marketReadinessRetryTimer: number | null = null
   let marketReadinessRetryAttempts = 0
@@ -99,10 +100,10 @@ export function useMarketAuth() {
   })
 
   async function ensureBridgeToken(options: { forceRefresh?: boolean } = {}): Promise<string> {
+    clearLegacyBridgeTokenStorage()
     if (bridgeToken.value && !options.forceRefresh) return bridgeToken.value
     if (options.forceRefresh) {
       bridgeToken.value = ''
-      localStorage.removeItem('neko_bridge_token')
     }
     try {
       const res = await fetch('/market/bridge-token')
@@ -110,14 +111,10 @@ export function useMarketAuth() {
         const data = await res.json()
         if (data.bridge_token) {
           bridgeToken.value = data.bridge_token
-          localStorage.setItem('neko_bridge_token', data.bridge_token)
         }
       }
     } catch {
       // 登录是增强能力，失败时让调用方按未配对处理。
-    }
-    if (!bridgeToken.value && !options.forceRefresh) {
-      bridgeToken.value = localStorage.getItem('neko_bridge_token') || ''
     }
     return bridgeToken.value
   }
@@ -464,7 +461,6 @@ export function useMarketAuth() {
       })
       if (res.status === 403) {
         bridgeToken.value = ''
-        localStorage.removeItem('neko_bridge_token')
         if (!retried) return startMarketLogin(true)
         throw new Error(t('market.pairRequired'))
       }
