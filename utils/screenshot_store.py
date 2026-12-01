@@ -76,12 +76,48 @@ def _is_writable(directory: Path) -> bool:
     return True
 
 
+def _normalize_path_key(path: Path) -> str:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    return os.path.normcase(str(resolved))
+
+
+def _retained_pictures_key(config_manager: Any = None) -> str | None:
+    if config_manager is None:
+        return None
+    try:
+        from utils.storage.migration import load_storage_migration
+
+        checkpoint = load_storage_migration(config_manager)
+    except Exception:
+        return None
+    if not isinstance(checkpoint, dict):
+        return None
+    retained_root = str(checkpoint.get("retained_source_root") or "").strip()
+    if not retained_root:
+        return None
+    return _normalize_path_key(Path(retained_root).expanduser() / PICTURES_DIR_NAME)
+
+
 def _candidate_dirs(config_manager: Any = None) -> list[Path]:
     candidates: list[Path] = []
+    preferred: Path | None = None
     live2d_dir = getattr(config_manager, "live2d_dir", None)
     if live2d_dir:
-        candidates.append(Path(live2d_dir).parent / PICTURES_DIR_NAME)
-    candidates.append(Path.home() / _app_name() / PICTURES_DIR_NAME)
+        preferred = Path(live2d_dir).parent / PICTURES_DIR_NAME
+        candidates.append(preferred)
+    fallback = Path.home() / _app_name() / PICTURES_DIR_NAME
+    retained_key = _retained_pictures_key(config_manager)
+    fallback_key = _normalize_path_key(fallback)
+    preferred_key = _normalize_path_key(preferred) if preferred is not None else None
+    # Skip the home fallback when it aliases a migration's retained source root
+    # (e.g. the user migrated away from ~/APP_NAME): writing to or pruning that
+    # Pictures folder would mutate source_manifest and cause retained-root
+    # cleanup to return 409. Keep it if it is also the active preferred folder.
+    if retained_key is None or fallback_key != retained_key or fallback_key == preferred_key:
+        candidates.append(fallback)
     return candidates
 
 
@@ -106,21 +142,19 @@ def resolve_screenshot_dir(config_manager: Any = None) -> Path:
 def existing_screenshot_dirs(config_manager: Any = None) -> list[Path]:
     """Return every existing screenshot folder without creating one.
 
-    A storage root retained after a migration is deliberately excluded: it is a
+    A storage root retained after a migration is deliberately excluded (even
+    when it coincides with the ``<home>/<APP_NAME>`` fallback): it is a
     temporary full-data backup removed wholesale by the storage page cleanup
     flow, which verifies each entry's ``source_manifest`` snapshot before
     deletion. Pruning expired files inside the retained ``Pictures`` folder
     would mutate its manifest and cause retained-root cleanup to return 409.
     """
     result: list[Path] = []
-    seen: set[Path] = set()
+    seen: set[str] = set()
     for candidate in _candidate_dirs(config_manager):
         if not candidate.is_dir():
             continue
-        try:
-            key = candidate.resolve()
-        except OSError:
-            key = candidate
+        key = _normalize_path_key(candidate)
         if key in seen:
             continue
         seen.add(key)

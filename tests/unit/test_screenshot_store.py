@@ -142,12 +142,45 @@ def test_existing_dirs_skips_retained_source(tmp_path: Path, monkeypatch) -> Non
 
     from utils.storage import migration as migration_module
 
-    def _unexpected_load(*_args, **_kwargs):
-        raise AssertionError("existing_screenshot_dirs must not touch retained migration roots")
-
-    monkeypatch.setattr(migration_module, "load_storage_migration", _unexpected_load)
+    monkeypatch.setattr(
+        migration_module,
+        "load_storage_migration",
+        lambda config_manager=None, **_kwargs: {"retained_source_root": str(retained)},
+    )
 
     assert screenshot_store.existing_screenshot_dirs(manager) == [current]
+
+
+def test_fallback_skips_retained_source_when_home_root_was_migrated(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
+    manager = _ConfigManager(tmp_path / "new" / "live2d")
+    current = tmp_path / "new" / "Pictures"
+    current.mkdir(parents=True)
+    home_root = tmp_path / "N.E.K.O"
+    (home_root / "Pictures").mkdir(parents=True)
+
+    from utils.storage import migration as migration_module
+
+    monkeypatch.setattr(
+        migration_module,
+        "load_storage_migration",
+        lambda config_manager=None, **_kwargs: {"retained_source_root": str(home_root)},
+    )
+
+    assert screenshot_store.existing_screenshot_dirs(manager) == [current]
+
+    # When the active preferred root is unwritable, resolve_screenshot_dir must
+    # not fall back into the retained source root either.
+    monkeypatch.setattr(screenshot_store, "_is_writable", lambda _directory: False)
+    with pytest.raises(OSError):
+        screenshot_store.resolve_screenshot_dir(manager)
+
+    # If the user migrated back so the active root itself is home_root, keep it.
+    migrated_back = _ConfigManager(home_root / "live2d")
+    assert screenshot_store.existing_screenshot_dirs(migrated_back) == [home_root / "Pictures"]
 
 
 def test_local_save_setting_defaults_off(monkeypatch) -> None:
