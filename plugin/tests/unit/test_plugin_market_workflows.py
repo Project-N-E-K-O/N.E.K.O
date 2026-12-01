@@ -85,3 +85,36 @@ def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
     gh_release = _step(attest, "Create GitHub Release")
     assert gh_release["uses"].startswith("softprops/action-gh-release@")
     assert gh_release["with"]["fail_on_unmatched_files"] is True
+
+    # R1111-02 & R1111-03: release keeps dependency sync for vendor/ packaging while
+    # isolating plugin tests into plugin-tests, pinning main to the same commit, and
+    # restricting neko-ref to main or semver release tags.
+    release_step_names = [s.get("name") for s in release["steps"]]
+    assert "--skip-tests" in _step(release, "Market release check")["run"]
+    assert "Sync plugin dependencies" in release_step_names
+    assert release_step_names.index("Sync plugin dependencies") < release_step_names.index("Market release check")
+    assert "Run plugin tests" not in release_step_names
+    plugin_tests = jobs["plugin-tests"]
+    assert plugin_tests["needs"] == "release"
+    assert plugin_tests["permissions"] == {"contents": "read"}
+    assert plugin_tests["outputs"]["neko-commit"] == "${{ steps.neko.outputs.commit }}"
+    assert plugin_tests["env"]["MARKET_PACKAGE_NAME"] == "${{ needs.release.outputs.package-name }}"
+    plugin_test_step_names = [s.get("name") for s in plugin_tests["steps"]]
+    assert "Sync plugin dependencies" not in plugin_test_step_names
+    download_release = _step(plugin_tests, "Download exact release build output")
+    assert download_release["with"]["artifact-ids"] == "${{ needs.release.outputs.artifact-id }}"
+    assert (
+        plugin_test_step_names.index("Download exact release build output")
+        < plugin_test_step_names.index("Restore release vendor payload")
+        < plugin_test_step_names.index("Run plugin tests")
+    )
+    assert jobs["evidence"]["needs"] == ["release", "plugin-tests"]
+    assert jobs["evidence"]["env"]["PLUGIN_TESTS_NEKO_COMMIT"] == "${{ needs.plugin-tests.outputs.neko-commit }}"
+    assert "PLUGIN_TESTS_NEKO_COMMIT" in evidence_script
+    assert "refs/heads/main" in validate
+    assert "neko-checkout-ref=" in validate
+    assert _step(release, "Checkout N.E.K.O")["with"]["ref"] == "${{ steps.validate.outputs.neko-checkout-ref }}"
+    for job in (release, plugin_tests):
+        verify_neko = _step(job, "Verify N.E.K.O checkout ref")["run"]
+        assert "git -C neko rev-parse HEAD" in verify_neko
+        assert "git -C neko rev-parse 'FETCH_HEAD^{commit}'" in verify_neko

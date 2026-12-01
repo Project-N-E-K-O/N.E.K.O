@@ -263,6 +263,7 @@ export default {
     exportFailed: "Не удалось экспортировать {name}: {reason}",
     exportCancelled: "Экспорт {name} отменён",
     publishMarket: "Опубликовать в маркете",
+    loginToMarket: "Войти в аккаунт маркета",
     publishDisclosure: "После публикации весь текст и векторы пакета будут доступны другим пользователям. Исходные вложения и прошлые версии не включаются. Убедитесь, что вы вправе делиться содержимым.",
     publishTitle: "Название",
     publishDescription: "Описание",
@@ -845,6 +846,9 @@ export default {
       openPathNoBridge: 'Открывать локальные файлы можно только в настольном приложении.',
       openPathFailed: 'Не удалось открыть путь: {message}',
       unsafeTargetBlocked: 'Небезопасный целевой адрес заблокирован'
+    },
+    hostedUi: {
+      pluginNotRunning: 'Плагин не запущен. Сначала запустите плагин, затем повторите действие.'
     }
   },
   package: {

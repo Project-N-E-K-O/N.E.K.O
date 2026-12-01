@@ -18,7 +18,8 @@ import type {
   RiskTier,
   UsageHistory,
 } from '@/api/pluginPermissions'
-import { grantCondition, LISTED_TIERS, NOT_REFUSABLE, usageLine, type UsageLine } from '@/utils/permissionTab'
+import dayjs from 'dayjs'
+import { formatUseTime, grantCondition, LISTED_TIERS, NOT_REFUSABLE, usageLine, type UsageLine } from '@/utils/permissionTab'
 
 /** Kinds of personal data: their count reads "N plugins can read". */
 export const PERSONAL_GROUPS = new Set(['memory', 'conversations'])
@@ -169,6 +170,91 @@ export function wouldBlock(use: Pick<PrivacyUse, 'outcome'>): boolean {
 
 export function recentUses(detail: PrivacyGroupDetail, onlyWouldBlock: boolean): PrivacyUse[] {
   return onlyWouldBlock ? detail.recent.filter(wouldBlock) : detail.recent
+}
+
+/** Uses a record stands for: 1 when missing or not a positive whole number. */
+function useCount(use: Pick<PrivacyUse, 'count'>): number {
+  const count = use.count
+  return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 1
+}
+
+/** Uses in a row of one plugin and one permission, shown as one line. */
+export interface UseRun {
+  key: string
+  pluginId: string
+  permission: string
+  /** The run's first and last use (the list is newest first). */
+  earliest: string
+  latest: string
+  count: number
+  wouldBlock: boolean
+  target: string | null
+  /** Kept only when every use of the run has the same one. */
+  originKind: string | null
+}
+
+/**
+ * Merges uses next to each other in the list (newest first) into runs. A run
+ * is broken by a use of another plugin or another permission between them,
+ * by a change between allowed and "would be blocked", and by another network
+ * target. Filtering comes first: what is left after "only would be blocked"
+ * is merged the same way. A run's count adds up the uses its records stand
+ * for (a call's summary carries its total); a record without one counts 1.
+ */
+export function mergeUses(uses: PrivacyUse[]): UseRun[] {
+  const runs: UseRun[] = []
+  let last: UseRun | null = null
+  for (const use of uses) {
+    const blocked = wouldBlock(use)
+    const target = use.target ?? null
+    if (
+      last
+      && last.pluginId === use.plugin_id
+      && last.permission === use.permission
+      && last.wouldBlock === blocked
+      && last.target === target
+    ) {
+      last.count += useCount(use)
+      last.earliest = use.at
+      if (last.originKind !== (use.origin_kind ?? null)) last.originKind = null
+      continue
+    }
+    last = {
+      key: `${use.at}\u0000${use.plugin_id}\u0000${use.permission}\u0000${runs.length}`,
+      pluginId: use.plugin_id,
+      permission: use.permission,
+      earliest: use.at,
+      latest: use.at,
+      count: useCount(use),
+      wouldBlock: blocked,
+      target,
+      originKind: use.origin_kind ?? null,
+    }
+    runs.push(last)
+  }
+  return runs
+}
+
+type Translate = (key: string, params?: Record<string, unknown>) => string
+
+/**
+ * "Today 22:34" for one use; "Today 22:34–22:59" for a run within a day,
+ * else both ends written out. When the clock was turned back inside the run
+ * (the two ends have different UTC offsets), each end gets its offset, so
+ * "01:50–01:10" is not read as going backwards.
+ */
+export function formatRunTime(run: Pick<UseRun, 'earliest' | 'latest' | 'count'>, t: Translate, now: Date = new Date()): string {
+  const start = formatUseTime(run.earliest, t, now)
+  if (run.count === 1 || run.earliest === run.latest) return start
+  const from = dayjs(run.earliest)
+  const to = dayjs(run.latest)
+  if (from.isValid() && to.isValid() && from.utcOffset() !== to.utcOffset()) {
+    return `${start} (UTC${from.format('Z')})–${formatUseTime(run.latest, t, now)} (UTC${to.format('Z')})`
+  }
+  // Records within one minute would read "22:34–22:34".
+  if (from.isValid() && to.isValid() && from.isSame(to, 'minute')) return start
+  if (from.isValid() && to.isValid() && from.isSame(to, 'day')) return `${start}–${to.format('HH:mm')}`
+  return `${start}–${formatUseTime(run.latest, t, now)}`
 }
 
 /** Plugin names known to the page, from the group's plugins. */

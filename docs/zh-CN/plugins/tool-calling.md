@@ -484,6 +484,7 @@ host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带
 | `cleanup` | `None`，或注册失败后清理用的那次注销的结果（见下） | — |
 
 `error` 错误码：`rejected`（注册：没有 role 接受，例如名字已被其他 source 占用）、
+`in_development`（注册：插件属于开发中的工作台项目，它的工具不提供给主对话；什么都没发，`cleanup` 为 `None`）、
 `plugin_stopped`（注册：请求还在途中时插件被停止了；`main_server` 可能已存下的那条注册会按注册 id 尽力撤回，撤回失败时可能残留到该插件下一次清理）、
 `partial_failure`（注销：部分 role 失败）、`main_server_unavailable`（请求没能送到 `main_server`，什么都没生效）、
 `main_server_error`（HTTP 状态码 >= 400，例如 role 不存在）、`timeout`（没拿到能用的回复：`request_timeout` 内 host 没回复、请求已发出后

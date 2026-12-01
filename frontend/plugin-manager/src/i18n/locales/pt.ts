@@ -263,6 +263,7 @@ export default {
     exportFailed: "Não foi possível exportar {name}: {reason}",
     exportCancelled: "A exportação de {name} foi cancelada",
     publishMarket: "Publicar no mercado",
+    loginToMarket: "Entrar na conta do mercado",
     publishDisclosure: "Ao publicar, outros usuários poderão obter todo o texto e os vetores do pacote. Anexos originais e versões anteriores não são incluídos. Confirme que você tem permissão para compartilhar o conteúdo.",
     publishTitle: "Título",
     publishDescription: "Descrição",
@@ -845,6 +846,9 @@ export default {
       openPathNoBridge: 'Abrir arquivos locais só está disponível no aplicativo para desktop.',
       openPathFailed: 'Não foi possível abrir o caminho: {message}',
       unsafeTargetBlocked: 'Endereço de destino inseguro bloqueado'
+    },
+    hostedUi: {
+      pluginNotRunning: 'O plugin não está em execução. Inicie o plugin antes de usar esta ação.'
     }
   },
   package: {

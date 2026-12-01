@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 API請求頻率過高，請稍後再試。",
         "LLM_CONNECTION_FAILED": "💥 LLM API 連接失敗。請檢查網路連接和API配置。",
         "CONNECTION_CLOSED_ABNORMAL": "💥 連接異常關閉: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 免費喵能力模型今日試用次數已達上限 ({{used}}/{{limit}})，請明日再試。",
+        "AGENT_QUOTA_EXCEEDED": "💥 喵能力模型今日免費額度已用完，請明日再試。",
         "SESSION_START_CRITICAL": "⛔ Session啟動連續失敗{{count}}次，已停止自動重試。請檢查網路連接和API配置，然後刷新頁面重試。",
         "SESSION_START_FAILED": "💥 Session啟動失敗: {{error}} (失敗{{count}}次)",
         "INTERNAL_UPDATE_FAILED": "💥 內部更新切換失敗: {{error}}",
@@ -1206,7 +1206,17 @@
         "exportSelectionCount": "已選 {{selected}} / 共 {{total}}",
         "imageUnavailable": "暫時無法開啟圖片。",
         "openImage": "檢視圖片",
-        "closeImage": "關閉"
+        "closeImage": "關閉",
+        "miniGameInviteOptionAccept": "來一局！",
+        "miniGameInviteOptionDecline": "現在不想玩",
+        "miniGameInviteOptionLater": "等一下",
+        "theaterInviteOptionAccept": "好，走吧",
+        "theaterInviteOptionDecline": "這次先不了",
+        "theaterInviteOptionLater": "等一下",
+        "watchTogetherInviteOptionAccept": "一起看！",
+        "watchTogetherInviteOptionDecline": "現在不想看",
+        "watchTogetherInviteOptionLater": "等一下",
+        "cardPluginNotRunning": "外掛尚未執行。請先啟動該外掛，再執行這個操作。"
     },
     "voiceControl": {
         "startVoice": "開始語音",
@@ -1270,6 +1280,10 @@
         "voiceRecognitionSettings": "語音辨識設定",
         "voiceRecognitionDisabled": "目前使用 Omni 原生語音辨識",
         "voiceRecognitionDisabledHint": "獨立 ASR 已關閉；語音輸入使用 Omni 原生語音辨識",
+        "asrSlotSummary": "語音辨識 · {{provider}}（API 設定裡單獨指定）",
+        "asrSlotHint": "語音辨識已在 API 設定裡單獨指定，這裡的辨識開關不影響它",
+        "asrSlotUnavailable": "API 設定裡指定的語音辨識還不能用（缺少 Key 或設定無效），開啟語音時會報錯",
+        "asrSlotCustom": "自訂端點",
         "voiceRecognitionNativeCoreHint": "目前語音模型供應商是免費版，獨立 ASR 相關開關不適用",
         "voiceRecognitionUnavailable": "獨立語音辨識無法使用，本次語音輸入已停止",
         "voiceRecognitionStatusReady": "● 目前運作正常",
@@ -1418,6 +1432,38 @@
     "imageModelConfig": "圖片生成",
     "imageModelExamplePlaceholder": "例如 gpt-image-2、wanx2.1-t2i-turbo",
     "imageModelApiKeyPlaceholder": "自訂端點金鑰；預設服務商使用 API 管理簿金鑰",
+        "asrModelConfig": "語音辨識",
+        "asrSlot": {
+            "hintFollow": "辨識方式和以前一樣：由語音模型供應商和麥克風面板的設定決定。",
+            "hintCustom": "自訂端點需要相容 OpenAI 的 /v1/audio/transcriptions 介面，位址填到 /v1 或只填主機和連接埠都可以。",
+            "urlPlaceholder": "例如 http://192.168.1.5:8081/v1",
+            "modelPlaceholder": "例如 qwen3-asr-flash、whisper-large-v3",
+            "keyPlaceholderCustom": "自架服務沒有設定 Key 時可以留空",
+            "keyPlaceholderKeyBook": "使用 API 管理簿裡該服務商的 Key",
+            "test": "測試",
+            "testing": "正在測試…",
+            "testOk": "連線成功，可以辨識",
+            "testFailed": "測試失敗：{{error}}",
+            "invalidUrl": "語音辨識的 API URL 需要是 http:// 或 https:// 開頭的完整位址，例如 http://192.168.1.5:8081",
+            "keyRetype": "語音辨識的位址改了，已儲存的 Key 不會帶到新位址。請重新填寫 Key，或清空它。",
+            "statusMissingKey": "已儲存的語音辨識還沒有可用的 Key，開啟語音時會報錯。請在 API 管理簿裡填寫 {{provider}} 的 Key。",
+            "statusMisconfigured": "已儲存的語音辨識設定無效，開啟語音時會報錯。請重新選擇服務商或修改位址。",
+            "error": {
+                "auth_failed": "API Key 無效或已過期",
+                "rate_limited": "請求過於頻繁，請稍後再試",
+                "timeout": "請求逾時",
+                "invalid_response": "回傳的不是可辨識的轉寫結果",
+                "rejected": "服務拒絕了這次辨識請求，請檢查 URL 和模型 ID",
+                "server_error": "辨識服務已連通，但處理請求時出錯，請查看伺服器日誌",
+                "connection_refused": "無法連線到辨識服務，請檢查 URL 是否可達",
+                "missing_params": "請填寫 http(s) 開頭的 API URL",
+                "key_required": "還沒有可用的 Key",
+                "unsupported": "該服務商不支援語音辨識",
+                "backend_unavailable": "無法連線到本機服務",
+                "config_unreadable": "設定檔讀取失敗，請檢查 core_config.json",
+                "unknown": "辨識請求失敗"
+            }
+        },
     "imageDisabled": "未設定",
         "settings": "API Key 設置",
         "pluginApiSettings": "Plugin API 設定 ↗",
@@ -1526,6 +1572,7 @@
             "fetchTooltip": "從服務商拉取可用的模型列表",
             "loading": "正在拉取模型列表…",
             "noMatch": "沒有符合的模型",
+            "asrTag": "語音辨識",
             "decisionTag": "原生決策",
             "more": "還有 {{count}} 個模型，輸入關鍵字可篩選",
             "unavailable": {
@@ -2026,7 +2073,37 @@
         "pngtuberStatePreview": "狀態預覽",
         "pngtuberImportProjectFile": "導入工程檔案",
         "pngtuberImportFolder": "導入資料夾",
-        "pngtuberImportSuccess": "PNGTuber 模型匯入成功。"
+        "pngtuberImportSuccess": "PNGTuber 模型匯入成功。",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}}（內建版）",
+            "saveBlocked": "請先下載並選取模型，等待載入完成後再儲存設定。",
+            "idle": "未下載",
+            "downloading": "下載中",
+            "verifying": "驗證中",
+            "installing": "安裝中",
+            "cancelling": "正在取消",
+            "cancelled": "已取消",
+            "failed": "下載失敗，可重試",
+            "installed": "已安裝",
+            "unpublished": "資源尚未發布",
+            "retryLoad": "重試載入",
+            "cancelDownload": "取消下載",
+            "retryDownload": "重試下載",
+            "download": "下載模型",
+            "operationFailed": "操作失敗",
+            "listRefreshFailed": "模型已安裝，但清單載入失敗，請重試載入",
+            "statusUnavailable": "暫時無法載入選用模型，正在重試：{{error}}",
+            "reloadInstalled": "已安裝，重試載入",
+            "downloadProgress": "下載中 {{percent}}%",
+            "downloadRequired": "{{size}} MB · 需要下載",
+            "selectModel": "選擇模型",
+            "modelWithStatus": "{{name}}（{{status}}）",
+            "builtinProtected": "內建模型已安裝，無法在此刪除",
+            "deleteModel": "刪除模型",
+            "downloadCancel": "下載中，點擊取消下載",
+            "verifyingInstall": "正在驗證並安裝模型",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {
@@ -4794,7 +4871,9 @@
             "unsure": "還不確定送到沒有，過一會兒再看。",
             "goneUnsure": "這個問題已經結束了；這次的回答有沒有算上，不確定。",
             "wideBlocked": "這裡看不到完整內容，「始終允許」這類選項請到喵能力介面裡選",
-            "cwd": "在目錄"
+            "cwd": "在目錄",
+            "enableNekoPowerTitle": "打開喵能力",
+            "enableNekoPowerQuestion": "{{name}}想打開喵能力，替你在電腦上辦事。同意嗎？"
         },
         "taskHud": {
             "tasksTab": "任務",
@@ -4831,6 +4910,39 @@
                 "inspector": "監工貓",
                 "planner": "軍師貓",
                 "general": "打工貓"
+            }
+        },
+        "hudNotice": {
+            "modelWindowReminder": "「{{model}}」這個模型能接收的上下文比原先按的 {{was}} token 小，喵能力已經自動改成按 {{window}} token 來算了。之後需要你自己把這個模型的上下文長度設好；目前還沒有可以改這個數的介面。",
+            "taskFailed": {
+                "start": "使魔沒能開工。",
+                "run": "使魔辦到一半出錯停下了。",
+                "model_key": "使魔所用模型的 API Key 被服務商拒絕了（可能填錯、過期，或沒有這個模型的權限），請到 API 設定裡檢查這個模型的 Key。",
+                "model_quota": "使魔所用模型的服務商額度或餘額已經用完，儲值或換一個 API 後再試。",
+                "error": "錯誤訊息：{{detail}}",
+                "again": "這則訊息稍後會自動再試；不想再試的話，說一聲「全部停下」。"
+            },
+            "treeLanded": {
+                "landed": "已合回專案目錄：{{files}}",
+                "more": " 等另外 {{more}} 個",
+                "branch": "已提交到分支 {{branch}}（{{commit}}）：{{files}}",
+                "pr": "已推送到分支 {{branch}} 並建立 PR（{{pr_url}}）：{{files}}",
+                "outside": "\n其中在專案目錄以外（倉庫裡別處）：{{files}}",
+                "skipped": "\n有檔案沒合回（太大，或者本身是一個倉庫）：{{files}}。它們留在：{{path}}",
+                "pendingKept": "{{detail}}；工作樹已保留。"
+            },
+            "treeNotLanded": {
+                "conflict": "這件事辦完了，但改動和專案目錄現在的內容撞了，使魔合了 {{rounds}} 輪沒合上，還沒有合回去。",
+                "failed": "這件事辦完了，但改動沒能寫回專案目錄。",
+                "inspection": "這件事辦完了，但監工貓驗收 {{rounds}} 輪都沒過，改動還沒有合回去。",
+                "ask": "這件事辦完了，改動先留在副本裡，等你說合回還是不要。",
+                "stopped": "這件事沒辦完就停了，已經改的內容留在副本裡，沒有合回去。",
+                "restart": "喵能力重新啟動時這件事的改動還沒合回去，留在副本裡。",
+                "where": "改動在：{{path}}",
+                "files": "撞了的檔案：{{files}}",
+                "copies": "專案目錄裡有檔案沒能恢復原樣，原件留在：{{path}}",
+                "choices": "可以在使魔的卡片上選：再試一次、不要了、我自己處理。",
+                "choices_ask": "可以在使魔的卡片上選：合回、不要了。"
             }
         }
     },
@@ -7952,6 +8064,12 @@
             "toastRefused": "她們正在道別，這句沒有傳出去",
             "recallAlready": "她們已經在道別了",
             "composerPlaceholder": "她們正在道別…"
+        },
+        "inviteError": {
+            "invite_expiring": "邀請即將過期，請對方重新邀請。",
+            "room_full": "房間已滿。",
+            "self_invite": "不能接受自己發出的邀請。",
+            "role_taken": "這個位置已經有人了。"
         }
     },
     "visitFrame": {
@@ -9244,7 +9362,14 @@
                 "fallbackHint": "不支援 backdrop-filter 的環境（舊核心 / 硬體加速被停用）會自動降級為純色半透明，不會出現渲染不完整的毛玻璃。"
             },
             "preset": {
-                "customDesc": "自訂預設 · 點擊套用整組"
+                "customDesc": "自訂預設 · 點擊套用整組",
+                "clear": "清透玻璃",
+                "frosted": "磨砂玻璃",
+                "liquid": "液態玻璃 (Apple)",
+                "smoke": "煙燻玻璃",
+                "soft": "柔霧玻璃",
+                "prism": "稜鏡玻璃",
+                "custom": "自訂"
             },
             "presetDesc": {
                 "clear": "清透玻璃，弱染色",
@@ -9312,6 +9437,303 @@
                 "button": "一般按鈕",
                 "dialogTitle": "對話框標題",
                 "dialogBody": "對話框內容會套用「對話框」這個元件的材質。"
+            },
+            "param": {
+                "ambientAlpha": {
+                    "label": "環境反射不透明度"
+                },
+                "ambientBlur": {
+                    "label": "環境反射模糊"
+                },
+                "ambientColor": {
+                    "label": "環境反射顏色"
+                },
+                "ambientDirection": {
+                    "label": "環境反射方向"
+                },
+                "ambientIntensity": {
+                    "label": "環境反射強度"
+                },
+                "ambientRange": {
+                    "label": "環境反射範圍"
+                },
+                "animation": {
+                    "label": "動畫總開關"
+                },
+                "blur": {
+                    "label": "模糊半徑"
+                },
+                "blurLevel": {
+                    "label": "模糊層級"
+                },
+                "borderAlpha": {
+                    "label": "邊框不透明度"
+                },
+                "borderWidth": {
+                    "label": "邊框寬度"
+                },
+                "brightness": {
+                    "label": "背景亮度"
+                },
+                "dispAlpha": {
+                    "label": "色散不透明度"
+                },
+                "dispRange": {
+                    "label": "色散範圍"
+                },
+                "dispShift": {
+                    "label": "色散色彩偏移"
+                },
+                "dispStrength": {
+                    "label": "色散強度"
+                },
+                "dispWidth": {
+                    "label": "色散邊緣寬度"
+                },
+                "dyeAlpha": {
+                    "label": "顏色不透明度"
+                },
+                "dyeGradient": {
+                    "label": "漸層染色強度"
+                },
+                "dyePrimary": {
+                    "label": "染色主色"
+                },
+                "dyeSecondary": {
+                    "label": "染色輔色"
+                },
+                "dyeStrength": {
+                    "label": "色彩濃度"
+                },
+                "dyeWarmth": {
+                    "label": "冷暖傾向"
+                },
+                "dynamic": {
+                    "label": "動態光照"
+                },
+                "dynamicIntensity": {
+                    "label": "動態光照強度"
+                },
+                "dynamicRange": {
+                    "label": "動態光照範圍"
+                },
+                "dynamicReflect": {
+                    "label": "動態反射"
+                },
+                "dynamicSpeed": {
+                    "label": "動態光照速度"
+                },
+                "easing": {
+                    "label": "緩動曲線"
+                },
+                "edgeAlpha": {
+                    "label": "邊緣光不透明度"
+                },
+                "edgeBottom": {
+                    "label": "下緣反光"
+                },
+                "edgeColor": {
+                    "label": "邊緣光顏色"
+                },
+                "edgeFade": {
+                    "label": "邊緣漸隱"
+                },
+                "edgeIntensity": {
+                    "label": "邊緣光強度"
+                },
+                "edgeLeft": {
+                    "label": "左緣亮度"
+                },
+                "edgeRight": {
+                    "label": "右緣亮度"
+                },
+                "edgeTop": {
+                    "label": "上緣高光（鏡面亮線）"
+                },
+                "edgeWidth": {
+                    "label": "邊緣光寬度"
+                },
+                "enterDuration": {
+                    "label": "進入動畫時長"
+                },
+                "exitDuration": {
+                    "label": "退出動畫時長"
+                },
+                "expandDuration": {
+                    "label": "展開收合時長"
+                },
+                "hover": {
+                    "label": "懸停高光"
+                },
+                "hoverDuration": {
+                    "label": "懸停動畫時長"
+                },
+                "innerAlpha": {
+                    "label": "內部高光不透明度"
+                },
+                "innerDouble": {
+                    "label": "雙層內部高光"
+                },
+                "innerIntensity": {
+                    "label": "內部高光強度"
+                },
+                "innerPos": {
+                    "label": "內部高光位置"
+                },
+                "innerRange": {
+                    "label": "內部高光範圍"
+                },
+                "innerShadow": {
+                    "label": "內陰影"
+                },
+                "innerShadowStrength": {
+                    "label": "內陰影強度"
+                },
+                "innerSoftness": {
+                    "label": "內部高光柔和度"
+                },
+                "liquid": {
+                    "label": "液態動態"
+                },
+                "liquidAmp": {
+                    "label": "形變幅度"
+                },
+                "liquidRange": {
+                    "label": "波動範圍"
+                },
+                "liquidSmooth": {
+                    "label": "平滑度"
+                },
+                "liquidSpeed": {
+                    "label": "形變速度"
+                },
+                "liquidStrength": {
+                    "label": "液態強度"
+                },
+                "mouseDelay": {
+                    "label": "滑鼠跟隨延遲"
+                },
+                "mouseFollow": {
+                    "label": "滑鼠跟隨強度"
+                },
+                "noise": {
+                    "label": "雜訊紋理"
+                },
+                "noiseAlpha": {
+                    "label": "雜訊不透明度"
+                },
+                "noiseDensity": {
+                    "label": "雜訊密度"
+                },
+                "noiseSize": {
+                    "label": "雜訊尺寸"
+                },
+                "noiseStrength": {
+                    "label": "雜訊強度"
+                },
+                "opacity": {
+                    "label": "玻璃不透明度（越低越透）"
+                },
+                "press": {
+                    "label": "點擊下沉"
+                },
+                "pressDuration": {
+                    "label": "點擊動畫時長"
+                },
+                "radius": {
+                    "label": "全域圓角"
+                },
+                "radiusButton": {
+                    "label": "按鈕圓角"
+                },
+                "radiusCard": {
+                    "label": "卡片圓角"
+                },
+                "radiusDialog": {
+                    "label": "彈出視窗圓角"
+                },
+                "radiusInput": {
+                    "label": "輸入框圓角"
+                },
+                "reducedMotion": {
+                    "label": "減少動態效果"
+                },
+                "refractAlpha": {
+                    "label": "折射不透明度"
+                },
+                "refractBlur": {
+                    "label": "折射模糊"
+                },
+                "refractEdge": {
+                    "label": "折射邊緣"
+                },
+                "refractLocal": {
+                    "label": "局部折射強度"
+                },
+                "refractRange": {
+                    "label": "折射範圍"
+                },
+                "refractStrength": {
+                    "label": "折射強度"
+                },
+                "saturation": {
+                    "label": "背景飽和度"
+                },
+                "shadowBlur": {
+                    "label": "外陰影模糊"
+                },
+                "shadowDistance": {
+                    "label": "外陰影距離"
+                },
+                "shadowSpread": {
+                    "label": "外陰影擴散"
+                },
+                "shadowStrength": {
+                    "label": "外陰影強度"
+                },
+                "spotIntensity": {
+                    "label": "光斑強度"
+                },
+                "spotRadius": {
+                    "label": "光斑半徑"
+                },
+                "spotSpeed": {
+                    "label": "跟隨速度"
+                },
+                "spotlight": {
+                    "label": "滑鼠追光"
+                },
+                "tint": {
+                    "label": "玻璃底色"
+                },
+                "tintStrength": {
+                    "label": "背景染色強度"
+                }
+            },
+            "section": {
+                "animation": "動畫與互動",
+                "global": "基礎材質",
+                "lighting": "光線與反射",
+                "refraction": "折射與液態",
+                "surface": "表面細節"
+            },
+            "component": {
+                "bubble": "聊天氣泡",
+                "button": "按鈕",
+                "chat": "主聊天面板",
+                "dialog": "彈出視窗",
+                "input": "輸入框",
+                "menu": "下拉選單",
+                "plugin": "外掛卡片",
+                "settings": "設定面板",
+                "sidebar": "訊息區",
+                "topbar": "頂部工具列"
+            },
+            "quality": {
+                "balanced": "均衡",
+                "high": "高品質",
+                "saver": "省電",
+                "ultra": "極致"
             }
         },
         "page": {
@@ -9477,6 +9899,240 @@
                 "tagsPlaceholder": "以逗號分隔，最多 4 個（每個 12 字）",
                 "textAria": "調色盤 JSON",
                 "cancel": "取消"
+            }
+        },
+        "shareCard": {
+            "title": "主題工坊",
+            "base": "底色",
+            "panel": "面板",
+            "accent": "強調",
+            "assistant": "助手",
+            "user": "使用者",
+            "rim": "玻璃光邊",
+            "noMaterial": "無材質",
+            "counts": "亮色 {{light}} · 暗色 {{dark}}"
+        },
+        "backend": {
+            "core": {
+                "operationFailed": "操作失敗",
+                "operationFailedDetail": "操作失敗：{{error}}",
+                "unknownEntry": "未知的主題工坊操作：{{entry_id}}",
+                "unknownError": "未知錯誤"
+            },
+            "library": {
+                "apply": {
+                    "emptyEntry": "主題項目 {{name}} 沒有任何可用的配色變數（多半是舊版本儲存的空項目），已拒絕套用——否則會清空目前的配色。",
+                    "failed": "切換主題失敗：{{error}}",
+                    "missingBackground": "{{key}}: 引用的背景圖已不存在，已改回原生樣式"
+                },
+                "archive": {
+                    "duplicateName": "壓縮檔內有重複的檔名：{{name}}",
+                    "illegalPath": "壓縮檔內含不合法的路徑：{{name}}",
+                    "jsonNotObject": "壓縮檔裡的 JSON 必須是一個物件。",
+                    "jsonParseFailed": "壓縮檔裡的 JSON 無法解析：{{error}}",
+                    "noThemeJson": "壓縮檔裡沒有 theme.json（主題分享包應包含一個 JSON 調色盤）。",
+                    "notZip": "分享包不是有效的 zip 壓縮檔。",
+                    "tooLarge": "分享包過大（{{size}} 位元組，上限 {{limit}} 位元組）。",
+                    "tooManyEntries": "壓縮檔項目過多（{{count}} 個，上限 {{limit}}）。",
+                    "uncompressedTooLarge": "壓縮檔解壓縮後過大（{{total}} 位元組，上限 {{limit}}）。"
+                },
+                "background": {
+                    "dataTooLarge": "圖片過大（base64 超過上限）。",
+                    "emptyData": "圖片內容為空。",
+                    "invalidBase64": "圖片內容不是合法的 base64。",
+                    "saveFailed": "儲存背景圖失敗：{{error}}"
+                },
+                "backup": {
+                    "empty": "主題庫裡還沒有自訂主題，沒有可備份的內容。",
+                    "entryInvalidJson": "{{name}} 不是合法的 JSON：{{error}}",
+                    "entryNotObject": "{{name}} 的內容不是主題物件",
+                    "failed": "備份主題庫失敗：{{error}}",
+                    "noThemes": "備份包裡沒有任何主題（預期為 themes/*.json）。",
+                    "notZip": "備份包不是有效的 zip 檔案。",
+                    "tooLarge": "備份包過大（{{size}} 位元組，上限 {{limit}} 位元組）。",
+                    "tooManyEntries": "備份包項目過多（{{count}} 個，上限 {{limit}} 個）。",
+                    "uncompressedTooLarge": "備份包解壓縮後過大（{{total}} 位元組，上限 {{limit}} 位元組）。"
+                },
+                "delete": {
+                    "builtin": "內建主題無法刪除（它隨應用一起發布）。想保留修改過的版本：先按「套用」，再用「儲存到主題庫」另存一份。",
+                    "failed": "刪除主題庫主題失敗：{{error}}",
+                    "invalidId": "主題庫項目 id 不合法，已拒絕刪除：{{theme_id}}",
+                    "outsideDir": "項目路徑不在主題庫目錄內，已拒絕刪除。"
+                },
+                "deleteMany": {
+                    "invalid": "請至少選擇一個要刪除的主題。",
+                    "tooMany": "一次最多刪除 {{limit}} 個主題。"
+                },
+                "entry": {
+                    "badFormat": "主題庫項目格式不正確。",
+                    "corrupted": "主題庫項目已損毀：{{error}}",
+                    "invalidId": "主題庫項目 id 不合法。",
+                    "notFound": "主題庫裡沒有這個主題：{{theme_id}}",
+                    "readFailed": "讀取主題庫項目失敗：{{error}}"
+                },
+                "export": {
+                    "failed": "匯出主題分享包失敗：{{error}}",
+                    "tooLarge": "{{what}}有 {{size}} MB，超過還原上限 {{limit}} MB，匯入時會被拒絕。背景圖會原樣打包進去：先到「變數編輯 → 聊天背景圖」移除幾張圖再匯出，或只匯出配色（匯出 JSON）。",
+                    "whatLibraryBackup": "這份主題庫備份",
+                    "whatShareBundle": "這個分享包"
+                },
+                "exportFile": {
+                    "packFailed": "打包主題失敗：{{error}}",
+                    "paramNotString": "匯出參數 {{param}} 必須是字串，收到的是 {{type}}。",
+                    "readFailed": "讀取主題失敗：{{error}}",
+                    "unsupportedKind": "不支援的匯出格式：{{kind}}（只能是 zip / json / library）。"
+                },
+                "full": "主題庫已滿（上限 {{limit}} 個），請先刪除一些再儲存。",
+                "import": {
+                    "dataTooLarge": "分享包內容過大（base64 超過上限）。",
+                    "emptyData": "分享包內容為空。",
+                    "failed": "匯入主題分享包失敗：{{error}}",
+                    "invalidBase64": "分享包內容不是合法的 base64。",
+                    "missingBackground": "{{key}}: 引用的背景圖在本機不存在，已改回原生樣式",
+                    "noUsableVars": "分享包裡沒有可用的調色盤變數（可能不是主題工坊的分享包）。"
+                },
+                "list": {
+                    "failed": "列出主題庫失敗：{{error}}"
+                },
+                "restore": {
+                    "allFailed": "備份包裡的主題都沒能匯入：{{reason}}",
+                    "dataTooLarge": "備份包過大（base64 超過上限）。",
+                    "emptyData": "備份包內容為空。",
+                    "fallbackName": "主題",
+                    "importFailed": "匯入失敗：{{error}}",
+                    "invalidBase64": "備份包內容不是合法的 base64。",
+                    "noUsableVars": "這套主題裡沒有可用的調色盤變數。",
+                    "nothingInBundle": "包裡沒有可匯入的主題",
+                    "parseFailed": "解析備份包失敗：{{error}}",
+                    "unknownEntry": "未知項目"
+                },
+                "save": {
+                    "failed": "儲存到主題庫失敗：{{error}}",
+                    "noUsableVars": "目前主題沒有任何可用的配色變數（可能剛恢復預設），請先調整幾個顏色再儲存到主題庫。"
+                },
+                "schedule": {
+                    "notSaved": "排程未儲存：{{errors}}",
+                    "readFailed": "讀取自動換主題排程失敗：{{error}}",
+                    "saveFailed": "儲存自動換主題排程失敗：{{error}}"
+                },
+                "trash": {
+                    "exists": "已存在相同 ID 的主題。",
+                    "failed": "無法更新主題資源回收筒：{{error}}",
+                    "missing": "資源回收筒中沒有此主題。",
+                    "outsideDir": "主題庫或資源回收筒目錄是連結，已拒絕還原。"
+                },
+                "updateMeta": {
+                    "builtin": "內建主題無法改名/改備註（它隨應用一起發布）。想修改的話，用「套用」+「儲存到主題庫」另存一份，再修改那一份。",
+                    "emptyName": "主題名稱不能為空。",
+                    "failed": "修改主題資訊失敗：{{error}}",
+                    "invalidId": "主題庫項目 id 不合法，已拒絕修改：{{theme_id}}",
+                    "invalidTags": "標籤格式不正確：請傳入字串清單（或以逗號分隔的一段文字），每個標籤都必須是文字。",
+                    "nothingToChange": "沒有要修改的內容（name / note / tags 都沒有提供）。",
+                    "outsideDir": "項目路徑不在主題庫目錄內，已拒絕修改。"
+                }
+            },
+            "shareCard": {
+                "renderFailed": "產生預覽圖失敗：{{error}}"
+            },
+            "theme": {
+                "apply": {
+                    "enabledNotBool": "enabled: 無法解析為布林值 {{value}}",
+                    "materialsNotObject": "materials: 必須是物件，收到 {{type}}",
+                    "nameNotString": "name: 必須是字串，收到 {{type}}",
+                    "nothingWritten": "沒有寫入任何變更：{{errors}}",
+                    "writeFailed": "寫入主題失敗：{{error}}"
+                },
+                "dayKind": {
+                    "weekday": "平日",
+                    "weekend": "週末"
+                },
+                "errorSeparator": "；",
+                "export": {
+                    "failed": "匯出主題失敗：{{error}}"
+                },
+                "file": {
+                    "empty": "主題檔案是空的。",
+                    "invalidJson": "主題檔案不是合法的 JSON：{{error}}",
+                    "missingVars": "主題檔案缺少 vars / dark_vars 欄位。",
+                    "notObject": "主題檔案必須是一個 JSON 物件。",
+                    "notUtf8": "主題檔案不是 UTF-8 文字，可能選錯了檔案。",
+                    "tooLong": "主題檔案過長（{{length}} 字元，上限 {{limit}}）。"
+                },
+                "getTheme": {
+                    "failed": "讀取主題失敗：{{error}}"
+                },
+                "image": {
+                    "empty": "圖片內容為空。",
+                    "saveFailed": "儲存圖片失敗：{{error}}",
+                    "tooLarge": "圖片過大（{{size}} 位元組，上限 {{limit}} 位元組）。",
+                    "unsupportedFormat": "不支援的圖片格式（只接受 png / jpg / webp / gif）。"
+                },
+                "import": {
+                    "backgroundMissing": "{{key}}: 引用的背景圖已不存在，已回復為原生",
+                    "empty": "匯入內容為空。",
+                    "failed": "匯入主題失敗：{{error}}",
+                    "invalidJson": "匯入內容不是合法的 JSON：{{error}}",
+                    "missingVars": "匯入內容缺少 vars / dark_vars 欄位。",
+                    "noUsableVars": "匯入內容裡沒有可用的變數（變數名稱或取值都無法識別），已取消匯入，目前的調色盤沒有變動。",
+                    "notObject": "匯入內容必須是一個 JSON 物件。",
+                    "notString": "匯入內容必須是字串，收到 {{type}}。",
+                    "tooLong": "匯入內容過長（{{length}} 字元，上限 {{limit}}）。"
+                },
+                "listSeparator": "、",
+                "loaderReport": {
+                    "notObject": "report 必須是物件。",
+                    "writeFailed": "寫入診斷紀錄失敗：{{error}}"
+                },
+                "materialSpec": {
+                    "readFailed": "讀取材質參數表失敗：{{error}}"
+                },
+                "palette": {
+                    "badValue": "{{label}}: {{var}} 的值不合法，已拒絕 {{value}}",
+                    "badVarName": "{{label}}: 變數名稱不合法，已拒絕 {{var}}",
+                    "notObject": "{{label}}: 必須是物件",
+                    "unknownVar": "{{label}}: 未知的變數名稱，已拒絕 {{var}}（拼字錯誤？請見 README 變數清單）",
+                    "valueNotString": "{{label}}: {{var}} 的值必須是字串"
+                },
+                "permissionHint": "寫入主題失敗：{{error}}。請檢查主題工坊資料目錄（{{data_dir}}）的寫入權限，並確認沒有其他程式佔用該目錄。",
+                "preset": {
+                    "copySuffix": "副本",
+                    "deleteFailed": "刪除自訂預設失敗：{{error}}",
+                    "limitReached": "自訂預設數量已達上限（最多 {{limit}} 個），請先刪除舊預設再儲存。",
+                    "nameEmpty": "name 不能為空。",
+                    "nameReserved": "「{{name}}」是內建預設的名稱，請換一個預設名稱。",
+                    "nameTaken": "已經有名為「{{name}}」的自訂預設了。",
+                    "nameTooLong": "預設名稱最多 40 個字元（目前 {{length}}）。",
+                    "notFound": "沒有名為「{{name}}」的自訂預設。",
+                    "saveFailed": "儲存自訂預設失敗：{{error}}"
+                },
+                "previewMaterials": {
+                    "failed": "編譯材質變數失敗：{{error}}"
+                },
+                "reset": {
+                    "failed": "恢復預設主題失敗：{{error}}",
+                    "themeJsonUnreadable": "暫時讀不到 theme.json（可能被占用或沒有權限），為了不遺失已儲存的材質預設，這次沒有恢復預設，請稍後再試。"
+                },
+                "schedule": {
+                    "enabledNotBool": "enabled 不是可識別的布林值：{{value}}",
+                    "fieldNotObject": "{{field}} 必須是一個物件",
+                    "notObject": "排程資料必須是一個 JSON 物件",
+                    "readFailed": "讀取排程失敗：{{error}}",
+                    "unknownZones": "{{day}}的未知時段：{{zones}}",
+                    "zoneBadId": "{{day}}時段「{{zone}}」的主題 id 不合法：{{value}}",
+                    "zoneMissingTheme": "{{day}}時段「{{zone}}」引用了不存在的主題：{{theme_id}}",
+                    "zoneNotString": "{{day}}時段「{{zone}}」的值必須是字串主題 id"
+                },
+                "shareJson": {
+                    "failed": "產生主題 JSON 失敗：{{error}}",
+                    "noShareableVars": "這套主題裡沒有可分享的調色盤變數。"
+                },
+                "status": {
+                    "readFailed": "讀取執行狀態失敗：{{error}}"
+                },
+                "themeJson": {
+                    "parseFailed": "theme.json 解析失敗：{{error}}",
+                    "readFailed": "讀取 theme.json 失敗：{{error}}"
+                }
             }
         }
     }

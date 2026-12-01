@@ -112,11 +112,19 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "nekopower/landing.json",
     "nekopower/storage.json",
     "nekopower/browser.json",
+    "nekopower/colony_layout.json",
     # What task agents keep for later commissions: rules, indexes, entries,
     # reviews, archived projects. Plain text the host alone writes, kept in
     # a directory of its own, apart from the session directories, so that it
     # can move as a whole (``nekopower.host.paths.SpacePaths``).
     "nekopower/task_agent_space",
+    # Not ``plugin_dev`` (``utils.config_manager.get_plugin_dev_directory``), where
+    # familiars write plugins: like the task agents' directories its sources
+    # may hold links (virtual environments, ``node_modules``), and the
+    # workbench records them by absolute path, so a moved copy would not be
+    # the one registered. It stays in the old root; see
+    # ``DELIBERATELY_UNMIGRATED`` in
+    # ``tests/unit/test_storage_runtime_entry_contract.py``.
     "plugins",
     # What plugins publish for other plugins to read, one directory per
     # publishing plugin (``PluginBase.shared_path``). User data like the

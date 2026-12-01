@@ -224,6 +224,65 @@ def _reset_sys_path():
 
 
 @pytest.fixture(autouse=True)
+def _reset_runtime_network_config():
+    """Restore ``config.network`` and its re-exports on ``config`` around every unit test.
+
+    ``launcher_core.runtime._reload_runtime_config_from_env`` calls
+    ``importlib.reload`` on both ``config.network`` and ``config`` in place,
+    recomputing every derived runtime global including ``AUTOSTART_CSRF_TOKEN``
+    (which falls back to ``NEKO_INSTANCE_ID`` when ``NEKO_AUTOSTART_CSRF_TOKEN``
+    is unset). A test that triggers a reload while only restoring a hand-picked
+    subset of ports and ``INSTANCE_ID`` leaves ``config.AUTOSTART_CSRF_TOKEN``
+    pointing at its fake instance id while already-imported
+    ``main_routers.system_router._shared`` still validates against the worker's
+    original token. Any later test in the same xdist worker that reads
+    ``from config import AUTOSTART_CSRF_TOKEN`` then receives 403 Forbidden
+    (issues #4310, #4313).
+
+    Snapshotting the full ``config.network`` namespace and the corresponding
+    re-exported attributes on ``config`` covers every runtime constant without a
+    checklist to keep in sync. Teardown compares by identity and skips writes
+    when nothing changed so the common path stays cheap across the unit suite.
+    """
+    network_mod = sys.modules.get("config.network")
+    config_mod = sys.modules.get("config")
+    network_snapshot = dict(vars(network_mod)) if network_mod is not None else None
+    if network_snapshot is not None and config_mod is not None:
+        config_vars = vars(config_mod)
+        config_snapshot = {
+            name: config_vars[name]
+            for name in network_snapshot
+            if not name.startswith("__") and name in config_vars
+        }
+    else:
+        config_snapshot = None
+
+    try:
+        yield
+    finally:
+        if network_mod is not None and network_snapshot is not None:
+            current_network = vars(network_mod)
+            if (
+                len(current_network) != len(network_snapshot)
+                or any(
+                    name not in current_network or current_network[name] is not value
+                    for name, value in network_snapshot.items()
+                )
+            ):
+                for name in [n for n in current_network if n not in network_snapshot]:
+                    delattr(network_mod, name)
+                for name, value in network_snapshot.items():
+                    if name not in current_network or current_network[name] is not value:
+                        setattr(network_mod, name, value)
+
+        if config_mod is not None and config_snapshot is not None:
+            current_config = vars(config_mod)
+            for name, value in config_snapshot.items():
+                if name not in current_config or current_config[name] is not value:
+                    setattr(config_mod, name, value)
+
+
+@pytest.fixture(autouse=True)
 def _reset_game_sessions(request):
     if not _needs_game_route_reset(request):
         yield

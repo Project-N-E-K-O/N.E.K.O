@@ -60,7 +60,7 @@ async function stubPluginManagerApis(page: Page) {
   await page.route('**/plugin/*/config', (route) =>
     route.fulfill({ json: { schema: {}, config: {} } })
   )
-  await page.route('**/market/installed?*', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/market/installed*', (route) => route.fulfill({ json: { items: [] } }))
   await page.routeWebSocket('**/ws/**', () => {})
 }
 
@@ -92,9 +92,6 @@ test('resolves routed components and the loading directive on the plugin list', 
     finishAccountSummary = resolve
   })
   const resolutionWarnings = collectVueResolutionWarnings(page)
-  await page.addInitScript(() => {
-    window.localStorage.setItem('neko_bridge_token', 'test-bridge-token')
-  })
   await page.route('**/market/oauth/account-summary', async (route) => {
     await accountSummaryGate
     await route.fulfill({

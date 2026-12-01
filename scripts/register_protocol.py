@@ -38,10 +38,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # Python interpreter path.
 PYTHON_EXE = sys.executable
-# Protocol-handler module.
+# Protocol-handler module and relative script path.
 HANDLER_MODULE = "plugin.server.market_protocol_handler"
-# Protocol-handler command.
-HANDLER_CMD = f'"{PYTHON_EXE}" -m {HANDLER_MODULE} "%1"'
+HANDLER_SCRIPT_REL = Path("plugin") / "server" / "market_protocol_handler.py"
 # Linux handler desktop entry and the MIME type it claims.
 LINUX_DESKTOP_FILE_NAME = "neko-protocol-handler.desktop"
 LINUX_SCHEME_MIME_TYPE = "x-scheme-handler/neko"
@@ -74,11 +73,20 @@ def _desktop_entry_value_escape(value: str) -> str:
     )
 
 
-def _windows_cmd_quote(value: str) -> str:
-    """Quote a value for a Windows cmd.exe command line."""
+def _windows_argv_quote(value: str) -> str:
+    """Quote an executable or script path for direct Windows CreateProcess argv parsing."""
 
-    escaped = str(value).replace('"', r'\"')
-    return f'"{escaped}"'
+    text = str(value)
+    if not text:
+        raise ValueError("Windows registry command argument cannot be empty")
+    if any(ch in text for ch in ('"', "\r", "\n", "\0")):
+        raise ValueError(f"Unsafe character in Windows registry command argument: {text!r}")
+    # Escape trailing backslashes so they do not escape the closing double quote
+    # under CommandLineToArgvW rules.
+    trailing_bs = len(text) - len(text.rstrip("\\"))
+    if trailing_bs:
+        text = text + ("\\" * trailing_bs)
+    return f'"{text}"'
 
 
 def _posix_shell_quote(value: str) -> str:
@@ -161,19 +169,13 @@ def _register_windows() -> bool:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{key_path}\\DefaultIcon") as key:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, icon_path)
 
-        # Create shell\open\command.
-        #
-        # ``set "PYTHONPATH=...;%PYTHONPATH%"`` quotes the assignment so spaces
-        # in the repo path are tolerated, and cmd.exe strips those outer
-        # quotes when storing the variable. The old ``set PYTHONPATH="...";%PYTHONPATH%``
-        # form persisted the literal quote characters as the first entry of
-        # PYTHONPATH, which broke ``python -m plugin.server.market_protocol_handler``
-        # on installs whose checkout sat under a path with spaces.
-        project_root_value = str(PROJECT_ROOT)
+        # Create shell\open\command using direct process invocation (no cmd.exe shell)
+        # so malicious neko:// URIs cannot inject shell metacharacters.
+        handler_script = PROJECT_ROOT / HANDLER_SCRIPT_REL
         cmd = (
-            f"cmd.exe /d /c cd /d {_windows_cmd_quote(project_root_value)} "
-            f'&& set "PYTHONPATH={project_root_value};%PYTHONPATH%" '
-            f'&& {_windows_cmd_quote(PYTHON_EXE)} -m {HANDLER_MODULE} "%1"'
+            f"{_windows_argv_quote(PYTHON_EXE)} "
+            f"{_windows_argv_quote(str(handler_script))} "
+            '"%1"'
         )
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{key_path}\\shell\\open\\command") as key:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, cmd)

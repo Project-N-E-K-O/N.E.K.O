@@ -436,6 +436,10 @@ class BrowserTools:
         """The browser is to be closed by an ``aclose`` that follows; see ``BrowserSession.no_longer_wanted``."""
         self._session.no_longer_wanted()
 
+    def mark_closed_by_user(self) -> None:
+        """Record that the user explicitly closed the browser via the console; see ``BrowserSession.mark_closed_by_user``."""
+        self._session.mark_closed_by_user()
+
     def closed_by_user(self) -> bool:
         """Whether the user closed the browser and it has no window since; see ``BrowserSession.closed_by_user``."""
         return self._session.closed_by_user
@@ -455,6 +459,10 @@ class BrowserTools:
     def has_open_window(self) -> bool:
         """Whether a visible browser window is already open or attached; see ``BrowserSession.has_open_window``."""
         return self._session.has_open_window
+
+    def status(self) -> dict[str, Any]:
+        """Return non-blocking visibility and ownership status of this browser session."""
+        return self._session.status()
 
     # -- building answers --------------------------------------------------
 

@@ -263,6 +263,7 @@ export default {
     exportFailed: "{name} 匯出失敗：{reason}",
     exportCancelled: "{name} 的匯出已取消",
     publishMarket: "發布到市場",
+    loginToMarket: "登入市場帳號",
     publishDisclosure: "發布後，此成品包的所有內文與向量可供其他使用者取得，不包含原始附件與歷史版本。請確認你有權分享這些內容。",
     publishTitle: "標題",
     publishDescription: "說明",
@@ -845,6 +846,9 @@ export default {
       openPathNoBridge: '只有桌面應用程式裡才能開啟本機檔案。',
       openPathFailed: '無法開啟該路徑：{message}',
       unsafeTargetBlocked: '目標位址不安全，已攔截'
+    },
+    hostedUi: {
+      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。'
     }
   },
   package: {

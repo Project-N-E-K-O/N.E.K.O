@@ -60,6 +60,26 @@ describe('what a NekoPower commission asks, as a card of the chat', () => {
     expect(askView({ ...handed, lines: { en: { line: '', line_cut: true } } }).line).toBe('交给另一只使魔：a long title');
   });
 
+  it('resolves title_key and question_key via frontend i18n with interpolation params', () => {
+    const dict: Record<string, (p?: Record<string, unknown>) => string> = {
+      'agent.ask.enableNekoPowerTitle': () => '打开喵能力',
+      'agent.ask.enableNekoPowerQuestion': (p) => `${String(p?.name ?? '')}想打开喵能力，同意吗？`,
+    };
+    vi.stubGlobal('t', (key: string, params?: Record<string, unknown>) => (dict[key] ? dict[key](params) : key));
+    const localizedConfirmation = {
+      kind: 'confirmation',
+      id: 'enable-1',
+      title_key: 'agent.ask.enableNekoPowerTitle',
+      question: 'Lan wants to switch NekoPower on.',
+      question_key: 'agent.ask.enableNekoPowerQuestion',
+      question_params: { name: 'Lan' },
+    };
+    expect(askView(localizedConfirmation).line).toBe('Lan想打开喵能力，同意吗？');
+    const { at } = show(ask(localizedConfirmation, { title: 'Switch NekoPower on' }));
+    expect(at('.nekopower-ask-head span').textContent).toBe('打开喵能力');
+    expect(at('.nekopower-ask-line').textContent).toBe('Lan想打开喵能力，同意吗？');
+  });
+
   it('reads the kinds of question, and when all of what it would do has to be opened first', () => {
     expect([permission, confirmation, oneQuestion, inWords].map(question => askView(question).shape))
       .toEqual(['permission', 'confirmation', 'questions', 'words']);
@@ -463,5 +483,104 @@ describe('the question above the composer of the compact chat', () => {
     expect(given).toEqual([{ taskId: 'c1', questionId: 'q9', choice: 'once', note: '' }]);
     view.rerender(<CompactNekoPowerAskPrompt messages={[other]} onAction={onAction} />);
     expect(view.container.querySelector('#compact-nekopower-ask-prompt')).toBeNull();
+  });
+
+  it('shows full plan_text by default before approval and disables options when collapsed', () => {
+    const planAsk = {
+      kind: 'questions',
+      id: 'q-plan',
+      plan_approval: true,
+      plan_path: 'plans/refactor.md',
+      plan_summary: 'Approve this plan?',
+      plan_text: '# Refactor Plan\n1. Split module\n2. Add tests',
+      questions: [{ id: '0', question: 'Approve this plan?\n\n# Refactor Plan\n1. Split module\n2. Add tests', options: ['Approve', 'Cancel'] }],
+    };
+    for (const presentation of ['card', 'bubble'] as const) {
+      const shown = show(ask(planAsk), presentation);
+      expect(shown.at('[data-ask-plan-path]').textContent).toBe('plans/refactor.md');
+      // Pending plan approval shows complete plan text immediately by default.
+      expect(shown.at('[data-ask-plan-text]').textContent).toContain('# Refactor Plan');
+      expect((shown.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(false);
+      // Collapsing hides plan text and blocks approval buttons until expanded again.
+      fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
+      expect(shown.at('[data-ask-plan-text]')).toBeNull();
+      expect((shown.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(shown.at('[data-ask-plan="toggle"]'));
+      expect(shown.at('[data-ask-plan-text]').textContent).toContain('# Refactor Plan');
+      expect((shown.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(false);
+      shown.unmount();
+    }
+    // Answered historical cards collapse plan_text by default while remaining inspectable on toggle.
+    const answered = show(ask(planAsk, { state: 'answered', answer: 'Approve' }));
+    expect(answered.at('[data-ask-plan-text]')).toBeNull();
+    fireEvent.click(answered.at('[data-ask-plan="toggle"]'));
+    expect(answered.at('[data-ask-plan-text]').textContent).toContain('Split module');
+    answered.unmount();
+
+    // Missing plan_text on plan_approval blocks approval & free-text send while keeping revise answerable.
+    const missingPlan = show(
+      ask({
+        kind: 'questions',
+        id: 'q-plan-empty',
+        plan_approval: true,
+        plan_path: 'plans/missing.md',
+        plan_summary: 'Approve missing plan?',
+        plan_text: '',
+        questions: [{
+          id: '0',
+          question: 'Approve missing plan?',
+          options: [
+            { label: 'Approve', description: 'Run plan', role: 'approve' },
+            { label: 'Revise', description: 'Ask for changes', role: 'revise' },
+          ],
+        }],
+      }),
+      'card',
+    );
+    expect((missingPlan.at('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((missingPlan.at('[data-ask-input]') as HTMLInputElement).disabled).toBe(true);
+    const reviseBtn = missingPlan.at('[data-option="Revise"]') as HTMLButtonElement;
+    expect(reviseBtn.disabled).toBe(false);
+    fireEvent.click(reviseBtn);
+    expect(missingPlan.given).toHaveLength(1);
+    expect(missingPlan.given[0]?.selected).toEqual({ '0': ['Revise'] });
+    missingPlan.unmount();
+  });
+
+  it('requires full cron_schedule payload to stay open before offering once approval in card and bubble modes', () => {
+    const cronAsk = {
+      kind: 'permission',
+      id: 'q-cron',
+      category: 'cron_schedule',
+      options: ['once', 'deny'],
+      line: 'Manage scheduled tasks: create "Daily" ...',
+      line_cut: true,
+      detail: {
+        tool: 'cron',
+        title: 'create "Daily"',
+        command: 'action: create\nname: Daily\nprompt: Hidden middle payload here',
+      },
+    };
+    for (const presentation of ['card', 'bubble'] as const) {
+      const shown = show(ask(cronAsk), presentation);
+      // Full bound cron spec is expanded by default before once can be clicked.
+      expect(shown.at('.nekopower-ask-whole').textContent).toContain('Hidden middle payload here');
+      expect(shown.at('[data-choice="once"]')).not.toBeNull();
+      // Collapsing hides the once approval button while keeping deny available.
+      fireEvent.click(shown.at('[data-ask-whole="toggle"]'));
+      expect(shown.at('.nekopower-ask-whole')).toBeNull();
+      expect(shown.at('[data-choice="once"]')).toBeNull();
+      expect(shown.at('[data-choice="deny"]')).not.toBeNull();
+      // Re-opening restores once approval.
+      fireEvent.click(shown.at('[data-ask-whole="toggle"]'));
+      expect(shown.at('.nekopower-ask-whole').textContent).toContain('Hidden middle payload here');
+      expect(shown.at('[data-choice="once"]')).not.toBeNull();
+      shown.unmount();
+    }
+    // Fail-closed: if detail.command is missing, once is never offered.
+    const missing = show(ask({ ...cronAsk, detail: { tool: 'cron', title: 'create' } }), 'card');
+    expect(missing.at('[data-choice="once"]')).toBeNull();
+    expect(missing.at('[data-choice="deny"]')).not.toBeNull();
+    missing.unmount();
   });
 });

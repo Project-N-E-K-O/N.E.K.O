@@ -22,7 +22,11 @@ from plugin._types.isolated_metadata import (
     IsolatedPluginMetadata,
     handler_key_belongs_to_plugin as _handler_key_belongs_to_plugin,
 )
-from plugin.server.application.plugins.project_sources import preflight_source, project_source_dir
+from plugin.server.application.plugins.project_sources import (
+    plugin_in_development,
+    preflight_source,
+    project_source_dir,
+)
 from plugin.core.registry import (
     _collect_plugin_python_requirements,
     _collect_plugin_python_requirement_paths,
@@ -2106,9 +2110,14 @@ class PluginLifecycleService:
         plugin_id: str,
         *,
         only_if_running: bool = False,
+        skip_in_development: bool = False,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
+
+        ``skip_in_development`` also serves the watcher: a workbench project
+        switched to in development after the watcher collected it is left as
+        it is, checked here under the lock (the switch reloads it itself).
 
         ``only_if_running`` serves the hot-reload watcher: it checked running outside the lock,
         but a user may have stopped the plugin before this recheck. Without the parameter,
@@ -2118,6 +2127,15 @@ class PluginLifecycleService:
         _emit_lifecycle_event(event_type="plugin_reload_requested", plugin_id=plugin_id)
         if not only_if_running:
             _hot_reload_failed.discard(plugin_id)
+        if skip_in_development and await asyncio.to_thread(plugin_in_development, plugin_id):
+            _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+            return {
+                "success": True,
+                "plugin_id": plugin_id,
+                "skipped": True,
+                "reason": "in_development",
+                "message": "Plugin in development",
+            }
 
         # Keep a running project instance when its edited source cannot load.
         await _preflight_project_source(plugin_id)
