@@ -3040,3 +3040,134 @@ async def test_read_choice_strips_grounded_also_new_and_preserves_permission_con
     assert "check the weather" not in prompt4
     assert "WHAT THE USER SAID:" not in prompt4
 
+
+async def test_read_choice_also_new_budget_fail_closed_and_head_tail(monkeypatch):
+    from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
+    from utils.tokenize import PERSONA_RENDER_ENCODING, _get_encoder, count_tokens, truncate_to_tokens
+
+    build = _waiting("c1", "run build", _BUILD)
+
+    # (a) Stripped permission answer still exceeds DISPATCH_USER_TEXT_MAX_TOKENS (800) and ends
+    #     with "no": must fail closed without calling _read_choice (calls=1, choice=None).
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+    over_body = "yes, " + ("z" * (DISPATCH_USER_TEXT_MAX_TOKENS + 30)) + " actually no"
+    raw_over = f"{over_body}; also check the weather"
+    llm_a = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+    llm_a.choices = [{"answers": 1, "choice": "once"}]
+    req_a = DecisionRequest(
+        dispatch_text="yes, also check the weather",
+        user_text=truncate_to_tokens(raw_over, DISPATCH_USER_TEXT_MAX_TOKENS),
+        raw_user_text=raw_over,
+        active=[build],
+        task_agent_available=True,
+    )
+    t_a, c_a, u_a = await LexicalDecisionModel(llm_a).read_under_way(req_a)
+    assert t_a is not None
+    assert (t_a.kind, t_a.choice, t_a.also_new, t_a.also_new_deferred, c_a, u_a) == (
+        "answer",
+        None,
+        "",
+        True,
+        1,
+        False,
+    )
+    assert llm_a.choice_calls == []
+
+    # (b) Raw utterance > 800 tokens only because also_new is long (~790 tokens), while stripped
+    #     answer is "no" (<= 600 tokens): strips from raw_user_text first and reaches _read_choice.
+    long_also = "check weather in " + ("b" * (DISPATCH_USER_TEXT_MAX_TOKENS - 25))
+    assert count_tokens(long_also) <= DISPATCH_USER_TEXT_MAX_TOKENS
+    raw_b = f"no; also {long_also}"
+    assert count_tokens(raw_b) > DISPATCH_USER_TEXT_MAX_TOKENS
+    llm_b = _reading({"does": "answer", "items": [1], "named": False, "also_new": long_also})
+    llm_b.choices = [{"answers": 1, "choice": "deny"}]
+    req_b = DecisionRequest(
+        dispatch_text="yes, also check weather",
+        user_text=truncate_to_tokens(raw_b, DISPATCH_USER_TEXT_MAX_TOKENS),
+        raw_user_text=raw_b,
+        active=[build],
+        task_agent_available=True,
+    )
+    t_b, c_b, u_b = await LexicalDecisionModel(llm_b).read_under_way(req_b)
+    assert t_b is not None
+    assert (t_b.kind, t_b.choice, t_b.also_new, t_b.also_new_deferred, c_b, u_b) == (
+        "answer",
+        "deny",
+        long_also,
+        False,
+        2,
+        False,
+    )
+    prompt_b = llm_b.choice_calls[-1][1]["content"]
+    assert "REQUEST: no" in prompt_b
+    assert "yes" not in prompt_b.casefold()
+    assert "WHAT THE USER SAID:" not in prompt_b
+
+    # (c) Stripped permission answer in 601..800 tokens ending with "actually no":
+    #     WHAT THE USER SAID retains the full stripped answer and REQUEST uses head-tail
+    #     truncation keeping "actually no" within DISPATCH_TEXT_MAX_TOKENS under both
+    #     heuristic and real tiktoken tokenizers.
+    def _build_mid_budget_answer() -> str:
+        tail = " actually no"
+        head = "yes, "
+        # Grow distinct words so both BPE tiktoken and heuristic land cleanly in (600, 800].
+        chunk = "alpha "
+        lo, hi = 1, 900
+        best = ""
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            cand = head + (chunk * mid) + tail
+            n = count_tokens(cand)
+            if DISPATCH_TEXT_MAX_TOKENS < n <= DISPATCH_USER_TEXT_MAX_TOKENS:
+                best = cand
+                break
+            if n <= DISPATCH_TEXT_MAX_TOKENS:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        assert best, "failed to construct 601..800 token test payload"
+        return best
+
+    # First run under heuristic mode (monkeypatch currently active), then restore real encoder.
+    for use_heuristic in (True, False):
+        if use_heuristic:
+            monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+        else:
+            monkeypatch.undo()
+            if _get_encoder(PERSONA_RENDER_ENCODING) is None:
+                continue
+        stripped_mid = _build_mid_budget_answer()
+        assert DISPATCH_TEXT_MAX_TOKENS < count_tokens(stripped_mid) <= DISPATCH_USER_TEXT_MAX_TOKENS
+        raw_c = f"{stripped_mid}; also check the weather"
+        llm_c = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather"})
+        llm_c.choices = [{"answers": 1, "choice": "deny"}]
+        req_c = DecisionRequest(
+            dispatch_text="yes, also check the weather",
+            user_text=truncate_to_tokens(raw_c, DISPATCH_USER_TEXT_MAX_TOKENS),
+            raw_user_text=raw_c,
+            active=[build],
+            task_agent_available=True,
+        )
+        t_c, c_c, u_c = await LexicalDecisionModel(llm_c).read_under_way(req_c)
+        assert t_c is not None
+        assert (t_c.kind, t_c.choice, t_c.also_new, c_c, u_c) == (
+            "answer",
+            "deny",
+            "check the weather",
+            2,
+            False,
+        )
+        prompt_c = llm_c.choice_calls[-1][1]["content"]
+        assert "check the weather" not in prompt_c
+        lines_c = prompt_c.splitlines()
+        req_val = next(line.removeprefix("REQUEST: ") for line in lines_c if line.startswith("REQUEST: "))
+        said_val = next(
+            line.removeprefix("WHAT THE USER SAID: ") for line in lines_c if line.startswith("WHAT THE USER SAID: ")
+        )
+        assert count_tokens(req_val) <= DISPATCH_TEXT_MAX_TOKENS
+        assert req_val.endswith("actually no")
+        assert " ... " in req_val
+        assert said_val == stripped_mid
+        assert said_val.endswith("actually no")
+
+

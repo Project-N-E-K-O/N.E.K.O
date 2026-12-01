@@ -4927,6 +4927,7 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV; ~draft\n- Example; also check the weather;~"),
         ("check the weather", "Use CSV; ~draft\n1. Notes; also check the weather;~"),
         ("check the weather", "Use CSV; ~draft\n\n2. Notes; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n-\n      ~draft\n  also check the weather;~"),
         ("check the weather", "Use CSV\n\n1. ~first\n2. second; also check the weather;~"),
         ("check the weather", "Use CSV\n\n- ~first item\n- second item; also check the weather;~"),
         ("check the weather", "Use CSV\n\n- ~parent item\n  - nested; also check the weather;~"),
@@ -4987,6 +4988,10 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert is_also_new_grounded("check the weather", nested_over_indented) is False
     assert _scan_raw_markdown_lines("Use CSV\n\n- Example\n  2. Notes")[-1].starts_new_block is False
     assert _scan_raw_markdown_lines("Use CSV\n\n-\n  2. ~~~\n     also check the weather")[-1].kind == "fenced"
+    assert _scan_raw_markdown_lines("Use CSV\n\n-\n      ~draft\n  also check the weather;~")[3].kind == "indented_code"
+    assert _scan_raw_markdown_lines("Use CSV\n\n- Details\n      over-indented continuation")[-1].kind == "normal"
+    assert _scan_raw_markdown_lines("# Heading\n    ~code\n~text")[1].kind == "indented_code"
+    assert not any(_scan_enclosure_and_strike("# Heading\n    ~code\n~text")[1])
 
     # Item 6 (PRRT_kwDOPD8VW8692f3x): Many consecutive unpaired ``~/work`` paths stay linear and unmasked,
     # including when followed by an inline backtick code span containing a tilde, and an earlier quoted
@@ -5631,6 +5636,10 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "通知が届き次第書面を送って",
             "はい、ついでに通知が届き次第書面を送って",
         ),
+        (
+            "返事が届き次第のぞいてみて",
+            "はい、ついでに返事が届き次第のぞいてみて",
+        ),
         # Subordinate / participial retention and exclusion qualifiers across all 8 languages.
         (
             "clear all reminders while preserving work reminders",
@@ -5820,7 +5829,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("inspect foo/but/keep", "Use CSV; also inspect foo/but/keep"),
         ("式次第を確認して", "はい、ついでに式次第を確認して"),
         ("議事次第を送って", "はい、ついでに議事次第を送って"),
+        ("議事次第の確認", "はい、ついでに議事次第の確認"),
         ("次第書を作って", "はい、ついでに次第書を作って"),
+        ("会議次第書を作って", "はい、ついでに会議次第書を作って"),
         ("次第書の確認をして", "はい、ついでに次第書の確認をして"),
         ("何でも確認して", "はい、ついでに何でも確認して"),
         ("check if the build fails", "Use CSV; also check if the build fails"),
@@ -7073,23 +7084,25 @@ async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_fin
     assert receipt2.also_new_not_dispatched is False
     assert len(await host2.ledger.select(lanlan_name="Lan")) == 2
 
-    # Subcase C: Secondary triage times out/fails (unread=True) -> primary answer still
-    # delivers, no new commission is filed, and also_new_not_dispatched=True is reported.
-    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
-    decisions3.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    # Subcase C: Secondary triage fails/times out on a distinct new task ("check Beijing weather")
+    # so real read_under_way produces unread=True -> primary answer delivers, no new commission
+    # is filed, and also_new_not_dispatched=True is reported.
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Beijing"})])
+    decisions3.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Beijing weather"},
+        RuntimeError("under-way timeout"),
+    ]
     decisions3.choices = [{"answers": 1, "choice": "once"}]
     host3 = _host(hosts, tmp_path / "triage_unread_refuses_new", server, decisions3)
     host3.brain._decision = LexicalDecisionModel(decisions3)
     wait_id3, _weather_id3 = await _seed(host3)
     orig_triage3 = host3.brain._decision.triage
-    triage_calls3 = 0
+    seen_triages3: list[Triage] = []
 
     async def spy_triage3(req: DecisionRequest) -> Triage:
-        nonlocal triage_calls3
-        triage_calls3 += 1
-        if triage_calls3 == 2:
-            return Triage(kind="new", unread=True, model_calls=1)
-        return await orig_triage3(req)
+        res = await orig_triage3(req)
+        seen_triages3.append(res)
+        return res
 
     answered3: list[Any] = []
 
@@ -7101,17 +7114,109 @@ async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_fin
     monkeypatch.setattr(host3.brain, "answer", fake_answer3)
 
     receipt3 = await host3.brain.dispatch(
-        "yes, and also check Shanghai weather",
+        "yes, and also check Beijing weather",
         lanlan_name="Lan",
-        user_text="yes, and also check Shanghai weather",
+        user_text="yes, and also check Beijing weather",
         lang="en",
     )
     await host3.brain.settle()
-    assert triage_calls3 == 2
+    assert len(seen_triages3) == 2
+    assert seen_triages3[1].kind == "new" and seen_triages3[1].unread is True
     assert len(answered3) == 1 and answered3[0][0] == wait_id3
     assert receipt3.kind == "answered"
     assert receipt3.also_receipt is None
     assert receipt3.also_new_not_dispatched is True
     assert len(await host3.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase D1: Secondary triage returns unread=True AND finds a still-running duplicate
+    # ("check Shanghai weather") -> preserves the live duplicate receipt with unread=True.
+    decisions4 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions4.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        RuntimeError("under-way timeout"),
+    ]
+    decisions4.choices = [{"answers": 1, "choice": "once"}]
+    host4 = _host(hosts, tmp_path / "triage_unread_live_dup", server, decisions4)
+    host4.brain._decision = LexicalDecisionModel(decisions4)
+    wait_id4, weather_id4 = await _seed(host4)
+    orig_triage4 = host4.brain._decision.triage
+    seen_triages4: list[Triage] = []
+
+    async def spy_triage4(req: DecisionRequest) -> Triage:
+        res = await orig_triage4(req)
+        seen_triages4.append(res)
+        return res
+
+    answered4: list[Any] = []
+
+    async def fake_answer4(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered4.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host4.brain._decision, "triage", spy_triage4)
+    monkeypatch.setattr(host4.brain, "answer", fake_answer4)
+
+    receipt4 = await host4.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host4.brain.settle()
+    assert len(seen_triages4) == 2
+    assert seen_triages4[1].kind == "duplicate" and seen_triages4[1].unread is True
+    assert len(answered4) == 1 and answered4[0][0] == wait_id4
+    assert receipt4.kind == "answered"
+    assert receipt4.also_receipt is not None and receipt4.also_receipt.kind == "duplicate"
+    assert receipt4.also_receipt.unread is True
+    assert [c.id for c in receipt4.also_receipt.commissions] == [weather_id4]
+    assert receipt4.also_new_not_dispatched is False
+    assert len(await host4.ledger.select(lanlan_name="Lan")) == 2
+
+    # Subcase D2: Secondary triage returns unread=True with duplicate targeting a commission
+    # that finishes before the live ledger re-check -> never probes or files a new commission.
+    decisions5 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions5.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"},
+        RuntimeError("under-way timeout"),
+    ]
+    decisions5.choices = [{"answers": 1, "choice": "once"}]
+    host5 = _host(hosts, tmp_path / "triage_unread_ended_dup", server, decisions5)
+    host5.brain._decision = LexicalDecisionModel(decisions5)
+    wait_id5, weather_id5 = await _seed(host5)
+    orig_triage5 = host5.brain._decision.triage
+    seen_triages5: list[Triage] = []
+
+    async def spy_triage5(req: DecisionRequest) -> Triage:
+        res = await orig_triage5(req)
+        seen_triages5.append(res)
+        if len(seen_triages5) == 2:
+            await host5.ledger.transition(weather_id5, "done")
+        return res
+
+    answered5: list[Any] = []
+
+    async def fake_answer5(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered5.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host5.brain._decision, "triage", spy_triage5)
+    monkeypatch.setattr(host5.brain, "answer", fake_answer5)
+
+    receipt5 = await host5.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host5.brain.settle()
+    assert len(seen_triages5) == 2
+    assert seen_triages5[1].kind == "duplicate" and seen_triages5[1].unread is True
+    assert len(answered5) == 1 and answered5[0][0] == wait_id5
+    assert receipt5.kind == "answered"
+    assert receipt5.also_receipt is None
+    assert receipt5.also_new_not_dispatched is True
+    assert len(await host5.ledger.select(lanlan_name="Lan")) == 2
+
 
 

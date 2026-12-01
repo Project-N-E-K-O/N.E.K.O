@@ -1678,7 +1678,6 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
     in_paragraph = False
     bq_in_paragraph = False
     bq_in_fence: tuple[str, int] | None = None
-    prev_kind = "start"
 
     line_start = 0
     length = len(raw)
@@ -1715,7 +1714,6 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                         indent_cols=b_info.indent_cols,
                     )
                     back -= 1
-                prev_kind = lines[-1].kind if lines else "start"
             else:
                 kind = "fenced"
                 in_paragraph = False
@@ -1739,7 +1737,6 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                         fence_mark_end=fence_mark_end,
                     )
                 )
-                prev_kind = kind
                 if nl_idx < 0:
                     break
                 line_start = nl_idx + 1
@@ -1839,7 +1836,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                     bq_in_paragraph = False
                     bq_in_fence = None
                     code_base = list_indents[-1] if list_indents else 0
-                    if indent_cols >= code_base + 4 and prev_kind in ("start", "blank", "indented_code", "fenced"):
+                    if indent_cols >= code_base + 4 and not in_paragraph:
                         kind = "indented_code"
                         in_paragraph = False
                     else:
@@ -1864,7 +1861,6 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 starts_new_block=starts_new_block,
             )
         )
-        prev_kind = kind
         if nl_idx < 0:
             break
         line_start = nl_idx + 1
@@ -4301,9 +4297,10 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
             break
         after = idx + shidai_len
         doc_after = after + doc_suffix_len
+        has_conditional_stem = unquoted.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_CONDITIONAL_STEMS, 0, idx)
         is_standalone_doc = (
-            unquoted.startswith(doc_suffix, after)
-            and not unquoted.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_CONDITIONAL_STEMS, 0, idx)
+            not has_conditional_stem
+            and unquoted.startswith(doc_suffix, after)
             and (
                 doc_after >= u_len
                 or unquoted[doc_after].isspace()
@@ -4311,7 +4308,10 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
                 or unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_BOUNDARIES, doc_after)
             )
         )
-        is_noun_follower = unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS, after) or is_standalone_doc
+        is_noun_follower = (
+            not has_conditional_stem
+            and unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS, after)
+        ) or is_standalone_doc
         if (
             idx > 0
             and _is_cjk_text(unquoted[idx - 1])

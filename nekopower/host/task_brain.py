@@ -1224,8 +1224,6 @@ class TaskBrain:
                 children=[child for child in under_way if child.parent_id in live_active_ids],
             )
             also_triage = await self._decision.triage(also_triage_request)
-            if also_triage.unread:
-                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
             live_by_id = {item.id: item for item in live_active}
             if also_triage.kind == "stop":
                 stop_targets = [live_by_id[tid] for tid in also_triage.targets if tid in live_by_id]
@@ -1254,6 +1252,8 @@ class TaskBrain:
                         model_calls=also_triage.model_calls,
                         unread=also_triage.unread,
                     )
+                if also_triage.unread:
+                    return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
                 # Every duplicate target finished while triage waited; refresh the
                 # live active snapshot and continue filing as a fresh request.
                 under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
@@ -1276,6 +1276,8 @@ class TaskBrain:
                         reason=await self._no_capability_reason(),
                         model_calls=probed.model_calls,
                     )
+            elif also_triage.unread:
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
             elif also_triage.kind == "none":
                 return Receipt(
                     kind="no_capability",

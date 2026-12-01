@@ -1544,34 +1544,81 @@ class LexicalDecisionModel:
                             DISPATCH_USER_TEXT_MAX_TOKENS,
                         )
                         from nekopower.host.task_agents.types import strip_also_new_clause_with_match
-                        from utils.tokenize import truncate_to_tokens
+                        from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
                         choice_updates: dict[str, str] = {}
-                        if request.user_text.strip():
-                            stripped_u, matched_u = strip_also_new_clause_with_match(request.user_text, also_new)
-                            if matched_u and stripped_u.strip():
-                                choice_updates["user_text"] = stripped_u
-                        if request.raw_user_text.strip():
-                            stripped_r, matched_r = strip_also_new_clause_with_match(request.raw_user_text, also_new)
-                            if matched_r and stripped_r.strip():
-                                choice_updates["raw_user_text"] = stripped_r
-                                if "user_text" not in choice_updates:
-                                    choice_updates["user_text"] = truncate_to_tokens(
-                                        stripped_r, DISPATCH_USER_TEXT_MAX_TOKENS
-                                    )
-                        if "user_text" in choice_updates:
-                            # Always align REQUEST to the stripped original user utterance when
-                            # available so a hallucinated/flipped dispatch_text paraphrase (e.g.
-                            # "yes" for user "no") cannot contradict WHAT THE USER SAID.
-                            aligned_task = truncate_to_tokens(
-                                choice_updates["user_text"], DISPATCH_TEXT_MAX_TOKENS
+                        primary_user_source = (
+                            request.raw_user_text
+                            if request.raw_user_text.strip()
+                            else request.user_text
+                        )
+                        if primary_user_source.strip():
+                            stripped_user, matched_user = strip_also_new_clause_with_match(
+                                primary_user_source, also_new
                             )
-                            if aligned_task.strip():
-                                choice_updates["dispatch_text"] = aligned_task
+                            if matched_user and stripped_user.strip():
+                                if count_tokens(stripped_user) > DISPATCH_USER_TEXT_MAX_TOKENS:
+                                    return answered(
+                                        target,
+                                        None,
+                                        calls=1,
+                                        also_new="",
+                                        also_new_deferred=True,
+                                    )
+                                choice_updates["user_text"] = stripped_user
+                                if request.raw_user_text.strip():
+                                    choice_updates["raw_user_text"] = stripped_user
+                                aligned_task = stripped_user
+                                if count_tokens(aligned_task) > DISPATCH_TEXT_MAX_TOKENS:
+                                    half = DISPATCH_TEXT_MAX_TOKENS // 2
+                                    aligned_task = truncate_head_tail_tokens(
+                                        stripped_user,
+                                        half,
+                                        DISPATCH_TEXT_MAX_TOKENS - half,
+                                        separator=" ... ",
+                                    )
+                                    if count_tokens(aligned_task) > DISPATCH_TEXT_MAX_TOKENS:
+                                        over = count_tokens(aligned_task) - DISPATCH_TEXT_MAX_TOKENS
+                                        aligned_task = truncate_head_tail_tokens(
+                                            stripped_user,
+                                            max(0, half - over),
+                                            DISPATCH_TEXT_MAX_TOKENS - half,
+                                            separator=" ... ",
+                                        )
+                                        if count_tokens(aligned_task) > DISPATCH_TEXT_MAX_TOKENS:
+                                            aligned_task = truncate_to_tokens(aligned_task, DISPATCH_TEXT_MAX_TOKENS)
+                                if aligned_task.strip():
+                                    choice_updates["dispatch_text"] = aligned_task
+                            elif count_tokens(primary_user_source) > DISPATCH_USER_TEXT_MAX_TOKENS:
+                                return answered(
+                                    target,
+                                    None,
+                                    calls=1,
+                                    also_new="",
+                                    also_new_deferred=True,
+                                )
                         elif request.dispatch_text.strip():
-                            stripped_d, matched_d = strip_also_new_clause_with_match(request.dispatch_text, also_new)
+                            stripped_d, matched_d = strip_also_new_clause_with_match(
+                                request.dispatch_text, also_new
+                            )
                             if matched_d and stripped_d.strip():
+                                if count_tokens(stripped_d) > DISPATCH_TEXT_MAX_TOKENS:
+                                    return answered(
+                                        target,
+                                        None,
+                                        calls=1,
+                                        also_new="",
+                                        also_new_deferred=True,
+                                    )
                                 choice_updates["dispatch_text"] = stripped_d
+                            elif count_tokens(request.dispatch_text) > DISPATCH_TEXT_MAX_TOKENS:
+                                return answered(
+                                    target,
+                                    None,
+                                    calls=1,
+                                    also_new="",
+                                    also_new_deferred=True,
+                                )
                         if choice_updates:
                             choice_request = replace(request, **choice_updates)
                     choice = await self._read_choice(choice_request, target)
