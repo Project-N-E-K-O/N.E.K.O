@@ -16,6 +16,7 @@ import pytest
 
 from plugin import settings
 from plugin.core.call_registry import CallLink, CallRegistry, Origin
+from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
 from plugin.server.application.plugins import (
     call_audit,
     capability_gate,
@@ -361,7 +362,7 @@ async def test_every_audit_record_tracks_enforcing_per_capability(env, monkeypat
     record_b = capability_gate.begin_call("b", "r2", "plugin_entry", "y", CallLink(Origin("run")))
     with pytest.raises(ServerDomainError) as denied_err:
         await checked_memory(SimpleNamespace(from_plugin="b", parent_request_id="r2"), {"type": "MEMORY_SEARCH"})
-    assert denied_err.value.code == plugin_permissions.PLUGIN_PERMISSION_DENIED if hasattr(plugin_permissions, "PLUGIN_PERMISSION_DENIED") else "PLUGIN_PERMISSION_DENIED"
+    assert denied_err.value.code == PLUGIN_PERMISSION_DENIED
 
     # Calling raw check() without actual enforcement must not mark record.refused.
     record_d = capability_gate.begin_call("d", "r4", "plugin_entry", "w", CallLink(Origin("run")))

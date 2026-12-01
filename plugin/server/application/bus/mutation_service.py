@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from plugin.core.state import GlobalState, state
+from plugin.core.state import BusRecordOwnershipError, GlobalState, state
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
@@ -23,7 +23,7 @@ class BusMutationService:
             if from_plugin is not None:
                 return bool(state.delete_message(message_id, from_plugin=from_plugin))
             return bool(state.delete_message(message_id))
-        except PermissionError as exc:
+        except BusRecordOwnershipError as exc:
             raise ServerDomainError(
                 code="PERMISSION_DENIED",
                 message="Permission denied: cannot delete message belonging to another plugin",
@@ -58,7 +58,7 @@ class BusMutationService:
             if from_plugin is not None:
                 return bool(state.delete_event(event_id, from_plugin=from_plugin))
             return bool(state.delete_event(event_id))
-        except PermissionError as exc:
+        except BusRecordOwnershipError as exc:
             raise ServerDomainError(
                 code="PERMISSION_DENIED",
                 message="Permission denied: cannot delete event belonging to another plugin",
@@ -93,7 +93,7 @@ class BusMutationService:
             if from_plugin is not None:
                 return bool(state.delete_lifecycle(lifecycle_id, from_plugin=from_plugin))
             return bool(state.delete_lifecycle(lifecycle_id))
-        except PermissionError as exc:
+        except BusRecordOwnershipError as exc:
             raise ServerDomainError(
                 code="PERMISSION_DENIED",
                 message="Permission denied: cannot delete lifecycle record belonging to another plugin",

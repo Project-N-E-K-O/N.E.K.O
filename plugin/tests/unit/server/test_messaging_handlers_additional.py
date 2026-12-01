@@ -559,3 +559,35 @@ def test_state_bus_delete_checks_ownership_atomically_without_poisoning_tombston
     assert "missing-e" not in isolated_state._deleted_event_ids
     assert svc.delete_lifecycle("missing-l", from_plugin="caller") is False
     assert "missing-l" not in isolated_state._deleted_lifecycle_ids
+
+
+@pytest.mark.plugin_unit
+def test_bus_mutation_service_maps_os_permission_error_to_delete_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain OS PermissionError must map to 500 *_DELETE_FAILED, not PERMISSION_DENIED."""
+    from types import SimpleNamespace
+
+    from plugin.server.application.bus import mutation_service as mutation_module
+
+    def _raise_os_perm(*_args: object, **_kwargs: object) -> bool:
+        raise PermissionError("disk permission denied")
+
+    stub_state = SimpleNamespace(
+        delete_message=_raise_os_perm,
+        delete_event=_raise_os_perm,
+        delete_lifecycle=_raise_os_perm,
+    )
+    monkeypatch.setattr(mutation_module, "state", stub_state)
+    svc = mutation_module.BusMutationService()
+
+    for method_name, expected_code in (
+        ("delete_message", "MESSAGE_DELETE_FAILED"),
+        ("delete_event", "EVENT_DELETE_FAILED"),
+        ("delete_lifecycle", "LIFECYCLE_DELETE_FAILED"),
+    ):
+        with pytest.raises(ServerDomainError) as err:
+            getattr(svc, method_name)("rec-1", from_plugin="caller")
+        assert err.value.code == expected_code
+        assert err.value.status_code == 500
+

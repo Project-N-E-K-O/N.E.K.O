@@ -57,6 +57,10 @@ DEFAULT_LOCK_TIMEOUT = 10.0
 logger = get_logger("core.state")
 
 
+class BusRecordOwnershipError(PermissionError):
+    """Raised when a plugin attempts to mutate a bus record owned by another plugin."""
+
+
 class RWLock:
     """
     Reader/writer lock implementation.
@@ -1784,7 +1788,7 @@ class GlobalState:
             matched_any = True
             owner = cls._extract_record_owner(rec)
             if not isinstance(owner, str) or owner != from_plugin:
-                raise PermissionError(
+                raise BusRecordOwnershipError(
                     f"Permission denied: cannot delete {kind} belonging to another plugin"
                 )
         return matched_any
