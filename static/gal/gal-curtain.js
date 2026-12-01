@@ -124,26 +124,45 @@
     var b = (bgA && bgA.classList.contains('show')) ? bgA : bgB;
     return b && b.classList.contains('show') ? b.style.backgroundImage : '';
   }
+  // 幕布窗口把「现在铺的是哪张图」告诉对话框窗口：每次换图立刻发（不等下一次挖洞），两边同时开始淡入
+  function sendPaint() {
+    if (!HOST || !holeChan) return;
+    try { holeChan.postMessage({ paint: S.active ? curPicture() : '', at: { x: global.screenX, y: global.screenY, w: global.innerWidth, h: global.innerHeight } }); } catch (e) { }
+  }
   if (holeChan) holeChan.onmessage = function (ev) {
     var d = ev.data || {};
-    if (HOST && 'rect' in d) {
-      hole = d.rect || null; applyHole();
-      try { holeChan.postMessage({ paint: S.active ? curPicture() : '', at: { x: global.screenX, y: global.screenY, w: global.innerWidth, h: global.innerHeight } }); } catch (e) { }
-    } else if (!HOST && 'paint' in d) paintUnder(d);
+    if (HOST && 'rect' in d) { hole = d.rect || null; applyHole(); sendPaint(); }
+    else if (!HOST && 'paint' in d) paintUnder(d);
   };
   // 对话框窗口：洞里透出来的是桌面——在对话框底下垫同一块画面，看起来就是幕布接着铺过来
   // 一整块和桌宠窗口一样大、一样位置的底图（同样 cover 裁切），只露出对话框那几块——和幕布严丝合缝
-  var under = null;
+  // 两层交替淡入（和幕布一样 1.2 秒），新图先解码好再换——不会先露出桌面再出图
+  var under = null, underPic = '', underLayers = null;
   function paintUnder(d) {
-    if (!S.active || !d.paint || !d.at) { if (under) { under.remove(); under = null; } return; }
+    if (!S.active || !d.at) { if (under) { under.remove(); under = null; underPic = ''; underLayers = null; } return; }
     if (!under) {
       under = document.createElement('div');
       under.id = 'neko-gal-curtain-under';
+      underLayers = [document.createElement('div'), document.createElement('div')];
+      underLayers.forEach(function (l) {
+        l.style.cssText = 'position:absolute;inset:0;background:center/cover no-repeat;opacity:0;transition:opacity 1.2s ease;';
+        under.appendChild(l);
+      });
       document.body.insertBefore(under, document.body.firstChild);
     }
     var x = d.at.x - global.screenX, y = d.at.y - global.screenY, W = d.at.w, H = d.at.h;
-    under.style.cssText = 'position:fixed;pointer-events:none;z-index:-1;left:' + x + 'px;top:' + y + 'px;width:' + W + 'px;height:' + H + 'px;' +
-      'background:' + d.paint + ' center/cover no-repeat #0b0d14;';
+    // 底色和幕布一样：图还没来时是深色，不是桌面
+    under.style.cssText = 'position:fixed;pointer-events:none;z-index:-1;overflow:hidden;background:#0b0d14;left:' + x + 'px;top:' + y + 'px;width:' + W + 'px;height:' + H + 'px;';
+    if (d.paint && d.paint !== underPic) {
+      var pic = d.paint, m = /url\(["']?([^"')]+)["']?\)/.exec(pic);
+      underPic = pic;
+      (m ? preload(m[1]) : Promise.resolve(true)).then(function () {
+        if (!underLayers || underPic !== pic) return;
+        var cur = underLayers[0].style.opacity === '1' ? underLayers[0] : underLayers[1], next = cur === underLayers[0] ? underLayers[1] : underLayers[0];
+        next.style.backgroundImage = pic;
+        next.style.opacity = '1'; cur.style.opacity = '0';
+      });
+    }
     var rects = chatScreenRect() || [];
     // 多个矩形：用 path 拼（polygon 只能一条连续折线）
     var p = 'path(evenodd, "';
@@ -166,27 +185,34 @@
       var cur = bgA.classList.contains('show') ? bgA : bgB, next = cur === bgA ? bgB : bgA;
       next.style.backgroundImage = 'url("' + url + '")';
       next.classList.add('show'); cur.classList.remove('show');
+      sendPaint();
     });
   }
   function setBgm(url) {
-    if (!url || url === S.bgm) return;
+    if (!S.active || !url || url === S.bgm) return;
     S.bgm = url;
     // 全页只有一个配乐播放器（脚本重载时旧的那个也接着用，不会两首一起响）
     if (!audio) audio = global.__nekoGalCurtainAudio || null;
     if (!audio) { audio = new Audio(); audio.loop = true; audio.volume = 0; global.__nekoGalCurtainAudio = audio; }
     var target = 0.32;
     fade(audio, 0, 600, function () {
+      if (!S.active || S.bgm !== url) return;   // 淡出期间演出结束了 / 又换了曲：不再放这一首
       audio.src = url;
-      audio.play().then(function () { fade(audio, target, 1500); }).catch(function () { /* 自动播放被拦：下一次用户点击后再放 */ });
+      audio.play().then(function () { if (S.active && S.bgm === url) fade(audio, target, 1500); else audio.pause(); })
+        .catch(function () { /* 自动播放被拦：下一次用户点击后再放 */ });
     });
   }
+  // 同一时间只有一个淡入淡出在改音量：新的一次开始，旧的那次立刻作废（以前收场的淡出会被换曲的淡入盖掉，曲子停不下来）
+  var fadeToken = 0;
   function fade(a, to, ms, done) {
-    var from = a.volume, t0 = performance.now();
-    (function step(t) {
-      var k = Math.min(1, (t - t0) / ms);
+    var my = ++fadeToken, from = a.volume, t0 = Date.now();
+    (function step() {
+      if (my !== fadeToken) return;
+      var k = Math.min(1, (Date.now() - t0) / ms);
       a.volume = Math.max(0, Math.min(1, from + (to - from) * k));
-      if (k < 1) requestAnimationFrame(step); else if (done) done();
-    })(t0);
+      // 用定时器不用 requestAnimationFrame：窗口被挡住时 rAF 会停，淡出就卡在半路
+      if (k < 1) setTimeout(step, 30); else if (done) done();
+    })();
   }
   function showCg(kind, url) {
     if (kind === 'cutin' || kind === 'item') {
@@ -197,13 +223,16 @@
       cgEl.className = 'ngc-cg show' + (kind === 'memory' ? ' memory' : '');
       document.body.classList.add('neko-gal-cg-full');
       stageEv('cg', { full: true });
+      sendPaint();
     }
   }
   function hideCg() {
     cgEl.classList.remove('show'); cutEl.classList.remove('show');
     if (document.body.classList.contains('neko-gal-cg-full')) stageEv('cg', { full: false });
+    var wasFull = cgEl.classList.contains('show') || document.body.classList.contains('neko-gal-cg-full');
     document.body.classList.remove('neko-gal-cg-full');
     S.cg = null; S.cgLeft = 0;
+    if (wasFull) sendPaint();
   }
 
   // ---------------------------------------------------------------- 素材来源（设置里选的）
@@ -317,7 +346,7 @@
       if (!m && canGenMusic()) want.push('bgm');
       if (!want.length) return;
       requestMedia(desc, want).then(function (r) {
-        if (!r || S.sceneKey !== desc) return;
+        if (!r || !S.active || S.sceneKey !== desc) return;   // 演完了才画好：不再换图 / 放曲
         if (r.bg && r.bg.url) setBg(r.bg.url);
         if (r.bgm && r.bgm.url) setBgm(r.bgm.url);
         lib.at = 0;
@@ -326,19 +355,31 @@
   }
 
   // ---------------------------------------------------------------- 插图：立绘做不到的动作 / 情绪高点
-  var CG_ACT = /牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去)|蹲(下|在)|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|戴上|围上/;
-  var CG_ITEM = /(手机|屏幕|信|照片|礼物|戒指|钥匙|车票|便当|花束|发卡|围巾)/;
-  var CG_PEAK = /喜欢你|告白|对不起|哭了|眼泪|泪水|笑着哭/;
+  // 立绘做不到的全身动作（含古风 / 奇幻里常见的骑马、拔剑、推门出发……）
+  var CG_ACT = /牵(住|起)?.{0,3}手|拥抱|抱住|抱紧|搂|靠在.{0,4}肩|依偎|背起|摔倒|扶住|跑(过来|过去)|蹲(下|在)|踮(起)?脚|递(给|过来|到)|接过|撑(着)?伞|写(字|信|下)|捧着|戴上|围上|/.source +
+    /翻身上马|上马|策马|勒马|骑(着|上)|拔(出)?(剑|刀)|挥(剑|刀)|出鞘|推开.{0,6}门|跨出门|并肩|一前一后|踏(出|进|入)|跃|攀|拉(住|起)你/.source;
+  CG_ACT = new RegExp(CG_ACT);
+  // 特写：叙述里出现的物件（递过来的东西、匣子里的剑、桌上的信……）
+  var CG_ITEM = /(手机|屏幕|信|照片|礼物|戒指|钥匙|车票|便当|花束|发卡|围巾|木匣|匣|剑|刀|玉佩|信物|文书|地图|令牌|灯笼|酒|茶|书|铃|簪|伞|画)/;
+  var CG_PEAK = /喜欢你|告白|对不起|哭了|眼泪|泪水|笑着哭|别走|等我|一定回来|约定|发誓/;
+  // 很久没有插图时（一整幕都是普通台词），下一段场景叙述就画一张，不让整场只有背景
+  var CG_QUIET_LINES = 8;
   function maybeCg(line) {
     if (S.cg) {
+      // 还在画（一张约 20 秒）：不算停留时间，等画好再从头数；等太久（剧情已走远）就放弃这张
+      if (S.cg.pending) { S.cg.waited = (S.cg.waited || 0) + 1; if (S.cg.waited > 6) hideCg(); return; }
       S.cgLeft -= 1;
       if (S.cgLeft <= 0) hideCg();
       return;
     }
-    if (S.cgCount >= 6 || !canGenImage()) return;
+    S.quiet = (S.quiet || 0) + 1;
+    if (S.cgCount >= 8 || !canGenImage()) return;
     var text = line.text || '';
     var act = CG_ACT.test(text), peak = CG_PEAK.test(text), item = !act && line.type === 'narration' && CG_ITEM.test(text);
-    if (!act && !peak && !item) return;
+    var quiet = !act && !peak && !item && line.type === 'narration' && S.quiet >= CG_QUIET_LINES && text.length >= 12;
+    if (!act && !peak && !item && !quiet) return;
+    if (quiet) act = true;
+    S.quiet = 0;
     var key = text.replace(/\s+/g, '').slice(0, 30);
     if (S.cgShown[key]) return;
     S.cgShown[key] = 1;
@@ -391,7 +432,7 @@
   function start() {
     if (S.active || !enabled()) return;
     ensure();
-    S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = '';
+    S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = ''; S.quiet = CG_QUIET_LINES - 2;
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
     stageEv('begin');
@@ -404,7 +445,8 @@
     hideCg();
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
-    if (audio) fade(audio, 0, 900, function () { try { audio.pause(); } catch (e) { } });
+    if (audio) fade(audio, 0, 900, function () { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { } });
+    S.bgm = ''; S.sceneKey = '';
     stageEv('end');
     log('stop', reason || '');
   }
@@ -433,7 +475,7 @@
         if (S.active) {
           chatToFront();
           sendHole();
-          if (!S.raiseTimer) S.raiseTimer = setInterval(function () { if (S.active) sendHole(); }, 700);
+          if (!S.raiseTimer) S.raiseTimer = setInterval(function () { if (S.active) sendHole(); }, 300);
         }
       } else if (d.kind === 'end') {
         S.active = false;
