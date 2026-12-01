@@ -756,6 +756,22 @@ class CallbacksMixin:
                     # Not one that is put to the user (refused, or not a change the caller can
                     # propose): the call itself is answered with why.
                     pass
+            elif (
+                commission is not None
+                and commission.session_id
+                and str(wanted.get("tool") or "").strip() == "cron"
+            ):
+                cron_args = wanted.get("arguments")
+                if isinstance(cron_args, dict) and str(cron_args.get("action") or "").strip().lower() in (
+                    "create",
+                    "update",
+                    "delete",
+                ):
+                    try:
+                        await self._cb_session_cron(commission.session_id, cron_args, ahead=True)
+                    except RuntimeError:
+                        # Not one that is put to the user (refused, or invalid cron request): the call itself is answered with why.
+                        pass
         if payload.get("tool") == "web_search":
             commission = await self._ledger.get(session_id)
             if commission is not None and session_id in self._sessions:
@@ -833,31 +849,49 @@ class CallbacksMixin:
 
     async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
+        from config.prompts._locale import normalize_prompt_locale
+        from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
+        from config.prompts.prompts_sys import _loc
+
         commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        lang = normalize_prompt_locale(commission.lang if commission is not None and commission.lang else "en")
+        texts = _loc(PLAN_APPROVAL_TEXTS, lang)
+
         plan_path = str(payload.get("plan_path") or "")
         plan_text = str(payload.get("plan_text") or "")
+        plan_body = plan_text.strip()
         summary = str(payload.get("summary") or "").strip()
-        preview_head = plan_text[:1800] + ("\n..." if len(plan_text) > 1800 else "")
-        prompt_text = (
-            f"{summary}\n\n{preview_head}" if summary else preview_head or f"Review plan at {plan_path}"
-        )
+        # Security: never let an agent-supplied summary hide the digest-bound plan text
+        # from approval prompts (especially on text-only or non-plan-aware surfaces).
+        if summary and plan_body:
+            prompt_text = f"{summary}\n\n{plan_body}"
+        elif plan_body:
+            prompt_text = plan_body
+        elif summary:
+            prompt_text = summary
+        else:
+            prompt_text = texts["fallback_question"].format(path=plan_path)
         questions = [
             {
                 "id": "plan_decision",
-                "header": "Plan Approval",
+                "header": texts["header"],
                 "question": prompt_text,
                 "options": [
                     {
-                        "label": "Approve and keep context (Recommended)",
-                        "description": "Lift the write lock and implement this plan keeping current exploration context.",
+                        "label": texts["approve_keep_label"],
+                        "description": texts["approve_keep_desc"],
+                        "role": "approve",
                     },
                     {
-                        "label": "Approve and clear exploration context",
-                        "description": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+                        "label": texts["approve_clear_label"],
+                        "description": texts["approve_clear_desc"],
+                        "role": "approve",
                     },
                     {
-                        "label": "Request revisions",
-                        "description": "Keep plan mode active so the task agent revises the plan before editing.",
+                        "label": texts["revise_label"],
+                        "description": texts["revise_desc"],
+                        "role": "revise",
                     },
                 ],
             }
@@ -866,9 +900,11 @@ class CallbacksMixin:
             commission_id,
             {
                 "kind": "questions",
+                "plan_approval": True,
                 "questions": questions,
                 "plan_path": plan_path,
                 "plan_text": plan_text,
+                "plan_summary": summary,
             },
         )
         text = str(answer.get("text") or "").strip()
@@ -881,8 +917,12 @@ class CallbacksMixin:
             if str(label).strip()
         }
         # Fail-closed: only lift the plan write lock on an explicit structured
-        # approval option or an exact, unambiguous affirmative reply. Negated or
-        # conditional free-text replies (e.g. "don't approve") stay in revise.
+        # approval option (in any supported UI language) or an exact,
+        # unambiguous affirmative reply. Negated or conditional free-text
+        # replies (e.g. "don't approve") stay in revise.
+        localized_keep = {entry["approve_keep_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
+        localized_clear = {entry["approve_clear_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
+        localized_revise = {entry["revise_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
         exact_approve_keep = frozenset(
             {
                 "approve",
@@ -895,6 +935,8 @@ class CallbacksMixin:
                 "同意",
                 "批准",
                 "通过",
+                "通過",
+                *localized_keep,
             }
         )
         exact_approve_clear = frozenset(
@@ -904,6 +946,9 @@ class CallbacksMixin:
                 "approve clear",
                 "同意并清空上下文",
                 "批准并清空上下文",
+                "同意並清空上下文",
+                "批准並清空上下文",
+                *localized_clear,
             }
         )
         choice_decision: str | None = None
@@ -916,15 +961,14 @@ class CallbacksMixin:
 
         selected_decision: str | None = None
         if selected_labels:
-            keep_labels = {
-                "approve and keep context",
-                "approve and keep context (recommended)",
-            }
-            if "request revisions" in selected_labels:
+            keep_labels = {"approve and keep context", "approve and keep context (recommended)", *localized_keep}
+            clear_labels = {"approve and clear exploration context", *localized_clear}
+            revise_labels = {"request revisions", *localized_revise}
+            if selected_labels & revise_labels:
                 selected_decision = "revise"
-            elif (selected_labels & exact_approve_clear) and (selected_labels & keep_labels):
+            elif (selected_labels & clear_labels) and (selected_labels & keep_labels):
                 selected_decision = "revise"
-            elif "approve and clear exploration context" in selected_labels:
+            elif selected_labels & clear_labels:
                 selected_decision = "approve_clear"
             elif selected_labels & keep_labels:
                 selected_decision = "approve"

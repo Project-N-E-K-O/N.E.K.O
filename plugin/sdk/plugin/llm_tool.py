@@ -328,6 +328,9 @@ def collect_llm_tool_methods(instance: Any) -> list[tuple[LlmToolMeta, Callable[
 #                 request could not reach main_server: connect failure or
 #                 no pooled connection), "main_server_error" (HTTP status >= 400),
 #                 "rejected" (register: no role accepted the tool),
+#                 "in_development" (register: the plugin belongs to a
+#                 workbench project in development, whose tools are not
+#                 offered to the main dialogue; nothing was sent),
 #                 "plugin_stopped" (register: the plugin was stopped while
 #                 the register was in flight; what main_server may have
 #                 stored is withdrawn by its registration id on a best-effort

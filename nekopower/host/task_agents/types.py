@@ -98,7 +98,7 @@ _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # sessions. (Without ``subagent`` it has none of what looks after task
 # agents, and it says nothing to the one that started it before it hands
 # back: one result, at the end.)
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "staff")
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8

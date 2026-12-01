@@ -128,6 +128,7 @@ def resolve_model_slot(
     *,
     require: Iterable[str] = (),
     config_manager: Any = None,
+    follow_fallback: bool = False,
 ) -> ResolvedModel:
     """Resolve one slot to an endpoint, model, protocol and credential.
 
@@ -141,39 +142,63 @@ def resolve_model_slot(
     - ``capability_missing``: the slot does not declare every ``require``d
       capability (``text``, ``image_input``, ``tool_calling``, ``streaming``).
 
-    The fallback slot is not followed: a caller that needs one picks it.
+    When ``follow_fallback`` is False (default), the slot's ``fallback_slot_id``
+    is not followed. When True, unusable slots walk ``fallback_slot_id`` with
+    cycle protection until a usable slot is found; if the whole chain fails,
+    the starting slot's error is raised.
     """
     config = _read_config(config_manager)
-    slot = config.slots.get(slot_id)
-    if slot is None:
-        raise ModelSlotUnavailable(SLOT_NOT_FOUND, slot_id, "No model slot has this id")
-    missing = sorted(set(require) - set(slot.capabilities))
-    if missing:
-        raise ModelSlotUnavailable(
-            CAPABILITY_MISSING, slot_id, "The slot does not declare: " + ", ".join(missing),
+    required = set(require)
+    visited: set[str] = set()
+    current_id: str | None = slot_id
+    first_error: ModelSlotUnavailable | None = None
+
+    while current_id is not None and current_id not in visited:
+        visited.add(current_id)
+        slot = config.slots.get(current_id)
+        if slot is None:
+            err = ModelSlotUnavailable(SLOT_NOT_FOUND, current_id, "No model slot has this id")
+            raise first_error or err
+        next_fallback = slot.fallback_slot_id if follow_fallback else None
+        missing = sorted(required - set(slot.capabilities))
+        if missing:
+            err = ModelSlotUnavailable(
+                CAPABILITY_MISSING, current_id, "The slot does not declare: " + ", ".join(missing),
+            )
+            if next_fallback and next_fallback not in visited:
+                first_error = first_error or err
+                current_id = next_fallback
+                continue
+            raise first_error or err
+        try:
+            resolved = (
+                resolve_host_slot(slot, config_manager=config_manager, for_task_agents=True)
+                if slot.source == "host_follow" else slot
+            )
+        except ModelGatewayError as exc:
+            err = ModelSlotUnavailable(exc.code, current_id, exc.message)
+            if next_fallback and next_fallback not in visited:
+                first_error = first_error or err
+                current_id = next_fallback
+                continue
+            raise first_error or err from None
+        protocol = resolved.protocol
+        return ResolvedModel(
+            slot_id=current_id,
+            name=slot.name,
+            source=slot.source,
+            host_api=slot.host_api,
+            base_url=resolved.base_url,
+            model=resolved.model,
+            protocol=protocol,
+            capabilities=tuple(slot.capabilities),
+            timeout_seconds=slot.timeout_seconds,
+            free=is_free_host_key(resolved.api_key),
+            headers=client_headers(protocol, resolved.base_url),
+            api_key=resolved.api_key,
         )
-    try:
-        resolved = (
-            resolve_host_slot(slot, config_manager=config_manager, for_task_agents=True)
-            if slot.source == "host_follow" else slot
-        )
-    except ModelGatewayError as exc:
-        raise ModelSlotUnavailable(exc.code, slot_id, exc.message) from None
-    protocol = resolved.protocol
-    return ResolvedModel(
-        slot_id=slot_id,
-        name=slot.name,
-        source=slot.source,
-        host_api=slot.host_api,
-        base_url=resolved.base_url,
-        model=resolved.model,
-        protocol=protocol,
-        capabilities=tuple(slot.capabilities),
-        timeout_seconds=slot.timeout_seconds,
-        free=is_free_host_key(resolved.api_key),
-        headers=client_headers(protocol, resolved.base_url),
-        api_key=resolved.api_key,
-    )
+
+    raise first_error or ModelSlotUnavailable(SLOT_NOT_FOUND, slot_id, "No model slot has this id")
 
 
 __all__ = [

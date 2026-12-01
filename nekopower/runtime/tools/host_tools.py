@@ -68,6 +68,25 @@ def _host_note(reply: dict[str, Any]) -> str:
     return f" {message}" if isinstance(message, str) and message.strip() else ""
 
 
+def normalize_cron_tool_args(args: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize raw ``cron`` tool arguments so pre-clearance and real calls produce the same payload."""
+    if not isinstance(args, Mapping):
+        raise ValueError("cron arguments must be a mapping")
+    action = str(args.get("action") or "").strip().lower()
+    if action not in ("list", "create", "update", "delete"):
+        raise ValueError("action must be one of: list, create, update, delete")
+    payload: dict[str, Any] = {"action": action}
+    for key in ("job_id", "name", "schedule", "prompt", "project", "delivery"):
+        if key in args and args[key] is not None:
+            payload[key] = str(args[key])
+    for key in ("recurring", "enabled", "catch_up", "no_expiry"):
+        if key in args and args[key] is not None:
+            if not isinstance(args[key], bool):
+                raise ValueError(f"{key} must be a boolean")
+            payload[key] = args[key]
+    return payload
+
+
 def render_answers(
     reply: dict[str, Any],
     *,
@@ -509,6 +528,17 @@ def build_host_tools(
             return said(await ask_host("session_ask", {"session": session, "question": question}, call), "message")
 
         on_demand("sessions", "ask_session", ask_session)
+
+    if "session_cron" in capabilities:
+
+        async def cron(args: dict[str, Any], call: ToolCallInfo) -> str:
+            try:
+                payload = normalize_cron_tool_args(args)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+            return said(await ask_host("session_cron", payload, call), "message")
+
+        on_demand("sessions", "cron", cron)
 
     if "hand_over" in capabilities:
 

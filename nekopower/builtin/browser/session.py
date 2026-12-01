@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from nekopower.builtin.browser import fallback as browser_fallback
 from nekopower.builtin.browser import launcher
 from nekopower.builtin.browser.cdp import SESSION_GONE_CODE, CdpClosed, CdpConnection, CdpError, CdpTimeout
 from nekopower.builtin.browser.keys import KeyDefinition, UnknownKey, modifier_mask, parse_key, typed_text
@@ -529,12 +530,18 @@ class BrowserSession:
         *,
         settings: BrowserSettingsStore | None = None,
         fallback_endpoint: FallbackEndpoint | None = None,
+        fallback_closer: Callable[[], Awaitable[Any]] | None = None,
+        fallback_killer: Callable[[], None] | None = None,
         own_ports: Callable[[], Iterable[int]] | None = None,
         headless_only: bool = False,
         tool_prefix: str | None = None,
     ) -> None:
         self._settings = settings or BrowserSettingsStore()
         self._fallback_endpoint = fallback_endpoint
+        self._fallback_closer = fallback_closer
+        self._fallback_killer = fallback_killer
+        self._using_fallback = False
+        self._fallback_unclosed = False
         self._headless_only = bool(headless_only)
         self._tool_prefix = tool_prefix if tool_prefix is not None else ("headless_" if self._headless_only else "browser_")
         # Returns the ports this application's own services listen on. The
@@ -683,8 +690,11 @@ class BrowserSession:
                 raise BrowserError(
                     f"There is no usable browser: {exc}. Install one (Chrome or Edge, for instance) and try again."
                 ) from exc
-            browser = launcher.RunningBrowser(install=None, endpoint=endpoint, owned=False)
+            self._using_fallback = True
+            self._fallback_unclosed = True
+            browser = launcher.RunningBrowser(install=None, endpoint=endpoint, owned=False, headless=False)
         else:
+            self._using_fallback = False
             try:
                 if attach:
                     own_profiles = (
@@ -787,10 +797,22 @@ class BrowserSession:
                 if candidate_browser.pipe is not None:
                     connection = await CdpConnection.connect_pipe(candidate_browser.pipe)
                 else:
-                    connection = await CdpConnection.connect(
-                        candidate_browser.endpoint,
-                        open_timeout=ATTACH_CONNECT_TIMEOUT_SECONDS if attach else 10.0,
+                    auth_headers = (
+                        browser_fallback.fallback_auth_headers()
+                        if self._using_fallback
+                        else {}
                     )
+                    if auth_headers:
+                        connection = await CdpConnection.connect(
+                            candidate_browser.endpoint,
+                            open_timeout=ATTACH_CONNECT_TIMEOUT_SECONDS if attach else 10.0,
+                            additional_headers=auth_headers,
+                        )
+                    else:
+                        connection = await CdpConnection.connect(
+                            candidate_browser.endpoint,
+                            open_timeout=ATTACH_CONNECT_TIMEOUT_SECONDS if attach else 10.0,
+                        )
                 browser = candidate_browser
                 break
             except asyncio.CancelledError:
@@ -1477,6 +1499,22 @@ class BrowserSession:
         self._unwanted_said += 1
         self._ready = False
 
+    def mark_closed_by_user(self) -> None:
+        """Record an explicit user-initiated close (e.g., via the console button) of an owned/fallback browser.
+
+        Keeps the same reopen confirmation policy as closing the browser window directly, while
+        ignoring headless tracks and attached user-owned browsers.
+        """
+        if self._headless_only:
+            return
+        browser = self._browser
+        if (
+            browser is not None
+            and (browser.owned or self._using_fallback)
+            and browser.headless is not True
+        ) or self._fallback_unclosed or bool(self._unclosed):
+            self._closed_by_user_noted = True
+
     @property
     def shows_a_window(self) -> bool:
         """Whether a browser of ours with a window is driven and nobody has asked for it to be closed.
@@ -1502,7 +1540,7 @@ class BrowserSession:
         browser = self._browser
         return (
             browser is not None
-            and browser.owned
+            and (browser.owned or self._using_fallback)
             and browser.headless is not True
             and self.connected
             and bool(self._tabs)
@@ -1557,12 +1595,39 @@ class BrowserSession:
         connection = self._connection
         return (
             browser is not None
-            and browser.owned
+            and (browser.owned or self._using_fallback)
             and browser.headless is not True
             and not self._unwanted
             and connection is not None
             and (connection.closed or (self._tabs_known and not self._tabs))
         )
+
+    def status(self) -> dict[str, Any]:
+        """Return non-blocking in-memory visibility and ownership status of this browser session."""
+        browser = self._browser
+        connected = self.connected and not self._unwanted
+        is_open = bool(connected and browser is not None and bool(self._tabs) and browser.headless is not True)
+        owned = bool(browser is not None and (browser.owned or self._using_fallback))
+        attached = bool(browser is not None and self._user_browser and not self._using_fallback)
+        mode: str | None
+        if not connected or browser is None:
+            mode = None
+        elif self._using_fallback:
+            mode = "fallback"
+        elif attached:
+            mode = "attach"
+        else:
+            mode = "own_profile"
+        is_connected = bool(connected and browser is not None)
+        return {
+            "open": is_open,
+            "connected": is_connected,
+            "owned": owned,
+            "attached": attached,
+            "mode": mode,
+            "pages": len(self._pages) if connected else 0,
+            "pending_close": bool((self._fallback_unclosed or self._unclosed) and not is_connected),
+        }
 
     def reopen_agreed(self) -> int:
         """The user agreed to one call opening the browser they closed. Does not block.
@@ -1631,6 +1696,20 @@ class BrowserSession:
                 self._browser = None
         await self._drop_connection()
         self._window = None
+        needs_fallback_close = self._using_fallback or self._fallback_unclosed
+        self._using_fallback = False
+        if needs_fallback_close:
+            self._fallback_unclosed = True
+            if self._fallback_closer is not None:
+                try:
+                    closed_ok = await self._fallback_closer()
+                except Exception:  # noqa: BLE001 - best-effort close of shell fallback window
+                    logger.warning("closing the fallback browser window failed", exc_info=True)
+                else:
+                    if closed_ok is not False:
+                        self._fallback_unclosed = False
+            else:
+                self._fallback_unclosed = False
         # After the connection is dropped: stopped in here, nothing of the
         # browser that was just closed is left behind.
         for leftover in list(self._unclosed):
@@ -1644,7 +1723,7 @@ class BrowserSession:
     @property
     def holds_a_browser(self) -> bool:
         """Whether a browser is driven, or one that could not be closed is still to be closed."""
-        return self._browser is not None or bool(self._unclosed)
+        return self._browser is not None or bool(self._unclosed) or self._fallback_unclosed
 
     async def release_handles(self, *, owner: str | None = None) -> None:
         """Let go of the handles on elements taken so far (``OBJECT_GROUP``).
@@ -1719,6 +1798,13 @@ class BrowserSession:
                 launcher.kill(browser)
             except Exception:  # noqa: BLE001 - nothing more can be done about it
                 logger.warning("killing the browser failed", exc_info=True)
+        if (self._using_fallback or self._fallback_unclosed) and self._fallback_killer is not None:
+            self._using_fallback = False
+            self._fallback_unclosed = False
+            try:
+                self._fallback_killer()
+            except Exception:  # noqa: BLE001 - nothing more can be done about it
+                logger.warning("killing the fallback browser failed", exc_info=True)
 
     def forget_snapshots(self, *, owner: str | None = None) -> None:
         """Make uids handed out so far invalid; scoped to ``owner``'s tabs when given."""

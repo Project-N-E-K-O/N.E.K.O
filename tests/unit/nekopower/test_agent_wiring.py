@@ -2832,6 +2832,16 @@ async def test_the_browser_settings_start_as_the_defaults_with_the_browsers_foun
         "settings": {"mode": "own_profile", "executable": None, "headless": False},
         "modes": browser_settings.modes,
         "browsers": browser_settings.browsers,
+        "status": {
+            "open": False,
+            "connected": False,
+            "owned": False,
+            "attached": False,
+            "mode": None,
+            "pages": 0,
+            "pending_close": False,
+        },
+        "fallback_available": False,
     }
     # Reading writes nothing and closes nothing.
     assert not browser_settings.file.exists()
@@ -2848,6 +2858,16 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
         "settings": {"mode": "attach", "executable": None, "headless": False},
         "modes": browser_settings.modes,
         "browsers": browser_settings.browsers,
+        "status": {
+            "open": False,
+            "connected": False,
+            "owned": False,
+            "attached": False,
+            "mode": None,
+            "pages": 0,
+            "pending_close": False,
+        },
+        "fallback_available": False,
     }
     assert json.loads(browser_settings.file.read_text(encoding="utf-8")) == {
         "version": 1,

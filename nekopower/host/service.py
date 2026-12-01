@@ -293,7 +293,11 @@ class NekoPowerHost:
             on_active=self.task_agents.poke_queue,
             has_queued=self.task_agents.has_deferred_queued,
         )
+        self.task_agents.set_cron(self.cron)
         self.task_agents.set_deferred_queue_notifier(self.cron.ensure_running)
+        from nekopower.host.colony_layout import ColonyLayoutStore
+
+        self.colony_layout = ColonyLayoutStore(self.paths.colony_layout_json)
         # A note that is on record is handed over whether or not whoever
         # wrote it is still there to say that it wrote one.
         self.ledger.subscribe_notes(self.wakes.kick)
@@ -700,34 +704,21 @@ class NekoPowerHost:
     # For a page that sets them (``role_models.py``). No route leads here
     # yet; whoever adds one calls these.
 
-    async def role_models(self) -> dict[str, Any]:
-        """Return the model setting of every preset, what it comes to, and the slots it can be set to.
-
-        ``{"presets": [...], "slots": [...], "slots_error"}``. A preset
-        (the built-in ones first, then the user's templates, as
-        ``templates(None)`` lists them; never a copy's, which has no
-        setting) is ``{"preset", "label", "source", "valid", "setting",
-        "default", "can_inherit", "in_effect"}``: ``setting`` is a slot's
-        id, ``"inherit"`` or None (its default); ``default`` is ``"agent"``,
-        ``"advanced"`` (the advanced task agent model of the main app) or
-        ``"inherit"``, as its template says; ``can_inherit`` whether it
-        can be set to the model of the session that starts it;
-        ``in_effect`` is what a new session of it is sent to now
-        (``RoleModels.describe``), with why its setting could not be used.
-        ``slots`` are the slots of the model panel that declare tool
-        calling, in panel order: ``{"slot_id", "name", "source",
-        "host_api", "model", "configured", "free", "error_code"}``.
-        ``slots_error`` is why they could not be read (None when they
-        could). Names and codes only: no address and no key.
-        """
+    async def role_models(self, project: str | None = None) -> dict[str, Any]:
+        """Return the model setting of every preset (globally or for ``project``), what it comes to, and selectable slots."""
         from nekopower.host.role_models import REQUIRED_CAPABILITIES, SlotUnavailable
         from nekopower.host.templates import NOT_FOR_CHILDREN
 
         self._first_use()
         roles = self.task_agents.role_models
-        settings = await roles.store.all()
+        if project:
+            global_settings, project_settings = await roles.store.snapshot(project)
+        else:
+            global_settings = await roles.store.all()
+            project_settings = {}
+        effective_settings = {**global_settings, **project_settings}
         presets = []
-        for item in await self.templates(None):
+        for item in await self.templates(project):
             name = item["name"]
             presets.append(
                 {
@@ -735,11 +726,12 @@ class NekoPowerHost:
                     "label": item["label"],
                     "source": item["source"],
                     "valid": item["valid"],
-                    "setting": settings.get(name),
-                    "default": await self.task_agents.model_default_of(name, None),
+                    "setting": project_settings.get(name) if project else global_settings.get(name),
+                    "global_setting": global_settings.get(name) if project else None,
+                    "default": await self.task_agents.model_default_of(name, project),
                     "can_inherit": name not in NOT_FOR_CHILDREN,
                     # By the settings read above: one row says one state of them.
-                    "in_effect": await roles.describe(name, settings=settings),
+                    "in_effect": await roles.describe(name, project=project, settings=effective_settings),
                 }
             )
         slots: list[dict[str, Any]] = []
@@ -763,29 +755,16 @@ class NekoPowerHost:
                 for item in listed
                 if set(REQUIRED_CAPABILITIES) <= set(item.capabilities)
             ]
-        return {"presets": presets, "slots": slots, "slots_error": slots_error}
+        return {"project": project, "presets": presets, "slots": slots, "slots_error": slots_error}
 
-    async def set_role_model(self, preset: str, value: str | None) -> dict[str, Any]:
-        """Set the model a preset's new sessions are sent to; returns ``role_models``.
-
-        ``value`` is a slot's id (one of the model panel that declares tool
-        calling), ``"inherit"`` (the model of the session that starts it;
-        not for a preset that no session starts) or None (its default).
-        Sessions there are keep the model they were settled on. Raises
-        ``ValueError`` with a code: ``unknown_preset`` (not one the
-        presets list, or a copy's), ``cannot_inherit``, ``bad_value``,
-        ``no_slots`` (there are none to choose from in this process), or
-        why the slot will not do (``slot_not_found``,
-        ``model_config_unreadable``, ``capability_missing``). Nothing is
-        written then; nor when the file of settings is there and cannot be
-        read (``OSError``).
-        """
+    async def set_role_model(self, preset: str, value: str | None, *, project: str | None = None) -> dict[str, Any]:
+        """Set the model a preset's new sessions are sent to (globally or for ``project``); returns ``role_models``."""
         from nekopower.host.role_models import INHERIT, REQUIRED_CAPABILITIES, SlotUnavailable
         from nekopower.host.templates import NOT_FOR_CHILDREN
 
         self._first_use()
         roles = self.task_agents.role_models
-        if not isinstance(preset, str) or preset not in {item["name"] for item in await self.templates(None)}:
+        if not isinstance(preset, str) or preset not in {item["name"] for item in await self.templates(project)}:
             raise ValueError("unknown_preset")
         if value == INHERIT:
             if preset in NOT_FOR_CHILDREN:
@@ -804,8 +783,8 @@ class NekoPowerHost:
                 raise ValueError("slot_not_found")
             if not set(REQUIRED_CAPABILITIES) <= set(found.capabilities):
                 raise ValueError("capability_missing")
-        await roles.store.put(preset, value)
-        return await self.role_models()
+        await roles.store.put(preset, value, project=project)
+        return await self.role_models(project=project)
 
     async def templates(self, project: str | None = None) -> list[dict[str, Any]]:
         """Return the presets a session can have, for a project or for none; see ``nekopower/host/templates.py``.
@@ -1787,6 +1766,27 @@ class NekoPowerHost:
         return {
             "session_id": session.id, "agent_id": agent.id, "changed": changed, "dismissed_at": agent.dismissed_at,
         }
+
+    async def rename(self, session_id: str, name: str) -> dict[str, Any]:
+        """Rename a familiar, updating both its agent record and current session name."""
+        self._first_use()
+        async with self._project_lock:
+            session, agent, changed = await self.ledger.rename_agent(session_id, name, by="user")
+        if session is None or agent is None:
+            raise LookupError(session_id)
+        return {"session_id": session.id, "agent_id": agent.id, "name": session.name, "changed": changed}
+
+    async def get_colony_layout(self) -> dict[str, dict[str, float]]:
+        """Return persisted colony map positions."""
+        return await self.colony_layout.get()
+
+    async def set_colony_layout(self, positions: dict[str, Any]) -> dict[str, dict[str, float]]:
+        """Persist colony map positions."""
+        return await self.colony_layout.put(positions)
+
+    async def patch_colony_layout(self, updates: dict[str, Any]) -> dict[str, dict[str, float]]:
+        """Atomically merge delta colony map edits (coordinates or None deletions)."""
+        return await self.colony_layout.patch(updates)
 
     async def merge(self, session_id: str, into_session_id: str) -> dict[str, Any]:
         """Merge one member of a project into another, as the user asks: the one that stays takes over all the other was.

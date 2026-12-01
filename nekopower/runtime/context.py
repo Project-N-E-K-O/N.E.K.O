@@ -981,9 +981,9 @@ class ContextManager:
         messages_tok = max(0, measured_total - (sys_base_tok + space_tok + tools_tok))
         window = max(0, int(eff_policy.window))
         threshold = max(0, int(eff_policy.threshold))
-        compact_buffer = max(0, window - threshold)
         free = max(0, threshold - measured_total)
         free_hard = max(0, window - measured_total)
+        compact_buffer = min(max(0, window - threshold), free_hard)
         return {
             "system": sys_base_tok,
             "tools": tools_tok,

@@ -89,9 +89,10 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any
 
+from nekopower.host import _copy_trees
 from nekopower.host.growth import standing
 from nekopower.host.ledger import PROJECT_KINDS, BoardRows, Commission, Ledger, Session, Tree
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
@@ -424,6 +425,7 @@ def card_of(
     team: str | None = None,
     shelved: str = "",
     level: dict[str, int] | None = None,
+    tree_kind: str | None = None,
 ) -> dict[str, Any]:
     """Return the card of one session.
 
@@ -498,6 +500,7 @@ def card_of(
         "tree": (
             {
                 "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": tree.state,
+                "kind": tree_kind or "git",
                 "rounds": tree.rounds, "checks": tree.checks, "conflicts": list(tree.conflicts),
                 "reason": tree.reason, "project_dir": tree.project_dir, "commission_id": tree.commission_id,
             }
@@ -697,17 +700,36 @@ class Board:
             logger.warning("reading the templates for the board failed", exc_info=True)
             whole, templates = False, {}
 
-        # The git worktrees on record, by the session each was made for.
+        # The git worktrees (or non-git directory copies) on record, by the session each was made for.
         trees: dict[str, list[Tree]] = {}
+        tree_paths: dict[str, str] = {}
         try:
             for tree in await self._ledger.trees():
                 if tree.session_id:
                     trees.setdefault(tree.session_id, []).append(tree)
+                    if tree.path:
+                        tree_paths[tree.id] = tree.path
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - the cards are shown without them
             logger.warning("reading the git worktrees for the board failed", exc_info=True)
             whole = False
+
+        def _classify_tree_kinds() -> dict[str, str]:
+            kinds: dict[str, str] = {}
+            for tid, raw_path in tree_paths.items():
+                path = Path(raw_path)
+                try:
+                    is_copy = (
+                        _copy_trees.copy_meta_dir(path).exists()
+                        or _copy_trees.read_copy_meta(path, strict=True) is not None
+                    )
+                    kinds[tid] = "copy" if is_copy else "git"
+                except (OSError, ValueError):
+                    kinds[tid] = "copy"
+            return kinds
+
+        tree_kinds = await asyncio.to_thread(_classify_tree_kinds) if tree_paths else {}
         # Leaders that have task agents they started on the board: a team, told by the
         # commission the leader is at (by the leader itself while it is at none).
         teams = {
@@ -731,13 +753,15 @@ class Board:
         def card(session: Session) -> dict[str, Any]:
             commission = rows.in_hand.get(session.id)
             scope = session.project if session.project != DEFAULT_PROJECT else None
+            chosen_tree = tree_of(trees.get(session.id, []), commission)
             return card_of(
                 session,
                 commission,
                 rows.tool_calls.get(commission.id, ()) if commission is not None else (),
                 templates.get(scope, {}).get(session.preset),
                 model,
-                tree=tree_of(trees.get(session.id, []), commission),
+                tree=chosen_tree,
+                tree_kind=tree_kinds.get(chosen_tree.id) if chosen_tree is not None else None,
                 team=teams.get(session.id) or (teams.get(session.parent_id or "") if session.kind == "child" else None),
                 shelved=shelved(session),
                 level=standing(rows.done[session.agent_id]) if session.agent_id in rows.done else None,

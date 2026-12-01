@@ -2542,13 +2542,45 @@ class TreeWork:
 
     async def trees_view(self, *, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:
         """Return the worktrees on record as a page shows them, the oldest first; each with what its commission and session are called."""
+        rows = await self._ledger.trees(project=project, lanlan_name=lanlan_name, states=_SHOWN_STATES)
+        known_kinds: dict[str, str] = {}
+        unresolved: dict[str, str] = {}
+        for row in rows:
+            handle = self._tree_handles.get(row.id)
+            if handle is not None:
+                known_kinds[row.id] = handle.kind
+            elif row.path:
+                unresolved[row.id] = row.path
+
+        if unresolved:
+            from nekopower.host import _copy_trees
+
+            def _classify() -> dict[str, str]:
+                found: dict[str, str] = {}
+                for tid, raw_path in unresolved.items():
+                    path = Path(raw_path)
+                    try:
+                        is_copy = (
+                            _copy_trees.copy_meta_dir(path).exists()
+                            or _copy_trees.read_copy_meta(path, strict=True) is not None
+                        )
+                        found[tid] = "copy" if is_copy else "git"
+                    except (OSError, ValueError):
+                        # Fail closed to "copy" on unreadable/corrupt metadata so git-only
+                        # branch/PR delivery actions are never exposed for broken copy trees.
+                        found[tid] = "copy"
+                return found
+
+            known_kinds.update(await asyncio.to_thread(_classify))
+
         shown: list[dict[str, Any]] = []
-        for row in await self._ledger.trees(project=project, lanlan_name=lanlan_name, states=_SHOWN_STATES):
+        for row in rows:
             commission = await self._ledger.get(row.commission_id) if row.commission_id else None
             session = await self._ledger.get_session(row.session_id) if row.session_id else None
             shown.append(
                 {
                     **row.to_json(),
+                    "kind": known_kinds.get(row.id, "git"),
                     "title": commission.title if commission is not None else "",
                     "session_name": session.name if session is not None else "",
                 }
