@@ -667,6 +667,52 @@
             ordinaryDraftRestore: state.ordinaryDraftRestore
         };
     }
+    // ---------------------------------------------------------------- GAL show: the box in her window
+    // Desktop: static/gal/gal-mirror.js in the pet window shows this same furball box on
+    // her layer while a GAL show runs (no curtain hole, no trail when dragged). While it is
+    // alive this window mirrors its view props there and stays hidden; input comes back.
+    var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '';
+    try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
+    function mirrorActive() {
+        var c = window.nekoGalCurtain;
+        return !!(state.active && mirrorChan && Date.now() - mirrorAliveAt < 3500
+            && c && typeof c.enabled === 'function' && c.enabled() && desktopRuntimeRole() === 'compact');
+    }
+    function mirrorProps(viewProps) {
+        if (!mirrorActive()) { if (mirrorHidden) releaseMirror(); return; }
+        var key = JSON.stringify(viewProps);
+        if (key !== mirrorLast) {
+            mirrorLast = key;
+            try { mirrorChan.postMessage({ t: 'props', props: viewProps }); } catch (_) {}
+        }
+        if (!mirrorHidden && state.phase !== 'loading') {
+            mirrorHidden = true;
+            window.__nekoGalChatHidden = true;
+            try { var c = window.nekoChatWindow; if (c && typeof c.hide === 'function') c.hide(); } catch (_) {}
+        }
+    }
+    function releaseMirror() {
+        mirrorLast = '';
+        if (mirrorChan) { try { mirrorChan.postMessage({ t: 'stop' }); } catch (_) {} }
+        if (!mirrorHidden) return;
+        mirrorHidden = false;
+        window.__nekoGalChatHidden = false;
+        try { var c = window.nekoChatWindow; if (c && typeof c.show === 'function') c.show(); } catch (_) {}
+    }
+    if (mirrorChan) mirrorChan.onmessage = function (ev) {
+        var m = ev && ev.data || {};
+        if (m.t === 'alive') {
+            var was = mirrorActive();
+            mirrorAliveAt = Date.now();
+            if (state.active && !was && mirrorActive()) { mirrorLast = ''; render(); }
+            return;
+        }
+        if (!state.active) return;
+        if (m.t === 'sync') { mirrorLast = ''; render(); }
+        else if (m.t === 'submit' && m.text) submitFromHost(m.text);
+        else if (m.t === 'choice' && m.text) submitSuggestedFromHost(m.text);
+        else if (m.t === 'end') runtime.requestEnd();
+    };
     function render() {
         publishGalChoices();
         var chatHost = host();
@@ -677,12 +723,14 @@
         var compactState = state.active && canInput && !externallyLocked ? 'input' : 'default';
         // 先让宿主知道剧场已接管，再把输入区设为可见：否则 goodbye 状态下的“恢复输入区”
         // 会在剧场投影生效前为普通聊天请求一次 Galgame 选项。
-        chatHost.setViewProps({
+        var viewProps = {
             theaterPresentation: presentation(),
             chatSurfaceMode: 'compact',
             compactChatState: compactState,
             composerDisabled: externallyLocked || (state.active && !canInput)
-        });
+        };
+        chatHost.setViewProps(viewProps);
+        mirrorProps(viewProps);
         claimComposerVisibility(chatHost);
         // 打字机每个字都会渲染；openWindow 会重挂窗口并重新请求普通 Galgame 选项，每个 Session 只需打开一次。
         if (state.active && !state.windowClaimed && typeof chatHost.openWindow === 'function') {
@@ -1452,6 +1500,7 @@
         if (state.active && state.phase !== 'loading') claimAudioPlayback();
         state.queueToken += 1;
         if (state.active) emitStage('end', { reason: reason || 'clear' });
+        releaseMirror();
         galAdvancePending = false; galTypeFast = false; galChoiceKey = '';
         if (galAdvanceWaiter) { var galW = galAdvanceWaiter; galAdvanceWaiter = null; galW(); }
         state.active = false; state.phase = 'inactive'; state.history = []; state.suggestedInputs = [];

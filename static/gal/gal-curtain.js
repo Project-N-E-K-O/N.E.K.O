@@ -62,17 +62,17 @@
       // 整幅插图时她退到幕后（插图本身画的就是她），特写时她留着
       'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}',
       // Click anywhere on the scene (behind her) for the next line; she stays clickable.
-      '#neko-gal-advance{position:fixed;inset:0;z-index:6;display:none;cursor:pointer;background:transparent;}',
-      'body.neko-gal-curtain-on #neko-gal-advance{display:block;}',
+      '#neko-gal-advance{position:fixed;inset:0;z-index:11;display:none;cursor:pointer;background:transparent;pointer-events:auto;}',
+      'body.neko-gal-curtain-on.neko-gal-waiting #neko-gal-advance{display:block;}',
       '#neko-gal-next{position:fixed;left:50%;bottom:7vh;transform:translateX(-50%);z-index:12;display:none;color:#fff;font-size:20px;',
       'text-shadow:0 1px 6px rgba(0,0,0,.6);pointer-events:none;animation:ngc-bob 1s ease-in-out infinite;}',
       'body.neko-gal-curtain-on.neko-gal-waiting #neko-gal-next{display:block;}',
       '@keyframes ngc-bob{0%,100%{transform:translate(-50%,0);opacity:1}50%{transform:translate(-50%,5px);opacity:.55}}',
       // Choices float over the scene, like the original GAL player.
       '#neko-gal-choices{position:fixed;left:max(4vw,calc(31% - 230px));top:38%;transform:translateY(-50%);z-index:30;display:none;',
-      'flex-direction:column;gap:14px;width:min(460px,44vw);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;}',
+      'flex-direction:column;gap:14px;width:min(460px,44vw);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;pointer-events:auto;}',
       'body.neko-gal-curtain-on #neko-gal-choices.show{display:flex;}',
-      '.ngc-choice{cursor:pointer;padding:15px 24px;border-radius:14px;border:1px solid rgba(255,255,255,.28);text-align:left;',
+      '.ngc-choice{pointer-events:auto;cursor:pointer;padding:15px 24px;border-radius:14px;border:1px solid rgba(255,255,255,.28);text-align:left;',
       'background:linear-gradient(90deg,rgba(36,28,48,.82),rgba(52,36,60,.82));-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);',
       'color:#fbf6ff;font:inherit;font-size:18px;letter-spacing:.08em;box-shadow:0 10px 30px rgba(0,0,0,.35);opacity:0;',
       'animation:ngc-choice-in .35s ease-out forwards;transition:transform .15s,border-color .15s,background .15s;}',
@@ -91,8 +91,15 @@
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
     document.body.appendChild(x);
-    var adv = div(''); adv.id = 'neko-gal-advance';
-    adv.addEventListener('click', function (e) { e.stopPropagation(); sendInput({ kind: 'advance' }); });
+    // neko-dialog-overlay: the desktop shell then lets the whole pet window take clicks
+    // while it is shown (otherwise clicks on the scene fall through to the desktop).
+    var adv = div('neko-dialog-overlay'); adv.id = 'neko-gal-advance';
+    adv.addEventListener('click', function (e) {
+      e.stopPropagation();
+      // A click on her body still plays her touch motion; anywhere else: next line.
+      if (tapHer(e.clientX, e.clientY)) return;
+      sendInput({ kind: 'advance' });
+    });
     document.body.appendChild(adv);
     var nx = div(''); nx.id = 'neko-gal-next'; nx.textContent = '▼';
     document.body.appendChild(nx);
@@ -101,9 +108,31 @@
     document.body.appendChild(choicesEl);
   }
   var choicesEl = null;
+  function tapHer(x, y) {
+    var m = global.live2dManager, model = m && (m.currentModel || (m.getCurrentModel && m.getCurrentModel()));
+    if (!model || typeof model.hitTest !== 'function') return false;
+    try {
+      var view = m.pixi_app.view, r = view.getBoundingClientRect(), scr = m.pixi_app.renderer.screen;
+      var px = (x - r.left) * (scr.width / r.width), py = (y - r.top) * (scr.height / r.height);
+      var b = model.getBounds();
+      if (px < b.x || px > b.x + b.width || py < b.y || py > b.y + b.height) return false;
+      var areas = model.hitTest(px, py) || [];
+      if (!areas.length) return false;
+      var area = typeof m._getPreferredTouchSetHitArea === 'function' ? m._getPreferredTouchSetHitArea(areas, null) : areas[0];
+      if (typeof m._canTriggerTouchSetArea === 'function' && !m._canTriggerTouchSetArea(area)) return true;
+      if (global.NekoAvatarClickShake && global.NekoAvatarClickShake.tap) global.NekoAvatarClickShake.tap(view);
+      if (typeof m._playTouchSetWithFallback === 'function') m._playTouchSetWithFallback(area);
+      return true;
+    } catch (e) { return false; }
+  }
   // Clicks / choices go back to the theater (same window: event; desktop: channel).
   var inputChan = null;
   try { inputChan = new BroadcastChannel('neko-gal-curtain'); } catch (e) { inputChan = null; }
+  document.addEventListener('click', function (e) {
+    if (!S.active || !HOST || !document.body.classList.contains('neko-gal-waiting')) return;
+    var t = e.target;
+    if (t && t.closest && t.closest('#react-chat-window-root') && !t.closest('input, textarea, button, a, [role="button"]')) sendInput({ kind: 'advance' });
+  }, true);
   function sendInput(m) {
     var rt = global.nekoTheaterRuntime;
     // Theater in this page (web): one event. Theater in the chat window (desktop): the channel.
@@ -125,7 +154,11 @@
   // 走位 / 表情 / 动作交给 gal-stage.js（原小剧场那一套）
   function stageEv(kind, detail) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage', { detail: Object.assign({ kind: kind }, detail || {}) })); } catch (e) { } }
   // 桌面版：对话框是另一个窗口，压在幕布下面会被盖住——开演时把它提到最前
-  function chatToFront() { try { var c = global.nekoChatWindow; if (c && c.bringToFront) { c.show && c.show(); c.bringToFront(); } } catch (e) { } }
+  function chatToFront() {
+    // The furball box is shown in the character's window for the show (gal-mirror.js).
+    if (global.__nekoGalChatHidden) return;
+    try { var c = global.nekoChatWindow; if (c && c.bringToFront) { c.show && c.show(); c.bringToFront(); } } catch (e) { }
+  }
   // During the show the furball box has no light edge or outer shadow: the hairline
   // around it against the backdrop looked like a seam.
   function chatStyle(on) {
@@ -158,6 +191,7 @@
   var holeChan = null;
   try { holeChan = new BroadcastChannel('neko-gal-curtain-hole'); } catch (e) { holeChan = null; }
   function chatScreenRect() {
+    if (global.__nekoGalChatHidden) return null;   // box mirrored into the pet window: no hole
     // 对话框缩成毛球时：毛球是外壳单独的小窗，本来就浮在幕布上面——不挖洞（挖了反而露出一块桌面）
     if (safe(function () { return global.nekoChatWindow.isCollapsed(); }, false) === true) return null;
     // 对话框真正可见的部分：历史气泡 + 输入条 + 选项（比整个窗口小得多）
