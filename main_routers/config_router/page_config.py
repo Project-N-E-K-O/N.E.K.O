@@ -28,9 +28,12 @@ from ..shared_state import get_config_manager
 from ..characters_router.live2d_models import resolve_live2d_model_snapshot
 from ..characters_router.crud import (
     read_current_catgirl_snapshot,
+    try_repair_page_current_catgirl,
     wait_for_current_catgirl_snapshot_settlement,
 )
+from utils.cloudsave_runtime import MaintenanceModeError
 from utils.config_manager import get_reserved
+from utils.config_manager.characters import InvalidPageCurrentCharacter
 from config import (
     AUTOSTART_CSRF_TOKEN,
     CHARACTER_SYSTEM_RESERVED_FIELDS,
@@ -245,11 +248,23 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         # Retrieve character data.
         _config_manager = get_config_manager()
 
+        repair_attempted = False
+
         async def read_authoritative_character_data():
+            nonlocal repair_attempted
             try:
                 return await _config_manager.aget_character_data(
                     require_authoritative=True, page_target_name=lanlan_name,
                 )
+            except InvalidPageCurrentCharacter:
+                # Named pages also make unqualified helper/token requests; only
+                # an explicit current-model bootstrap may repair the registry.
+                if model_boot and not lanlan_name and not repair_attempted:
+                    try:
+                        repair_attempted = await try_repair_page_current_catgirl(_config_manager)
+                    except (OSError, ValueError, MaintenanceModeError):
+                        repair_attempted = True
+                return None
             except (OSError, ValueError):
                 # A fallback identity must not outrank the last real switch.
                 return None

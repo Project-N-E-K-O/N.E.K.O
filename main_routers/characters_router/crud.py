@@ -232,6 +232,30 @@ async def read_current_catgirl_snapshot(read, name_from, *, require_settled_regi
     return None, _catgirl_switch_revision_target, _catgirl_switch_revision, last_generation
 
 
+async def try_repair_page_current_catgirl(config_manager) -> bool:
+    """Repair only a settled invalid pointer without queueing behind a writer."""
+    async def repair():
+        lock = character_config_mutation_lock
+        if lock.locked():
+            return False
+        try:
+            # An unlocked asyncio lock can still have an earlier queued writer.
+            async with asyncio.timeout(0):
+                await lock.acquire()
+        except TimeoutError:
+            return False
+        try:
+            name = await config_manager.arepair_invalid_page_current()
+            if name:
+                ensure_current_catgirl_switch_revision(name)
+            return True
+        finally:
+            lock.release()
+
+    # A disconnected page must not unlock the registry during its disk write.
+    return await await_retirement(repair())
+
+
 async def wait_for_current_catgirl_snapshot_settlement(expected_generation: int | None = None):
     try:
         await asyncio.wait_for(

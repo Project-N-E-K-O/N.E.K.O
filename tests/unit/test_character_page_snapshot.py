@@ -12,7 +12,7 @@ import pytest
 
 from main_routers.characters_router import crud
 from utils.character_memory import _CharacterConfigMutationLock
-from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+from utils.cloudsave_runtime import MaintenanceModeError, bootstrap_local_cloudsave_environment
 from utils.config_manager import ConfigManager
 
 
@@ -406,3 +406,116 @@ async def test_page_snapshot_requires_only_its_selected_persisted_card(tmp_path,
         assert payload['success'] is False and payload['model_path'] == ''
         assert crud._catgirl_switch_revision == 0
         assert bool(writes) == (scenario == 'selected_legacy')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('allow_write', [True, False])
+async def test_unnamed_page_repairs_settled_invalid_current_without_replacing_registry(
+    tmp_path, monkeypatch, allow_write,
+):
+    page = importlib.import_module('main_routers.config_router.page_config')
+    monkeypatch.setattr(ConfigManager, '_get_documents_directory', lambda *_: tmp_path)
+    monkeypatch.setattr(ConfigManager, '_get_standard_data_directory_candidates', lambda *_: [tmp_path])
+    monkeypatch.setattr(ConfigManager, 'get_legacy_app_root_candidates', lambda *_: [])
+    monkeypatch.setattr(ConfigManager, '_get_project_root', lambda *_: tmp_path)
+    manager = ConfigManager("N.E.K.O")
+    bootstrap_local_cloudsave_environment(manager)
+    path = Path(manager.get_runtime_config_path('characters.json'))
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def card(name, identity=None):
+        reserved = {'avatar': {'model_type': 'live2d', 'live2d': {'model_path': f'/static/{name}.model3.json'}}}
+        if identity:
+            reserved['character_id'] = identity
+        return {'_reserved': reserved}
+
+    original = {
+        '当前猫娘': 'Deleted',
+        '猫娘': {
+            'Legacy': card('Legacy'),
+            'Duplicate1': card('Duplicate1', 'character_' + 'd' * 32),
+            'Duplicate2': card('Duplicate2', 'character_' + 'd' * 32),
+            'A': card('A', 'character_' + 'a' * 32),
+            'B': card('B', 'character_' + 'b' * 32),
+        },
+    }
+    raw = json.dumps(original, ensure_ascii=False)
+    path.write_text(raw, encoding='utf-8')
+    lock = _CharacterConfigMutationLock()
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', lock)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 0)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', '')
+    monkeypatch.setattr(page, 'get_config_manager', lambda: manager)
+    writes = []
+    save = manager.save_characters
+
+    def observe_save(data, *args, **kwargs):
+        assert lock.locked(), 'a GET cannot repair a registry during a lifecycle write'
+        assert not crud._catgirl_switch_revision, 'the fallback is not committed before saving it'
+        writes.append(copy.deepcopy(data))
+        if not allow_write:
+            raise MaintenanceModeError('read_only', operation='save', target='characters.json')
+        return save(data, *args, **kwargs)
+
+    async def resolve(name, _item, registry):
+        model = registry['猫娘'][name]['_reserved']['avatar']['live2d']['model_path']
+        return SimpleNamespace(body=json.dumps({'model_info': {'path': model}}).encode())
+
+    monkeypatch.setattr(manager, 'save_characters', observe_save)
+    monkeypatch.setattr(page, 'resolve_live2d_model_snapshot', resolve)
+    named = await page.get_page_config(SimpleNamespace(headers={}), lanlan_name='B', model_boot=True)
+    assert (named['success'], named['lanlan_name'], named['switch_revision']) == (True, 'B', 0)
+    token = await page.get_page_config(SimpleNamespace(headers={}))
+    assert not token['success'] and token['autostart_csrf_token']
+    assert not writes and path.read_text(encoding='utf-8') == raw
+
+    async with lock:
+        observed = await asyncio.wait_for(page.get_page_config(SimpleNamespace(headers={})), timeout=1)
+        assert not observed['success'] and not observed['model_path']
+        assert not writes and path.read_text(encoding='utf-8') == raw
+
+    home = await page.get_page_config(SimpleNamespace(headers={}), model_boot=True)
+    expected = {**original, '当前猫娘': 'A'}
+    assert writes == [expected], 'skip unverified cards without discarding them'
+    if allow_write:
+        assert (home['success'], home['lanlan_name'], home['model_path']) == (True, 'A', '/static/A.model3.json')
+        assert home['switch_revision'] == crud._catgirl_switch_revision > 0
+        assert json.loads(path.read_text(encoding='utf-8')) == expected
+        # The pointer repair must not prime the full validation cache with raw cards.
+        monkeypatch.setattr(manager, 'save_characters', save)
+        profiles = manager.load_characters(require_authoritative=True)['猫娘']
+        assert profiles['Legacy']['_reserved']['character_id']
+        assert profiles['Duplicate1']['_reserved']['character_id'] != profiles['Duplicate2']['_reserved']['character_id']
+    else:
+        assert (home['success'], home['switch_revision'], home['model_path']) == (False, 0, '')
+        assert not crud._catgirl_switch_revision and path.read_text(encoding='utf-8') == raw
+
+
+@pytest.mark.asyncio
+async def test_current_pointer_repair_does_not_release_lifecycle_lock_on_request_cancellation(monkeypatch):
+    lock = _CharacterConfigMutationLock()
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', lock)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 0)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', '')
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def repair():
+        entered.set()
+        await finish.wait()
+        return 'A'
+
+    manager = SimpleNamespace(arepair_invalid_page_current=repair)
+    request = asyncio.create_task(crud.try_repair_page_current_catgirl(manager))
+    await _wait_for_test_start(entered, request)
+    try:
+        request.cancel()
+        await asyncio.sleep(0)
+        assert lock.locked() and not request.done()
+        assert await crud.try_repair_page_current_catgirl(manager) is False
+        assert crud._catgirl_switch_revision == 0
+    finally:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    assert not lock.locked()
+    assert crud._catgirl_switch_revision_target == 'A' and crud._catgirl_switch_revision > 0
