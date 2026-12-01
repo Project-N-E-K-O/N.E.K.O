@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 API request rate too high, please try again later.",
         "LLM_CONNECTION_FAILED": "💥 LLM API connection failed. Please check your network connection and API configuration.",
         "CONNECTION_CLOSED_ABNORMAL": "💥 Connection closed abnormally: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 Free NekoPower model daily trial limit reached ({{used}}/{{limit}}). Please try again tomorrow.",
+        "AGENT_QUOTA_EXCEEDED": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
         "SESSION_START_CRITICAL": "⛔ Session failed to start {{count}} times in a row. Auto-retry stopped. Please check your network and API configuration, then refresh the page.",
         "SESSION_START_FAILED": "💥 Session start failed: {{error}} (failed {{count}} times)",
         "INTERNAL_UPDATE_FAILED": "💥 Internal update switch failed: {{error}}",
@@ -1206,7 +1206,17 @@
         "exportSelectionCount": "{{selected}} / {{total}} selected",
         "imageUnavailable": "Image unavailable.",
         "openImage": "Open image",
-        "closeImage": "Close"
+        "closeImage": "Close",
+        "miniGameInviteOptionAccept": "Let's play!",
+        "miniGameInviteOptionDecline": "Not feeling it",
+        "miniGameInviteOptionLater": "Maybe later",
+        "theaterInviteOptionAccept": "Let's go",
+        "theaterInviteOptionDecline": "Not this time",
+        "theaterInviteOptionLater": "Maybe later",
+        "watchTogetherInviteOptionAccept": "Let's watch!",
+        "watchTogetherInviteOptionDecline": "Not in the mood",
+        "watchTogetherInviteOptionLater": "Maybe later",
+        "cardPluginNotRunning": "The plugin is not running. Start it first before performing this action."
     },
     "voiceControl": {
         "startVoice": "Start Voice",
@@ -2023,7 +2033,37 @@
         "pngtuberStatePreview": "State Preview",
         "pngtuberImportProjectFile": "Import Project File",
         "pngtuberImportFolder": "Import Folder",
-        "pngtuberImportSuccess": "PNGTuber model imported successfully."
+        "pngtuberImportSuccess": "PNGTuber model imported successfully.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (built-in)",
+            "saveBlocked": "Download and select a model, then wait for it to finish loading before saving settings.",
+            "idle": "Not downloaded",
+            "downloading": "Downloading",
+            "verifying": "Verifying",
+            "installing": "Installing",
+            "cancelling": "Cancelling",
+            "cancelled": "Cancelled",
+            "failed": "Download failed; retry available",
+            "installed": "Installed",
+            "unpublished": "Resources not yet published",
+            "retryLoad": "Retry loading",
+            "cancelDownload": "Cancel download",
+            "retryDownload": "Retry download",
+            "download": "Download model",
+            "operationFailed": "Operation failed",
+            "listRefreshFailed": "Model installed, but the list failed to load. Please retry loading.",
+            "statusUnavailable": "Optional models are temporarily unavailable. Retrying: {{error}}",
+            "reloadInstalled": "Installed; retry loading",
+            "downloadProgress": "Downloading {{percent}}%",
+            "downloadRequired": "{{size}} MB · Download required",
+            "selectModel": "Select model",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "Built-in model installed; it cannot be deleted here",
+            "deleteModel": "Delete model",
+            "downloadCancel": "Downloading; click to cancel",
+            "verifyingInstall": "Verifying and installing model",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {
@@ -4789,7 +4829,9 @@
             "unsure": "Not sure yet whether it was delivered. Check again in a moment.",
             "goneUnsure": "This question is over; whether this answer was the one that counted is not known.",
             "wideBlocked": "Not all of it can be shown here: give a wider approval in the NekoPower window",
-            "cwd": "In folder"
+            "cwd": "In folder",
+            "enableNekoPowerTitle": "Switch NekoPower on",
+            "enableNekoPowerQuestion": "{{name}} wants to switch NekoPower on to do things on the computer for you. Do you agree?"
         },
         "taskHud": {
             "tasksTab": "Tasks",
@@ -4826,6 +4868,39 @@
                 "inspector": "Inspector cat",
                 "planner": "Planner cat",
                 "general": "Working cat"
+            }
+        },
+        "hudNotice": {
+            "modelWindowReminder": "The model \"{{model}}\" takes less context than the {{was}} tokens it was counted with, so NekoPower now counts with {{window}} tokens for it by itself. You will need to set this model's context length yourself later; there is no screen for changing that number yet.",
+            "taskFailed": {
+                "start": "The familiar could not start on it.",
+                "run": "The familiar stopped on an error partway through.",
+                "model_key": "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
+                "model_quota": "The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.",
+                "error": " Error: {{detail}}",
+                "again": " The note it was started for will be tried again later by itself; to stop that, say \"stop everything\"."
+            },
+            "treeLanded": {
+                "landed": "Merged into the project folder: {{files}}",
+                "more": " and {{more}} more",
+                "branch": "Committed to branch {{branch}} ({{commit}}): {{files}}",
+                "pr": "Pushed branch {{branch}} and opened PR ({{pr_url}}): {{files}}",
+                "outside": "\nOf these, outside the project folder (elsewhere in its repository): {{files}}",
+                "skipped": "\nNot merged (too large, or a repository of their own): {{files}}. They are kept in: {{path}}",
+                "pendingKept": "{{detail}}; the worktree was kept."
+            },
+            "treeNotLanded": {
+                "conflict": "The work is done, but its changes clash with what is in the project folder now. The familiar tried {{rounds}} times to merge them and could not, so they are not merged yet.",
+                "failed": "The work is done, but its changes could not be written into the project folder.",
+                "inspection": "The work is done, but the inspector did not pass it in {{rounds}} rounds, so its changes are not merged yet.",
+                "ask": "The work is done. Its changes wait in a copy until you say whether to merge them.",
+                "stopped": "The work stopped before it was done. What was changed so far is kept in a copy and not merged.",
+                "restart": "NekoPower restarted before the changes of this task were merged. They are kept in a copy.",
+                "where": " The changes are in: {{path}}",
+                "files": " Files that clash: {{files}}",
+                "copies": " Some files in the project folder could not be put back; the originals are in: {{path}}",
+                "choices": " On the familiar's card you can choose: try again, discard, or handle it yourself.",
+                "choices_ask": " On the familiar's card you can choose: merge, or discard."
             }
         }
     },
@@ -7947,6 +8022,12 @@
             "toastRefused": "They're saying goodbye, so this message wasn't sent",
             "recallAlready": "They're already saying goodbye",
             "composerPlaceholder": "Saying goodbye…"
+        },
+        "inviteError": {
+            "invite_expiring": "This invite is about to expire. Please ask for a new one.",
+            "room_full": "The room is full.",
+            "self_invite": "You can't accept your own invite.",
+            "role_taken": "That spot is already taken."
         }
     },
     "visitFrame": {
@@ -9239,7 +9320,14 @@
                 "fallbackHint": "Environments without backdrop-filter (old engines / hardware acceleration disabled) fall back to solid semi-transparent color, so you never get half-rendered frosted glass."
             },
             "preset": {
-                "customDesc": "Custom preset · click to apply the whole set"
+                "customDesc": "Custom preset · click to apply the whole set",
+                "clear": "Clear Glass",
+                "frosted": "Frosted Glass",
+                "liquid": "Liquid Glass (Apple)",
+                "smoke": "Smoke Glass",
+                "soft": "Soft Glass",
+                "prism": "Prism Glass",
+                "custom": "Custom"
             },
             "presetDesc": {
                 "clear": "Clear glass, light tint",
@@ -9307,6 +9395,303 @@
                 "button": "Button",
                 "dialogTitle": "Dialog title",
                 "dialogBody": "Dialog content uses the “Dialog” component material."
+            },
+            "param": {
+                "ambientAlpha": {
+                    "label": "Ambient reflection opacity"
+                },
+                "ambientBlur": {
+                    "label": "Ambient reflection blur"
+                },
+                "ambientColor": {
+                    "label": "Ambient reflection color"
+                },
+                "ambientDirection": {
+                    "label": "Ambient reflection direction"
+                },
+                "ambientIntensity": {
+                    "label": "Ambient reflection intensity"
+                },
+                "ambientRange": {
+                    "label": "Ambient reflection range"
+                },
+                "animation": {
+                    "label": "Animations"
+                },
+                "blur": {
+                    "label": "Blur radius"
+                },
+                "blurLevel": {
+                    "label": "Blur level"
+                },
+                "borderAlpha": {
+                    "label": "Border opacity"
+                },
+                "borderWidth": {
+                    "label": "Border width"
+                },
+                "brightness": {
+                    "label": "Background brightness"
+                },
+                "dispAlpha": {
+                    "label": "Dispersion opacity"
+                },
+                "dispRange": {
+                    "label": "Dispersion range"
+                },
+                "dispShift": {
+                    "label": "Dispersion color shift"
+                },
+                "dispStrength": {
+                    "label": "Dispersion strength"
+                },
+                "dispWidth": {
+                    "label": "Dispersion edge width"
+                },
+                "dyeAlpha": {
+                    "label": "Color opacity"
+                },
+                "dyeGradient": {
+                    "label": "Gradient tint strength"
+                },
+                "dyePrimary": {
+                    "label": "Primary tint color"
+                },
+                "dyeSecondary": {
+                    "label": "Secondary tint color"
+                },
+                "dyeStrength": {
+                    "label": "Color intensity"
+                },
+                "dyeWarmth": {
+                    "label": "Warm / cool shift"
+                },
+                "dynamic": {
+                    "label": "Dynamic lighting"
+                },
+                "dynamicIntensity": {
+                    "label": "Dynamic lighting intensity"
+                },
+                "dynamicRange": {
+                    "label": "Dynamic lighting range"
+                },
+                "dynamicReflect": {
+                    "label": "Dynamic reflection"
+                },
+                "dynamicSpeed": {
+                    "label": "Dynamic lighting speed"
+                },
+                "easing": {
+                    "label": "Easing curve"
+                },
+                "edgeAlpha": {
+                    "label": "Edge light opacity"
+                },
+                "edgeBottom": {
+                    "label": "Bottom reflection"
+                },
+                "edgeColor": {
+                    "label": "Edge light color"
+                },
+                "edgeFade": {
+                    "label": "Edge fade"
+                },
+                "edgeIntensity": {
+                    "label": "Edge light intensity"
+                },
+                "edgeLeft": {
+                    "label": "Left edge brightness"
+                },
+                "edgeRight": {
+                    "label": "Right edge brightness"
+                },
+                "edgeTop": {
+                    "label": "Top highlight (specular line)"
+                },
+                "edgeWidth": {
+                    "label": "Edge light width"
+                },
+                "enterDuration": {
+                    "label": "Enter animation duration"
+                },
+                "exitDuration": {
+                    "label": "Exit animation duration"
+                },
+                "expandDuration": {
+                    "label": "Expand / collapse duration"
+                },
+                "hover": {
+                    "label": "Hover highlight"
+                },
+                "hoverDuration": {
+                    "label": "Hover animation duration"
+                },
+                "innerAlpha": {
+                    "label": "Inner highlight opacity"
+                },
+                "innerDouble": {
+                    "label": "Double inner highlight"
+                },
+                "innerIntensity": {
+                    "label": "Inner highlight intensity"
+                },
+                "innerPos": {
+                    "label": "Inner highlight position"
+                },
+                "innerRange": {
+                    "label": "Inner highlight range"
+                },
+                "innerShadow": {
+                    "label": "Inner shadow"
+                },
+                "innerShadowStrength": {
+                    "label": "Inner shadow strength"
+                },
+                "innerSoftness": {
+                    "label": "Inner highlight softness"
+                },
+                "liquid": {
+                    "label": "Liquid motion"
+                },
+                "liquidAmp": {
+                    "label": "Deformation amplitude"
+                },
+                "liquidRange": {
+                    "label": "Wave range"
+                },
+                "liquidSmooth": {
+                    "label": "Smoothness"
+                },
+                "liquidSpeed": {
+                    "label": "Deformation speed"
+                },
+                "liquidStrength": {
+                    "label": "Liquid strength"
+                },
+                "mouseDelay": {
+                    "label": "Mouse follow delay"
+                },
+                "mouseFollow": {
+                    "label": "Mouse follow strength"
+                },
+                "noise": {
+                    "label": "Noise texture"
+                },
+                "noiseAlpha": {
+                    "label": "Noise opacity"
+                },
+                "noiseDensity": {
+                    "label": "Noise density"
+                },
+                "noiseSize": {
+                    "label": "Noise size"
+                },
+                "noiseStrength": {
+                    "label": "Noise strength"
+                },
+                "opacity": {
+                    "label": "Glass opacity (lower = clearer)"
+                },
+                "press": {
+                    "label": "Press-down effect"
+                },
+                "pressDuration": {
+                    "label": "Click animation duration"
+                },
+                "radius": {
+                    "label": "Global corner radius"
+                },
+                "radiusButton": {
+                    "label": "Button corner radius"
+                },
+                "radiusCard": {
+                    "label": "Card corner radius"
+                },
+                "radiusDialog": {
+                    "label": "Dialog corner radius"
+                },
+                "radiusInput": {
+                    "label": "Input corner radius"
+                },
+                "reducedMotion": {
+                    "label": "Reduce motion"
+                },
+                "refractAlpha": {
+                    "label": "Refraction opacity"
+                },
+                "refractBlur": {
+                    "label": "Refraction blur"
+                },
+                "refractEdge": {
+                    "label": "Refraction edge"
+                },
+                "refractLocal": {
+                    "label": "Local refraction strength"
+                },
+                "refractRange": {
+                    "label": "Refraction range"
+                },
+                "refractStrength": {
+                    "label": "Refraction strength"
+                },
+                "saturation": {
+                    "label": "Background saturation"
+                },
+                "shadowBlur": {
+                    "label": "Drop shadow blur"
+                },
+                "shadowDistance": {
+                    "label": "Drop shadow distance"
+                },
+                "shadowSpread": {
+                    "label": "Drop shadow spread"
+                },
+                "shadowStrength": {
+                    "label": "Drop shadow strength"
+                },
+                "spotIntensity": {
+                    "label": "Spotlight intensity"
+                },
+                "spotRadius": {
+                    "label": "Spotlight radius"
+                },
+                "spotSpeed": {
+                    "label": "Follow speed"
+                },
+                "spotlight": {
+                    "label": "Mouse spotlight"
+                },
+                "tint": {
+                    "label": "Glass base color"
+                },
+                "tintStrength": {
+                    "label": "Background tint strength"
+                }
+            },
+            "section": {
+                "animation": "Animation & interaction",
+                "global": "Base material",
+                "lighting": "Light & reflection",
+                "refraction": "Refraction & liquid",
+                "surface": "Surface details"
+            },
+            "component": {
+                "bubble": "Chat bubbles",
+                "button": "Buttons",
+                "chat": "Main chat panel",
+                "dialog": "Dialogs",
+                "input": "Input box",
+                "menu": "Dropdown menus",
+                "plugin": "Plugin cards",
+                "settings": "Settings panel",
+                "sidebar": "Message area",
+                "topbar": "Top toolbar"
+            },
+            "quality": {
+                "balanced": "Balanced",
+                "high": "High quality",
+                "saver": "Power saver",
+                "ultra": "Ultra"
             }
         },
         "page": {
@@ -9472,6 +9857,240 @@
                 "tagsPlaceholder": "Comma-separated, up to 4 (12 characters each)",
                 "textAria": "Palette JSON",
                 "cancel": "Cancel"
+            }
+        },
+        "shareCard": {
+            "title": "Theme Studio",
+            "base": "Base",
+            "panel": "Panel",
+            "accent": "Accent",
+            "assistant": "Assistant",
+            "user": "User",
+            "rim": "Glass rim",
+            "noMaterial": "No material",
+            "counts": "Light {{light}} · Dark {{dark}}"
+        },
+        "backend": {
+            "core": {
+                "operationFailed": "The operation failed",
+                "operationFailedDetail": "The operation failed: {{error}}",
+                "unknownEntry": "Unknown Theme Studio action: {{entry_id}}",
+                "unknownError": "Unknown error"
+            },
+            "library": {
+                "apply": {
+                    "emptyEntry": "Theme entry {{name}} has no usable color variables (usually an empty entry saved by an older version). It was not applied, since that would wipe the current colors.",
+                    "failed": "Failed to switch themes: {{error}}",
+                    "missingBackground": "{{key}}: the referenced background image no longer exists; reverted to native"
+                },
+                "archive": {
+                    "duplicateName": "The archive contains a duplicate file name: {{name}}",
+                    "illegalPath": "The archive contains an illegal path: {{name}}",
+                    "jsonNotObject": "The JSON in the archive must be an object.",
+                    "jsonParseFailed": "Could not parse the JSON in the archive: {{error}}",
+                    "noThemeJson": "The archive has no theme.json (a theme share bundle should contain a JSON palette).",
+                    "notZip": "The share bundle is not a valid zip archive.",
+                    "tooLarge": "The share bundle is too large ({{size}} bytes, limit {{limit}} bytes).",
+                    "tooManyEntries": "The archive has too many entries ({{count}}, limit {{limit}}).",
+                    "uncompressedTooLarge": "The archive is too large when uncompressed ({{total}} bytes, limit {{limit}})."
+                },
+                "background": {
+                    "dataTooLarge": "The image is too large (base64 exceeds the limit).",
+                    "emptyData": "The image is empty.",
+                    "invalidBase64": "The image content is not valid base64.",
+                    "saveFailed": "Failed to save the background image: {{error}}"
+                },
+                "backup": {
+                    "empty": "The theme library has no custom themes yet, so there is nothing to back up.",
+                    "entryInvalidJson": "{{name}} is not valid JSON: {{error}}",
+                    "entryNotObject": "{{name}} does not contain a theme object",
+                    "failed": "Failed to back up the theme library: {{error}}",
+                    "noThemes": "The backup bundle contains no themes (expected themes/*.json).",
+                    "notZip": "The backup bundle is not a valid zip file.",
+                    "tooLarge": "The backup bundle is too large ({{size}} bytes, limit {{limit}} bytes).",
+                    "tooManyEntries": "The backup bundle has too many entries ({{count}}, limit {{limit}}).",
+                    "uncompressedTooLarge": "The backup bundle is too large when uncompressed ({{total}} bytes, limit {{limit}} bytes)."
+                },
+                "delete": {
+                    "builtin": "Built-in themes cannot be deleted (they ship with the app). To keep a modified version, click Apply, then Save to library to store a copy.",
+                    "failed": "Failed to delete the library theme: {{error}}",
+                    "invalidId": "Invalid library entry id; deletion refused: {{theme_id}}",
+                    "outsideDir": "The entry path is outside the theme library folder; deletion refused."
+                },
+                "deleteMany": {
+                    "invalid": "Select at least one theme to delete.",
+                    "tooMany": "You can delete at most {{limit}} themes at once."
+                },
+                "entry": {
+                    "badFormat": "The theme library entry has an invalid format.",
+                    "corrupted": "The theme library entry is corrupted: {{error}}",
+                    "invalidId": "Invalid theme library entry id.",
+                    "notFound": "This theme is not in the theme library: {{theme_id}}",
+                    "readFailed": "Failed to read the theme library entry: {{error}}"
+                },
+                "export": {
+                    "failed": "Failed to export the theme share bundle: {{error}}",
+                    "tooLarge": "{{what}} is {{size}} MB, over the {{limit}} MB restore limit, so it would be rejected on import. Background images are packed as-is: remove a few in Variable editor → Chat background image before exporting, or export colors only (Export JSON).",
+                    "whatLibraryBackup": "This theme library backup",
+                    "whatShareBundle": "This share bundle"
+                },
+                "exportFile": {
+                    "packFailed": "Failed to package the theme: {{error}}",
+                    "paramNotString": "Export parameter {{param}} must be a string, got {{type}}.",
+                    "readFailed": "Failed to read the theme: {{error}}",
+                    "unsupportedKind": "Unsupported export format: {{kind}} (must be zip / json / library)."
+                },
+                "full": "The theme library is full (limit {{limit}}). Delete some themes before saving.",
+                "import": {
+                    "dataTooLarge": "The share bundle is too large (base64 exceeds the limit).",
+                    "emptyData": "The share bundle is empty.",
+                    "failed": "Failed to import the theme share bundle: {{error}}",
+                    "invalidBase64": "The share bundle content is not valid base64.",
+                    "missingBackground": "{{key}}: the referenced background image does not exist on this device; reverted to native",
+                    "noUsableVars": "The share bundle has no usable palette variables (it may not be a Theme Studio share bundle)."
+                },
+                "list": {
+                    "failed": "Failed to list the theme library: {{error}}"
+                },
+                "restore": {
+                    "allFailed": "None of the themes in the backup bundle could be imported: {{reason}}",
+                    "dataTooLarge": "The backup bundle is too large (base64 exceeds the limit).",
+                    "emptyData": "The backup bundle is empty.",
+                    "fallbackName": "Theme",
+                    "importFailed": "Import failed: {{error}}",
+                    "invalidBase64": "The backup bundle content is not valid base64.",
+                    "noUsableVars": "This theme has no usable palette variables.",
+                    "nothingInBundle": "The bundle has no importable themes",
+                    "parseFailed": "Failed to parse the backup bundle: {{error}}",
+                    "unknownEntry": "Unknown entry"
+                },
+                "save": {
+                    "failed": "Failed to save to the theme library: {{error}}",
+                    "noUsableVars": "The current theme has no usable color variables (it may have just been reset). Adjust a few colors before saving it to the library."
+                },
+                "schedule": {
+                    "notSaved": "Schedule not saved: {{errors}}",
+                    "readFailed": "Failed to read the automatic theme schedule: {{error}}",
+                    "saveFailed": "Failed to save the automatic theme schedule: {{error}}"
+                },
+                "trash": {
+                    "exists": "A theme with this ID already exists.",
+                    "failed": "Could not update the theme trash: {{error}}",
+                    "missing": "No deleted copy of this theme is available.",
+                    "outsideDir": "The theme library or trash folder is a link; restore refused."
+                },
+                "updateMeta": {
+                    "builtin": "Built-in themes cannot be renamed or have their notes changed (they ship with the app). Use Apply + Save to library to store a copy, then edit that copy.",
+                    "emptyName": "The theme name cannot be empty.",
+                    "failed": "Failed to update the theme details: {{error}}",
+                    "invalidId": "Invalid library entry id; edit refused: {{theme_id}}",
+                    "invalidTags": "Invalid tags: send a list of strings (or one comma-separated string); every tag must be text.",
+                    "nothingToChange": "Nothing to change (none of name / note / tags was given).",
+                    "outsideDir": "The entry path is outside the theme library folder; edit refused."
+                }
+            },
+            "shareCard": {
+                "renderFailed": "Failed to render the preview image: {{error}}"
+            },
+            "theme": {
+                "apply": {
+                    "enabledNotBool": "enabled: cannot be parsed as a boolean: {{value}}",
+                    "materialsNotObject": "materials: must be an object, got {{type}}",
+                    "nameNotString": "name: must be a string, got {{type}}",
+                    "nothingWritten": "No changes were written: {{errors}}",
+                    "writeFailed": "Failed to write the theme: {{error}}"
+                },
+                "dayKind": {
+                    "weekday": "weekdays",
+                    "weekend": "weekends"
+                },
+                "errorSeparator": "; ",
+                "export": {
+                    "failed": "Failed to export the theme: {{error}}"
+                },
+                "file": {
+                    "empty": "The theme file is empty.",
+                    "invalidJson": "The theme file is not valid JSON: {{error}}",
+                    "missingVars": "The theme file has no vars / dark_vars field.",
+                    "notObject": "The theme file must be a JSON object.",
+                    "notUtf8": "The theme file is not UTF-8 text. You may have picked the wrong file.",
+                    "tooLong": "The theme file is too long ({{length}} characters, limit {{limit}})."
+                },
+                "getTheme": {
+                    "failed": "Failed to read the theme: {{error}}"
+                },
+                "image": {
+                    "empty": "The image is empty.",
+                    "saveFailed": "Failed to save the image: {{error}}",
+                    "tooLarge": "The image is too large ({{size}} bytes, limit {{limit}} bytes).",
+                    "unsupportedFormat": "Unsupported image format (only png / jpg / webp / gif are accepted)."
+                },
+                "import": {
+                    "backgroundMissing": "{{key}}: the referenced background image no longer exists; reverted to the native look",
+                    "empty": "The imported content is empty.",
+                    "failed": "Failed to import the theme: {{error}}",
+                    "invalidJson": "The imported content is not valid JSON: {{error}}",
+                    "missingVars": "The imported content has no vars / dark_vars field.",
+                    "noUsableVars": "The imported content has no usable variables (none of the names or values were recognized). The import was cancelled and the current palette is unchanged.",
+                    "notObject": "The imported content must be a JSON object.",
+                    "notString": "The imported content must be a string, got {{type}}.",
+                    "tooLong": "The imported content is too long ({{length}} characters, limit {{limit}})."
+                },
+                "listSeparator": ", ",
+                "loaderReport": {
+                    "notObject": "report must be an object.",
+                    "writeFailed": "Failed to write the diagnostics record: {{error}}"
+                },
+                "materialSpec": {
+                    "readFailed": "Failed to read the material parameter table: {{error}}"
+                },
+                "palette": {
+                    "badValue": "{{label}}: rejected invalid value for {{var}}: {{value}}",
+                    "badVarName": "{{label}}: rejected invalid variable name {{var}}",
+                    "notObject": "{{label}}: must be an object",
+                    "unknownVar": "{{label}}: rejected unknown variable name {{var}} (typo? See the variable list in the README)",
+                    "valueNotString": "{{label}}: the value of {{var}} must be a string"
+                },
+                "permissionHint": "Failed to write the theme: {{error}}. Check write permissions on the Theme Studio data directory ({{data_dir}}) and make sure no other process is locking it.",
+                "preset": {
+                    "copySuffix": "copy",
+                    "deleteFailed": "Failed to delete the custom preset: {{error}}",
+                    "limitReached": "Custom preset limit reached (at most {{limit}}); please delete an existing preset first.",
+                    "nameEmpty": "name cannot be empty.",
+                    "nameReserved": "\"{{name}}\" is the name of a built-in preset; please choose another preset name.",
+                    "nameTaken": "A custom preset named \"{{name}}\" already exists.",
+                    "nameTooLong": "Preset names can be at most 40 characters (currently {{length}}).",
+                    "notFound": "There is no custom preset named \"{{name}}\".",
+                    "saveFailed": "Failed to save the custom preset: {{error}}"
+                },
+                "previewMaterials": {
+                    "failed": "Failed to compile material variables: {{error}}"
+                },
+                "reset": {
+                    "failed": "Failed to restore the default theme: {{error}}",
+                    "themeJsonUnreadable": "theme.json can't be read right now (it may be in use or lack permissions). To avoid losing your saved material presets, the theme was not reset. Please try again later."
+                },
+                "schedule": {
+                    "enabledNotBool": "enabled is not a recognizable boolean: {{value}}",
+                    "fieldNotObject": "{{field}} must be an object",
+                    "notObject": "Schedule data must be a JSON object",
+                    "readFailed": "Failed to read the schedule: {{error}}",
+                    "unknownZones": "Unknown time slots for {{day}}: {{zones}}",
+                    "zoneBadId": "Invalid theme id for the {{day}} time slot \"{{zone}}\": {{value}}",
+                    "zoneMissingTheme": "The {{day}} time slot \"{{zone}}\" refers to a theme that doesn't exist: {{theme_id}}",
+                    "zoneNotString": "The {{day}} time slot \"{{zone}}\" must be a theme id string"
+                },
+                "shareJson": {
+                    "failed": "Failed to generate the theme JSON: {{error}}",
+                    "noShareableVars": "This theme has no palette variables that can be shared."
+                },
+                "status": {
+                    "readFailed": "Failed to read the runtime status: {{error}}"
+                },
+                "themeJson": {
+                    "parseFailed": "Failed to parse theme.json: {{error}}",
+                    "readFailed": "Failed to read theme.json: {{error}}"
+                }
             }
         }
     }

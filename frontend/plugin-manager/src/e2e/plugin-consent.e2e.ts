@@ -178,15 +178,22 @@ async function fixture(page: Page, options: Options = {}) {
       developer: { findings: {}, blind_spots: [], not_analyzed: [], manifest_permissions: null },
     }
   }
-  await page.route('**/plugin-permissions/plugins/consent_demo/panel', (route) =>
+  // Matched by path: the request carries ?locale=, which a glob would not match.
+  await page.route((url) => url.pathname.endsWith('/plugin-permissions/plugins/consent_demo/panel'), (route) =>
     route.fulfill({ json: panel() })
   )
   await page.route('**/plugin-permissions/plugins/consent_demo/permissions/*', async (route) => {
     const request = route.request()
     const permission = decodeURIComponent(new URL(request.url()).pathname.split('/').pop()!)
-    const body = request.postDataJSON() as { state: 'granted' | 'denied'; condition: string }
-    states[permission] = body.state
-    calls.decided.push([permission, body.state, body.condition])
+    if (request.method() === 'DELETE') {
+      // Back to undecided.
+      delete states[permission]
+      calls.decided.push([permission, 'undecided', ''])
+    } else {
+      const body = request.postDataJSON() as { state: 'granted' | 'denied'; condition: string }
+      states[permission] = body.state
+      calls.decided.push([permission, body.state, body.condition])
+    }
     await route.fulfill({ json: panel() })
   })
   await page.route('**/plugin-permissions/pending', async (route) => {
@@ -241,7 +248,10 @@ test('a plugin with nothing waiting starts without a dialog', async ({ page }) =
   const calls = await fixture(page)
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
   const permissions = page.locator('.perm-tab')
-  await expect(permissions).toContainText('No files the scan cannot see into')
+  // Nothing to decide: one sentence instead of empty tiers and an empty table.
+  await expect(permissions.locator('[data-test="no-permission"]')).toHaveText('This plugin needs no extra permissions.')
+  await expect(permissions.locator('[data-test="summary"]')).toHaveCount(0)
+  await expect(permissions.locator('.perm-head')).toHaveCount(0)
   await expect(permissions.getByRole('button', { name: 'Decide item by item' })).toHaveCount(0)
   await startButton(page).click()
   await expect.poll(() => calls.started).toBe(1)
@@ -396,4 +406,56 @@ test('an earlier plugin-wide denial can be withdrawn on the Permissions tab', as
   await line.getByRole('button', { name: 'Withdraw decision' }).click()
   await expect.poll(() => calls.revoked).toBe(1)
   await expect(line).toHaveCount(0)
+})
+
+test('allowing, refusing and undoing on the permission tab moves nothing on the page', async ({ page }) => {
+  const PUSH = 'plugin_sdk.main_agent.messages:push'
+  const calls = await fixture(page, {
+    permissions: {
+      [NET]: { declared: 'ask', findings: [{ file: 'main.py', line: 12 }] },
+      [ENV]: { declared: null, findings: [{ file: 'main.py', line: 20 }] },
+      [PUSH]: { declared: null, findings: [{ file: 'main.py', line: 30 }] },
+    },
+    // "Decide item by item" shows while items wait and goes away once all are decided.
+    waiting: 'to_confirm',
+  })
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
+  const tab = page.locator('.perm-tab')
+  await expect(tab.locator(`[data-test="row-${NET}"]`)).toBeVisible()
+  // Every row and what comes after the table: none of them may move.
+  const watched = [
+    `[data-test="summary"]`,
+    `[data-test="row-${NET}"]`,
+    `[data-test="row-${ENV}"]`,
+    `[data-test="row-${PUSH}"]`,
+    `[data-test="developer"]`,
+  ]
+  const boxes = () =>
+    Promise.all(watched.map(async (selector) => {
+      const box = await tab.locator(selector).boundingBox()
+      return box && { y: Math.round(box.y), height: Math.round(box.height) }
+    }))
+  const before = await boxes()
+  expect(before.every(Boolean)).toBe(true)
+
+  const step = async (action: () => Promise<void>, decided: number) => {
+    await action()
+    await expect.poll(() => calls.decided.length).toBe(decided)
+    // The saved answer is shown (buttons unlocked again) before measuring.
+    await expect(tab.locator(`[data-test="row-${ENV}"] button`).first()).toBeEnabled()
+    expect(await boxes()).toEqual(before)
+  }
+  await step(() => tab.locator(`[data-test="switch-${NET}"]`).click(), 1)
+  await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeEnabled()
+  await step(() => tab.locator(`[data-test="switch-${NET}"]`).click(), 2)
+  await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeDisabled()
+  await step(() => tab.locator(`[data-test="allow-${ENV}"]`).click(), 3)
+  await step(() => tab.locator(`[data-test="refuse-${ENV}"]`).click(), 4)
+  await expect(tab.locator('[data-test="decide-items"]')).toBeVisible()
+  await step(() => tab.locator(`[data-test="allow-${PUSH}"]`).click(), 5)
+  await expect(tab.locator(`[data-test="undecide-${PUSH}"]`)).toBeEnabled()
+  await expect(tab.locator('[data-test="decide-items"]')).toHaveCount(0)
+  await step(() => tab.locator(`[data-test="undecide-${PUSH}"]`).click(), 6)
+  await expect(tab.locator(`[data-test="undecide-off-${PUSH}"]`)).toBeDisabled()
 })

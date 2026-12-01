@@ -860,16 +860,22 @@ class CapabilityRegistry:
         except Exception:  # noqa: BLE001 - an unreadable switch counts as off
             return False
 
-    async def plugins(self) -> list[dict[str, Any]]:
+    async def plugins(self, *, include_in_development: bool = True) -> list[dict[str, Any]]:
         """Return the plugins the decision model selects from.
 
         Running, not passive, with at least one visible entry; none when the
         plugin switch is off. A plugin whose manifest has no short description
         gets the one written for it, once there is one.
+
+        ``include_in_development=False`` leaves out the workbench projects in
+        development (``in_development`` in the plugin list): the task brain
+        asks for that, while the gateway still serves them to familiars.
         """
         if not self.plugins_enabled():
             return []
         plugins = routable_plugins(await self._catalog.plugins())
+        if not include_in_development:
+            plugins = [plugin for plugin in plugins if plugin.get("in_development") is not True]
         if self._short_descriptions is not None:
             try:
                 plugins = await self._short_descriptions.apply(plugins)

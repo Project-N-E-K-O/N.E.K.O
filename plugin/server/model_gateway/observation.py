@@ -53,6 +53,16 @@ def normalize_usage(value: object, *, protocol: str = "openai_chat") -> dict | N
                 normalized[key] = count
         if normalized:
             result[field] = normalized
+    # Preserve top-level cache hit counters (e.g. StepFun ``cached_tokens`` or
+    # DeepSeek ``prompt_cache_hit_tokens``) under the standard OpenAI details key
+    # when ``prompt_tokens_details.cached_tokens`` was not supplied.
+    prompt_details = result.get("prompt_tokens_details")
+    if not (isinstance(prompt_details, dict) and "cached_tokens" in prompt_details):
+        for top_key in ("cached_tokens", "prompt_cache_hit_tokens"):
+            top_val = value.get(top_key)
+            if _count(top_val):
+                result.setdefault("prompt_tokens_details", {})["cached_tokens"] = top_val
+                break
     return result
 
 

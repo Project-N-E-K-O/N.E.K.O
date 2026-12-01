@@ -33,21 +33,28 @@ export type AskShape = 'permission' | 'confirmation' | 'questions' | 'words'
 export interface AskQuestion {
   /** What the answer names it by: where it stands among the questions ("0", "1", ...). Its own id is the model's, and need not differ from another's. */
   id: string
+  header?: string
   text: string
-  options: Array<{ label: string; description: string }>
+  options: Array<{ label: string; description: string; role?: string }>
   multi: boolean
 }
 
 export function askQuestions(ask: BoardAsk): AskQuestion[] {
   return (Array.isArray(ask.questions) ? ask.questions : []).flatMap((item, index) => {
     if (!item || typeof item !== 'object') return []
-    const { question, options, multi_select } = item as { question?: unknown; options?: unknown; multi_select?: unknown }
+    const { header, question, options, multi_select } = item as { header?: unknown; question?: unknown; options?: unknown; multi_select?: unknown }
     const offered = (Array.isArray(options) ? options : [])
-      .map(option => (option && typeof option === 'object'
-        ? { label: text((option as { label?: unknown }).label).trim(), description: text((option as { description?: unknown }).description).trim() }
-        : { label: String(option ?? '').trim(), description: '' }))
+      .map(option => {
+        if (option && typeof option === 'object') {
+          const obj = option as { label?: unknown; description?: unknown; role?: unknown }
+          const role = text(obj.role).trim()
+          return { label: text(obj.label).trim(), description: text(obj.description).trim(), ...(role ? { role } : {}) }
+        }
+        return { label: String(option ?? '').trim(), description: '' }
+      })
       .filter(option => option.label)
-    return [{ id: String(index), text: String(question ?? '').trim(), options: offered, multi: multi_select === true }]
+    const cleanHeader = text(header).trim()
+    return [{ id: String(index), ...(cleanHeader ? { header: cleanHeader } : {}), text: String(question ?? '').trim(), options: offered, multi: multi_select === true }]
   })
 }
 

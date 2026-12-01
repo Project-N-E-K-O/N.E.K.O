@@ -48,6 +48,7 @@ jobs:
       NEKO_REF: ${{ inputs.neko-ref }}
     steps:
       - name: Validate workflow inputs
+        id: validate
         shell: bash
         run: |
           if [[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]; then
@@ -62,24 +63,57 @@ jobs:
             echo "Market release requires a tag ref, got ${GITHUB_REF_TYPE}: ${GITHUB_REF_NAME}" >&2
             exit 1
           fi
+          NUM='(0|[1-9][0-9]*)'
+          PRE_ID='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          BUILD_ID='[0-9A-Za-z-]+'
+          SEMVER_TAG_RE="^v${NUM}\.${NUM}\.${NUM}(-${PRE_ID}(\.${PRE_ID})*)?(\+${BUILD_ID}(\.${BUILD_ID})*)?$"
+          if [[ "$NEKO_REF" == "main" || "$NEKO_REF" == "refs/heads/main" ]]; then
+            CANONICAL_NEKO_REF="refs/heads/main"
+          elif [[ "$NEKO_REF" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="refs/tags/${NEKO_REF}"
+          elif [[ "$NEKO_REF" == refs/tags/* && "${NEKO_REF#refs/tags/}" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="$NEKO_REF"
+          else
+            echo "Invalid neko-ref: must be main, refs/heads/main, or a semver v* release tag (got: $NEKO_REF)" >&2
+            exit 1
+          fi
+          echo "neko-checkout-ref=${CANONICAL_NEKO_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout plugin repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: plugin-repo
           persist-credentials: false
 
       - name: Checkout N.E.K.O
         id: neko
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ env.NEKO_REPOSITORY }}
-          ref: ${{ env.NEKO_REF }}
+          ref: ${{ steps.validate.outputs.neko-checkout-ref }}
           path: neko
           persist-credentials: false
 
+      - name: Verify N.E.K.O checkout ref
+        shell: bash
+        env:
+          CANONICAL_NEKO_REF: ${{ steps.validate.outputs.neko-checkout-ref }}
+          NEKO_COMMIT: ${{ steps.neko.outputs.commit }}
+        run: |
+          set -euo pipefail
+          actual_head="$(git -C neko rev-parse HEAD)"
+          if [[ ! "$actual_head" =~ ^[0-9a-f]{40}$ ]] || [[ "$actual_head" != "$NEKO_COMMIT" ]]; then
+            echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
+            exit 1
+          fi
+          fetch_head="$(git -C neko rev-parse 'FETCH_HEAD^{commit}')"
+          if [[ "$actual_head" != "$fetch_head" ]]; then
+            echo "N.E.K.O checkout HEAD ($actual_head) does not match FETCH_HEAD ($fetch_head) for $CANONICAL_NEKO_REF" >&2
+            exit 1
+          fi
+
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
       - name: Mount plugin into N.E.K.O tree
         id: mount
@@ -182,7 +216,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p plugin/neko_plugin_cli/target
-          uv run python -m plugin.neko_plugin_cli.cli check -r "${PLUGIN_ID}" | tee "plugin/neko_plugin_cli/target/${PLUGIN_ID}.market-release-check.txt"
+          uv run python -m plugin.neko_plugin_cli.cli check -r "${PLUGIN_ID}" --skip-tests | tee "plugin/neko_plugin_cli/target/${PLUGIN_ID}.market-release-check.txt"
 
       - name: Name release package
         working-directory: neko
@@ -204,7 +238,7 @@ jobs:
 
       - name: Upload build output for isolated evidence
         id: build-output
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: market-build-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -212,9 +246,359 @@ jobs:
             neko/plugin/neko_plugin_cli/target/${{ steps.mount.outputs.package-name }}
             neko/plugin/neko_plugin_cli/target/${{ inputs.plugin-id }}.market-release-check.txt
 
+  plugin-tests:
+    needs: release
+    permissions:
+      contents: read
+    outputs:
+      neko-commit: ${{ steps.neko.outputs.commit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLUGIN_ID: ${{ inputs.plugin-id }}
+      PLUGIN_DIRECTORY: ${{ inputs.plugin-directory }}
+      MARKET_PACKAGE_NAME: ${{ needs.release.outputs.package-name }}
+      MARKET_MODE: release
+      NEKO_REPOSITORY: ${{ inputs.neko-repository }}
+      NEKO_REF: ${{ inputs.neko-ref }}
+      RELEASE_NEKO_COMMIT: ${{ needs.release.outputs.neko-commit }}
+    steps:
+      - name: Validate workflow inputs
+        id: validate
+        shell: bash
+        run: |
+          if [[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]; then
+            echo "Invalid plugin id: $PLUGIN_ID" >&2
+            exit 1
+          fi
+          if [[ "$NEKO_REPOSITORY" != "Project-N-E-K-O/N.E.K.O" ]]; then
+            echo "Market releases require the official N.E.K.O builder" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            echo "Market release requires a tag ref, got ${GITHUB_REF_TYPE}: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          if [[ ! "${RELEASE_NEKO_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid release neko-commit: ${RELEASE_NEKO_COMMIT:-}" >&2
+            exit 1
+          fi
+          NUM='(0|[1-9][0-9]*)'
+          PRE_ID='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          BUILD_ID='[0-9A-Za-z-]+'
+          SEMVER_TAG_RE="^v${NUM}\.${NUM}\.${NUM}(-${PRE_ID}(\.${PRE_ID})*)?(\+${BUILD_ID}(\.${BUILD_ID})*)?$"
+          if [[ "$NEKO_REF" == "main" || "$NEKO_REF" == "refs/heads/main" ]]; then
+            CANONICAL_NEKO_REF="$RELEASE_NEKO_COMMIT"
+          elif [[ "$NEKO_REF" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="refs/tags/${NEKO_REF}"
+          elif [[ "$NEKO_REF" == refs/tags/* && "${NEKO_REF#refs/tags/}" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="$NEKO_REF"
+          else
+            echo "Invalid neko-ref: must be main, refs/heads/main, or a semver v* release tag (got: $NEKO_REF)" >&2
+            exit 1
+          fi
+          echo "neko-checkout-ref=${CANONICAL_NEKO_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout plugin repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: plugin-repo
+          persist-credentials: false
+
+      - name: Checkout N.E.K.O
+        id: neko
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ env.NEKO_REPOSITORY }}
+          ref: ${{ steps.validate.outputs.neko-checkout-ref }}
+          path: neko
+          persist-credentials: false
+
+      - name: Verify N.E.K.O checkout ref
+        shell: bash
+        env:
+          CANONICAL_NEKO_REF: ${{ steps.validate.outputs.neko-checkout-ref }}
+          NEKO_COMMIT: ${{ steps.neko.outputs.commit }}
+          RELEASE_NEKO_COMMIT: ${{ needs.release.outputs.neko-commit }}
+        run: |
+          set -euo pipefail
+          actual_head="$(git -C neko rev-parse HEAD)"
+          if [[ ! "$actual_head" =~ ^[0-9a-f]{40}$ ]] || [[ "$actual_head" != "$NEKO_COMMIT" ]]; then
+            echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
+            exit 1
+          fi
+          if [[ "$actual_head" != "$RELEASE_NEKO_COMMIT" ]]; then
+            echo "N.E.K.O checkout HEAD ($actual_head) does not match release commit ($RELEASE_NEKO_COMMIT)" >&2
+            exit 1
+          fi
+          fetch_head="$(git -C neko rev-parse 'FETCH_HEAD^{commit}')"
+          if [[ "$actual_head" != "$fetch_head" ]]; then
+            echo "N.E.K.O checkout HEAD ($actual_head) does not match FETCH_HEAD ($fetch_head) for $CANONICAL_NEKO_REF" >&2
+            exit 1
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Mount plugin into N.E.K.O tree
+        run: |
+          uv run --no-project python - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import tomllib
+
+          plugin_id = os.environ["PLUGIN_ID"]
+          if re.fullmatch(r"[a-z][a-z0-9_]*", plugin_id) is None:
+              raise SystemExit("Invalid plugin-id")
+          def normalize_plugin_directory(value):
+              path = "" if value is None else value
+              if (not isinstance(path, str) or len(path) > 500 or path.startswith("/")
+                      or any(c in path for c in "\\:%?#")
+                      or any(ord(c) < 32 or ord(c) == 127 for c in path)):
+                  raise ValueError("Invalid plugin-directory: use a repository-relative directory")
+              while path.startswith("./"):
+                  path = path[2:]
+              path = path.rstrip("/")
+              if path in {"", "."}:
+                  return ""
+              if any(p in ("", ".", "..") or p != p.strip() or p.endswith(".") for p in path.split("/")):
+                  raise ValueError("Invalid plugin-directory: ambiguous names and traversal are forbidden")
+              return path
+
+          directory = normalize_plugin_directory(os.environ["PLUGIN_DIRECTORY"])
+          repository = Path("plugin-repo").resolve(strict=True)
+          source = (repository / directory).resolve(strict=True)
+          if not source.is_relative_to(repository) or not source.is_dir():
+              raise SystemExit("plugin-directory must stay inside the checked-out repository")
+          if any(p.is_symlink() for p in [repository / directory, *(repository / directory).parents]
+                 if p.is_relative_to(repository)) or any(p.is_symlink() for p in source.rglob("*")):
+              raise SystemExit("Plugin source must not contain symbolic links")
+          manifest = tomllib.loads((source / "plugin.toml").read_text(encoding="utf-8"))
+          plugin = manifest.get("plugin", {})
+          if plugin.get("id") != plugin_id:
+              raise SystemExit("plugin-id must match the selected directory's plugin.toml [plugin].id")
+          tag = os.environ.get("GITHUB_REF_NAME", "")
+          tag_version = tag[1:] if tag.startswith(("v", "V")) else tag
+          if os.environ.get("GITHUB_REF_TYPE") == "tag" and tag_version != plugin.get("version"):
+              raise SystemExit("Release tag must match the selected plugin.toml [plugin].version")
+          plugins = (Path("neko").resolve(strict=True) / "plugin/plugins").resolve()
+          plugins.mkdir(parents=True, exist_ok=True)
+          destination = plugins / plugin_id
+          if destination.is_symlink() or not destination.resolve().is_relative_to(plugins):
+              raise SystemExit("Unsafe plugin destination")
+          if destination.exists():
+              shutil.rmtree(destination)
+          shutil.copytree(source, destination)
+          def inherit_tooling(shared, mounted):
+              if shared.is_dir():
+                  if mounted.exists() and not mounted.is_dir():
+                      raise SystemExit("Shared tooling directory conflicts with a plugin file")
+                  mounted.mkdir(exist_ok=True)
+                  for child in shared.iterdir():
+                      inherit_tooling(child, mounted / child.name)
+              elif not mounted.exists():
+                  shutil.copy2(shared, mounted)
+
+          for name in (".github", ".vscode", ".gitignore"):
+              shared = repository / name
+              if source != repository and (shared.exists() or shared.is_symlink()):
+                  if shared.is_symlink() or (shared.is_dir() and any(p.is_symlink() for p in shared.rglob("*"))):
+                      raise SystemExit("Shared tooling must not contain symbolic links")
+                  inherit_tooling(shared, destination / name)
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+              output.write(f"MARKET_PLUGIN_DIRECTORY={directory}\n")
+          PY
+
+      - name: Ruff check
+        run: >-
+          uvx ruff==0.12.4 check --ignore-noqa --isolated
+          --no-respect-gitignore --target-version py311 --line-length 120
+          --select E4,E7,E9,F,I --exclude vendor "plugin-repo/${MARKET_PLUGIN_DIRECTORY}"
+
+      - name: Download exact release build output
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.release.outputs.artifact-id }}
+          path: release-build-output
+          merge-multiple: true
+
+      - name: Restore release vendor payload
+        run: |
+          uv run --no-project python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import stat
+          import tomllib
+          import unicodedata
+          import zipfile
+
+          MAX_VENDOR_ENTRIES = 10_000
+          MAX_VENDOR_BYTES = 1024 * 1024 * 1024
+          MAX_MEMBER_BYTES = 256 * 1024 * 1024
+          CHUNK_BYTES = 65_536
+
+          plugin_id = os.environ["PLUGIN_ID"]
+          if re.fullmatch(r"[a-z][a-z0-9_]*", plugin_id) is None:
+              raise SystemExit("Invalid plugin-id")
+          package_name = os.environ["MARKET_PACKAGE_NAME"]
+          if len(package_name) > 255 or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.neko-plugin", package_name) is None:
+              raise SystemExit("Invalid package-name: use a plain .neko-plugin filename, without paths or wildcards")
+          if os.environ.get("GITHUB_REF_TYPE") != "tag":
+              raise SystemExit("Market release requires a tag ref")
+          tag = os.environ["GITHUB_REF_NAME"]
+          tag_version = tag[1:] if tag.startswith(("v", "V")) else tag
+
+          target = Path("release-build-output").resolve(strict=True)
+          package = target / package_name
+          expected = {package.name, f"{plugin_id}.market-release-check.txt"}
+          entries = list(target.iterdir())
+          if (package.parent != target or {entry.name for entry in entries} != expected
+                  or any(entry.is_symlink() or not entry.is_file() for entry in entries)):
+              raise SystemExit("Release build output must contain exactly the selected package and its check output")
+          data = package.read_bytes()
+          report = (target / f"{plugin_id}.market-release-check.txt").read_text(encoding="utf-8")
+          checked = re.findall(r"^\s*package_sha256=([0-9a-f]{64})\s*$", report, re.MULTILINE)
+          if (checked != [hashlib.sha256(data).hexdigest()] or f"[OK] {plugin_id}:" not in report
+                  or re.search(r"^\s*payload_hash_verified=True\s*$", report, re.MULTILINE) is None):
+              raise SystemExit("Package does not match the one that passed the release check")
+
+          plugins = (Path("neko").resolve(strict=True) / "plugin/plugins").resolve(strict=True)
+          plugin_dir = plugins / plugin_id
+          if plugin_dir.is_symlink() or not plugin_dir.is_dir() or not plugin_dir.resolve(strict=True).is_relative_to(plugins):
+              raise SystemExit("Unsafe mounted plugin directory")
+          if any(p.is_symlink() for p in plugin_dir.rglob("*")):
+              raise SystemExit("Mounted plugin directory must not contain symbolic links")
+          vendor_dir = plugin_dir / "vendor"
+          if vendor_dir.is_symlink():
+              raise SystemExit("Mounted plugin vendor path must not be a symbolic link")
+          if vendor_dir.exists():
+              if vendor_dir.is_dir():
+                  shutil.rmtree(vendor_dir)
+              else:
+                  vendor_dir.unlink()
+
+          vendor_bare = f"payload/plugins/{plugin_id}/vendor"
+          vendor_prefix = f"{vendor_bare}/"
+          vendor_root: Path | None = None
+          vendor_entries = 0
+          total_vendor_bytes = 0
+          seen_rel_paths: set[str] = set()
+
+          with zipfile.ZipFile(package) as archive:
+              if archive.namelist().count("manifest.toml") != 1:
+                  raise SystemExit("Package must contain exactly one manifest.toml")
+              manifest = tomllib.loads(archive.read("manifest.toml").decode("utf-8"))
+              if manifest.get("id") != plugin_id or manifest.get("package_type") != "plugin" or manifest.get("version") != tag_version:
+                  raise SystemExit("Actual package identity/version does not match the selected plugin and release tag")
+              if archive.namelist().count("metadata.toml") != 1:
+                  raise SystemExit("Package must contain exactly one metadata.toml")
+              metadata = tomllib.loads(archive.read("metadata.toml").decode("utf-8"))
+              payload_hash = metadata.get("payload", {}).get("hash")
+              if not isinstance(payload_hash, str) or re.fullmatch(r"[0-9a-f]{64}", payload_hash) is None:
+                  raise SystemExit("Package payload hash is missing")
+              if re.findall(r"^\s*payload_hash=(\S+)\s*$", report, re.MULTILINE) != [payload_hash]:
+                  raise SystemExit("Package does not match the one that passed the release check")
+
+              for info in archive.infolist():
+                  raw_name = info.filename
+                  if raw_name == vendor_bare:
+                      if stat.S_ISLNK(info.external_attr >> 16) or not info.is_dir():
+                          raise SystemExit("Unsafe vendor root entry in archive")
+                      continue
+                  if raw_name == vendor_prefix:
+                      if stat.S_ISLNK(info.external_attr >> 16) or not info.is_dir():
+                          raise SystemExit("Unsafe vendor root directory entry in archive")
+                      vendor_entries += 1
+                      if vendor_entries > MAX_VENDOR_ENTRIES:
+                          raise SystemExit("Too many vendored entries in package archive")
+                      if vendor_root is None:
+                          vendor_dir.mkdir(parents=True, exist_ok=True)
+                          vendor_root = vendor_dir.resolve(strict=True)
+                      continue
+                  if not raw_name.startswith(vendor_prefix):
+                      normalized_slashes = raw_name.replace("\\", "/")
+                      if normalized_slashes == vendor_bare or normalized_slashes.startswith(vendor_prefix):
+                          raise SystemExit(f"Unsafe path separator in archive entry: {raw_name!r}")
+                      continue
+
+                  if "\\" in raw_name or raw_name.startswith("/"):
+                      raise SystemExit(f"Unsafe path syntax in vendored archive entry: {raw_name!r}")
+                  if stat.S_ISLNK(info.external_attr >> 16):
+                      raise SystemExit(f"Symbolic link is not allowed in vendored payload: {raw_name!r}")
+
+                  rel_raw = raw_name[len(vendor_prefix):]
+                  if info.is_dir() and rel_raw.endswith("/"):
+                      rel_raw = rel_raw[:-1]
+                  parts = rel_raw.split("/") if rel_raw else []
+                  if not parts or any(part in ("", ".", "..") for part in parts):
+                      raise SystemExit(f"Unsafe path traversal in vendored archive entry: {raw_name!r}")
+
+                  canonical = unicodedata.normalize("NFC", "/".join(parts)).casefold()
+                  if canonical in seen_rel_paths:
+                      raise SystemExit(f"Duplicate vendored path in archive: {raw_name!r}")
+                  seen_rel_paths.add(canonical)
+
+                  vendor_entries += 1
+                  if vendor_entries > MAX_VENDOR_ENTRIES:
+                      raise SystemExit("Too many vendored entries in package archive")
+
+                  if vendor_root is None:
+                      vendor_dir.mkdir(parents=True, exist_ok=True)
+                      vendor_root = vendor_dir.resolve(strict=True)
+
+                  current = vendor_root
+                  dir_parts = parts if info.is_dir() else parts[:-1]
+                  for part in dir_parts:
+                      current = current / part
+                      if current.is_symlink():
+                          raise SystemExit(f"Symlink ancestor encountered in vendor destination: {current}")
+                      if current.exists():
+                          if not current.is_dir():
+                              raise SystemExit(f"File/directory collision in vendored path: {current}")
+                      else:
+                          current.mkdir()
+                      if not current.resolve(strict=True).is_relative_to(vendor_root):
+                          raise SystemExit(f"Escaping vendor directory destination: {current}")
+
+                  if info.is_dir():
+                      continue
+
+                  if info.file_size > MAX_MEMBER_BYTES:
+                      raise SystemExit(f"Vendored entry exceeds single-member size limit: {raw_name!r}")
+                  dest = vendor_root.joinpath(*parts)
+                  if dest.is_symlink() or dest.exists():
+                      raise SystemExit(f"File/directory collision in vendored entry: {raw_name!r}")
+
+                  member_bytes = 0
+                  with archive.open(info, "r") as src, dest.open("wb") as dst:
+                      while True:
+                          chunk = src.read(CHUNK_BYTES)
+                          if not chunk:
+                              break
+                          member_bytes += len(chunk)
+                          total_vendor_bytes += len(chunk)
+                          if member_bytes > MAX_MEMBER_BYTES:
+                              raise SystemExit(f"Vendored entry stream exceeds size limit: {raw_name!r}")
+                          if total_vendor_bytes > MAX_VENDOR_BYTES:
+                              raise SystemExit("Total restored vendor payload exceeds size limit")
+                          dst.write(chunk)
+                  if not dest.resolve(strict=True).is_relative_to(vendor_root):
+                      raise SystemExit(f"Escaping vendor file destination: {dest}")
+                  os.chmod(dest, 0o755 if ((info.external_attr >> 16) & 0o111) else 0o644)
+          PY
+
+      - name: Run plugin tests
+        working-directory: neko
+        run: uv run python -m plugin.neko_plugin_cli.cli check -r "${PLUGIN_ID}"
+
   evidence:
     timeout-minutes: 30
-    needs: release
+    needs: [release, plugin-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -228,6 +612,7 @@ jobs:
       NEKO_REPOSITORY: ${{ inputs.neko-repository }}
       NEKO_REF: ${{ inputs.neko-ref }}
       NEKO_COMMIT: ${{ needs.release.outputs.neko-commit }}
+      PLUGIN_TESTS_NEKO_COMMIT: ${{ needs.plugin-tests.outputs.neko-commit }}
     steps:
       # Evidence is written by workflow-owned code only: no checkout, install,
       # or execution of plugin-controlled code can touch it before signing.
@@ -265,6 +650,9 @@ jobs:
               raise SystemExit("Package does not match the one that passed the release check")
           if re.fullmatch(r"[0-9a-f]{40}", os.environ["NEKO_COMMIT"]) is None:
               raise SystemExit("N.E.K.O builder commit is missing")
+          if (re.fullmatch(r"[0-9a-f]{40}", os.environ.get("PLUGIN_TESTS_NEKO_COMMIT", "")) is None
+                  or os.environ["PLUGIN_TESTS_NEKO_COMMIT"] != os.environ["NEKO_COMMIT"]):
+              raise SystemExit("N.E.K.O builder commit mismatch between release and plugin-tests")
           if os.environ.get("GITHUB_REF_TYPE") != "tag":
               raise SystemExit("Market release requires a tag ref")
           tag = os.environ["GITHUB_REF_NAME"]
@@ -308,7 +696,7 @@ jobs:
 
       - name: Upload signing input
         id: signing-input
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: market-signing-input-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -340,7 +728,7 @@ jobs:
             signed-output/market-evidence.json
 
       - name: Upload Market evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ inputs.plugin-id }}-market-evidence
           overwrite: true

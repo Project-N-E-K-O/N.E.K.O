@@ -1507,6 +1507,8 @@ function _companionAppendError(state, err) {
     if (err && err.code === 'assist_api_not_configured') {
         msg = _cardAssistT('character.aiAssistApiMissing',
             '通用模型供应商尚未配置。请在「API Key 设置」里完成配置后再试。');
+    } else if (err && err.code === 'AGENT_QUOTA_EXCEEDED' && typeof window.translateStatusMessage === 'function') {
+        msg = window.translateStatusMessage({ code: err.code }) || msg;
     }
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system card-companion-error';

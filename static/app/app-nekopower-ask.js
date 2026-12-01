@@ -76,6 +76,12 @@
 
     function text(value) { return typeof value === 'string' ? value.trim() : ''; }
 
+    function isPlanReviseOption(option, index, total) {
+        if (option && option.role === 'revise') return true;
+        if (option && option.role === 'approve') return false;
+        return total > 1 && index === total - 1;
+    }
+
     /** The questions of an `ask_user_question` call, each named by where it stands among them. */
     function questionsOf(question) {
         var list = Array.isArray(question && question.questions) ? question.questions : [];
@@ -84,10 +90,10 @@
             if (!item || typeof item !== 'object') return;
             var options = (Array.isArray(item.options) ? item.options : []).map(function (option) {
                 return option && typeof option === 'object'
-                    ? { label: text(option.label), description: text(option.description) }
-                    : { label: text(String(option == null ? '' : option)), description: '' };
+                    ? { label: text(option.label), description: text(option.description), role: text(option.role) }
+                    : { label: text(String(option == null ? '' : option)), description: '', role: '' };
             }).filter(function (option) { return option.label; });
-            made.push({ id: String(index), text: text(item.question), options: options, multi: item.multi_select === true });
+            made.push({ id: String(index), header: text(item.header), text: text(item.question), options: options, multi: item.multi_select === true });
         });
         return made;
     }
@@ -119,20 +125,25 @@
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
         var options = Array.isArray(asked.options) ? asked.options.filter(function (option) { return WORDS[option]; }) : [];
         var questions = questionsOf(asked);
-        var whole = text(detail.command) || text(detail.path);
-        var said = saidHere(asked);
-        // The line that says it left part of something out: of the command or path, or (where it
-        // names neither) of whatever else it is said by, and of whom something is delivered to.
-        var cut = said.cut;
-        if (cut) {
-            whole = [whole || text(asked.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
-                .filter(Boolean).join('\n');
-        }
         var shape = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
                 : questions.some(function (item) { return item.options.length; }) ? 'questions' : 'words';
+        var requireWholeBeforeApprove = shape === 'permission' && asked.category === 'cron_schedule';
+        var whole = requireWholeBeforeApprove ? text(detail.command) : (text(detail.command) || text(detail.path));
+        var said = saidHere(asked);
+        // The line that says it left part of something out: of the command or path, or (where it
+        // names neither) of whatever else it is said by, and of whom something is delivered to.
+        // For cron_schedule, require the actual bound command payload (never fall back to a short title/tool name).
+        var cut = said.cut;
+        if (cut && !requireWholeBeforeApprove) {
+            whole = [whole || text(asked.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
+                .filter(Boolean).join('\n');
+        }
+        var questionText = text(asked.question_key)
+            ? tr(text(asked.question_key), text(asked.question), asked.question_params && typeof asked.question_params === 'object' ? asked.question_params : undefined)
+            : text(asked.question);
         var line = shape === 'permission' ? (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category))
-            : [text(asked.question), text(asked.details)].filter(Boolean).join(' ');
+            : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
         return {
             id: text(asked.id),
@@ -142,9 +153,14 @@
             // The folder a command is to be run in, where it names one: the same command does
             // something else in another project, so it is said beside what is approved.
             cwd: shape === 'permission' ? text(detail.cwd) : '',
-            // Whether all of what it would do has to be opened before a wider approval is offered.
+            // Whether all of what it would do has to be opened before a wider approval (or any approval for cron_schedule) is offered.
             needsWhole: shape === 'permission'
-                && (cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+                && (requireWholeBeforeApprove || cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+            requireWholeBeforeApprove: requireWholeBeforeApprove,
+            planApproval: asked.plan_approval === true,
+            planText: text(asked.plan_text),
+            planPath: text(asked.plan_path),
+            planSummary: text(asked.plan_summary),
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -321,24 +337,35 @@
         var settling = Boolean(options.settle);
         // Shown whole from the start where "once" alone allows all of it: the Python packages a
         // familiar's plugin locks, asked about each time (one approval installs every one of them).
-        var wholeOpen = Boolean(options.question && options.question.category === 'plugin_dependencies');
+        var packages = Boolean(options.question && options.question.category === 'plugin_dependencies');
+        var wholeOpen = Boolean((shown.requireWholeBeforeApprove || packages) && shown.whole);
+        // Keep full plan text visible by default before approval; missing or collapsed plan disables approval buttons.
+        var isPlanApproval = Boolean(shown.planApproval || shown.planText);
+        var planOpen = true;
         var picked = {};
         var buttons = [];
         var wide = [];
 
+        function planBlockedNow() {
+            return Boolean(isPlanApproval && (!shown.planText || !planOpen));
+        }
+
         function refresh() {
+            var planBlocked = planBlockedNow();
+            var wholeBlocked = Boolean(shown.requireWholeBeforeApprove && !shown.whole)
+                || Boolean(shown.needsWhole && !wholeOpen);
             buttons.forEach(function (button) {
-                button.disabled = busy || done || settling || unknown;
+                button.disabled = busy || done || settling || unknown || (planBlocked && button._planGated !== false);
                 button.style.opacity = button.disabled ? '0.55' : '1';
                 button.style.cursor = button.disabled ? 'default' : 'pointer';
             });
-            wide.forEach(function (button) { button.style.display = shown.needsWhole && !wholeOpen ? 'none' : ''; });
+            wide.forEach(function (button) { button.style.display = wholeBlocked ? 'none' : ''; });
             if (hint) {
-                hint.style.display = shown.needsWhole && !wholeOpen && wide.length ? '' : 'none';
+                hint.style.display = wholeBlocked && wide.length ? '' : 'none';
                 // Cut, and nothing here to show it whole by: the wider approvals are given elsewhere.
                 hint.textContent = word(shown.whole ? 'wideHint' : 'wideBlocked');
             }
-            if (input) input.disabled = busy || done || unknown;
+            if (input) input.disabled = busy || done || unknown || planBlocked;
         }
         function button(label, style, press) {
             var node = el('button', Object.assign({}, BUTTON, style || {}), label);
@@ -348,8 +375,8 @@
             buttons.push(node);
             return node;
         }
-        async function give(given) {
-            if (busy || done || settling || unknown) return;
+        async function give(given, allowWhenPlanBlocked) {
+            if (busy || done || settling || unknown || (planBlockedNow() && !allowWhenPlanBlocked)) return;
             busy = true;
             status.textContent = '';
             refresh();
@@ -390,16 +417,26 @@
         var input = null;
         var hint = null;
         if (shown.shape === 'questions') {
+            var trimmedPlan = shown.planText ? shown.planText.trim() : '';
             shown.questions.forEach(function (item, index) {
-                box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + item.text : item.text));
+                var qText = item.text;
+                if (trimmedPlan) {
+                    if (shown.planSummary && item.text === shown.planSummary + '\n\n' + trimmedPlan) {
+                        qText = shown.planSummary;
+                    } else if (item.text.trim() === trimmedPlan) {
+                        qText = item.header || shown.planPath || word('title');
+                    }
+                }
+                box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + qText : qText));
                 if (!item.options.length) return;
                 var row = el('div', ROW);
-                item.options.forEach(function (option) {
+                item.options.forEach(function (option, optionIndex) {
+                    var isRevise = isPlanReviseOption(option, optionIndex, item.options.length);
                     var node = button(option.label, null, function () {
                         if (shown.quick) {
                             var selected = {};
                             selected[item.id] = [option.label];
-                            give({ selected: selected, text: input ? input.value : '' });
+                            give({ selected: selected, text: planBlockedNow() ? '' : (input ? input.value : '') }, isRevise);
                             return;
                         }
                         var had = picked[item.id] || [];
@@ -413,6 +450,7 @@
                             each.style.fontWeight = on ? '600' : '';
                         });
                     });
+                    node._planGated = !isRevise;
                     node.dataset.option = option.label;
                     if (option.description) node.title = option.label + ' — ' + option.description;
                     row.appendChild(node);
@@ -436,6 +474,31 @@
                 where.className = 'task-ask-cwd';
                 box.appendChild(where);
             }
+        }
+
+        if (shown.planPath) {
+            var planPathEl = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, shown.planPath);
+            planPathEl.className = 'task-ask-plan-path';
+            box.appendChild(planPathEl);
+        }
+        if (shown.planText) {
+            var planPre = el('pre', {
+                display: 'block', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
+                background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
+            }, shown.planText);
+            planPre.className = 'task-ask-whole task-ask-plan';
+            var planToggle = el('button', Object.assign({}, BUTTON, PLAIN), word('hideWhole'));
+            planToggle.type = 'button';
+            planToggle.dataset.askPlan = 'toggle';
+            planToggle.addEventListener('click', function () {
+                planOpen = !planOpen;
+                planPre.style.display = planOpen ? 'block' : 'none';
+                planToggle.textContent = word(planOpen ? 'hideWhole' : 'showWhole');
+                refresh();
+            });
+            box.appendChild(planPre);
+            box.appendChild(el('div', ROW)).appendChild(planToggle);
         }
 
         if (shown.shape === 'permission') {
@@ -462,7 +525,7 @@
                     give({ choice: option, note: input ? input.value : '' });
                 });
                 node.dataset.choice = option;
-                if (WIDE_CHOICES.indexOf(option) !== -1) wide.push(node);
+                if (WIDE_CHOICES.indexOf(option) !== -1 || (shown.requireWholeBeforeApprove && option !== 'deny')) wide.push(node);
                 choices.appendChild(node);
             });
             box.appendChild(choices);
@@ -656,6 +719,9 @@
         }
         // Shown from here on: what waited for the window of this task is older, and is let go of.
         queued = queued.filter(function (args) { return args[0] !== taskId; });
+        rehydrateFromChat();
+        // Rehydration may just have marked this question as already answered/closed.
+        if (isOver(shown.id)) return;
         var card = open.get(taskId);
         if (card && card.questionId === shown.id) {
             // The chat keeps only its latest messages: a card that was pushed out while its
@@ -684,6 +750,9 @@
             flying.delete(key);
         });
         var now = new Date();
+        var resolvedTitle = (question && typeof question === 'object' && text(question.title_key))
+            ? tr(text(question.title_key), text(title))
+            : text(title);
         var message = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',
@@ -691,7 +760,7 @@
             time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             createdAt: now.getTime(),
             blocks: [{
-                type: 'nekopower_ask', taskId: taskId, questionId: shown.id, title: text(title), question: question,
+                type: 'nekopower_ask', taskId: taskId, questionId: shown.id, title: resolvedTitle, question: question,
                 state: 'pending', noNote: route === 'plugin'
             }]
         };
@@ -729,12 +798,68 @@
 
     var syncing = null;
     var again = false;
+    var restoringWebAsk = false;
+    /**
+     * Adopt ask cards already present in the chat window (for example after Electron hands chat
+     * history over between compact and full windows, or Web mode restores answered cards).
+     */
+    function rehydrateFromChat() {
+        var api = host();
+        if (!api || typeof api.getState !== 'function') return;
+        var state = null;
+        try { state = api.getState(); } catch (_) { state = null; }
+        var list = state && Array.isArray(state.messages) ? state.messages : [];
+        if (!list.length) return;
+        list.forEach(function (message) {
+            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return;
+            var block = message.blocks[0];
+            if (!block || block.type !== 'nekopower_ask') return;
+            var taskId = String(block.taskId || '');
+            var questionId = text(block.questionId);
+            if (block.state === 'answered' || block.state === 'closed') {
+                if (questionId) setOver(questionId);
+                if (taskId) {
+                    var tracked = open.get(taskId);
+                    if (tracked && (!questionId || tracked.questionId === questionId)) {
+                        open.delete(taskId);
+                    }
+                    if (questionId) flying.delete(taskId + ':' + questionId);
+                }
+            }
+        });
+        for (var i = list.length - 1; i >= 0; i -= 1) {
+            var message = list[i];
+            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) continue;
+            var block = message.blocks[0];
+            if (!block || block.type !== 'nekopower_ask') continue;
+            if (block.state !== 'pending' && block.state !== 'sending') continue;
+            var taskId = String(block.taskId || '');
+            var questionId = text(block.questionId);
+            if (!taskId || isOver(questionId) || open.has(taskId)) continue;
+            var flight = taskId + ':' + questionId;
+            var inFlight = flying.get(flight);
+            if (inFlight) {
+                open.set(taskId, inFlight);
+                continue;
+            }
+            var adopted = { message: message, questionId: questionId, whose: '' };
+            open.set(taskId, adopted);
+            if (block.state === 'sending') lookFor(adopted, flight);
+        }
+    }
     /**
      * Read what waits now: questions put while the page was away are shown, cards of ones that are
      * over closed. What the page's connection said of a task while the read was on its way is
      * newer than the read, and stands; so does the character the page is with by then.
      */
     function sync() {
+        var api = host();
+        if (!window.nekoChatHistory && api && typeof api.restoreWebAskHistory === 'function') {
+            restoringWebAsk = true;
+            try { api.restoreWebAskHistory(character()); } catch (_) { /* ignore */ }
+            restoringWebAsk = false;
+        }
+        rehydrateFromChat();
         if (syncing) {
             // Asked for while one is on its way: that one may have been answered before what
             // prompted this, so another follows it.
@@ -836,12 +961,24 @@
         });
     }
 
+    window.addEventListener('react-chat-window:messages-replaced', function (event) {
+        if (restoringWebAsk) return;
+        var detail = event && event.detail ? event.detail : {};
+        rehydrateFromChat();
+        if (detail.historyRestore) sync();
+    });
+
     window.addEventListener('react-chat-window:action', function (event) {
         var detail = event.detail || {};
         var action = detail.action || {};
         if (action.action !== 'nekopower_ask_answer') return;
         var payload = action.payload || {};
-        var card = open.get(String(payload.taskId || ''));
+        var taskId = String(payload.taskId || '');
+        var card = open.get(taskId);
+        if (!card) {
+            rehydrateFromChat();
+            card = open.get(taskId);
+        }
         if (!card || card.questionId !== text(payload.questionId)) return;
         var block = card.message.blocks[0];
         if (block.state !== 'pending') return;
@@ -924,7 +1061,7 @@
     }
 
     window.NekoPowerAsk = {
-        view: view, answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, shownAnswer: shownAnswer,
+        view: view, answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
         word: word, SETTLE_MS: SETTLE_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
     };
 })();

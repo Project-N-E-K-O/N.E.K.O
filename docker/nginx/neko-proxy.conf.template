@@ -20,8 +20,9 @@ server {
     # 禁用默认的 Nginx 版本显示
     server_tokens off;
 
-    # 取消客户端请求体大小限制
-    client_max_body_size 0;
+    # 限制客户端请求体大小并启用流式转发，避免未认证大请求在落盘缓冲阶段耗尽磁盘
+    client_max_body_size 2g;
+    proxy_request_buffering off;
 
     # L1c：路由表，按上游服务分组
     include @@NGINX_NEKO_DIR@@/locations.conf;

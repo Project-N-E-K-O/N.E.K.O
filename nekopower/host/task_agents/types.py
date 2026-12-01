@@ -98,7 +98,7 @@ _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # sessions. (Without ``subagent`` it has none of what looks after task
 # agents, and it says nothing to the one that started it before it hands
 # back: one result, at the end.)
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "staff", "plugins")
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff", "plugins")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8
@@ -165,6 +165,12 @@ RuntimeFactory = Callable[[Callable[[dict[str, Any]], None], Any], Any]
 # Counts one model request of a task agent against whatever quota applies to
 # its model. Returns False when no request is left; the commission then fails.
 UsageMeter = Callable[[str], Awaitable[bool]]
+# Records billable (non-cached input, output) tokens of one free-tier model
+# response against the daily quota. Returns False once today's quota is reached.
+TokenUsageMeter = Callable[[str, int, int], Awaitable[bool]]
+# Checks whether today's shared free quota still has headroom before the next
+# upstream turn without consuming a request unit. Returns False once exhausted.
+QuotaCheck = Callable[[str], Awaitable[bool]]
 
 
 def _search_queries(arguments: dict[str, Any]) -> tuple[str, ...]:
@@ -459,6 +465,8 @@ class _Session:
     # Whether what it sends goes with the built-in free key: only then are
     # its requests counted against the free daily quota (``_charge``).
     free: bool = False
+    # Same for ``model.fallback_model`` when single-hop availability fallback is configured.
+    fallback_free: bool = False
     # Set once the task agent was told to hand over what it has, the user
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.

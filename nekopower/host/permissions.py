@@ -181,6 +181,10 @@ BROWSER_REOPEN = "browser_reopen"
 # it for good (the owner, 2026-11-29): the user confirms every one.
 STAFFING = "staffing"
 
+# Creating, updating, or deleting a persisted cron job on behalf of a task
+# agent is confirmed by the user each time, as staffing changes are.
+CRON_SCHEDULE = "cron_schedule"
+
 # Not a category of the settings either: a shell command that points at the
 # task agent space, the files task agents keep for good, is asked about each
 # time, whatever was allowed for commands (``PermissionGate.ask_each_time``).

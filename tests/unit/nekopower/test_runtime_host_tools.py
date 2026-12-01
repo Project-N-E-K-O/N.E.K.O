@@ -299,7 +299,9 @@ async def test_more_tools_names_each_group_in_a_line_and_hands_a_group_over_whol
     definition = _offered(llm)["more_tools"]
     # Every request carries the head and one line for each group, in the order they are written down in.
     lines = definition["description"].split("\n")
-    assert [line.split(":")[0] for line in lines[1:]] == ["- sessions", "- agents", "- goal", "- staff", "- plugins"]
+    assert [line.split(":")[0] for line in lines[1:]] == [
+        "- sessions", "- agents", "- goal", "- staff", "- tasks", "- plugins",
+    ]
     assert all(ON_DEMAND_GROUPS[name]["line"] in definition["description"] for name in ON_DEMAND_GROUPS)
     assert "Not for this session" not in definition["description"]
     # None of what a group holds is a tool of the session, nor said of in its system prompt.
@@ -313,7 +315,7 @@ async def test_more_tools_names_each_group_in_a_line_and_hands_a_group_over_whol
     for tool, schema in ON_DEMAND_GROUPS["sessions"]["tools"].items():
         assert f"\n{tool}: {schema['description']}" in read
     assert '"required":["session"]' in read
-    assert ends["c2"]["is_error"] and "the groups are: sessions, agents, goal, staff" in ends["c2"]["text"]
+    assert ends["c2"]["is_error"] and "the groups are: sessions, agents, goal, staff, tasks" in ends["c2"]["text"]
     # A call that leaves out what the tool needs is told what it takes; one of no tool, where to look.
     assert ends["c3"]["is_error"] and "read_session needs session" in ends["c3"]["text"]
     assert ON_DEMAND_GROUPS["sessions"]["tools"]["read_session"]["description"] in ends["c3"]["text"]
@@ -822,14 +824,15 @@ async def test_each_session_tool_is_there_with_its_callback_and_withheld_when_di
         disabled_tools=["schedule_wake", "goal"],
     )
 
-    # The line of the group names all five; the session is told which of them it is without.
+    # The line of the group names all six; the session is told which of them it is without.
     told = _offered(llm)["more_tools"]["description"]
-    assert told.endswith(" Not for this session: read_session, message_session, schedule_wake.")
+    sessions_line = next(line for line in told.split("\n") if line.startswith("- sessions:"))
+    assert sessions_line.endswith(" Not for this session: read_session, message_session, schedule_wake, cron.")
     # A whole group is withheld by its name.
     assert "\n- goal: " not in told
     ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
     assert "\nlist_sessions: " in ends["c1"]["text"] and "\nask_session: " in ends["c1"]["text"]
-    assert not any(f"\n{name}: " in ends["c1"]["text"] for name in ("read_session", "message_session", "schedule_wake"))
+    assert not any(f"\n{name}: " in ends["c1"]["text"] for name in ("read_session", "message_session", "schedule_wake", "cron"))
     # Withheld by its own name, a tool is not carried out through more_tools either.
     assert ends["c2"]["is_error"] and "schedule_wake is not available right now" in ends["c2"]["text"] and woken == []
     assert ends["c3"]["is_error"] and "read_session is not available right now" in ends["c3"]["text"]

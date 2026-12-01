@@ -37,7 +37,7 @@ from tests.unit.nekopower.test_host_task_agents import Parent
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
 # (``staff``: the group of ``more_tools`` that changes who works on a project. It keeps the rest of that tool.)
-CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team", "subagent"]
+CHILD_WITHHELD = ["ask_session", "cron", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 

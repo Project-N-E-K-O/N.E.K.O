@@ -239,13 +239,14 @@ SUBAGENT_CALLS: tuple[str, ...] = (
     "subagent_interrupt",
 )
 
-# Reaching other sessions, and being woken; each has a tool of its own.
+# Reaching other sessions, being woken, and scheduled cron jobs; each has a tool of its own.
 SESSION_CALLS: tuple[str, ...] = (
     "session_list",
     "session_read",
     "session_send",
     "wake_schedule",
     "session_ask",
+    "session_cron",
 )
 
 HOST_CALLS: tuple[str, ...] = (
@@ -303,6 +304,7 @@ class HostCallbacks:
     session_send: HostCallback | None = None
     wake_schedule: HostCallback | None = None
     session_ask: HostCallback | None = None
+    session_cron: HostCallback | None = None
     hand_over: HostCallback | None = None
     start_team: HostCallback | None = None
     staff: HostCallback | None = None

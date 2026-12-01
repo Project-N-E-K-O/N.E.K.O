@@ -143,10 +143,10 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
     # What is needed only now and then is no tool of a session: one line of more_tools for its group.
     by_name = {tool.name: tool for tool in full}
     assert [line.split(":")[0] for line in by_name["more_tools"].description.split("\n")[1:]] == [
-        "- sessions", "- agents", "- goal", "- staff", "- plugins",
+        "- sessions", "- agents", "- goal", "- staff", "- tasks", "- plugins",
     ]
     lone = {tool.name: tool for tool in minimal}["more_tools"].description
-    assert [line.split(":")[0] for line in lone.split("\n")[1:]] == ["- goal"]
+    assert [line.split(":")[0] for line in lone.split("\n")[1:]] == ["- goal", "- tasks"]
     assert "bash" not in full_names
     # Only read-only tools may run side by side.
     for tool in full + minimal:

@@ -28,8 +28,8 @@ import pytest
 from config.prompts.prompts_nekopower import REPLY_LANGUAGE_SENTENCE
 from config.prompts.prompts_nekopower_brain import (
     TASK_AGENT_FAILED_ERROR,
+    TASK_AGENT_FAILED_FALLBACK_EN,
     TASK_AGENT_FAILED_NOTICE,
-    TASK_AGENT_FAILED_TEXTS,
     TASK_AGENT_FAILED_WHY,
 )
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
@@ -405,9 +405,10 @@ RATE_LIMITED = "RateLimitError: Error code: 429 - Rate limit reached, try again 
 
 
 def _failed(said: str, lang: str, detail: str = "") -> tuple[str, str]:
-    """What she is told of a commission that failed for a reason of the host's own, and what the HUD shows."""
+    """What she is told of a commission that failed for a reason of the host's own, and the English HUD fallback."""
+    del lang
     told = TASK_AGENT_FAILED_NOTICE.format(why=TASK_AGENT_FAILED_WHY[said])
-    words = TASK_AGENT_FAILED_TEXTS[lang]
+    words = TASK_AGENT_FAILED_FALLBACK_EN
     shown = words[said]
     if detail:
         told += TASK_AGENT_FAILED_ERROR.format(detail=detail)
@@ -2505,7 +2506,8 @@ async def test_child_task_agent_runs_under_its_parent_and_reports_back_to_it(hos
     # The child got its part as its work and may not start task agents itself.
     child_spec = next(spec for spec in specs if not spec.top_level)
     assert sorted(child_spec.disabled_tools) == [
-        "ask_session", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team", "subagent",
+        "ask_session", "cron", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team",
+        "subagent",
     ]
     assert child.requests[0][-1]["content"].startswith("Your part: count the files\nCount the files in the folder.")
     assert "another task agent" in child.requests[0][0]["content"]

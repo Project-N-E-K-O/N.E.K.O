@@ -95,6 +95,7 @@
         </div>
 
         <div class="control-group" id="live2d-model-group">
+            <div id="pngtuber-model-picker" class="pngtuber-model-picker">
             <div id="live2d-model-select-wrapper" style="position: relative;">
                 <button id="live2d-model-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.selectModel">
                     <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectModel" class="live2d-model-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
@@ -107,6 +108,12 @@
                     <!-- 下拉菜单项将动态生成 -->
                 </div>
             </div>
+                <button id="pngtuber-resource-action" class="btn" type="button" hidden aria-label="下载模型" data-i18n-aria="live2d.pngtuberDownload.download">
+                    <img src="/static/icons/pngtuber_download_button.svg?v=2" alt="" aria-hidden="true">
+                </button>
+            </div>
+            <p id="pngtuber-resource-status" role="status" hidden></p>
+            <div id="pngtuber-optional-models" hidden aria-hidden="true"></div>
         </div>
 
         <div class="control-group" id="vrm-model-group" style="display:none;">
@@ -783,6 +790,7 @@
             }
         });
     </script>
+<script src="/static/js/model_manager/pngtuber-downloads.js?v={{ static_asset_version | default('0') }}"></script>
 </body>
 
 </html>

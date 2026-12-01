@@ -723,10 +723,14 @@ async def test_after_three_tries_the_changes_stay_in_the_worktree_and_the_user_d
     assert [(item["id"], item["state"], item["title"]) for item in listed] == [(tree.id, "unlanded", stuck.title)]
     # What this process made is not gone through as something an earlier one left.
     assert await host.task_agents.reconcile_trees() == {"removed": [], "kept": []}
-    # What the user is shown is in the language of the dialogue.
-    words = brain_texts.TREE_NOT_LANDED_TEXTS
-    assert set(words) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
-    assert len({frozenset(texts) for texts in words.values()}) == 1 and "猫爪" not in json.dumps(words, ensure_ascii=False)
+    # Frontend locales carry every treeNotLanded key in all 8 languages without legacy branding.
+    locales_dir = Path(__file__).resolve().parents[3] / "static" / "locales"
+    expected_keys = frozenset(brain_texts.TREE_NOT_LANDED_FALLBACK_EN)
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        bundle = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        words = bundle["agent"]["hudNotice"]["treeNotLanded"]
+        assert frozenset(words) == expected_keys, lang
+        assert "猫爪" not in json.dumps(words, ensure_ascii=False), lang
 
 
 async def test_the_user_has_a_worktree_landed_once_more_and_its_commission_is_done(hosts, tmp_path):
@@ -1384,14 +1388,25 @@ async def test_what_is_never_carried_over_stays_in_its_worktree_for_the_user(hos
     assert [item["skipped"] for item in landed] == ([list(left)] if merged == "some of it" else [])
     (kept,) = await _events(host, two.commission_id, "not_landed")
     assert (kept["reason"], kept["conflicts"], kept["path"]) == ("skipped", list(left), tree.workdir)
-    # What the user is shown says so in the language of the dialogue.
-    _told, shown = host.task_agents._landed_texts(
+    # Backend returns English fallback plus structured ui_notice; frontend locales cover all 8 languages.
+    _told, shown, ui_notice = host.task_agents._landed_texts(
         tree, "zh", [{"path": "links.txt", "status": "added", "added": 1, "deleted": 0}], 2, ["tools/x.py"], left
     )
-    assert shown.startswith("已合回项目目录：links.txt 等另外 2 个") and "其中在项目目录以外（仓库里别处）：tools/x.py" in shown
-    assert f"有文件没合回（太大，或者本身是一个仓库）：video.mp4, vendor/。它们留在：{tree.workdir}" in shown
-    assert set(brain_texts.TREE_LANDED_TEXTS) == set(brain_texts.TREE_NOT_LANDED_TEXTS)
-    assert len({frozenset(words) for words in brain_texts.TREE_LANDED_TEXTS.values()}) == 1
+    assert shown.startswith("Merged into the project folder: links.txt and 2 more")
+    assert "Of these, outside the project folder (elsewhere in its repository): tools/x.py" in shown
+    assert f"Not merged (too large, or a repository of their own): video.mp4, vendor/. They are kept in: {tree.workdir}" in shown
+    assert ui_notice and [p["key"] for p in ui_notice["parts"]] == [
+        "agent.hudNotice.treeLanded.landed",
+        "agent.hudNotice.treeLanded.outside",
+        "agent.hudNotice.treeLanded.skipped",
+    ]
+    locales_dir = Path(__file__).resolve().parents[3] / "static" / "locales"
+    expected_landed_keys = frozenset(brain_texts.TREE_LANDED_FALLBACK_EN)
+    expected_not_landed_keys = frozenset(brain_texts.TREE_NOT_LANDED_FALLBACK_EN)
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        bundle = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        assert frozenset(bundle["agent"]["hudNotice"]["treeLanded"]) == expected_landed_keys, lang
+        assert frozenset(bundle["agent"]["hudNotice"]["treeNotLanded"]) == expected_not_landed_keys, lang
 
     # Tried again at the user's word, what is left is still not carried over: it stays, until it is discarded.
     trees.results = [MergeResult("unchanged", skipped=("video.mp4",))]
@@ -1562,7 +1577,7 @@ async def test_the_board_and_the_timeline_tell_of_landings(hosts, tmp_path):
     card = cards[tree.session_id]
     assert card["state"] == "unlanded" and card["workdir"] == str(workdir)
     assert card["tree"] == {
-        "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": "unlanded", "rounds": 3, "checks": 0,
+        "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": "unlanded", "kind": "git", "rounds": 3, "checks": 0,
         "conflicts": ["links.txt"], "reason": "conflict", "project_dir": str(workdir), "commission_id": two.commission_id,
     }
     assert [other["tree"] for other in cards.values() if other["id"] != tree.session_id] == [None, None]

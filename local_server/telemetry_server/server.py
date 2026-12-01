@@ -46,6 +46,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 
 from models import TelemetrySubmission, SubmitResponse, model_to_dict, model_to_json, model_from_json
 from security import verify_signature, verify_timestamp, RateLimiter, DEFAULT_HMAC_SECRET
@@ -363,11 +364,23 @@ async def admin_canonical_rebuild():
     return {"events_processed": processed, "canonical_count": canonicals}
 
 
-@app.post("/api/v1/admin/canonical/denylist", dependencies=[Depends(require_admin)])
-async def admin_canonical_denylist(steam_user_id: str):
+class DenylistRequest(BaseModel):
+    steam_user_id: str
+
+
+def _reject_denylist_query_param(request: Request) -> None:
+    if "steam_user_id" in request.query_params:
+        raise HTTPException(400, "steam_user_id must be provided in JSON body")
+
+
+@app.post(
+    "/api/v1/admin/canonical/denylist",
+    dependencies=[Depends(require_admin), Depends(_reject_denylist_query_param)],
+)
+async def admin_canonical_denylist(payload: DenylistRequest):
     """Account deletion: Steam64 into denylist (prevents resurrection) + redact source data + delete edges + recompute."""
     async with _canonical_lock:
-        sid = await asyncio.to_thread(storage.add_steam_id_to_denylist, steam_user_id)
+        sid = await asyncio.to_thread(storage.add_steam_id_to_denylist, payload.steam_user_id)
         if not sid:
             raise HTTPException(400, "invalid steam_user_id")
         await asyncio.to_thread(storage.recompute_canonical)
@@ -377,6 +390,45 @@ async def admin_canonical_denylist(steam_user_id: str):
 # ---------------------------------------------------------------------------
 # Periodic maintenance.
 # ---------------------------------------------------------------------------
+
+_DEFAULT_RETENTION_DAYS = 180
+_MIN_RETENTION_DAYS = 30
+_background_tasks: list[asyncio.Task] = []
+
+
+def _get_retention_days() -> int:
+    raw = os.getenv("TELEMETRY_RETENTION_DAYS", str(_DEFAULT_RETENTION_DAYS)).strip()
+    try:
+        parsed = int(raw)
+    except ValueError:
+        parsed = _DEFAULT_RETENTION_DAYS
+    return max(parsed, _MIN_RETENTION_DAYS)
+
+
+async def _periodic_prune():
+    """Daily cleanup of expired raw events and instrument aggregates."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            retention_days = _get_retention_days()
+            deleted_events = await asyncio.to_thread(
+                storage.prune_old_events, max_days=retention_days
+            )
+            deleted_instruments = await asyncio.to_thread(
+                storage.prune_old_instruments, max_days=retention_days
+            )
+            if deleted_events or deleted_instruments:
+                logger.info(
+                    "Periodic prune completed (retention_days=%d, events=%d, instruments=%d)",
+                    retention_days,
+                    deleted_events,
+                    deleted_instruments,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("periodic prune failed")
+        await asyncio.sleep(86400)
 
 async def _periodic_rate_limiter_cleanup():
     """Hourly cleanup of rate-limit records for inactive devices, preventing slow memory bloat."""
@@ -418,6 +470,12 @@ async def _periodic_canonical_rebuild():
 
 @app.on_event("startup")
 async def on_startup():
+    # Suppress uvicorn access logging so client IPs and query parameters are never emitted.
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.handlers = []
+    access_logger.propagate = False
+    access_logger.disabled = True
+
     rate_limiter.cleanup_stale()
     # Synchronize canonical_map at startup using only millisecond-scale recomputation/union-find over existing edges,
     # without scanning events, so the first post-restart /canonical/metrics matches current edges.
@@ -429,13 +487,27 @@ async def on_startup():
         await asyncio.to_thread(storage.recompute_canonical)
     except Exception:
         logger.exception("startup canonical recompute failed")
-    asyncio.create_task(_periodic_rate_limiter_cleanup())
-    asyncio.create_task(_periodic_canonical_rebuild())
+    _background_tasks.clear()
+    _background_tasks.extend([
+        asyncio.create_task(_periodic_rate_limiter_cleanup()),
+        asyncio.create_task(_periodic_canonical_rebuild()),
+        asyncio.create_task(_periodic_prune()),
+    ])
     logger.info(f"Telemetry server started. DB={DB_PATH}")
     if not ADMIN_TOKEN or not ADMIN_TOKEN.strip():
         logger.warning("⚠ TELEMETRY_ADMIN_TOKEN not set — admin API disabled")
     elif ADMIN_TOKEN.strip().lower() in _INSECURE_PLACEHOLDER_TOKENS:
         logger.warning("⚠ TELEMETRY_ADMIN_TOKEN uses an insecure placeholder value — admin API disabled")
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    tasks = list(_background_tasks)
+    _background_tasks.clear()
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -458,4 +530,4 @@ if __name__ == "__main__":
         ADMIN_TOKEN = args.admin_token.strip()
 
     import uvicorn
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", access_log=False)

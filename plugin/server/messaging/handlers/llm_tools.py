@@ -19,6 +19,7 @@ Result shapes and error codes are defined once, next to the SDK API, in
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Any
 
@@ -80,6 +81,17 @@ async def handle_llm_tool_register(ctx: RpcContext, request: dict[str, object]) 
     if fields is None:
         return _register_result(
             {}, ok=False, error="invalid_request", message="missing or invalid tool name or registration id",
+        )
+    from plugin.server.application.plugins.project_sources import plugin_in_development
+
+    if await asyncio.to_thread(plugin_in_development, ctx.from_plugin):
+        # Same rule as the notification path (``plugin/core/communication.py``).
+        # Nothing is sent, so the code is not one the SDK cleans up after.
+        return _register_result(
+            {},
+            ok=False,
+            error="in_development",
+            message="the plugin is in development: its tools are not offered to the main dialogue",
         )
     httpx = await ensure_httpx()
     try:

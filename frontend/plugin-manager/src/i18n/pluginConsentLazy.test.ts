@@ -13,6 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
 import type { AppLocale } from '@/i18n'
 
+// Every test cold-loads a fresh module graph (language packs, and the router in
+// the plugin pages group); whichever runs first can pass the default 5s on a
+// busy CI runner.
+vi.setConfig({ testTimeout: 30_000 })
+
 const here = dirname(fileURLToPath(import.meta.url))
 const LOCALES = Object.keys(allPluginConsentMessages) as AppLocale[]
 const PROBE = 'pluginConsent.privacy.title'
