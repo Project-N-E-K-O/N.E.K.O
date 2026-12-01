@@ -12,7 +12,7 @@
       const response = await fetch(endpoint, {
         credentials: 'same-origin', signal: AbortSignal.timeout(3000)
       });
-      if (response.status !== 200) return;
+      if (response.status !== 200 || response.headers.get('X-Neko-Appearance-Version') !== '1') return;
       const stylesheet = document.createElement('link');
       stylesheet.rel = 'stylesheet';
       stylesheet.href = endpoint + '/neko-theme-studio.css';

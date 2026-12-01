@@ -24,7 +24,9 @@ def appearance_host(monkeypatch, tmp_path):
 
 def test_no_provider_uses_native_appearance(appearance_host):
     base = "/api/appearance"
-    assert appearance_host.get(base + "/renderer").status_code == 204
+    manifest = appearance_host.get(base + "/renderer")
+    assert manifest.status_code == 204
+    assert "X-Neko-Appearance-Version" not in manifest.headers
     assert appearance_host.get(base + "/theme.json").json()["enabled"] is False
     assert appearance_host.get(base + "/renderer/" + appearance.RENDERER_SCRIPT).status_code == 404
     assert appearance_host.get(base + "/backgrounds/87654321.png").status_code == 404
@@ -44,7 +46,9 @@ def test_lease_integrity_etag_and_shutdown(appearance_host, monkeypatch, tmp_pat
     publisher = appearance.AppearancePublisher(appearance_router.PROVIDER, source, lambda: state)
     publisher.start()
     try:
-        assert appearance_host.get(base + "/renderer").status_code == 200
+        manifest = appearance_host.get(base + "/renderer")
+        assert manifest.status_code == 200
+        assert manifest.headers["X-Neko-Appearance-Version"] == "1"
         snapshot = appearance_host.get(base + "/theme.json")
         assert snapshot.content == state
         assert appearance_host.get(base + "/theme.json", headers={"If-None-Match": snapshot.headers["etag"]}).status_code == 304

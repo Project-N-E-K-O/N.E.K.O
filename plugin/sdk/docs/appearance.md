@@ -4,7 +4,9 @@ The host's pages discover the active appearance provider through
 `/api/appearance/renderer`. The plugin owns the editor, theme library, schedule,
 device effect settings and render snapshot. A provider registers its publication
 with `plugin.sdk.plugin.appearance.AppearancePublisher` during SDK startup and
-stops it during SDK shutdown.
+stops it during SDK shutdown. An available renderer is announced with HTTP 200
+and the header `X-Neko-Appearance-Version: 1`. An unavailable renderer returns
+HTTP 204.
 
 The snapshot reuses the chat renderer's version 1 palette schema. It includes
 light and dark variables, compiled material values and boolean device effect

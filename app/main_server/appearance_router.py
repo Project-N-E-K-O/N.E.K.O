@@ -73,7 +73,7 @@ def renderer_manifest() -> Response:
             _renderer(root, name)
     except (OSError, ValueError):
         return Response(status_code=204, headers=_NO_STORE)
-    return Response(status_code=200, headers=_NO_STORE)
+    return Response(status_code=200, headers={**_NO_STORE, "X-Neko-Appearance-Version": "1"})
 
 
 @router.get("/renderer/{name}")
