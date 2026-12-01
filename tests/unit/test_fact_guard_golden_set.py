@@ -16,6 +16,8 @@ GOLDEN_ACCURACY_MIN = 1.0
 # role-play, conditional, or polite request frames.
 GOLDEN_REJECT_CASES = [
     "如果我是猫",
+    "如果我明天有空，提醒我去图书馆",
+    "可以扮演公主让我看看。",
     "假如我是一只猫",
     "我假装是猫",
     "我们来假装是猫",
@@ -77,6 +79,9 @@ GOLDEN_KEEP_CASES = [
     "She pretends to be a cat in the school play.",
     "They pretend to be busy during meetings.",
     "She is  pretending to be asleep.",
+    "I am pretending to be asleep.",
+    "I am  pretending to be asleep.",
+    "I am\tpretending to be asleep.",
     "She is\tpretending to be asleep.",
     "如果她的猫生病了，小明会很担心",
     "如果妈妈生气了，小明会道歉",

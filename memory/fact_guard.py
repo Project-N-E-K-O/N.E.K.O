@@ -199,7 +199,7 @@ _CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
 _CJK_ABILITY_ROLEPLAY_KEEP_RE = re.compile(
     rf"^(?:能|会|會|可以)\s*(?:扮演|假扮|装扮|裝扮|扮成)[^，。；;！？]{{1,40}}?(?:"
     r"是[^，。；;！？]{0,20}?(?:优势|優勢|特点|特點|能力|本事|本领|本領|特长|特長|天赋|天賦)"
-    r"|让|讓|使"
+    r"|(?:让|讓|使)[^，。；;！？]{0,12}?(?:开心|開心|高兴|高興|快乐|快樂|难过|難過|感动|感動|满意|滿意|放心|安心|骄傲|驕傲)"
     r")(?![\s\S]*[？?])(?![\s\S]*[吗嗎])"
 )
 # Reject only the quoted first/second-person form, plus 若有一天-style
@@ -226,6 +226,7 @@ _CJK_CONDITIONAL_RE = re.compile(
 _CJK_CONDITIONAL_CARE_KEEP_RE = re.compile(
     r"^(?:如果|要是|倘若|万一|假定)"
     r"(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?"
+    r"(?!\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們))"
     r"(?![^，。；;！？\n]{1,60}?(?:是|为|為|变成|變成|成为|成為|当|當|做)\s*"
     rf"{_CJK_ROLE_TARGET})"
     r"(?![^，。；;！？\n]{1,60}?(?:是|为|為)[^，。；;！？\n]{0,30}?(?:最)?(?:喜欢|喜歡|爱|愛)的)"
@@ -429,7 +430,8 @@ _ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
 _ENGLISH_PROGRESSIVE_PRETEND_KEEP_RE = re.compile(
     r"^(?:(?:the|a|an)\s+)?"
     r"(?:[A-Za-z][A-Za-z0-9_'-]*|i|you|he|she|they|we)\s+"
-    r"(?:is|was|are|were)\s+pretending\s+to\s+be\s+[A-Za-z]",
+    rf"(?:is|was|are|were|am)\s+pretending\s+to\s+be\s+"
+    rf"(?!(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\b)[A-Za-z]",
     re.IGNORECASE,
 )
 

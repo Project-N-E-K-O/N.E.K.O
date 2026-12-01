@@ -58,6 +58,8 @@ DROP_CASES = [
     ("cjk_modal_request", "你能假装是猫吗"),
     ("cjk_modal_only_request", "能不能假装是猫"),
     ("cjk_modal_habit_question", "能扮演公主是小明的特点吗"),
+    ("cjk_modal_request_purpose", "可以扮演公主让我看看。"),
+    ("cjk_care_first_person_reject", "如果我明天有空，提醒我去图书馆"),
     (
         "english_as_if_contrast_question",
         "Acting as if I were a cat, not a dog, can help Alex relax?",
@@ -224,6 +226,18 @@ KEEP_CASES = [
     (
         "english_progressive_pretend_multi_space",
         "She is  pretending to be asleep.",
+    ),
+    (
+        "english_first_person_progressive_pretend",
+        "I am pretending to be asleep.",
+    ),
+    (
+        "english_first_person_progressive_pretend_multi_space",
+        "I am  pretending to be asleep.",
+    ),
+    (
+        "english_first_person_progressive_pretend_tab",
+        "I am\tpretending to be asleep.",
     ),
     (
         "english_progressive_pretend_tab",
