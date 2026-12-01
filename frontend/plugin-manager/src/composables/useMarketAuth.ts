@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { openExternalUrl } from '@/utils/openExternal'
+import { prepareExternalWindow } from '@/utils/openExternal'
 import { clearLegacyBridgeTokenStorage, MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 
 type MarketOAuthState =
@@ -24,6 +24,7 @@ const marketAuthStateMessageKeys: Record<Exclude<MarketOAuthState, 'ready'>, str
 const MARKET_READINESS_MAX_RETRIES = 6
 const MARKET_READINESS_BASE_DELAY_MS = 5000
 const MARKET_READINESS_MAX_DELAY_MS = 60000
+const MARKET_AUTH_REQUEST_TIMEOUT_MS = 15_000
 
 function marketAuthMessageKey(state: unknown): string {
   if (
@@ -70,10 +71,15 @@ export interface MarketAccountSummary {
 export function useMarketAuth() {
   const { t } = useI18n()
   const marketAuth = ref<MarketAuthStatus>({ authenticated: false })
+  const authChangedEvent = new Event(MARKET_AUTH_CHANGED_EVENT)
+  const marketAuthCheck = ref<'idle' | 'loading' | 'ready' | 'failed' | 'unpaired'>('idle')
   const marketAccountSummary = ref<MarketAccountSummary | null>(null)
   const marketAccountSummaryBusy = ref(false)
-  const marketAuthBusy = ref(false)
+  const loginBusy = ref(false)
+  const readinessBusy = ref(false)
   const marketLogoutBusy = ref(false)
+  const marketAuthBusy = computed(() => loginBusy.value || readinessBusy.value || marketLogoutBusy.value)
+  let pendingLoginWindow: ReturnType<typeof prepareExternalWindow> | null = null
   const bridgeToken = ref('')
   clearLegacyBridgeTokenStorage()
   let marketAuthPollTimer: number | null = null
@@ -99,21 +105,23 @@ export function useMarketAuth() {
     return state && state !== 'ready' ? marketAuthMessageKey(state) : ''
   })
 
-  async function ensureBridgeToken(options: { forceRefresh?: boolean } = {}): Promise<string> {
+  async function ensureBridgeToken(options: { forceRefresh?: boolean; signal?: AbortSignal | null } = {}): Promise<string> {
     clearLegacyBridgeTokenStorage()
     if (bridgeToken.value && !options.forceRefresh) return bridgeToken.value
     if (options.forceRefresh) {
       bridgeToken.value = ''
     }
     try {
-      const res = await fetch('/market/bridge-token')
+      const res = await fetch('/market/bridge-token', { signal: options.signal })
+      if (options.signal && !res.ok && res.status !== 403) throw new Error(t('market.loginFailed'))
       if (res.ok) {
         const data = await res.json()
         if (data.bridge_token) {
           bridgeToken.value = data.bridge_token
         }
       }
-    } catch {
+    } catch (error) {
+      if (options.signal) throw error
       // 登录是增强能力，失败时让调用方按未配对处理。
     }
     return bridgeToken.value
@@ -148,7 +156,7 @@ export function useMarketAuth() {
    * by surfacing ``market.pairRequired``).
    */
   async function authedFetch(input: string, init: RequestInit = {}): Promise<Response> {
-    const token = await ensureBridgeToken()
+    const token = await ensureBridgeToken({ signal: init.signal })
     const headers = new Headers(init.headers)
     if (token) headers.set('Authorization', `Bearer ${token}`)
     return fetch(input, { ...init, headers })
@@ -158,19 +166,23 @@ export function useMarketAuth() {
     options: { userInitiated?: boolean } = {}
   ): Promise<boolean> {
     const generation = ++marketAuthStatusGeneration
-    const token = await ensureBridgeToken({ forceRefresh: true })
-    if (!token || generation !== marketAuthStatusGeneration) {
-      if (generation === marketAuthStatusGeneration) {
-        finishMarketReadinessRetry(options.userInitiated)
-      }
-      return false
-    }
+    marketAuthCheck.value = 'loading'
     try {
-      const res = await authedFetch('/market/oauth/status')
+      const signal = AbortSignal.timeout(MARKET_AUTH_REQUEST_TIMEOUT_MS)
+      const token = await ensureBridgeToken({ forceRefresh: true, signal })
+      if (!token || generation !== marketAuthStatusGeneration) {
+        if (generation === marketAuthStatusGeneration) {
+          marketAuthCheck.value = 'unpaired'
+          finishMarketReadinessRetry(options.userInitiated)
+        }
+        return false
+      }
+      const res = await authedFetch('/market/oauth/status', { signal })
       if (!res.ok || generation !== marketAuthStatusGeneration) {
         if (res.status >= 500 && generation === marketAuthStatusGeneration) {
           scheduleMarketReadinessRetry(options.userInitiated)
         } else if (generation === marketAuthStatusGeneration) {
+          if (res.status === 403) marketAuthCheck.value = 'unpaired'
           finishMarketReadinessRetry(options.userInitiated)
         }
         return false
@@ -178,6 +190,7 @@ export function useMarketAuth() {
       const status = await res.json()
       if (generation !== marketAuthStatusGeneration) return false
       marketAuth.value = status
+      marketAuthCheck.value = 'ready'
       if (status.retryable) {
         scheduleMarketReadinessRetry(options.userInitiated)
       } else {
@@ -190,6 +203,10 @@ export function useMarketAuth() {
         scheduleMarketReadinessRetry(options.userInitiated)
       }
       return false
+    } finally {
+      if (generation === marketAuthStatusGeneration && marketAuthCheck.value === 'loading') {
+        marketAuthCheck.value = 'failed'
+      }
     }
   }
 
@@ -248,6 +265,9 @@ export function useMarketAuth() {
 
   function stopMarketAuthPolling(): void {
     pollingStopped = true
+    pendingLoginWindow?.cancel()
+    pendingLoginWindow = null
+    loginBusy.value = false
     if (marketAuthPollTimer !== null) {
       clearTimeout(marketAuthPollTimer)
       marketAuthPollTimer = null
@@ -263,12 +283,14 @@ export function useMarketAuth() {
 
   function resetMarketReadinessRetryState(): void {
     clearMarketReadinessRetryTimer()
+    readinessBusy.value = false
     marketReadinessRetryAttempts = 0
     marketReadinessUserInitiated = false
   }
 
   function stopMarketReadinessRetry(): void {
     marketAuthStatusGeneration += 1
+    if (marketAuthCheck.value === 'loading') marketAuthCheck.value = 'idle'
     resetMarketReadinessRetryState()
   }
 
@@ -282,7 +304,6 @@ export function useMarketAuth() {
       && (marketReadinessUserInitiated || userInitiated)
     )
     resetMarketReadinessRetryState()
-    marketAuthBusy.value = false
     if (authWasPending && !preservePending) {
       marketAuth.value = {
         authenticated: false,
@@ -314,13 +335,13 @@ export function useMarketAuth() {
       })
       if (!applied) return
       if (marketAuth.value.auth_state === 'pending') {
-        marketAuthBusy.value = marketReadinessRetryAttempts > 0
+        readinessBusy.value = marketReadinessRetryAttempts > 0
         return
       }
-      marketAuthBusy.value = false
+      readinessBusy.value = false
       if (!marketAuth.value.authenticated) return
       if (marketAuth.value.market_state === 'ready') {
-        window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+        window.dispatchEvent(authChangedEvent)
         const appliedGeneration = marketAuthStatusGeneration
         await loadMarketAccountSummary()
         if (
@@ -361,7 +382,6 @@ export function useMarketAuth() {
    *   future ``startMarketAuthPolling`` call from polling.
    */
   function startMarketAuthPolling(): void {
-    stopMarketAuthPolling()
     pollingStopped = false
     let inFlight = false
     const deadline = Date.now() + 5 * 60 * 1000
@@ -370,7 +390,6 @@ export function useMarketAuth() {
       if (pollingStopped) return
       if (Date.now() > deadline) {
         stopMarketAuthPolling()
-        marketAuthBusy.value = false
         ElMessage.warning(t('market.loginPending'))
         return
       }
@@ -405,14 +424,13 @@ export function useMarketAuth() {
         if (pollingStopped) return
         if (data.completed) {
           stopMarketAuthPolling()
-          marketAuthBusy.value = false
           marketAuth.value = data
           const statusApplied = await loadMarketAuthStatus({ userInitiated: true })
           if (!statusApplied) return
           if (marketAuth.value.auth_state === 'pending') {
-            marketAuthBusy.value = true
+            readinessBusy.value = true
           } else if (marketAuth.value.market_state === 'ready') {
-            window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+            window.dispatchEvent(authChangedEvent)
             const appliedGeneration = marketAuthStatusGeneration
             await loadMarketAccountSummary()
             if (
@@ -426,7 +444,6 @@ export function useMarketAuth() {
       } catch (error) {
         if (pollingStopped) return
         stopMarketAuthPolling()
-        marketAuthBusy.value = false
         ElMessage.error(error instanceof Error ? error.message : t('market.loginFailed'))
         return
       } finally {
@@ -447,45 +464,59 @@ export function useMarketAuth() {
     schedule()
   }
 
-  async function startMarketLogin(retried = false): Promise<void> {
-    stopMarketReadinessRetry()
-    const token = await ensureBridgeToken({ forceRefresh: true })
-    if (!token) {
-      ElMessage.warning(t('market.pairRequired'))
+  async function startMarketLogin(): Promise<void> {
+    if (marketAuthBusy.value) return
+    const target = prepareExternalWindow()
+    if (target.blocked) {
+      ElMessage.error(t('knowledge.marketPopupBlocked'))
       return
     }
-    marketAuthBusy.value = true
+    pendingLoginWindow = target
+    loginBusy.value = true
+    stopMarketReadinessRetry()
     try {
-      const res = await authedFetch('/market/oauth/start', {
-        method: 'POST',
-      })
-      if (res.status === 403) {
-        bridgeToken.value = ''
-        if (!retried) return startMarketLogin(true)
-        throw new Error(t('market.pairRequired'))
-      }
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}))
-        throw new Error(err.detail || t('market.loginFailed'))
-      }
-      const data = await res.json()
-      if (data.auth_url) {
-        openExternalUrl(data.auth_url)
+      const signal = AbortSignal.timeout(MARKET_AUTH_REQUEST_TIMEOUT_MS)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const token = await ensureBridgeToken({ forceRefresh: true, signal })
+        if (pendingLoginWindow !== target) return
+        if (!token) {
+          ElMessage.warning(t('market.pairRequired'))
+          return
+        }
+        const res = await authedFetch('/market/oauth/start', { method: 'POST', signal })
+        if (pendingLoginWindow !== target) return
+        if (res.status === 403) {
+          bridgeToken.value = ''
+          if (attempt === 0) continue
+          throw new Error(t('market.pairRequired'))
+        }
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}))
+          throw new Error(err.detail || t('market.loginFailed'))
+        }
+        const data = await res.json()
+        if (pendingLoginWindow !== target) return
+        if (!data.auth_url) throw new Error(t('market.loginFailed'))
+        target.open(data.auth_url)
+        pendingLoginWindow = null
         ElMessage.info(t('market.loginStarted'))
         startMarketAuthPolling()
-      } else {
-        throw new Error(t('market.loginFailed'))
+        return
       }
     } catch (error) {
-      marketAuthBusy.value = false
-      ElMessage.error(error instanceof Error ? error.message : t('market.loginFailed'))
+      if (pendingLoginWindow === target) {
+        const message = error instanceof Error && error.name !== 'TimeoutError' && error.name !== 'AbortError'
+          ? error.message : t('market.loginFailed')
+        ElMessage.error(message)
+      }
+    } finally {
+      if (pendingLoginWindow === target) stopMarketAuthPolling()
     }
   }
 
   async function logoutMarketAccount(): Promise<void> {
     if (marketLogoutBusy.value) return
     marketLogoutBusy.value = true
-    marketAuthBusy.value = true
     try {
       const token = await ensureBridgeToken()
       if (!token) throw new Error(t('market.pairRequired'))
@@ -508,11 +539,10 @@ export function useMarketAuth() {
       invalidateAccountSummaryRequests()
       marketAuth.value = { authenticated: false }
       marketAccountSummary.value = null
-      window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+      window.dispatchEvent(authChangedEvent)
       ElMessage.success(t('market.logoutSuccess'))
     } finally {
       marketLogoutBusy.value = false
-      marketAuthBusy.value = false
     }
   }
 
@@ -522,8 +552,16 @@ export function useMarketAuth() {
     invalidateAccountSummaryRequests()
   })
 
+  function onExternalAccountChange(callback: () => void) {
+    const listener = (event: Event) => { if (event !== authChangedEvent) callback() }
+    window.addEventListener(MARKET_AUTH_CHANGED_EVENT, listener)
+    return () => window.removeEventListener(MARKET_AUTH_CHANGED_EVENT, listener)
+  }
+
   return {
     marketAuth,
+    onExternalAccountChange,
+    marketAuthCheck,
     marketAccountSummary,
     marketAccountSummaryBusy,
     marketAuthBusy,

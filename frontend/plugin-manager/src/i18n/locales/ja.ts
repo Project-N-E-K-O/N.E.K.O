@@ -263,6 +263,7 @@ export default {
     exportFailed: "{name} の書き出しに失敗しました：{reason}",
     exportCancelled: "{name} の書き出しはキャンセルされました",
     publishMarket: "マーケットに公開",
+    loginToMarket: "マーケットにログイン",
     publishDisclosure: "公開すると、この完成パックの全本文とベクトルを他の利用者が取得できます。元の添付ファイルと過去のバージョンは含みません。共有する権利があることを確認してください。",
     publishTitle: "タイトル",
     publishDescription: "説明",

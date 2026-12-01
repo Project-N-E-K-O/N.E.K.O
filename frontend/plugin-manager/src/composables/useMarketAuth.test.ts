@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage } from 'element-plus'
+import { prepareExternalWindow } from '@/utils/openExternal'
 
 import { useMarketAuth, type MarketAccountSummary } from './useMarketAuth'
 
@@ -20,9 +21,8 @@ vi.mock('element-plus', () => ({
   },
 }))
 
-vi.mock('@/utils/openExternal', () => ({
-  openExternalUrl: vi.fn(),
-}))
+const popup = vi.hoisted(() => ({ blocked: false, open: vi.fn(), cancel: vi.fn() }))
+vi.mock('@/utils/openExternal', () => ({ prepareExternalWindow: vi.fn(() => popup) }))
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -57,6 +57,148 @@ describe('useMarketAuth', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('starts one login across repeated clicks while fetching a token and polling', async () => {
+    vi.useFakeTimers()
+    const firstToken = deferred<Response>()
+    const fetchMock = vi.fn()
+      .mockReturnValueOnce(firstToken.promise)
+      .mockResolvedValueOnce(jsonResponse({ auth_url: 'https://auth.test/authorize' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useMarketAuth()
+
+    const firstClick = auth.startMarketLogin()
+    const secondClick = auth.startMarketLogin()
+    expect(prepareExternalWindow).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/market/bridge-token'])
+    expect(auth.marketAuthBusy.value).toBe(true)
+    firstToken.resolve(jsonResponse({ bridge_token: 'bridge-token' }))
+    await Promise.all([firstClick, secondClick])
+    await auth.startMarketLogin()
+
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/market/bridge-token', '/market/oauth/start'])
+    expect(popup.open).toHaveBeenCalledExactlyOnceWith('https://auth.test/authorize')
+    expect(auth.marketAuthBusy.value).toBe(true)
+  })
+
+  it('allows login after a missing token and retries a rejected bridge token once', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ bridge_token: 'old-bridge-token' }))
+      .mockResolvedValueOnce(jsonResponse({}, 403))
+      .mockResolvedValueOnce(jsonResponse({ bridge_token: 'new-bridge-token' }))
+      .mockResolvedValueOnce(jsonResponse({ auth_url: 'https://auth.test/authorize' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useMarketAuth()
+
+    await auth.startMarketLogin()
+    expect(auth.marketAuthBusy.value).toBe(false)
+    expect(popup.cancel).toHaveBeenCalledOnce()
+    expect(ElMessage.warning).toHaveBeenCalledWith('market.pairRequired')
+    await auth.startMarketLogin()
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/market/bridge-token', '/market/bridge-token', '/market/oauth/start', '/market/bridge-token', '/market/oauth/start',
+    ])
+    expect(fetchMock.mock.calls[4]![1].headers.get('Authorization')).toBe('Bearer new-bridge-token')
+    expect(prepareExternalWindow).toHaveBeenCalledTimes(2)
+    expect(popup.open).toHaveBeenCalledOnce()
+    expect(auth.marketAuthBusy.value).toBe(true)
+  })
+
+  it('reports a blocked authorization window without starting an OAuth session', async () => {
+    vi.mocked(prepareExternalWindow).mockReturnValueOnce({ ...popup, blocked: true })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useMarketAuth()
+    await auth.startMarketLogin()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(auth.marketAuthBusy.value).toBe(false)
+    expect(ElMessage.error).toHaveBeenCalledWith('knowledge.marketPopupBlocked')
+  })
+
+  it.each(['TimeoutError', 'AbortError'])('localizes a login request interrupted by %s', async name => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('The operation timed out', name)))
+    const auth = useMarketAuth()
+    await auth.startMarketLogin()
+    expect(ElMessage.error).toHaveBeenCalledWith('market.loginFailed')
+    expect(popup.cancel).toHaveBeenCalledOnce()
+    expect(auth.marketAuthBusy.value).toBe(false)
+  })
+
+  it('closes the reserved window and ignores a login response received after cancellation', async () => {
+    const start = deferred<Response>()
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ bridge_token: 'bridge' }))
+      .mockReturnValueOnce(start.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useMarketAuth()
+    const login = auth.startMarketLogin()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    auth.stopMarketAuthPolling()
+    start.resolve(jsonResponse({ auth_url: 'https://auth.test/authorize' }))
+    await login
+    expect(popup.cancel).toHaveBeenCalledOnce()
+    expect(popup.open).not.toHaveBeenCalled()
+    expect(auth.marketAuthBusy.value).toBe(false)
+  })
+
+  it('keeps the OAuth lock when a readiness retry returns a guest session', async () => {
+    vi.useFakeTimers()
+    let starts = 0
+    let checks = 0
+    let completed = false
+    vi.stubGlobal('fetch', async (path: string) => {
+      if (path === '/market/bridge-token') return jsonResponse({ bridge_token: 'bridge' })
+      if (path === '/market/oauth/start') { starts++; return jsonResponse({ auth_url: 'https://auth.test/authorize' }) }
+      if (path === '/market/oauth/complete') return jsonResponse({ completed })
+      if (path === '/market/oauth/status') return jsonResponse({ authenticated: false }, ++checks === 1 ? 503 : 200)
+      throw new Error(path)
+    })
+    const auth = useMarketAuth()
+    await auth.startMarketLogin()
+    await auth.loadMarketAuthStatus()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(checks).toBe(2)
+    expect(auth.marketAuthBusy.value).toBe(true)
+    await auth.startMarketLogin()
+    expect(starts).toBe(1)
+    completed = true
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(auth.marketAuthBusy.value).toBe(false)
+  })
+
+  it.each(['/market/bridge-token', '/market/oauth/status'])('recovers from a stalled %s status check', async stalled => {
+    const controller = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+    let hang = true
+    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+      if (hang && path === stalled) {
+        hang = false
+        return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('timeout'))))
+      }
+      return jsonResponse(path === '/market/bridge-token' ? { bridge_token: 'bridge' } : { authenticated: true })
+    })
+    const auth = useMarketAuth()
+    try {
+      const pending = auth.loadMarketAuthStatus()
+      await vi.waitFor(() => expect(hang).toBe(false))
+      expect(timeout).toHaveBeenCalledWith(expect.any(Number))
+      controller.abort()
+      expect(await pending).toBe(false)
+      expect(auth.marketAuthCheck.value).toBe('failed')
+      timeout.mockReturnValue(new AbortController().signal)
+      expect(await auth.loadMarketAuthStatus()).toBe(true)
+      expect(auth.marketAuthCheck.value).toBe('ready')
+    } finally { timeout.mockRestore() }
+  })
+
+  it.each(['/market/bridge-token', '/market/oauth/status'])('distinguishes a pairing rejection at %s from a service failure', async denied => {
+    vi.stubGlobal('fetch', async (path: string) => path === denied
+      ? jsonResponse({}, 403) : jsonResponse({ bridge_token: 'bridge' }))
+    const auth = useMarketAuth()
+    expect(await auth.loadMarketAuthStatus()).toBe(false)
+    expect(auth.marketAuthCheck.value).toBe('unpaired')
   })
 
   it('keeps Auth connected and warns when Market is temporarily unavailable', async () => {
