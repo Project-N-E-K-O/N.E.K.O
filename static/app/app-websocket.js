@@ -2573,19 +2573,32 @@
      * only bypasses completed cache data; the generation fence remains a
      * defensive guard around request publication.
      */
-    function publishCoreApiCapability(provider, capability, localAsrAvailable) {
+    function publishCoreApiCapability(provider, capability, localAsrAvailable, asrSlot) {
         var previousProvider = S.coreApiProvider || '';
         var previousCapability = S.coreApiSupportsIndependentAsr;
         var previousLocalAsrAvailable = S.localAsrAvailable;
+        var previousAsrSlot = [S.asrSlotActive, S.asrSlotProvider, S.asrSlotAvailability].join('|');
         S.coreApiProvider = typeof provider === 'string' ? provider : '';
         S.coreApiSupportsIndependentAsr =
             typeof capability === 'boolean' ? capability : null;
         S.localAsrAvailable =
             typeof localAsrAvailable === 'boolean' ? localAsrAvailable : null;
+        // The speech-recognition slot from API settings. It overrides the Core
+        // route and the panel's independent-ASR choices; unknown stays null.
+        asrSlot = asrSlot && typeof asrSlot === 'object' ? asrSlot : {};
+        S.asrSlotActive = typeof asrSlot.active === 'boolean' ? asrSlot.active : null;
+        S.asrSlotProvider = S.asrSlotActive && typeof asrSlot.provider === 'string'
+            ? asrSlot.provider
+            : '';
+        S.asrSlotAvailability = S.asrSlotActive && typeof asrSlot.availability === 'string'
+            ? asrSlot.availability
+            : '';
         if (
             previousProvider !== S.coreApiProvider
             || previousCapability !== S.coreApiSupportsIndependentAsr
             || previousLocalAsrAvailable !== S.localAsrAvailable
+            || previousAsrSlot
+                !== [S.asrSlotActive, S.asrSlotProvider, S.asrSlotAvailability].join('|')
         ) {
             try {
                 window.dispatchEvent(new CustomEvent(
@@ -2654,7 +2667,12 @@
                     ? data.effectiveCoreApi
                     : data.coreApi,
                 data.supportsIndependentAsr,
-                data.localAsrAvailable
+                data.localAsrAvailable,
+                {
+                    active: data.asrSlotActive,
+                    provider: data.asrSlotProvider,
+                    availability: data.asrSlotAvailability
+                }
             );
         }).catch(function (error) {
             console.warn('[Core API] Failed to refresh ASR capability:', error);
@@ -3421,6 +3439,11 @@
 
             try {
                 var response = preParsedResponse || JSON.parse(event.data);
+                // UI activity is independent of assistant turns, voice and tutorial state.
+                if (response.type === 'reviewed_input_activity') {
+                    window.appProactive?.receiveReviewedInputActivity?.(response);
+                    return;
+                }
                 // 串门帧（visit_*）统一再派发一份给 static/visit/ 下的脚本（口型 / pacer）；
                 // 只派发、不 return，各类型的处理分支照常往下走
                 if (typeof response.type === 'string' && response.type.indexOf('visit_') === 0) {
@@ -5199,7 +5222,41 @@
 
                 // -------- agent_notification --------
                 } else if (response.type === 'agent_notification') {
+                    var renderAgentUiNoticePart = function (part) {
+                        if (typeof part === 'string') return part;
+                        if (!part || typeof part !== 'object') return '';
+                        if (Array.isArray(part.parts)) {
+                            return part.parts.map(renderAgentUiNoticePart).join(typeof part.joiner === 'string' ? part.joiner : '');
+                        }
+                        if (typeof part.key === 'string' && part.key) {
+                            var rawParams = part.params && typeof part.params === 'object' ? part.params : null;
+                            var resolved = null;
+                            if (rawParams) {
+                                resolved = {};
+                                Object.keys(rawParams).forEach(function (k) {
+                                    var v = rawParams[k];
+                                    resolved[k] = (v && typeof v === 'object') ? renderAgentUiNoticePart(v) : v;
+                                });
+                            }
+                            var translated = '';
+                            try {
+                                if (typeof window.t === 'function') translated = window.t(part.key, resolved || {});
+                            } catch (_) { translated = ''; }
+                            if (typeof translated === 'string' && translated && translated !== part.key) return translated;
+                            return typeof part.fallback === 'string' ? part.fallback : '';
+                        }
+                        return typeof part.fallback === 'string' ? part.fallback : '';
+                    };
                     var notifMsg = typeof response.text === 'string' ? response.text : '';
+                    if (response.ui_notice && typeof response.ui_notice === 'object' && typeof window.t === 'function') {
+                        var uiBody = Array.isArray(response.ui_notice.parts)
+                            ? response.ui_notice.parts.map(renderAgentUiNoticePart).join('')
+                            : renderAgentUiNoticePart(response.ui_notice);
+                        var uiPrefix = typeof response.ui_notice.prefix_text === 'string' ? response.ui_notice.prefix_text : '';
+                        var uiJoiner = typeof response.ui_notice.joiner === 'string' ? response.ui_notice.joiner : '\n\n';
+                        var uiCombined = uiPrefix && uiBody ? (uiPrefix + uiJoiner + uiBody) : (uiBody || uiPrefix);
+                        if (uiCombined) notifMsg = uiCombined;
+                    }
                     if (notifMsg) {
                         if (typeof window.setFloatingAgentStatus === 'function') window.setFloatingAgentStatus(notifMsg, response.status || 'completed');
                         if (typeof window.maybeShowContentFilterModal === 'function') window.maybeShowContentFilterModal(notifMsg);

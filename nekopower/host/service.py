@@ -59,6 +59,7 @@ from typing import Any, Literal
 
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
+from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.task_agents import (
     TaskAgentManager,
@@ -66,11 +67,23 @@ from nekopower.host.task_agents import (
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
+    QuotaCheck,
     default_runtime_factory,
 )
+from nekopower.host import growth
 from nekopower.host.gateway import CapabilityGateway
 from nekopower.host.leases import ActivityListener, BuiltinLeases
-from nekopower.host.ledger import ENDED_STATUSES, PRESET_OF_KIND, Commission, Ledger, Listener
+from nekopower.host.ledger import (
+    ENDED_STATUSES,
+    PRESET_OF_KIND,
+    PROJECT_KINDS,
+    Commission,
+    CronJob,
+    Ledger,
+    Listener,
+    new_commission_id,
+)
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
@@ -160,6 +173,8 @@ class NekoPowerHost:
         builtins: BuiltinCapabilities | None = None,
         on_progress: ProgressListener | None = None,
         task_agent_meter: UsageMeter | None = None,
+        task_agent_token_meter: TokenUsageMeter | None = None,
+        task_agent_quota_check: QuotaCheck | None = None,
         on_commission: Listener | None = None,
         on_builtin_activity: ActivityListener | None = None,
         dsh: Any = None,
@@ -178,6 +193,8 @@ class NekoPowerHost:
 
             conversation = recent_conversation()
         self.conversation = conversation
+        self._enabled_switch = enabled
+        self._task_agents_enabled = task_agents_enabled
         self._task_agent_model = task_agent_model
         # Where dsh is, for a user who downloaded it; a page about the
         # runtimes reads and changes it through the methods further down.
@@ -244,6 +261,8 @@ class NekoPowerHost:
             max_concurrent=max_task_agents,
             lessons=lessons,
             meter=task_agent_meter,
+            token_meter=task_agent_token_meter,
+            quota_check=task_agent_quota_check,
             leases=self.leases,
             model_capabilities=self.model_capabilities,
             space=self.space,
@@ -271,6 +290,20 @@ class NekoPowerHost:
         # does work, never at startup.
         self.wakes = SessionWakes(self.ledger, self.task_agents)
         self.task_agents.set_waker(self.wakes)
+        # Built-in periodic and one-shot Cron scheduler. Lazy-started on first
+        # use or job creation; no hardware wake timers.
+        self.cron = CronScheduler(
+            self.ledger,
+            self._dispatch_cron_job,
+            enabled=self._cron_enabled,
+            on_active=self.task_agents.poke_queue,
+            has_queued=self.task_agents.has_deferred_queued,
+        )
+        self.task_agents.set_cron(self.cron)
+        self.task_agents.set_deferred_queue_notifier(self.cron.ensure_running)
+        from nekopower.host.colony_layout import ColonyLayoutStore
+
+        self.colony_layout = ColonyLayoutStore(self.paths.colony_layout_json)
         # A note that is on record is handed over whether or not whoever
         # wrote it is still there to say that it wrote one.
         self.ledger.subscribe_notes(self.wakes.kick)
@@ -301,6 +334,7 @@ class NekoPowerHost:
             forget_dsh_session=self.dsh.forget_session,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
+            is_tainted=self.task_agents.is_commission_tainted,
         )
         self.storage.attach_space_keeper(self.space_keeper)
         self.ledger.subscribe(self.space_keeper.watch)
@@ -356,6 +390,8 @@ class NekoPowerHost:
         self._model_window_lock = asyncio.Lock()
         # Set by the first call that does work; see ``_first_use``.
         self._used = False
+        # Set once the background cron loop has been kicked on an active event loop.
+        self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
@@ -438,15 +474,18 @@ class NekoPowerHost:
             self._used = True
             self.outbox.kick()
             self.wakes.kick()
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # called with no loop running: looked at the next time the host is used with one
+        if not self._cron_kicked:
+            self._cron_kicked = True
+            self.cron.kick()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the
         # background (it runs git once for every repository a project is in),
         # as a task the task agents stop with the rest when the host shuts down.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return  # called with no loop running: looked at the next time the host is used with one
         self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
 
     async def _look_at_trees_left(self) -> None:
@@ -503,6 +542,37 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.tell(commission_id, text)
 
+    async def redirect(
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        spare_background_jobs: bool = True,
+    ) -> bool:
+        """Soft-interrupt a working task agent and redirect it in the same hot session."""
+        self._first_use()
+        return await self.task_agents.redirect(
+            commission_id, text, spare_background_jobs=spare_background_jobs
+        )
+
+    async def ask_ephemeral(
+        self,
+        commission_id: str,
+        question: str,
+        *,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on a live task agent."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
+        self._first_use()
+        return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
+
+    async def session_context(self, session_id: str) -> dict[str, Any] | None:
+        """Return a 6-part token diagnostic breakdown for ``session_id``."""
+        self._first_use()
+        return await self.task_agents.context_breakdown(session_id)
+
     async def answer(
         self,
         commission_id: str,
@@ -541,6 +611,7 @@ class NekoPowerHost:
         handed over again (``SessionWakes.stop_all``).
         """
         self.wakes.hold()
+        self.cron.hold()
         try:
             try:
                 await self.wakes.stop_all()
@@ -553,6 +624,11 @@ class NekoPowerHost:
             except Exception as exc:  # noqa: BLE001 - made up for before anything is handed over
                 logger.warning("dropping the notes written during the stop failed, to be made up for: %s", exc)
             finally:
+                # Before anything is handed over again: the pauses after starts that failed
+                # go with the notes that were being tried again. What is written after the
+                # stop is new, and is filed for at once.
+                self.task_agents.forget_failed_starts()
+                self.cron.release()
                 self.wakes.release()
 
     # -- sessions ---------------------------------------------------------
@@ -634,34 +710,21 @@ class NekoPowerHost:
     # For a page that sets them (``role_models.py``). No route leads here
     # yet; whoever adds one calls these.
 
-    async def role_models(self) -> dict[str, Any]:
-        """Return the model setting of every preset, what it comes to, and the slots it can be set to.
-
-        ``{"presets": [...], "slots": [...], "slots_error"}``. A preset
-        (the built-in ones first, then the user's templates, as
-        ``templates(None)`` lists them; never a copy's, which has no
-        setting) is ``{"preset", "label", "source", "valid", "setting",
-        "default", "can_inherit", "in_effect"}``: ``setting`` is a slot's
-        id, ``"inherit"`` or None (its default); ``default`` is ``"agent"``,
-        ``"advanced"`` (the advanced task agent model of the main app) or
-        ``"inherit"``, as its template says; ``can_inherit`` whether it
-        can be set to the model of the session that starts it;
-        ``in_effect`` is what a new session of it is sent to now
-        (``RoleModels.describe``), with why its setting could not be used.
-        ``slots`` are the slots of the model panel that declare tool
-        calling, in panel order: ``{"slot_id", "name", "source",
-        "host_api", "model", "configured", "free", "error_code"}``.
-        ``slots_error`` is why they could not be read (None when they
-        could). Names and codes only: no address and no key.
-        """
+    async def role_models(self, project: str | None = None) -> dict[str, Any]:
+        """Return the model setting of every preset (globally or for ``project``), what it comes to, and selectable slots."""
         from nekopower.host.role_models import REQUIRED_CAPABILITIES, SlotUnavailable
         from nekopower.host.templates import NOT_FOR_CHILDREN
 
         self._first_use()
         roles = self.task_agents.role_models
-        settings = await roles.store.all()
+        if project:
+            global_settings, project_settings = await roles.store.snapshot(project)
+        else:
+            global_settings = await roles.store.all()
+            project_settings = {}
+        effective_settings = {**global_settings, **project_settings}
         presets = []
-        for item in await self.templates(None):
+        for item in await self.templates(project):
             name = item["name"]
             presets.append(
                 {
@@ -669,11 +732,12 @@ class NekoPowerHost:
                     "label": item["label"],
                     "source": item["source"],
                     "valid": item["valid"],
-                    "setting": settings.get(name),
-                    "default": await self.task_agents.model_default_of(name, None),
+                    "setting": project_settings.get(name) if project else global_settings.get(name),
+                    "global_setting": global_settings.get(name) if project else None,
+                    "default": await self.task_agents.model_default_of(name, project),
                     "can_inherit": name not in NOT_FOR_CHILDREN,
                     # By the settings read above: one row says one state of them.
-                    "in_effect": await roles.describe(name, settings=settings),
+                    "in_effect": await roles.describe(name, project=project, settings=effective_settings),
                 }
             )
         slots: list[dict[str, Any]] = []
@@ -697,29 +761,16 @@ class NekoPowerHost:
                 for item in listed
                 if set(REQUIRED_CAPABILITIES) <= set(item.capabilities)
             ]
-        return {"presets": presets, "slots": slots, "slots_error": slots_error}
+        return {"project": project, "presets": presets, "slots": slots, "slots_error": slots_error}
 
-    async def set_role_model(self, preset: str, value: str | None) -> dict[str, Any]:
-        """Set the model a preset's new sessions are sent to; returns ``role_models``.
-
-        ``value`` is a slot's id (one of the model panel that declares tool
-        calling), ``"inherit"`` (the model of the session that starts it;
-        not for a preset that no session starts) or None (its default).
-        Sessions there are keep the model they were settled on. Raises
-        ``ValueError`` with a code: ``unknown_preset`` (not one the
-        presets list, or a copy's), ``cannot_inherit``, ``bad_value``,
-        ``no_slots`` (there are none to choose from in this process), or
-        why the slot will not do (``slot_not_found``,
-        ``model_config_unreadable``, ``capability_missing``). Nothing is
-        written then; nor when the file of settings is there and cannot be
-        read (``OSError``).
-        """
+    async def set_role_model(self, preset: str, value: str | None, *, project: str | None = None) -> dict[str, Any]:
+        """Set the model a preset's new sessions are sent to (globally or for ``project``); returns ``role_models``."""
         from nekopower.host.role_models import INHERIT, REQUIRED_CAPABILITIES, SlotUnavailable
         from nekopower.host.templates import NOT_FOR_CHILDREN
 
         self._first_use()
         roles = self.task_agents.role_models
-        if not isinstance(preset, str) or preset not in {item["name"] for item in await self.templates(None)}:
+        if not isinstance(preset, str) or preset not in {item["name"] for item in await self.templates(project)}:
             raise ValueError("unknown_preset")
         if value == INHERIT:
             if preset in NOT_FOR_CHILDREN:
@@ -738,8 +789,8 @@ class NekoPowerHost:
                 raise ValueError("slot_not_found")
             if not set(REQUIRED_CAPABILITIES) <= set(found.capabilities):
                 raise ValueError("capability_missing")
-        await roles.store.put(preset, value)
-        return await self.role_models()
+        await roles.store.put(preset, value, project=project)
+        return await self.role_models(project=project)
 
     async def templates(self, project: str | None = None) -> list[dict[str, Any]]:
         """Return the presets a session can have, for a project or for none; see ``nekopower/host/templates.py``.
@@ -1673,18 +1724,35 @@ class NekoPowerHost:
         async with self._project_lock:
             return await self.task_agents.change_duty(session_id, preset, by="user")
 
+    async def set_model(self, session_id: str, slot: str | None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks, or take that away (``slot`` None).
+
+        For a project's leader, a member of a project and a task agent
+        of one commission. ``slot`` is one of ``role_models()["slots"]``.
+        It is sent there from its next start, whatever preset it has or
+        is given later, until the user takes the setting away; then it
+        goes by its preset again. See ``TaskAgentManager.set_model`` for
+        what is returned and raised.
+        """
+        self._first_use()
+        return await self.task_agents.set_model(session_id, slot)
+
     async def dismiss(self, session_id: str) -> dict[str, Any]:
         """Dismiss a task agent, as the user asks: it takes no work until the user recalls it.
 
-        For a member of a project and a task agent of one commission,
-        by the session it works in. Nothing of it is removed: what was
-        said in it, where it worked and what it did stay on record, and
-        it is found in ``library()``. Nothing is stopped for it either.
+        For a project's leader, a member of a project and a task agent
+        of one commission, by the session it works in. Nothing of it is
+        removed: what was said in it, where it worked and what it did
+        stay on record, and it is found in ``library()``. Nothing is
+        stopped for it either. A project whose leader is dismissed has
+        none from then on: its commissions go to its members, and no
+        rule of the host gives it another (``Families``); the user
+        recalls it, or has one made.
 
         Returns ``{"session_id", "agent_id", "changed", "dismissed_at"}``;
         ``changed`` is False for one that was dismissed already. Raises
         ``LookupError`` for a session that is not on record, and
-        ``ValueError`` with a code: ``not_dismissable`` (a leader, a task
+        ``ValueError`` with a code: ``not_dismissable`` (a task
         agent another one started, a copy, or a session its task agent
         works in no longer), ``at_work`` (a commission is under way in
         it or in a copy of its session: stopped first, or waited for)
@@ -1695,12 +1763,60 @@ class NekoPowerHost:
         # With the locks a commission is placed under: none is filed in it between the look
         # at what is under way there and the write (``Families.settle``).
         async with self._project_lock, self.task_agents.families.placing:
+            if self.task_agents.on_its_way_to(session_id):
+                # A commission is being handed over to it: at work as good as, and not on record yet.
+                raise ValueError("at_work")
             session, agent, changed = await self.ledger.dismiss_agent(session_id, by="user")
         if session is None or agent is None:
             raise LookupError(session_id)
         return {
             "session_id": session.id, "agent_id": agent.id, "changed": changed, "dismissed_at": agent.dismissed_at,
         }
+
+    async def rename(self, session_id: str, name: str) -> dict[str, Any]:
+        """Rename a familiar, updating both its agent record and current session name."""
+        self._first_use()
+        async with self._project_lock:
+            session, agent, changed = await self.ledger.rename_agent(session_id, name, by="user")
+        if session is None or agent is None:
+            raise LookupError(session_id)
+        return {"session_id": session.id, "agent_id": agent.id, "name": session.name, "changed": changed}
+
+    async def get_colony_layout(self) -> dict[str, dict[str, float]]:
+        """Return persisted colony map positions."""
+        return await self.colony_layout.get()
+
+    async def set_colony_layout(self, positions: dict[str, Any]) -> dict[str, dict[str, float]]:
+        """Persist colony map positions."""
+        return await self.colony_layout.put(positions)
+
+    async def patch_colony_layout(self, updates: dict[str, Any]) -> dict[str, dict[str, float]]:
+        """Atomically merge delta colony map edits (coordinates or None deletions)."""
+        return await self.colony_layout.patch(updates)
+
+    async def merge(self, session_id: str, into_session_id: str) -> dict[str, Any]:
+        """Merge one member of a project into another, as the user asks: the one that stays takes over all the other was.
+
+        The other is no task agent of its own from then on: it is in
+        no library and is not recalled. Every session it worked in and
+        every commission worked on there are the one's that stays, so
+        what that one has done (``resume``) is what both did; the
+        commissions that waited for the other and were never started
+        wait for the one that stays. Nothing is removed, and no
+        conversation is joined to another.
+
+        Returns ``{"session_id", "merged", "name", "commissions"}``.
+        Raises ``LookupError`` for a session that is not on record, and
+        ``ValueError`` with a code: ``not_mergeable`` (not two members
+        of one project, each by the session it works in), ``ended`` (the
+        one that is to stay takes no work), ``at_work`` (a commission of
+        the other was started and is under way) and ``tree_not_landed``
+        (a git worktree of the other holds work that is not landed).
+        """
+        self._first_use()
+        # With the locks a commission is placed under: none is filed in either between the look and the write.
+        async with self._project_lock, self.task_agents.families.placing:
+            return await self.task_agents.merge(session_id, into_session_id, by="user")
 
     async def recall(self, session_id: str, project: str | None = None) -> dict[str, Any]:
         """Recall a shelved task agent, as the user asks: it takes work again, where it was or in another project.
@@ -1717,7 +1833,10 @@ class NekoPowerHost:
         members as a new one of its preset would (``open_member``). Its
         name, its card and its preset go with it; the model it is sent
         to is settled anew. The session it had stays on record, read
-        only.
+        only. A leader the user dismissed is recalled to lead its
+        project again, and nowhere else: by the same rule in the
+        session it has or in a new one, and not while the project has
+        another leader by now.
 
         Returns ``{"session_id", "agent_id", "was", "project",
         "changed", "anew"}``: the session it works in from here on,
@@ -1725,8 +1844,10 @@ class NekoPowerHost:
         False for one that takes work as it stands. Raises
         ``LookupError`` for a session, or a project, that is not on
         record (the project's name is the error's then) and
-        ``ValueError`` with a code: ``not_recallable`` (its kind, or a
-        session its task agent works in no longer), ``project_archived``
+        ``ValueError`` with a code: ``not_recallable`` (its kind, a
+        session its task agent works in no longer, or a leader that is
+        to go to another project), ``leader_there`` (the project it
+        led has another leader by now), ``project_archived``
         (the project it was a member of is, and none is named),
         ``too_many_members`` (``PROJECT_MEMBERS_MAX``), ``bad_preset``
         (the other project has no preset of its name that can be used)
@@ -1736,7 +1857,7 @@ class NekoPowerHost:
         under way in a copy of the one it has).
         """
         from config.nekopower_settings import PROJECT_MEMBERS_MAX, SESSION_SINGLE_LIFETIME_DAYS
-        from nekopower.host.ledger import SHELVED_KINDS
+        from nekopower.host.ledger import AGENT_KINDS
 
         self._first_use()
         if project is not None and (not isinstance(project, str) or not project.strip() or project == DEFAULT_PROJECT):
@@ -1746,7 +1867,11 @@ class NekoPowerHost:
             if kept is None:
                 raise LookupError(session_id)
             agent = await self.ledger.agent_of(kept.id)
-            if kept.kind not in SHELVED_KINDS or agent is None or agent.session_id != kept.id:
+            if kept.kind not in AGENT_KINDS or agent is None or agent.session_id != kept.id:
+                raise ValueError("not_recallable")
+            leads = kept.kind == "project"
+            if leads and project is not None and project != kept.project:
+                # A leader leads its own project or none: what leads another is that one's to say.
                 raise ValueError("not_recallable")
             if not await self.ledger.shelved(kept):
                 # It takes work as it stands: nothing to recall, wherever it was to go.
@@ -1754,12 +1879,11 @@ class NekoPowerHost:
                     "session_id": kept.id, "agent_id": agent.id, "was": kept.id, "project": kept.project,
                     "changed": False, "anew": False,
                 }
-            here = kept.project if kept.kind == "line" else None
+            here = kept.project if kept.kind in PROJECT_KINDS else None
             moving = project is not None and project != here
             member_of = project if moving else here
             workdir, seat = kept.workdir, kept.seat
-            # The leader that made it, where it stays that leader's member: a member made as
-            # one that only reads is asked about by that (``_ask_about_member``).
+            # The leader that made it, where it stays that leader's member.
             made_by = None if moving else kept.parent_id
             if member_of is not None:
                 known = {item.name: item for item in await self.space.list_projects(include_archived=False)}
@@ -1767,6 +1891,7 @@ class NekoPowerHost:
                     if moving:
                         raise LookupError(member_of)
                     raise ValueError("project_archived")
+            if member_of is not None and not leads:
                 taking = [
                     member
                     for member in await self.ledger.members(kept.lanlan_name, member_of)
@@ -1819,7 +1944,8 @@ class NekoPowerHost:
                 if Path(found) != Path(kept.workdir):
                     workdir = str(found)
             into = (
-                {"kind": "line" if member_of is not None else "single", "project": member_of if member_of is not None else kept.project,
+                {"kind": kept.kind if leads else "line" if member_of is not None else "single",
+                 "project": member_of if member_of is not None else kept.project,
                  "workdir": workdir, "seat": seat, "parent_id": made_by}
                 if anew
                 else None
@@ -1895,7 +2021,8 @@ class NekoPowerHost:
                     "agent_id": row.agent.id,
                     "name": row.agent.name,
                     "kind": session.kind,
-                    "project": session.project if session.kind == "line" else None,
+                    # (A member's and a dismissed leader's; None for one of a commission that belongs to none.)
+                    "project": session.project if session.kind in PROJECT_KINDS else None,
                     "lanlan_name": session.lanlan_name,
                     "preset": session.preset,
                     "avatar": SHADOW if session.preset == SHADOW else (found.avatar if found is not None else "general"),
@@ -1906,10 +2033,15 @@ class NekoPowerHost:
                     "shelved": row.shelved,
                     "since": row.since,
                     "done": row.done,
+                    "level": growth.standing(row.counted),
                     "last_active_at": session.last_active_at,
                 }
             )
         return {"familiars": familiars, "total": total}
+
+    async def familiar_of(self, commission_id: str) -> dict[str, Any] | None:
+        """Return who works on a commission and what level it has (``Ledger.familiar_of``); None where no task agent does."""
+        return await self.ledger.familiar_of(commission_id)
 
     async def resume(
         self, session_id: str, *, limit: int | None = None, before: int | None = None
@@ -2050,6 +2182,7 @@ class NekoPowerHost:
             "next": found["next"],
             "more": found["more"],
             "events": found["events"],
+            "growth": found["growth"],
         }
 
     async def worktrees(self, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:
@@ -2147,6 +2280,15 @@ class NekoPowerHost:
         if made:
             # The model it is sent to, by its preset, as it is made.
             await self.task_agents.settle_model(session)
+        # What the user was being asked about a leader for this project is answered by this:
+        # taken back, and the commissions it held are placed as things stand (with the leader).
+        for commission_id in self.task_agents.leader_asks_moot(lanlan_name.strip(), project):
+            try:
+                await self.answer(commission_id, "", choice="deny")
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the question stays, and the user answers it
+                logger.warning("taking back what was asked about a leader for commission %s failed", commission_id, exc_info=True)
         return {"session_id": session.id, "made": made}
 
     async def set_project_workdir(self, project: str, workdir: str) -> dict[str, Any]:
@@ -2342,6 +2484,203 @@ class NekoPowerHost:
         """Resolve a storage item id to a directory path that may be opened in the file manager."""
         return await self.storage.resolve_open_path(kind, item_id)
 
+    # -- space inspection and cron jobs -----------------------------------
+
+    def _cron_enabled(self) -> bool:
+        if self._shut_down or self.cron.holding:
+            return False
+        if self._enabled_switch is not None and not self._enabled_switch():
+            return False
+        if self._task_agents_enabled is not None and not self._task_agents_enabled():
+            return False
+        return True
+
+    async def _dispatch_cron_job(
+        self,
+        job: CronJob,
+        missed: int,
+        manual: bool,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> str | None:
+        """File and submit a commission for a due (or manually triggered) cron job."""
+        cron_gen = self.cron.generation
+        queued_edit_rev = self.ledger.cron_user_edit_rev(job.id)
+        queued_disable_rev = self.ledger.cron_manual_disable_rev(job.id)
+
+        def wanted() -> bool:
+            if self._shut_down:
+                return False
+            if still_wanted is not None and not still_wanted():
+                return False
+            if not self._cron_enabled():
+                return False
+            if manual:
+                if not self.ledger.cron_exists_cached(job.id):
+                    return False
+                return True
+            if self.cron.in_resume_buffer():
+                return False
+            if not self.ledger.cron_claim_live(
+                job.id, job.claim_token, job.schedule_revision, float(self.cron._clock())
+            ):
+                return False
+            return True
+
+        def queued_wanted() -> bool:
+            # Permanent invalidation only: shutdown, stop-all, deleted/rescheduled/
+            # explicitly-disabled job, or expiry. Temporary pauses (NekoPower off
+            # or sleep-resume buffer) are checked by ``queued_ready`` instead so
+            # already-claimed one-shot reminders stay queued until resumed.
+            if self._shut_down or self.cron.is_stopped_since(cron_gen):
+                return False
+            if manual:
+                if queued_disable_rev is None:
+                    return False
+                return self.ledger.cron_manual_queued_live(job.id, queued_disable_rev)
+            if queued_edit_rev is None:
+                return False
+            return self.ledger.cron_queued_live(job.id, queued_edit_rev, float(self.cron._clock()))
+
+        def queued_ready() -> bool:
+            if not self._cron_enabled() or not self.cron.is_enabled():
+                return False
+            if not manual and self.cron.in_resume_buffer():
+                return False
+            return True
+
+        if not wanted():
+            return None
+        dispatch_text = job.prompt
+        if missed > 0:
+            dispatch_text = (
+                f"[Scheduled run catch-up: {missed} earlier occurrence(s) missed while offline or asleep.]\n"
+                f"{job.prompt}"
+            )
+        target_session_id: str | None = None
+        target_project = job.project
+        if job.session_id:
+            session = await self.ledger.get_session(job.session_id)
+            if session is not None and await self.ledger.session_alive(session):
+                if target_project is None or target_project == session.project:
+                    target_session_id = session.id
+                    if target_project is None:
+                        target_project = session.project
+        if not wanted():
+            return None
+        lanlan_name = job.lanlan_name or "default"
+        cid = new_commission_id()
+
+        async def _cancel_unstarted() -> None:
+            with contextlib.suppress(Exception):
+                current = await self.ledger.get(cid)
+                if current is not None and current.status not in ENDED_STATUSES:
+                    await self.ledger.transition(cid, "cancelled", reason="everything was stopped")
+
+        mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
+        report_launch_result = getattr(still_wanted, "report_launch_result", None)
+        handed_over = False
+        prompt_sent = False
+
+        def on_handoff() -> None:
+            nonlocal handed_over
+            handed_over = True
+            if mark_handed_over is not None:
+                mark_handed_over()
+
+        async def on_launch_result(started: bool, retryable: bool = False) -> None:
+            nonlocal prompt_sent
+            if started:
+                prompt_sent = True
+            else:
+                await _cancel_unstarted()
+            if report_launch_result is not None:
+                await report_launch_result(started, cid if (started or not retryable) else None, retryable=retryable)
+
+        claim_check = None if manual else (job.id, job.claim_token, job.schedule_revision, self.cron._clock)
+        try:
+            commission = await self.ledger.create_if_wanted(
+                wanted=wanted,
+                cron_claim_check=claim_check,
+                id=cid,
+                lanlan_name=lanlan_name,
+                title=job.name,
+                dispatch_text=dispatch_text,
+                user_text="",
+                source="cron",
+                route="task_agent",
+                project=target_project,
+                session_id=target_session_id,
+                delivery=job.delivery,
+            )
+            if commission is None:
+                return None
+            if not wanted():
+                await _cancel_unstarted()
+                return None
+            submitted = await self.task_agents.submit(
+                commission,
+                still_wanted=wanted,
+                queued_still_wanted=queued_wanted,
+                queued_still_ready=queued_ready,
+                on_handoff=on_handoff,
+                on_launch_result=on_launch_result,
+            )
+        except asyncio.CancelledError:
+            if not handed_over:
+                await asyncio.shield(_cancel_unstarted())
+            raise
+        except Exception:
+            if not handed_over:
+                await _cancel_unstarted()
+            raise
+        if not submitted:
+            if prompt_sent:
+                return commission.id
+            await _cancel_unstarted()
+            return None
+        return commission.id
+
+    async def space_status(self, project: str | None = None) -> dict[str, Any]:
+        """Return space consolidation and review status for observability."""
+        return await self.space_keeper.status(project)
+
+    async def tidy_space(self, project: str | None = None) -> dict[str, Any]:
+        """Trigger an immediate consolidation pass for one layer or all layers."""
+        outcome = await self.space_keeper.tidy_now(project)
+        return {**outcome, "status": await self.space_keeper.status(project)}
+
+    async def confirm_space_entry(self, entry_id: str, project: str | None = None) -> dict[str, Any] | None:
+        """Promote a pending entry or restore an expired entry back to active."""
+        entry = await self.space.confirm_entry(entry_id, project)
+        return entry.to_json() if entry is not None else None
+
+    async def unremove_space_note(self, title: str, project: str | None = None) -> bool:
+        """Remove a title from ``notes.json``'s removed blacklist."""
+        return await self.space.unremove_note(title, project)
+
+    async def list_cron_jobs(self, *, lanlan_name: str | None = None, enabled_only: bool = False) -> list[CronJob]:
+        """Return persisted cron jobs."""
+        return await self.cron.list_jobs(lanlan_name=lanlan_name, enabled_only=enabled_only)
+
+    async def create_cron_job(self, **kwargs: Any) -> CronJob:
+        """Create and schedule a new cron job."""
+        self._first_use()
+        return await self.cron.create_job(**kwargs)
+
+    async def update_cron_job(self, job_id: str, **changes: Any) -> CronJob | None:
+        """Update an existing cron job."""
+        self._first_use()
+        return await self.cron.update_job(job_id, **changes)
+
+    async def delete_cron_job(self, job_id: str) -> bool:
+        """Delete a cron job by id."""
+        return await self.cron.delete_job(job_id)
+
+    async def run_cron_job_now(self, job_id: str) -> dict[str, Any] | None:
+        """Trigger a cron job immediately."""
+        self._first_use()
+        return await self.cron.run_now(job_id)
+
     # -- upkeep -----------------------------------------------------------
 
     def invalidate_capabilities(self) -> None:
@@ -2358,6 +2697,22 @@ class NekoPowerHost:
     def closed(self) -> bool:
         """True once ``shutdown`` has finished every step."""
         return self._shutdown_task is not None and self._shutdown_task.done()
+
+    async def notify_system_resume(self, *, buffer_seconds: float | None = None) -> dict[str, Any]:
+        """Handle an OS wake/resume notification: arm settle buffers and refresh the external HTTP pool."""
+        from utils.http.external_client import areset_external_http_client
+
+        wakes_buf = self.wakes.notify_system_resume(buffer_seconds=buffer_seconds)
+        cron_buf = self.cron.notify_system_resume(buffer_seconds=buffer_seconds)
+        try:
+            await areset_external_http_client()
+        except Exception:  # noqa: BLE001 - best-effort pool reset
+            logger.debug("resetting external HTTP pool on system resume failed", exc_info=True)
+        return {
+            "ok": True,
+            "wakes_buffer_seconds": wakes_buf,
+            "cron_buffer_seconds": cron_buf,
+        }
 
     async def shutdown(self) -> None:
         """Stop task agents, the gateway and background work, and close the ledger.
@@ -2394,6 +2749,7 @@ class NekoPowerHost:
             # what was handed over meanwhile would be ended with the rest).
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
+            ("cron", self.cron.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),

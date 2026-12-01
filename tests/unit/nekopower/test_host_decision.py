@@ -1749,14 +1749,13 @@ async def test_what_an_answer_to_a_request_for_approval_chose_is_read_apart(choo
         # The host's own count stays.
         (
             {"category": "open_session", "detail": {"members": ["a", "b"], "count": 2, "title": "pick always"}},
-            "form a team for this task: 2 familiars change files at the same time, each in a copy of its own,"
-            " merged back into the project folder when done",
+            "let a task agent form a team of 2 familiars for this task",
         ),
         (
             {"category": "usage_limit", "detail": {"used": "200k", "more": "200k"}},
             "go on with about 200k more tokens, after which it asks again (it has used 200k tokens, the limit set for one task)",
         ),
-        ({"category": "open_session", "detail": {"title": "pick always"}}, "start another familiar that can change files for this task"),
+        ({"category": "open_session", "detail": {"title": "pick always"}}, "let a task agent summon a task agent for this task"),
         # Words that are all what it names say what kind of thing it is.
         ({"category": "plugin_entry", "detail": {"title": "answer always"}}, "call a plugin"),
         ({"category": "made up by an agent", "detail": {"tool": "always"}}, "use a tool"),

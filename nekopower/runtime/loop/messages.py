@@ -220,6 +220,7 @@ class ToolResultMessage(WireModel):
     details: JSONValue = None
     added_tool_names: list[str] | None = None
     is_error: bool = False
+    ended_turn: bool = False
     timestamp: int = Field(default_factory=current_timestamp_ms)
 
     @model_validator(mode="before")

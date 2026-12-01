@@ -22,18 +22,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import SpacePaths
+from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
+    _digest,
+    _listed,
     _one_line,
+    _parse_document,
     _plain_lines,
     _points_at,
+    _text_mark,
     _with_line_first,
     _lines_as_text,
     _index_marks,
@@ -47,6 +52,14 @@ from .markdown import (
 from nekopower.host import space as _space_facade
 
 
+class _BeforeWriteError(Exception):
+    """Sentinel wrapping an authorization/pre-write check error raised under the space lock."""
+
+    def __init__(self, inner: BaseException) -> None:
+        super().__init__(str(inner))
+        self.inner = inner
+
+
 class StorageMixin:
     """Low-level locking, file I/O, index manipulation, rules, and upkeep state methods."""
 
@@ -58,7 +71,9 @@ class StorageMixin:
     async def _read(self, work: Callable[..., T], *args: Any) -> T:
         return await asyncio.to_thread(work, *args)
 
-    async def _write(self, work: Callable[..., T], *args: Any) -> T:
+    async def _write(
+        self, work: Callable[..., T], *args: Any, before_write: Callable[[], None] | None = None
+    ) -> T:
         """Run blocking work that changes files, one piece at a time.
 
         A caller that is cancelled still waits for the work, so the lock is
@@ -71,6 +86,11 @@ class StorageMixin:
         while True:
             try:
                 async with self._lock:
+                    if before_write is not None:
+                        try:
+                            before_write()
+                        except BaseException as exc:
+                            raise _BeforeWriteError(exc) from exc
                     return await to_thread_through_cancellation(work, *args)
             except _WorkdirClearing as blocked:
                 wait = getattr(self, "_wait_workdir_clear", None)
@@ -78,7 +98,9 @@ class StorageMixin:
                     raise
                 await wait(blocked.workdir)
 
-    async def _write_judged(self, work: Callable[[bool], T]) -> T:
+    async def _write_judged(
+        self, work: Callable[[bool], T], *, before_write: Callable[[], None] | None = None
+    ) -> T:
         """Run blocking work that judges notes, told whether files outside the working directories may be looked at.
 
         Like ``_write``. Whether they may is asked once its turn has
@@ -94,6 +116,11 @@ class StorageMixin:
             try:
                 async with self._lock:
                     allowed = await self._outside_allowed()
+                    if before_write is not None:
+                        try:
+                            before_write()
+                        except BaseException as exc:
+                            raise _BeforeWriteError(exc) from exc
                     return await to_thread_through_cancellation(work, allowed)
             except _WorkdirClearing as blocked:
                 wait = getattr(self, "_wait_workdir_clear", None)
@@ -262,8 +289,8 @@ class StorageMixin:
 
     # -- the index --------------------------------------------------------
 
-    def _index_add(self, index: Path, line: str, target: str) -> None:
-        """Add a line to an index unless one already points at ``target``. New lines go first."""
+    def _index_add(self, index: Path, line: str, target: str) -> str | None:
+        """Add a line to an index unless one already points at ``target``. Returns the added line, or None."""
         marks = _index_marks(target)
 
         def change(text: str) -> str:
@@ -272,7 +299,7 @@ class StorageMixin:
                 return text
             return _lines_as_text(_with_line_first(lines, line))
 
-        self._edit_text(index, change)
+        return line if self._edit_text(index, change) else None
 
     def _index_swap(self, index: Path, old: str, line: str, new: str, *, below: bool = False) -> None:
         """Put ``line``, which points at ``new``, in the place of the line that points at ``old``: in one write.
@@ -383,26 +410,34 @@ class StorageMixin:
         marks = _index_marks(target)
         return next((item for item in text.split("\n") if _points_at(item, marks)), None)
 
-    def _index_remove(self, index: Path, target: str, *, told: bool = False) -> str | None:
+    def _index_remove(
+        self, index: Path, target: str, *, told: bool = False, expected_line: str | None = None
+    ) -> str | None:
         """Take the lines that point at ``target`` out of an index. Returns the first, as it was when it was taken out, or None.
 
         Told only when ``told`` is given. As it was in the text the last
         write that took it out was made from: a line the user reworded
-        meanwhile is returned as they worded it.
+        meanwhile is returned as they worded it. When ``expected_line`` is
+        given, only lines matching it verbatim are removed so concurrent user
+        edits are preserved.
         """
         marks = _index_marks(target)
         # Of each text a try made, the line it took out.
         tried: dict[str, str] = {}
         removed: list[str] = []
 
+        def _matches(item: str) -> bool:
+            return _points_at(item, marks) and (expected_line is None or item == expected_line)
+
         def change(text: str) -> str:
             if not text:
                 return text
             lines = text.split("\n")
-            gone = [item for item in lines if _points_at(item, marks)]
-            result = "\n".join(item for item in lines if not _points_at(item, marks))
-            if gone:
-                tried[result] = gone[0]
+            gone = [item for item in lines if _matches(item)]
+            if not gone:
+                return text
+            result = "\n".join(item for item in lines if not _matches(item))
+            tried[result] = gone[0]
             return result
 
         if not index.exists():
@@ -496,3 +531,342 @@ class StorageMixin:
     async def exists(self) -> bool:
         """Whether anything was ever kept in the space."""
         return await self._read(lambda: self._paths().root.is_dir())
+
+    # -- read-activity tracking (usage.json, never modifies .md files) ----
+
+    @staticmethod
+    def _usage_key(project: str | None) -> str:
+        return "" if project is None else project
+
+    @staticmethod
+    def _usage_in(path: Path, *, strict_io: bool = False) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return the usage map ``{scope_key: {entry_id: {reads, last_read_at, last_commission_id}}}``.
+
+        ``usage.json`` is derived telemetry: display paths degrade silently to an
+        empty map on read errors, whereas update paths pass ``strict_io=True`` so
+        transient non-``FileNotFoundError`` I/O failures abort instead of
+        overwriting existing usage counts with an empty table.
+        """
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {}
+        except ValueError:
+            return {}
+        except OSError:
+            if strict_io:
+                raise
+            return {}
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            return {}
+
+        def safe_int(val: Any) -> int:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                return 0
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return 0
+            return int(num) if math.isfinite(num) and num >= 0 else 0
+
+        def safe_float(val: Any) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                return 0.0
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+            return num if math.isfinite(num) and num >= 0.0 else 0.0
+
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for scope_key, bucket in entries.items():
+            if not isinstance(scope_key, str) or not isinstance(bucket, dict):
+                continue
+            cleaned: dict[str, dict[str, Any]] = {}
+            for entry_id, item in bucket.items():
+                if not isinstance(entry_id, str) or not isinstance(item, dict):
+                    continue
+                cleaned[entry_id] = {
+                    "reads": safe_int(item.get("reads")),
+                    "last_read_at": safe_float(item.get("last_read_at")),
+                    "last_commission_id": str(item.get("last_commission_id") or ""),
+                    **({"identity": str(item["identity"])} if isinstance(item.get("identity"), str) and item["identity"] else {}),
+                }
+            if cleaned:
+                out[scope_key] = cleaned
+        return out
+
+    @staticmethod
+    def _entry_usage_tag(text: str) -> str:
+        """Return a stable content/creation identity tag binding usage stats to one entry lifecycle."""
+        doc = _parse_document(text)
+        texts_list = _listed(doc, "texts")
+        body_id = texts_list[0] if texts_list else _digest(doc.body)
+        return f"{doc.get('created')}|{body_id}"
+
+    def _purge_usage_tombstones(self, data: dict[str, dict[str, dict[str, Any]]]) -> None:
+        """Remove any previously failed delete-time tombstones from an in-memory usage map."""
+        for tomb_project, tomb_id in list(self._usage_tombstone):
+            tomb_scope = self._usage_key(tomb_project)
+            bucket = data.get(tomb_scope)
+            if isinstance(bucket, dict):
+                bucket.pop(tomb_id, None)
+                if not bucket:
+                    data.pop(tomb_scope, None)
+
+    def _usage_for_layer(
+        self, project: str | None, *, raw_by_id: dict[str, str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
+        tombstones = frozenset(self._usage_tombstone)
+        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        if not raw:
+            return {}
+        mem_dir = self._paths().memory_dir(project)
+        filtered: dict[str, dict[str, Any]] = {}
+        for eid, stats in raw.items():
+            if (project, eid) in tombstones:
+                continue
+            expected_id = stats.get("identity")
+            if expected_id:
+                if raw_by_id is not None:
+                    raw_text = raw_by_id.get(eid)
+                else:
+                    raw_text = self._read_text(mem_dir / f"{eid}.md")
+                if raw_text is None or self._entry_usage_tag(raw_text) != expected_id:
+                    continue
+            filtered[eid] = stats
+        return filtered
+
+    def _usage_for_entry(self, project: str | None, entry_id: str, raw_text: str) -> dict[str, dict[str, Any]]:
+        """Return validated read-activity stats for one already-read entry without scanning the layer. Blocking."""
+        if (project, entry_id) in self._usage_tombstone:
+            return {}
+        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        stats = raw.get(entry_id)
+        if not stats:
+            return {}
+        expected_id = stats.get("identity")
+        if expected_id and self._entry_usage_tag(raw_text) != expected_id:
+            return {}
+        return {entry_id: stats}
+
+    async def read_usage(self, project: str | None = None) -> dict[str, dict[str, Any]]:
+        """Return read-activity stats for one layer without touching entry files."""
+        return await self._read(lambda: self._usage_for_layer(project))
+
+    def _resolve_memory_entry_path(self, raw_path: str) -> tuple[str | None, str] | None:
+        """Map an absolute file path inside the space to ``(project, entry_id)``, or None."""
+        try:
+            root = self._paths().root.resolve()
+            target = Path(raw_path).resolve()
+            rel = target.relative_to(root)
+        except (OSError, ValueError):
+            return None
+        parts = rel.parts
+        if len(parts) == 2 and parts[0] == SpacePaths.MEMORY_DIR and parts[1].endswith(".md"):
+            return None, Path(parts[1]).stem
+        if (
+            len(parts) == 4
+            and parts[0] == "projects"
+            and parts[2] == SpacePaths.MEMORY_DIR
+            and parts[3].endswith(".md")
+        ):
+            return parts[1], Path(parts[3]).stem
+        return None
+
+    def _entry_read_identity_from_text(
+        self, project: str | None, entry_id: str, text: str
+    ) -> tuple[int, str, str, str]:
+        """Derive a stable identity token from an already-read entry text snapshot."""
+        doc = _parse_document(text)
+        texts_list = _listed(doc, "texts")
+        body_id = texts_list[0] if texts_list else _text_mark(text)
+        gen = self._usage_gen.get((project, entry_id), 0)
+        return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
+
+    def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
+        """Return a stable identity token for an existing space entry file, or None if missing. Blocking."""
+        located = self._resolve_memory_entry_path(raw_path)
+        if located is None:
+            return None
+        project, entry_id = located
+        text = self._read_text(Path(raw_path))
+        if text is None:
+            return None
+        return self._entry_read_identity_from_text(project, entry_id, text)
+
+    async def read_token(self, raw_path: str) -> tuple[int, str, str, str] | None:
+        """Capture the current identity token of a space entry before reading it."""
+        return await self._read(self._entry_read_identity, raw_path)
+
+    async def record_read(
+        self,
+        raw_path: str,
+        commission_id: str | None = None,
+        *,
+        expected_token: tuple[int, str, str, str] | None = None,
+    ) -> bool:
+        """Record that a task agent read a space entry file, updating ``usage.json`` only.
+
+        Never touches the ``.md`` entry file itself so ``Layer.marks``, mtimes,
+        and user edits remain intact. Verifies under the space write lock that
+        the file still exists and (when ``expected_token`` is provided) still
+        matches the entry identity captured at read time so late reads never
+        attach to a deleted or recreated slug. Best-effort: I/O failures never
+        break reads.
+        """
+        from utils.file_utils import atomic_write_json
+
+        def work() -> bool:
+            located = self._resolve_memory_entry_path(raw_path)
+            if located is None:
+                return False
+            project, entry_id = located
+            raw_text = self._read_text(Path(raw_path))
+            if raw_text is None:
+                return False
+            current_identity = self._entry_read_identity_from_text(project, entry_id, raw_text)
+            if expected_token is not None and current_identity != expected_token:
+                return False
+            current_tag = self._entry_usage_tag(raw_text)
+            scope_key = self._usage_key(project)
+            path = self._paths().usage_file()
+            data = self._usage_in(path, strict_io=True)
+            was_tombstoned = (project, entry_id) in self._usage_tombstone
+            self._purge_usage_tombstones(data)
+            bucket = data.setdefault(scope_key, {})
+            prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
+            prev_identity = prev.get("identity")
+            if prev_identity and prev_identity != current_tag:
+                prev = {}
+            reads = int(prev.get("reads") or 0) + 1
+            now = float(self._clock())
+            bucket[entry_id] = {
+                "reads": reads,
+                "last_read_at": now,
+                "last_commission_id": str(commission_id or ""),
+                "identity": current_tag,
+            }
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            self._usage_tombstone.clear()
+            return True
+
+        try:
+            return await self._write(work)
+        except (OSError, ValueError):
+            logger.debug("recording space entry read failed", exc_info=True)
+            return False
+
+    def _forget_usage(self, project: str | None, entry_id: str) -> None:
+        """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""
+        from utils.file_utils import atomic_write_json
+
+        self._usage_gen[(project, entry_id)] = self._usage_gen.get((project, entry_id), 0) + 1
+        usage_path = self._paths().usage_file()
+        try:
+            data = self._usage_in(usage_path, strict_io=True)
+        except OSError:
+            self._usage_tombstone.add((project, entry_id))
+            logger.debug("clearing usage stats for deleted entry %s failed", entry_id, exc_info=True)
+            return
+        self._usage_tombstone.add((project, entry_id))
+        self._purge_usage_tombstones(data)
+        try:
+            if usage_path.exists():
+                atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            self._usage_tombstone.clear()
+        except OSError:
+            logger.debug("persisting cleared usage stats for deleted entry %s failed", entry_id, exc_info=True)
+
+    @staticmethod
+    def _fingerprint_from_texts(
+        paths: SpacePaths,
+        name: str,
+        g_rules: str,
+        p_rules: str,
+        g_index: str,
+        p_index: str,
+        *,
+        index_readable: bool = True,
+    ) -> dict[str, Any]:
+        """Compute unambiguous per-scope content marks from already-read rules and index texts."""
+        global_rules_path = paths.rules(None)
+        project_rules_path = paths.rules(name)
+        global_index_path = paths.index(None)
+        project_index_path = paths.index(name)
+        g_rules_s = g_rules.strip()
+        p_rules_s = p_rules.strip()
+        g_rules_mark = _text_mark(g_rules_s) if g_rules_s else ""
+        p_rules_mark = _text_mark(p_rules_s) if p_rules_s else ""
+        rules_mark = f"{g_rules_mark}|{p_rules_mark}" if (g_rules_mark or p_rules_mark) else ""
+        rules_paths = [
+            str(p)
+            for p, content in ((global_rules_path, g_rules_s), (project_rules_path, p_rules_s))
+            if content
+        ]
+        if index_readable:
+            g_index_s = g_index.strip()
+            p_index_s = p_index.strip()
+            g_index_mark = _text_mark(g_index_s) if g_index_s else ""
+            p_index_mark = _text_mark(p_index_s) if p_index_s else ""
+            index_mark: str | None = f"{g_index_mark}|{p_index_mark}" if (g_index_mark or p_index_mark) else ""
+            index_paths = [
+                str(p)
+                for p, content in ((global_index_path, g_index_s), (project_index_path, p_index_s))
+                if content
+            ]
+        else:
+            index_mark = None
+            index_paths = []
+        combined = (
+            _text_mark(json.dumps([rules_mark, index_mark or ""], ensure_ascii=False))
+            if (rules_mark or index_mark)
+            else ""
+        )
+        return {
+            "fingerprint": combined,
+            "rules_mark": rules_mark,
+            "index_mark": index_mark,
+            "rules_paths": rules_paths,
+            "index_paths": index_paths,
+        }
+
+    async def brief_fingerprint(self, project: str | None, *, rules_only: bool = False) -> dict[str, Any]:
+        """Return lightweight content marks for the rules and indexes shown in ``brief()``.
+
+        Missing files yield empty scope marks; transient rules read failures
+        raise ``OSError`` so callers preserve already-delivered marks instead
+        of mistaking an unreadable file for deleted rules. Index reads are
+        skipped when ``rules_only`` is True, and transient index read failures
+        leave ``index_mark`` as ``None`` so readable rules are unaffected.
+        """
+        name = project or DEFAULT_PROJECT
+
+        def work() -> dict[str, Any]:
+            paths = self._paths()
+            g_rules = self._text_to_change(paths.rules(None))
+            p_rules = self._text_to_change(paths.rules(name))
+            if rules_only:
+                g_index, p_index, index_readable = "", "", False
+            else:
+                index_readable = True
+                try:
+                    g_index = self._text_to_change(paths.index(None))
+                    p_index = self._text_to_change(paths.index(name))
+                except OSError:
+                    logger.warning("a space index file could not be read while computing fingerprint", exc_info=True)
+                    g_index, p_index, index_readable = "", "", False
+            return self._fingerprint_from_texts(
+                paths,
+                name,
+                g_rules,
+                p_rules,
+                g_index,
+                p_index,
+                index_readable=index_readable,
+            )
+
+        return await self._read(work)

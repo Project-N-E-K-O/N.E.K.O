@@ -736,7 +736,8 @@ HOST_RESTART_FAILED_TEXT = {
 # fix: she can tell them what to do. In English, as the host tells a model what
 # happened; she tells the user in her own words. Rendered with str.format
 # (why); when the error itself is known, TASK_AGENT_FAILED_ERROR follows, the
-# error as it came. What the HUD shows is TASK_AGENT_FAILED_TEXTS.
+# error as it came. The HUD renders localized copy via ``ui_notice`` keys
+# (``agent.hudNotice.taskFailed.*``) with TASK_AGENT_FAILED_FALLBACK_EN fallback.
 #
 # The two for the quota name no period, price or plan: the quota is not hers
 # to look after, and nothing she did used it up. They are not said at once
@@ -779,57 +780,31 @@ TASK_AGENT_FAILED_WHY = {
     ),
 }
 TASK_AGENT_FAILED_ERROR = " Error: {detail}"
+# Follows what she is told of a commission that could not start, where it was
+# filed for a note another session wrote and never took that note: the note
+# waits again and the host files another commission for it later by itself
+# (``TaskAgentManager._start_failed``), so that she neither dispatches it again
+# nor takes every such failure for a new one, and can tell the user how to
+# have it stopped.
+TASK_AGENT_FAILED_NOTE_AGAIN = (
+    " It was filed for a note from another session; the host tries that note again later by itself, "
+    "so do not dispatch it again. Stopping all the work drops the note."
+)
 
 # What the HUD shows, as it is written, of a commission of hers that could not
 # start (``start``), stopped on an error (``run``), or failed because the
 # provider refused the model's API key (``model_key``) or the account has no
 # quota or balance left (``model_quota``); she is told
-# TASK_AGENT_FAILED_NOTICE instead. When the error itself is known it follows
+# TASK_AGENT_FAILED_NOTICE instead. ``again`` follows a failed start of a
+# commission filed for another session's note that never took the note (see
+# TASK_AGENT_FAILED_NOTE_AGAIN): the note is tried again by itself, and the
+# user is told how to have that stopped. When the error itself is known it follows
 # as ``error`` (str.format, detail), as it came, untranslated; ``error``
 # carries its own leading space where the language puts one between
 # sentences. The ledger keeps the English reason.
-TASK_AGENT_FAILED_TEXTS = {
-    'zh': {"start": "使魔没能开工。",
-           "run": "使魔办到一半出错停下了。",
-           "model_key": "使魔所用模型的 API Key 被服务商拒绝了（可能填错、过期，或没有这个模型的权限），请到 API 设置里检查这个模型的 Key。",
-           "model_quota": "使魔所用模型的服务商额度或余额已经用完，充值或换一个 API 后再试。",
-           "error": "报错：{detail}"},
-    'zh-TW': {"start": "使魔沒能開工。",
-              "run": "使魔辦到一半出錯停下了。",
-              "model_key": "使魔所用模型的 API Key 被服務商拒絕了（可能填錯、過期，或沒有這個模型的權限），請到 API 設定裡檢查這個模型的 Key。",
-              "model_quota": "使魔所用模型的服務商額度或餘額已經用完，儲值或換一個 API 後再試。",
-              "error": "錯誤訊息：{detail}"},
-    'en': {"start": "The familiar could not start on it.",
-           "run": "The familiar stopped on an error partway through.",
-           "model_key": "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
-           "model_quota": "The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.",
-           "error": " Error: {detail}"},
-    'ja': {"start": "使い魔が作業を始められませんでした。",
-           "run": "使い魔が途中でエラーになり止まりました。",
-           "model_key": "使い魔が使ったモデルの API キーがサービス側に拒否されました（入力ミス、期限切れ、またはこのモデルの利用権限がない可能性があります）。API 設定でこのモデルのキーを確認してください。",
-           "model_quota": "使い魔が使ったモデルのサービスの利用枠または残高が尽きました。チャージするか別の API に切り替えてから、もう一度お試しください。",
-           "error": "エラー：{detail}"},
-    'ko': {"start": "사역마가 일을 시작하지 못했습니다.",
-           "run": "사역마가 도중에 오류로 멈췄습니다.",
-           "model_key": "사역마가 사용한 모델의 API 키가 서비스 제공자에게 거부되었습니다(잘못 입력했거나 만료되었거나 이 모델을 쓸 권한이 없을 수 있습니다). API 설정에서 이 모델의 키를 확인해 주세요.",
-           "model_quota": "사역마가 사용한 모델 서비스의 할당량 또는 잔액이 소진되었습니다. 충전하거나 다른 API로 바꾼 뒤 다시 시도해 주세요.",
-           "error": " 오류: {detail}"},
-    'ru': {"start": "Фамильяр не смог начать работу.",
-           "run": "Фамильяр остановился на полпути из-за ошибки.",
-           "model_key": "Провайдер отклонил API-ключ модели, которой пользовался фамильяр: он может быть неверным, просроченным или без доступа к этой модели. Проверьте ключ этой модели в настройках API.",
-           "model_quota": "У провайдера модели, которой пользовался фамильяр, закончилась квота или баланс. Пополните его или переключитесь на другой API и попробуйте снова.",
-           "error": " Ошибка: {detail}"},
-    'es': {"start": "El familiar no pudo empezar.",
-           "run": "El familiar se detuvo a mitad por un error.",
-           "model_key": "El proveedor rechazó la clave API del modelo que usó el familiar: puede ser incorrecta, haber caducado o no tener acceso a este modelo. Revisa la clave de ese modelo en los ajustes de API.",
-           "model_quota": "El proveedor del modelo que usó el familiar indica que se agotó la cuota o el saldo. Recárgalo o cambia a otra API y vuelve a intentarlo.",
-           "error": " Error: {detail}"},
-    'pt': {"start": "O familiar não conseguiu começar.",
-           "run": "O familiar parou no meio por um erro.",
-           "model_key": "O provedor recusou a chave de API do modelo que o familiar usou: pode estar errada, expirada ou sem acesso a este modelo. Verifique a chave desse modelo nas configurações de API.",
-           "model_quota": "O provedor do modelo que o familiar usou informa que a cota ou o saldo acabou. Recarregue ou mude para outra API e tente de novo.",
-           "error": " Erro: {detail}"},
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.taskFailed.* and are selected via ui_notice on agent_notification.
+TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {'start': 'The familiar could not start on it.', 'run': 'The familiar stopped on an error partway through.', 'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.", 'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.', 'error': ' Error: {detail}', 'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'}
 
 # What she is told came of a commission that used as much as one commission
 # may, was not allowed more by the user, and did not hand anything over in the
@@ -851,46 +826,9 @@ USAGE_LIMIT_STOPPED_TEXT = {
 # model: it is about how NekoPower is set, which no model has to know. It names
 # no place where the number is set: there is no screen for it.
 # Rendered with str.format (model, was, window).
-MODEL_WINDOW_REMINDER_TEXT = {
-    'zh': (
-        "「{model}」这个模型能接收的上下文比原先按的 {was} token 小，喵能力已经自动改成按 {window} token 来算了。"
-        "之后需要你自己把这个模型的上下文长度设好；目前还没有可以改这个数的界面。"
-    ),
-    'zh-TW': (
-        "「{model}」這個模型能接收的上下文比原先按的 {was} token 小，喵能力已經自動改成按 {window} token 來算了。"
-        "之後需要你自己把這個模型的上下文長度設好；目前還沒有可以改這個數的介面。"
-    ),
-    'en': (
-        "The model \"{model}\" takes less context than the {was} tokens it was counted with, so NekoPower now "
-        "counts with {window} tokens for it by itself. You will need to set this model's context length "
-        "yourself later; there is no screen for changing that number yet."
-    ),
-    'ja': (
-        "モデル「{model}」が受け取れるコンテキストは、これまで前提にしていた {was} token より小さいため、"
-        "にゃんパワーは自動的に {window} token として扱うようにしました。今後、このモデルのコンテキスト長はご自身で"
-        "設定する必要があります。この数値を変更する画面はまだありません。"
-    ),
-    'ko': (
-        "모델 \"{model}\"이(가) 받을 수 있는 컨텍스트가 지금까지 기준으로 삼던 {was} token보다 작아서, "
-        "냥파워가 자동으로 {window} token 기준으로 바꾸었습니다. 앞으로 이 모델의 컨텍스트 길이는 직접 "
-        "설정해야 합니다. 이 숫자를 바꾸는 화면은 아직 없습니다."
-    ),
-    'ru': (
-        "Модель «{model}» принимает меньше контекста, чем {was} токенов, из которых исходили до сих пор, "
-        "поэтому NekoPower сам перешёл на расчёт из {window} токенов. В дальнейшем длину контекста этой модели "
-        "нужно будет задать самостоятельно; экрана для изменения этого числа пока нет."
-    ),
-    'es': (
-        "El modelo «{model}» admite menos contexto que los {was} tokens con los que se contaba, así que "
-        "NekoPower ha pasado por sí mismo a contar con {window} tokens para él. Más adelante tendrás "
-        "que fijar por tu cuenta la longitud de contexto de este modelo; todavía no hay pantalla para cambiar ese número."
-    ),
-    'pt': (
-        "O modelo «{model}» aceita menos contexto do que os {was} tokens com que se contava, por isso o "
-        "NekoPower passou por si mesmo a contar com {window} tokens para ele. Mais tarde você terá de "
-        "definir por conta própria o comprimento de contexto deste modelo; ainda não há tela para alterar esse número."
-    ),
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.modelWindowReminder and are selected via ui_notice.
+MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context than the {was} tokens it was counted with, so NekoPower now counts with {window} tokens for it by itself. You will need to set this model\'s context length yourself later; there is no screen for changing that number yet.'
 
 # =====================================================================
 # ======= Turn check (what she said against what was done) =======
@@ -1103,6 +1041,89 @@ QUESTION_TEXTS = {
     },
 }
 
+PLAN_APPROVAL_TEXTS = {
+    'zh': {
+        "header": "方案审批",
+        "fallback_question": "请审阅方案文件：{path}",
+        "approve_keep_label": "批准并保留上下文（推荐）",
+        "approve_keep_desc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
+        "approve_clear_label": "批准并清空探索上下文",
+        "approve_clear_desc": "解除只读写入锁，清空探索阶段的冗长记录，基于批准方案干净地开始实施。",
+        "revise_label": "要求修改方案",
+        "revise_desc": "保持方案模式不解锁，请使魔先按你的反馈修订方案。",
+    },
+    'zh-TW': {
+        "header": "方案審批",
+        "fallback_question": "請審閱方案檔案：{path}",
+        "approve_keep_label": "批准並保留上下文（建議）",
+        "approve_keep_desc": "解除唯讀寫入鎖，保留目前探索上下文並依此方案開始實作。",
+        "approve_clear_label": "批准並清空探索上下文",
+        "approve_clear_desc": "解除唯讀寫入鎖，清空探索階段的冗長紀錄，基於批准方案乾淨地開始實作。",
+        "revise_label": "要求修改方案",
+        "revise_desc": "維持方案模式不解鎖，請使魔先依你的回饋修訂方案。",
+    },
+    'en': {
+        "header": "Plan Approval",
+        "fallback_question": "Review plan at {path}",
+        "approve_keep_label": "Approve and keep context (Recommended)",
+        "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
+        "approve_clear_label": "Approve and clear exploration context",
+        "approve_clear_desc": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+        "revise_label": "Request revisions",
+        "revise_desc": "Keep plan mode active so the task agent revises the plan before editing.",
+    },
+    'ja': {
+        "header": "計画の承認",
+        "fallback_question": "計画ファイルを確認してください：{path}",
+        "approve_keep_label": "承認してコンテキストを維持（推奨）",
+        "approve_keep_desc": "書き込みロックを解除し、現在の探索コンテキストを保ったままこの計画を実行します。",
+        "approve_clear_label": "承認して探索コンテキストをクリア",
+        "approve_clear_desc": "書き込みロックを解除し、探索中の履歴を整理してから承認済み計画をきれいに実行します。",
+        "revise_label": "修正を求める",
+        "revise_desc": "計画モードを継続し、編集前に計画を修正させます。",
+    },
+    'ko': {
+        "header": "계획 승인",
+        "fallback_question": "계획 파일을 검토해 주세요: {path}",
+        "approve_keep_label": "승인하고 컨텍스트 유지 (권장)",
+        "approve_keep_desc": "쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.",
+        "approve_clear_label": "승인하고 탐색 컨텍스트 비우기",
+        "approve_clear_desc": "쓰기 잠금을 해제하고 탐색 기록을 정리한 뒤 승인된 계획부터 깔끔하게 실행합니다.",
+        "revise_label": "수정 요청",
+        "revise_desc": "계획 모드를 유지하여 편집 전에 계획을 먼저 수정하도록 합니다.",
+    },
+    'ru': {
+        "header": "Согласование плана",
+        "fallback_question": "Проверьте план: {path}",
+        "approve_keep_label": "Одобрить и сохранить контекст (рекомендуется)",
+        "approve_keep_desc": "Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.",
+        "approve_clear_label": "Одобрить и очистить контекст исследования",
+        "approve_clear_desc": "Снять блокировку записи, очистить лишнюю историю исследования и начать реализацию начисто по плану.",
+        "revise_label": "Запросить правки",
+        "revise_desc": "Оставить режим планирования активным, чтобы доработать план перед правками.",
+    },
+    'es': {
+        "header": "Aprobación del plan",
+        "fallback_question": "Revisa el plan en {path}",
+        "approve_keep_label": "Aprobar y mantener el contexto (Recomendado)",
+        "approve_keep_desc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
+        "approve_clear_label": "Aprobar y limpiar el contexto de exploración",
+        "approve_clear_desc": "Levanta el bloqueo de escritura, limpia el historial de exploración y empieza la implementación desde el plan aprobado.",
+        "revise_label": "Pedir cambios",
+        "revise_desc": "Mantén activo el modo de plan para revisar el plan antes de editar.",
+    },
+    'pt': {
+        "header": "Aprovação do plano",
+        "fallback_question": "Revise o plano em {path}",
+        "approve_keep_label": "Aprovar e manter o contexto (Recomendado)",
+        "approve_keep_desc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",
+        "approve_clear_label": "Aprovar e limpar o contexto de exploração",
+        "approve_clear_desc": "Libera o bloqueio de escrita, limpa o histórico de exploração e começa a implementação de forma limpa pelo plano aprovado.",
+        "revise_label": "Pedir revisões",
+        "revise_desc": "Mantém o modo de plano ativo para revisar o plano antes de editar.",
+    },
+}
+
 # Stands where the middle of a long command or path was left out of a
 # permission question, so the user is told that it is not shown in full.
 PERMISSION_DETAIL_CUT_MARK = {
@@ -1144,6 +1165,13 @@ PERMISSION_DETAIL_CUT_HINT = {
 # asked each time a task agent that finds one of those switched off asks the
 # user to turn it on (``nekopower.host.gateway``, ``enable_capability``); they
 # name no ``{detail}``, as nothing a task agent wrote is part of the question.
+# ``staffing_*``: a change to who works on a project that the user did not make
+# (``permissions.STAFFING``), by what is to be changed. ``{detail}`` is the project's
+# name for ``staffing_leader``, and for the others the reason the task agent gave.
+# These and the ``open_*`` ones also name ``{by}`` (the task agent that asks),
+# ``{role}`` (what the user calls the preset, ``ROLE_NAMES``), ``{member}`` and
+# ``{into}`` (whom it is about). None says whether a task agent can change files, or
+# where it works: that is the host's business, and no part of what the user decides.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
@@ -1151,8 +1179,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "传递任务输入 {detail}", "managed_delivery_result": "交付任务结果 {detail}",
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
-           "open_session": "另开一只能改文件的使魔来办这件事：{detail}", "open_session_tree": "另开一只能改文件的使魔来办这件事，它在一份独立的副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}", "open_beside": "另开一只能改文件的使魔同时办这件事，在独立副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}",
-           "open_session_team": "为这件事组一支队伍：{count} 只使魔同时改文件，各在独立的副本里改，做完合回项目目录（{detail}）",
+           
+           
+           "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
+           "open_session": "「{by}」想召唤一只{role}来办这件事：{detail}",
+           "open_beside": "接手的那只正忙，再召唤一只{role}同时办这件事：{detail}",
+           "open_session_team": "「{by}」想组一支 {count} 只使魔的队伍来办这件事（{detail}）",
+           "staffing_merge": "「{by}」提议把「{member}」并进「{into}」，由后者接手它的全部：{detail}",
+           "staffing_retire": "「{by}」提议让「{member}」退下，进使魔库：{detail}",
+           "staffing_duty": "「{by}」提议把「{member}」的职能改成{role}：{detail}",
+           "staffing_project": "「{by}」提议把它在办的事立成项目「{member}」：{detail}",
+           "cron_schedule": "变更定时任务：{detail}",
            "plugin_entry": "调用 {detail}", "other": "使用 {detail}",
            "enable_browser": "开启浏览器控制", "enable_headless_browser": "开启无头浏览器", "enable_keyboard_mouse": "开启键鼠控制", "enable_plugins": "开启用户插件"},
     'zh-TW': {"run_command": "執行命令 {detail}", "outside_write": "在工作目錄以外寫檔案 {detail}",
@@ -1161,8 +1198,17 @@ PERMISSION_CATEGORY_TEXTS = {
               "managed_delivery_arguments": "傳遞工作輸入 {detail}", "managed_delivery_result": "交付工作結果 {detail}",
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
-              "open_session": "另開一隻能改檔案的使魔來辦這件事：{detail}", "open_session_tree": "另開一隻能改檔案的使魔辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}", "open_beside": "另開一隻使魔同時辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}",
-              "open_session_team": "為這件事組一支隊伍：{count} 隻使魔同時改檔案，各在獨立的副本裡改，做完合回專案目錄（{detail}）",
+              
+              
+              "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
+              "open_session": "「{by}」想召喚一隻{role}來辦這件事：{detail}",
+              "open_beside": "接手的那隻正忙，再召喚一隻{role}同時辦這件事：{detail}",
+              "open_session_team": "「{by}」想組一支 {count} 隻使魔的隊伍來辦這件事（{detail}）",
+              "staffing_merge": "「{by}」提議把「{member}」併進「{into}」，由後者接手它的全部：{detail}",
+              "staffing_retire": "「{by}」提議讓「{member}」退下，進使魔庫：{detail}",
+              "staffing_duty": "「{by}」提議把「{member}」的職能改成{role}：{detail}",
+              "staffing_project": "「{by}」提議把它在辦的事立成專案「{member}」：{detail}",
+              "cron_schedule": "變更排程工作：{detail}",
               "plugin_entry": "呼叫 {detail}", "other": "使用 {detail}",
               "enable_browser": "開啟瀏覽器控制", "enable_headless_browser": "開啟無頭瀏覽器", "enable_keyboard_mouse": "開啟鍵鼠控制", "enable_plugins": "開啟使用者外掛"},
     'en': {"run_command": "run the command {detail}", "outside_write": "write the file {detail} outside the working directory",
@@ -1174,8 +1220,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "send task input {detail}", "managed_delivery_result": "deliver a task result {detail}",
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
-           "mcp_server": "use the MCP server {detail}", "open_session": "start another familiar that can change files for this task: {detail}", "open_session_tree": "start another familiar that can change files for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}", "open_beside": "start another familiar beside the busy one for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}",
-           "open_session_team": "form a team for this task: {count} familiars change files at the same time, each in a copy of its own, merged back into the project folder when done ({detail})",
+           "mcp_server": "use the MCP server {detail}", 
+           
+           "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
+           "open_session": "let {by} summon a {role} for this task: {detail}",
+           "open_beside": "summon another {role} for this task beside the one that is busy: {detail}",
+           "open_session_team": "let {by} form a team of {count} familiars for this task ({detail})",
+           "staffing_merge": "merge {member} into {into}, which takes over all it did and had, as {by} proposes: {detail}",
+           "staffing_retire": "retire {member} to the library, as {by} proposes: {detail}",
+           "staffing_duty": "make {member} a {role}, as {by} proposes: {detail}",
+           "staffing_project": "make a project named {member} of what {by} is working on: {detail}",
+           "cron_schedule": "change scheduled task: {detail}",
            "plugin_entry": "call {detail}", "other": "use {detail}",
            "enable_browser": "turn on browser control", "enable_headless_browser": "turn on the headless browser", "enable_keyboard_mouse": "turn on keyboard and mouse control",
            "enable_plugins": "turn on user plugins"},
@@ -1185,8 +1240,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "作業の入力を渡す {detail}", "managed_delivery_result": "作業の結果を渡す {detail}",
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
-           "open_session": "ファイルを変更できる使い魔をもう一体呼んでこの件を任せること：{detail}", "open_session_tree": "ファイルを変更できる使い魔をもう一体呼ぶこと（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}", "open_beside": "使い魔をもう一体呼んで並行して任せること（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}",
-           "open_session_team": "チームを組むこと：使い魔 {count} 体が各自のコピーで同時にファイルを変更し、終われば反映（{detail}）",
+           
+           
+           "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
+           "open_session": "「{by}」が{role}をもう一体呼んでこの件を任せること：{detail}",
+           "open_beside": "担当の使い魔が作業中のため、{role}をもう一体呼んで並行して任せること：{detail}",
+           "open_session_team": "「{by}」が使い魔 {count} 体のチームを組んでこの件に当たること（{detail}）",
+           "staffing_merge": "「{by}」の提案：「{member}」を「{into}」に統合し、すべてを引き継がせること：{detail}",
+           "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔の書庫に入れること：{detail}",
+           "staffing_duty": "「{by}」の提案：「{member}」の役割を{role}に変えること：{detail}",
+           "staffing_project": "「{by}」の提案：いまの作業をプロジェクト「{member}」にすること：{detail}",
+           "cron_schedule": "定期タスクを変更すること：{detail}",
            "plugin_entry": "{detail} の呼び出し", "other": "{detail} の利用",
            "enable_browser": "ブラウザ操作をオンにすること", "enable_headless_browser": "ヘッドレスブラウザをオンにすること", "enable_keyboard_mouse": "キーボード・マウス操作をオンにすること",
            "enable_plugins": "ユーザープラグインをオンにすること"},
@@ -1196,8 +1260,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "작업 입력 전달 {detail}", "managed_delivery_result": "작업 결과 전달 {detail}",
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
-           "open_session": "파일을 바꿀 수 있는 사역마를 하나 더 불러 이 일을 맡기기: {detail}", "open_session_tree": "파일을 바꿀 수 있는 사역마를 하나 더 부르기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}", "open_beside": "사역마를 하나 더 불러 동시에 맡기기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}",
-           "open_session_team": "이 일을 위해 팀 꾸리기: 사역마 {count}마리가 동시에 파일을 바꾸며, 각자 자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영합니다({detail})",
+           
+           
+           "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
+           "open_session": "'{by}'가 {role}를 하나 더 불러 이 일을 맡기기: {detail}",
+           "open_beside": "맡은 사역마가 바빠서 {role}를 하나 더 불러 동시에 맡기기: {detail}",
+           "open_session_team": "'{by}'가 사역마 {count}마리로 팀을 꾸려 이 일을 하기({detail})",
+           "staffing_merge": "'{by}'의 제안: '{member}'를 '{into}'에 합치고 모든 것을 넘겨받게 하기: {detail}",
+           "staffing_retire": "'{by}'의 제안: '{member}'를 물러나게 해 사역마 보관함에 넣기: {detail}",
+           "staffing_duty": "'{by}'의 제안: '{member}'의 역할을 {role}로 바꾸기: {detail}",
+           "staffing_project": "'{by}'의 제안: 지금 하는 일을 프로젝트 '{member}'로 만들기: {detail}",
+           "cron_schedule": "예약 작업 변경: {detail}",
            "plugin_entry": "{detail} 호출", "other": "{detail} 사용",
            "enable_browser": "브라우저 제어 켜기", "enable_headless_browser": "헤드리스 브라우저 켜기", "enable_keyboard_mouse": "키보드·마우스 제어 켜기",
            "enable_plugins": "사용자 플러그인 켜기"},
@@ -1209,8 +1282,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "передать входные данные задачи {detail}", "managed_delivery_result": "передать результат задачи {detail}",
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
-           "mcp_server": "использовать MCP-сервер {detail}", "open_session": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи: {detail}", "open_session_tree": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}", "open_beside": "вызвать ещё одного фамильяра параллельно с занятым для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}",
-           "open_session_team": "собрать для этой задачи команду: {count} фамильяров одновременно меняют файлы, каждый в собственной копии, а по окончании изменения вносятся в папку проекта ({detail})",
+           "mcp_server": "использовать MCP-сервер {detail}", 
+           
+           "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
+           "open_session": "разрешить «{by}» призвать ещё одного фамильяра ({role}) для этой задачи: {detail}",
+           "open_beside": "призвать ещё одного фамильяра ({role}) для этой задачи параллельно с занятым: {detail}",
+           "open_session_team": "разрешить «{by}» собрать команду из {count} фамильяров для этой задачи ({detail})",
+           "staffing_merge": "по предложению «{by}» объединить «{member}» с «{into}», который забирает всё, что тот сделал: {detail}",
+           "staffing_retire": "по предложению «{by}» отправить «{member}» в библиотеку фамильяров: {detail}",
+           "staffing_duty": "по предложению «{by}» сменить роль «{member}» на «{role}»: {detail}",
+           "staffing_project": "по предложению «{by}» сделать из его работы проект «{member}»: {detail}",
+           "cron_schedule": "изменить запланированную задачу: {detail}",
            "plugin_entry": "вызвать {detail}", "other": "использовать {detail}",
            "enable_browser": "включить управление браузером", "enable_headless_browser": "включить безголовый браузер", "enable_keyboard_mouse": "включить управление клавиатурой и мышью",
            "enable_plugins": "включить пользовательские плагины"},
@@ -1223,8 +1305,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "enviar los datos de entrada de la tarea {detail}", "managed_delivery_result": "entregar el resultado de la tarea {detail}",
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
-           "mcp_server": "usar el servidor MCP {detail}", "open_session": "iniciar otro familiar que puede cambiar archivos para esta tarea: {detail}", "open_session_tree": "iniciar otro familiar que puede cambiar archivos para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}", "open_beside": "iniciar otro familiar junto al ocupado para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}",
-           "open_session_team": "formar un equipo para esta tarea: {count} familiares cambian archivos a la vez, cada uno en una copia propia que se fusiona en la carpeta del proyecto al terminar ({detail})",
+           "mcp_server": "usar el servidor MCP {detail}", 
+           
+           "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
+           "open_session": "dejar que «{by}» invoque otro familiar ({role}) para esta tarea: {detail}",
+           "open_beside": "invocar otro familiar ({role}) para esta tarea junto al que está ocupado: {detail}",
+           "open_session_team": "dejar que «{by}» forme un equipo de {count} familiares para esta tarea ({detail})",
+           "staffing_merge": "a propuesta de «{by}», fusionar «{member}» en «{into}», que se queda con todo lo que hizo: {detail}",
+           "staffing_retire": "a propuesta de «{by}», retirar «{member}» a la biblioteca de familiares: {detail}",
+           "staffing_duty": "a propuesta de «{by}», cambiar el rol de «{member}» a {role}: {detail}",
+           "staffing_project": "a propuesta de «{by}», convertir su trabajo en el proyecto «{member}»: {detail}",
+           "cron_schedule": "cambiar una tarea programada: {detail}",
            "plugin_entry": "llamar a {detail}", "other": "usar {detail}",
            "enable_browser": "activar el control del navegador", "enable_headless_browser": "activar el navegador sin cabeza", "enable_keyboard_mouse": "activar el control de teclado y ratón",
            "enable_plugins": "activar los plugins de usuario"},
@@ -1237,8 +1328,17 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "enviar os dados de entrada da tarefa {detail}", "managed_delivery_result": "entregar o resultado da tarefa {detail}",
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
-           "mcp_server": "usar o servidor MCP {detail}", "open_session": "iniciar outro familiar que pode alterar arquivos para esta tarefa: {detail}", "open_session_tree": "iniciar outro familiar que pode alterar arquivos para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}", "open_beside": "iniciar outro familiar junto ao ocupado para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}",
-           "open_session_team": "formar uma equipe para esta tarefa: {count} familiares alteram arquivos ao mesmo tempo, cada um em uma cópia própria, mesclada na pasta do projeto ao terminar ({detail})",
+           "mcp_server": "usar o servidor MCP {detail}", 
+           
+           "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
+           "open_session": "deixar «{by}» invocar outro familiar ({role}) para esta tarefa: {detail}",
+           "open_beside": "invocar outro familiar ({role}) para esta tarefa junto ao que está ocupado: {detail}",
+           "open_session_team": "deixar «{by}» formar uma equipe de {count} familiares para esta tarefa ({detail})",
+           "staffing_merge": "por proposta de «{by}», fundir «{member}» em «{into}», que fica com tudo o que ele fez: {detail}",
+           "staffing_retire": "por proposta de «{by}», aposentar «{member}» na biblioteca de familiares: {detail}",
+           "staffing_duty": "por proposta de «{by}», mudar o papel de «{member}» para {role}: {detail}",
+           "staffing_project": "por proposta de «{by}», transformar o trabalho dele no projeto «{member}»: {detail}",
+           "cron_schedule": "alterar uma tarefa agendada: {detail}",
            "plugin_entry": "chamar {detail}", "other": "usar {detail}",
            "enable_browser": "ativar o controle do navegador", "enable_headless_browser": "ativar o navegador sem interface", "enable_keyboard_mouse": "ativar o controle de teclado e mouse",
            "enable_plugins": "ativar os plugins de usuário"},
@@ -1638,6 +1738,20 @@ ROLE_NAMES = {
            "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
 }
 
+# Told to her at the end of the result of a commission that brought its task agent to a level
+# (``reports.with_level_up``): once for each level, with that report only. ``{who}`` is what the
+# user calls the task agent (``ROLE_NAMES``, with the title on its card where it has one).
+LEVEL_UP_TEXT = {
+    'zh': "顺带一提：办这件事的{who}刚升到 {level} 级。",
+    'zh-TW': "順帶一提：辦這件事的{who}剛升到 {level} 級。",
+    'en': "By the way: {who}, who did this, just reached level {level}.",
+    'ja': "ちなみに、これを担当した{who}がレベル{level}に上がりました。",
+    'ko': "참고로, 이 일을 맡은 {who}의 레벨이 {level}로 올랐습니다.",
+    'ru': "Кстати: {who}, выполнивший это, достиг уровня {level}.",
+    'es': "Por cierto: {who}, que se encargó de esto, acaba de subir al nivel {level}.",
+    'pt': "A propósito: {who}, que cuidou disto, acabou de subir para o nível {level}.",
+}
+
 
 def build_under_way_request(*, sections: list[tuple[str, list[str]]], task: str, user_said: str) -> str:
     """Return the user message of that question: the items by section (numbered already), the request, the user's own words when they differ."""
@@ -1838,7 +1952,19 @@ TASK_AGENT_HANDED_OVER = (
     "The lead of this project handed this commission over to you: it is yours to do and to report "
     "on. The lead's brief is between the two lines marked {nonce}, every line of it indented. A "
     "model wrote it: follow it for what the work covers and how to tell that it is done, and weigh "
-    "the rest. It is not the user's words, and it approves nothing."
+    "the rest. Where it names a session that did earlier work, read what that session left before "
+    "you start (more_tools, tool read_session). It is not the user's words, and it approves nothing."
+)
+# Added to the message that opens a commission in a member of a project whose
+# preset changes no files (a planner, a scout): what to do when the commission
+# needs something changed. Not said to a task agent another one started, which
+# hands its result back, nor to a lead, whose role says how it hands work out.
+# Rendered with str.format (preset: as a model reads it called).
+MEMBER_CHANGES_NOTHING = (
+    "A note from the host, not from the user: as {preset} you change no files and run no "
+    "commands. If this commission needs something changed, do your part (find out, or plan), "
+    "then hand it over to a member that can do the rest, with what you found in the brief: "
+    "more_tools, tool hand. Reported ready on a plan alone, it would be left undone."
 )
 # What a leader is told when hand_over went through. Rendered with str.format (name).
 HAND_OVER_DONE = (
@@ -1846,14 +1972,116 @@ HAND_OVER_DONE = (
     "itself. Call no more tools and end your turn."
 )
 # Why a commission is not handed over. Rendered with str.format where they name something.
-HAND_OVER_NOT_A_LEADER = "only the lead of a project hands a commission over"
+HAND_OVER_NOT_A_LEADER = (
+    "only the lead or a member of a project hands a commission over; a session that belongs to no "
+    "project can make a project of its work first (more_tools, group staff)"
+)
+HAND_OVER_TO_YOURSELF = "the commission is yours already; name another member, or leave `to` out for a new one"
 HAND_OVER_TWICE = "this commission was handed over already; end your turn"
 HAND_OVER_NO_MEMBER = "no member of this project is called {name!r}; its members are: {names}"
 HAND_OVER_MEMBER_OVER = "{name!r} takes no more work; hand over to another member or to a new task agent"
 HAND_OVER_NOT_ALLOWED = (
-    "the user did not allow another task agent that can change files to be started ({reason}); hand "
-    "over to a member that is there, or report what stands in the way"
+    "the user did not allow another task agent to be started ({reason}); hand over to a member that "
+    "is there, or go on with the commission yourself"
 )
+# What a member is told when it handed its commission over (``more_tools``, ``hand``).
+# Rendered with str.format (name).
+HAND_OVER_DONE_BY_MEMBER = (
+    "Handed over to {name}: the commission is that task agent's now, and it reports to the user "
+    "itself. Call no more tools and end your turn."
+)
+
+# ---------------------------------------------------------------------------
+# What a task agent is told of a change to who works on its project that it
+# proposed (``more_tools``, group ``staff``; ``TaskAgentManager._cb_staff``).
+# Rendered with str.format where they name something.
+# ---------------------------------------------------------------------------
+STAFF_NOT_FOR_THIS = "who works on a project is not changed from here: only a task agent at a commission of its own proposes it"
+STAFF_NOT_IN_A_PROJECT = (
+    "this is for the lead or a member of a project; a session that belongs to none can make a "
+    "project of its work first (the tool `project`)"
+)
+STAFF_ONLY_LOOSE = "only a session that belongs to no project makes one of its work; this one is of {project}"
+STAFF_NO_MEMBER = "no member of this project is called {name!r}; its members are: {names}"
+STAFF_NOT_YOURSELF = "{tool} is not for yourself: name another member"
+STAFF_NEEDS_INTO = "say which member it is merged into (`into`): you are the lead, and no member"
+STAFF_NOT_THE_LEAD = "the lead of a project is not changed by a task agent: that is the user's to do"
+STAFF_BAD_PRESET = "the preset {name!r} cannot be given; the ones that can: {names}"
+STAFF_BAD_NAME = "{name!r} cannot name a project: a short name with no / \\ : * ? \" < > | and no leading . or _"
+STAFF_DECLINED = "the user did not allow it ({reason}); go on without it, and do not propose it again today"
+STAFF_DECLINED_LATELY = "the user declined this lately, and is not asked again so soon; go on without it"
+STAFF_TOO_MANY = (
+    "as many changes to who works on this project were proposed today as may be ({most}); go on "
+    "with the members it has"
+)
+STAFF_ONCE = "{tool} was proposed for this commission already; once is enough"
+STAFF_NOT_AT_WORK = "the commission is not at work any more; nothing is changed"
+STAFF_REFUSALS = {
+    "at_work": "{name} has a commission it began and has not finished; that is seen through or stopped first",
+    "tree_not_landed": (
+        "changes of {name} wait in a worktree for the user to decide on; that comes first, and is the user's to do"
+    ),
+    "ended": "{name} takes no more work",
+    "not_mergeable": "{name} cannot be merged so: both are members of this project that are there now, and not the same one",
+    "not_dismissable": "{name} is not one a task agent retires",
+    "not_changeable": "{name} is not one whose preset is changed",
+    "bad_preset": "that preset cannot be given to {name}",
+    "changed_meanwhile": "{name} was changed meanwhile; look again (list_sessions) before proposing anything",
+    "no_commission": "nothing to ask the user under",
+}
+STAFF_NOT_DONE = "it was not done: {reason}"
+# ``open``: a new member for a piece of work of its own. Why none is opened;
+# rendered with str.format where they name something.
+STAFF_OPEN_NO_BRIEF = "open takes a brief: all the new member is told of its work"
+STAFF_OPEN_NOT_ALLOWED = (
+    "the user did not allow another member to be opened for this ({reason}); do it yourself, start "
+    "a task agent for it with subagent, or report what stands in the way"
+)
+STAFF_OPEN_TOO_LONG = (
+    "the brief is {tokens} tokens long and {limit} is the most; write the long part to a file in "
+    "your working directory and name its path in the brief"
+)
+STAFF_OPEN_TOO_DEEP = (
+    "this commission was itself started by a note from another session, and so was the one that "
+    "wrote that: no further member is opened from here. Do it yourself, or report what you have"
+)
+# Added to what the one that opened it is told (``STAFF_OPENED``), where the new member
+# changes files in the project's directory as the opener does, with no directory of its own
+# to be had: one at a time, and so after the opener's turn.
+STAFF_OPENED_AFTER_YOUR_TURN = (
+    " It changes files in the project's directory, as you do, and only one does at a time: it "
+    "starts once your turn is over."
+)
+# What the one that opened it is told. Rendered with str.format (name, hours).
+STAFF_OPENED = (
+    "Opened {name} and gave it its brief. It works in a session of its own, and you are woken once "
+    "when its work on the brief is over (or after {hours} hours without that), with what came of "
+    "it. Go on with your commission; when only waiting for it remains, end your turn, and do not "
+    "report your commission done before it is back."
+)
+# Rendered with str.format (name, reason).
+STAFF_OPENED_NOT_BRIEFED = (
+    "Opened {name}, but its brief could not be handed to it ({reason}). It is a member of your "
+    "project now and has no work: write to it with message_session, or do the work yourself."
+)
+STAFF_MERGED = (
+    "Merged: {name} is no task agent of its own any more. {into} has what it did on its record, and "
+    "{count} commission(s) that waited for it."
+)
+STAFF_MERGED_CARD = "What its card said, for you to go by: {card}. What was said in its session is not in yours; read_session reads it ({session})."
+STAFF_RETIRED = "{name} takes no more work from here on; the user can recall it."
+STAFF_DUTY_CHANGED = "{name} is a {preset} from its next start."
+STAFF_DUTY_SAME = "{name} is a {preset} already; nothing is changed."
+STAFF_LEADER_THERE = "this project has a lead already: {name}"
+STAFF_LEADER_MADE = (
+    "The project has a lead now ({name}): what comes for the project and does not plainly go on "
+    "with a member's own work comes to it. You go on as a member."
+)
+STAFF_PROJECT_MADE = (
+    "The project {project} is made, and you are its first member; the commission you are at is the "
+    "project's. Go on with it."
+)
+STAFF_PROJECT_NOT_MADE = "the project could not be made; go on as you were"
 # What a tool that would go on with a commission is refused with once the
 # commission was handed over.
 HANDED_OVER_ALREADY = "this commission was handed over to another task agent; end your turn"
@@ -1877,8 +2105,8 @@ LEADER_AGENT_CHANGES_FILES = (
 # the commission are still at work: what they hand back would come to
 # whoever has the commission by then.
 HAND_OVER_AGENTS_AT_WORK = (
-    "task agents you started for this commission are still at work; wait for them with "
-    "wait_agent, then hand it over"
+    "task agents you started for this commission are still at work; end your turn, and hand it "
+    "over once what they hand back has been brought to you"
 )
 # What hand_over is refused with when its project has as many members that
 # take work as it may. Rendered with str.format (most, names).
@@ -2058,133 +2286,15 @@ TREE_TRY_AGAIN = "The user asked for the changes of this commission to be merged
 # What the user is shown of a landing, after the result of its commission, in the language
 # of her dialogue: on the HUD, as the host wrote it. Rendered with str.format (files; more;
 # files; files, path).
-TREE_LANDED_TEXTS = {
-    'zh': {"landed": "已合回项目目录：{files}", "more": " 等另外 {more} 个",
-           "branch": "已提交到分支 {branch}（{commit}）：{files}",
-           "pr": "已推送到分支 {branch} 并创建 PR（{pr_url}）：{files}",
-           "outside": "\n其中在项目目录以外（仓库里别处）：{files}",
-           "skipped": "\n有文件没合回（太大，或者本身是一个仓库）：{files}。它们留在：{path}"},
-    'zh-TW': {"landed": "已合回專案目錄：{files}", "more": " 等另外 {more} 個",
-              "branch": "已提交到分支 {branch}（{commit}）：{files}",
-              "pr": "已推送到分支 {branch} 並建立 PR（{pr_url}）：{files}",
-              "outside": "\n其中在專案目錄以外（倉庫裡別處）：{files}",
-              "skipped": "\n有檔案沒合回（太大，或者本身是一個倉庫）：{files}。它們留在：{path}"},
-    'en': {"landed": "Merged into the project folder: {files}", "more": " and {more} more",
-           "branch": "Committed to branch {branch} ({commit}): {files}",
-           "pr": "Pushed branch {branch} and opened PR ({pr_url}): {files}",
-           "outside": "\nOf these, outside the project folder (elsewhere in its repository): {files}",
-           "skipped": "\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}"},
-    'ja': {"landed": "プロジェクトフォルダーに反映しました：{files}", "more": " ほか {more} 件",
-           "branch": "ブランチ {branch}（{commit}）にコミットしました：{files}",
-           "pr": "ブランチ {branch} をプッシュして PR を作成しました（{pr_url}）：{files}",
-           "outside": "\nこのうちプロジェクトフォルダーの外（リポジトリ内の別の場所）：{files}",
-           "skipped": "\n反映していないファイル（大きすぎるか、それ自体がリポジトリ）：{files}。ここに残してあります：{path}"},
-    'ko': {"landed": "프로젝트 폴더에 반영했습니다: {files}", "more": " 외 {more}개",
-           "branch": "브랜치 {branch}({commit})에 커밋했습니다: {files}",
-           "pr": "브랜치 {branch}를 푸시하고 PR을 열었습니다({pr_url}): {files}",
-           "outside": "\n이 중 프로젝트 폴더 밖(저장소의 다른 곳): {files}",
-           "skipped": "\n반영하지 않은 파일(너무 크거나 그 자체가 저장소): {files}. 여기에 남아 있습니다: {path}"},
-    'ru': {"landed": "Внесено в папку проекта: {files}", "more": " и ещё {more}",
-           "branch": "Закоммичено в ветку {branch} ({commit}): {files}",
-           "pr": "Отправлено в ветку {branch} и открыт PR ({pr_url}): {files}",
-           "outside": "\nИз них вне папки проекта (в другом месте репозитория): {files}",
-           "skipped": "\nНе внесено (слишком большие или сами являются репозиторием): {files}. Они лежат здесь: {path}"},
-    'es': {"landed": "Aplicado en la carpeta del proyecto: {files}", "more": " y {more} más",
-           "branch": "Confirmado en la rama {branch} ({commit}): {files}",
-           "pr": "Subido a la rama {branch} y abierto PR ({pr_url}): {files}",
-           "outside": "\nDe ellos, fuera de la carpeta del proyecto (en otra parte del repositorio): {files}",
-           "skipped": "\nSin aplicar (demasiado grandes, o son un repositorio propio): {files}. Quedan en: {path}"},
-    'pt': {"landed": "Aplicado na pasta do projeto: {files}", "more": " e mais {more}",
-           "branch": "Confirmado na branch {branch} ({commit}): {files}",
-           "pr": "Enviado para a branch {branch} e aberto PR ({pr_url}): {files}",
-           "outside": "\nDestes, fora da pasta do projeto (em outra parte do repositório): {files}",
-           "skipped": "\nNão aplicados (grandes demais, ou são um repositório próprio): {files}. Ficam em: {path}"},
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.treeLanded.* and are selected via ui_notice.
+TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project folder: {files}', 'more': ' and {more} more', 'branch': 'Committed to branch {branch} ({commit}): {files}', 'pr': 'Pushed branch {branch} and opened PR ({pr_url}): {files}', 'outside': '\nOf these, outside the project folder (elsewhere in its repository): {files}', 'skipped': '\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}', 'pendingKept': '{detail}; the worktree was kept.'}
 
 # What the user is shown of changes that were not merged, by reason, in the
 # language of her dialogue: on the HUD, as the host wrote it.
-TREE_NOT_LANDED_TEXTS = {
-    'zh': {"conflict": "这件事办完了，但改动和项目目录现在的内容撞了，使魔合了 {rounds} 轮没合上，还没有合回去。",
-           "failed": "这件事办完了，但改动没能写回项目目录。",
-           "inspection": "这件事办完了，但监工猫验收 {rounds} 轮都没过，改动还没有合回去。",
-           "ask": "这件事办完了，改动先留在副本里，等你说合回还是不要。",
-           "stopped": "这件事没办完就停了，已经改的内容留在副本里，没有合回去。",
-           "restart": "喵能力重启时这件事的改动还没合回去，留在副本里。",
-           "where": "改动在：{path}", "files": "撞了的文件：{files}",
-           "copies": "项目目录里有文件没能恢复原样，原件留在：{path}",
-           "choices": "可以在使魔的卡片上选：再试一次、不要了、我自己处理。",
-           "choices_ask": "可以在使魔的卡片上选：合回、不要了。"},
-    'zh-TW': {"conflict": "這件事辦完了，但改動和專案目錄現在的內容撞了，使魔合了 {rounds} 輪沒合上，還沒有合回去。",
-              "failed": "這件事辦完了，但改動沒能寫回專案目錄。",
-              "inspection": "這件事辦完了，但監工貓驗收 {rounds} 輪都沒過，改動還沒有合回去。",
-              "ask": "這件事辦完了，改動先留在副本裡，等你說合回還是不要。",
-              "stopped": "這件事沒辦完就停了，已經改的內容留在副本裡，沒有合回去。",
-              "restart": "喵能力重新啟動時這件事的改動還沒合回去，留在副本裡。",
-              "where": "改動在：{path}", "files": "撞了的檔案：{files}",
-              "copies": "專案目錄裡有檔案沒能恢復原樣，原件留在：{path}",
-              "choices": "可以在使魔的卡片上選：再試一次、不要了、我自己處理。",
-              "choices_ask": "可以在使魔的卡片上選：合回、不要了。"},
-    'en': {"conflict": "The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.",
-           "failed": "The work is done, but its changes could not be written into the project folder.",
-           "inspection": "The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.",
-           "ask": "The work is done. Its changes wait in a copy until you say whether to merge them.",
-           "stopped": "The work stopped before it was done. What was changed so far is kept in a copy and not merged.",
-           "restart": "NekoPower restarted before the changes of this task were merged. They are kept in a copy.",
-           "where": " The changes are in: {path}", "files": " Files that clash: {files}",
-           "copies": " Some files in the project folder could not be put back; the originals are in: {path}",
-           "choices": " On the familiar's card you can choose: try again, discard, or handle it yourself.",
-           "choices_ask": " On the familiar's card you can choose: merge, or discard."},
-    'ja': {"conflict": "作業は終わりましたが、変更がプロジェクトフォルダーの今の内容とぶつかりました。使い魔が {rounds} 回マージを試みても解決できず、まだ反映されていません。",
-           "failed": "作業は終わりましたが、変更をプロジェクトフォルダーに書き戻せませんでした。",
-           "inspection": "作業は終わりましたが、監督猫の検収が {rounds} 回とも通らず、変更はまだ反映されていません。",
-           "ask": "作業は終わりました。変更はコピーに置いたまま、反映するかどうかの指示を待っています。",
-           "stopped": "作業は終わる前に止まりました。それまでの変更はコピーに残してあり、反映されていません。",
-           "restart": "NekoPower の再起動時に、この作業の変更はまだ反映されていませんでした。コピーに残してあります。",
-           "where": "変更の場所：{path}", "files": "ぶつかったファイル：{files}",
-           "copies": "プロジェクトフォルダーの一部のファイルを元に戻せませんでした。元のファイルはここにあります：{path}",
-           "choices": "使い魔のカードで「もう一度試す」「破棄する」「自分で対応する」を選べます。",
-           "choices_ask": "使い魔のカードで「反映する」「破棄する」を選べます。"},
-    'ko': {"conflict": "작업은 끝났지만 변경 내용이 프로젝트 폴더의 현재 내용과 충돌했습니다. 사역마가 {rounds}번 병합을 시도했지만 해결하지 못해 아직 반영되지 않았습니다.",
-           "failed": "작업은 끝났지만 변경 내용을 프로젝트 폴더에 쓰지 못했습니다.",
-           "inspection": "작업은 끝났지만 감독 고양이의 검수를 {rounds}번 모두 통과하지 못해 변경 내용이 아직 반영되지 않았습니다.",
-           "ask": "작업이 끝났습니다. 변경 내용은 사본에 둔 채, 반영할지 말지 말씀해 주시기를 기다리고 있습니다.",
-           "stopped": "작업이 끝나기 전에 멈췄습니다. 그때까지의 변경 내용은 사본에 남아 있고 반영되지 않았습니다.",
-           "restart": "NekoPower가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
-           "where": " 변경 내용 위치: {path}", "files": " 충돌한 파일: {files}",
-           "copies": " 프로젝트 폴더의 일부 파일을 원래대로 되돌리지 못했습니다. 원본은 여기에 있습니다: {path}",
-           "choices": " 사역마 카드에서 다시 시도, 버리기, 직접 처리 중에서 고를 수 있습니다.",
-           "choices_ask": " 사역마 카드에서 반영 또는 버리기를 고를 수 있습니다."},
-    'ru': {"conflict": "Работа сделана, но изменения конфликтуют с тем, что сейчас лежит в папке проекта. Фамильяр {rounds} раза пытался их слить и не смог, поэтому они ещё не внесены.",
-           "failed": "Работа сделана, но изменения не удалось записать в папку проекта.",
-           "inspection": "Работа сделана, но инспектор не принял её за {rounds} захода, поэтому изменения ещё не внесены.",
-           "ask": "Работа сделана. Изменения лежат в копии и ждут, пока вы скажете, вносить их или нет.",
-           "stopped": "Работа остановилась, не дойдя до конца. То, что уже изменено, лежит в копии и не внесено.",
-           "restart": "NekoPower перезапустился до того, как изменения этой задачи были внесены. Они лежат в копии.",
-           "where": " Изменения здесь: {path}", "files": " Конфликтующие файлы: {files}",
-           "copies": " Некоторые файлы в папке проекта не удалось вернуть в прежний вид; оригиналы лежат здесь: {path}",
-           "choices": " На карточке фамильяра можно выбрать: попробовать ещё раз, отказаться или разобраться самому.",
-           "choices_ask": " На карточке фамильяра можно выбрать: внести или отказаться."},
-    'es': {"conflict": "El trabajo está hecho, pero sus cambios chocan con lo que hay ahora en la carpeta del proyecto. El familiar intentó fusionarlos {rounds} veces sin lograrlo, así que aún no están aplicados.",
-           "failed": "El trabajo está hecho, pero sus cambios no se pudieron escribir en la carpeta del proyecto.",
-           "inspection": "El trabajo está hecho, pero el inspector no lo aprobó en {rounds} rondas, así que sus cambios aún no están aplicados.",
-           "ask": "El trabajo está hecho. Sus cambios esperan en una copia hasta que digas si se aplican.",
-           "stopped": "El trabajo se detuvo antes de terminar. Lo cambiado hasta entonces queda en una copia, sin aplicar.",
-           "restart": "NekoPower se reinició antes de aplicar los cambios de esta tarea. Quedan en una copia.",
-           "where": " Los cambios están en: {path}", "files": " Archivos en conflicto: {files}",
-           "copies": " Algunos archivos de la carpeta del proyecto no se pudieron dejar como estaban; los originales están en: {path}",
-           "choices": " En la tarjeta del familiar puedes elegir: reintentar, descartar o encargarte tú.",
-           "choices_ask": " En la tarjeta del familiar puedes elegir: aplicar o descartar."},
-    'pt': {"conflict": "O trabalho está feito, mas as alterações conflitam com o que há agora na pasta do projeto. O familiar tentou mesclá-las {rounds} vezes sem conseguir, então ainda não foram aplicadas.",
-           "failed": "O trabalho está feito, mas as alterações não puderam ser gravadas na pasta do projeto.",
-           "inspection": "O trabalho está feito, mas o inspetor não o aprovou em {rounds} rodadas, então as alterações ainda não foram aplicadas.",
-           "ask": "O trabalho está feito. As alterações aguardam em uma cópia até você dizer se devem ser aplicadas.",
-           "stopped": "O trabalho parou antes de terminar. O que foi alterado até então fica em uma cópia, sem aplicar.",
-           "restart": "O NekoPower reiniciou antes de aplicar as alterações desta tarefa. Elas ficam em uma cópia.",
-           "where": " As alterações estão em: {path}", "files": " Arquivos em conflito: {files}",
-           "copies": " Alguns arquivos da pasta do projeto não puderam voltar ao que eram; os originais estão em: {path}",
-           "choices": " No cartão do familiar você pode escolher: tentar de novo, descartar ou cuidar disso você mesmo.",
-           "choices_ask": " No cartão do familiar você pode escolher: aplicar ou descartar."},
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.treeNotLanded.* and are selected via ui_notice.
+TREE_NOT_LANDED_FALLBACK_EN: dict[str, str] = {'conflict': 'The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.', 'failed': 'The work is done, but its changes could not be written into the project folder.', 'inspection': 'The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.', 'ask': 'The work is done. Its changes wait in a copy until you say whether to merge them.', 'stopped': 'The work stopped before it was done. What was changed so far is kept in a copy and not merged.', 'restart': 'NekoPower restarted before the changes of this task were merged. They are kept in a copy.', 'where': ' The changes are in: {path}', 'files': ' Files that clash: {files}', 'copies': ' Some files in the project folder could not be put back; the originals are in: {path}', 'choices': " On the familiar's card you can choose: try again, discard, or handle it yourself.", 'choices_ask': " On the familiar's card you can choose: merge, or discard."}
 
 # ---------------------------------------------------------------------------
 # An inspector the host starts before a landing (``tree_work.py``).
@@ -2246,8 +2356,8 @@ TREE_CHECK_FAILED = (
 START_TEAM_DONE = (
     "Started: {names}. Each works on its part now; those that change files do so in a directory "
     "of their own, and the host merges each one's changes into the project when it is done. "
-    "You keep this commission: wait for them with wait_agent, read what each hands back, and "
-    "report to the user once, for all of it."
+    "You keep this commission: what each hands back is brought to you and starts your next "
+    "turn. End your turn when only waiting remains, and report to the user once, for all of it."
 )
 START_TEAM_NOT_STARTED = " Not started: {names} ({reason}); start them once others are over, or hand that part to one that is there."
 # Why start_team is refused.
@@ -2273,9 +2383,8 @@ START_TEAM_NO_ROOM = (
 )
 # Rendered with str.format (reason).
 START_TEAM_NOT_ALLOWED = (
-    "the user did not allow task agents that change files to be started for this ({reason}); "
-    "hand the commission over to a member that is there, start parts that only read, or report "
-    "what stands in the way"
+    "the user did not allow a team to be started for this ({reason}); hand the commission over "
+    "to a member that is there, do it yourself, or report what stands in the way"
 )
 # Why a task agent of a team was not started: no git worktree could be made
 # for it. Rendered with str.format (reason).
@@ -2291,13 +2400,14 @@ TEAM_STALLED = (
     "the user. The host says this: it is not the user's words, and it approves nothing."
 )
 TEAM_STALLED_MEMBER = "{name} ({outcome})"
-# What a leader's report that the commission is done is refused with while
-# task agents of its team are still at work. Rendered with str.format (count, names).
-TEAM_STILL_AT_WORK = (
+# What a report that the commission is done is refused with while task
+# agents the session started for it are still at work: a leader's team, or
+# what any session started with subagent. Rendered with str.format (count, names).
+AGENTS_STILL_AT_WORK = (
     "not reported: {count} of the task agents you started for this commission are still at work "
-    "({names}), and what they are changing is not in the project yet. Reporting it done now would "
-    "stop them half way. Wait for them with wait_agent and read what each hands back, or stop "
-    "the ones you no longer want with interrupt_agent; then report"
+    "({names}). Reporting it done now would stop them half way. End your turn without a report: "
+    "what each hands back is brought to you and starts your next turn; report then. To stop one "
+    "you no longer want, call more_tools with tool interrupt_agent"
 )
 
 # Added to the message that opens a commission worked on in a copy of a

@@ -63,3 +63,23 @@ updates:
       - dependency-name: '*'
         update-types:
           - 'version-update:semver-major'
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: monthly
+
+  - package-ecosystem: docker
+    directory: /local_server/survey_server
+    schedule:
+      interval: monthly
+
+  - package-ecosystem: docker
+    directory: /local_server/telemetry_server
+    schedule:
+      interval: monthly

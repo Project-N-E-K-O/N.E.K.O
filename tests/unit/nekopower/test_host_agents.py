@@ -179,18 +179,19 @@ async def test_idle_for_the_lifetime_it_is_shelved_and_recalled_it_counts_from_t
     assert await ledger.shelved(member) == "idle"
 
 
-async def test_a_leader_is_never_shelved_and_only_its_own_session_dismisses_or_recalls_a_task_agent(ledger):
+async def test_a_leader_is_not_shelved_for_being_out_of_use_and_only_its_own_session_dismisses_or_recalls_a_task_agent(ledger):
     leader = await ledger.create_session(name="Shop", lanlan_name="Lan", kind="project", project="Shop")
     child = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=leader.id)
     ledger.clock.now += LIFETIME * 5
     assert await ledger.session_alive(leader) and await ledger.shelved(leader) == ""
     # Asked of its row as the board asks it, as well.
     assert (await ledger.agent_of(leader.id)).shelved(leader, ledger.clock.now, LIFETIME) == ""
-    for session in (leader, child):
-        with pytest.raises(ValueError, match="not_dismissable"):
-            await ledger.dismiss_agent(session.id)
-        with pytest.raises(ValueError, match="not_recallable"):
-            await ledger.recall_agent(session.id)
+    # (It takes work as it stands: there is nothing to recall. Dismissing one: ``test_host_staff.py``.)
+    assert (await ledger.recall_agent(leader.id))[2] is False
+    with pytest.raises(ValueError, match="not_dismissable"):
+        await ledger.dismiss_agent(child.id)
+    with pytest.raises(ValueError, match="not_recallable"):
+        await ledger.recall_agent(child.id)
     assert await ledger.dismiss_agent("nobody") == (None, None, False)
     assert await ledger.recall_agent("nobody") == (None, None, False)
 
@@ -341,7 +342,8 @@ async def test_recalled_into_another_project_it_works_in_a_new_session_and_the_o
         assert record["agent"].id == agent.id and record["session"].id == made.id
         assert [item.id for item in record["sessions"]] == [made.id, past.id]
         assert record["counts"] == {"done": 1}
-        assert [event["kind"] for event in record["events"]] == ["recalled", "dismissed"]
+        # (The one it did brought it to a level before it was dismissed.)
+        assert [event["kind"] for event in record["events"]] == ["recalled", "dismissed", "level_up"]
     recalled = record["events"][0]
     assert recalled["session_id"] == made.id
     assert recalled["detail"] == {
@@ -649,9 +651,10 @@ async def test_what_is_not_recalled_and_why(hosts, tmp_path, monkeypatch):
         await host.recall("nobody")
     with pytest.raises(LookupError):
         await host.dismiss("nobody")
-    for refused, code in ((host.recall, "not_recallable"), (host.dismiss, "not_dismissable")):
-        with pytest.raises(ValueError, match=code):
-            await refused(leader)
+    # A leader takes work as it stands, and is not to lead another project (dismissing one: ``test_host_staff.py``).
+    assert (await host.recall(leader))["changed"] is False
+    with pytest.raises(ValueError, match="not_recallable"):
+        await host.recall(leader, "Blog")
 
     await host.dismiss(host.member)
     with pytest.raises(LookupError, match="No such project"):
@@ -741,7 +744,8 @@ async def test_the_routes_say_why_a_task_agent_is_not_dismissed_or_recalled(host
         assert status == 200 and (body["changed"], body["anew"]) == (True, False)
 
         record = (await client.get(f"/console/familiars/{host.member}/resume", headers=HEADERS)).json()
-        assert record["counts"]["done"] == 1 and [event["kind"] for event in record["events"]] == ["recalled", "dismissed"]
+        assert record["counts"]["done"] == 1
+        assert [event["kind"] for event in record["events"]] == ["recalled", "dismissed", "level_up"]
         assert (await client.get("/console/familiars/nobody/resume", headers=HEADERS)).status_code == 404
         bad = await client.get(f"/console/familiars/{host.member}/resume", headers=HEADERS, params={"limit": 0})
         assert (bad.status_code, bad.json()["detail"]["code"]) == (400, "bad_page")
@@ -1143,7 +1147,7 @@ async def test_a_member_its_leader_made_as_one_that_reads_is_still_that_in_the_s
     await _age(host, reader.id, LIFETIME)
     recalled = await host.recall(reader.id)
     made = await host.ledger.get_session(recalled["session_id"])
-    # What it is asked about by, should it start with tools that change files (``_ask_about_member``).
+    # (A row of an earlier build: carried over as it is, and seated should it start with tools that change files.)
     assert recalled["anew"] and (made.kind, made.seat, made.parent_id) == ("line", "reads", leader.id)
 
 

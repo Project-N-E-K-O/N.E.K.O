@@ -139,7 +139,7 @@ from nekopower import TASK_CONTROL_TOOLS  # noqa: F401
 # Rebind/monkeypatch semantics: ``TaskAgentManager`` methods live in
 # ``manager`` and the domain mixin modules, whose globals resolve against
 # their own module dicts. Every test-patched symbol on this facade
-# (_FORK_REMOVE_RETRY_SECONDS, _SERVICE_CLOSE_POLL_SECONDS, _SERVICE_CLOSE_SECONDS, _SERVICE_HANDOVER_SECONDS, _SHUTDOWN_START_WAIT_SECONDS, _begun_in, _lies_in) is therefore read late via ``_task_agents_facade.<attr>``
+# (_FORK_REMOVE_RETRY_SECONDS, _SERVICE_CLOSE_POLL_SECONDS, _SERVICE_CLOSE_SECONDS, _SERVICE_HANDOVER_SECONDS, _SHUTDOWN_START_WAIT_SECONDS, _begun_in, _lies_in, _said_in_one_line) is therefore read late via ``_task_agents_facade.<attr>``
 # in ``manager`` and the mixins. When adding a new facade patch target in
 # tests, route its read points through ``_task_agents_facade`` the same way.
 # That includes ``types`` itself: its helpers call one another by their bare
@@ -192,6 +192,8 @@ from .types import (  # noqa: F401
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
+    QuotaCheck,
     _search_queries,
     LessonSink,
     Handover,
@@ -218,6 +220,7 @@ from .types import (  # noqa: F401
     _Handed,
     _Unsaid,
     _Found,
+    _NonHumanNote,
     _shows_work_taken,
     _may_be_a_record,
     _has_second_name,
@@ -231,6 +234,8 @@ from .types import (  # noqa: F401
     default_runtime_factory,
     answer_words,
     build_answers,
+    _LINE_ENDS,
+    _said_in_one_line,
     _UsageCut,
 )
 

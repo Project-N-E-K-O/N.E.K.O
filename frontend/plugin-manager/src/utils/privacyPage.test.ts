@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import type { PrivacyUse } from '@/api/pluginPermissions'
 import {
+  formatRunTime,
   itemUsage,
+  mergeUses,
   overviewSections,
   pendingParts,
   pluginLines,
@@ -176,6 +179,97 @@ describe('recentUses', () => {
     ]
     expect(recentUses(detail({ recent }), false)).toHaveLength(3)
     expect(recentUses(detail({ recent }), true).map((u) => u.outcome)).toEqual(['would_block', 'blocked'])
+  })
+})
+
+const use = (at: string, over: Partial<PrivacyUse> = {}): PrivacyUse => ({
+  at,
+  plugin_id: 'weather',
+  permission: MEMORY,
+  outcome: 'allowed',
+  origin_kind: 'plugin_self',
+  target: null,
+  ...over,
+})
+
+describe('mergeUses', () => {
+  it('merges uses next to each other of one plugin and permission, with the first and last time', () => {
+    const runs = mergeUses([use('2026-11-28T22:59:00Z'), use('2026-11-28T22:58:00Z'), use('2026-11-28T22:34:00Z')])
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      pluginId: 'weather',
+      permission: MEMORY,
+      count: 3,
+      latest: '2026-11-28T22:59:00Z',
+      earliest: '2026-11-28T22:34:00Z',
+      wouldBlock: false,
+      originKind: 'plugin_self',
+    })
+  })
+
+  it('breaks on another plugin, another permission, another outcome or another target in between', () => {
+    const counts = (uses: PrivacyUse[]) => mergeUses(uses).map((run) => run.count)
+    const a = use('2026-11-28T10:03:00Z')
+    const b = use('2026-11-28T10:01:00Z')
+    expect(counts([a, use('2026-11-28T10:02:00Z', { plugin_id: 'diary' }), b])).toEqual([1, 1, 1])
+    expect(counts([a, use('2026-11-28T10:02:00Z', { permission: ENV }), b])).toEqual([1, 1, 1])
+    expect(counts([a, use('2026-11-28T10:02:00Z', { outcome: 'would_block' }), b])).toEqual([1, 1, 1])
+    // "blocked" and "would be blocked" read the same.
+    expect(counts([use('1', { outcome: 'would_block' }), use('0', { outcome: 'blocked' })])).toEqual([2])
+    expect(counts([use('2', { permission: NET, target: 'a.example' }), use('1', { permission: NET, target: 'b.example' })])).toEqual([1, 1])
+    expect(counts([use('2', { permission: NET, target: 'a.example' }), use('1', { permission: NET, target: 'a.example' })])).toEqual([2])
+  })
+
+  it('keeps the origin only when every use of the run has it', () => {
+    const [run] = mergeUses([use('2', { origin_kind: 'chat_tool' }), use('1', { origin_kind: 'plugin_self' })])
+    expect(run!.count).toBe(2)
+    expect(run!.originKind).toBeNull()
+  })
+
+  it('adds up the uses each record stands for, reading a missing or invalid count as 1', () => {
+    const counts = (uses: PrivacyUse[]) => mergeUses(uses).map((run) => run.count)
+    expect(counts([use('2', { count: 10 }), use('1', { count: 5 })])).toEqual([15])
+    expect(counts([use('3', { count: 10 }), use('2'), use('1', { count: 5 })])).toEqual([16])
+    expect(counts([use('1', { count: 10 })])).toEqual([10])
+    expect(counts([use('2'), use('1')])).toEqual([2])
+    expect(counts([use('3', { count: 0 }), use('2', { count: -4 }), use('1', { count: 2.5 })])).toEqual([3])
+  })
+
+  it('gives each run its own key', () => {
+    const runs = mergeUses([use('1'), use('1', { plugin_id: 'diary' }), use('1')])
+    expect(new Set(runs.map((run) => run.key)).size).toBe(3)
+    expect(mergeUses([])).toEqual([])
+  })
+})
+
+describe('formatRunTime', () => {
+  const t = (key: string, params?: Record<string, unknown>) => `${key.split('.').pop()} ${params?.time ?? ''}`.trim()
+  const local = (day: number, hour: number, minute: number) => new Date(2026, 10, day, hour, minute).toISOString()
+  const now = new Date(2026, 10, 28, 23, 30)
+
+  it('writes one time for one use and a span within a day', () => {
+    expect(formatRunTime({ earliest: local(28, 22, 34), latest: local(28, 22, 34), count: 1 }, t, now)).toBe('today 22:34')
+    expect(formatRunTime({ earliest: local(28, 22, 34), latest: local(28, 22, 59), count: 26 }, t, now)).toBe('today 22:34–22:59')
+    const seconds = (s: number) => new Date(2026, 10, 28, 22, 34, s).toISOString()
+    expect(formatRunTime({ earliest: seconds(10), latest: seconds(50), count: 2 }, t, now)).toBe('today 22:34')
+  })
+
+  it('writes each end with its offset when the clock was turned back inside the run', () => {
+    const zone = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      // 05:50Z and 06:10Z on 2026-11-01 are 01:50 EDT and 01:10 EST.
+      const run = { earliest: '2026-11-01T05:50:00Z', latest: '2026-11-01T06:10:00Z', count: 3 }
+      const text = formatRunTime(run, t, new Date('2026-11-01T12:00:00Z'))
+      expect(text).toBe('today 01:50 (UTC-04:00)–today 01:10 (UTC-05:00)')
+    } finally {
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
+  })
+
+  it('writes both ends when the run crosses midnight', () => {
+    expect(formatRunTime({ earliest: local(27, 23, 50), latest: local(28, 0, 10), count: 3 }, t, now)).toBe('yesterday 23:50–today 00:10')
   })
 })
 

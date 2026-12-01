@@ -291,8 +291,11 @@ async def _build_assist_llm():
     return llm, None
 
 
-async def _reserve_agent_quota(source: str) -> dict | None:
-    """Reserve one local free-agent quota unit before an actual LLM call."""
+async def _reserve_agent_quota_with_info(source: str) -> tuple[dict | None, dict | None]:
+    """Reserve one local free-agent quota unit before an actual LLM call.
+
+    Returns ``(error_dict_or_None, quota_info_or_None)``.
+    """
     try:
         ok, info = await get_config_manager().aconsume_agent_daily_quota(
             source=source,
@@ -300,19 +303,66 @@ async def _reserve_agent_quota(source: str) -> dict | None:
         )
     except Exception as exc:
         logger.warning("card-assist: agent quota check failed: %s", exc)
-        return {"success": False, "error": "agent_quota_check_failed",
-                "message": str(exc)}
+        return {
+            "success": False,
+            "error": "agent_quota_check_failed",
+            "message": str(exc),
+        }, None
+    info_dict = info if isinstance(info, dict) else {}
     if ok:
-        return None
-    used = info.get("used", 0)
-    limit = info.get("limit", 500)
+        return None, info_dict
     return {
         "success": False,
         "error": "AGENT_QUOTA_EXCEEDED",
         "code": "AGENT_QUOTA_EXCEEDED",
-        "message": "agent quota exceeded",
-        "details": {"used": used, "limit": limit},
-    }
+        "message": "Free agent daily quota exceeded",
+    }, info_dict
+
+
+async def _reserve_agent_quota(source: str) -> dict | None:
+    """Reserve one local free-agent quota unit before an actual LLM call."""
+    err, _info = await _reserve_agent_quota_with_info(source)
+    return err
+
+
+def _extract_response_usage(resp: Any) -> dict | None:
+    """Read upstream usage metadata from an LLM response without local tokenization."""
+    meta = getattr(resp, "response_metadata", None)
+    if isinstance(meta, dict):
+        token_usage = meta.get("token_usage") or meta.get("usage")
+        if isinstance(token_usage, dict) and token_usage:
+            return token_usage
+    usage_meta = getattr(resp, "usage_metadata", None)
+    if isinstance(usage_meta, dict) and usage_meta:
+        return usage_meta
+    return None
+
+
+async def _record_card_assist_tokens(
+    resp: Any,
+    *,
+    quota_info: dict | None,
+    source: str,
+) -> None:
+    """Record billable tokens after a free-tier card-assist LLM call."""
+    usage = _extract_response_usage(resp)
+    if not usage:
+        return
+    limited = quota_info.get("limited") if isinstance(quota_info, dict) else None
+    if limited is False:
+        return
+    try:
+        cm = get_config_manager()
+        if limited is True:
+            record = getattr(cm, "arecord_free_daily_tokens", None) or getattr(
+                cm, "arecord_agent_daily_tokens", None
+            )
+        else:
+            record = getattr(cm, "arecord_agent_daily_tokens", None)
+        if callable(record):
+            await record(usage=usage, source=source)
+    except Exception as exc:  # noqa: BLE001 - accounting must never fail a completed reply
+        logger.warning("card-assist: recording free agent token usage failed: %s", exc)
 
 
 async def _invoke_assist_detailed(prompt: Any) -> tuple[str | None, dict | None]:
@@ -323,32 +373,30 @@ async def _invoke_assist_detailed(prompt: Any) -> tuple[str | None, dict | None]
     llm, err = await _build_assist_llm()
     if err is not None:
         return None, err
-    quota_err = await _reserve_agent_quota("card_assist.invoke")
-    if quota_err is not None:
+    resp = None
+    try:
+        quota_err, quota_info = await _reserve_agent_quota_with_info("card_assist.invoke")
+        if quota_err is not None:
+            return None, quota_err
+        # Handle ainvoke / aclose errors separately, or an aclose error
+        # discards an already obtained resp as llm_call_failed.
+        try:
+            resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt is the user's own card draft (user-provided config — uncapped by design, cf. llm-prompt-budget.md §6).
+        except Exception as exc:
+            logger.warning("card-assist: LLM ainvoke failed: %s", exc)
+            return None, {"success": False, "error": "llm_call_failed",
+                          "message": str(exc)}
+    finally:
         try:
             await llm.aclose()
         except Exception as close_exc:
-            logger.warning("card-assist: LLM aclose after quota failure: %s",
-                           close_exc)
-        return None, quota_err
-    # Handle ainvoke / aclose errors separately, or an aclose error
-    # discards an already obtained resp as llm_call_failed.
-    try:
-        resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt is the user's own card draft (user-provided config — uncapped by design, cf. llm-prompt-budget.md §6).
-    except Exception as exc:
-        logger.warning("card-assist: LLM ainvoke failed: %s", exc)
-        try:
-            await llm.aclose()
-        except Exception as close_exc:
-            logger.warning("card-assist: LLM aclose after ainvoke failure: %s",
-                           close_exc)
-        return None, {"success": False, "error": "llm_call_failed",
-                      "message": str(exc)}
-    try:
-        await llm.aclose()
-    except Exception as close_exc:
-        # An aclose failure must not affect this result; the next request gets a new client.
-        logger.warning("card-assist: LLM aclose failed (ignored): %s", close_exc)
+            # An aclose failure must not affect this result; the next request gets a new client.
+            logger.warning("card-assist: LLM aclose failed (ignored): %s", close_exc)
+    await _record_card_assist_tokens(
+        resp,
+        quota_info=quota_info,
+        source="card_assist.invoke",
+    )
     content = (getattr(resp, "content", None) or "").strip()
     if not content:
         return None, {"success": False, "error": "llm_empty_response"}

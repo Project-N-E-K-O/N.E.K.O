@@ -162,7 +162,9 @@ async def test_ready_independent_asr_owns_an_active_lifecycle_controller(
         "aload_global_conversation_settings",
         AsyncMock(return_value={"independentAsrEnabled": True}),
     )
-    monkeypatch.setattr(runtime_module, "_resolve_asr_selection", lambda _core: selection)
+    monkeypatch.setattr(
+        runtime_module, "_resolve_asr_selection", lambda _core, **_kwargs: selection
+    )
     monkeypatch.setattr(runtime_module, "_create_asr_session_from_selection", MagicMock(return_value=asr))
     monkeypatch.setattr(
         runtime_module,

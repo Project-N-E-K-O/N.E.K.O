@@ -43,7 +43,7 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +81,12 @@ LEADER_GIT = "git"
 LEADER_THIRD = "third_member"
 LEADER_BUSY = "busy"
 LEADER_USER = "user"
-LEADER_REASONS = (LEADER_GIT, LEADER_THIRD, LEADER_BUSY, LEADER_USER)
+# A member of the project asked for one (``TaskAgentManager``, the ``staff`` tools).
+LEADER_ASKED = "asked"
+LEADER_REASONS = (LEADER_GIT, LEADER_THIRD, LEADER_BUSY, LEADER_USER, LEADER_ASKED)
+# The reasons a rule of the host has for it. None of them gives a project a leader by
+# itself: the user is asked first (``LeaderWanted``), and one is made only once they said so.
+LEADER_RULES = (LEADER_GIT, LEADER_THIRD, LEADER_BUSY)
 
 _OVER = ("done", "blocked", "failed")
 _NAME_FORBIDDEN = '\\/:*?"<>|\r\n\t'
@@ -96,6 +101,27 @@ def family_is_busy(waiting: int) -> bool:
     given the same and answers the same question.
     """
     return waiting >= settings.LEADER_WHEN_UNDER_WAY
+
+
+@dataclass(frozen=True, slots=True)
+class LeaderWanted:
+    """A rule of the host would give a project a leader for a commission that is being placed: the user is asked first.
+
+    What ``Families.place`` returns in place of a session, with
+    nothing given to the commission yet. Whoever placed it asks the
+    user and places it again with what they said (``derive``) and
+    with this (``carried``): the verdict as it stood where the rule
+    was met (a project made of loose task agents on the way is made,
+    and is not made again), and what was put on record so far.
+    """
+
+    reason: str
+    project: str
+    verdict: Verdict
+    decided: dict[str, Any]
+    events: tuple[tuple[str, dict[str, Any]], ...] = ()
+    # Whether it was going elsewhere than was decided already.
+    moved: bool = False
 
 
 def _idle_seconds(session: Session, agent: Any, now: float) -> float:
@@ -455,12 +481,35 @@ class Families:
 
     # -- setting it up ----------------------------------------------------
 
-    async def place(self, commission: Commission, verdict: Verdict) -> tuple[Commission, Session]:
+    async def place(
+        self, commission: Commission, verdict: Verdict, *, derive: bool | None = None, carried: LeaderWanted | None = None
+    ) -> "tuple[Commission, Session] | LeaderWanted":
         """Give a commission the session a verdict sends it to (``_place``), one at a time and with no leader made meanwhile."""
         async with self.placing:
-            return await self._place(commission, verdict)
+            return await self._place(commission, verdict, derive=derive, carried=carried)
 
-    async def _place(self, commission: Commission, verdict: Verdict) -> tuple[Commission, Session]:
+    async def may_ask_for_leader(self, lanlan_name: str, project: str) -> bool:
+        """Whether the user is asked if a project without a leader is to get one, for a rule or for a member that asks.
+
+        Not for a while after they declined one for it
+        (``STAFFING_DECLINED_COOLDOWN_SECONDS``), and not while a
+        leader of it they dismissed is not recalled: they said what the
+        project is to have. Where that cannot be read, nobody is asked.
+        """
+        try:
+            if await self._ledger.leader_dismissed(lanlan_name, project):
+                return False
+            since = self._clock() - settings.STAFFING_DECLINED_COOLDOWN_SECONDS
+            return not await self._ledger.staffing_declined(lanlan_name, project, "leader", since=since)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - not asked: the commission goes to a member as it would without a rule
+            logger.warning("whether the user is asked about a leader for a project could not be read", exc_info=True)
+            return False
+
+    async def _place(
+        self, commission: Commission, verdict: Verdict, *, derive: bool | None = None, carried: LeaderWanted | None = None
+    ) -> "tuple[Commission, Session] | LeaderWanted":
         """Give a commission the session a verdict sends it to, making what that takes; returns both.
 
         What is made: a project and its members, for a family; a leader,
@@ -473,14 +522,50 @@ class Families:
         What was decided is looked at once more as it is carried out: a
         project that has a leader by now has its commissions go to the
         leader, whatever was there when the decision was made.
+
+        No rule gives a project a leader by itself (``LEADER_RULES``):
+        where one is met in a project that has none, the user is asked
+        first. ``derive`` is what they said: None while nobody asked
+        (``LeaderWanted`` is returned then, with nothing given to the
+        commission, unless they are not to be asked just now,
+        ``may_ask_for_leader``: the commission is then placed as with
+        False); True makes the leader; False places the commission as
+        in a project that is to have none. ``carried`` is what the
+        first look returned, for the record.
         """
-        events: list[tuple[str, dict[str, Any]]] = []
-        decided = orch.as_record(verdict)
+        events: list[tuple[str, dict[str, Any]]] = list(carried.events) if carried is not None else []
+        decided = dict(carried.decided) if carried is not None else orch.as_record(verdict)
         action, project, agent = verdict.action, verdict.project, verdict.agent
         known = await self._projects()
         session: Session | None = None
         # Whether it goes elsewhere than was decided.
-        moved = False
+        moved = carried.moved if carried is not None else False
+        if derive is True and carried is not None and carried.project and carried.reason in LEADER_RULES:
+            # The user said the project is to have a leader: it gets one, whatever became since
+            # of what the rule was met by (what waited for a member is done, say, and the rule
+            # would not be met now). Looked at below as any that goes to a leader: one the
+            # project has by now is its leader, and one they dismissed since stands against it.
+            moved = moved or action != orch.TO_LEADER
+            action, project = orch.TO_LEADER, carried.project
+            verdict = replace(verdict, reason=carried.reason)
+
+        async def leader_now(reason: str, of: str) -> "bool | LeaderWanted":
+            """Whether a project without a leader gets one now, a rule being met; or that the user is to be asked."""
+            if derive is True:
+                # The user said so a while ago. One they made and dismissed since stands
+                # against it: the project goes on without, as one whose leader was dismissed.
+                return not await self._ledger.leader_dismissed(commission.lanlan_name, of)
+            if derive is None and await self.may_ask_for_leader(commission.lanlan_name, of):
+                return LeaderWanted(
+                    reason=reason,
+                    project=of,
+                    # As it stands here: what was made on the way (a project of loose task agents) is not made again.
+                    verdict=replace(verdict, action=action, project=of, agent=agent, reason=reason),
+                    decided=decided,
+                    events=tuple(events),
+                    moved=moved,
+                )
+            return False
 
         if action == orch.FORM_FAMILY and agent:
             taker = await self._ledger.get_session(agent)
@@ -504,6 +589,20 @@ class Families:
                 events.append(("family_formed", {"project": project, "members": adopted}))
                 action = orch.CONTINUE if agent else orch.SUMMON_IN_PROJECT
 
+        if (
+            action == orch.TO_LEADER
+            and project
+            and await self._ledger.lead_session(commission.lanlan_name, project) is None
+        ):
+            # To a leader the project does not have: for a rule (it is in a git repository, where
+            # the settings say so), or the one it had was dismissed since this was decided.
+            gets = await leader_now(verdict.reason, project) if verdict.reason in LEADER_RULES else False
+            if isinstance(gets, LeaderWanted):
+                return gets
+            if not gets:
+                # A member's to do, as in any project that has no leader.
+                action, moved = orch.SUMMON_IN_PROJECT, True
+
         if action == orch.CONTINUE:
             session = await self._ledger.get_session(agent)
             if session is None or not await self._ledger.session_alive(session):
@@ -519,12 +618,19 @@ class Families:
                 # (Not one that was sent to the member knowing of the leader: ``Verdict.direct``.)
                 session, project, action, moved = None, session.project, orch.TO_LEADER, True
             elif session.kind == "line" and session.project and await self._busy(session):
-                # The member it would go on in has too much waiting: the project gets a leader, or
-                # the leader it has hands the commission out.
-                session, project, action, moved = None, session.project, orch.TO_LEADER, True
-                # (The reason goes with ``leader_derived``, which is written only where one is made.)
-                verdict = replace(verdict, reason=LEADER_BUSY)
-            else:
+                # The member it would go on in has too much waiting: the leader its project has
+                # hands the commission out; a project without one gets one where the user says
+                # so, and the commission waits behind the member where they do not.
+                gets = True
+                if await self._ledger.lead_session(commission.lanlan_name, session.project) is None:
+                    gets = await leader_now(LEADER_BUSY, session.project)
+                if isinstance(gets, LeaderWanted):
+                    return gets
+                if gets:
+                    session, project, action, moved = None, session.project, orch.TO_LEADER, True
+                    # (The reason goes with ``leader_derived``, which is written only where one is made.)
+                    verdict = replace(verdict, reason=LEADER_BUSY)
+            if session is not None:
                 in_project = session.project if session.kind in PROJECT_KINDS else None
                 more: dict[str, Any] = {}
                 if verdict.direct and in_project:
@@ -541,22 +647,32 @@ class Families:
             # and a member may have been opened since. One that works before one of another preset.
             there = [member for member in members if await self._ledger.session_alive(member)]
             takes = [member for member in there if member.preset in _WORKING_PRESETS] or there
+            gets = False
             if await self._ledger.lead_session(commission.lanlan_name, project) is not None:
                 # The project got a leader since it was looked at.
                 action, moved = orch.TO_LEADER, True
             elif takes and await self._busy(takes[0]):
                 # A member that takes work is there after all, with too much waiting for it: as where
-                # a commission would go on in it, the project gets a leader.
+                # a commission would go on in it, the project gets a leader where the user says so.
+                gets = await leader_now(LEADER_BUSY, project)
+                if gets is True:
+                    verdict = replace(verdict, reason=LEADER_BUSY)
+            elif not takes and await self._on_staff(members) + 1 >= settings.LEADER_AT_MEMBERS:
+                # The third task agent of a project is its leader's to start, where the user says so.
+                gets = await leader_now(LEADER_THIRD, project)
+                if gets is True:
+                    verdict = replace(verdict, reason=LEADER_THIRD)
+            if isinstance(gets, LeaderWanted):
+                return gets
+            if gets:
                 action, moved = orch.TO_LEADER, True
-                verdict = replace(verdict, reason=LEADER_BUSY)
+            elif action == orch.TO_LEADER:
+                pass
             elif takes:
                 # A member that takes work is there after all: no other is started beside it.
+                # (Also one with much waiting for it, in a project that is to have no leader.)
                 session, action, moved = takes[0], orch.CONTINUE, True
                 commission = await self._file(commission, project, known, session_id=session.id)
-            elif await self._on_staff(members) + 1 >= settings.LEADER_AT_MEMBERS:
-                # The third task agent of a project is its leader's to start.
-                action, moved = orch.TO_LEADER, True
-                verdict = replace(verdict, reason=LEADER_THIRD)
             else:
                 commission = await self._file(commission, project, known)
                 commission, session = await self._ledger.give_session(
@@ -577,8 +693,11 @@ class Families:
                 duty=await self._about(project) or commission.title,
             )
             if had is None:
+                # (Made for a rule only where the user said so: looked at above.)
                 reason = verdict.reason if verdict.reason in LEADER_REASONS else LEADER_GIT
-                events.append(("leader_derived", {"project": project, "reason": reason, "session_id": session.id}))
+                events.append(
+                    ("leader_derived", {"project": project, "reason": reason, "session_id": session.id, "asked": derive is True})
+                )
 
         if session is None:
             from utils.tokenize import truncate_to_tokens
@@ -708,7 +827,9 @@ class Families:
 
     # -- leaders ----------------------------------------------------------
 
-    async def derive_leader(self, lanlan_name: str, project: str) -> tuple[Session, bool]:
+    async def derive_leader(
+        self, lanlan_name: str, project: str, *, beside_dismissed: bool = True
+    ) -> tuple[Session, bool]:
         """Give a project a leader for one character, as the user asks; returns it, and whether it was made now.
 
         The project's commissions come to it from then on. What it is told
@@ -719,17 +840,32 @@ class Families:
         if project not in known:
             raise LookupError(project)
         record = known[project]
-        return await self.make_leader(lanlan_name, project, workdir=record.workdir, duty=record.description or project)
+        return await self.make_leader(
+            lanlan_name, project, beside_dismissed=beside_dismissed,
+            workdir=record.workdir, duty=record.description or project,
+        )
 
-    async def make_leader(self, lanlan_name: str, project: str, **card: Any) -> tuple[Session, bool]:
+    async def make_leader(
+        self, lanlan_name: str, project: str, *, beside_dismissed: bool = True, **card: Any
+    ) -> tuple[Session, bool]:
         """Return a project's leader for one character, making it with ``card`` when it has none; and whether it was made.
 
         The one way a leader is made outside the placing of a commission,
         and not while one is being placed: no leader appears between the
         look that finds a project without one and the commission being
-        given to a member.
+        given to a member. Without ``beside_dismissed`` none is made
+        where the project has none and the user dismissed the one it
+        had (``ValueError`` ``leader_dismissed``): looked at under
+        what a leader is dismissed under, so not dismissed between
+        the look and the making. The user makes one beside it.
         """
         async with self.placing:
+            if (
+                not beside_dismissed
+                and await self._ledger.lead_session(lanlan_name, project) is None
+                and await self._ledger.leader_dismissed(lanlan_name, project)
+            ):
+                raise ValueError("leader_dismissed")
             return await self._ledger.project_session(lanlan_name, project, **card)
 
     async def leader_notes(self, leader: Session, skip: str) -> tuple[str, list[tuple[str, int]]]:

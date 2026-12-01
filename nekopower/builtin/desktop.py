@@ -635,6 +635,49 @@ def _number(arguments: dict[str, Any], name: str, default: float, low: float, hi
     return max(low, min(float(value), high))
 
 
+def _parse_region(arguments: dict[str, Any]) -> tuple[int, int, int, int] | None:
+    """Validate optional ``region`` [x1, y1, x2, y2] in 0 to 999 full-screen coordinates."""
+    raw = arguments.get("region")
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        raise DesktopActionError(
+            f"region must be [x1, y1, x2, y2] with integers from 0 to {COORDINATE_MAX}"
+        )
+    coords: list[int] = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or item != int(item):
+            raise DesktopActionError(
+                f"region must be [x1, y1, x2, y2] with integers from 0 to {COORDINATE_MAX}"
+            )
+        val = int(item)
+        if not 0 <= val <= COORDINATE_MAX:
+            raise DesktopActionError(
+                f"region values must be between 0 and {COORDINATE_MAX} on both axes, not pixels"
+            )
+        coords.append(val)
+    x1, y1, x2, y2 = coords
+    if x1 >= x2 or y1 >= y2:
+        raise DesktopActionError(
+            f"region must satisfy 0 <= x1 < x2 <= {COORDINATE_MAX} and 0 <= y1 < y2 <= {COORDINATE_MAX}"
+        )
+    return (x1, y1, x2, y2)
+
+
+def _crop_frame_region(frame: Any, region: tuple[int, int, int, int]) -> Any:
+    """Crop a native-resolution PIL frame to ``region`` (0..999 full-screen coordinates)."""
+    width, height = frame.size
+    if width < 1 or height < 1:
+        return frame
+    x1, y1, x2, y2 = region
+    scale = COORDINATE_MAX + 1
+    left = max(0, min(width - 1, int(round(x1 * width / scale))))
+    top = max(0, min(height - 1, int(round(y1 * height / scale))))
+    right = max(left + 1, min(width, int(round((x2 + 1) * width / scale))))
+    bottom = max(top + 1, min(height, int(round((y2 + 1) * height / scale))))
+    return frame.crop((left, top, right, bottom))
+
+
 def parse_keys(raw: Any, known: Any = None) -> list[str]:
     """Return the pyautogui names of a key or of a combination joined with ``+``.
 
@@ -1031,13 +1074,20 @@ class Desktop:
             return False
         return ScaledInput(backend, held_keys=self._held_keys, held_buttons=self._held_buttons).release_held()
 
-    def screenshot(self, cancel_event: threading.Event | None = None) -> tuple[bytes, tuple[int, int]]:
-        """Return the screen as JPEG bytes within the size limits, and the size of that picture."""
+    def screenshot(
+        self,
+        cancel_event: threading.Event | None = None,
+        *,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[bytes, tuple[int, int]]:
+        """Return the screen (or cropped high-res region) as JPEG bytes within size limits, and its size."""
         from PIL import Image
 
         from utils.screenshot_utils import compress_screenshot
 
         frame = self._capture(cancel_event)
+        if region is not None:
+            frame = _crop_frame_region(frame, region)
         encoded = fit_jpeg(compress_screenshot(frame, target_h=SCREENSHOT_HEIGHT), SCREENSHOT_MAX_BYTES)
         with Image.open(BytesIO(encoded)) as image:
             size = image.size
@@ -1103,6 +1153,7 @@ class Desktop:
                     raise DesktopActionError("keys or buttons left held by an earlier call could not be released")
                 if action == "ui_tree":
                     return self._act_ui_tree(gui, arguments, cancel_event)
+                region = _parse_region(arguments) if action == "screenshot" else None
                 done, used_uid = self._perform(gui, action, arguments)
                 if action != "screenshot":
                     gui.settle_for(self._settle_seconds)
@@ -1112,7 +1163,7 @@ class Desktop:
                     and arguments.get("include_ui_tree") is not False
                 )
                 try:
-                    encoded, (width, height) = self.screenshot(cancel_event)
+                    encoded, (width, height) = self.screenshot(cancel_event, region=region)
                 except InterruptedError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - told below by its type only
@@ -1139,10 +1190,17 @@ class Desktop:
                     self._release_held()
         finally:
             EXECUTION_LOCK.release()
-        text = (
-            f"{done} Screenshot after it: {width}x{height} px. Coordinates are 0 to {COORDINATE_MAX} "
-            "on both axes, not pixels."
-        )
+        if region is not None:
+            x1, y1, x2, y2 = region
+            text = (
+                f"{done} Cropped region [{x1}, {y1}, {x2}, {y2}]: {width}x{height} px. "
+                f"Click and drag coordinates remain full-screen 0 to {COORDINATE_MAX} on both axes, not crop pixels."
+            )
+        else:
+            text = (
+                f"{done} Screenshot after it: {width}x{height} px. Coordinates are 0 to {COORDINATE_MAX} "
+                "on both axes, not pixels."
+            )
         if ui_snippet:
             text = f"{text}\n{ui_snippet}"
         return DesktopResult(text=text, screenshot=encoded)

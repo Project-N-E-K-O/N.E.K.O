@@ -32,6 +32,11 @@ DELIBERATELY_UNMIGRATED = {
     # start: both contain links, and the copier stops a whole migration at a
     # link. Its plain files move one by one instead, which is checked below.
     "nekopower",
+    # Where familiars write plugins (``utils.config_manager.get_plugin_dev_directory``).
+    # Its sources may hold links, which stop a whole migration, and the
+    # workbench records each project by absolute path, so a moved copy would
+    # not be the registered project anyway.
+    "plugin_dev",
 }
 
 # Files under state that belong to the anchor root and stay with it, with the

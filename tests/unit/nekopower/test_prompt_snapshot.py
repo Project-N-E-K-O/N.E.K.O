@@ -27,6 +27,8 @@ from nekopower.runtime.tools import PARALLEL_TOOLS, build_tools
 from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
 from nekopower.runtime.tools.goal import GoalState
 from nekopower.runtime.tools.jobs import JobRegistry
+from nekopower.runtime.tools.monitor import MonitorRegistry
+from nekopower.runtime.tools.plan import PLAN_FILENAME, PlanState
 from nekopower.runtime.tools.todo import TodoState
 from utils.llm_prompt_leak_check import check_text_for_leaks
 
@@ -56,6 +58,9 @@ def _build(platform: str, workdir: str, capabilities: frozenset[str], *, images:
         todos=TodoState(),
         goals=GoalState(default_rounds=20, max_rounds=100),
         emit_report=lambda payload: None,
+        session_dir=Path(workdir),
+        plan=PlanState(Path(workdir) / PLAN_FILENAME),
+        monitors=MonitorRegistry(lambda kind, text: None),
     )
     tools = build_tools(context)
     system = build_system_prompt(
@@ -123,17 +128,25 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
     full_names = [tool.name for tool in full]
     minimal_names = [tool.name for tool in minimal]
     assert full_names == sorted(full_names) and minimal_names == sorted(minimal_names)
+    # (more_tools without a host: the goal tools are the runtime's own, and reached through it.)
     assert minimal_names == [
-        "bash", "create_goal", "edit", "get_goal", "glob", "grep", "job_kill", "job_list",
-        "job_output", "read", "todo_write", "update_goal", "web_fetch", "write",
+        "bash", "edit", "glob", "grep", "job_kill", "job_list", "job_output", "monitor", "more_tools", "read",
+        "todo_write", "web_fetch", "write",
     ]
     assert set(full_names) - set(minimal_names) == {
         "pwsh", "read_image", "ask_user_question", "report", "note_lesson", "web_search",
-        "subagent", "list_agents", "send_message", "interrupt_agent", "wait_agent",
-        "list_sessions", "read_session", "message_session", "schedule_wake", "ask_session",
+        "subagent",
+        "enter_plan_mode", "exit_plan_mode",
         # (For the leader of a project alone: the host withholds them from every other session.)
         "hand_over", "start_team",
     }
+    # What is needed only now and then is no tool of a session: one line of more_tools for its group.
+    by_name = {tool.name: tool for tool in full}
+    assert [line.split(":")[0] for line in by_name["more_tools"].description.split("\n")[1:]] == [
+        "- sessions", "- agents", "- goal", "- staff", "- tasks",
+    ]
+    lone = {tool.name: tool for tool in minimal}["more_tools"].description
+    assert [line.split(":")[0] for line in lone.split("\n")[1:]] == ["- goal", "- tasks"]
     assert "bash" not in full_names
     # Only read-only tools may run side by side.
     for tool in full + minimal:
@@ -149,28 +162,71 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
 
 def test_subagent_tools_need_all_four_host_callbacks() -> None:
     partial = frozenset({"subagent_start", "subagent_list"})
-    names = [tool.name for tool in _build("linux", "/w", partial, images=False)[0]]
-    assert not {"subagent", "list_agents", "send_message", "wait_agent"} & set(names)
+    tools = _build("linux", "/w", partial, images=False)[0]
+    assert "subagent" not in [tool.name for tool in tools]
+    assert "- agents:" not in {tool.name: tool for tool in tools}["more_tools"].description
 
 
 def test_tool_definitions_are_exactly_those_in_config() -> None:
-    from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+    from config.prompts.prompts_nekopower_space import (
+        NOTE_LESSON_FORGET_PARAMETER,
+        NOTE_LESSON_SUPERSEDES_PARAMETER,
+    )
+    from config.prompts.prompts_nekopower_tools import (
+        REPORT_ARTIFACTS_PARAMETER,
+        REPORT_DUTY_PARAMETER,
+    )
 
     tools, _system, schemas = _build("win32", "C:\\w", frozenset(HOST_CALLS), images=True)
     catalog = {**DSH_TOOL_SCHEMAS, **NEKOPOWER_TOOL_SCHEMAS}
-    # A session that is not another task agent's says what it takes with its report: one more
-    # parameter, after the others, and nothing else of the definition changed.
+    # A session that is not another task agent's says what it takes with its report:
+    # inline artifacts and duty after the others, and nothing else of the definition changed.
     plain = catalog["report"]
     with_duty = {
         **plain,
-        "parameters": {**plain["parameters"], "properties": {**plain["parameters"]["properties"], "duty": REPORT_DUTY_PARAMETER}},
+        "parameters": {
+            **plain["parameters"],
+            "properties": {
+                **plain["parameters"]["properties"],
+                "artifacts": REPORT_ARTIFACTS_PARAMETER,
+                "duty": REPORT_DUTY_PARAMETER,
+            },
+        },
     }
+    plain_note = catalog["note_lesson"]
+    with_note_corrections = {
+        **plain_note,
+        "parameters": {
+            **plain_note["parameters"],
+            "properties": {
+                **plain_note["parameters"]["properties"],
+                "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+                "forget": NOTE_LESSON_FORGET_PARAMETER,
+            },
+            "required": [f for f in plain_note["parameters"].get("required", ()) if f != "content"],
+        },
+    }
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    # more_tools is its head and one line for each group the session has.
+    with_groups = {
+        **catalog["more_tools"],
+        "description": "\n".join(
+            [catalog["more_tools"]["description"], *(f"- {name}: {group['line']}" for name, group in ON_DEMAND_GROUPS.items())]
+        ),
+    }
+    overrides = {"report": with_duty, "note_lesson": with_note_corrections, "more_tools": with_groups}
     for schema in schemas:
-        assert schema == (with_duty if schema["name"] == "report" else catalog[schema["name"]])
+        assert schema == overrides.get(schema["name"], catalog[schema["name"]])
+    # A tool is offered by its name or reached through more_tools, never both; and a name is one tool's.
+    reached = [tool for group in ON_DEMAND_GROUPS.values() for tool in group["tools"]]
+    assert len(reached) == len(set(reached)) and not set(reached) & set(catalog)
+    assert not set(ON_DEMAND_GROUPS) & (set(reached) | set(catalog))
     reported = next(schema for schema in schemas if schema["name"] == "report")
-    assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "duty"]
-    # The catalog itself is as it was: a task agent another one started is offered report without it.
+    assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "artifacts", "duty"]
+    # The catalog itself is as it was: a task agent another one started is offered report without them.
     assert "duty" not in catalog["report"]["parameters"]["properties"]
+    assert "artifacts" not in catalog["report"]["parameters"]["properties"]
     # Nothing in config is left without an implementation (bash is the POSIX twin of pwsh).
     assert set(catalog) - {tool.name for tool in tools} == {"bash"}
     blob = json.dumps(catalog)

@@ -81,8 +81,9 @@ class IdleCompactMixin:
     async def _idle_after(self, session_id: str) -> float:
         """Return how long a session is idle before it is summed up, in seconds.
 
-        What the user set for the model the session is sent to, else the
-        setting (``ModelCapabilityStore.idle_compact_after``).
+        Prefers explicit user settings, then self-learned or provider-prior
+        prompt-cache TTL scheduling (``ModelCapabilityStore.cache_ttl_info``),
+        falling back to ``TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS``.
         """
         from config.nekopower_settings import TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS
 
@@ -90,14 +91,53 @@ class IdleCompactMixin:
             try:
                 config = await self._idle_model(session_id)
                 if config is not None:
+                    ttl_info = await self._model_capabilities.cache_ttl_info(
+                        config.get("base_url"), config.get("model")
+                    )
+                    if ttl_info.get("source") in ("user", "learned", "anthropic_prior"):
+                        return float(ttl_info["idle_after"])
                     return float(
-                        await self._model_capabilities.idle_compact_after(config.get("base_url"), config.get("model"))
+                        await self._model_capabilities.idle_compact_after(
+                            config.get("base_url"), config.get("model")
+                        )
                     )
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - not knowing is the same as nothing set
                 logger.warning("looking up how long a session is idle before it is summed up failed", exc_info=True)
         return float(TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)
+
+    async def _idle_cache_gate(
+        self, config: dict[str, Any] | None
+    ) -> tuple[bool, bool, float | None]:
+        """Return ``(allowed, use_sidecar, estimated_ttl)`` for idle compaction.
+
+        When ``TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE`` is enabled and the user
+        did not explicitly configure ``idle_compact_after`` for the model,
+        endpoints without observed prompt caching (``cache_read > 0`` or
+        ``cache_write > 0``) skip idle pre-compaction entirely. Endpoints with
+        observed prompt caching write a non-destructive ``precompact.json``
+        sidecar so early returns still hit warm cache.
+        """
+        from config.nekopower_settings import (
+            TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS,
+            TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE,
+        )
+
+        if self._model_capabilities is None or not config or not config.get("model"):
+            return (not TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE), False, None
+        info = await self._model_capabilities.cache_ttl_info(config.get("base_url"), config.get("model"))
+        supported = info.get("cache_supported")
+        source = info.get("source")
+        est_ttl = float(info.get("estimated_ttl") or TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)
+        if supported is True:
+            return True, True, est_ttl
+        if source == "user":
+            # User explicitly configured a timer for this model: honor it directly.
+            return True, False, None
+        if TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE:
+            return False, False, None
+        return True, False, None
 
     async def _idle_compact_wanted(self, session_id: str) -> bool:
         """Return whether the user has idle sessions of the model a session is sent to summed up (``idle_compact_on``).
@@ -413,7 +453,10 @@ class IdleCompactMixin:
         # What the gateway knows this opening of the session by: no
         # commission's name, so no commission's token is touched.
         grant = f"session:{session_id}"
-        marked = opened = compacted = asked = cut_short = False
+        marked = opened = compacted = staged = asked = cut_short = False
+        free_compact = False
+        fallback_free_compact = False
+        usage_key = session_id
         # Set when the timer brought this here a moment early: how long to wait still.
         too_early: float | None = None
         try:
@@ -435,6 +478,13 @@ class IdleCompactMixin:
                 and not await self._model_capabilities.idle_compact_on(config.get("base_url"), config.get("model"))
             ):
                 # Asked of the model it would go to, the one compared above.
+                return False
+            cache_allowed, use_sidecar, est_ttl = await self._idle_cache_gate(config)
+            if not cache_allowed:
+                logger.debug(
+                    "skipping idle compaction for session %s: prompt caching not observed for model",
+                    session_id,
+                )
                 return False
             now = self._ledger._clock()
             kept = await self._ledger.get_session(session_id)
@@ -481,7 +531,7 @@ class IdleCompactMixin:
             marked = True
             if not await self._ledger.begin_compacting(session_id):
                 return False
-            model = await self._model_of(config)
+            model = await self._model_without_fallback(config)
             # What the session may do, as when it is started for a commission: its token for
             # the gateway calls nothing where its preset is without the tool that calls, and
             # is not left to the list of its tools to see to.
@@ -505,12 +555,22 @@ class IdleCompactMixin:
             runtime = self._runtimes.builtin()
             if self._pump is None:
                 self._pump = asyncio.ensure_future(self._pump_events())
+            from nekopower.host.role_models import is_free_key
+
+            free_compact = bool(choice is not None and choice.free)
+            fallback_free_compact = (
+                is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
+            )
+            usage_key = commission.id
+            service_free_map = getattr(self, "_service_free", None)
+            if isinstance(service_free_map, dict):
+                service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
 
             async def summed_up() -> None:
-                nonlocal asked, compacted
+                nonlocal asked, compacted, staged
                 while True:
                     event = await events.get()
                     kind = event.get("type")
@@ -524,28 +584,42 @@ class IdleCompactMixin:
                         # made, and not before the session was marked
                         # and opened: nothing is charged for a summing
                         # up that never got as far as asking.
-                        if not await self._charge(choice is not None and choice.free, commission.id):
+                        if not await self._charge(free_compact, commission.id):
                             # The daily quota is used up: the host makes no request of its own.
                             return
+                        if free_compact and getattr(self, "_meter", None) is not None:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            if isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = 1
                         if not self._is_switched_on():
                             # Switched off while the quota was looked at,
                             # which waits for something: nothing is asked
                             # of a model, though the request was paid for.
                             return
                         asked = True
-                        await runtime.compact(session_id)
+                        if use_sidecar:
+                            expires_at = kept.last_active_at + (est_ttl or float(after))
+                            await runtime.compact(session_id, sidecar=True, expires_at=expires_at)
+                        else:
+                            await runtime.compact(session_id)
                     elif kind == "usage":
-                        await self._note_usage(session_id, None, event)
+                        uses_free = fallback_free_compact if event.get("fallback") else free_compact
+                        await self._record_service_usage(
+                            session_id, event, free=uses_free, usage_key=usage_key
+                        )
                     elif kind == "compacted":
                         # Written, whatever becomes of this from here on.
-                        compacted = True
+                        if event.get("staged"):
+                            staged = True
+                        else:
+                            compacted = True
                     elif kind in ("ended", "error"):
                         # The summing up is over, or was refused; or the
                         # session could not be opened at all.
                         return
 
             await asyncio.wait_for(summed_up(), TASK_AGENT_IDLE_COMPACT_SECONDS)
-            return compacted
+            return compacted or staged
         except asyncio.TimeoutError:
             logger.warning("summing up idle session %s took too long; given up", session_id)
             return False
@@ -570,8 +644,9 @@ class IdleCompactMixin:
             over = asyncio.ensure_future(
                 self._idle_compact_over(
                     session_id, task, runtime=runtime, events=events, opened=opened, grant=grant,
-                    marked=marked, compacted=compacted, too_early=too_early, stops=stops,
+                    marked=marked, compacted=compacted, staged=staged, too_early=too_early, stops=stops,
                     asked=asked, cut_short=cut_short, idle_for=after, model=model,
+                    free=free_compact, fallback_free=fallback_free_compact, usage_key=usage_key,
                 )
             )
             self._idle_over[session_id] = over
@@ -608,6 +683,26 @@ class IdleCompactMixin:
         async with self._usage_locks.setdefault(session_id, asyncio.Lock()):
             self._context_written[session_id] = max(self._context_said, self._context_written.get(session_id, 0))
 
+    async def _record_service_usage(
+        self,
+        session_id: str,
+        event: dict[str, Any],
+        *,
+        free: bool = False,
+        usage_key: str | None = None,
+    ) -> None:
+        """Record one service-session usage event into ledger and (when free) daily token quota."""
+        await self._note_usage(session_id, None, event)
+        if free:
+            ledger = getattr(self, "_ledger", None)
+            clock = getattr(ledger, "_clock", None)
+            checked_at: float | None = clock() if callable(clock) else None
+            if not await self._record_free_tokens(True, usage_key or session_id, event):
+                if checked_at is not None:
+                    self._note_quota(False, now=checked_at)
+                else:
+                    self._note_quota(False)
+
     async def _idle_compact_over(
         self,
         session_id: str,
@@ -619,12 +714,16 @@ class IdleCompactMixin:
         grant: str,
         marked: bool,
         compacted: bool,
+        staged: bool = False,
         too_early: float | None,
         stops: int | None,
         asked: bool = False,
         cut_short: bool = False,
         idle_for: float | None = None,
         model: str | None = None,
+        free: bool = False,
+        fallback_free: bool = False,
+        usage_key: str | None = None,
     ) -> None:
         """Give a session back after the host had it to sum it up (``_idle_compact``).
 
@@ -634,16 +733,36 @@ class IdleCompactMixin:
         ``_stop_compacting`` waits for this.
         """
         try:
-            if await self._end_service(session_id, runtime, events, opened):
+            service_staged = getattr(self, "_service_staged", None)
+            if service_staged is not None:
+                service_staged.discard(session_id)
+            if await self._end_service(
+                session_id,
+                runtime,
+                events,
+                opened,
+                free=free,
+                fallback_free=fallback_free,
+                usage_key=usage_key,
+            ):
                 # Said while the session was being closed.
                 compacted = True
-            self._note_idle_compact_result(session_id, compacted=compacted, asked=asked, cut_short=cut_short)
+            if service_staged is not None and session_id in service_staged:
+                service_staged.discard(session_id)
+                staged = True
+            self._note_idle_compact_result(
+                session_id, compacted=compacted or staged, asked=asked, cut_short=cut_short
+            )
             if self._gateway is not None:
                 self._gateway.revoke(grant)
             if marked and compacted:
+                self._last_cache_request_at.pop(session_id, None)
                 await self._length_is_stale(session_id)
             if marked:
                 try:
+                    # Only clear recorded context_tokens and advance compacted_at when
+                    # transcript.jsonl was actually rewritten (not when a non-destructive
+                    # precompact.json sidecar was staged).
                     await self._ledger.end_compacting(session_id, compacted=compacted)
                 except Exception:  # noqa: BLE001 - the status is for showing
                     logger.warning("noting that a session is no longer being summed up failed", exc_info=True)
@@ -662,7 +781,15 @@ class IdleCompactMixin:
                 )
 
     async def _end_service(
-        self, session_id: str, runtime: Any, events: "asyncio.Queue[dict[str, Any]]", opened: bool
+        self,
+        session_id: str,
+        runtime: Any,
+        events: "asyncio.Queue[dict[str, Any]]",
+        opened: bool,
+        *,
+        free: bool = False,
+        fallback_free: bool = False,
+        usage_key: str | None = None,
     ) -> bool:
         """Close a session the host opened by itself and wait until the runtime says it is gone.
 
@@ -682,9 +809,17 @@ class IdleCompactMixin:
                     event = await events.get()
                     kind = event.get("type")
                     if kind == "usage":
-                        await self._note_usage(session_id, None, event)
+                        uses_free = fallback_free if event.get("fallback") else free
+                        await self._record_service_usage(
+                            session_id, event, free=uses_free, usage_key=usage_key
+                        )
                     elif kind == "compacted":
-                        summed_up = True
+                        if event.get("staged"):
+                            service_staged = getattr(self, "_service_staged", None)
+                            if service_staged is not None:
+                                service_staged.add(session_id)
+                        else:
+                            summed_up = True
                     elif kind == "ended" and event.get("reason") == "closed":
                         return
                     elif kind == "error" and event.get("command") in ("close", "start"):
@@ -730,6 +865,12 @@ class IdleCompactMixin:
         finally:
             if self._service.get(session_id) is events:
                 del self._service[session_id]
+                service_free_map = getattr(self, "_service_free", None)
+                if isinstance(service_free_map, dict):
+                    service_free_map.pop(session_id, None)
+                service_prepaid = getattr(self, "_service_prepaid", None)
+                if isinstance(service_prepaid, dict):
+                    service_prepaid.pop(session_id, None)
         return summed_up
 
     # -- pre-compaction before switching to a smaller-window model ----------
@@ -766,6 +907,20 @@ class IdleCompactMixin:
                     candidates.append(found)
                     break
         return candidates[0] if candidates else None
+
+    async def _model_without_fallback(self, config: dict[str, Any]) -> Any:
+        """Build a ``ModelConfig`` without attaching ``fallback_model`` for internal compaction sessions."""
+        import inspect
+
+        sig = inspect.signature(self._model_of)
+        if "resolve_fallback" in sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+        ):
+            return await self._model_of(config, resolve_fallback=False)
+        model = await self._model_of(config)
+        if getattr(model, "fallback_model", None) is not None and hasattr(model, "model_copy"):
+            return model.model_copy(update={"fallback_model": None})
+        return model
 
     async def _maybe_precompact_for_model_switch(
         self,
@@ -810,7 +965,7 @@ class IdleCompactMixin:
             prev_choice = await self._resolve_model_by_ident(prev_ident)
             if prev_choice is None or not prev_choice.config or not prev_choice.config.get("model"):
                 return False
-            prev_model = await self._model_of(prev_choice.config)
+            prev_model = await self._model_without_fallback(prev_choice.config)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - best-effort pre-compaction must never block opening the new model
@@ -827,6 +982,9 @@ class IdleCompactMixin:
         grant = f"switch:{session_id}"
         runtime: Any = None
         opened = compacted = asked = cancelled_in_flight = False
+        free_compact = bool(prev_choice.free)
+        fallback_free_compact = False
+        usage_key = commission.id
         try:
             gateway_spec = None
             if self._gateway is not None:
@@ -855,6 +1013,14 @@ class IdleCompactMixin:
             runtime = self._runtimes.builtin()
             if self._pump is None:
                 self._pump = asyncio.ensure_future(self._pump_events())
+            from nekopower.host.role_models import is_free_key
+
+            fallback_free_compact = (
+                is_free_key(prev_model.fallback_model.api_key) if prev_model.fallback_model is not None else False
+            )
+            service_free_map = getattr(self, "_service_free", None)
+            if isinstance(service_free_map, dict):
+                service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
@@ -867,14 +1033,21 @@ class IdleCompactMixin:
                     if kind == "started" and not asked:
                         if not self._is_switched_on() or (still_active is not None and not still_active()):
                             return
-                        if not await self._charge(bool(prev_choice.free), commission.id):
+                        if not await self._charge(free_compact, commission.id):
                             return
+                        if free_compact and getattr(self, "_meter", None) is not None:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            if isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = 1
                         if not self._is_switched_on() or (still_active is not None and not still_active()):
                             return
                         asked = True
                         await runtime.compact(session_id)
                     elif kind == "usage":
-                        await self._note_usage(session_id, None, event)
+                        uses_free = fallback_free_compact if event.get("fallback") else free_compact
+                        await self._record_service_usage(
+                            session_id, event, free=uses_free, usage_key=usage_key
+                        )
                     elif kind == "compacted":
                         compacted = True
                     elif kind in ("ended", "error"):
@@ -898,7 +1071,15 @@ class IdleCompactMixin:
                     nonlocal compacted
                     me = asyncio.current_task()
                     try:
-                        if await self._end_service(session_id, runtime, events, opened):
+                        if await self._end_service(
+                            session_id,
+                            runtime,
+                            events,
+                            opened,
+                            free=free_compact,
+                            fallback_free=fallback_free_compact,
+                            usage_key=usage_key,
+                        ):
                             compacted = True
                     finally:
                         if self._gateway is not None:

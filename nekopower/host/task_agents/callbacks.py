@@ -24,9 +24,11 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from nekopower.host.ledger import Commission
+from nekopower.runtime.permissions import is_inside
 from nekopower.host.permissions import (
     CHOICES,
     DENIED_BY_SETTINGS,
@@ -58,7 +60,7 @@ class CallbacksMixin:
 
     async def _ask(
         self, commission_id: str, question: dict[str, Any], *, at_answer: Callable[[], None] | None = None,
-        direct: _Session | None = None,
+        direct: _Session | None = None, allow_unload: bool = False,
     ) -> dict[str, Any]:
         """Put a question to the user and wait for the answer.
 
@@ -89,21 +91,170 @@ class CallbacksMixin:
             if not moved.applied or moved.commission is None:
                 raise RuntimeError(f"the commission cannot wait for the user ({moved.refusal})")
             session.question, session.at_answer, session.question_id = future, at_answer, question["id"]
+            if direct is None and allow_unload and question.get("kind") == "questions":
+                self._schedule_wait_unload(commission_id, session, question["id"])
             try:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
                 await self._note_tool_answer(commission_id, question, answer)
                 return answer
             finally:
+                self._cancel_wait_unload(commission_id)
                 session.question, session.at_answer = None, None
                 if session.question_id == question["id"]:
                     # (Not what a report asked meanwhile, should there be one.)
                     session.question_id = ""
-                # Back to working only from waiting: a commission stopped, or
-                # failed (by shutting down, say) meanwhile, stays as it is.
-                await asyncio.shield(
-                    self._ledger.transition(
-                        commission_id, "working", reason="the user answered", only_from=("waiting_user",)
+                # Back to working only from waiting: a commission stopped,
+                # unloaded for idle wait, or failed stays as it is.
+                if not session.unloaded_for_wait:
+                    await asyncio.shield(
+                        self._ledger.transition(
+                            commission_id, "working", reason="the user answered", only_from=("waiting_user",)
+                        )
+                    )
+
+    def _schedule_wait_unload(self, commission_id: str, session: _Session, question_id: str) -> None:
+        """Schedule unloading an idle waiting_user runtime session after AFK timeout (MULTI-09)."""
+        from config import nekopower_settings as settings
+
+        self._cancel_wait_unload(commission_id)
+        delay = float(getattr(settings, "ASK_USER_UNLOAD_AFTER_SECONDS", 0.0) or 0.0)
+        if delay <= 0:
+            return
+
+        def _fire() -> None:
+            self._wait_unload_timers.pop(commission_id, None)
+            self._spawn(self._unload_idle_waiter(commission_id, session, question_id))
+
+        self._wait_unload_timers[commission_id] = asyncio.get_running_loop().call_later(delay, _fire)
+
+    def _cancel_wait_unload(self, commission_id: str) -> None:
+        timer = self._wait_unload_timers.pop(commission_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    async def _unload_idle_waiter(self, commission_id: str, session: _Session, question_id: str) -> None:
+        """Unload a long-waiting ask_user runtime session when no background jobs/monitors/children are active."""
+        from nekopower.host.ledger import ACTIVE_STATUSES
+        from nekopower.host.runtimes import RUNTIME_BUILTIN
+
+        def _live_session() -> Any:
+            if session.runtime_name != RUNTIME_BUILTIN:
+                return None
+            builtin = self._runtimes.get(RUNTIME_BUILTIN)
+            core = getattr(builtin, "_core", None) if builtin is not None else None
+            return getattr(core, "_sessions", {}).get(session.session_id) if core is not None else None
+
+        def _has_active_bg() -> bool:
+            live = _live_session()
+            if live is not None:
+                return bool(
+                    live.jobs.running()
+                    or live.jobs.waking()
+                    or live.monitors.active_monitors()
+                    or live.monitors.waking()
+                )
+            return session.waking_jobs > 0
+
+        if (
+            self._closed
+            or self._sessions.get(commission_id) is not session
+            or session.closing
+            or session.question_id != question_id
+            or session.question is None
+            or session.question.done()
+            or _has_active_bg()
+        ):
+            return
+        # Never tear down a parent waiting for active child task agents.
+        children = await self._ledger.select(parent_id=commission_id)
+        if any(child.status in ACTIVE_STATUSES for child in children):
+            return
+        live_sess = _live_session()
+        if live_sess is not None and getattr(live_sess, "_ephemeral_tasks", None):
+            # Defer unload while an ephemeral side-question is in flight so it finishes cleanly.
+            self._schedule_wait_unload(commission_id, session, question_id)
+            return
+        # Re-check after await in case the question was answered, background work started, or session closed.
+        if (
+            self._closed
+            or self._sessions.get(commission_id) is not session
+            or session.closing
+            or session.question_id != question_id
+            or session.question is None
+            or session.question.done()
+            or _has_active_bg()
+        ):
+            return
+        session.unloaded_for_wait = True
+        session.unloaded_question_id = question_id
+        session.keep_notes = True
+        try:
+            await self._close_session(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - keep question answerable or retry close
+            logger.warning("closing idle waiting_user session %s failed", commission_id, exc_info=True)
+            if session.question is not None and not session.question.done():
+                # Close did not tear down the live callback: restore live answerability
+                # and deliver any answer stashed during the failed close handoff.
+                session.unloaded_for_wait = False
+                session.unloaded_question_id = ""
+                session.keep_notes = False
+                stashed, session.unloaded_answer = session.unloaded_answer, None
+                if stashed is not None:
+                    ans_text, _qid, ans_selected, ans_in_chat = stashed
+                    if session.at_answer is not None:
+                        session.at_answer()
+                    session.question.set_result(
+                        {
+                            "text": ans_text,
+                            "choice": None,
+                            "selected": ans_selected,
+                            "replied_in_chat": ans_in_chat,
+                        }
+                    )
+            else:
+                # Callback was already cancelled before close raised: retry close so
+                # the session releases its slot and hands off to cold resume.
+                self._spawn(self._retry_close_unloaded_waiter(session))
+            return
+        if session.question is not None and not session.question.done():
+            session.question.cancel()
+
+    async def _retry_close_unloaded_waiter(self, session: _Session) -> None:
+        """Retry closing an unloaded waiting_user session whose first close raised after cancelling its question."""
+        from config.nekopower_settings import REST_LOOK_RETRY_DELAYS
+
+        commission_id = session.commission_id
+        for delay in REST_LOOK_RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            if self._closed or self._sessions.get(commission_id) is not session or session.closing:
+                return
+            try:
+                await self._close_session(session)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - bounded retry for transient close failure
+                logger.warning("retrying close of idle waiting_user session %s failed", commission_id, exc_info=True)
+        if not self._closed and self._sessions.get(commission_id) is session and not session.closing:
+            # Give up on the runtime handle and release the slot so cold resume
+            # can take over if the user already answered or answers later.
+            unloaded, session.unloaded_answer = session.unloaded_answer, None
+            claimed = unloaded is not None
+            if claimed:
+                self._answering_closed.add(commission_id)
+            await self._release(commission_id)
+            if claimed and unloaded is not None:
+                self._spawn(
+                    self._answer_closed(
+                        commission_id,
+                        unloaded[0],
+                        claimed=True,
+                        question_id=unloaded[1],
+                        selected=unloaded[2],
+                        replied_in_chat=unloaded[3],
                     )
                 )
 
@@ -385,6 +536,7 @@ class CallbacksMixin:
             return await self._rule_on_host_tool(session_id, payload)
         path = payload.get("path")
         writes = payload.get("tool") in WRITE_TOOL_NAMES
+        in_space = False
         # A path outside the working directory, or one a tool is about to
         # write: the space may lie inside a working directory that is one of
         # its parents, and writing it is then a write "inside the working
@@ -396,6 +548,7 @@ class CallbacksMixin:
             and path
             and await self._space.contains(path)
         ):
+            in_space = True
             if writes or category == "outside_write":
                 # Only the host writes the space, whatever the settings allow
                 # and wherever the working directory is.
@@ -484,6 +637,22 @@ class CallbacksMixin:
             grants.append(decision.grant_id)
         if audit is not None:
             audit.grant_id = self._permissions.authorization_ref(decision.grant_id)
+        if (
+            decision.allow
+            and self._space is not None
+            and not writes
+            and payload.get("tool") == "read"
+            and isinstance(path, str)
+            and path
+            and path.lower().endswith(".md")
+        ):
+            if in_space or await self._space.contains(path):
+                # Stage with entry identity token (and tool_call_id when available) until
+                # ``tool_end`` confirms the read succeeded so out-of-order concurrent reads
+                # to the same path never cross-consume each other's tokens.
+                token = await self._space.read_token(path)
+                call_id = str(payload.get("tool_call_id") or "")
+                self._authorized_space_reads.setdefault(session_id, []).append((path, token, call_id))
         return decision.to_json()
 
     async def _rule_on_gateway_call(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -515,10 +684,11 @@ class CallbacksMixin:
         does not ask again.
 
         The web search asks with plugin entries set to be asked about.
-        ``hand_over`` and ``start_team`` ask before a task agent that
-        changes files is opened: the tool is gone through up to what it
-        asks and no further (``ahead``), and whatever else is wrong with
-        the call, the call says.
+        ``hand_over`` and ``start_team`` ask before a new member is
+        opened or a team is started, and ``more_tools`` before a change
+        to who works on a project: the tool is gone through up to what
+        it asks and no further (``ahead``), and whatever else is wrong
+        with the call, the call says.
         """
         from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
 
@@ -532,6 +702,46 @@ class CallbacksMixin:
                 except RuntimeError:
                     # Not a call that goes through, as the call itself is answered.
                     pass
+        if payload.get("tool") == "more_tools" and session_id in self._sessions:
+            # A change to who works on a project that it proposes (the group ``staff``): the
+            # user is asked now, and the call is answered by what they said. Nothing else
+            # that is reached through ``more_tools`` waits for the user.
+            from nekopower.runtime.tools.host_tools import on_demand_tools
+
+            commission = await self._ledger.get(session_id)
+            arguments = payload.get("arguments")
+            wanted = arguments if isinstance(arguments, dict) else {}
+            if (
+                commission is not None
+                and commission.session_id
+                and on_demand_tools().get(str(wanted.get("tool") or "").strip()) == "staff"
+            ):
+                try:
+                    await self._cb_staff(
+                        commission.session_id,
+                        {"tool": wanted.get("tool"), "arguments": wanted.get("arguments")},
+                        ahead=True,
+                    )
+                except RuntimeError:
+                    # Not one that is put to the user (refused, or not a change the caller can
+                    # propose): the call itself is answered with why.
+                    pass
+            elif (
+                commission is not None
+                and commission.session_id
+                and str(wanted.get("tool") or "").strip() == "cron"
+            ):
+                cron_args = wanted.get("arguments")
+                if isinstance(cron_args, dict) and str(cron_args.get("action") or "").strip().lower() in (
+                    "create",
+                    "update",
+                    "delete",
+                ):
+                    try:
+                        await self._cb_session_cron(commission.session_id, cron_args, ahead=True)
+                    except RuntimeError:
+                        # Not one that is put to the user (refused, or invalid cron request): the call itself is answered with why.
+                        pass
         if payload.get("tool") == "web_search":
             commission = await self._ledger.get(session_id)
             if commission is not None and session_id in self._sessions:
@@ -584,9 +794,16 @@ class CallbacksMixin:
     async def _cb_ask_user(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         session_id = self._at_work_in(session_id)
         questions = list(payload.get("questions") or [])
-        answer = await self._ask(session_id, {"kind": "questions", "questions": questions})
+        active_jobs = int(payload.get("active_jobs") or 0)
+        answer = await self._ask(
+            session_id,
+            {"kind": "questions", "questions": questions},
+            allow_unload=(active_jobs <= 0),
+        )
         text = str(answer.get("text") or "")
         answers = build_answers(questions, text, answer.get("selected"))
+        if answer.get("replied_in_chat"):
+            answers["replied_in_chat"] = True
         live = self._sessions.get(session_id)
         said = answer_words(answer) if answer.get("selected") else text
         if live is not None and live.carries_on_for is not None and said.strip():
@@ -600,13 +817,256 @@ class CallbacksMixin:
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
         return answers
 
+    async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
+        from config.prompts._locale import normalize_prompt_locale
+        from config.prompts.prompts_nekopower_brain import PLAN_APPROVAL_TEXTS
+        from config.prompts.prompts_sys import _loc
+
+        commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        lang = normalize_prompt_locale(commission.lang if commission is not None and commission.lang else "en")
+        texts = _loc(PLAN_APPROVAL_TEXTS, lang)
+
+        plan_path = str(payload.get("plan_path") or "")
+        plan_text = str(payload.get("plan_text") or "")
+        plan_body = plan_text.strip()
+        summary = str(payload.get("summary") or "").strip()
+        # Security: never let an agent-supplied summary hide the digest-bound plan text
+        # from approval prompts (especially on text-only or non-plan-aware surfaces).
+        if summary and plan_body:
+            prompt_text = f"{summary}\n\n{plan_body}"
+        elif plan_body:
+            prompt_text = plan_body
+        elif summary:
+            prompt_text = summary
+        else:
+            prompt_text = texts["fallback_question"].format(path=plan_path)
+        questions = [
+            {
+                "id": "plan_decision",
+                "header": texts["header"],
+                "question": prompt_text,
+                "options": [
+                    {
+                        "label": texts["approve_keep_label"],
+                        "description": texts["approve_keep_desc"],
+                        "role": "approve",
+                    },
+                    {
+                        "label": texts["approve_clear_label"],
+                        "description": texts["approve_clear_desc"],
+                        "role": "approve",
+                    },
+                    {
+                        "label": texts["revise_label"],
+                        "description": texts["revise_desc"],
+                        "role": "revise",
+                    },
+                ],
+            }
+        ]
+        answer = await self._ask(
+            commission_id,
+            {
+                "kind": "questions",
+                "plan_approval": True,
+                "questions": questions,
+                "plan_path": plan_path,
+                "plan_text": plan_text,
+                "plan_summary": summary,
+            },
+        )
+        text = str(answer.get("text") or "").strip()
+        choice = str(answer.get("choice") or "").strip().lower()
+        selected_map = answer.get("selected") if isinstance(answer.get("selected"), dict) else {}
+        q0_labels = selected_map.get("0")
+        selected_labels = {
+            str(label).strip().lower()
+            for label in (q0_labels if isinstance(q0_labels, list) else ())
+            if str(label).strip()
+        }
+        # Fail-closed: only lift the plan write lock on an explicit structured
+        # approval option (in any supported UI language) or an exact,
+        # unambiguous affirmative reply. Negated or conditional free-text
+        # replies (e.g. "don't approve") stay in revise.
+        localized_keep = {entry["approve_keep_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
+        localized_clear = {entry["approve_clear_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
+        localized_revise = {entry["revise_label"].strip().lower() for entry in PLAN_APPROVAL_TEXTS.values()}
+        exact_approve_keep = frozenset(
+            {
+                "approve",
+                "approved",
+                "approve and keep context",
+                "approve and keep context (recommended)",
+                "lgtm",
+                "yes",
+                "ok",
+                "同意",
+                "批准",
+                "通过",
+                "通過",
+                *localized_keep,
+            }
+        )
+        exact_approve_clear = frozenset(
+            {
+                "approve and clear exploration context",
+                "approve and clear",
+                "approve clear",
+                "同意并清空上下文",
+                "批准并清空上下文",
+                "同意並清空上下文",
+                "批准並清空上下文",
+                *localized_clear,
+            }
+        )
+        choice_decision: str | None = None
+        if choice == "approve_clear":
+            choice_decision = "approve_clear"
+        elif choice == "approve":
+            choice_decision = "approve"
+        elif choice in ("revise", "reject", "deny"):
+            choice_decision = "revise"
+
+        selected_decision: str | None = None
+        if selected_labels:
+            keep_labels = {"approve and keep context", "approve and keep context (recommended)", *localized_keep}
+            clear_labels = {"approve and clear exploration context", *localized_clear}
+            revise_labels = {"request revisions", *localized_revise}
+            if selected_labels & revise_labels:
+                selected_decision = "revise"
+            elif (selected_labels & clear_labels) and (selected_labels & keep_labels):
+                selected_decision = "revise"
+            elif selected_labels & clear_labels:
+                selected_decision = "approve_clear"
+            elif selected_labels & keep_labels:
+                selected_decision = "approve"
+            else:
+                selected_decision = "revise"
+
+        if choice_decision is not None or selected_decision is not None:
+            if choice_decision == "revise" or selected_decision == "revise":
+                decision = "revise"
+            elif (
+                choice_decision is not None
+                and selected_decision is not None
+                and choice_decision != selected_decision
+            ):
+                decision = "revise"
+            else:
+                decision = choice_decision or selected_decision or "revise"
+        else:
+            normalized = " ".join(text.lower().strip(" .!。！").split())
+            if normalized in exact_approve_clear:
+                decision = "approve_clear"
+            elif normalized in exact_approve_keep:
+                decision = "approve"
+            else:
+                decision = "revise"
+        return {"decision": decision, "feedback": text}
+
+    async def _cb_goal_evaluate(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run an independent zero-tool LLM stop evaluator on the ``memory`` tier (MULTI-12).
+
+        Fail-open on missing configuration, timeouts, or parse errors so
+        transient evaluator outages never trap an autonomous session.
+        """
+        from config.nekopower_settings import (
+            GOAL_EVALUATOR_INPUT_MAX_TOKENS,
+            GOAL_EVALUATOR_MODEL_SLOT,
+            GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
+            GOAL_EVALUATOR_TIMEOUT_SECONDS,
+        )
+        from config.prompts.prompts_nekopower import GOAL_EVALUATOR_SYSTEM_PROMPT
+        from utils.config_manager import get_config_manager
+        from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
+        from utils.tokenize import count_tokens, truncate_head_tail_tokens
+
+        del session_id
+        objective = str(payload.get("objective") or "").strip()
+        proposed_action = str(payload.get("proposed_action") or "complete").strip()
+        proposed_reason = str(payload.get("proposed_reason") or "").strip()
+        rounds_started = int(payload.get("rounds_started") or 0)
+        max_rounds = int(payload.get("max_goal_rounds") or 0)
+        raw_evidence = str(payload.get("evidence") or "")
+
+        try:
+            cm = get_config_manager()
+            api_cfg = cm.get_model_api_config(GOAL_EVALUATOR_MODEL_SLOT)
+        except Exception:  # noqa: BLE001 - fail-open when config manager unavailable
+            return {"ok": True, "reason": "evaluator config unavailable"}
+        if not isinstance(api_cfg, dict) or not api_cfg.get("model") or not api_cfg.get("api_key"):
+            return {"ok": True, "reason": "evaluator model not configured"}
+
+        raw_user = (
+            f"Objective: {objective}\n"
+            f"Proposed terminal action: {proposed_action}\n"
+            f"Proposed reason/summary: {proposed_reason or '(none)'}\n"
+            f"Goal rounds: {rounds_started}/{max_rounds}\n\n"
+            f"Recent execution evidence:\n{raw_evidence}"
+        )
+        # Reserve space for the system prompt and chat message framing overhead
+        # so total input stays within GOAL_EVALUATOR_INPUT_MAX_TOKENS.
+        sys_tokens = await asyncio.to_thread(count_tokens, GOAL_EVALUATOR_SYSTEM_PROMPT)
+        user_budget = max(128, GOAL_EVALUATOR_INPUT_MAX_TOKENS - sys_tokens - 32)
+        half = max(64, user_budget // 2)
+        bounded_user = truncate_head_tail_tokens(
+            raw_user, half, max(64, user_budget - half)
+        )
+        llm = None
+        try:
+            async with asyncio.timeout(GOAL_EVALUATOR_TIMEOUT_SECONDS):
+                llm = await create_chat_llm_async(
+                    api_cfg["model"],
+                    api_cfg.get("base_url") or "",
+                    api_cfg["api_key"],
+                    max_completion_tokens=GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
+                    timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
+                    max_retries=0,
+                    provider_type=api_cfg.get("provider_type"),
+                    streaming=False,
+                )
+                response = await llm.ainvoke(
+                    [
+                        SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
+                        HumanMessage(content=bounded_user),
+                    ]
+                )
+            text = str(getattr(response, "content", "") or "").strip()
+            if text.startswith("```"):
+                lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
+                text = "\n".join(lines).strip()
+            start, end = text.find("{"), text.rfind("}")
+            if start != -1 and end > start:
+                parsed = json.loads(text[start : end + 1])
+                if isinstance(parsed, dict) and isinstance(parsed.get("ok"), bool):
+                    return {
+                        "ok": parsed["ok"],
+                        "impossible": parsed.get("impossible") is True,
+                        "reason": str(parsed.get("reason") or "").strip(),
+                    }
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-open on timeout/API/parse failures
+            logger.warning("independent goal stop evaluator failed; failing open", exc_info=True)
+        finally:
+            close = getattr(llm, "aclose", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 - best-effort cleanup
+                    pass
+        return {"ok": True, "reason": "evaluator fail-open"}
+
     async def _cb_report(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         # The report arrives as an event as well; that is where it is acted on.
         # What it says the session takes from now on (``duty``) is no part of
         # that event: it is for the session's card, and written here.
-        # (A leader that says its commission is done while its team is at
-        # work is refused, and no event comes: ``_team_still_at_work``.)
-        await self._team_still_at_work(session_id, payload)
+        # (A session that says its commission is done while task agents it
+        # started for it are at work is refused, and no event comes:
+        # ``_agents_still_at_work``.)
+        await self._agents_still_at_work(session_id, payload)
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None
@@ -649,6 +1109,177 @@ class CallbacksMixin:
             return {"message": CARD_NOT_ITS_OWN}
         return None if written else {"message": CARD_DUTY_IS_THE_USERS}
 
+    def _is_externally_tainted(self, commission: Commission) -> bool:
+        """Whether this commission, its session, or its parent ingested external untrusted content."""
+        parent_id = commission.parent_id
+        parent_sid = self._session_of.get(parent_id) if parent_id else None
+        return (
+            commission.id in self._tainted_commissions
+            or bool(self._pending_input_taint.get(commission.id))
+            or bool(parent_id and self._pending_input_taint.get(parent_id))
+            or bool(commission.session_id and commission.session_id in self._tainted_sessions)
+            or bool(parent_id and parent_id in self._tainted_commissions)
+            or bool(parent_sid and parent_sid in self._tainted_sessions)
+        )
+
+    def is_commission_tainted(self, commission: Commission) -> bool:
+        """Public hook for host collaborators (such as ``SpaceKeeper``) to query live external taint."""
+        return self._is_externally_tainted(commission)
+
+    async def _cb_refresh_space_brief(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return freshly assembled session instructions after in-turn compaction, or commit staged marks on ack."""
+        commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        if commission is None:
+            return {}
+        filter_paths = payload.get("filter_reread_paths") if isinstance(payload, dict) else None
+        if isinstance(filter_paths, list):
+            rev_managed = self._permissions._store.revision("managed_delivery")
+            rev_workdir = self._permissions._store.revision("workdir_files")
+            rev_outside = self._permissions._store.revision("outside_read")
+            reread_managed = not await self._permissions.forbidden("managed_delivery")
+            reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+            reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+            checked_paths: list[tuple[str, bool]] = []
+            workdir_raw = self._session_workdirs.get(commission.id) or commission.workdir
+            workdir_path = Path(workdir_raw) if workdir_raw else None
+            space_root_path = self._paths.space().root if self._space is not None else None
+            if reread_managed and (reread_workdir or reread_outside):
+                for item in filter_paths:
+                    if not isinstance(item, str) or not item:
+                        continue
+                    item_path = Path(item)
+                    in_space = bool(space_root_path is not None and is_inside(item_path, space_root_path))
+                    inside = bool(workdir_path is not None and is_inside(item_path, workdir_path))
+                    is_workdir_cat = in_space or inside
+                    if is_workdir_cat:
+                        if not reread_workdir:
+                            continue
+                    elif not reread_outside:
+                        continue
+                    ruled = await self._rule_on_other_session(
+                        commission.id, item, writes=False, names_only=False, inside=is_workdir_cat
+                    )
+                    if ruled is not None and not ruled.get("allow", False):
+                        continue
+                    checked_paths.append((item, is_workdir_cat))
+            # Re-verify live permissions and tightening revisions after async session-record
+            # lookups so settings tightened mid-loop cannot slip stale decisions through.
+            reread_managed = not await self._permissions.forbidden("managed_delivery")
+            reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+            reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+            if self._permissions._store.revision("managed_delivery") != rev_managed:
+                reread_managed = False
+                reread_workdir = False
+                reread_outside = False
+            else:
+                if self._permissions._store.revision("workdir_files") != rev_workdir:
+                    reread_workdir = False
+                if self._permissions._store.revision("outside_read") != rev_outside:
+                    reread_outside = False
+            allowed_paths = [
+                item
+                for item, is_workdir_cat in checked_paths
+                if reread_managed and (reread_workdir if is_workdir_cat else reread_outside)
+            ]
+            return {
+                "allowed_paths": allowed_paths,
+                "reread_managed_allowed": reread_managed,
+                "reread_workdir_allowed": reread_workdir,
+                "reread_outside_allowed": reread_outside,
+            }
+        ack_token = payload.get("ack_token") if isinstance(payload, dict) else None
+        if isinstance(ack_token, str) and ack_token:
+            staged = self._pending_compaction_fp.get(commission.id)
+            if staged is not None and staged[0] == ack_token:
+                self._pending_compaction_fp.pop(commission.id, None)
+                if staged[2] is not None and payload.get("brief_applied", True) is True:
+                    await self._record_space_marks(staged[1], staged[2])
+                    overflow = staged[2].get("overflowed_by_scope") if isinstance(staged[2], dict) else None
+                    if isinstance(overflow, dict):
+                        self._snapshot_overflow_by_session[staged[1]] = overflow
+                    else:
+                        self._snapshot_overflow_by_session.pop(staged[1], None)
+                staged_groups = staged[3] if len(staged) > 3 else ()
+                if (
+                    staged_groups
+                    and self._gateway is not None
+                    and payload.get("capabilities_applied") is True
+                ):
+                    self._gateway.commit_compaction_recovery(commission.id, staged_groups)
+            return {"committed": True}
+        # Invalidate any unacknowledged recovery token from a prior compaction cycle
+        # so stale cycle-1 acks can never commit groups after cycle-2 compaction.
+        self._pending_compaction_fp.pop(commission.id, None)
+        kept = await self._ledger.get_session(commission.session_id or session_id)
+        if kept is None:
+            return {}
+        template = await self._template_of(kept)
+        roster = await self._roster(commission, kept, template)
+        base = self._base_instructions(
+            commission, with_gateway=self._gateway is not None, template=template, roster=roster
+        )
+        brief, fp = await self._space_brief_with_fingerprint(commission, rules_only=not template.remembers)
+        # Compaction summarizes away earlier overflow prefetches, so allow fresh prefetch later.
+        self._prefetched_by_session.pop(kept.id, None)
+        reread_managed = not await self._permissions.forbidden("managed_delivery")
+        reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+        reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+        result: dict[str, Any] = {
+            "reread_managed_allowed": reread_managed,
+            "reread_workdir_allowed": reread_workdir,
+            "reread_outside_allowed": reread_outside,
+            "reread_filter_supported": True,
+        }
+        if self._space is not None:
+            result["space_root"] = str(self._paths.space().root)
+        pending_recovery_groups: list[str] = []
+        if self._gateway is not None:
+            raw_compactions = payload.get("compactions") if isinstance(payload, dict) else None
+            compactions = (
+                raw_compactions
+                if isinstance(raw_compactions, int) and not isinstance(raw_compactions, bool)
+                else None
+            )
+            try:
+                recovered_caps = await self._gateway.compaction_recovery_context(
+                    commission.id,
+                    compactions=compactions,
+                    commit=False,
+                    pending_out=pending_recovery_groups,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - capability recovery is best-effort and must not drop the brief
+                logger.warning("compaction capability recovery lookup failed", exc_info=True)
+                recovered_caps = None
+            if recovered_caps:
+                result["recovered_capabilities"] = recovered_caps
+        if brief is None:
+            result["workspace_brief_unavailable"] = True
+            if pending_recovery_groups:
+                token = uuid.uuid4().hex
+                self._pending_compaction_fp[commission.id] = (token, kept.id, None, tuple(pending_recovery_groups))
+                result["ack_token"] = token
+            return result
+        if fp is not None or pending_recovery_groups:
+            token = uuid.uuid4().hex
+            self._pending_compaction_fp[commission.id] = (token, kept.id, fp, tuple(pending_recovery_groups))
+            result["ack_token"] = token
+        if brief:
+            from nekopower.runtime.prompt import escape_system_prompt_boundary
+            from utils.tokenize import count_tokens
+
+            encoded_brief = escape_system_prompt_boundary(brief)
+            result["instructions"] = f"{base}\n\n{encoded_brief}" if base else encoded_brief
+            result["space_brief_tokens"] = await asyncio.to_thread(count_tokens, brief)
+        else:
+            result["instructions"] = base
+            result["space_brief_tokens"] = 0
+        result["instructions_encoded"] = True
+        result["workspace_brief_unavailable"] = False
+        return result
+
     async def _cb_note_lesson(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any] | None:
@@ -661,12 +1292,47 @@ class CallbacksMixin:
         if payload.get("category") == "feedback":
             # A correction or approval from the user is a task preference. It is
             # an inference, so it takes effect once the same thing was seen twice.
-            await self._preferences.observe(
+            from config.nekopower_settings import PREFERENCE_INFERRED_THRESHOLD
+
+            pref = await self._preferences.observe(
                 feedback_text(payload), lanlan_name=commission.lanlan_name, source_commission=commission.id
             )
             await self._ledger.append_event(commission.id, "feedback", dict(payload))
-            return {"message": "filed as a task preference"}
-        message = await self._lessons.submit(commission, payload)
+            if pref is None:
+                return {"message": "filed as a task preference"}
+            if pref.active:
+                return {"message": f"filed as a task preference (active; {pref.observations} sightings)"}
+            return {
+                "message": (
+                    f"filed as a task preference (inferred; {pref.observations}/"
+                    f"{PREFERENCE_INFERRED_THRESHOLD} sightings before active)"
+                )
+            }
+        if commission.session_id:
+            pending_gen = self._unpersisted_tainted_sessions.get(commission.session_id)
+            if pending_gen is not None:
+                await self._persist_session_taint(commission.session_id, True, gen=pending_gen)
+        tainted = self._is_externally_tainted(commission)
+        if not tainted:
+            if await self._ledger.commission_is_space_tainted(commission.id):
+                if commission.session_id:
+                    self._tainted_sessions.add(commission.session_id)
+                tainted = True
+        # Re-check in-memory taint synchronously after the final await so any
+        # concurrent external tool completion during ledger lookup cannot be missed.
+        tainted = tainted or self._is_externally_tainted(commission)
+        if action is not None:
+            action.require()
+        if self._lessons is self._space and self._space is not None:
+            message = await self._space.submit(
+                commission,
+                payload,
+                external_tainted=tainted,
+                before_write=action.require if action is not None else None,
+                check_tainted=lambda: self._is_externally_tainted(commission),
+            )
+        else:
+            message = await self._lessons.submit(commission, payload)
         return {"message": message} if message else None
 
     async def _cb_web_search(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -729,6 +1395,8 @@ class CallbacksMixin:
             return result
 
         try:
-            return {"results": list(await asyncio.gather(*(one(query) for query in queries)))}
+            results = list(await asyncio.gather(*(one(query) for query in queries)))
+            self._mark_tainted(commission.id, commission.session_id)
+            return {"results": results}
         finally:
             self._permissions.release_grant(decision.grant_id)

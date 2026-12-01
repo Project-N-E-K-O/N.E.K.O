@@ -296,9 +296,13 @@ async def test_a_model_that_cannot_be_asked_is_asked_again_and_one_that_answers_
     assert len(world.llm.calls) == 2
 
     world.llm.answer = "I could not decide."
+    # First unreadable reply retries once on the next round instead of silently dropping fresh entries.
     await world.tidy()
     await world.tidy()
-    assert len(world.llm.calls) == 3
+    assert len(world.llm.calls) == 4
+    # Second consecutive unreadable reply advances the watermark so it does not loop forever.
+    await world.tidy()
+    assert len(world.llm.calls) == 4
 
 
 async def test_layers_the_model_cannot_be_asked_about_do_not_keep_another_from_its_turn(world):

@@ -160,6 +160,17 @@ OPEN_BESIDE = "open_beside"
 # settings say of the browser (``PermissionGate.ask_each_time``).
 BROWSER_REOPEN = "browser_reopen"
 
+# Nor is this one: a change to who works on a project that the user did not make
+# themselves. A rule of the host that would give a project a leader, and what a task
+# agent proposes (a leader for its project, merging or retiring a member, another
+# preset for one, a project of its own work). Asked each time, with nothing to allow
+# it for good (the owner, 2026-11-29): the user confirms every one.
+STAFFING = "staffing"
+
+# Creating, updating, or deleting a persisted cron job on behalf of a task
+# agent is confirmed by the user each time, as staffing changes are.
+CRON_SCHEDULE = "cron_schedule"
+
 # Not a category of the settings either: a shell command that points at the
 # task agent space, the files task agents keep for good, is asked about each
 # time, whatever was allowed for commands (``PermissionGate.ask_each_time``).

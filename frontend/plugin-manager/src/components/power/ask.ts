@@ -32,21 +32,28 @@ export type AskShape = 'permission' | 'confirmation' | 'questions' | 'words'
 export interface AskQuestion {
   /** What the answer names it by: where it stands among the questions ("0", "1", ...). Its own id is the model's, and need not differ from another's. */
   id: string
+  header?: string
   text: string
-  options: Array<{ label: string; description: string }>
+  options: Array<{ label: string; description: string; role?: string }>
   multi: boolean
 }
 
 export function askQuestions(ask: BoardAsk): AskQuestion[] {
   return (Array.isArray(ask.questions) ? ask.questions : []).flatMap((item, index) => {
     if (!item || typeof item !== 'object') return []
-    const { question, options, multi_select } = item as { question?: unknown; options?: unknown; multi_select?: unknown }
+    const { header, question, options, multi_select } = item as { header?: unknown; question?: unknown; options?: unknown; multi_select?: unknown }
     const offered = (Array.isArray(options) ? options : [])
-      .map(option => (option && typeof option === 'object'
-        ? { label: text((option as { label?: unknown }).label).trim(), description: text((option as { description?: unknown }).description).trim() }
-        : { label: String(option ?? '').trim(), description: '' }))
+      .map(option => {
+        if (option && typeof option === 'object') {
+          const obj = option as { label?: unknown; description?: unknown; role?: unknown }
+          const role = text(obj.role).trim()
+          return { label: text(obj.label).trim(), description: text(obj.description).trim(), ...(role ? { role } : {}) }
+        }
+        return { label: String(option ?? '').trim(), description: '' }
+      })
       .filter(option => option.label)
-    return [{ id: String(index), text: String(question ?? '').trim(), options: offered, multi: multi_select === true }]
+    const cleanHeader = text(header).trim()
+    return [{ id: String(index), ...(cleanHeader ? { header: cleanHeader } : {}), text: String(question ?? '').trim(), options: offered, multi: multi_select === true }]
   })
 }
 
@@ -134,6 +141,42 @@ export function isBeside(ask: BoardAsk | null | undefined): boolean {
   return ask?.detail?.tool === 'beside'
 }
 
+/**
+ * Whether it asks about a change to who works on a project: a leader for it, a merge of two
+ * members, one that retires, another kind for one, a project made of a familiar's work. Asked
+ * each time, and answered with this once or not.
+ */
+export function isStaffing(ask: BoardAsk | null | undefined): boolean {
+  return ask?.category === 'staffing'
+}
+
+/**
+ * Whether NekoPower itself asks whether a project gets a leader, a rule of its having found one
+ * due. Asked before the commission that brought it up starts: it is at no familiar then.
+ */
+export function isLeaderAsk(ask: BoardAsk | null | undefined): boolean {
+  return isStaffing(ask) && ask?.detail?.action === 'leader' && ask?.detail?.by === 'host'
+}
+
+/** Whether it is NekoPower that asks, and no familiar: of another beside a busy one, or of a leader. */
+export function isHostAsk(ask: BoardAsk | null | undefined): boolean {
+  return isBeside(ask) || isLeaderAsk(ask)
+}
+
+/** What a question about who works on a project says, in a sentence; empty where the pages have no words for it. */
+function staffingLine(ask: BoardAsk, t: Translate, te: Exists): string {
+  const detail = ask.detail ?? {}
+  const action = text(detail.action)
+  const key = isLeaderAsk(ask) ? 'power.ask.staffing.leader_host' : `power.ask.staffing.${action}`
+  if (!te(key)) return ''
+  const preset = text(detail.preset)
+  const kind = `power.home.presets.${preset}`
+  return t(key, {
+    by: text(detail.by), member: text(detail.member), into: text(detail.into), project: text(detail.project),
+    role: te(kind) ? t(kind) : preset,
+  })
+}
+
 /** What such a question says: what came, who is busy (and at what), and who would be opened for it. */
 export function besideOf(ask: BoardAsk) {
   const detail = ask.detail ?? {}
@@ -183,6 +226,10 @@ export function askLines(ask: BoardAsk, t: Translate, te: Exists): string[] {
   const lines = (Array.isArray(ask.questions) ? ask.questions : []).map(questionLine).filter(Boolean)
   if (lines.length) return lines.length > 1 ? lines.map((line, index) => `${index + 1}. ${line}`) : lines
   if (isBeside(ask)) return [t('power.ask.beside.question')]
+  if (isStaffing(ask)) {
+    const line = staffingLine(ask, t, te)
+    if (line) return [line]
+  }
   const detail = ask.detail ?? {}
   const tool = typeof detail.tool === 'string' ? detail.tool : ''
   // What a leader would do, in words where the pages have some: hand the work over, form a team.
@@ -235,8 +282,16 @@ export function askFacts(ask: BoardAsk, t: Translate, te: Exists): Array<{ name:
       { name: 'tree', label: label('tree', t, te), value: ask.detail?.tree === true ? t('power.ask.treeNote') : '' },
     ].filter(fact => fact.value)
   }
-  const facts = []
   const detail = ask.detail ?? {}
+  if (isStaffing(ask)) {
+    // Who, whom and what are in the sentence. What is left to say: why the one who proposes it
+    // does (its own words), or which rule found a leader due.
+    const reason = text(detail.reason)
+    const rule = `power.ask.staffing.reasons.${reason}`
+    const why = isLeaderAsk(ask) ? (te(rule) ? t(rule) : '') : text(detail.action) === 'leader' ? text(detail.why) : text(detail.title)
+    return why ? [{ name: 'why', label: label('why', t, te), value: why }] : []
+  }
+  const facts = []
   // A team is said one familiar a line (`members`); its `title` is the same in one line. Where the
   // service names the kind of each apart (`parts`), the kind is said by the name the pages give it.
   const parts = (Array.isArray(detail.parts) ? detail.parts : [])
@@ -261,6 +316,8 @@ export function askFacts(ask: BoardAsk, t: Translate, te: Exists): Array<{ name:
       continue
     }
     if (SHOWN_APART.has(name) || (typeof value !== 'string' && typeof value !== 'number') || value === '') continue
+    // Which session a name stands for is the service's to know: the name is said.
+    if (name.endsWith('_id')) continue
     const key = `power.ask.facts.${name}`
     // The kind of familiar it would start, by the name the pages give that kind.
     const kind = `power.home.presets.${value}`
@@ -280,5 +337,6 @@ export function askSummary(ask: BoardAsk, t: Translate, te: Exists, limit = 80):
   const whole = askWhole(ask)
   let line = whole ? `${askLines(ask, t, te)[0] ?? ''}: ${whole.text.replace(/\s+/g, ' ')}` : askLines(ask, t, te).join(' ')
   if (isBeside(ask)) line = t('power.ask.beside.summary', { title: besideOf(ask).title })
+  if (isStaffing(ask)) line = staffingLine(ask, t, te) || line
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
 }

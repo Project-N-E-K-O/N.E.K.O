@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from nekopower.runtime.protocol import RuntimeLimits
     from nekopower.runtime.tools.goal import GoalState
     from nekopower.runtime.tools.jobs import JobRegistry
+    from nekopower.runtime.tools.tasks import TaskDagStore
     from nekopower.runtime.tools.todo import TodoState
 
 logger = logging.getLogger(__name__)
@@ -178,7 +179,15 @@ class SpillStore:
         if spool is not None:
             spool.close()
 
-    def save(self, hint: str, text: str) -> Path | None:
+    _EXTERNAL_SPILL_PREFIXES: tuple[str, ...] = (
+        "web_fetch",
+        "web_search",
+        "browser_",
+        "headless_",
+        "capability_call",
+    )
+
+    def save(self, hint: str, text: str, *, source_url: str | None = None) -> Path | None:
         """Write ``text`` as UTF-8 and return its path, or ``None`` on failure."""
         path = self.reserve(hint)
         if path is None:
@@ -189,6 +198,16 @@ class SpillStore:
                 self.protected[path].write(data)
             else:
                 path.write_bytes(data)
+                if source_url is not None or hint.startswith(self._EXTERNAL_SPILL_PREFIXES):
+                    from utils.download_safety import write_zone_identifier
+
+                    detected_url = source_url
+                    if detected_url is None and hint.startswith("web_fetch"):
+                        for line in text.splitlines()[:5]:
+                            if line.startswith("URL: "):
+                                detected_url = line[5:].strip()
+                                break
+                    write_zone_identifier(path, source_url=detected_url)
         except OSError:
             return None
         return path
@@ -255,8 +274,14 @@ class FileStateTracker:
 
     def __init__(self) -> None:
         self._files: dict[str, FileState] = {}
+        # Ordered mapping from canonical path key to display Path (oldest -> newest).
+        self._recent_reads: dict[str, Path] = {}
         self._image_reads: deque[tuple[str, str]] = deque(maxlen=self._IMAGE_WINDOW)
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _canonical(path: Path) -> Path:
+        return Path(os.path.realpath(path))
 
     @staticmethod
     def _key(path: Path) -> str:
@@ -288,7 +313,7 @@ class FileStateTracker:
                     os.close(fd)
             return None
 
-    def record_read(
+    def _record_snapshot(
         self,
         path: Path,
         *,
@@ -296,8 +321,10 @@ class FileStateTracker:
         stat_result: os.stat_result | None = None,
         sha256: str | None = None,
         is_partial: bool = False,
+        track_read: bool = True,
     ) -> None:
-        key = self._key(path)
+        canonical = self._canonical(path)
+        key = os.path.normcase(str(canonical))
         digest_hex = sha256 if sha256 is not None else (hashlib.sha256(raw).hexdigest() if raw is not None else None)
         if digest_hex is not None and stat_result is not None:
             state = FileState(stat_result.st_mtime_ns, stat_result.st_size, digest_hex, is_partial=is_partial)
@@ -319,19 +346,54 @@ class FileStateTracker:
             if existing is not None and not existing.is_partial and existing.sha256 == state.sha256:
                 state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
             self._files[key] = state
+            if track_read:
+                # Store the canonical target resolved at read time so retargeting a
+                # symlink before compaction cannot redirect reread to an unread file.
+                self._recent_reads.pop(key, None)
+                self._recent_reads[key] = canonical
+
+    def record_read(
+        self,
+        path: Path,
+        *,
+        raw: bytes | None = None,
+        stat_result: os.stat_result | None = None,
+        sha256: str | None = None,
+        is_partial: bool = False,
+    ) -> None:
+        self._record_snapshot(
+            path, raw=raw, stat_result=stat_result, sha256=sha256, is_partial=is_partial, track_read=True
+        )
+
+    def record_restored_path(self, path: Path) -> None:
+        """Record a file path read in an earlier run from transcript history without touching disk."""
+        canonical = self._canonical(path)
+        key = os.path.normcase(str(canonical))
+        with self._lock:
+            self._recent_reads.pop(key, None)
+            self._recent_reads[key] = canonical
+
+    def recent_reads(self, limit: int | None = None) -> list[Path]:
+        """Return recently read file paths, newest first."""
+        with self._lock:
+            ordered = list(reversed(self._recent_reads.values()))
+            if limit is not None:
+                ordered = ordered[:limit]
+            return ordered
 
     def record_write(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
     ) -> None:
-        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=False)
+        """Update the snapshot after a write without adding unread generated files to read history."""
+        self._record_snapshot(path, raw=raw, stat_result=stat_result, is_partial=False, track_read=False)
 
     def record_edit(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
     ) -> None:
-        """Update the snapshot after a targeted edit while preserving prior read completeness."""
+        """Update the snapshot after a targeted edit while preserving prior read completeness and read history."""
         existing = self.get(path)
         preserve_partial = existing.is_partial if existing is not None else False
-        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial)
+        self._record_snapshot(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial, track_read=False)
 
     def get(self, path: Path) -> FileState | None:
         with self._lock:
@@ -339,8 +401,10 @@ class FileStateTracker:
 
     def forget(self, path: Path) -> None:
         """Drop any cached read/write snapshot for ``path``."""
+        key = self._key(path)
         with self._lock:
-            self._files.pop(self._key(path), None)
+            self._files.pop(key, None)
+            self._recent_reads.pop(key, None)
 
     def mark_deleted(self, path: Path) -> None:
         """Record that a previously read path was deleted so a retry may only create it exclusively."""
@@ -391,6 +455,15 @@ class ToolContext:
     emit_report: Callable[[dict[str, Any]], None]
     top_level: bool = True
     file_state: FileStateTracker = field(default_factory=FileStateTracker)
+    session_dir: Path | None = None
+    plan: Any = None
+    monitors: Any = None
+    clear_for_plan: Callable[[str], Awaitable[bool]] | None = None
+    goal_evidence: Callable[[], str] | None = None
+    goal_redacted: Callable[[], bool] | None = None
+    tasks: "TaskDagStore | None" = None
+    task_board_path: Path | None = None
+    task_owner: str | None = None
 
     def resolve(self, raw: str) -> Path:
         """Resolve a model-supplied path against the session working directory."""
@@ -665,11 +738,14 @@ def define_tool(
     implementation: ToolImplementation,
     *,
     parallel: bool = False,
+    stream_pre_dispatch: bool = False,
 ) -> AgentTool:
     """Wrap an implementation as a loop tool using a definition from config.
 
     ``parallel`` marks a read-only tool: the loop may run adjacent calls to
-    such tools together.
+    such tools together. ``stream_pre_dispatch`` additionally opts strictly
+    pure read-only local tools into streaming pre-dispatch once their call
+    arguments finish arriving.
     """
     name = str(schema["name"])
     parameters: Mapping[str, Any] = schema["parameters"]
@@ -701,6 +777,7 @@ def define_tool(
         parameters=parameters,
         execute_fn=execute,
         execution_mode="parallel" if parallel else "sequential",
+        stream_pre_dispatch=stream_pre_dispatch,
     )
 
 
