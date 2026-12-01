@@ -2268,7 +2268,7 @@ def _scan_enclosure_and_strike(
                 idx += rl
                 continue
 
-            if ch == "~" and strike_depth == 0:
+            if ch == "~" and quote_depth == 0 and strike_depth == 0:
                 if _is_backslash_escaped(text, idx, info.start):
                     idx += 1
                     continue
@@ -2291,7 +2291,7 @@ def _scan_enclosure_and_strike(
                 if open_m is not None:
                     tag_lower = open_m.group(1).lower()
                     tag_len = open_m.end() - idx
-                    can_open_html = strike_depth == 0 or (
+                    can_open_html = (quote_depth == 0 and strike_depth == 0) or (
                         bool(stack) and stack[-1][0] == "html_strike" and stack[-1][1] == tag_lower
                     )
                     if can_open_html and has_closing_html_strike(tag_lower, open_m.end()):
