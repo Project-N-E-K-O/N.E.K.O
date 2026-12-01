@@ -289,6 +289,8 @@ _ENGLISH_RE = re.compile(
     r"|suppose\b|supposing\b"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being|today|tomorrow|yesterday|tonight)\b"
     r"|imagining\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|being)\b"
+    r"(?![\s\S]*\b(?:is|are|was|were|makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+(?-i:[a-z]))"
+    r"|imagining\s+a\s+(?:scenario|situation|world|scene|case|place)\s+(?:where|in\s+which|that)\b"
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"

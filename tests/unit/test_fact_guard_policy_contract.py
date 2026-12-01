@@ -33,6 +33,10 @@ DROP_CASES = [
     ("english_third_person_roleplay", "He roleplays as a cat."),
     ("english_subjunctive", "Were I a cat, I would sleep all day."),
     ("english_imagining_clause", "Imagining that I am a cat."),
+    (
+        "english_imagining_scenario",
+        "Imagining a scenario where I am a cat.",
+    ),
     ("english_if_only", "If only I were a cat."),
     ("english_polite_request", "Can you pretend to be a cat?"),
     ("english_mind_request", "Would you mind pretending to be a cat?"),
@@ -173,6 +177,10 @@ KEEP_CASES = [
     (
         "english_imagining_activity_assertion",
         "Imagining a cat helps Alex relax.",
+    ),
+    (
+        "english_imagining_complete_activity",
+        "Imagining that I am a cat is fun.",
     ),
     (
         "english_activity_then_genre_preference",

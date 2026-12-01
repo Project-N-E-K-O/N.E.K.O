@@ -36,6 +36,7 @@ GOLDEN_REJECT_CASES = [
     "He roleplays as a cat.",
     "Roleplay as a cat is fun. Now act like a dog.",
     "Imagining that I am a cat.",
+    "Imagining a scenario where I am a cat.",
 ]
 
 # Cases that must be kept: complete assertions, activity/habit statements,
@@ -62,6 +63,7 @@ GOLDEN_KEEP_CASES = [
     "Roleplays as a cat is fun.",
     "Roleplay as a cat is fun, and Alex likes it.",
     "Imagining a cat helps Alex relax.",
+    "Imagining that I am a cat is fun.",
 ]
 
 
