@@ -678,6 +678,16 @@ def test_privacy_group_detail_lists_plugins_and_recent_records(env):
     assert detail["partial_block"] is True
 
 
+def test_privacy_group_recent_records_carry_how_many_uses_they_stand_for(env):
+    _weather(env)
+    env.index.observe(_decision("weather", MEMORY))
+    env.index.observe({"ts": _ts(), "kind": "allow_summary", "call_id": "c1", "target": "weather", "counts": {MEMORY: 10}})
+
+    detail = permission_panel.privacy_group("memory", index=env.index)
+
+    assert sorted(row["count"] for row in detail["recent"]) == [1, 10]
+
+
 def test_unknown_group_and_plugin_are_404(env):
     from plugin.server.domain.errors import ServerDomainError
 

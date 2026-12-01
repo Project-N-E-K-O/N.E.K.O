@@ -679,12 +679,14 @@ from main_routers.emote_template_router import MAX_MULTIPART_BODY_BYTES as EMOTE
 from main_routers.workshop_router.preview_cards import (  # noqa: E402
     WORKSHOP_PREVIEW_MAX_MULTIPART_BODY_BYTES,
 )
+from utils.screenshot_store import MAX_REQUEST_BODY_BYTES as SCREENSHOT_MAX_REQUEST_BODY_BYTES
 
 _non_multipart_body_limits = {
     "/api/public-knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/market/knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/api/memory/external_import/preview": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
     "/api/memory/external_import/commit": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
+    "/api/screenshot/save": SCREENSHOT_MAX_REQUEST_BODY_BYTES,
 }
 app.add_middleware(
     InboundBodySizeLimitMiddleware,
@@ -1204,6 +1206,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
 
             _runtime_startup_init_completed = True
             _disable_main_storage_limited_mode()
+
+            # Shared success point for both the direct startup and the deferred
+            # storage barrier: only here is the final storage root known.
+            try:
+                from utils.screenshot_store import start_screenshot_janitor
+
+                start_screenshot_janitor(_config_manager)
+            except Exception as _e:
+                logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
 
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before

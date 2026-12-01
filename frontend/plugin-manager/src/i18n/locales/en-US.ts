@@ -263,6 +263,7 @@ export default {
     exportFailed: "Export of {name} failed: {reason}",
     exportCancelled: "Export of {name} was cancelled",
     publishMarket: "Publish to market",
+    loginToMarket: "Sign in to the market",
     publishDisclosure: "Publishing makes all text and vectors in this finished pack available to other users. Original attachments and historical versions are not included. Check that you have permission to share the content.",
     publishTitle: "Title",
     publishDescription: "Description",

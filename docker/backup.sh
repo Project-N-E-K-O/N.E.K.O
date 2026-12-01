@@ -114,6 +114,7 @@ nekopower/task_agent_space
 plugins
 plugin_shared
 plugins.lock.json
+Pictures
 live2d
 vrm
 mmd

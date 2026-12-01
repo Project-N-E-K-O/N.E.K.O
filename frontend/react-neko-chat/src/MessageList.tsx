@@ -1,5 +1,5 @@
 import { useChatScreenVisibility } from './ChatScreenVisibility';
-import { useRef, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useRef, useEffect, useMemo, useState, type ReactNode } from 'react';
 import MessageBubble from './MessageBubble';
 import ScreenObservationExposure, { getScreenObservationAnchorIds } from './ScreenObservationExposure';
 import ThinkingDots from './ThinkingDots';
@@ -16,6 +16,8 @@ type MessageListProps = {
   onAction?: (message: ChatMessage, action: MessageAction) => void;
   footer?: ReactNode;
   footerKey?: string;
+  /** Extra rows rendered right after a message (e.g. an answered invitation trace). */
+  renderAfterMessage?: (message: ChatMessage) => ReactNode;
 };
 
 function shouldGroupWithPrevious(current: ChatMessage, previous?: ChatMessage) {
@@ -39,6 +41,7 @@ export default function MessageList({
   onAction,
   footer,
   footerKey,
+  renderAfterMessage,
 }: MessageListProps) {
   const { isMessageHidden } = useChatScreenVisibility();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -188,16 +191,18 @@ export default function MessageList({
     <div className="message-list-shell" data-neko-capture-mask="history">
       <div className="message-list" ref={containerRef} aria-label={ariaLabel} onScroll={handleScroll}>
         {displayMessages.map((message, index) => (
-          <MessageBubble
-            key={message.id}
-            message={message}
-            isGroupedWithPrevious={shouldGroupWithPrevious(message, displayMessages[index - 1])}
-            failedStatusLabel={failedStatusLabel}
-            onAction={onAction}
-            exposure={exposureAnchorIds.has(message.id)
-              ? <ScreenObservationExposure messages={messages} turnId={message.turnId} onAction={onAction} />
-              : undefined}
-          />
+          <Fragment key={message.id}>
+            <MessageBubble
+              message={message}
+              isGroupedWithPrevious={shouldGroupWithPrevious(message, displayMessages[index - 1])}
+              failedStatusLabel={failedStatusLabel}
+              onAction={onAction}
+              exposure={exposureAnchorIds.has(message.id)
+                ? <ScreenObservationExposure messages={messages} turnId={message.turnId} onAction={onAction} />
+                : undefined}
+            />
+            {renderAfterMessage?.(message)}
+          </Fragment>
         ))}
         {footer}
         {thinking ? (

@@ -16,7 +16,11 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import MessageList from './MessageList';
-import MiniGameInvitePrompt from './MiniGameInvitePrompt';
+import MiniGameInvitePrompt, { MiniGameInviteResolutionRow, MiniGameInviteRow } from './MiniGameInvitePrompt';
+import {
+  useMiniGameInviteResolutionRecorder,
+  useMiniGameInviteResolutions,
+} from './miniGameInviteResolutions';
 import CompactExportHistoryPanel, {
   COMPACT_EXPORT_SELECTION_LIMIT,
   isCompactExportMessageSelectable,
@@ -703,6 +707,9 @@ export default function FullChatSurface({
   const compactChoiceInteractionsAllowed = !composerHidden && !catLocalTextOnly;
   const choicePromptHasOptions = compactChoiceInteractionsAllowed
     && !!(choicePrompt && choicePrompt.options.length > 0);
+  const activeInvitePrompt = choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt : null;
+  const inviteResolutions = useMiniGameInviteResolutions();
+  const recordInviteResolution = useMiniGameInviteResolutionRecorder(activeInvitePrompt ? activeInvitePrompt.sessionId || '' : null);
   const galgameOptionsVisible =
     compactChoiceInteractionsAllowed && galgameModeEnabled && !choicePromptHasOptions
     && (galgameOptionsLoading || galgameOptions.length > 0);
@@ -3111,6 +3118,15 @@ export default function FullChatSurface({
     ? (typeof document !== 'undefined' ? createPortal(choiceLayerNode, document.body) : choiceLayerNode)
     : null;
 
+  // Answered invitations whose prompt the host has cleared; each one stays as a
+  // one-line trace right after the message the card followed.
+  const visibleInviteResolutions = inviteResolutions.filter(item => item.sessionId !== activeInvitePrompt?.sessionId);
+  const inviteResolutionsByAnchor = new Map<string, typeof visibleInviteResolutions>();
+  for (const item of visibleInviteResolutions) {
+    const bucket = inviteResolutionsByAnchor.get(item.anchorMessageId) || [];
+    bucket.push(item);
+    inviteResolutionsByAnchor.set(item.anchorMessageId, bucket);
+  }
   const messageListNode = (
     <MessageList
       messages={messages}
@@ -3118,18 +3134,26 @@ export default function FullChatSurface({
       failedStatusLabel={failedStatusLabel}
       thinking={focusThinking}
       onAction={onMessageAction}
-      footerKey={choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt.sessionId || 'mini-game-invite' : undefined}
-      footer={choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? (
-        <MiniGameInvitePrompt key={choicePrompt.sessionId} prompt={choicePrompt} presentation="card"
-          disabled={composerInteractionsDisabled} onSelect={(option) => {
-            if (submittingRef.current) return;
-            submittingRef.current = true;
-            try {
-              onChoiceSelect?.(option, 'mini_game_invite');
-            } finally {
-              requestAnimationFrame(() => { submittingRef.current = false; });
-            }
-          }} />
+      renderAfterMessage={inviteResolutionsByAnchor.size > 0 ? (message) => (
+        inviteResolutionsByAnchor.get(message.id)?.map(item => (
+          <MiniGameInviteResolutionRow key={`invite-resolution-${item.sessionId}`} resolution={item} />
+        ))
+      ) : undefined}
+      footerKey={activeInvitePrompt ? activeInvitePrompt.sessionId || 'mini-game-invite' : undefined}
+      footer={activeInvitePrompt ? (
+        <MiniGameInviteRow key={activeInvitePrompt.sessionId}>
+          <MiniGameInvitePrompt prompt={activeInvitePrompt} presentation="card"
+            disabled={composerInteractionsDisabled} onSelect={(option) => {
+              if (submittingRef.current) return;
+              submittingRef.current = true;
+              try {
+                recordInviteResolution({ prompt: activeInvitePrompt, option, messages, settled: false });
+                onChoiceSelect?.(option, 'mini_game_invite');
+              } finally {
+                requestAnimationFrame(() => { submittingRef.current = false; });
+              }
+            }} />
+        </MiniGameInviteRow>
       ) : null}
     />
   );
