@@ -75,11 +75,11 @@ def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     assert script_positions == sorted(script_positions)
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_chat_theme_opacity_does_not_change_avatar_popup_background(page: Page, theme: str):
+@pytest.mark.parametrize(("theme", "chat_text"), [("light", "rgb(255, 255, 255)"), ("dark", "rgb(0, 0, 0)")])
+def test_chat_theme_preserves_native_avatar_popup_colors(page: Page, theme: str, chat_text: str):
     page.set_content("""
-        <div id="avatar-popup" style="background-color: var(--neko-popup-bg)"></div>
-        <section class="chat-window"></section>
+        <div id="avatar-popup" style="background-color: var(--neko-popup-bg); color: var(--neko-popup-text)">Menu</div>
+        <section class="chat-window"><div class="message-bubble-assistant">Message</div></section>
         <section class="chat-window chat-surface-mode-compact">
             <div class="compact-chat-surface-frame"></div>
         </section>
@@ -88,16 +88,20 @@ def test_chat_theme_opacity_does_not_change_avatar_popup_background(page: Page, 
     page.evaluate("theme => { document.documentElement.dataset.theme = theme }", theme)
     popup = page.locator("#avatar-popup")
     native_background = popup.evaluate("element => getComputedStyle(element).backgroundColor")
+    native_text = popup.evaluate("element => getComputedStyle(element).color")
     assert native_background != "rgba(0, 0, 0, 0)"
 
-    page.evaluate("""() => {
+    page.evaluate("""chatText => {
         const root = document.documentElement;
-        root.dataset.nekoAppearance = 'surface';
+        root.dataset.nekoAppearance = 'surface text';
         root.style.setProperty('--neko-appearance-surface', '#eeddcc');
         root.style.setProperty('--neko-appearance-panel_opacity', '0%');
-    }""")
+        root.style.setProperty('--neko-appearance-text', chatText);
+    }""", chat_text)
 
     expect(popup).to_have_css("background-color", native_background)
+    expect(popup).to_have_css("color", native_text)
+    expect(page.locator(".message-bubble-assistant")).to_have_css("color", chat_text)
     chat_background_alphas = page.locator(
         ".chat-window:not(.chat-surface-mode-compact), .compact-chat-surface-frame"
     ).evaluate_all("""elements => {

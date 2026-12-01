@@ -3041,10 +3041,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   --neko-popup-active: var(--neko-appearance-accent);
 }
 
-:root[data-neko-appearance~="text"] {
-  --neko-popup-text: var(--neko-appearance-text);
-}
-
 :root[data-neko-appearance~="text"] :is(.message-bubble-user, .message-bubble-assistant) {
   color: var(--neko-appearance-text);
 }
