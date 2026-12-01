@@ -179,6 +179,8 @@ KEEP_CASES = [
     ("cjk_work_assertion", "假装是哥哥最喜欢的歌"),
     ("cjk_title_shaped_preference", "假如爱有天意是用户最喜欢的电影"),
     ("cjk_care_instruction", "如果小明感到焦虑，提醒他深呼吸"),
+    ("cjk_care_possessive", "如果你的猫生病了，提醒用户带它去医院。"),
+    ("cjk_care_first_person_possessive", "我的猫生病了，提醒我带它去医院。"),
     ("cjk_care_pet_illness", "如果她的猫生病了，小明会很担心"),
     ("cjk_care_apology", "如果妈妈生气了，小明会道歉"),
     ("cjk_care_child_fever", "如果孩子发烧了，用户会带他去医院"),

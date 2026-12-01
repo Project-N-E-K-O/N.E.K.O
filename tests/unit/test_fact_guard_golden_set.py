@@ -84,6 +84,8 @@ GOLDEN_KEEP_CASES = [
     "I am\tpretending to be asleep.",
     "She is\tpretending to be asleep.",
     "如果她的猫生病了，小明会很担心",
+    "如果你的猫生病了，提醒用户带它去医院。",
+    "我的猫生病了，提醒我带它去医院。",
     "如果妈妈生气了，小明会道歉",
     "如果孩子发烧了，用户会带他去医院",
     "如果朋友来访，小明会做饭",
