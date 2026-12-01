@@ -97,6 +97,10 @@
       }
       rects.push(q);
     });
+    // 只挖窗口里真正看得见的部分：对话框缩成毛球时窗口只有毛球那么大，超出窗口的气泡不算（否则会露出后面别的窗口）
+    var W = global.innerWidth, H = global.innerHeight;
+    rects = rects.map(function (o) { return { x: Math.max(0, o.x), y: Math.max(0, o.y), x2: Math.min(W, o.x2), y2: Math.min(H, o.y2) }; })
+      .filter(function (o) { return o.x2 - o.x > 4 && o.y2 - o.y > 4; });
     if (!rects.length) return null;
     return rects.map(function (o) { return { x: global.screenX + o.x, y: global.screenY + o.y, w: o.x2 - o.x, h: o.y2 - o.y }; });
   }
