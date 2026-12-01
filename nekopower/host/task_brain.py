@@ -899,7 +899,19 @@ class TaskBrain:
                 "question_id": (target.question() or {}).get("id"),
             }
             if is_permission:
-                answer_kwargs["user_text"] = anchor_text
+                if also_new_rejected:
+                    from nekopower.host.task_agents.types import (
+                        strip_deferred_also_new_clauses,
+                        within_grounding_budget,
+                    )
+
+                    grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
+                    if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
+                        answer_kwargs["user_text"] = ""
+                    else:
+                        answer_kwargs["user_text"] = strip_deferred_also_new_clauses(anchor_text)
+                else:
+                    answer_kwargs["user_text"] = anchor_text
             if also_new:
                 if is_permission:
                     answer_kwargs["also_new"] = also_new

@@ -3316,40 +3316,62 @@ def _split_coordinated_clauses_with_sep(
 ) -> list[tuple[str, str]]:
     """Split ``text`` on top-level unquoted coordinating conjunctions, keeping each leading coordinator."""
     coordinators = _permission_stop_coordinators(extra_coordinators)
-    out: list[tuple[str, str]] = []
     cur = text.strip(_PERMISSION_EDGE_PUNCT)
-    pending_sep = ""
-    while cur:
-        depths = _enclosure_depths(cur)
-        folded, starts, ends = _casefold_with_map(cur)
-        best: tuple[int, int, str] | None = None
-        for coord in coordinators:
-            is_cjk = _is_cjk_text(coord)
-            for raw_s, raw_e in _find_word_bounded_spans(
-                cur, coord, folded_text=folded, starts=starts, ends=ends
+    if not cur:
+        return []
+    cur_len = len(cur)
+    depths = _enclosure_depths(cur)
+    folded, starts, ends = _casefold_with_map(cur)
+
+    # Collect all valid top-level unquoted coordinator spans in a single pass,
+    # keeping the longest match at each start offset.
+    best_by_start: dict[int, tuple[int, str]] = {}
+    for coord in coordinators:
+        is_cjk = _is_cjk_text(coord)
+        for raw_s, raw_e in _find_word_bounded_spans(
+            cur, coord, folded_text=folded, starts=starts, ends=ends
+        ):
+            if raw_s == 0 or raw_e >= cur_len:
+                continue
+            if depths[raw_s] != 0 or depths[raw_e] != 0:
+                continue
+            if not is_cjk and (
+                cur[raw_s - 1] in _COORDINATOR_PATH_JOINERS or cur[raw_e] in _COORDINATOR_PATH_JOINERS
             ):
-                if raw_s == 0 or raw_e >= len(cur):
-                    continue
-                if depths[raw_s] != 0 or depths[raw_e] != 0:
-                    continue
-                if not is_cjk and (
-                    cur[raw_s - 1] in _COORDINATOR_PATH_JOINERS or cur[raw_e] in _COORDINATOR_PATH_JOINERS
-                ):
-                    continue
-                if best is None or raw_s < best[0] or (raw_s == best[0] and raw_e > best[1]):
-                    best = (raw_s, raw_e, coord)
-                break
-        if best is None:
-            out.append((pending_sep, cur))
+                continue
+            prev = best_by_start.get(raw_s)
+            if prev is None or raw_e > prev[0]:
+                best_by_start[raw_s] = (raw_e, coord)
+
+    if not best_by_start:
+        return [("", cur)]
+
+    matches = sorted((raw_s, raw_e, coord) for raw_s, (raw_e, coord) in best_by_start.items())
+    out: list[tuple[str, str]] = []
+    pos = 0
+    pending_sep = ""
+    m_idx = 0
+    num_matches = len(matches)
+    while pos < cur_len:
+        while m_idx < num_matches and matches[m_idx][0] <= pos:
+            m_idx += 1
+        if m_idx >= num_matches:
+            tail = cur[pos:].strip(_PERMISSION_EDGE_PUNCT)
+            if tail:
+                out.append((pending_sep, tail))
             break
-        left = cur[: best[0]].strip(_PERMISSION_EDGE_PUNCT)
-        right = cur[best[1] :].strip(_PERMISSION_EDGE_PUNCT)
+        raw_s, raw_e, coord = matches[m_idx]
+        m_idx += 1
+        left = cur[pos:raw_s].strip(_PERMISSION_EDGE_PUNCT)
         if left:
             out.append((pending_sep, left))
-        if not right or len(right) >= len(cur):
+        next_pos = raw_e
+        while next_pos < cur_len and cur[next_pos] in _PERMISSION_EDGE_PUNCT:
+            next_pos += 1
+        if next_pos >= cur_len:
             break
-        pending_sep = best[2]
-        cur = right
+        pending_sep = coord
+        pos = next_pos
     return out
 
 
@@ -4722,6 +4744,126 @@ def strip_also_new_clause_with_match(text: str, also_new: str) -> tuple[str, boo
     if dropped:
         return retained, True
     return _slice_raw_from_norm(raw, starts, ends, 0, len(norm)), False
+
+
+def _is_protected_permission_constraint(body: str) -> bool:
+    """Return whether ``body`` carries a safety/constraint modifier that must stay on the permission reply."""
+    cleaned = body.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    check = _strip_non_additive_and_approval_prefixes(cleaned) or cleaned
+    if not _strip_denial_words(check):
+        return True
+    return (
+        _has_negation_or_limit_prefix(check)
+        or _has_retraction_prefix(check)
+        or _has_conditional_prefix(check)
+        or _has_conditional_suffix(check)
+        or _has_sov_negation_or_hesitation_suffix(check)
+        or _has_adversative_retention_clause(check)
+        or _has_subordinate_retention_in_clause(cleaned)
+        or _has_conditional_or_modal_clause(cleaned)
+        or _has_coordinated_negation_or_limit_clause(cleaned)
+    )
+
+
+def strip_deferred_also_new_clauses(text: str) -> str:
+    """Remove additive-bridged side-task clauses when ``also_new`` was deferred, preserving safety constraints.
+
+    Used on permission replies when an ``also_new`` candidate was rejected so
+    unsplit side tasks (e.g. ``"Yes; also read the report"``) are not leaked
+    via ``tell()`` to the original commission, while genuine same-task
+    constraints (e.g. ``"yes, only delete tmp files"``, ``"yes, also don't
+    delete backups"``, ``"yes, also keep work reminders"``) remain intact.
+    """
+    raw = _normalize_line_endings(text)
+    if not raw.strip():
+        return ""
+    norm, starts, ends = _normalize_for_match_with_map(raw)
+    if not norm:
+        return ""
+    raw_lines = _scan_raw_markdown_lines(raw)
+    raw_depths, strike_mask = _scan_enclosure_and_strike(raw, _lines=raw_lines)
+    norm_depths = _map_raw_depths_to_norm(raw_depths, starts, ends)
+    spans = _expanded_top_level_clauses(norm, depths=norm_depths)
+    if not spans:
+        return raw
+
+    def _span_blocked(span_s: int, span_e: int) -> bool:
+        if norm_depths[span_s] != 0 or norm_depths[span_e] != 0:
+            return True
+        if span_s < span_e:
+            raw_s = starts[span_s]
+            raw_e = ends[span_e - 1]
+            if _is_blocked_raw_markdown_span(raw_lines, raw_s, raw_e):
+                return True
+            if any(strike_mask[raw_s:raw_e]):
+                return True
+        return _is_blockquote_span(norm, span_s, span_e)
+
+    drop_spans: list[tuple[int, int]] = []
+    idx = 0
+    while idx < len(spans):
+        s, e = spans[idx]
+        if _span_blocked(s, e):
+            idx += 1
+            continue
+        clause = norm[s:e]
+        drop_start = s
+        check_clause = clause
+        # Handle unpunctuated leading approval + additive bridge (e.g. "yes also read the report").
+        if idx == 0:
+            offset = _strip_approval_prefix_offset(clause)
+            if offset is not None and offset > 0:
+                drop_start = s + offset
+                check_clause = clause[offset:]
+        body, _stripped_any, stripped_additive = _strip_bridge_prefix_detailed(check_clause)
+        if not stripped_additive:
+            idx += 1
+            continue
+        if body:
+            if not _is_protected_permission_constraint(body):
+                drop_spans.append((drop_start, e))
+            idx += 1
+            continue
+        # Bare additive bridge clause (e.g. "By the way, read the report"): inspect following clause.
+        if idx + 1 < len(spans):
+            next_s, next_e = spans[idx + 1]
+            if not _span_blocked(next_s, next_e):
+                next_clause = norm[next_s:next_e]
+                if not _is_protected_permission_constraint(next_clause):
+                    drop_spans.append((drop_start, next_e))
+                    idx += 2
+                    continue
+        idx += 1
+
+    if not drop_spans:
+        return raw
+    if len(drop_spans) == 1:
+        return _splice_out_span_raw(raw, norm, starts, ends, drop_spans[0][0], drop_spans[0][1])
+
+    kept_parts: list[str] = []
+    cursor = 0
+    for drop_s, drop_e in drop_spans:
+        seg = norm[cursor:drop_s]
+        if cursor > 0:
+            trimmed_left = _trim_splice_left(seg)
+            seg_start = cursor + (len(seg) - len(trimmed_left))
+            seg = trimmed_left
+        else:
+            seg_start = 0
+        trimmed_right = _trim_splice_right(seg)
+        if trimmed_right:
+            kept_parts.append(_slice_raw_from_norm(raw, starts, ends, seg_start, seg_start + len(trimmed_right)))
+        filler_len = _consume_trailing_also_new_fillers(norm[drop_e:])
+        cursor = drop_e + filler_len
+    if cursor < len(norm):
+        tail = norm[cursor:]
+        trimmed_tail = _trim_splice_left(tail)
+        if trimmed_tail:
+            tail_start = len(norm) - len(trimmed_tail)
+            kept_parts.append(_slice_raw_from_norm(raw, starts, ends, tail_start, len(norm)))
+    return "; ".join(part for part in kept_parts if part)
 
 
 def strip_also_new_clause(text: str, also_new: str) -> str:

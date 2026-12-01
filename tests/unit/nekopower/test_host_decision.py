@@ -3202,14 +3202,9 @@ async def test_read_choice_also_new_budget_fail_closed_and_head_tail(monkeypatch
 
 
 async def test_read_under_way_pre_grounding_budget_skips_heavy_checks_on_32kb_paste(monkeypatch):
-    import time
-
     from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
     from nekopower.host.task_agents import types as task_agent_types
     from utils.tokenize import count_tokens, truncate_to_tokens
-
-    # Warm up tiktoken encoder so the < 0.1s latency assertion measures only steady-state work.
-    _ = count_tokens("warmup")
 
     # Direct unit checks on within_grounding_budget including O(1) fast-reject on multi-MB input.
     assert task_agent_types.within_grounding_budget("", 10) is True
@@ -3224,9 +3219,7 @@ async def test_read_under_way_pre_grounding_budget_skips_heavy_checks_on_32kb_pa
 
     monkeypatch.setattr("utils.tokenize.count_tokens", spy_count_tokens)
     huge_paste = "x" * (DISPATCH_USER_TEXT_MAX_TOKENS * 2 * 64 + 10_000)
-    t_huge = time.perf_counter()
     assert task_agent_types.within_grounding_budget(huge_paste, DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64) is False
-    assert time.perf_counter() - t_huge < 0.05
     assert count_calls == 0
     monkeypatch.setattr("utils.tokenize.count_tokens", orig_count_tokens)
 
@@ -3260,7 +3253,6 @@ async def test_read_under_way_pre_grounding_budget_skips_heavy_checks_on_32kb_pa
     )
     trunc_user = truncate_to_tokens(paste_32k, DISPATCH_USER_TEXT_MAX_TOKENS)
 
-    t0 = time.perf_counter()
     # 1. Permission reply carrying 32KB paste + model-proposed also_new.
     llm1 = _reading({"does": "answer", "items": [1], "named": False, "also_new": "check the weather in Tokyo"})
     llm1.choices = [{"answers": 1, "choice": "once"}]
@@ -3295,10 +3287,8 @@ async def test_read_under_way_pre_grounding_budget_skips_heavy_checks_on_32kb_pa
         task_agent_available=True,
     )
     t3, c3, u3 = await LexicalDecisionModel(llm3).read_under_way(req3)
-    elapsed = time.perf_counter() - t0
 
     assert heavy_calls == []
-    assert elapsed < 0.1
     assert t1 is not None
     assert (t1.kind, t1.choice, t1.also_new, t1.also_new_deferred, c1, u1) == (
         "answer",

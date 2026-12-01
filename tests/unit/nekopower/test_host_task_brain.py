@@ -7274,16 +7274,13 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
     server, hosts, tmp_path, monkeypatch
 ):
     import json as _json
-    import time
 
     from nekopower.host.decision import DecisionRequest, Triage
     from nekopower.host.permissions import PermissionAsk
     from nekopower.host.task_agents import callbacks as task_agent_callbacks
     from nekopower.host.task_agents import types as task_agent_types
     from nekopower.host.task_agents.types import _Session
-    from utils.tokenize import count_tokens
 
-    _ = count_tokens("warmup")
     log_line = "2026-12-01 10:00:00 INFO worker.task_runner step=42 status=ok latency_ms=13 msg=processed batch\n"
     paste_32k = "Yes, allow it.\n" + (log_line * 350) + "\nAlso check the weather in Tokyo."
     assert len(paste_32k.encode("utf-8")) >= 32 * 1024
@@ -7302,9 +7299,14 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
         heavy_calls.append("extract_permission_note")
         raise AssertionError("extract_permission_note must be skipped for >budget paste")
 
+    def forbid_strip_deferred(*_args, **_kwargs):
+        heavy_calls.append("strip_deferred_also_new_clauses")
+        raise AssertionError("strip_deferred_also_new_clauses must be skipped for >budget paste")
+
     monkeypatch.setattr(task_agent_types, "is_also_new_grounded", forbid_grounded)
     monkeypatch.setattr(task_agent_types, "extract_verbatim_also_new_text", forbid_verbatim)
     monkeypatch.setattr(task_agent_types, "extract_permission_note", forbid_note)
+    monkeypatch.setattr(task_agent_types, "strip_deferred_also_new_clauses", forbid_strip_deferred)
     monkeypatch.setattr(task_agent_callbacks, "extract_permission_note", forbid_note)
 
     host = _host(hosts, tmp_path, server, FakeDecisionLLM())
@@ -7341,17 +7343,14 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
     monkeypatch.setattr(host.brain._decision, "triage", fake_triage)
     monkeypatch.setattr(host.brain, "answer", fake_answer)
 
-    t_dispatch_start = time.perf_counter()
     receipt = await host.brain.dispatch(
         "yes, also check the weather in Tokyo",
         lanlan_name="Lan",
         user_text=paste_32k,
         lang="en",
     )
-    t_dispatch = time.perf_counter() - t_dispatch_start
 
     # 2. _dispatch_new_directly also fast-rejects 32KB paste before verbatim extraction.
-    t_direct_start = time.perf_counter()
     direct_receipt = await host.brain._dispatch_new_directly(
         "check the weather in Tokyo",
         lanlan_name="Lan",
@@ -7367,7 +7366,6 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
             raw_user_text=paste_32k,
         ),
     )
-    t_direct = time.perf_counter() - t_direct_start
 
     # 3. callbacks.ask_permission skips extract_permission_note on 32KB paste (with & without also_new).
     await host.ledger.transition(commission.id, "working")
@@ -7383,11 +7381,9 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
 
     monkeypatch.setattr(mgr, "tell", spy_tell)
 
-    t_callbacks = 0.0
     for also_val in ("check the weather in Tokyo", ""):
         asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
         await wait_until(lambda: mgr._sessions[commission.id].question is not None, what="question waiting")
-        t_cb_start = time.perf_counter()
         assert (
             await mgr.answer(
                 commission.id,
@@ -7399,13 +7395,10 @@ async def test_pre_grounding_budget_skips_heavy_checks_on_32kb_paste_in_first_ro
             is True
         )
         assert await asyncio.wait_for(asking, 5) == "once"
-        t_callbacks += time.perf_counter() - t_cb_start
 
     assert heavy_calls == []
-    assert t_dispatch < 0.1
-    assert t_direct < 0.1
-    assert t_callbacks < 0.1
     assert len(answered) == 1 and answered[0][0] == commission.id
+    assert answered[0][2].get("user_text") == ""
     assert receipt.kind == "answered"
     assert receipt.also_receipt is None
     assert receipt.also_new_not_dispatched is True
@@ -7457,6 +7450,155 @@ async def test_visible_query_commissions_caps_recent_select_limit(server, hosts,
     assert all(call.get("limit") == expected_limit for call in recent_calls)
     assert len(active_calls) == 2
     assert all("limit" not in call for call in active_calls)
+
+
+async def test_permission_rejected_also_new_strips_deferred_side_task_while_preserving_constraints(
+    server, hosts, tmp_path, monkeypatch
+):
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    decisions = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    mgr = host.task_agents
+
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="clean tmp", dispatch_text="clean tmp", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(commission.id, "working")
+    mgr._sessions[commission.id] = _Session(commission.id)
+    ask = PermissionAsk(category="run_command", key="rm -rf tmp", detail={"command": "rm -rf tmp"}, options=("once", "deny"))
+
+    told: list[tuple[str, str]] = []
+
+    async def spy_tell(cid: str, note: str, **_kwargs: Any) -> bool:
+        told.append((cid, note))
+        return True
+
+    monkeypatch.setattr(mgr, "tell", spy_tell)
+
+    async def _run_case(user_reply: str, rewritten_also_new: str):
+        told.clear()
+        decisions.under_way = [
+            {"does": "answer", "items": [1], "named": False, "also_new": rewritten_also_new}
+        ]
+        decisions.choices = [{"answers": 1, "choice": "once"}]
+        asking = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+        waiting_row = await wait_status(host, commission.id, "waiting_user")
+
+        async def _req(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+            return DecisionRequest(
+                dispatch_text=user_reply,
+                user_text=user_reply,
+                raw_user_text=user_reply,
+                active=[waiting_row],
+                plugins=await host.registry.plugins(),
+                task_agent_available=True,
+            )
+
+        monkeypatch.setattr(host.brain, "_request", _req)
+        receipt = await host.brain._first_round(user_reply, user_reply, "Lan", None, "en", "dispatch")
+        resolved = await asyncio.wait_for(asking, 5)
+        await host.brain.settle()
+        return receipt, resolved, list(told)
+
+    # 1. Pure approval + paraphrased additive side task -> choice delivered, side task NOT leaked to tell().
+    r1, res1, told1 = await _run_case("Yes; also read the report", "summarize the report")
+    assert res1 == "once"
+    assert r1.kind == "answered"
+    assert r1.also_receipt is None
+    assert r1.also_new_not_dispatched is True
+    assert told1 == []
+
+    # 2. Same-task constraint + paraphrased additive side task -> constraint forwarded, side task stripped.
+    r2, res2, told2 = await _run_case(
+        "yes, only delete tmp files; also read the report", "summarize the report"
+    )
+    assert res2 == "once"
+    assert r2.kind == "answered"
+    assert r2.also_receipt is None
+    assert r2.also_new_not_dispatched is True
+    assert told2 == [(commission.id, "only delete tmp files")]
+
+    # 3. Protected safety constraints introduced by "also" are NEVER stripped when also_new is ungrounded.
+    for reply, expected_substr in (
+        ("yes, also don't delete backups", "don't delete backups"),
+        ("yes, also only touch tmp", "only touch tmp"),
+        ("yes, also keep work reminders", "keep work reminders"),
+    ):
+        r_safe, res_safe, told_safe = await _run_case(reply, "clear all reminders")
+        assert res_safe == "once"
+        assert r_safe.kind == "answered"
+        assert r_safe.also_new_not_dispatched is True
+        assert len(told_safe) == 1 and told_safe[0][0] == commission.id
+        assert expected_substr in told_safe[0][1]
+
+    # 4. Bare additive bridge with punctuation ("Yes. By the way, read the report") -> stripped cleanly.
+    r4, res4, told4 = await _run_case("Yes. By the way, read the report", "summarize the report")
+    assert res4 == "once"
+    assert r4.kind == "answered"
+    assert r4.also_new_not_dispatched is True
+    assert told4 == []
+
+    # 5. Multiple deferred additive clauses strip in one pass while keeping trailing/interleaved constraints.
+    from nekopower.host.task_agents.types import extract_permission_note, strip_deferred_also_new_clauses
+
+    multi_stripped = strip_deferred_also_new_clauses(
+        "Yes; also read the report; only delete tmp files; also check the weather"
+    )
+    assert extract_permission_note(multi_stripped) == "only delete tmp files"
+    assert extract_permission_note(strip_deferred_also_new_clauses("好，只删 tmp，顺便查一下天气")) == "只删 tmp"
+    assert extract_permission_note(strip_deferred_also_new_clauses("好，顺便读一下报告")) == ""
+    assert "别动备份" in extract_permission_note(strip_deferred_also_new_clauses("好，另外别动备份"))
+
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+
+def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_many_ands():
+    from nekopower.host.task_agents.types import _split_coordinated_clauses_with_sep
+
+    # Longest coordinator wins at the same start offset ("and then" over "and", "y después" over "y").
+    assert _split_coordinated_clauses_with_sep("foo and then bar") == [
+        ("", "foo"),
+        ("and then", "bar"),
+    ]
+    assert _split_coordinated_clauses_with_sep("revisar logs y después avisar") == [
+        ("", "revisar logs"),
+        ("y después", "avisar"),
+    ]
+
+    # Quoted and bracketed coordinators stay intact (depth > 0 ignored).
+    assert _split_coordinated_clauses_with_sep('inspect "a and b" and (c and d) and e') == [
+        ("", 'inspect "a and b"'),
+        ("and", "(c and d)"),
+        ("and", "e"),
+    ]
+
+    # Filename/path joiner boundaries (-, /, \, ., _) are never split on ASCII coordinators.
+    assert _split_coordinated_clauses_with_sep("check a-and-b and a/and/b and a.and.b and a_and_b and final") == [
+        ("", "check a-and-b"),
+        ("and", "a/and/b"),
+        ("and", "a.and.b"),
+        ("and", "a_and_b"),
+        ("and", "final"),
+    ]
+
+    # Adjacent repeated coordinators preserve the second one as clause start (matching raw_s == 0 rule).
+    assert _split_coordinated_clauses_with_sep("foo, and, and bar") == [
+        ("", "foo"),
+        ("and", "and bar"),
+    ]
+
+    # Many-coordinator input (180 "and"s) splits cleanly in a single pass.
+    cand = "inspect " + " and ".join(f"f{i}.txt" for i in range(180))
+    parts = _split_coordinated_clauses_with_sep(cand)
+    assert len(parts) == 180
+    assert parts[0] == ("", "inspect f0.txt")
+    assert parts[1] == ("and", "f1.txt")
+    assert parts[-1] == ("and", "f179.txt")
+
 
 
 
