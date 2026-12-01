@@ -62,6 +62,10 @@ DROP_CASES = [
     ("cjk_care_first_person_reject", "如果我明天有空，提醒我去图书馆"),
     ("cjk_care_deque_reject", "如果我的确有空，提醒我去图书馆"),
     (
+        "cjk_care_deque_diagnosis_verb",
+        "如果我的确诊断错了，提醒我重新检查。",
+    ),
+    (
         "english_as_if_contrast_question",
         "Acting as if I were a cat, not a dog, can help Alex relax?",
     ),
