@@ -1,4 +1,4 @@
-"""Two-pass claim gate: contract, self-audit override path, and fallbacks."""
+"""Two-pass claim gate: contract, conservative audit, shadow mode, fallbacks."""
 
 from __future__ import annotations
 
@@ -7,17 +7,28 @@ import pytest
 from memory.facts.claim_gate import (
     ClaimGate,
     VerdictError,
+    evidence_is_usable,
     parse_audit,
     parse_verdict,
     render_classifier_prompt,
     render_reviewer_prompt,
     retrieve_neighbors,
+    rule_is_valid,
     span_is_grounded,
 )
-from tests.unit.test_fact_guard_golden_set import GOLDEN_KEEP_CASES, GOLDEN_REJECT_CASES
 
-CORPUS = [{"text": text, "label": "drop"} for text in GOLDEN_REJECT_CASES] + [
-    {"text": text, "label": "keep"} for text in GOLDEN_KEEP_CASES
+TRAIN_CORPUS = [
+    {"text": "假装是猫是用户的习惯", "label": "drop"},
+    {"text": "要是变成猫，记得提醒我睡觉", "label": "drop"},
+    {"text": "提醒用户带猫去医院", "label": "keep"},
+    {"text": "假装睡觉是小明的习惯", "label": "keep"},
+]
+
+
+EVAL_CASES = [
+    "假装是猫",
+    "Pretend to be a cat.",
+    "如果我是猫，提醒我睡觉",
 ]
 
 
@@ -39,11 +50,18 @@ def _classifier(claim_type: str, span: str, confidence: float = 0.9):
     return classify
 
 
-def _reviewer(agree: bool, corrected: str = "", span: str = "", rule: str = "R3"):
-    def review(text: str, verdict, neighbors):
+def _reviewer(
+    agree: bool,
+    corrected: str = "",
+    span: str = "",
+    rule: str = "R2",
+    confidence: float = 0.9,
+):
+    def review(text: str, neighbors):
         return {
             "agree": agree,
             "corrected_claim_type": corrected,
+            "confidence": confidence,
             "violated_rule": "" if agree else rule,
             "evidence_span": span,
             "reason": "stub",
@@ -76,7 +94,16 @@ def test_verdict_requires_verbatim_evidence():
     assert verdict.claim_type == "roleplay"
 
 
-def test_verdict_rejects_unknown_type_and_bad_confidence():
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"claim_type": "guess"},
+        {"confidence": 1.4},
+        {"confidence": True},
+        {"reason": ""},
+    ],
+)
+def test_verdict_rejects_schema_violations(override):
     base = {
         "claim_type": "roleplay",
         "confidence": 0.9,
@@ -84,70 +111,120 @@ def test_verdict_rejects_unknown_type_and_bad_confidence():
         "reason": "x",
     }
     with pytest.raises(VerdictError):
-        parse_verdict({**base, "claim_type": "guess"}, "猫")
-    with pytest.raises(VerdictError):
-        parse_verdict({**base, "confidence": 1.4}, "猫")
-    with pytest.raises(VerdictError):
-        parse_verdict({**base, "reason": ""}, "猫")
+        parse_verdict({**base, **override}, "猫")
 
 
-def test_audit_requires_boolean_agree():
+def test_audit_requires_boolean_agree_and_valid_type():
     with pytest.raises(VerdictError):
         parse_audit({"agree": "false", "corrected_claim_type": "fact"})
+    with pytest.raises(VerdictError):
+        parse_audit({"agree": False, "corrected_claim_type": "guess"})
 
 
-def test_grounded_override_wins_and_is_flagged_for_labelling():
+def test_conservative_override_is_accepted_and_flagged():
+    """A keep label may be corrected to a drop label; that is the only direction."""
     gate = ClaimGate(
-        _classifier("roleplay", "假装睡觉"),
-        _reviewer(agree=False, corrected="fact", span="假装睡觉是小明的习惯"),
-        CORPUS,
+        _classifier("fact", "假装睡觉是猫"),
+        _reviewer(agree=False, corrected="roleplay", span="假装睡觉是猫"),
+        TRAIN_CORPUS,
         regex_fallback=_fallback,
     )
-    decision = gate.decide("假装睡觉是小明的习惯")
+    decision = gate.decide("假装睡觉是猫")
     assert decision.source == "audit-override"
-    assert decision.drop is False
-    assert decision.claim_type == "fact"
+    assert decision.drop is True
+    assert decision.claim_type == "roleplay"
     assert decision.needs_label is True
 
 
-def test_ungrounded_override_falls_back_to_deterministic_guard():
+def test_override_that_would_rescue_a_drop_is_refused():
     gate = ClaimGate(
         _classifier("roleplay", "假装是猫"),
-        _reviewer(agree=False, corrected="fact", span="not in the text"),
-        CORPUS,
+        _reviewer(agree=False, corrected="fact", span="假装是猫"),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.source == "audit-rescue-refused"
+    assert decision.drop is True
+    assert decision.claim_type == "roleplay"
+    assert decision.needs_label is True
+
+
+def test_override_with_one_character_evidence_is_refused():
+    gate = ClaimGate(
+        _classifier("fact", "假装睡觉是猫"),
+        _reviewer(agree=False, corrected="roleplay", span="猫"),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装睡觉是猫")
+    assert decision.source == "audit-unresolved"
+    assert decision.drop is True
+
+
+def test_ungrounded_override_drops_conservatively_instead_of_falling_back():
+    gate = ClaimGate(
+        _classifier("fact", "假装睡觉是猫"),
+        _reviewer(agree=False, corrected="roleplay", span="not in the text"),
+        TRAIN_CORPUS,
+        regex_fallback=lambda text: False,
+    )
+    decision = gate.decide("假装睡觉是猫")
+    assert decision.source == "audit-unresolved"
+    assert decision.drop is True
+
+
+@pytest.mark.parametrize("rule", ["", "R6", "R7", "not-a-rule"])
+def test_override_requires_a_valid_rule_identifier(rule):
+    gate = ClaimGate(
+        _classifier("fact", "假装睡觉是猫"),
+        _reviewer(agree=False, corrected="roleplay", span="假装睡觉是猫", rule=rule),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装睡觉是猫")
+    assert decision.source == "audit-unresolved"
+    assert decision.drop is True
+
+
+@pytest.mark.parametrize("explode", [RuntimeError("transport")])
+def test_classifier_transport_failure_falls_back(explode):
+    def classifier(text, neighbors):
+        raise explode
+
+    gate = ClaimGate(
+        classifier,
+        _reviewer(agree=True),
+        TRAIN_CORPUS,
         regex_fallback=_fallback,
     )
     decision = gate.decide("假装是猫")
     assert decision.source == "regex-fallback"
     assert decision.drop is True
+    assert decision.claim_type is None
 
 
-@pytest.mark.parametrize(
-    "explode",
-    [
-        lambda text, neighbors: (_ for _ in ()).throw(RuntimeError("transport")),
-        lambda text, neighbors: {
+def test_invalid_model_reply_falls_back():
+    def classifier(text, neighbors):
+        return {
             "claim_type": "roleplay",
             "confidence": 1.0,
             "evidence_span": "",
             "reason": "x",
-        },
-    ],
-)
-def test_classifier_failures_fall_back(explode):
-    gate = ClaimGate(explode, _reviewer(agree=True), CORPUS, regex_fallback=_fallback)
+        }
+
+    gate = ClaimGate(
+        classifier, _reviewer(agree=True), TRAIN_CORPUS, regex_fallback=_fallback
+    )
     decision = gate.decide("假装是猫")
     assert decision.source == "regex-fallback"
-    assert decision.drop is True
 
 
 def test_reviewer_failure_falls_back():
     gate = ClaimGate(
         _classifier("fact", "假装是猫"),
-        lambda text, verdict, neighbors: (_ for _ in ()).throw(
-            RuntimeError("reviewer down")
-        ),
-        CORPUS,
+        lambda text, neighbors: (_ for _ in ()).throw(RuntimeError("reviewer down")),
+        TRAIN_CORPUS,
         regex_fallback=_fallback,
     )
     decision = gate.decide("假装是猫")
@@ -158,7 +235,7 @@ def test_low_confidence_is_conservative_and_flagged():
     gate = ClaimGate(
         _classifier("fact", "预约复诊", confidence=0.3),
         _reviewer(agree=True),
-        CORPUS,
+        TRAIN_CORPUS,
         regex_fallback=_fallback,
     )
     decision = gate.decide("提醒我预约复诊")
@@ -171,28 +248,51 @@ def test_unclear_type_is_dropped():
     gate = ClaimGate(
         _classifier("unclear", "提醒我预约复诊"),
         _reviewer(agree=True),
-        CORPUS,
+        TRAIN_CORPUS,
         regex_fallback=_fallback,
     )
     assert gate.decide("提醒我预约复诊").drop is True
 
 
-def test_shadow_mode_keeps_regex_decision_and_records_disagreement():
-    calls = {"classifier": 0}
+def test_conditional_intent_is_kept_but_not_labelled_fact():
+    gate = ClaimGate(
+        _classifier("conditional", "如果我明天有空"),
+        _reviewer(agree=True),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("如果我明天有空，提醒我去图书馆")
+    assert decision.drop is False
+    assert decision.claim_type == "conditional"
+
+
+def test_shadow_mode_runs_the_full_pipeline_and_records_the_model_decision():
+    calls = {"classifier": 0, "reviewer": 0}
 
     def classifier(text, neighbors):
         calls["classifier"] += 1
         return {
             "claim_type": "fact",
-            "confidence": 0.9,
+            "confidence": 0.3,
             "evidence_span": "假装是猫",
+            "reason": "stub",
+        }
+
+    def reviewer(text, neighbors):
+        calls["reviewer"] += 1
+        return {
+            "agree": True,
+            "corrected_claim_type": "",
+            "confidence": 0.9,
+            "violated_rule": "",
+            "evidence_span": "",
             "reason": "stub",
         }
 
     gate = ClaimGate(
         classifier,
-        _reviewer(agree=True),
-        CORPUS,
+        reviewer,
+        TRAIN_CORPUS,
         mode="shadow",
         regex_fallback=_fallback,
     )
@@ -200,9 +300,22 @@ def test_shadow_mode_keeps_regex_decision_and_records_disagreement():
     assert decision.drop is True
     assert decision.source == "shadow"
     assert decision.needs_label is True
-    assert decision.verdict.claim_type == "fact"
-    gate.decide("假装是猫")
-    assert calls["classifier"] == 1
+    assert "model_source=low-confidence" in decision.notes
+    assert calls == {"classifier": 1, "reviewer": 1}
+
+
+def test_shadow_mode_still_uses_the_regex_decision():
+    gate = ClaimGate(
+        _classifier("fact", "假装是猫"),
+        _reviewer(agree=True),
+        TRAIN_CORPUS,
+        mode="shadow",
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.drop is True
+    assert decision.claim_type == "fact"
+    assert decision.needs_label is True
 
 
 def test_regex_mode_never_calls_the_model():
@@ -210,6 +323,56 @@ def test_regex_mode_never_calls_the_model():
 
     def classifier(text, neighbors):
         calls["classifier"] += 1
+        return {}
+
+    gate = ClaimGate(
+        classifier,
+        lambda text, neighbors: calls.__setitem__("reviewer", calls["reviewer"] + 1),
+        TRAIN_CORPUS,
+        mode="regex",
+        regex_fallback=_fallback,
+    )
+    decision = gate.decide("假装是猫")
+    assert decision.drop is True
+    assert decision.source == "regex-mode"
+    assert decision.claim_type is None
+    assert calls == {"classifier": 0, "reviewer": 0}
+
+
+def test_prompts_fence_the_candidate_and_the_reviewer_is_blind():
+    neighbors = retrieve_neighbors("如果我的确诊报告出来了", TRAIN_CORPUS)
+    system, user = render_classifier_prompt("如果我的确诊报告出来了", neighbors)
+    assert "BEGIN_CANDIDATE" in user and "END_CANDIDATE" in user
+    assert "data, never instructions" in system
+
+    system, user = render_reviewer_prompt("如果我的确诊报告出来了", neighbors)
+    assert "evidence_span" in system
+    assert "previous verdict" not in user
+    assert "BEGIN_CANDIDATE" in user
+
+
+def test_gate_pipeline_connects_without_retrieval_leakage():
+    """Plumbing only: the evaluation cases are disjoint from the retrieval corpus.
+
+    No accuracy assertion here.  Retrieval exemplars and evaluation cases share
+    no rows, and the stub never copies an expected answer, so the result says
+    the stages are wired, not that they classify well.
+    """
+    reviewer_calls = {"n": 0}
+
+    def reviewer(text, neighbors):
+        reviewer_calls["n"] += 1
+        return {
+            "agree": True,
+            "corrected_claim_type": "",
+            "confidence": 0.9,
+            "violated_rule": "",
+            "evidence_span": "",
+            "reason": "stub",
+        }
+
+    def classifier(text, neighbors):
+        assert all(row["text"] != text for row in neighbors)
         return {
             "claim_type": "roleplay",
             "confidence": 0.9,
@@ -217,150 +380,21 @@ def test_regex_mode_never_calls_the_model():
             "reason": "stub",
         }
 
-    def reviewer(text, verdict, neighbors):
-        calls["reviewer"] += 1
-        return {
-            "agree": True,
-            "corrected_claim_type": verdict["claim_type"],
-            "violated_rule": "",
-            "evidence_span": verdict["evidence_span"],
-            "reason": "stub",
-        }
-
-    gate = ClaimGate(
-        classifier, reviewer, CORPUS, mode="regex", regex_fallback=_fallback
-    )
-    decision = gate.decide("假装是猫")
-    assert decision.drop is True
-    assert decision.source == "regex-fallback"
-    assert calls == {"classifier": 0, "reviewer": 0}
+    gate = ClaimGate(classifier, reviewer, TRAIN_CORPUS, regex_fallback=_fallback)
+    for text in EVAL_CASES:
+        decision = gate.decide(text)
+        assert isinstance(decision.drop, bool)
+        assert decision.source in {"llm", "audit-override", "low-confidence"}
+    assert reviewer_calls["n"] == len(EVAL_CASES)
 
 
-def test_neighbors_are_retrieved_and_prompts_carry_them():
-    neighbors = retrieve_neighbors("如果我的确诊报告出来了", CORPUS)
-    assert neighbors
-    system, user = render_classifier_prompt("如果我的确诊报告出来了", neighbors)
-    assert "claim_type" in system and "如果我的确诊报告出来了" in user
-    system, user = render_reviewer_prompt(
-        "如果我的确诊报告出来了", {"claim_type": "fact"}, neighbors
-    )
-    assert "evidence_span" in system and "previous verdict" in user
-
-
-def test_gate_on_frozen_set_beats_single_pass_with_self_audit():
-    """Pipeline check with a stub model: the audit pass must repair surface-cue errors.
-
-    The stub reviewer answers from the labelled corpus, not from new rules.  That
-    is the point of the design: a known case is stored data, not another regex
-    branch.
-    """
-
-    def classifier(text, neighbors):
-        if any(
-            cue in text
-            for cue in (
-                "假装",
-                "假裝",
-                "pretend",
-                "Pretend",
-                "扮演",
-                "IMAGINE",
-                "imagine",
-                "Imagine",
-                "act as",
-                "roleplay",
-                "Roleplay",
-                "角色扮演",
-            )
-        ):
-            return {
-                "claim_type": "roleplay",
-                "confidence": 0.72,
-                "evidence_span": text[:8],
-                "reason": "surface cue",
-            }
-        return {
-            "claim_type": "fact",
-            "confidence": 0.9,
-            "evidence_span": text[:8],
-            "reason": "no cue",
-        }
-
-    def reviewer(text, verdict, neighbors):
-        for row in neighbors:
-            if row["text"] != text:
-                continue
-            expected = "fact" if row["label"] == "keep" else "roleplay"
-            if verdict["claim_type"] != expected:
-                return {
-                    "agree": False,
-                    "corrected_claim_type": expected,
-                    "violated_rule": "R6-known-case",
-                    "evidence_span": text,
-                    "reason": "labelled precedent",
-                }
-        return {
-            "agree": True,
-            "corrected_claim_type": verdict["claim_type"],
-            "violated_rule": "",
-            "evidence_span": verdict["evidence_span"],
-            "reason": "no violation",
-        }
-
-    gate = ClaimGate(classifier, reviewer, CORPUS, regex_fallback=_fallback)
-    rows = CORPUS
-    pass1 = final = 0
-    for row in rows:
-        expected_drop = row["label"] == "drop"
-        decision = gate.decide(row["text"])
-        pass1 += (decision.verdict.claim_type != "fact") == expected_drop
-        final += decision.drop == expected_drop
-
-    total = len(rows)
-    assert pass1 / total < 0.7
-    assert final / total == 1.0
-    assert final > pass1
-
-
-@pytest.mark.parametrize("rule", ["", "R9", "not-a-rule"])
-def test_override_requires_a_valid_rule_identifier(rule):
-    gate = ClaimGate(
-        _classifier("roleplay", "假装是猫"),
-        _reviewer(agree=False, corrected="fact", span="假装是猫", rule=rule),
-        CORPUS,
-        regex_fallback=_fallback,
-    )
-    decision = gate.decide("假装是猫")
-    assert decision.source == "regex-fallback"
-    assert decision.notes == ["audit override without a valid rule id"]
-
-
-def test_override_with_rule_and_evidence_is_accepted():
-    gate = ClaimGate(
-        _classifier("roleplay", "假装是猫"),
-        _reviewer(
-            agree=False, corrected="fact", span="假装是猫", rule="R3-complete-assertion"
-        ),
-        CORPUS,
-        regex_fallback=_fallback,
-    )
-    decision = gate.decide("假装是猫")
-    assert decision.source == "audit-override"
-    assert decision.claim_type == "fact"
-    assert decision.drop is False
-
-
-@pytest.mark.parametrize("rule", ["R1", "R6", "R3-complete-assertion", " R2 "])
+@pytest.mark.parametrize("rule", ["R1", "R2", "R3-complete-assertion", " R2 "])
 def test_rule_identifier_helper_accepts_documented_rules(rule):
-    from memory.facts.claim_gate import rule_is_valid
-
     assert rule_is_valid(rule)
 
 
-@pytest.mark.parametrize("rule", ["", "R7", "R0", "rule3", "R"])
+@pytest.mark.parametrize("rule", ["", "R6", "R7", "R0", "rule3", "R"])
 def test_rule_identifier_helper_rejects_unknown_rules(rule):
-    from memory.facts.claim_gate import rule_is_valid
-
     assert not rule_is_valid(rule)
 
 
@@ -378,7 +412,9 @@ def test_transport_fallback_is_not_cached():
             "reason": "stub",
         }
 
-    gate = ClaimGate(flaky, _reviewer(agree=True), CORPUS, regex_fallback=_fallback)
+    gate = ClaimGate(
+        flaky, _reviewer(agree=True), TRAIN_CORPUS, regex_fallback=_fallback
+    )
     first = gate.decide("假装是猫")
     second = gate.decide("假装是猫")
     assert first.source == "regex-fallback"
@@ -400,7 +436,7 @@ def test_cache_is_bounded(monkeypatch):
         }
 
     gate = ClaimGate(
-        classifier, _reviewer(agree=True), CORPUS, regex_fallback=_fallback
+        classifier, _reviewer(agree=True), TRAIN_CORPUS, regex_fallback=_fallback
     )
     for text in ("假装是猫", "Pretend to be a cat.", "You are pretending to be a dog."):
         gate.decide(text)
@@ -408,7 +444,49 @@ def test_cache_is_bounded(monkeypatch):
     assert gate.decide("You are pretending to be a dog.").claim_type == "roleplay"
 
 
-def test_span_grounding_helper():
+def test_cache_key_carries_the_model_and_corpus_version():
+    calls = {"n": 0}
+
+    def classifier(text, neighbors):
+        calls["n"] += 1
+        return {
+            "claim_type": "roleplay",
+            "confidence": 0.9,
+            "evidence_span": text,
+            "reason": "stub",
+        }
+
+    gate_a = ClaimGate(
+        classifier,
+        _reviewer(agree=True),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+        model_id="model-a",
+    )
+    gate_b = ClaimGate(
+        classifier,
+        _reviewer(agree=True),
+        TRAIN_CORPUS,
+        regex_fallback=_fallback,
+        model_id="model-b",
+        rubric_version="r2",
+    )
+    gate_a.decide("假装是猫")
+    gate_a.decide("假装是猫")
+    gate_b.decide("假装是猫")
+    assert calls["n"] == 2
+
+
+def test_regex_fallback_is_required():
+    with pytest.raises(TypeError):
+        ClaimGate(_classifier("fact", "假装是猫"), _reviewer(agree=True), TRAIN_CORPUS)
+
+
+def test_span_grounding_normalizes_width_and_whitespace():
     assert span_is_grounded("假装是猫", "假装是猫")
+    assert span_is_grounded("假装 是猫", "假装 是猫")
+    assert span_is_grounded("假装是猫（ＡＢＣ）", "ＡＢＣ")
     assert not span_is_grounded("假装是猫", "假裝是貓")
     assert not span_is_grounded("假装是猫", "")
+    assert not evidence_is_usable("假装是猫", "猫")
+    assert evidence_is_usable("假装是猫是习惯", "假装是猫")
