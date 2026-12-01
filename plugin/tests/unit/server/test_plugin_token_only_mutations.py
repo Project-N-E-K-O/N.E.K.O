@@ -1,4 +1,5 @@
-"""Plugin reloads and permission / consent decisions require ``X-CSRF-Token``.
+"""Plugin reloads, permission / consent decisions and the plugin project
+development state require ``X-CSRF-Token``.
 
 Every caller must send the instance token, including an originless local
 one; a trusted page origin alone is not enough.
@@ -12,9 +13,11 @@ import pytest
 from fastapi import FastAPI, Request
 
 from plugin.server.infrastructure import mutation_auth
+from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.exceptions import register_exception_handlers
 from plugin.server.routes import plugin_consent as consent_routes
 from plugin.server.routes import plugin_permissions as permission_routes
+from plugin.server.routes import plugin_projects as project_routes
 from plugin.server.routes import plugins as plugin_routes
 from utils.host_origin_guard import HostOriginGuardMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -34,7 +37,17 @@ TOKEN_ONLY_ROUTES = [
     ("delete", f"/plugin-permissions/plugins/demo/permissions/{PERMISSION}", None, "clear_permission"),
     ("post", "/plugin-consent/plugins/demo", {"approved": False}, "deny_plugin"),
     ("delete", "/plugin-consent/plugins/demo", None, "revoke_plugin"),
+    ("post", "/plugin-projects/create",
+     {"parent_dir": "/nonexistent", "plugin_id": "demo_tool", "name": "Demo", "in_development": True},
+     "create_project"),
+    ("post", "/plugin-projects/register",
+     {"source_dir": "/nonexistent", "in_development": True}, "register_project"),
+    ("put", "/plugin-projects/demo-project/in-development", {"in_development": True}, "set_development"),
 ]
+# The project services answer with a domain error, so an accepted request
+# reaches them without needing a real project on disk.
+_PROJECT_STOP = ServerDomainError(code="TEST_REACHED", message="reached", status_code=409)
+ACCEPTED_STATUS = {"create_project": 409, "register_project": 409, "set_development": 409}
 ROUTE_IDS = [f"{method}-{path}" for method, path, _, _ in TOKEN_ONLY_ROUTES]
 
 
@@ -48,15 +61,21 @@ def effects(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "clear_permission": AsyncMock(return_value=None),
         "deny_plugin": AsyncMock(return_value={"decision": "denied"}),
         "revoke_plugin": AsyncMock(return_value={"decision": None}),
+        "create_project": AsyncMock(side_effect=_PROJECT_STOP),
+        "register_project": AsyncMock(side_effect=_PROJECT_STOP),
+        "set_development": AsyncMock(side_effect=_PROJECT_STOP),
     }
     monkeypatch.setattr(plugin_routes.lifecycle_service, "reload_plugin", mocks["reload_plugin"])
     monkeypatch.setattr(plugin_routes.lifecycle_service, "reload_all_plugins", mocks["reload_all_plugins"])
     monkeypatch.setattr(permission_routes, "_decide", mocks["decide_permission"])
     monkeypatch.setattr(permission_routes, "_clear", mocks["clear_permission"])
     monkeypatch.setattr(permission_routes.permission_panel, "check_refusable", lambda *_: None)
-    monkeypatch.setattr(permission_routes.permission_panel, "plugin_panel", lambda plugin_id: {"plugin_id": plugin_id})
+    monkeypatch.setattr(permission_routes.permission_panel, "plugin_panel", lambda plugin_id, **_: {"plugin_id": plugin_id})
     monkeypatch.setattr(consent_routes, "deny_plugin", mocks["deny_plugin"])
     monkeypatch.setattr(consent_routes, "revoke_plugin", mocks["revoke_plugin"])
+    monkeypatch.setattr(project_routes.service, "create_and_register_project", mocks["create_project"])
+    monkeypatch.setattr(project_routes.service, "register_project", mocks["register_project"])
+    monkeypatch.setattr(project_routes.service, "set_project_development", mocks["set_development"])
     return mocks
 
 
@@ -67,6 +86,7 @@ def app() -> FastAPI:
     app.include_router(plugin_routes.router)
     app.include_router(permission_routes.router)
     app.include_router(consent_routes.router)
+    app.include_router(project_routes.router)
     app.add_middleware(HostOriginGuardMiddleware)
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=mutation_auth.TRUSTED_PROXY_IPS)
     return app
@@ -117,7 +137,7 @@ async def test_token_only_route_rejects_missing_or_wrong_token(
 async def test_token_only_route_accepts_the_instance_token(app, effects, method, path, body, effect, headers):
     response = await _send(app, method, path, body, headers)
 
-    assert response.status_code == 200, response.text
+    assert response.status_code == ACCEPTED_STATUS.get(effect, 200), response.text
     effects[effect].assert_awaited_once()
 
 

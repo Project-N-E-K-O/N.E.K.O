@@ -477,6 +477,9 @@ describe('mutation CSRF guard', () => {
     ['delete', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
     ['post', '/plugin-consent/plugins/demo'],
     ['delete', '/plugin-consent/plugins/demo'],
+    ['post', '/plugin-projects/create'],
+    ['post', '/plugin-projects/register'],
+    ['put', '/plugin-projects/demo-project/in-development'],
   ] as const)('sends the token with a token-only plugin server route (%s %s)', async (method, url) => {
     vi.resetModules()
     const fresh = (await import('./request')).default
@@ -585,7 +588,10 @@ describe('CSRF bootstrap error policy', () => {
     ['delete', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
     ['post', '/plugin-consent/plugins/demo'],
     ['delete', '/plugin-consent/plugins/demo'],
-  ] as const)('never sends a permission decision (%s %s) when token bootstrap fails', async (method, url) => {
+    ['post', '/plugin-projects/create'],
+    ['post', '/plugin-projects/register'],
+    ['put', '/plugin-projects/demo-project/in-development'],
+  ] as const)('never sends a token-only request (%s %s) when token bootstrap fails', async (method, url) => {
     const fresh = (await import('./request')).default
     const bootstrap = vi.spyOn(axios, 'get').mockRejectedValue(new Error('bootstrap unavailable'))
     const adapter = vi.fn()
