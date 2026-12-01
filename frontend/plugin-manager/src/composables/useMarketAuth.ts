@@ -70,6 +70,7 @@ export interface MarketAccountSummary {
 export function useMarketAuth() {
   const { t } = useI18n()
   const marketAuth = ref<MarketAuthStatus>({ authenticated: false })
+  const marketAuthCheck = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
   const marketAccountSummary = ref<MarketAccountSummary | null>(null)
   const marketAccountSummaryBusy = ref(false)
   const marketAuthBusy = ref(false)
@@ -161,14 +162,15 @@ export function useMarketAuth() {
     options: { userInitiated?: boolean } = {}
   ): Promise<boolean> {
     const generation = ++marketAuthStatusGeneration
-    const token = await ensureBridgeToken({ forceRefresh: true })
-    if (!token || generation !== marketAuthStatusGeneration) {
-      if (generation === marketAuthStatusGeneration) {
-        finishMarketReadinessRetry(options.userInitiated)
-      }
-      return false
-    }
+    marketAuthCheck.value = 'loading'
     try {
+      const token = await ensureBridgeToken({ forceRefresh: true })
+      if (!token || generation !== marketAuthStatusGeneration) {
+        if (generation === marketAuthStatusGeneration) {
+          finishMarketReadinessRetry(options.userInitiated)
+        }
+        return false
+      }
       const res = await authedFetch('/market/oauth/status')
       if (!res.ok || generation !== marketAuthStatusGeneration) {
         if (res.status >= 500 && generation === marketAuthStatusGeneration) {
@@ -181,6 +183,7 @@ export function useMarketAuth() {
       const status = await res.json()
       if (generation !== marketAuthStatusGeneration) return false
       marketAuth.value = status
+      marketAuthCheck.value = 'ready'
       if (status.retryable) {
         scheduleMarketReadinessRetry(options.userInitiated)
       } else {
@@ -193,6 +196,10 @@ export function useMarketAuth() {
         scheduleMarketReadinessRetry(options.userInitiated)
       }
       return false
+    } finally {
+      if (generation === marketAuthStatusGeneration && marketAuthCheck.value === 'loading') {
+        marketAuthCheck.value = 'failed'
+      }
     }
   }
 
@@ -272,6 +279,7 @@ export function useMarketAuth() {
 
   function stopMarketReadinessRetry(): void {
     marketAuthStatusGeneration += 1
+    if (marketAuthCheck.value === 'loading') marketAuthCheck.value = 'idle'
     resetMarketReadinessRetryState()
   }
 
@@ -451,14 +459,16 @@ export function useMarketAuth() {
   }
 
   async function startMarketLogin(retried = false): Promise<void> {
-    stopMarketReadinessRetry()
-    const token = await ensureBridgeToken({ forceRefresh: true })
-    if (!token) {
-      ElMessage.warning(t('market.pairRequired'))
-      return
-    }
+    if (!retried && marketAuthBusy.value) return
     marketAuthBusy.value = true
+    stopMarketReadinessRetry()
     try {
+      const token = await ensureBridgeToken({ forceRefresh: true })
+      if (!token) {
+        marketAuthBusy.value = false
+        ElMessage.warning(t('market.pairRequired'))
+        return
+      }
       const res = await authedFetch('/market/oauth/start', {
         method: 'POST',
       })
@@ -528,6 +538,7 @@ export function useMarketAuth() {
 
   return {
     marketAuth,
+    marketAuthCheck,
     marketAccountSummary,
     marketAccountSummaryBusy,
     marketAuthBusy,

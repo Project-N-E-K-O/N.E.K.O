@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage } from 'element-plus'
+import { openExternalUrl } from '@/utils/openExternal'
 
 import { useMarketAuth, type MarketAccountSummary } from './useMarketAuth'
 
@@ -58,6 +59,51 @@ describe('useMarketAuth', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('starts one login across repeated clicks while fetching a token and polling', async () => {
+    vi.useFakeTimers()
+    const firstToken = deferred<Response>()
+    const fetchMock = vi.fn()
+      .mockReturnValueOnce(firstToken.promise)
+      .mockResolvedValueOnce(jsonResponse({ auth_url: 'https://auth.test/authorize' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useMarketAuth()
+
+    const firstClick = auth.startMarketLogin()
+    const secondClick = auth.startMarketLogin()
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/market/bridge-token'])
+    expect(auth.marketAuthBusy.value).toBe(true)
+    firstToken.resolve(jsonResponse({ bridge_token: 'bridge-token' }))
+    await Promise.all([firstClick, secondClick])
+    await auth.startMarketLogin()
+
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/market/bridge-token', '/market/oauth/start'])
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://auth.test/authorize')
+    expect(auth.marketAuthBusy.value).toBe(true)
+  })
+
+  it('allows login after a missing token and retries a rejected bridge token once', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ bridge_token: 'old-bridge-token' }))
+      .mockResolvedValueOnce(jsonResponse({}, 403))
+      .mockResolvedValueOnce(jsonResponse({ bridge_token: 'new-bridge-token' }))
+      .mockResolvedValueOnce(jsonResponse({ auth_url: 'https://auth.test/authorize' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useMarketAuth()
+
+    await auth.startMarketLogin()
+    expect(auth.marketAuthBusy.value).toBe(false)
+    expect(ElMessage.warning).toHaveBeenCalledWith('market.pairRequired')
+    await auth.startMarketLogin()
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/market/bridge-token', '/market/bridge-token', '/market/oauth/start', '/market/bridge-token', '/market/oauth/start',
+    ])
+    expect(fetchMock.mock.calls[4]![1].headers.get('Authorization')).toBe('Bearer new-bridge-token')
+    expect(openExternalUrl).toHaveBeenCalledOnce()
+    expect(auth.marketAuthBusy.value).toBe(true)
   })
 
   it('keeps Auth connected and warns when Market is temporarily unavailable', async () => {

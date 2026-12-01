@@ -170,8 +170,7 @@ const publicationDescription = ref('')
 const publicationConfirmed = ref(false)
 const publicationStarted = ref(false)
 const publishing = ref(false)
-const { marketAuth, marketAuthBusy, marketAuthStateMessageKey, loadMarketAuthStatus, startMarketLogin } = useMarketAuth()
-const authCheck = ref<'idle' | 'loading' | 'failed' | 'ready'>('idle')
+const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey, loadMarketAuthStatus, startMarketLogin } = useMarketAuth()
 const publicationMarketReady = computed(() => authCheck.value === 'ready' && marketAuth.value.authenticated && !marketAuthStateMessageKey.value)
 let publicationId = ''
 // Keep uncertain requests per immutable artifact, even after opening another form.
@@ -344,10 +343,8 @@ async function deleteExport(job: KnowledgePackJob) {
   finally { deleting.value = '' }
 }
 
-async function checkPublicationAuth() {
-  if (authCheck.value === 'loading') return
-  authCheck.value = 'loading'
-  authCheck.value = await loadMarketAuthStatus() ? 'ready' : 'failed'
+function checkPublicationAuth() {
+  if (authCheck.value !== 'loading') void loadMarketAuthStatus()
 }
 
 function preparePublication(job: KnowledgePackJob) {

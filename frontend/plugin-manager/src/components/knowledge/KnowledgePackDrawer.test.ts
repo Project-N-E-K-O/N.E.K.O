@@ -28,6 +28,7 @@ function mockMarketSession(authenticated: boolean) {
   const fetch = vi.fn(async (path: string) => {
     const data = path === '/market/bridge-token' ? { bridge_token: 'test-bridge' }
       : path === '/market/oauth/status' ? { authenticated, market_state: authenticated ? 'ready' : null }
+      : path === '/market/oauth/account-summary' ? { authenticated, sources: {} }
       : path === '/market/oauth/start' ? { auth_url: 'https://example.test/authorize' } : {}
     return { ok: true, status: 200, json: async () => data }
   })
@@ -77,6 +78,37 @@ afterEach(async () => {
 })
 
 describe('pack documents, versions and publication', () => {
+  it.each([true, false])('recovers the publication form after an automatic status retry (signed in: %s)', async authenticated => {
+    const fetch = mockMarketSession(authenticated)
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ bridge_token: 'test-bridge' }) })
+    fetch.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+        result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+      buttons('Publish to market')[0]!.click()
+      await flush()
+      const dialog = document.querySelector<HTMLElement>('.el-dialog')!
+      expect(dialog.textContent).toContain(enUS.market.loginFailed)
+      expect(buttons(enUS.common.refresh).at(-1)?.disabled).toBe(false)
+      expect(dialog.querySelector('[data-testid="knowledge-publish-confirm"]')).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5000)
+      await flush()
+      expect(fetch.mock.calls.filter(([path]) => path === '/market/oauth/status')).toHaveLength(2)
+      expect(dialog.textContent).not.toContain(enUS.market.loginFailed)
+      if (authenticated) {
+        expect(dialog.querySelector('[data-testid="knowledge-publish-confirm"]')).not.toBeNull()
+        expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+      } else {
+        expect(buttons(enUS.knowledge.loginToMarket)).toHaveLength(1)
+      }
+      expect(api.publish).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([false, true])('offers market login in the publication form (session expired on submit: %s)', async expired => {
     const fetch = mockMarketSession(expired)
     vi.spyOn(window, 'open').mockReturnValue(null)
