@@ -1135,11 +1135,121 @@ PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS = (
 
 # Japanese conditional "as soon as" suffix ``次第`` (e.g. ``届き次第``,
 # ``完了次第``, ``確認次第``) paired with noun-compound prefixes (``式次第``,
-# ``議事次第``) and noun-case particles/suffixes (``を``/``の``/``が``/``書``/``表``)
-# so ordinary noun tasks such as ``式次第を確認して`` never false-match.
+# ``議事次第``), noun-case particles/suffixes (``を``/``の``/``が``/``表``), and
+# the ``次第書`` noun form (excluding verb stems such as ``書き直して``/``書いて``
+# whose ``書`` is followed by verb okurigana) so ordinary noun tasks such as
+# ``式次第を確認して`` and ``次第書を作って`` never false-match while
+# ``通知が届き次第書き直して`` is still rejected as conditional.
 PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER = "次第"
 PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES = ("式", "議事", "お", "ご")
-PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS = ("を", "の", "が", "書", "表")
+PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS = ("を", "の", "が", "表")
+PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX = "書"
+PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA = ("か", "き", "く", "け", "こ", "い")
+
+# Unambiguous subordinate / concomitant retention or exclusion phrases across
+# all 8 languages (e.g. "without deleting ...", "while not ...", "同时保留...",
+# "...を残しつつ", "...유지하면서", "сохраняя ...", "manteniendo ...",
+# "mantendo ..."). Matched anywhere unquoted inside an ``also_new`` clause so
+# destructive actions paired with a subordinate retention qualifier are never
+# dispatched unconditionally.
+PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES = {
+    'zh': (
+        "同时保留", "并保留", "且保留", "并且保留", "同时留着", "并留着",
+        "同时留下", "并留下", "同时留住", "并留住", "同时跳过", "并跳过",
+        "同时排除", "并排除", "保留着", "留着不删", "留下不删",
+        "不删掉", "不删除", "不清理", "不要动", "别动",
+    ),
+    'zh-TW': (
+        "同時保留", "並保留", "且保留", "並且保留", "同時留著", "並留著",
+        "同時留下", "並留下", "同時留住", "並留住", "同時跳過", "並跳過",
+        "同時排除", "並排除", "保留著", "留著不刪", "留下不刪",
+        "不刪掉", "不刪除", "不清理", "不要動", "別動",
+    ),
+    'en': (
+        "without deleting", "without removing", "without clearing", "without touching",
+        "without dropping", "without wiping", "without purging", "without affecting",
+        "without changing", "without modifying",
+        "while not", "whilst not",
+    ),
+    'ja': (
+        "を残しつつ", "を残しながら", "は残しつつ", "は残しながら",
+        "を残したまま", "は残したまま",
+        "を保持しつつ", "を保持しながら", "を保持したまま", "は保持しつつ", "は保持しながら",
+        "を維持しつつ", "を維持しながら", "を維持したまま", "は維持しつつ", "は維持しながら",
+        "を除きつつ", "を除きながら", "を省きつつ", "を省きながら",
+        "に触れずに", "は触れずに", "を消さずに", "は消さずに", "を削除せずに", "は削除せずに",
+    ),
+    'ko': (
+        "유지하면서", "남겨두면서", "남겨 두면서", "남기면서", "보존하면서",
+        "보관하면서", "제외하면서", "건너뛰면서", "건드리지 않고", "지우지 않고",
+        "삭제하지 않고", "빼고서", "남긴 채", "유지한 채", "보존한 채",
+    ),
+    'ru': (
+        "сохраняя", "оставляя", "удерживая", "бережа", "пропуская",
+        "не затрагивая", "не удаляя", "не трогая", "не стирая", "не очищая",
+    ),
+    'es': (
+        "manteniendo", "conservando", "preservando", "omitiendo",
+        "sin borrar", "sin eliminar", "sin tocar", "sin quitar", "sin limpiar",
+        "mientras mantienes", "mientras mantiene", "mientras conservas", "mientras conserva",
+        "mientras preservas", "mientras preserva", "mientras guardas", "mientras guarda",
+        "mientras dejas", "mientras deja",
+    ),
+    'pt': (
+        "mantendo", "conservando", "preservando", "poupando", "omitindo",
+        "sem apagar", "sem excluir", "sem deletar", "sem remover", "sem tocar", "sem limpar",
+        "enquanto mantém", "enquanto mantem", "enquanto conserva", "enquanto preserva",
+        "enquanto guarda", "enquanto deixa",
+    ),
+}
+
+# Subordinate clause introducers (e.g. "while" / "whilst") that reject
+# ``also_new`` when followed by a retention/exclusion participle from
+# ``PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES``.
+PERMISSION_ALSO_NEW_SUBORDINATE_INTRODUCERS = {
+    'zh': (),
+    'zh-TW': (),
+    'en': ("while", "whilst"),
+    'ja': (),
+    'ko': (),
+    'ru': (),
+    'es': ("mientras",),
+    'pt': ("enquanto",),
+}
+
+# Optional short filler adverbs allowed between a subordinate introducer or
+# clause delimiter and a retention/exclusion participle (e.g. "while still keeping",
+# ", also preserving").
+PERMISSION_ALSO_NEW_SUBORDINATE_FILLERS = {
+    'zh': ("同时", "仍然", "还是", "也", "并"),
+    'zh-TW': ("同時", "仍然", "還是", "也", "並"),
+    'en': ("still", "also", "only", "just"),
+    'ja': (),
+    'ko': (),
+    'ru': ("при этом", "всё ещё", "все еще", "также"),
+    'es': ("aún", "aun", "todavía", "todavia", "también", "tambien"),
+    'pt': ("ainda", "também", "tambem"),
+}
+
+# Retention / exclusion participles or clause-medial verbs that reject
+# ``also_new`` when immediately preceded by a subordinate introducer
+# ("while preserving") or a clause-internal punctuation boundary (", keeping",
+# "— sparing", "(preserving ...)", "，保留..."). Requiring the introducer or
+# medial boundary avoids false positives on standalone tasks like "check logs
+# and save a summary" or "check status while I grab coffee".
+PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES = {
+    'zh': ("保留", "留着", "留下", "留住", "跳过", "排除", "别删", "不删", "别清", "别动"),
+    'zh-TW': ("保留", "留著", "留下", "留住", "跳過", "排除", "別刪", "不刪", "別清", "別動"),
+    'en': (
+        "preserving", "keeping", "retaining", "sparing", "leaving",
+        "excluding", "omitting", "skipping", "holding", "saving",
+    ),
+    'ja': ("残して", "保持して", "維持して", "除いて", "省いて"),
+    'ko': ("유지하고", "남겨두고", "남겨 두고", "남기고", "보존하고", "제외하고"),
+    'ru': ("сохраняя", "оставляя", "удерживая", "пропуская", "исключая"),
+    'es': ("manteniendo", "conservando", "preservando", "guardando", "dejando", "omitiendo", "saltando", "excluyendo"),
+    'pt': ("mantendo", "conservando", "preservando", "guardando", "deixando", "poupando", "omitiendo", "pulando", "excluindo"),
+}
 
 # In-clause conditional words that reject ``also_new`` unless immediately
 # preceded by an inquiry/inspection verb introducing an indirect question

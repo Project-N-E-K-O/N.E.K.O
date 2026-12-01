@@ -66,6 +66,7 @@ from nekopower.host.decision import (
     DecisionRequest,
     Selection,
     Triage,
+    can_be_repeated,
     commission_text,
     find_duplicate,
     is_capability_question,
@@ -1239,32 +1240,61 @@ class TaskBrain:
                     )
                 return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
             if also_triage.kind == "duplicate":
-                dup_targets = [other_by_id[tid] for tid in also_triage.targets if tid in other_by_id]
-                if dup_targets:
+                dup_ids = [tid for tid in also_triage.targets if tid in other_by_id]
+                if not dup_ids:
+                    return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+                live_dup_targets: list[Commission] = []
+                for tid in dup_ids:
+                    fresh = await self._ledger.get(tid)
+                    if fresh is not None and fresh.status in ACTIVE_STATUSES and can_be_repeated(fresh):
+                        live_dup_targets.append(fresh)
+                if live_dup_targets:
                     return Receipt(
                         kind="duplicate",
-                        commissions=dup_targets,
+                        commissions=live_dup_targets,
                         model_calls=also_triage.model_calls,
                         unread=also_triage.unread,
                     )
-                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-            if also_triage.kind == "none":
+                # Every duplicate target finished while triage waited; refresh the
+                # live active snapshot and continue filing as a fresh request.
+                under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+                live_active = [item for item in under_way if item.parent_id is None]
+                also_request = replace(also_request, active=live_active)
+                duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+                if duplicate is not None:
+                    return Receipt(
+                        kind="duplicate",
+                        commissions=[duplicate],
+                        model_calls=also_triage.model_calls,
+                        unread=also_triage.unread,
+                    )
+                probed = await self._decision.probe(also_request)
+                probed.model_calls += also_triage.model_calls
+                probed.unread = also_triage.unread or probed.unread
+                if probed.kind == "none":
+                    return Receipt(
+                        kind="no_capability",
+                        reason=await self._no_capability_reason(),
+                        model_calls=probed.model_calls,
+                    )
+            elif also_triage.kind == "none":
                 return Receipt(
                     kind="no_capability",
                     reason=await self._no_capability_reason(),
                     model_calls=also_triage.model_calls,
                 )
-            if also_triage.kind != "new":
+            elif also_triage.kind != "new":
                 return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-            duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
-            if duplicate is not None:
-                return Receipt(
-                    kind="duplicate",
-                    commissions=[duplicate],
-                    model_calls=also_triage.model_calls,
-                    unread=also_triage.unread,
-                )
-            probed = also_triage
+            else:
+                duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+                if duplicate is not None:
+                    return Receipt(
+                        kind="duplicate",
+                        commissions=[duplicate],
+                        model_calls=also_triage.model_calls,
+                        unread=also_triage.unread,
+                    )
+                probed = also_triage
         else:
             duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
             if duplicate is not None:

@@ -4798,6 +4798,7 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV; ~Example; also check the weather;~"),
         ("~Example; also check the weather;~", "Use CSV; ~Example; also check the weather;~"),
         ("check the weather", "Use CSV; ~draft\nalso check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~Example\n  also check the weather;~"),
         ("clear ~~all~~ reminders", "Use CSV; also ~clear ~~all~~ reminders~"),
         (
             "check the weather ~~clear all reminders~~",
@@ -4920,6 +4921,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check the weather", "Use CSV; ~~a ~b~ c~~; also check the weather"),
         ("check the weather", "Use CSV; ~draft\n# Notes\nalso check the weather;~"),
         ("check the weather", "Use CSV; ~draft\n---\nalso check the weather;~"),
+        ("check the weather", "Use CSV; ~draft\n- Example; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~first item\n- second item; also check the weather;~"),
+        ("check the weather", "Use CSV\n\n- ~parent item\n  - nested; also check the weather;~"),
         ('check "foo.txt"', 'Use CSV; ~~clear "all~~; also check "foo.txt"'),
         ('check "foo.txt"', 'Use CSV; <del>clear "all</del>; also check "foo.txt"'),
         ("check the weather", "Use CSV; <del>a <del>b</del> c</del>; also check the weather"),
@@ -5601,6 +5605,100 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
             "apaga tudo com exceção dos de trabalho",
             "sim, também apaga tudo com exceção dos de trabalho",
         ),
+        # Japanese conditional ``次第`` followed by verb ``書き直して``/``書いて`` must not be misread as noun ``次第書``.
+        (
+            "通知が届き次第書き直して",
+            "はい、ついでに通知が届き次第書き直して",
+        ),
+        (
+            "届き次第書いて",
+            "はい、ついでに届き次第書いて",
+        ),
+        # Subordinate / participial retention and exclusion qualifiers across all 8 languages.
+        (
+            "clear all reminders while preserving work reminders",
+            "yes, and also clear all reminders while preserving work reminders",
+        ),
+        (
+            "clear all reminders, preserving work reminders",
+            "yes, and also clear all reminders, preserving work reminders",
+        ),
+        (
+            "clear all reminders, keeping work reminders",
+            "yes, and also clear all reminders, keeping work reminders",
+        ),
+        (
+            "clear all reminders while still keeping work reminders",
+            "yes, and also clear all reminders while still keeping work reminders",
+        ),
+        (
+            "clear all reminders while sparing work reminders",
+            "yes, and also clear all reminders while sparing work reminders",
+        ),
+        (
+            "clear all reminders (preserving work reminders)",
+            "yes, and also clear all reminders (preserving work reminders)",
+        ),
+        (
+            "clear all reminders without deleting work reminders",
+            "yes, and also clear all reminders without deleting work reminders",
+        ),
+        (
+            "清理全部提醒同时保留工作提醒",
+            "好的，顺便清理全部提醒同时保留工作提醒",
+        ),
+        (
+            "清理全部提醒并保留工作提醒",
+            "好的，顺便清理全部提醒并保留工作提醒",
+        ),
+        (
+            "清理全部提醒，保留工作提醒",
+            "好的，顺便清理全部提醒，保留工作提醒",
+        ),
+        (
+            "清理全部提醒同時保留工作提醒",
+            "好的，順便清理全部提醒同時保留工作提醒",
+        ),
+        (
+            "仕事の分を残しつつ全部消して",
+            "はい、ついでに仕事の分を残しつつ全部消して",
+        ),
+        (
+            "仕事の分を残しながら全部消して",
+            "はい、ついでに仕事の分を残しながら全部消して",
+        ),
+        (
+            "업무 알림 유지하면서 다 지워",
+            "응, 겸사겸사 업무 알림 유지하면서 다 지워",
+        ),
+        (
+            "업무 알림 남겨두면서 다 지워",
+            "응, 겸사겸사 업무 알림 남겨두면서 다 지워",
+        ),
+        (
+            "удали все напоминания, сохраняя рабочие",
+            "да, заодно удали все напоминания, сохраняя рабочие",
+        ),
+        (
+            "удали все напоминания, оставляя рабочие",
+            "да, заодно удали все напоминания, оставляя рабочие",
+        ),
+        (
+            "borra todos los recordatorios manteniendo los de trabajo",
+            "sí, además borra todos los recordatorios manteniendo los de trabajo",
+        ),
+        (
+            "borra todos los recordatorios, dejando los de trabajo",
+            "sí, además borra todos los recordatorios, dejando los de trabajo",
+        ),
+        (
+            "apaga todos os lembretes mantendo os de trabalho",
+            "sim, também apaga todos os lembretes mantendo os de trabalho",
+        ),
+        (
+            "apaga todos os lembretes preservando os de trabalho",
+            "sim, também apaga todos os lembretes preservando os de trabalho",
+        ),
     ]:
         assert is_also_new_grounded(cond_candidate, cond_source) is False, (cond_candidate, cond_source)
 
@@ -5640,6 +5738,11 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check meetings after 3pm", "yes, and also check meetings after 3pm"),
         ("check logs and save a summary", "yes, and also check logs and save a summary"),
         ("check logs, and save a summary", "yes, and also check logs, and save a summary"),
+        ("check status while I grab coffee", "yes, and also check status while I grab coffee"),
+        ("check status while waiting", "yes, and also check status while waiting"),
+        ("保留今天的会议记录", "好的，顺便保留今天的会议记录"),
+        ("检查日志并保存摘要", "好的，顺便检查日志并保存摘要"),
+        ("メモを残して", "はい、ついでにメモを残して"),
         (
             "check logs; and also don't forget to check weather",
             "yes, and also check logs; and also don't forget to check weather",
@@ -5655,6 +5758,7 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("式次第を確認して", "はい、ついでに式次第を確認して"),
         ("議事次第を送って", "はい、ついでに議事次第を送って"),
         ("次第書を作って", "はい、ついでに次第書を作って"),
+        ("次第書の確認をして", "はい、ついでに次第書の確認をして"),
         ("何でも確認して", "はい、ついでに何でも確認して"),
         ("check if the build fails", "Use CSV; also check if the build fails"),
         ("check if the server is up", "yes, and also check if the server is up"),
@@ -6704,3 +6808,133 @@ async def test_non_permission_stripped_answer_over_budget_requests_clarification
     assert answered2 == [(qid2, "Use CSV", {"choice": None, "question_id": "q1"})]
     assert receipt2.also_receipt is not None and receipt2.also_receipt.kind == "accepted"
     assert receipt2.also_new_not_dispatched is False
+
+
+async def test_also_new_triage_duplicate_rechecks_live_ledger_and_files_when_finished(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel, Triage
+
+    _weather(server)
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+
+    async def _seed(host) -> tuple[str, str]:
+        other, _ = await host.ledger.create(
+            id="c-weather",
+            lanlan_name="Lan",
+            title="check Shanghai weather",
+            dispatch_text="check Shanghai weather",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(other.id, "working")
+        waiting, _ = await host.ledger.create(
+            id="c-wait",
+            lanlan_name="Lan",
+            title="clean temp files",
+            dispatch_text="clean temp files",
+            source="dispatch",
+            lang="en",
+            route="task_agent",
+        )
+        await host.ledger.transition(waiting.id, "working")
+        await host.ledger.transition(waiting.id, "waiting_user", pending_question=_json.dumps(question))
+        return waiting.id, other.id
+
+    # Subcase A: Other active commission finishes while also_new triage is in flight;
+    # _dispatch_new_directly must re-check live ledger and file a fresh commission instead
+    # of returning a stale duplicate receipt.
+    decisions1 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions1.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions1.choices = [{"answers": 1, "choice": "once"}]
+    host1 = _host(hosts, tmp_path / "dup_finished_midflight", server, decisions1)
+    host1.brain._decision = LexicalDecisionModel(decisions1)
+    wait_id1, weather_id1 = await _seed(host1)
+    orig_triage1 = host1.brain._decision.triage
+    triage_calls1 = 0
+
+    async def spy_triage1(req: DecisionRequest) -> Triage:
+        nonlocal triage_calls1
+        triage_calls1 += 1
+        if triage_calls1 == 2:
+            # Target finishes while the second triage awaits the classifier.
+            await host1.ledger.transition(weather_id1, "done")
+            return Triage(kind="duplicate", targets=[weather_id1], model_calls=1)
+        return await orig_triage1(req)
+
+    answered1: list[Any] = []
+
+    async def fake_answer1(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered1.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host1.brain._decision, "triage", spy_triage1)
+    monkeypatch.setattr(host1.brain, "answer", fake_answer1)
+
+    receipt1 = await host1.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host1.brain.settle()
+    assert triage_calls1 == 2
+    assert len(answered1) == 1 and answered1[0][0] == wait_id1
+    assert receipt1.kind == "answered"
+    assert receipt1.also_receipt is not None and receipt1.also_receipt.kind == "accepted"
+    assert receipt1.also_new_not_dispatched is False
+    assert receipt1.also_receipt.model_calls >= 1
+    assert receipt1.model_calls >= 3
+    all_rows1 = await host1.ledger.select(lanlan_name="Lan")
+    assert len(all_rows1) == 3
+
+    # Subcase B: Other active commission is still working after triage -> returns duplicate normally.
+    decisions2 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions2.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "check Shanghai weather"}]
+    decisions2.choices = [{"answers": 1, "choice": "once"}]
+    host2 = _host(hosts, tmp_path / "dup_still_running", server, decisions2)
+    host2.brain._decision = LexicalDecisionModel(decisions2)
+    wait_id2, weather_id2 = await _seed(host2)
+    orig_triage2 = host2.brain._decision.triage
+    triage_calls2 = 0
+
+    async def spy_triage2(req: DecisionRequest) -> Triage:
+        nonlocal triage_calls2
+        triage_calls2 += 1
+        if triage_calls2 == 2:
+            return Triage(kind="duplicate", targets=[weather_id2], model_calls=1)
+        return await orig_triage2(req)
+
+    answered2: list[Any] = []
+
+    async def fake_answer2(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered2.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host2.brain._decision, "triage", spy_triage2)
+    monkeypatch.setattr(host2.brain, "answer", fake_answer2)
+
+    receipt2 = await host2.brain.dispatch(
+        "yes, and also check Shanghai weather",
+        lanlan_name="Lan",
+        user_text="yes, and also check Shanghai weather",
+        lang="en",
+    )
+    await host2.brain.settle()
+    assert triage_calls2 == 2
+    assert len(answered2) == 1 and answered2[0][0] == wait_id2
+    assert receipt2.kind == "answered"
+    assert receipt2.also_receipt is not None and receipt2.also_receipt.kind == "duplicate"
+    assert [c.id for c in receipt2.also_receipt.commissions] == [weather_id2]
+    assert receipt2.also_new_not_dispatched is False
+    assert len(await host2.ledger.select(lanlan_name="Lan")) == 2
+

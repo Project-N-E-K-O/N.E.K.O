@@ -1472,6 +1472,7 @@ class _RawLineInfo(NamedTuple):
     fence_mark_end: int = 0  # absolute char offset of opening mark start or closing mark end
     container_indent_cols: int = 0  # active enclosing list container content column (0 at root)
     is_block_boundary: bool = False  # True for leaf ATX headings and thematic breaks
+    starts_new_block: bool = False  # True when the line starts a list item (breaks prior block only)
 
 
 def _leading_indent_cols(line: str) -> tuple[int, int]:
@@ -1687,6 +1688,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
         fence_action = ""
         fence_mark_end = line_end
         is_block_boundary = False
+        starts_new_block = False
 
         if in_fence is not None:
             fence_ch, fence_len, min_indent = in_fence
@@ -1772,6 +1774,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                     list_start = _parse_list_item_content_start(inner_line)
                     if list_start is None:
                         break
+                    starts_new_block = True
                     sub_col, sub_pos = list_start
                     base_col = list_indents[-1] if list_indents else 0
                     list_indents.append(base_col + sub_col)
@@ -1840,6 +1843,7 @@ def _scan_raw_markdown_lines(raw: str) -> list[_RawLineInfo]:
                 fence_mark_end=fence_mark_end,
                 container_indent_cols=line_container_indent,
                 is_block_boundary=is_block_boundary,
+                starts_new_block=starts_new_block,
             )
         )
         prev_kind = kind
@@ -1972,6 +1976,7 @@ def _scan_enclosure_and_strike(
                     and line_idx + 1 < len(lines)
                     and lines[line_idx + 1].kind == "normal"
                     and not lines[line_idx + 1].is_block_boundary
+                    and not lines[line_idx + 1].starts_new_block
                 ):
                     normal_mask[info.end] = True
         elif info.kind == "blank":
@@ -3352,8 +3357,12 @@ def _has_conditional_suffix(clause: str) -> bool:
         if not cleaned.endswith(suffix):
             continue
         if suffix == PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER:
-            stem = cleaned[: -len(suffix)]
-            if not stem or not _is_cjk_text(stem[-1]) or stem.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES):
+            stem_end = len(cleaned) - len(suffix)
+            if (
+                stem_end <= 0
+                or not _is_cjk_text(cleaned[stem_end - 1])
+                or cleaned.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES, 0, stem_end)
+            ):
                 continue
         return True
     return False
@@ -3669,6 +3678,8 @@ def _validate_also_new_span(
     if _has_stop_or_cancel_clause(clause_body):
         return None
     if _has_coordinated_negation_or_limit_clause(clause_body):
+        return None
+    if _has_subordinate_retention_in_clause(clause_body):
         return None
     if not _has_unquoted_substantive_text(clause_body):
         return None
@@ -4098,15 +4109,121 @@ def _has_coordinated_negation_or_limit_clause(clause: str) -> bool:
     return any(_is_blocked_sub(sep, sub) for sep, sub in parts[1:])
 
 
+_SUBORDINATE_PUNCT_BOUNDARIES = frozenset({",", "，", "、", ";", "；", "—", "–", "(", "（"})
+
+
+def _has_subordinate_retention_clause(
+    unquoted: str,
+    folded: str,
+    starts: list[int],
+    ends: list[int],
+) -> bool:
+    """Return whether ``unquoted`` carries a subordinate or participial retention/exclusion qualifier."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES,
+        PERMISSION_ALSO_NEW_SUBORDINATE_FILLERS,
+        PERMISSION_ALSO_NEW_SUBORDINATE_INTRODUCERS,
+        PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES,
+    )
+
+    direct_phrases = sorted(
+        {
+            phrase.casefold()
+            for values in PERMISSION_ALSO_NEW_SUBORDINATE_RETENTION_PHRASES.values()
+            for phrase in values
+        },
+        key=lambda item: (-len(item), item),
+    )
+    for phrase in direct_phrases:
+        if _find_word_bounded_spans(unquoted, phrase, folded_text=folded, starts=starts, ends=ends):
+            return True
+
+    participles = sorted(
+        {
+            word.casefold()
+            for values in PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES.values()
+            for word in values
+        },
+        key=lambda item: (-len(item), item),
+    )
+    introducers = tuple(
+        sorted(
+            {
+                word.casefold()
+                for values in PERMISSION_ALSO_NEW_SUBORDINATE_INTRODUCERS.values()
+                for word in values
+            },
+            key=lambda item: (-len(item), item),
+        )
+    )
+    fillers = tuple(
+        sorted(
+            {
+                word.casefold()
+                for values in PERMISSION_ALSO_NEW_SUBORDINATE_FILLERS.values()
+                for word in values
+            },
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+    def _strip_trailing_word(prefix: str, words: tuple[str, ...]) -> str | None:
+        if not prefix or not words:
+            return None
+        lowered, p_starts, p_ends = _casefold_with_map(prefix)
+        for word in words:
+            if not lowered.endswith(word):
+                continue
+            raw_span = _folded_span_to_raw(len(lowered) - len(word), len(lowered), p_starts, p_ends)
+            if raw_span is None:
+                continue
+            cut = raw_span[0]
+            if cut == 0 or _is_cjk_text(word) or not _is_word_char(prefix[cut - 1]):
+                return prefix[:cut].rstrip(" \t")
+        return None
+
+    for participle in participles:
+        for raw_s, _raw_e in _find_word_bounded_spans(
+            unquoted, participle, folded_text=folded, starts=starts, ends=ends
+        ):
+            before = unquoted[:raw_s].rstrip(" \t")
+            if not before:
+                continue
+            for _ in range(2):
+                stripped = _strip_trailing_word(before, fillers)
+                if stripped is None:
+                    break
+                before = stripped
+            if not before:
+                continue
+            if before[-1] in _SUBORDINATE_PUNCT_BOUNDARIES and before[:-1].strip(_PERMISSION_EDGE_PUNCT):
+                return True
+            if _strip_trailing_word(before, introducers) is not None:
+                return True
+    return False
+
+
+def _has_subordinate_retention_in_clause(clause: str) -> bool:
+    """Return whether ``clause`` carries an unquoted subordinate or participial retention/exclusion qualifier."""
+    effective_clause = _strip_leading_reminder_allow_prefix(clause)
+    unquoted = _strip_quoted_text(effective_clause)
+    if not unquoted.strip():
+        return False
+    folded, starts, ends = _casefold_with_map(unquoted)
+    return _has_subordinate_retention_clause(unquoted, folded, starts, ends)
+
+
 def _has_conditional_or_modal_clause(clause: str) -> bool:
     """Return whether ``clause`` contains an unquoted conditional, exception, or uncertain-modal marker."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_ALSO_NEW_CONDITIONAL_OR_MODAL_MARKERS,
         PERMISSION_ALSO_NEW_GATED_CONDITIONAL_WORDS,
         PERMISSION_ALSO_NEW_INQUIRY_VERBS,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX,
         PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER,
         PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS,
         PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES,
+        PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA,
         PERMISSION_ALSO_NEW_KO_ATTACHED_MARKERS,
     )
 
@@ -4128,22 +4245,30 @@ def _has_conditional_or_modal_clause(clause: str) -> bool:
         if _find_word_bounded_spans(unquoted, marker, folded_text=folded, starts=starts, ends=ends):
             return True
 
+    if _has_subordinate_retention_clause(unquoted, folded, starts, ends):
+        return True
+
     # Japanese conditional "as soon as" suffix (e.g. todoki-shidai, kanryou-shidai)
-    # excluding ordinary noun uses (shiki-shidai, giji-shidai, noun-case followers).
+    # excluding ordinary noun uses (shiki-shidai, giji-shidai, shidai-sho, noun-case followers).
     shidai = PERMISSION_ALSO_NEW_JA_SHIDAI_MARKER
     shidai_len = len(shidai)
+    doc_suffix = PERMISSION_ALSO_NEW_JA_SHIDAI_DOC_SUFFIX
+    doc_suffix_len = len(doc_suffix)
     pos = 0
     while True:
         idx = unquoted.find(shidai, pos)
         if idx < 0:
             break
-        prefix = unquoted[:idx]
-        follower = unquoted[idx + shidai_len :]
+        after = idx + shidai_len
+        is_noun_follower = unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS, after) or (
+            unquoted.startswith(doc_suffix, after)
+            and not unquoted.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_VERB_OKURIGANA, after + doc_suffix_len)
+        )
         if (
             idx > 0
             and _is_cjk_text(unquoted[idx - 1])
-            and not prefix.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES)
-            and not follower.startswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_FOLLOWERS)
+            and not unquoted.endswith(PERMISSION_ALSO_NEW_JA_SHIDAI_NOUN_PREFIXES, 0, idx)
+            and not is_noun_follower
         ):
             return True
         pos = idx + 1
