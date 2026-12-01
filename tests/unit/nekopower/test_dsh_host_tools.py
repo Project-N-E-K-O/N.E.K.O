@@ -69,14 +69,13 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
     names = _open(tools, tmp_path)
     listed = (await tools.handle("s1", _request("tools/list")))["result"]["tools"]
 
+    # One tool starts a task agent, and none waits for one: what looks after those at work is
+    # reached through more_tools, as in the built-in runtime.
     assert names == [
-        "interrupt_agent",
-        "list_agents",
+        "more_tools",
         "note_lesson",
         "report",
-        "send_message",
         "subagent",
-        "wait_agent",
         "web_fetch",
         "web_search",
     ]
@@ -85,12 +84,22 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
         NOTE_LESSON_FORGET_PARAMETER,
         NOTE_LESSON_SUPERSEDES_PARAMETER,
     )
-    from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+    from config.prompts.prompts_nekopower_tools import (
+        REPORT_ARTIFACTS_PARAMETER,
+        REPORT_DUTY_PARAMETER,
+    )
 
     schemas = tool_schemas()
-    # As in the built-in runtime: a session of its own says what it takes with its report.
+    # As in the built-in runtime: a session of its own attaches inline artifacts and says what it takes with its report.
     plain = schemas["report"]["parameters"]
-    with_duty = {**plain, "properties": {**plain["properties"], "duty": REPORT_DUTY_PARAMETER}}
+    with_duty = {
+        **plain,
+        "properties": {
+            **plain["properties"],
+            "artifacts": REPORT_ARTIFACTS_PARAMETER,
+            "duty": REPORT_DUTY_PARAMETER,
+        },
+    }
     plain_note = schemas["note_lesson"]["parameters"]
     with_note_corrections = {
         **plain_note,
@@ -102,8 +111,15 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
         "required": [f for f in plain_note.get("required", ()) if f != "content"],
     }
     overrides = {"report": with_duty, "note_lesson": with_note_corrections}
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
     for tool in listed:
-        assert tool["description"] == schemas[tool["name"]]["description"]
+        if tool["name"] == "more_tools":
+            # Its head, and a line for the one group this host carries out. Not the goal
+            # tools: dsh has goal tools of its own.
+            assert tool["description"] == f"{schemas['more_tools']['description']}\n- agents: {ON_DEMAND_GROUPS['agents']['line']}"
+        else:
+            assert tool["description"] == schemas[tool["name"]]["description"]
         assert tool["inputSchema"] == overrides.get(tool["name"], schemas[tool["name"]]["parameters"])
     assert "duty" not in plain["properties"]
     # A task agent another one started is offered report as the catalog has it.
@@ -119,8 +135,9 @@ async def test_only_what_the_host_can_carry_out_is_offered(tmp_path: Path) -> No
     # ``web_fetch`` asks nothing of the host: it is there whatever the host can do.
     assert _open(HostTools(HostCallbacks(report=report)), tmp_path) == ["report", "web_fetch"]
     assert _open(HostTools(NoHost()), tmp_path) == ["web_fetch"]
+    # One that starts no task agents has nothing that looks after them either.
     child = _open(HostTools(_callbacks([])), tmp_path, top_level=False, disabled=("subagent",))
-    assert "subagent" not in child and "wait_agent" in child
+    assert "subagent" not in child and "more_tools" not in child
 
 
 @pytest.mark.parametrize(
@@ -206,29 +223,32 @@ async def test_what_is_wrong_with_a_call_is_told_to_the_model(tmp_path: Path) ->
     assert reports == []
 
 
-async def test_a_wait_hands_over_what_arrived_and_stays_inside_dshs_minute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from config import nekopower_settings
-
-    monkeypatch.setattr(nekopower_settings, "DSH_HOST_TOOL_SECONDS", 50.0)
+async def test_no_tool_waits_for_a_task_agent_and_what_looks_after_them_is_reached_through_more_tools(tmp_path: Path) -> None:
     asked: list[float] = []
-    waiting: list[list[str]] = [["the child is done", "and one more"], []]
+    calls: list[tuple[str, str, dict[str, Any]]] = []
 
     async def take_input(seconds: float) -> list[str]:
         asked.append(seconds)
-        return waiting.pop(0)
+        return ["a result that arrived during the turn"]
 
-    tools = HostTools(_callbacks([]))
+    tools = HostTools(_callbacks(calls))
     _open(tools, tmp_path, take_input=take_input)
 
-    arrived = await tools.call("s1", "wait_agent", {"timeout_ms": 3_600_000})
-    nothing = await tools.call("s1", "wait_agent", {})
-    invalid = await tools.call("s1", "wait_agent", {"timeout_ms": 5})
+    waited = await tools.call("s1", "wait_agent", {"timeout_ms": 30_000})
+    listed = await tools.call("s1", "more_tools", {"tool": "list_agents", "arguments": {}})
+    told = await tools.call("s1", "more_tools", {"tool": "send_message", "arguments": {"agent": "agent-1", "message": "tests too"}})
+    read = await tools.call("s1", "more_tools", {"group": "agents"})
 
-    assert arrived["content"][0]["text"] == '{"timedOut":false}\n\nthe child is done\n\nand one more'
-    assert nothing["content"][0]["text"] == '{"timedOut":true}'
-    # An hour was asked for; the wait is cut to what fits a call on dsh. The default fits as it is.
-    assert asked == [45.0, 30.0]
-    assert invalid["isError"]
+    # dsh takes no text in the middle of a turn: a result is the session's next work once the
+    # turn is over, and nothing built here takes what arrived meanwhile.
+    assert waited["isError"] and asked == []
+    assert not listed["isError"] and not told["isError"]
+    assert [(name, payload) for name, _session, payload in calls] == [
+        ("subagent_list", {}),
+        ("subagent_send", {"agent": "agent-1", "message": "tests too"}),
+    ]
+    text = read["content"][0]["text"]
+    assert text.startswith("Group agents. ") and "\ninterrupt_agent: " in text and "wait_agent" not in text
 
 
 async def test_closing_a_session_takes_its_tools_away(tmp_path: Path) -> None:
@@ -293,7 +313,7 @@ async def test_the_listener_is_local_and_asks_for_a_token(endpoint) -> None:
         note = await client.post(listener.tools_url, headers={"Authorization": f"Bearer {token}"}, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
         garbage = await client.post(listener.tools_url, headers={"Authorization": f"Bearer {token}"}, content=b"{not json")
 
-    assert good.status_code == 200 and len(good.json()["result"]["tools"]) == 9
+    assert good.status_code == 200 and len(good.json()["result"]["tools"]) == 6
     assert (none.status_code, wrong.status_code, crossed.status_code, model.status_code, model_none.status_code) == (401, 401, 401, 401, 401)
     # Let in, and then told that no session holds that model name.
     assert model_good.status_code == 404
@@ -704,26 +724,6 @@ async def test_whoever_handed_dsh_something_is_told_whether_the_answer_reached_i
     # be at it) is told the same on the spot, and is not left without word.
     steps.append(lambda delivered: told.append(("a late one", delivered)))
     assert told[-1] == ("a late one", reached)
-
-
-async def test_a_wait_that_cannot_be_answered_takes_nothing(tmp_path: Path) -> None:
-    asked: list[float] = []
-
-    async def take_input(seconds: float) -> list[str]:
-        asked.append(seconds)
-        return ["a note that would go nowhere"]
-
-    tools = HostTools(_callbacks([]))
-    _open(tools, tmp_path, take_input=take_input)
-    wait = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "wait_agent", "arguments": {}}}
-
-    # Sent with no id: nothing goes back, so nothing is handed over. Alone, or beside one that is answered.
-    assert await tools.handle("s1", wait) is None
-    answers = await tools.handle("s1", [wait, _request("ping", request_id=7)])
-    assert asked == [] and [answer["id"] for answer in answers] == [7]
-    # With an id it is carried out as ever.
-    answered = await tools.handle("s1", {**wait, "id": 8})
-    assert asked == [30.0] and "a note that would go nowhere" in answered["result"]["content"][0]["text"]
 
 
 async def test_managed_fetch_is_checked_before_returning_mcp_content(tmp_path, monkeypatch):

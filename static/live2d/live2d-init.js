@@ -126,6 +126,9 @@ function scheduleLive2DConfigRetry(reason) {
             // 哨兵可能等待很久：解析后重新校验是否仍应自愈（其间可能已切到 vrm/pngtuber/模型管理等）。
             if (_nekoLive2DModelLoadedOnce || _nekoLive2DInitInFlight || hasMountedLive2D()
                 || !_nekoShouldSelfHealLive2D()) return;
+            const resumeName = window.lanlan_config?.lanlan_name;
+            const committedOwner = () => window.appCharacter?.committedPageModelAttempt?.();
+            const resumeOwner = committedOwner();
             _nekoLive2DConfigRetryCount += 1;
             try {
                 if (typeof window.reloadPageConfig === 'function') {
@@ -134,11 +137,30 @@ function scheduleLive2DConfigRetry(reason) {
             } catch (error) {
                 console.warn('[Live2D Init] 自愈重取配置失败:', error);
             }
-            // A refreshed snapshot may have handed a new character to the switch loader.
-            // Do not start a competing bootstrap while it is pending or after it mounted.
-            if (_nekoLive2DModelLoadedOnce || _nekoLive2DInitInFlight
-                || window.appState?.isSwitchingCatgirl || !_nekoShouldSelfHealLive2D()) return;
-            if (!hasMountedLive2D()) initLive2DModel();
+            const needsModel = () => !_nekoLive2DModelLoadedOnce && !_nekoLive2DInitInFlight
+                && !hasMountedLive2D() && _nekoShouldSelfHealLive2D();
+            if (!needsModel()) return;
+            if (window.appState?.isSwitchingCatgirl) {
+                // A refresh can finish by handing its snapshot to a pending switch.
+                // If every pending switch rolls back, don't strand this cold boot.
+                do {
+                    if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+                } while (window.appState?.isSwitchingCatgirl);
+                const sameOwner = () => window.lanlan_config?.lanlan_name === resumeName
+                    && committedOwner() === resumeOwner;
+                if (!sameOwner() || !needsModel()) return;
+                if (!configuredInitialLive2DPath()
+                    && _nekoLive2DConfigRetryCount >= NEKO_LIVE2D_CONFIG_RETRY_MAX
+                    && typeof window.reloadPageConfig === 'function') {
+                    // The queued snapshot or an older stamp was not applied. Read
+                    // once after rollback through the normal revision checks.
+                    try { await window.reloadPageConfig({ bounded: true }); }
+                    catch (error) { console.warn('[Live2D Init] 结算后重取配置失败:', error); }
+                    if (!sameOwner() || window.appState?.isSwitchingCatgirl
+                        || !needsModel() || !configuredInitialLive2DPath()) return;
+                }
+            }
+            initLive2DModel();
         } finally {
             // 计时器跑完即解除去重位；若初始化仍失败，会从空路径分支再排下一轮（受预算上限约束）。
             _nekoLive2DRetryPending = false;

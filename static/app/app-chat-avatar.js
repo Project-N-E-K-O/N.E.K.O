@@ -28,6 +28,10 @@
     // 多窗口模式：由 IPC 从 Pet 窗口注入的头像（/chat 页面无本地模型）
     let externalAvatarDataUrl = '';
     let externalAvatarModelType = '';
+    let externalAvatarPreview = null;
+    let committedBroadcastAvatarScope = null;
+    let restoredOwnerBroadcastScope = null;
+    let followerCommittedModel = null;
     // 新手教程期间的临时头像覆盖：只驻留内存，不写入用户角色头像缓存。
     let tutorialAvatarOverrideDataUrl = '';
     let tutorialAvatarOverrideModelType = '';
@@ -70,6 +74,8 @@
     }
 
     function saveToStorage(preview) {
+        // A capture can finish after a mirrored IPC portrait arrives.
+        if (isCardDropIdentityFollowerWindow()) return;
         var key = getCurrentCharacterKey();
         if (!key) return;
         try {
@@ -89,12 +95,12 @@
             var raw = localStorage.getItem(key);
             if (!raw) return null;
             var parsed = JSON.parse(raw);
-            if (
-                parsed
-                && parsed.dataUrl
-                && parsed.cacheKey
-                && parsed.cacheKey === getCurrentModelCacheKey()
-            ) return parsed;
+            const storedKey = parsed?.cacheKey;
+            const cacheKey = parsed?.modelType === 'vrm' && typeof storedKey === 'string' && storedKey.startsWith('vrm:')
+                ? vrmCacheKey(storedKey.slice(4)) : storedKey;
+            if (parsed?.dataUrl && cacheKey && cacheKey === getCurrentModelCacheKey()) {
+                return { ...parsed, cacheKey };
+            }
         } catch (_) { /* 损坏数据 — 忽略 */ }
         return null;
     }
@@ -362,10 +368,14 @@
         if (typeof window.avatarPortrait?.normalizeModelType === 'function') {
             return window.avatarPortrait.normalizeModelType();
         }
-        const modelType = String(window.lanlan_config?.model_type || '').toLowerCase();
+        return modelTypeFromConfig(window.lanlan_config);
+    }
+
+    function modelTypeFromConfig(config) {
+        const modelType = String(config?.model_type || '').toLowerCase();
         if (modelType === 'pngtuber') return 'pngtuber';
         if (modelType === 'live3d') {
-            const subType = String(window.lanlan_config?.live3d_sub_type || '').toLowerCase();
+            const subType = String(config.live3d_sub_type || '').toLowerCase();
             if (subType === 'mmd') return 'mmd';
             if (subType === 'vrm') return 'vrm';
         }
@@ -376,20 +386,17 @@
 
     function getCurrentModelCacheKey() {
         const modelType = getCurrentModelType();
+        if (followerCommittedModel) {
+            return followerCommittedModel.name === window.lanlan_config?.lanlan_name &&
+                followerCommittedModel.type === modelType && followerCommittedModel.key
+                ? followerCommittedModel.key : modelType + ':';
+        }
         if (modelType === 'pngtuber') {
-            const config = window.pngtuberManager?.config || window.lanlan_config?.pngtuber || {};
-            const identity = {
-                layeredMetadata: normalizeModelIdentityPart(config.layered_metadata),
-                idleImage: normalizeModelIdentityPart(config.idle_image),
-                talkingImage: normalizeModelIdentityPart(config.talking_image)
-            };
-            if (!identity.layeredMetadata && !identity.idleImage && !identity.talkingImage) {
-                return 'pngtuber:';
-            }
-            return 'pngtuber:' + JSON.stringify(identity);
+            const runtimeConfig = window.pngtuberManager?.config;
+            return runtimeConfig ? pngtuberCacheKey(runtimeConfig, true) : pngtuberCacheKey(window.lanlan_config?.pngtuber);
         }
         if (modelType === 'vrm') {
-            return 'vrm:' + String(
+            return vrmCacheKey(
                 window.vrmManager?.currentModel?.url ||
                 window.vrmModel ||
                 window.lanlan_config?.vrm ||
@@ -409,6 +416,41 @@
             window.cubism4Model ||
             ''
         );
+    }
+
+    function vrmCacheKey(value) {
+        const path = String(value || '');
+        // Only reconcile the five characters Python quote escapes and encodeURIComponent leaves raw.
+        // Do not parse or rewrite URL syntax or use the cache key to load a model.
+        const local = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(path) &&
+            !/[?#\\]|%(?![\da-f]{2})|%2f|%5c|\/(?:\.|%2e){1,2}(?:\/|$)/i.test(path);
+        return 'vrm:' + (local ? path.replace(/[!'()*]/g, char =>
+            '%' + char.charCodeAt(0).toString(16).toUpperCase()) : path);
+    }
+
+    function pngtuberCacheKey(config, rendererNormalized = false) {
+        const imageIdentity = rendererNormalized ? normalizeModelIdentityPart : pngtuberIdentityPath;
+        const idleImage = imageIdentity(config?.idle_image);
+        const layered = config?.layered_metadata;
+        let layeredMetadata = normalizeModelIdentityPart(layered);
+        if (!rendererNormalized && (!layered || typeof layered === 'string')) {
+            // Chat does not load the renderer: match its path rules only for raw identity fields.
+            const metadataPath = pngtuberIdentityPath(layered || (idleImage && config?.metadata));
+            const directory = idleImage.split('/').slice(0, -1).join('/');
+            layeredMetadata = metadataPath && directory && !metadataPath.startsWith('/') && !/^https?:\/\//i.test(metadataPath)
+                ? directory + '/' + metadataPath : metadataPath;
+        }
+        const identity = {
+            layeredMetadata,
+            idleImage,
+            talkingImage: imageIdentity(config?.talking_image) || idleImage
+        };
+        return 'pngtuber:' + (Object.values(identity).some(Boolean) ? JSON.stringify(identity) : '');
+    }
+
+    function pngtuberIdentityPath(value) {
+        const path = typeof value === 'string' ? value.trim() : '';
+        return path === 'undefined' || path === 'null' ? '' : path.replace(/\\/g, '/');
     }
 
     function normalizeModelIdentityPart(value) {
@@ -447,6 +489,11 @@
         return /^\/chat(?:_full)?(?:\/|$)/.test(pathname);
     }
 
+    function getFollowerPreviewIdentity(modelKey) {
+        const {lanlan_name: name, switch_revision: revision} = window.lanlan_config || {};
+        return isCardDropIdentityFollowerWindow() && name ? {name, revision: revision || 0, modelKey} : null;
+    }
+
     function advanceCardDropModelRevision() {
         cardDropModelRevision = Math.max(cardDropModelRevision + 1, Date.now());
     }
@@ -456,8 +503,30 @@
             cachedPreview &&
             cachedPreview.dataUrl &&
             cachedPreview.cacheKey &&
-            cachedPreview.cacheKey === getCurrentModelCacheKey()
+            cachedPreview.cacheKey === getCurrentModelCacheKey() &&
+            getExternalAvatarScope(cachedPreview) !== 'stale'
         );
+    }
+
+    function getExternalAvatarScope(preview) {
+        if (preview?.ownsIpcIdentity && !preview.ownsIpcIdentity()) return 'stale';
+        const scope = preview?.ipcIdentity || preview?.captureIdentity;
+        if (!scope) return 'unverified';
+        const config = window.lanlan_config;
+        if (scope.name !== config?.lanlan_name || scope.revision !== (config.switch_revision || 0)) return 'stale';
+        if (scope.modelKey.endsWith(':')) return 'unverified';
+        return scope.modelKey === getCurrentModelCacheKey() ? 'current' : 'stale';
+    }
+
+    function modelPreviewForDisplay(currentOnly = false) {
+        const cacheScope = getExternalAvatarScope(cachedPreview);
+        if (cachedPreview?.dataUrl && (cacheScope === 'current' || (!currentOnly && cacheScope === 'unverified'))) {
+            return cachedPreview;
+        }
+        const scope = getExternalAvatarScope(externalAvatarPreview);
+        // Same-model reloads may invalidate the capture cache without changing the IPC owner.
+        if (scope === 'current') return externalAvatarPreview;
+        return loadFromStorage() || (!currentOnly && scope === 'unverified' ? externalAvatarPreview : null);
     }
 
     function isRasterImageDataUrl(value) {
@@ -778,7 +847,12 @@
         syncAvatarToCardDrop(preview.dataUrl);
     }
 
-    function applyPreviewResult(result, cacheKey, captureRevision) {
+    function isCaptureRoleCurrent(captureIdentity) {
+        return !isCardDropIdentityFollowerWindow() || getExternalAvatarScope({ captureIdentity }) === 'current';
+    }
+
+    function applyPreviewResult(result, cacheKey, captureRevision, captureIdentity) {
+        if (!isCaptureRoleCurrent(captureIdentity)) return false;
         if (
             !cacheKey ||
             cacheKey !== getCurrentModelCacheKey() ||
@@ -792,7 +866,8 @@
             cacheKey,
             dataUrl: result.dataUrl,
             modelType: result.modelType || getCurrentModelType(),
-            capturedAt: Date.now()
+            capturedAt: Date.now(),
+            captureIdentity
         };
         publishPreview(cachedPreview);
 
@@ -990,6 +1065,11 @@
             var recapturing = false;
             var session = null;
 
+            function setCropperStatus(status, statusOptions) {
+                setPreviewStatus(status, statusOptions);
+                options.onStatus?.(status);
+            }
+
             function initLayout() {
                 // 计算可用宽度：需扣除控制面板宽度、弹窗 padding/border
                 // popup max-width: calc(100vw - 24px), padding: 14px×2, border: 1px×2
@@ -1175,7 +1255,7 @@
                 recapturing = true;
                 if (retakeBtn) retakeBtn.disabled = true;
                 if (saveBtn) saveBtn.disabled = true;
-                setPreviewStatus(translateLabel('chat.avatarCropRetaking', '正在重新拍照...'));
+                setCropperStatus(translateLabel('chat.avatarCropRetaking', '正在重新拍照...'));
                 setPreviewNote(translateLabel('chat.avatarPreviewCardNote', '将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。'));
                 try {
                     var next = await recaptureFn();
@@ -1184,10 +1264,10 @@
                         throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                     }
                     applySource(next);
-                    setPreviewStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
+                    setCropperStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
                 } catch (error) {
                     if (!settled) {
-                        setPreviewStatus(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
+                        setCropperStatus(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                         setPreviewNote(getErrorMessage(error));
                     }
                 } finally {
@@ -1259,7 +1339,7 @@
             if (controlsEl) controlsEl.addEventListener('click', onCtrlAction);
 
             popup.classList.add('is-cropping');
-            setPreviewStatus(translateLabel('chat.avatarCropperTitle', '调整头像裁剪区域'), {
+            setCropperStatus(translateLabel('chat.avatarCropperTitle', '调整头像裁剪区域'), {
                 rememberModel: !window.appChatAvatarEditor?.getState().editing
             });
 
@@ -1371,7 +1451,8 @@
         isCapturing = true;
         const token = ++activeCaptureToken;
         activeCaptureCardVisible = showCard;
-        const cacheKey = getCurrentModelCacheKey();
+        let cacheKey = getCurrentModelCacheKey();
+        let captureIdentity = getFollowerPreviewIdentity(cacheKey);
         const captureRevision = cardDropModelRevision;
         const previewAtCaptureStart = cachedPreview;
         const prevCachedPreview = previewAtCaptureStart ? Object.assign({}, previewAtCaptureStart) : null;
@@ -1379,39 +1460,107 @@
             setPreviewVisible(true, trigger);
         }
         setLoadingState(true);
-        setPreviewStatus(forceRefresh
+        let captureStatus = forceRefresh
             ? translateLabel('chat.avatarPreviewRefreshing', '正在刷新当前头像...')
-            : translateLabel('chat.avatarPreviewGenerating', '正在生成当前头像...'), { background: !showCard });
+            : translateLabel('chat.avatarPreviewGenerating', '正在生成当前头像...');
+        setPreviewStatus(captureStatus, { background: !showCard });
         setPreviewNote(translateLabel('chat.avatarPreviewCardNote', '将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。'));
 
+        function settleStaleFollowerCapture() {
+            // Do not replace a newer popup action or owner portrait feedback.
+            if (!captureIdentity || token !== activeCaptureToken || modelPreviewStatus !== captureStatus) return;
+            const preview = modelPreviewForDisplay(true);
+            setPreviewImage(preview?.dataUrl || '');
+            setPreviewStatus(preview
+                ? translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(preview.modelType)
+                : translateLabel('chat.avatarPreviewCardStatus', '点击上方按钮生成当前模型头像'),
+                { background: !activeCaptureCardVisible });
+        }
+
+        function isStaleCropCapture(revision = cardDropModelRevision, retry = false) {
+            if (token !== activeCaptureToken) return true;
+            const roleCurrent = isCaptureRoleCurrent(captureIdentity);
+            if (revision === cardDropModelRevision && roleCurrent) return false;
+            if (retry && roleCurrent) pendingAutoCapture = true;
+            settleStaleFollowerCapture();
+            return true;
+        }
+
         try {
+            if (window.__NEKO_MULTI_WINDOW__ === true && captureIdentity && cacheKey.endsWith(':')) {
+                // Join the committed lookup or seed it from a cold, idle page.
+                // Config may already name the optimistic target of a different switch.
+                const model = followerCommittedModel;
+                const bootstrapIdentity = captureIdentity;
+                const bootstrapAttempt = S._switchAttemptCounter;
+                const signal = window.AbortSignal?.timeout?.(5000);
+                const matchesModel = model && model.name === bootstrapIdentity.name &&
+                    model.pageRevision === (window.lanlan_config.switch_revision ?? 0) && model.type === getCurrentModelType();
+                if (S.isSwitchingCatgirl && (!matchesModel || model.attempt !== S._currentSwitchAttemptId)) {
+                    // A same-role receipt queued behind the actual commit may own the newer page stamp.
+                    // Wait for its authoritative scope instead of promoting it from the popup.
+                    const queued = S._pendingCatgirlSwitch;
+                    if (S._committedChatScopeAttempt !== S._currentSwitchAttemptId ||
+                        queued?.newCatgirl !== bootstrapIdentity.name || queued.switchRevision !== bootstrapIdentity.revision) {
+                        settleStaleFollowerCapture();
+                        return;
+                    }
+                    await waitForFollowerScope(bootstrapIdentity, signal);
+                } else {
+                    if (model && !matchesModel) {
+                        settleStaleFollowerCapture();
+                        return;
+                    }
+                    // A failed attempt can restore the initial IPC scope without ever
+                    // committing a character. Verify its named type without switching chat.
+                    const coldFollower = !model && !S._committedChatScopeAttempt &&
+                        !bootstrapIdentity.revision && !S.isSwitchingCatgirl;
+                    await mod.onCharacterScopeCommitted(
+                        bootstrapIdentity.name, model?.revision ?? bootstrapIdentity.revision, true, signal, undefined, coldFollower
+                    );
+                }
+                cacheKey = getCurrentModelCacheKey();
+                captureIdentity = getFollowerPreviewIdentity(cacheKey);
+                if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision ||
+                    captureIdentity?.name !== bootstrapIdentity.name || captureIdentity.revision !== bootstrapIdentity.revision ||
+                    S._switchAttemptCounter !== bootstrapAttempt) {
+                    settleStaleFollowerCapture();
+                    return;
+                }
+                if (!isCaptureRoleCurrent(captureIdentity)) {
+                    throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
+                }
+            }
             const result = await captureAvatarPreview({ includeSourceDataUrl: manualCrop });
             if (token !== activeCaptureToken) return;
+            if (!isCaptureRoleCurrent(captureIdentity)) {
+                settleStaleFollowerCapture();
+                return;
+            }
             if (captureRevision !== cardDropModelRevision) {
                 pendingAutoCapture = true;
                 return;
             }
 
             if (manualCrop && result.sourceDataUrl) {
-                setLoadingState(false);
-                setPreviewStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
-
                 var srcDims = await measureImageDataUrl(result.sourceDataUrl);
-                if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision) return;
+                if (isStaleCropCapture(captureRevision)) return;
+                setLoadingState(false);
                 var defRect = result.cropRectPixels || null;
 
                 async function recaptureCropperSource() {
                     var freshCacheKey = getCurrentModelCacheKey();
                     var freshRevision = cardDropModelRevision;
                     var fresh = await captureAvatarPreview({ includeSourceDataUrl: true });
-                    if (freshRevision !== cardDropModelRevision) {
+                    if (freshRevision !== cardDropModelRevision || !isCaptureRoleCurrent(captureIdentity)) {
                         throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                     }
                     if (!fresh || !fresh.sourceDataUrl) {
                         throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                     }
                     var dims = await measureImageDataUrl(fresh.sourceDataUrl);
-                    if (token !== activeCaptureToken || freshRevision !== cardDropModelRevision) {
+                    if (token !== activeCaptureToken || freshRevision !== cardDropModelRevision ||
+                        !isCaptureRoleCurrent(captureIdentity)) {
                         throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                     }
                     return {
@@ -1429,17 +1578,22 @@
                     modelType: result.modelType || getCurrentModelType(),
                     cacheKey: cacheKey,
                     modelRevision: captureRevision,
+                    onStatus: status => { captureStatus = status; },
                     recaptureFn: recaptureCropperSource
                 });
-                if (token !== activeCaptureToken) return;
+                if (isStaleCropCapture()) return;
 
                 if (userCrop) {
+                    // The cropper may have replaced the opening capture with a current retake.
+                    const cropRevision = userCrop.modelRevision || captureRevision;
+                    if (isStaleCropCapture(cropRevision, true)) return;
                     var croppedDataUrl = await cropSourceToAvatar(userCrop.sourceDataUrl, userCrop.cropRect);
-                    if (token !== activeCaptureToken) return;
+                    if (isStaleCropCapture(cropRevision, true)) return;
                     applyPreviewResult(
                         { dataUrl: croppedDataUrl, modelType: userCrop.modelType || result.modelType },
                         userCrop.cacheKey || cacheKey,
-                        userCrop.modelRevision || captureRevision
+                        cropRevision,
+                        captureIdentity
                     );
                 } else {
                     if (captureRevision !== cardDropModelRevision) {
@@ -1459,18 +1613,28 @@
                     setPreviewNote(translateLabel('chat.avatarPreviewCropCancelled', '已取消手动裁剪，保持原头像不变。'));
                 }
             } else {
-                applyPreviewResult(result, cacheKey, captureRevision);
+                applyPreviewResult(result, cacheKey, captureRevision, captureIdentity);
             }
         } catch (error) {
             if (token !== activeCaptureToken) return;
             // A fallback request may fail after IPC filled this same popup.
             // The model cache key alone can be shared by different characters.
-            if (!manualCrop && cachedPreview !== previewAtCaptureStart
+            // For the Pet owner the late IPC completion can satisfy this capture.
+            // Followers keep their committed fallback below but still report the failed refresh.
+            if (!isCardDropIdentityFollowerWindow() && !manualCrop && captureRevision === cardDropModelRevision
+                && cachedPreview !== previewAtCaptureStart
                 && cachedPreview?.ownsIpcIdentity?.() && hasUsableCachedPreview()) return;
 
             if (showCard || activeCaptureCardVisible) {
-                setPreviewImage('');
-                setPreviewStatus(translateLabel('chat.avatarPreviewFailed', '生成头像失败'), { background: !showCard });
+                // A local capture may mask a still-valid portrait from the Pet owner.
+                const fallback = isCardDropIdentityFollowerWindow()
+                    ? [modelPreviewForDisplay(), externalAvatarPreview]
+                        .find(preview => !preview?.captureIdentity && getExternalAvatarScope(preview) === 'current')
+                    : null;
+                const failed = translateLabel('chat.avatarPreviewFailed', '生成头像失败');
+                setPreviewImage(fallback?.dataUrl || '');
+                setPreviewStatus(fallback ? failed + ' · ' + normalizeModelLabel(fallback.modelType) : failed,
+                    { background: !showCard });
                 setPreviewNote(getErrorMessage(error));
             }
             if (!silent && typeof window.showStatusToast === 'function') {
@@ -1534,8 +1698,7 @@
 
     function handleModelLoaded(reason) {
         advanceCardDropModelRevision();
-        var newCacheKey = getCurrentModelCacheKey();
-        if (cachedPreview && cachedPreview.dataUrl && cachedPreview.cacheKey === newCacheKey) {
+        if (hasUsableCachedPreview()) {
             // 不同猫娘可能复用同一模型/cache key；即使头像无需重抓，也要把当前名称
             // 和缓存预览重新同步到 card-drop 角色快照。该函数内部也会安排参考图同步。
             if (!cachedPreview.displayOnly) syncAvatarToCardDrop(cachedPreview.dataUrl);
@@ -1686,9 +1849,10 @@
         //   2) 否则退回读取当前角色的持久化头像。
         //   3) 都没有，则进入等待态。
         var stored = loadFromStorage();
+        if (getExternalAvatarScope(cachedPreview) === 'stale') cachedPreview = null;
         if (cachedPreview && cachedPreview.dataUrl) {
-            // Refresh the cache key once the model configuration is ready.
-            // A display-only IPC portrait must stay in memory after init too.
+            // Rebind the preview to its available model config after startup.
+            // A follower's IPC portrait remains display-only after init as well.
             cachedPreview.cacheKey = getCurrentModelCacheKey();
             publishPreview(cachedPreview);
             setPreviewImage(cachedPreview.dataUrl);
@@ -1697,12 +1861,7 @@
             );
             setPreviewNote(translateLabel('chat.avatarPreviewReadyHint', '这是从当前模型画布实时提取的头像预览。'));
         } else if (stored) {
-            cachedPreview = {
-                cacheKey: stored.cacheKey || getCurrentModelCacheKey(),
-                dataUrl: stored.dataUrl,
-                modelType: stored.modelType,
-                capturedAt: stored.capturedAt
-            };
+            cachedPreview = { ...stored, ipcIdentity: getFollowerPreviewIdentity(stored.cacheKey) };
             syncAvatarToCardDrop(cachedPreview.dataUrl);
             setPreviewImage(cachedPreview.dataUrl);
             setPreviewStatus(
@@ -1797,27 +1956,229 @@
         return mod.getModelAvatarDataUrl();
     };
 
+    function isCurrentBroadcastAvatarModel(scope) {
+        return !!scope && scope.name === window.lanlan_config?.lanlan_name &&
+            scope.modelKey === getCurrentModelCacheKey();
+    }
+
+    function getCommittedBroadcastAvatarScope() {
+        const scope = committedBroadcastAvatarScope;
+        if (!isCurrentBroadcastAvatarModel(scope)) return null;
+        const pageRevision = window.lanlan_config.switch_revision;
+        if (scope.revision === pageRevision) return scope;
+        const restored = restoredOwnerBroadcastScope;
+        return restored?.scope === scope && restored.pageRevision === pageRevision &&
+            restored.attempt === S._switchAttemptCounter ? scope : null;
+    }
+
+    function isCommittedBroadcastAvatarScope(scope) {
+        const current = getCommittedBroadcastAvatarScope();
+        return !!current && scope?.name === current.name && scope.revision === current.revision &&
+            scope.modelKey === current.modelKey;
+    }
+
+    function waitForFollowerModelLookup(lookup, signal) {
+        if (!signal) return lookup;
+        if (signal.aborted) return Promise.resolve();
+        // A popup's timeout stops waiting, not the lookup shared with switch recovery.
+        return new Promise(resolve => {
+            const finish = () => {
+                signal.removeEventListener('abort', finish);
+                resolve();
+            };
+            signal.addEventListener('abort', finish, { once: true });
+            lookup.then(finish, finish);
+        });
+    }
+
+    function waitForFollowerScope(identity, signal) {
+        if (signal?.aborted) return Promise.resolve();
+        return new Promise(resolve => {
+            const deadline = setTimeout(finish, 5000);
+            function finish() {
+                clearTimeout(deadline);
+                window.removeEventListener('neko:avatar-scope-committed', onScope);
+                signal?.removeEventListener('abort', finish);
+                resolve();
+            }
+            function onScope(event) {
+                if (event.detail.name === identity.name && event.detail.revision === identity.revision) finish();
+            }
+            window.addEventListener('neko:avatar-scope-committed', onScope);
+            signal?.addEventListener('abort', finish, { once: true });
+        });
+    }
+
+    // Observe the character commit, not the early configuration/revision assignment.
+    // The Pet and its follower can finish the same switch in either order.
+    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal,
+        onFollowerModelTypeChanged, refreshFollowerTypeOnly = false) {
+        const config = window.lanlan_config;
+        if (!name || name !== config?.lanlan_name) return;
+        if (isCardDropIdentityFollowerWindow() && (refreshFollowerModel ||
+            (followerCommittedModel?.name === name && !followerCommittedModel.key &&
+                followerCommittedModel.revision !== revision))) {
+            // Chat has no renderer to update its bootstrap key. Resolve the same named
+            // page configuration used at startup, without delaying the character commit.
+            const previous = followerCommittedModel;
+            const type = getCurrentModelType();
+            const attempt = S._switchAttemptCounter || 0;
+            // An IPC bootstrap omits the revision; rollback restores the same unstamped scope as 0.
+            const pageRevision = config.switch_revision ?? 0;
+            const isSwitchCommit = S.isSwitchingCatgirl && S._committedChatScopeAttempt === attempt &&
+                S._currentSwitchAttemptId === attempt;
+            const committedPageRevision = S._committedChatScopeRevision ?? pageRevision;
+            const lookupPageRevision = revision || (isSwitchCommit ? committedPageRevision : pageRevision);
+            if (lookupPageRevision !== pageRevision) {
+                // A queued receipt may advance the page before this role commits. Keep the committed
+                // page revision for rollback without turning an unstamped receipt into a stamped one.
+                if (isSwitchCommit && lookupPageRevision === committedPageRevision) {
+                    followerCommittedModel = {name, revision, pageRevision: lookupPageRevision, attempt, type, key: ''};
+                }
+                return;
+            }
+            const samePendingModel = previous?.name === name && previous.type === type && !previous.key;
+            const sameReceipt = samePendingModel && previous.revision === revision && previous.pageRevision === pageRevision;
+            if (sameReceipt && previous.attempt === attempt && previous.lookup) {
+                if (onFollowerModelTypeChanged) previous.onTypeChange = onFollowerModelTypeChanged;
+                if (refreshFollowerTypeOnly) previous.typeOnlyAttempt = attempt;
+                return waitForFollowerModelLookup(previous.lookup, signal);
+            }
+            // A newer stamped receipt for the same role can supersede the request, not its recovery intent.
+            const carryIntent = sameReceipt || (samePendingModel && revision > 0 && revision >= previous.revision);
+            const onTypeChange = onFollowerModelTypeChanged || (carryIntent ? previous.onTypeChange : undefined);
+            const typeOnlyAttempt = refreshFollowerTypeOnly ? attempt : (carryIntent ? previous.typeOnlyAttempt : undefined);
+            // Legacy receipts have no ordering stamp even when the page inherited one.
+            const model = {name, revision, pageRevision, attempt, type, key: '', onTypeChange, typeOnlyAttempt};
+            followerCommittedModel = model;
+            const lookupSignal = window.AbortSignal?.timeout?.(5000);
+            model.lookup = fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {
+                cache: 'no-store', signal: lookupSignal
+            })
+                .then(response => response.ok ? response.json() : null)
+                .then(data => {
+                    const currentConfig = window.lanlan_config;
+                    if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
+                        currentConfig?.lanlan_name !== name || getCurrentModelType() !== model.type ||
+                        (currentConfig.switch_revision ?? 0) !== model.pageRevision ||
+                        (S._switchAttemptCounter || 0) !== model.attempt) return;
+                    const reportedType = String(data.model_type || '').toLowerCase();
+                    const subType = String(data.live3d_sub_type || '').toLowerCase();
+                    const hasValidType = ['live2d', 'vrm', 'mmd', 'pngtuber'].includes(reportedType)
+                        || (reportedType === 'live3d' && ['vrm', 'mmd'].includes(subType));
+                    const resolvedType = modelTypeFromConfig(data);
+                    const typeChanged = resolvedType !== model.type;
+                    if (typeChanged) {
+                        // Recover only from a verified, current response with a real type change.
+                        if (!hasValidType) return;
+                        const recover = model.onTypeChange;
+                        model.onTypeChange = undefined;
+                        if (recover) return recover(revision);
+                        // An unstamped role switch can already be under way without changing the page revision.
+                        if (model.typeOnlyAttempt !== (S._switchAttemptCounter || 0)) return;
+                    }
+                    const path = typeof data.model_path === 'string' ? data.model_path.trim() : '';
+                    const key = resolvedType === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
+                        : resolvedType === 'vrm' ? vrmCacheKey(path) : resolvedType + ':' + path;
+                    if (key.endsWith(':')) return;
+                    const previousDataUrl = mod.getCurrentAvatarDataUrl();
+                    if (typeChanged) {
+                        currentConfig.model_type = reportedType;
+                        currentConfig.live3d_sub_type = reportedType === 'live3d' ? subType : '';
+                        model.type = resolvedType;
+                    }
+                    model.key = key;
+                    model.onTypeChange = undefined;
+                    const dataUrl = mod.getCurrentAvatarDataUrl();
+                    // Existing replies may have rendered before this stored portrait became usable.
+                    if (dataUrl && dataUrl !== previousDataUrl) {
+                        window.dispatchEvent(new CustomEvent('chat-avatar-display-updated', {
+                            detail: { dataUrl, modelType: model.type, source: 'follower-model-key' }
+                        }));
+                    }
+                    mod.onCharacterScopeCommitted(name, revision);
+                }).catch(() => { /* No verified model identity; do not request with the bootstrap key. */ })
+                .finally(() => { model.lookup = null; });
+            return waitForFollowerModelLookup(model.lookup, signal);
+        }
+        const modelKey = getCurrentModelCacheKey();
+        if (!Number.isSafeInteger(revision) ||
+            revision <= 0 || revision !== config.switch_revision || !modelKey || modelKey.endsWith(':')) return;
+        const scope = { name, revision, modelKey };
+        if (isCommittedBroadcastAvatarScope(scope)) return;
+        committedBroadcastAvatarScope = scope;
+        restoredOwnerBroadcastScope = null;
+        window.dispatchEvent(new CustomEvent('neko:avatar-scope-committed', { detail: { ...scope } }));
+    };
+
+    mod.resumeRestoredFollowerAvatar = function () {
+        const model = followerCommittedModel;
+        const {lanlan_name: name, switch_revision: restoredRevision} = window.lanlan_config || {};
+        const pageRevision = restoredRevision ?? 0;
+        const attempt = S._switchAttemptCounter || 0;
+        const isRestoredModel = () => model && model === followerCommittedModel &&
+            model.name === name && model.pageRevision === pageRevision && model.type === getCurrentModelType() &&
+            name === window.lanlan_config?.lanlan_name && pageRevision === (window.lanlan_config.switch_revision ?? 0) &&
+            (S._switchAttemptCounter || 0) === attempt;
+        if (!isCardDropIdentityFollowerWindow() || !isRestoredModel()) return;
+        if (model.key) {
+            // The key can already be ready while the newer attempt discarded Pet's portrait.
+            // Retry only an existing exact scope; never turn an unstamped model into a stamped one.
+            const scope = getCommittedBroadcastAvatarScope();
+            if (scope?.revision === model.revision) {
+                window.dispatchEvent(new CustomEvent('neko:avatar-scope-restored', { detail: { ...scope } }));
+            }
+            return;
+        }
+        // Any prior full-recovery callback belongs to the switch attempt before this rollback.
+        model.onTypeChange = undefined;
+        const refreshTypeOnly = !!model.revision || (!pageRevision && model.typeOnlyAttempt === model.attempt);
+        model.attempt = attempt;
+        const refresh = () => mod.onCharacterScopeCommitted(name, model.revision, true, undefined, undefined, refreshTypeOnly);
+        const pending = model.lookup;
+        const lookup = refresh();
+        // A response discarded just before the rollback can still be in its final microtask.
+        return pending ? lookup.then(() => { if (isRestoredModel() && !model.key) return refresh(); }) : lookup;
+    };
+
+    mod.resumeRestoredOwnerAvatar = function () {
+        const scope = committedBroadcastAvatarScope;
+        if (isCardDropIdentityFollowerWindow() || !isCurrentBroadcastAvatarModel(scope)) return;
+        // Pet keeps its latest observed page revision even when the prior model is restored.
+        // Permit only the last committed model and only until another attempt or revision takes over.
+        restoredOwnerBroadcastScope = {
+            scope, pageRevision: window.lanlan_config.switch_revision, attempt: S._switchAttemptCounter
+        };
+        window.dispatchEvent(new CustomEvent('neko:avatar-scope-restored', { detail: { ...scope } }));
+    };
+
+    mod.getScopedOwnerPreview = function (scope) {
+        if (isCardDropIdentityFollowerWindow() || !isCommittedBroadcastAvatarScope(scope) ||
+            !hasUsableCachedPreview() || cachedPreview.displayOnly || !isRasterImageDataUrl(cachedPreview.dataUrl) ||
+            cachedPreview.modelType !== getCurrentModelType()) return null;
+        return mod.getCachedPreview();
+    };
+
+    mod.setScopedExternalAvatar = function (dataUrl, modelType, scope) {
+        if (!isCardDropIdentityFollowerWindow() || !isCommittedBroadcastAvatarScope(scope) ||
+            !isRasterImageDataUrl(dataUrl) || modelType !== getCurrentModelType()) return;
+        if (getExternalAvatarScope(externalAvatarPreview) === 'current' &&
+            externalAvatarPreview.dataUrl === dataUrl && externalAvatarPreview.modelType === modelType) return;
+        mod.setExternalAvatar(dataUrl, modelType);
+    };
+
     // The model avatar alone: never the tutorial override or the persisted custom image.
     mod.getModelAvatarDataUrl = function getModelAvatarDataUrl() {
-        if (hasUsableCachedPreview()) return cachedPreview.dataUrl || '';
-        // 内存缓存被 invalidate（模型加载中）或 cacheKey 暂不匹配时，仍返回旧头像
-        if (cachedPreview && cachedPreview.dataUrl) return cachedPreview.dataUrl;
-        // 内存为空但 localStorage 有持久化头像（invalidate 后的 fallback）
-        var stored = loadFromStorage();
-        if (stored && stored.dataUrl) return stored.dataUrl;
-        // 多窗口 fallback：使用 IPC 注入的头像
-        if (externalAvatarDataUrl) return externalAvatarDataUrl;
-        return '';
+        return modelPreviewForDisplay()?.dataUrl || '';
+    };
+
+    mod.hasCurrentModelAvatar = function () {
+        return !!modelPreviewForDisplay(true);
     };
 
     mod.getCurrentAvatarModelType = function getCurrentAvatarModelType() {
         if (tutorialAvatarOverrideDataUrl) return tutorialAvatarOverrideModelType || getCurrentModelType();
-        if (hasUsableCachedPreview()) return cachedPreview.modelType || getCurrentModelType();
-        if (cachedPreview && cachedPreview.dataUrl) return cachedPreview.modelType || getCurrentModelType();
-        var stored = loadFromStorage();
-        if (stored && stored.dataUrl) return stored.modelType || getCurrentModelType();
-        if (externalAvatarDataUrl) return externalAvatarModelType || getCurrentModelType();
-        return getCurrentModelType();
+        return modelPreviewForDisplay()?.modelType || getCurrentModelType();
     };
 
     mod.setTutorialAvatarOverride = function setTutorialAvatarOverride(dataUrl, modelType) {
@@ -1853,23 +2214,28 @@
     mod.setExternalAvatar = function setExternalAvatar(dataUrl, modelType, { displayOnly = false, isCurrentIdentity } = {}) {
         externalAvatarDataUrl = dataUrl || '';
         externalAvatarModelType = modelType || '';
+        externalAvatarPreview = null;
 
         // 把 IPC 注入的头像合并进 cachedPreview，让 renderAvatarPreview 的快路径直接命中，
         // 避免弹窗打开时再发一次 IPC（可能超时 → 用户看到失败态）。
         if (externalAvatarDataUrl) {
             const { lanlan_name: name, switch_revision: revision } = window.lanlan_config || {};
+            const key = getCurrentModelCacheKey();
+            const follower = isCardDropIdentityFollowerWindow();
             cachedPreview = {
-                ownsIpcIdentity: isCurrentIdentity || (() => {
+                ownsIpcIdentity: isCurrentIdentity || (name ? () => {
                     const current = window.lanlan_config;
-                    return !!name && current?.lanlan_name === name && current.switch_revision === revision;
-                }),
-                cacheKey: getCurrentModelCacheKey(),
+                    return current?.lanlan_name === name && current.switch_revision === revision;
+                } : undefined),
+                cacheKey: key,
                 dataUrl: externalAvatarDataUrl,
                 modelType: externalAvatarModelType || getCurrentModelType(),
                 capturedAt: Date.now(),
-                // Bootstrap and live relays both feed standalone chat followers.
-                displayOnly: displayOnly || isCardDropIdentityFollowerWindow(),
+                // Chat followers may show the owner window's portrait but do not own its cache.
+                displayOnly: displayOnly || follower,
+                ipcIdentity: getFollowerPreviewIdentity(key),
             };
+            externalAvatarPreview = cachedPreview;
             publishPreview(cachedPreview);
         }
 

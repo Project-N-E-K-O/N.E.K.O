@@ -56,6 +56,8 @@ per-session ``seq`` that increases by one:
   without pictures (once per session at most); or it refused a request as
   too long and stated a context window smaller than the one the session
   was started with, which the session is managed for from then on.
+* ``model_fallback`` - the session fell back once to its configured secondary
+  model after primary pre-output retries exhausted on 429/529/5xx.
 * ``compacted``   - the conversation was summed up. The session's system
   prompt and tool definitions were put together anew after it.
 * ``taken``       - one of the texts the session was given (``prompt``,
@@ -147,6 +149,18 @@ class ModelConfig(_Strict):
     # between the provider default registered in config.providers and none.
     extra_body: dict[str, Any] | None = None
     auto_extra_body: bool = True
+    # Opt-in single-hop fallback model used after primary pre-output retries
+    # exhaust on 429/529/5xx (LOOP-13). Default OFF (None).
+    fallback_model: ModelConfig | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _forbid_nested_fallback(self) -> "ModelConfig":
+        if self.fallback_model is not None and self.fallback_model.fallback_model is not None:
+            raise ValueError("fallback_model cannot chain to another fallback_model")
+        return self
+
+
+ModelConfig.model_rebuild()
 
 
 class GoalSpec(_Strict):
@@ -225,6 +239,10 @@ class TaskAgentSpec(_Strict):
     # The host's capability gateway. Its tools are offered next to the
     # built-in ones; without it the session has the built-in tools only.
     gateway: GatewaySpec | None = None
+    # Optional shared task DAG board path (e.g. shared across a leader's team).
+    task_board_path: str | None = None
+    # Optional member identity on a shared task board (enforces owner scoping).
+    task_owner: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +470,7 @@ class ReportEvent(_SessionEvent):
     summary: str
     details: str | None = None
     delivery: ReportDelivery | None = None
+    artifacts: list[str] | None = None
 
 
 class UsageEvent(_SessionEvent):
@@ -473,6 +492,10 @@ class UsageEvent(_SessionEvent):
     # True for zero-tool ephemeral side-question requests (LOOP-19/20): counted
     # in the ledger and metered upfront without consuming main-run wind-up turns.
     ephemeral: bool = False
+    # True when this turn was answered by the opt-in fallback model (LOOP-13):
+    # counted for billing/quota, but excluded from primary context_tokens and
+    # primary prompt-cache TTL learning.
+    fallback: bool = Field(default=False, exclude_if=lambda value: not value)
     # True when the prompt prefix (system prompt, tool set, or compacted head)
     # changed since the prior main request, so a cache miss does not indicate
     # provider cache TTL expiry.
@@ -526,6 +549,21 @@ class ModelCapabilityEvent(_SessionEvent):
         if self.supports_images is None and self.context_window is None:
             raise ValueError("a model_capability event says what was learned")
         return self
+
+
+class ModelFallbackEvent(_SessionEvent):
+    """The session switched once to its configured fallback model for this request."""
+
+    type: Literal["model_fallback"] = "model_fallback"
+    from_model: str
+    to_model: str
+    reason: str = ""
+    status_code: int | None = None
+    window_shrunk: bool = False
+    from_context_window: int | None = None
+    to_context_window: int | None = None
+    compacted: bool = False
+    adjusted_max_tokens: int | None = None
 
 
 class CompactedEvent(_SessionEvent):
@@ -657,6 +695,7 @@ SessionEvent = Union[
     UsageEvent,
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
+    ModelFallbackEvent,
     CompactedEvent,
     TakenEvent,
     ForkedEvent,
@@ -675,6 +714,7 @@ RuntimeEvent = Annotated[
         UsageEvent,
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
+        ModelFallbackEvent,
         CompactedEvent,
         TakenEvent,
         ForkedEvent,

@@ -716,3 +716,285 @@ async def test_quota_rejection_neither_warns_nor_uses_up_the_report(execution_lo
     await executor.complete(quota_call("weather_bot"), body(temperature=0.3))
     assert [entry[1] for entry in execution_log.warnings if "it was dropped" in entry[0]] == ["weather_bot"]
     await executor.aclose()
+
+
+async def test_native_cancel_during_after_attempt_completes_token_accounting_and_enqueues_record():
+    """Native task.cancel() on _run while after_attempt is running must not drop token accounting or usage recording."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    recorded_tokens: list[tuple[str, dict]] = []
+
+    async def blocking_after_attempt(slot_id, _slot, usage):
+        recorded_tokens.append((slot_id, dict(usage)))
+        entered.set()
+        await release.wait()
+
+    async def ok_complete(_slot, _body, observation):
+        observation.upstream_started = True
+        observation.observe(
+            {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500},
+            reported=True,
+        )
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=ok_complete), recorder)
+    model_call = ResolvedModelCall(
+        "alpha", "analysis", "slot_" + "a" * 32, slot(), after_attempt=blocking_after_attempt,
+    )
+    run_task = executor._start(model_call, body())
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+    # Cancel the _run task natively (same path as client disconnect / executor.aclose).
+    run_task.cancel()
+    await asyncio.sleep(0.02)
+    assert not run_task.done(), "cancellation must wait for shielded after_attempt accounting to complete"
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+    await executor.aclose()
+    assert recorded_tokens == [
+        ("slot_" + "a" * 32, {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500}),
+    ]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
+    assert recorder.requests[0]["attempts"][0]["usage"]["prompt_tokens"] == 1200
+
+
+async def test_after_attempt_internal_cancelled_error_preserves_model_response_and_runs_remaining_hooks(execution_log):
+    """An internal CancelledError raised by after_attempt must be logged as accounting failure without dropping the response."""
+    hook_calls: list[tuple[str, dict]] = []
+
+    async def flaky_after_attempt(slot_id, _slot, usage):
+        hook_calls.append((slot_id, dict(usage)))
+        if len(hook_calls) == 1:
+            raise asyncio.CancelledError("internal accounting cancellation")
+
+    async def fallback_complete(model_slot, _body, observation):
+        observation.upstream_started = True
+        if model_slot.model == "primary":
+            observation.observe({"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}, reported=True)
+            raise ModelGatewayError("upstream_error", "primary failed", 502)
+        observation.observe({"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}, reported=True)
+        return {"choices": [{"message": {"content": "preserved"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=fallback_complete), recorder)
+    model_call = ResolvedModelCall(
+        "alpha",
+        "analysis",
+        "slot_" + "a" * 32,
+        slot("primary"),
+        "slot_" + "b" * 32,
+        slot("backup"),
+        after_attempt=flaky_after_attempt,
+    )
+    result = await executor.complete(model_call, body())
+    await executor.aclose()
+
+    assert result == {"choices": [{"message": {"content": "preserved"}}]}
+    assert hook_calls == [
+        ("slot_" + "a" * 32, {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}),
+        ("slot_" + "b" * 32, {"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}),
+    ]
+    assert any(args == ["CancelledError"] for _msg, *args in execution_log.warnings)
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
+
+
+async def test_native_cancel_racing_after_attempt_completion_still_propagates_cancelled_error():
+    """Cancelling _run right after releasing after_attempt must still propagate CancelledError and enqueue the record."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    recorded_tokens: list[tuple[str, dict]] = []
+
+    async def blocking_after_attempt(slot_id, _slot, usage):
+        recorded_tokens.append((slot_id, dict(usage)))
+        entered.set()
+        await release.wait()
+
+    async def ok_complete(_slot, _body, observation):
+        observation.upstream_started = True
+        observation.observe(
+            {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000},
+            reported=True,
+        )
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=ok_complete), recorder)
+    model_call = ResolvedModelCall(
+        "alpha", "analysis", "slot_" + "a" * 32, slot(), after_attempt=blocking_after_attempt,
+    )
+    run_task = executor._start(model_call, body())
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+    # Release accounting_task first, then immediately cancel run_task in the same event-loop turn:
+    # accounting_task completes before run_task wakes up with CancelledError from asyncio.shield.
+    release.set()
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+    await executor.aclose()
+    assert recorded_tokens == [
+        ("slot_" + "a" * 32, {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000}),
+    ]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
+    assert recorder.requests[0]["attempts"][0]["usage"]["prompt_tokens"] == 900
+
+
+async def test_failed_primary_usage_is_settled_before_fallback_quota_check():
+    """Usage reported by a failed primary attempt must settle before a free fallback checks quota."""
+    events: list[str] = []
+    tokens_used = 0
+    token_limit = 1_500
+    after_calls: list[tuple[str, dict]] = []
+    upstream_calls: list[str] = []
+
+    async def before_attempt(slot_id, _slot):
+        events.append(f"before:{slot_id}")
+        if tokens_used >= token_limit:
+            raise ModelGatewayError("agent_quota_exceeded", "Free agent daily quota exceeded", 429)
+
+    async def after_attempt(slot_id, _slot, usage):
+        nonlocal tokens_used
+        events.append(f"after:{slot_id}")
+        after_calls.append((slot_id, dict(usage)))
+        tokens_used += int(usage.get("prompt_tokens", 0))
+
+    async def primary_fails_with_usage(model_slot, _body, observation):
+        upstream_calls.append(model_slot.model)
+        observation.upstream_started = True
+        if model_slot.model == "primary":
+            observation.observe(
+                {"prompt_tokens": 2_000, "completion_tokens": 100, "total_tokens": 2_100},
+                reported=True,
+            )
+            raise ModelGatewayError("upstream_error", "primary failed after reporting usage", 502)
+        return {"choices": [{"message": {"content": "fallback should not run"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=primary_fails_with_usage), recorder)
+    primary_id = "slot_" + "a" * 32
+    fallback_id = "slot_" + "b" * 32
+    model_call = ResolvedModelCall(
+        "alpha",
+        "analysis",
+        primary_id,
+        slot("primary"),
+        fallback_id,
+        slot("backup"),
+        before_attempt=before_attempt,
+        after_attempt=after_attempt,
+    )
+    with pytest.raises(ModelGatewayError) as exc_info:
+        await executor.complete(model_call, body())
+    await executor.aclose()
+
+    assert exc_info.value.code == "agent_quota_exceeded"
+    assert exc_info.value.status_code == 429
+    # Primary's after_attempt settled BEFORE fallback's before_attempt ran, and never double-ran.
+    assert events == [f"before:{primary_id}", f"after:{primary_id}", f"before:{fallback_id}"]
+    assert upstream_calls == ["primary"]
+    assert after_calls == [
+        (primary_id, {"prompt_tokens": 2_000, "completion_tokens": 100, "total_tokens": 2_100}),
+    ]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["error_code"] == "agent_quota_exceeded"
+
+
+async def test_slow_primary_after_attempt_pauses_model_deadline_for_fallback():
+    """Slow primary after_attempt accounting must not consume the fallback model's remaining timeout budget."""
+    after_calls: list[str] = []
+
+    async def slow_after_attempt(slot_id, _slot, _usage):
+        after_calls.append(slot_id)
+        if len(after_calls) == 1:
+            # Sleep longer than the entire 0.18s model deadline; because accounting runs
+            # outside the model timeout, the fallback still gets its un-deducted remaining budget.
+            await asyncio.sleep(0.25)
+
+    async def primary_fails_backup_succeeds(model_slot, _body, observation):
+        observation.upstream_started = True
+        if model_slot.model == "primary":
+            observation.observe({"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550}, reported=True)
+            raise ModelGatewayError("upstream_error", "primary failed", 502)
+        await asyncio.sleep(0.03)
+        observation.observe({"prompt_tokens": 200, "completion_tokens": 30, "total_tokens": 230}, reported=True)
+        return {"choices": [{"message": {"content": "backup ok"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=primary_fails_backup_succeeds), recorder)
+    primary_id = "slot_" + "a" * 32
+    fallback_id = "slot_" + "b" * 32
+    model_call = ResolvedModelCall(
+        "alpha",
+        "analysis",
+        primary_id,
+        slot("primary", timeout_seconds=0.18),
+        fallback_id,
+        slot("backup", timeout_seconds=10.0),
+        after_attempt=slow_after_attempt,
+    )
+    result = await executor.complete(model_call, body())
+    await executor.aclose()
+
+    assert result == {"choices": [{"message": {"content": "backup ok"}}]}
+    assert after_calls == [primary_id, fallback_id]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
+
+
+async def test_slow_primary_after_attempt_releases_semaphore_for_unrelated_byok_request():
+    """Waiting on failed-primary after_attempt accounting must release the concurrency semaphore for other requests."""
+    accounting_entered = asyncio.Event()
+    release_accounting = asyncio.Event()
+
+    async def blocking_after_attempt(slot_id, _slot, _usage):
+        if slot_id == "slot_" + "a" * 32:
+            accounting_entered.set()
+            await release_accounting.wait()
+
+    async def dispatch_complete(model_slot, _body, observation):
+        observation.upstream_started = True
+        if model_slot.model == "primary":
+            observation.observe({"prompt_tokens": 400, "completion_tokens": 20, "total_tokens": 420}, reported=True)
+            raise ModelGatewayError("upstream_error", "primary failed", 502)
+        if model_slot.model == "byok":
+            return {"choices": [{"message": {"content": "byok immediate"}}]}
+        return {"choices": [{"message": {"content": "backup done"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=dispatch_complete), recorder, max_active=1, max_waiting=1)
+    primary_id = "slot_" + "a" * 32
+    fallback_id = "slot_" + "b" * 32
+    free_call = ResolvedModelCall(
+        "alpha",
+        "analysis",
+        primary_id,
+        slot("primary"),
+        fallback_id,
+        slot("backup"),
+        after_attempt=blocking_after_attempt,
+    )
+    byok_call = ResolvedModelCall("beta", "chat", "slot_" + "c" * 32, slot("byok"))
+
+    free_task = asyncio.create_task(executor.complete(free_call, body()))
+    try:
+        await asyncio.wait_for(accounting_entered.wait(), timeout=2.0)
+
+        # While free_call is blocked in failed-primary accounting, the single concurrency slot must be free.
+        byok_result = await asyncio.wait_for(executor.complete(byok_call, body()), timeout=1.0)
+        assert byok_result == {"choices": [{"message": {"content": "byok immediate"}}]}
+
+        release_accounting.set()
+        free_result = await asyncio.wait_for(free_task, timeout=2.0)
+        assert free_result == {"choices": [{"message": {"content": "backup done"}}]}
+    finally:
+        release_accounting.set()
+        await executor.aclose()
+        await asyncio.gather(free_task, return_exceptions=True)

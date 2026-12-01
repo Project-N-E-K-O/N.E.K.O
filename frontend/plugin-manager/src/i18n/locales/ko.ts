@@ -845,6 +845,9 @@ export default {
       openPathNoBridge: '로컬 파일 열기는 데스크톱 앱에서만 사용할 수 있습니다.',
       openPathFailed: '경로를 열 수 없습니다: {message}',
       unsafeTargetBlocked: '안전하지 않은 대상 URL이 차단되었습니다'
+    },
+    hostedUi: {
+      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.'
     }
   },
   package: {

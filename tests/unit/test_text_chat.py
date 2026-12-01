@@ -375,6 +375,3 @@ async def test_vision_chat(offline_client, llm_judger):
         
     except Exception as e:
         pytest.fail(f"Vision chat failed: {e}")
-
-if __name__ == "__main__":
-    pytest.main([__file__])

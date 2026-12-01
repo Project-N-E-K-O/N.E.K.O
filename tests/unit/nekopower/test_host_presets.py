@@ -32,10 +32,12 @@ from nekopower.host.ledger import CARD_AUTHORS, PRESET_OF_KIND, Ledger
 from nekopower.host.templates import builtin_templates
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_status
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
-CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "more_tools", "schedule_wake", "start_team", "subagent"]
+# (``staff``: the group of ``more_tools`` that changes who works on a project. It keeps the rest of that tool.)
+CHILD_WITHHELD = ["ask_session", "cron", "hand_over", "message_session", "schedule_wake", "staff", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 
@@ -92,13 +94,12 @@ def _template(directory: Path, name: str, more: str = "", body: str = "", descri
 
 
 class _Team:
-    """A lead that starts one task agent with what it is given, waits for it and reports."""
+    """A lead that starts one task agent with what it is given, ends its turn until that one handed back, and reports."""
 
     def __init__(self, start: dict[str, Any], child: list[list[Any]] | None = None) -> None:
-        self.lead = ScriptedLLM(
+        self.lead = Parent(
             [
                 [call("subagent", {"description": "look at the tests", "prompt": "Look at the tests.", **start}), finish("tool_calls")],
-                [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
                 _report("ready", "looked at"),
             ]
         )
@@ -834,6 +835,8 @@ async def test_a_task_agent_of_another_and_a_copy_do_not_say_what_a_session_take
 
     # A copy is offered the parameter (it has the tools of the session it was copied from), and writes nothing.
     assert [(await host.ledger.get_session(item.id)).duty for item in (session, theirs, copy)] == ["the budget app", "look", ""]
+    # (The task agent the lead started is over by then: while it is at work, the lead cannot say it is done.)
+    assert (await host.ledger.transition(child.id, "cancelled", reason="stopped")).applied
     assert await report(lead.id, {"status": "ready", "summary": "x", "duty": "the budget app and its charts"}) is None
     assert (await host.ledger.get_session(session.id)).duty == "the budget app and its charts"
 

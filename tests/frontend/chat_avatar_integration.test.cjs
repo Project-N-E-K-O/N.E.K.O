@@ -357,11 +357,14 @@ test('legacy receipt cannot replace a newer versioned pending target', async () 
         'the queued A/12 intent must actually replay and commit A');
 });
 
-test('newer same-name revision queued after commit still replays', async () => {
+test('owner replays a newer same-name revision queued after commit', {timeout:5000}, async () => {
     const h = harness(); const calls = avatarCalls(h); const unlock = deferred(), unlockEntered = deferred();
+    h.window.location.pathname = '/';
+    h.window.PNGTuberManager = function PNGTuberManager() {};
+    h.window.loadPNGTuberAvatar = async () => {};
     h.context.fetch = async () => ({ ok: true, json: async () => ({ ['猫娘']: {
         A: { model_type: 'live2d', _reserved: { character_uid: UID_A } },
-        B: { model_type: 'live2d', _reserved: { character_uid: UID_B } }
+        B: { model_type: 'pngtuber', pngtuber: { idle_image: '/B.png' }, _reserved: { character_uid: UID_B } }
     } }) });
     h.window.unlockAchievement = async () => {
         unlockEntered.resolve();
@@ -703,6 +706,56 @@ test('display update refreshes existing assistant avatars without changing user 
     h.window.dispatchEvent({ type: 'chat-avatar-display-updated' });
     assert.equal(updates[1][1].avatarUrl, undefined);
 });
+
+for (const pathname of ['/chat', '/chat_full']) {
+    for (const scenario of ['matching portrait', 'different model', 'custom avatar']) {
+        test(pathname + ': late named model lookup updates an existing reply only for a newly visible portrait (' + scenario + ')', async () => {
+            const h = harness(); const config = deferred(); const writes = []; const updates = [];
+            h.window.location.pathname = pathname;
+            h.window.__NEKO_MULTI_WINDOW__ = true;
+            h.window.lanlan_config.switch_revision = 90;
+            const stored = 'data:image/png;base64,U1RPUkVE';
+            const custom = scenario === 'custom avatar' ? 'data:image/png;base64,Q1VTVE9N' : '';
+            h.window.appChatAvatarState = { getDataUrl: () => custom };
+            const storageValue = JSON.stringify({
+                dataUrl: stored, modelType: 'live2d', capturedAt: 1,
+                cacheKey: scenario === 'different model' ? 'live2d:/other.json' : 'live2d:/current.json'
+            });
+            h.context.localStorage = {
+                getItem: name => name === 'neko_avatar:A' ? storageValue : null,
+                setItem(...args) { writes.push(args); }
+            };
+            h.context.fetch = async (url, options) => {
+                assert.equal(url, '/api/config/page_config?lanlan_name=A');
+                assert.equal(options.cache, 'no-store');
+                return { ok: true, json: () => config.promise };
+            };
+            h.load('static/app/app-chat-avatar.js');
+            const avatar = h.window.appChatAvatar;
+            h.load('static/app/app-chat-adapter.js');
+            const messages = [];
+            h.window.reactChatWindowHost = {
+                getState: () => ({ messages }),
+                updateMessage(id, patch) {
+                    updates.push(id);
+                    Object.assign(messages.find(message => message.id === id), patch);
+                }
+            };
+            const resolution = avatar.onCharacterScopeCommitted('A', 90, true);
+            messages.push({ id: 'reply', role: 'assistant', avatarUrl: avatar.getCurrentAvatarDataUrl() || undefined });
+            messages.push({ id: 'user', role: 'user', avatarUrl: custom || undefined });
+            assert.equal(messages[0].avatarUrl, custom || undefined);
+            assert.equal(avatar.hasCurrentModelAvatar(), false);
+            config.resolve({ success: true, lanlan_name: 'A', model_type: 'live2d', model_path: '/current.json' });
+            await resolution;
+            assert.equal(avatar.hasCurrentModelAvatar(), scenario !== 'different model');
+            assert.deepEqual(updates, scenario === 'matching portrait' ? ['reply'] : []);
+            assert.equal(messages[0].avatarUrl, scenario === 'matching portrait' ? stored : (custom || undefined));
+            assert.equal(messages[1].avatarUrl, custom || undefined);
+            assert.deepEqual(writes, []);
+        });
+    }
+}
 
 test('restore leaves no custom image behind as an assistant message fallback', () => {
     const custom = 'data:image/png;base64,CUSTOM';
@@ -4288,8 +4341,9 @@ for (const [scenario, keep] of [
     ['same character and revision on a different model', false],
     ['explicit crop failure', false],
 ]) {
-    test('a delayed popup IPC failure respects only a newer matching portrait: ' + scenario, async () => {
+    test('a delayed Pet popup IPC failure respects only a newer matching portrait: ' + scenario, async () => {
         const h = popupHarness(), w = h.window, core = w.appChatAvatar;
+        w.location.pathname = '/';
         w.avatarPortrait = null;
         w.__NEKO_MULTI_WINDOW__ = true;
         w.lanlan_config = {lanlan_name: 'B', switch_revision: 83, model_type: 'vrm'};
@@ -4659,7 +4713,7 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
     });
 }
 
-for (const outcome of ['rollback', 'download finishes before rollback', 'B commits', 'C commits', 'a newer load owns the token']) {
+for (const outcome of ['rollback', 'download finishes before rollback', 'B commits', 'C commits', 'a newer load owns the token', 'the token changes during settlement']) {
     test('an accepted Live2D download follows its committed startup owner: ' + outcome, {timeout: 5000}, async () => {
         const h = setupReviewWindow('/'), w = h.window, c = h.context;
         const pageRequested = deferred(), pageReply = deferred(), modelRequested = deferred();
@@ -4694,6 +4748,7 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
         };
         w.PNGTuberManager = function PNGTuberManager() {};
         w.loadPNGTuberAvatar = async () => {};
+        const supersededDuringSettlement = outcome === 'the token changes during settlement';
         let holdB = false;
         c.fetch = async url => {
             const uri = new URL(String(url),w.location.href);
@@ -4758,12 +4813,19 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
         const switching = w.handleCatgirlSwitch('B','A',{switchRevision:84});
         try {
             await bRequested.promise;
-            if (outcome === 'download finishes before rollback') {
+            if (outcome === 'download finishes before rollback' || supersededDuringSettlement) {
                 modelReply.resolve();
                 await new Promise(setImmediate);
                 assert.equal(w.appState.isSwitchingCatgirl,true);
                 assert.equal(manager.currentModel,original,'the replacement must not mount while B is pending');
                 assert.deepEqual(mounts,[old]);
+                if (supersededDuringSettlement) {
+                    assert.deepEqual(released,[newPath], 'the real loader has rejected the decoded candidate');
+                    assert.ok([...h.timers.values()].some(timer => timer.delay === 50),
+                        'the initializer entered its post-rejection settlement wait');
+                    assert.equal(manager._activeLoadToken,loadToken);
+                    manager._activeLoadToken++;
+                }
             }
             bReply.resolve();
             assert.equal(await switching,outcome === 'B commits');
@@ -4773,7 +4835,7 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
             }
             if (!outcome.endsWith('commits')) {
                 assert.equal(w.appCharacter.committedPageModelAttempt(),owner);
-                assert.equal(manager._activeLoadToken,loadToken);
+                assert.equal(manager._activeLoadToken,loadToken + Number(supersededDuringSettlement));
                 assert.equal(manager.currentModel,original);
                 if (outcome === 'a newer load owns the token') manager._activeLoadToken++;
             }
@@ -4790,13 +4852,98 @@ for (const outcome of ['rollback', 'download finishes before rollback', 'B commi
         }
         const commit = outcome.endsWith('commits');
         assert.equal(w.lanlan_config.lanlan_name,commit ? outcome[0] : 'A');
-        const recover = !commit && outcome !== 'a newer load owns the token';
+        const recover = !commit && outcome !== 'a newer load owns the token' && !supersededDuringSettlement;
         assert.deepEqual(mounts,recover ? [old,newPath] : [old]);
         assert.deepEqual(requests,recover ? [old,newPath,newPath] : [old,newPath],
             'retry the retired candidate once only while its original owner survives');
         if (commit) assert.equal(manager.currentModel,null);
         else assert.equal(w.live2dManager.currentModel?.url,recover ? newPath : old);
         assert.equal(released.filter(value => value===newPath).length,1,'discard the stale decoded candidate');
+    });
+}
+
+for (const scenario of ['rollback', 'stale refresh then fresh authority', 'B commits', 'C commits', 'navigation leaves', 'authority remains unavailable']) {
+    test('last Live2D config refresh fences settlement and uses current authority: ' + scenario,
+        {timeout: 5000}, async () => {
+        const h = setupReviewWindow('/'), w = h.window, c = h.context;
+        const lastEntered = deferred(), lastRelease = deferred(), bEntered = deferred(), bRelease = deferred();
+        const domReady = [], loads = [], png = [];
+        const asset = '/static/mao_pro/accepted.model3.json';
+        let reads = 0, switchReads = 0;
+        w.__NEKO_MULTI_WINDOW__ = false;
+        w.requestAnimationFrame = () => 0;
+        c.document.querySelector = () => null;
+        c.document.getElementById = id => id === 'live2d-canvas' ? {style:{}} : null;
+        c.document.addEventListener = (event, fn) => { if (event === 'DOMContentLoaded') domReady.push(fn); };
+        c.Live2DManager = class {
+            currentModel = null; pixi_app = {renderer:{}};
+            getCurrentModel() { return this.currentModel; }
+            async ensurePIXIReady() {}
+            async loadUserPreferences() { return []; }
+            getEmotionMapping() { return {}; }
+            setupUnloadCleanup() {}
+            loadModel(path) { loads.push(path); this.currentModel = {path}; }
+        };
+        w.PNGTuberManager = function PNGTuberManager() {};
+        w.loadPNGTuberAvatar = async config => png.push(config.idle_image);
+        const acceptsA85 = scenario === 'rollback' || scenario === 'authority remains unavailable';
+        c.fetch = async url => {
+            const uri = new URL(String(url), w.location.href);
+            if (uri.pathname === '/api/config/page_config') {
+                reads++;
+                if (reads === 7) {
+                    lastEntered.resolve(); await lastRelease.promise;
+                    return {ok:true,json:async()=>desktopAvatarConfig('A','live2d',acceptsA85?85:83,asset)};
+                }
+                if (reads > 7) {
+                    if (scenario === 'authority remains unavailable') return {ok:false,status:503};
+                    return {ok:true,json:async()=>desktopAvatarConfig('A','live2d',85,asset)};
+                }
+                return {ok:true,json:async()=>desktopAvatarConfig('A','live2d',83,'')};
+            }
+            if (uri.pathname === '/api/characters') {
+                switchReads++;
+                if (switchReads === 1) { bEntered.resolve(); await bRelease.promise; }
+                if (acceptsA85 || (switchReads === 1 && scenario !== 'B commits')) return {ok:false,status:503};
+                return {ok:true,json:async()=>({'猫娘':{
+                    B:{model_type:'pngtuber',pngtuber:{idle_image:'/B.png'},_reserved:{character_uid:UID_B}},
+                    C:{model_type:'pngtuber',pngtuber:{idle_image:'/C.png'},_reserved:{character_uid:'c'.repeat(32)}}
+                }})};
+            }
+            return {ok:true,json:async()=>({})};
+        };
+        h.load('static/live2d/live2d-init.js'); h.load('static/js/index.js'); h.load('static/app/app-character.js');
+        const ready = w.startPageConfigLoad();
+        for (const fn of domReady) fn();
+        assert.equal(await ready,true);
+        await new Promise(setImmediate);
+        for (const delay of [600,1200,1800,2400,3000,3600]) await advanceModelBootTimer(h,delay);
+        await lastEntered.promise;
+        assert.equal(reads,7,'consume the original last retry through the production timer');
+        assert.deepEqual(loads,[]);
+        const b = w.handleCatgirlSwitch('B','A',{switchRevision:84});
+        try {
+            await bEntered.promise;
+            if (scenario === 'C commits') assert.equal(await w.handleCatgirlSwitch('C','A',{switchRevision:85}),false);
+            lastRelease.resolve();
+            await new Promise(setImmediate);
+            assert.equal(w.appState.isSwitchingCatgirl,true);
+            assert.equal(reads,7,'no supplementary read while any switch owns the renderer');
+            assert.deepEqual(loads,[]);
+            if (scenario === 'navigation leaves') {
+                const hide = new c.Event('pagehide'); hide.persisted = false; w.dispatchEvent(hide);
+            }
+            bRelease.resolve();
+            assert.equal(await b,scenario === 'B commits');
+        } finally { lastRelease.resolve(); bRelease.resolve(); }
+        for (let i=0;i<8;i++) await new Promise(setImmediate);
+        assert.equal(w.appState.isSwitchingCatgirl,false);
+        const shouldRead = ['rollback','stale refresh then fresh authority','authority remains unavailable'].includes(scenario);
+        assert.equal(reads,shouldRead?8:7,'one bounded reread only while the original unmounted owner survives');
+        const visible = ['rollback','stale refresh then fresh authority'].includes(scenario);
+        assert.deepEqual(loads,visible?[asset]:[]);
+        assert.equal(w.lanlan_config.lanlan_name,scenario.endsWith('commits')?scenario[0]:'A');
+        if (scenario.endsWith('commits')) assert.deepEqual(png,['/'+scenario[0]+'.png']);
     });
 }
 
@@ -6315,5 +6462,92 @@ for (const variant of ['after pngtuber commit', 'before pngtuber commit', 'rollb
         assert.deepEqual(removed,variant==='before pngtuber commit'?[saved]:[]);
         assert.deepEqual(disposed,variant==='before pngtuber commit'?[saved]:[]);
         if(variant==='rollback')assert.equal(m._activeLoadToken,token);
+    });
+}
+
+// This suite is loaded by the existing pytest integration gate.
+require("./chat_avatar_bc_scope.test.cjs");
+require("./chat_avatar_follower_storage.test.cjs");
+
+for (const outcome of ['save retake', 'save original', 'cancel', 'reload during encoding']) {
+    test('Pet manual crop handles a model reload and ' + outcome, async () => {
+        const h = popupHarness(), pet = h.window, core = pet.appChatAvatar;
+        const first = 'data:image/png;base64,OLD', fresh = 'data:image/png;base64,NEW';
+        const values = new Map([['neko_avatar:A', JSON.stringify({
+            dataUrl:first, modelType:'live2d', cacheKey:'live2d:model-a',
+        })]]);
+        let input, captures = 0;
+        const encode = deferred();
+        const methods = {
+            hidden:true, style:{}, classList:{add(){},remove(){},contains(){return false;}},
+            querySelector:() => null, addEventListener(){}, focus(){},
+        };
+        function element() {
+            const ls = new Map();
+            return Object.assign({},methods,{
+                style:{}, disabled:false, addEventListener(k,f) { ls.set(k,f); },
+                removeEventListener(k) { ls.delete(k); }, setAttribute(){},
+                click() { return ls.get('click')?.(); },
+            });
+        }
+        const ids = ['chat-avatar-preview-popup','avatar-cropper-wrap','avatar-cropper-img','avatar-cropper-mask',
+            'avatar-cropper-box','avatar-cropper-retake','avatar-cropper-cancel','avatar-cropper-save',
+            'chat-avatar-preview-status','chat-avatar-preview-note','chat-avatar-preview-image',
+            'chat-avatar-preview-image-shell','chat-avatar-preview-placeholder'];
+        for (const id of ids) h.elements.set(id,element());
+        h.elements.get('chat-avatar-preview-image').removeAttribute = () => {};
+        h.context.document.removeEventListener = () => {};
+        h.context.getComputedStyle = () => ({gap:'0'});
+        h.context.localStorage = {
+            getItem:k => values.get(k) ?? null, setItem:(k,v) => values.set(k,v), removeItem:k => values.delete(k),
+        };
+        h.context.Image = class {
+            naturalWidth = 120;
+            naturalHeight = 120;
+            set src(value) {
+                input = value;
+                const duringSave = outcome === 'reload during encoding' && ++this.constructor.reads === 3;
+                (duringSave ? encode.promise : Promise.resolve()).then(() => this.onload());
+            }
+            static reads = 0;
+        };
+        h.context.document.createElement = tag => {
+            assert.equal(tag,'canvas');
+            return {
+                getContext:() => ({beginPath(){},roundRect(){},closePath(){},clip(){},fillRect(){},drawImage(){},moveTo(){},lineTo(){},arcTo(){},quadraticCurveTo(){}}),
+                toDataURL:() => input + '-cropped',
+            };
+        };
+        pet.location.pathname = '/';
+        pet.innerWidth = 1024; pet.innerHeight = 768;
+        pet.requestAnimationFrame = h.context.requestAnimationFrame = f => { f(); return 1; };
+        pet.cubism4Model = 'model-a';
+        pet.avatarPortrait.capture = async () => {
+            const img = ++captures === 1 ? first : fresh;
+            return {dataUrl:img,sourceDataUrl:img,modelType:'live2d'};
+        };
+        pet.appChatAvatarState.initialize = () => {};
+        core.init();
+        const startingTimers = [...h.timers.values()].filter(t => t.delay === 180).length;
+        const showing = core.showPopup(null,{forceRefresh:true,manualCrop:true,showCard:false});
+        await new Promise(setImmediate);
+        assert.equal(h.dom.chatAvatarPreviewStatus.textContent,'chat.avatarCropperTitle');
+        pet.dispatchEvent({type:'vrm-model-loaded'});
+        if (outcome === 'save retake' || outcome === 'reload during encoding') {
+            await h.elements.get('avatar-cropper-retake').click();
+            assert.equal(h.elements.get('avatar-cropper-img').src,fresh);
+        }
+        h.elements.get(outcome === 'cancel' ? 'avatar-cropper-cancel' : 'avatar-cropper-save').click();
+        if (outcome === 'reload during encoding') {
+            await new Promise(setImmediate);
+            pet.dispatchEvent({type:'vrm-model-loaded'});
+            encode.resolve();
+        }
+        await showing;
+        const disk = JSON.parse(values.get('neko_avatar:A'));
+        const retryCount = [...h.timers.values()].filter(t => t.delay === 180).length - startingTimers;
+        assert.equal(disk.dataUrl,outcome === 'save retake' ? fresh + '-cropped' : first);
+        assert.equal(retryCount,outcome === 'cancel' ? 1 : 0,'cancel clears the cache and retries; saved portraits never need an extra capture');
+        if (outcome === 'cancel') assert.equal(h.dom.chatAvatarPreviewNote.textContent,'chat.avatarPreviewCropCancelled');
     });
 }

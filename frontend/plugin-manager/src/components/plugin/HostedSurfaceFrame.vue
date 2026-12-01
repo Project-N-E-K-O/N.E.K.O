@@ -476,6 +476,10 @@ function normalizeHostedBridgeError(caught: any): HostedBridgeError {
 
   if (!code && typeof data?.code === 'string') code = data.code
   if (details === undefined && data?.details !== undefined) details = data.details
+  if (code === 'PLUGIN_NOT_RUNNING') {
+    const localized = t('plugins.hostedUi.pluginNotRunning')
+    if (localized && localized !== 'plugins.hostedUi.pluginNotRunning') message = localized
+  }
   if (!message && typeof data?.message === 'string') message = data.message
   if (!message) message = caught?.message || String(caught)
 

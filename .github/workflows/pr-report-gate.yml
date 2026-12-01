@@ -37,14 +37,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # The check diffs HEAD against origin/<base> to list changed files.
           fetch-depth: 0
           filter: blob:none
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
 
@@ -65,4 +65,14 @@ jobs:
           PR_BODY="$(jq -r '.body // ""' <<<"$pr_json")"
           PR_LABELS="$(jq -r '[.labels[].name] | join(",")' <<<"$pr_json")"
           export PR_BODY PR_LABELS
-          python scripts/check_pr_report.py --base "origin/${BASE_REF}"
+          gate_script="scripts/check_pr_report.py"
+          if [ -n "${BASE_REF:-}" ]; then
+            # Materialize the base branch's gate script inside scripts/ so
+            # REPO_ROOT = Path(__file__).resolve().parent.parent stays anchored
+            # to the checkout root while preventing PR tampering of the gate.
+            tmp_gate_script="scripts/.base_check_pr_report.$$.py"
+            trap 'rm -f "$tmp_gate_script"' EXIT
+            git show "origin/${BASE_REF}:scripts/check_pr_report.py" > "$tmp_gate_script"
+            gate_script="$tmp_gate_script"
+          fi
+          python -I "$gate_script" --base "origin/${BASE_REF}"

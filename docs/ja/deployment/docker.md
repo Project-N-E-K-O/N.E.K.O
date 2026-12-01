@@ -5,7 +5,7 @@
 リモート応答にLinuxパス/cloud tokenを含めません。platform relayはDocker domainごとの登録不要です。
 認証基盤とElectron対応版公開が#3289 merge条件で、Linux+Windows実機はcommunityが検証します。
 [契約と検証手順](/design/security/community-remote-access)。
-key取得: docker compose exec --user neko -w /app neko-main uv run python -m utils.instance_access
+key取得: docker compose exec --user neko -w /app neko-main uv run --no-sync python -m utils.instance_access
 NEKO_INSTANCE_PUBLIC_ORIGIN に HTTPS を指定する場合、外部ゲートウェイの80番ポートは閉じるかHTTPSへのリダイレクトのみ許可し、同じHostの平文要求を転送しないでください。内部HTTP upstreamは隔離してください。Host一致だけではTLSを証明できません。
 証明書を用意できない自己ホスト環境が多いため、平文HTTP（`http://<NAS-IP>:48911`、`DISABLE_SSL=1`、SSHトンネル等）は既定で許可されます。この場合ペアリング画面はkeyとセッションが暗号化されないことを警告し、セッションcookieは別名・Secureなしで発行されます。可能ならHTTPS/WSSを使い、外部TLS gatewayではNEKO_INSTANCE_PUBLIC_ORIGINを設定します。`NEKO_REQUIRE_HTTPS=1` で平文のリモートペアリングと認証情報を拒否できます。ブラウザはHTTPSまたは`localhost`でのみマイクを許可するため、`http://<IP>` では音声入力は使えません（テキストチャットは利用可）。
 NEKO_COMMUNITY_WEB_REDIRECT_URIは既定で空にしてplatform relayを使います。

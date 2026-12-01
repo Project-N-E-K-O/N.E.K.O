@@ -407,21 +407,29 @@ class CdpConnection:
         self._reader = asyncio.ensure_future(self._read())
 
     @classmethod
-    async def connect(cls, url: str, *, open_timeout: float = CONNECT_TIMEOUT_SECONDS) -> "CdpConnection":
+    async def connect(
+        cls,
+        url: str,
+        *,
+        open_timeout: float = CONNECT_TIMEOUT_SECONDS,
+        additional_headers: dict[str, str] | None = None,
+    ) -> "CdpConnection":
         """Open a connection to a debugging endpoint (``ws://127.0.0.1:port/devtools/browser/...``)."""
         from websockets.asyncio.client import connect
 
-        socket = await connect(
-            url,
+        kwargs: dict[str, Any] = {
             # Screenshots and large pages come back as single messages.
-            max_size=None,
-            open_timeout=open_timeout,
+            "max_size": None,
+            "open_timeout": open_timeout,
             # The endpoint is on this computer: no proxy, and no keepalive
             # pings, which a browser paused in a dialog answers late.
-            proxy=None,
-            ping_interval=None,
-            compression=None,
-        )
+            "proxy": None,
+            "ping_interval": None,
+            "compression": None,
+        }
+        if additional_headers:
+            kwargs["additional_headers"] = dict(additional_headers)
+        socket = await connect(url, **kwargs)
         return cls(socket)
 
     @classmethod

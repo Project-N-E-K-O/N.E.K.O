@@ -3929,3 +3929,24 @@ input:checked + .toggle-slider:before {
 #sidebar.mode-vrm #delete-mmd-animation-btn {
     margin-left: var(--model-manager-side-action-gap) !important;
 }
+
+/* Optional PNGTuber resource action belongs to the model picker. */
+#pngtuber-model-picker.has-optional-resource { display:flex;align-items:center;gap:var(--model-manager-side-action-gap);width:100%; }
+#pngtuber-model-picker.has-optional-resource #live2d-model-select-wrapper { flex:0 1 var(--model-manager-control-width);width:var(--model-manager-control-width);min-width:0; }
+#pngtuber-model-picker.has-optional-resource #live2d-model-select-btn { width:100%!important;min-width:0!important;max-width:100%!important;height:54px!important;padding-top:6px!important;padding-bottom:6px!important; }
+#pngtuber-model-picker.has-optional-resource #live2d-model-select-text { display:block;min-width:0;white-space:nowrap; }
+#pngtuber-resource-action { background:transparent!important;border:none!important;padding:0!important;min-width:40px!important;width:40px!important;height:40px!important;border-radius:0!important;box-shadow:none!important;margin:0!important;flex:0 0 40px;overflow:visible!important; }
+#pngtuber-resource-action img { display:block;width:40px;height:40px;object-fit:contain; }
+#pngtuber-resource-action[hidden],#pngtuber-resource-status[hidden],#pngtuber-optional-models { display:none!important; }
+#pngtuber-resource-action:hover:not(:disabled) { background:transparent!important;opacity:.8;transform:translateY(-1px); }
+#pngtuber-resource-action:active:not(:disabled) { background:transparent!important;transform:translateY(1px) scale(.95)!important;opacity:.9!important; }
+#pngtuber-resource-action:focus-visible { outline:2px solid #a7efff;outline-offset:3px;border-radius:50%!important; }
+#pngtuber-resource-action[data-mode="busy"]:disabled { opacity:1;cursor:progress; }
+#pngtuber-resource-status { font-size:12px;line-height:1.5;margin:6px 0 0;color:#ffd6a5;max-width:100%;overflow-wrap:anywhere; }
+
+#pngtuber-model-picker.has-optional-resource #live2d-model-select-text.pngtuber-resource-pending { font-size:12px;letter-spacing:0; }
+
+/* Match the import row: its 108x81 icon is displayed at its natural aspect ratio. */
+#pngtuber-model-picker.has-optional-resource { gap:0; }
+#pngtuber-resource-action { min-width:calc(40px * 108 / 81)!important;width:calc(40px * 108 / 81)!important;flex:0 0 calc(40px * 108 / 81); }
+#pngtuber-resource-action img { width:auto!important;height:40px!important;max-width:none; }
