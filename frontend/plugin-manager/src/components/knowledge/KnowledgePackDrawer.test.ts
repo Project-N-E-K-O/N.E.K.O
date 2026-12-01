@@ -4,6 +4,7 @@ import { createApp, h, markRaw, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
+import { MARKET_AUTH_CHANGED_EVENT } from '@/api/marketBridge'
 import { KnowledgeApiError, type KnowledgePack, type KnowledgePackJob } from '@/api/knowledge'
 
 const api = vi.hoisted(() => ({ sources: vi.fn(), sourceVersions: vi.fn(), restoreSource: vi.fn(), removeSource: vi.fn(), exportPack: vi.fn(), deleteExport: vi.fn(), artifact: vi.fn(), publish: vi.fn() }))
@@ -111,7 +112,8 @@ describe('pack documents, versions and publication', () => {
 
   it.each([false, true])('offers market login in the publication form (session expired on submit: %s)', async expired => {
     const fetch = mockMarketSession(expired)
-    vi.spyOn(window, 'open').mockReturnValue(null)
+    const popup = { opener: null, location: { href: '' }, closed: false, close: vi.fn() }
+    vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
     await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
       result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
     buttons('Publish to market')[0]!.click()
@@ -127,8 +129,28 @@ describe('pack documents, versions and publication', () => {
     buttons(enUS.knowledge.loginToMarket)[0]!.click()
     await flush()
     expect(fetch.mock.calls.some(([url]) => url === '/market/oauth/start')).toBe(true)
+    expect(popup.location.href).toBe('https://example.test/authorize')
     expect(document.querySelector<HTMLInputElement>('.el-dialog input')!.value).toBe('My notes')
     expect(api.publish).toHaveBeenCalledTimes(expired ? 1 : 0)
+  })
+
+  it('rechecks an open publication and clears consent after a market account change', async () => {
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'My notes' } } as KnowledgePackJob])
+    buttons('Publish to market')[0]!.click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(false)
+    mockMarketSession(false)
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(buttons(enUS.knowledge.loginToMarket)).toHaveLength(1)
+    mockMarketSession(true)
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(buttons('Publish to market').at(-1)!.disabled).toBe(true)
+    expect(api.publish).not.toHaveBeenCalled()
   })
 
   it.each([null, { pack_id: 'imp.other', source: { name: 'Other' }, sources_managed: true } as KnowledgePack])('does not delete a document after the confirmation target changes (%s)', async nextPack => {

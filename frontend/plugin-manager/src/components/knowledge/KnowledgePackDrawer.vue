@@ -104,7 +104,7 @@
         <el-checkbox v-if="publicationMarketReady" v-model="publicationConfirmed" data-testid="knowledge-publish-confirm">{{ t('knowledge.publishConfirmation') }}</el-checkbox>
       </el-form>
       <p v-if="!publicationMarketReady" role="status">
-        {{ t(authCheck === 'loading' ? 'common.loading' : authCheck === 'failed' ? 'market.loginFailed'
+        {{ t(authCheck === 'loading' ? 'common.loading' : authCheck === 'unpaired' ? 'market.pairRequired' : authCheck === 'failed' ? 'market.loginFailed'
           : marketAuthStateMessageKey || (marketAuthBusy ? 'market.loginStarted' : 'knowledge.reasons.market_auth_required')) }}
       </p>
       <template #footer>
@@ -170,7 +170,8 @@ const publicationDescription = ref('')
 const publicationConfirmed = ref(false)
 const publicationStarted = ref(false)
 const publishing = ref(false)
-const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey, loadMarketAuthStatus, startMarketLogin } = useMarketAuth()
+const { marketAuth, marketAuthBusy, marketAuthCheck: authCheck, marketAuthStateMessageKey,
+  loadMarketAuthStatus, startMarketLogin, onExternalAccountChange } = useMarketAuth()
 const publicationMarketReady = computed(() => authCheck.value === 'ready' && marketAuth.value.authenticated && !marketAuthStateMessageKey.value)
 let publicationId = ''
 // Keep uncertain requests per immutable artifact, even after opening another form.
@@ -192,6 +193,13 @@ watch([() => props.modelValue, () => props.pack?.pack_id], () => {
   if (props.modelValue && props.pack) void loadDocuments()
 }, { immediate: true })
 watch(requiresAcknowledgment, () => { acknowledged.value = false })
+watch(publicationOpen, (open, _, onCleanup) => {
+  if (!open) return
+  onCleanup(onExternalAccountChange(() => {
+    publicationConfirmed.value = false
+    void loadMarketAuthStatus()
+  }))
+})
 watch(() => props.jobs.map(job => `${job.job_id}:${job.state}`).join('|'), () => {
   if (props.modelValue && props.pack) void loadDocuments()
 })
