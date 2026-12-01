@@ -152,8 +152,12 @@ class RenderingMixin:
                         filtered = dict(section)
                         filtered['facts'] = legacy_facts
                         view[section_key] = filtered
-                    else:
+                    elif 'facts' not in section:
                         view[section_key] = section
+                    else:
+                        filtered = dict(section)
+                        filtered['facts'] = []
+                        view[section_key] = filtered
                 continue
             # Authorize entries individually, not whole sections by metadata: section keys contain
             # kind:subject_id without scope. Same kind/ID under distinct custom scopes
@@ -190,7 +194,12 @@ class RenderingMixin:
                     filtered.pop('display_name', None)
                 view[section_key] = filtered
             elif (scoped_subject.key, scoped_subject.scope) in allowed_keys:
-                view[section_key] = section
+                if 'facts' not in section:
+                    view[section_key] = section
+                else:
+                    filtered = dict(section)
+                    filtered['facts'] = []
+                    view[section_key] = filtered
         return view
 
     @staticmethod
@@ -506,7 +515,10 @@ class RenderingMixin:
         for entity_key, section in persona.items():
             if not isinstance(section, dict):
                 continue
-            for entry in section.get('facts', []):
+            facts = section.get('facts')
+            if not isinstance(facts, list):
+                continue
+            for entry in facts:
                 if not isinstance(entry, dict):
                     # Pre-PR-1 schema sometimes stored facts as bare
                     # strings; the legacy render path used to emit them.
@@ -704,11 +716,14 @@ class RenderingMixin:
         for section_key, section in (persona or {}).items():
             if not isinstance(section, dict):
                 continue
+            facts = section.get('facts')
+            if not isinstance(facts, list):
+                continue
             in_scoped_section = (
                 isinstance(section_key, str)
                 and section_key.startswith(SCOPED_PERSONA_PREFIX)
             )
-            for entry in section.get('facts', []):
+            for entry in facts:
                 if isinstance(entry, dict) and is_permanently_suppressed(entry):
                     bucket = _subject(entry, allow_legacy=not in_scoped_section)
                     if bucket is not None:

@@ -668,6 +668,106 @@ async def test_external_fusion_cas_rejects_concurrent_suppression_or_protection(
     assert not any(e.get("text") == "Stale digest folding A + B." for e in facts)
 
 
+@pytest.mark.asyncio
+async def test_external_fusion_blocks_wording_retired_restatement_but_allows_stale_and_new():
+    """Source B fusion output repeating a wording-retired (hollow/redundant/merged)
+    same-scope tombstone must be rejected, while a stale-retired tombstone text
+    and distinct texts remain allowed."""
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    group = MemorySubject.group_chat("qq", "100")
+    tombstone_hollow = {
+        "id": "t_hollow",
+        "text": "Deeply bonded soul.",
+        "source": "external_import",
+        "external_import": {"folded_fingerprints": ["fp_a"]},
+        **_retired(issue="hollow"),
+    }
+    tombstone_merged = {
+        "id": "t_merged",
+        "text": "Merged away wording.",
+        "source": "reflection",
+        PERMANENT_SUPPRESSION_KEY: build_permanent_suppression(
+            "merged", now_iso, merged_into="p_target",
+        ),
+    }
+    tombstone_stale = {
+        "id": "t_stale",
+        "text": "Currently lives in Kyoto.",
+        "source": "external_import",
+        "external_import": {"folded_fingerprints": ["fp_a"]},
+        **_retired(issue="stale"),
+    }
+    # A malformed/scoped tombstone in master must not block legacy-private fusion.
+    tombstone_scoped = {
+        "id": "t_scoped",
+        "text": "Scoped hollow wording.",
+        "source": "reflection",
+        **group.as_entry_fields(),
+        **_retired(issue="hollow"),
+    }
+
+    # Case 1: all fused items restate wording-blocked tombstones -> 0 added, bucket untouched.
+    harness_all_blocked = _FusionHarness(
+        {"master": {"facts": [dict(tombstone_hollow), dict(tombstone_merged)]}},
+        stub_fused=[
+            {"text": "Deeply bonded soul.", "importance": 8},
+            {"text": "Merged away wording.", "importance": 7},
+        ],
+    )
+    res_blocked = await harness_all_blocked.afuse_external_facts(
+        "Neko", "master", _candidates("Source B blocked only"), "hermes",
+    )
+    assert res_blocked == {"added": 0, "skipped": 1, "fused": False}
+    assert harness_all_blocked.save_count == 0
+    assert len(harness_all_blocked.persona["master"]["facts"]) == 2
+    assert all(
+        PERMANENT_SUPPRESSION_KEY in e
+        for e in harness_all_blocked.persona["master"]["facts"]
+    )
+
+    # Case 2: mixed output -> wording-blocked dropped, stale-retired + scoped-tombstone + new allowed.
+    harness_mixed = _FusionHarness(
+        {
+            "master": {
+                "facts": [
+                    dict(tombstone_hollow),
+                    dict(tombstone_merged),
+                    dict(tombstone_stale),
+                    dict(tombstone_scoped),
+                ],
+            },
+        },
+        stub_fused=[
+            {"text": "Deeply bonded soul.", "importance": 9},
+            {"text": "Merged away wording.", "importance": 8},
+            {"text": "Currently lives in Kyoto.", "importance": 7},
+            {"text": "Scoped hollow wording.", "importance": 6},
+            {"text": "Brand new concrete preference.", "importance": 5},
+        ],
+    )
+    res_mixed = await harness_mixed.afuse_external_facts(
+        "Neko", "master", _candidates("Source B mixed"), "hermes",
+    )
+    assert res_mixed == {"added": 3, "skipped": 0, "fused": True}
+    live_texts = {
+        e["text"]
+        for e in harness_mixed.persona["master"]["facts"]
+        if PERMANENT_SUPPRESSION_KEY not in e
+    }
+    assert live_texts == {
+        "Currently lives in Kyoto.",
+        "Scoped hollow wording.",
+        "Brand new concrete preference.",
+    }
+    # Tombstones themselves remain intact.
+    tombstone_ids = {
+        e["id"]
+        for e in harness_mixed.persona["master"]["facts"]
+        if PERMANENT_SUPPRESSION_KEY in e
+    }
+    assert tombstone_ids == {"t_hollow", "t_merged", "t_stale", "t_scoped"}
+
+
 # ── 4. memory/persona/rendering.py ──────────────────────────────────────
 
 
@@ -820,6 +920,67 @@ async def test_render_hides_scoped_reflection_using_raw_persona_while_excluding_
     assert "Group A live note" in rendered
     assert "Group A active impression" in rendered
     assert "Corrupt retired line" in rendered
+
+
+def test_retired_persona_hides_and_prepare_render_tolerate_non_list_facts(tmp_path):
+    """retired_persona_hides and _prepare_render must not crash when raw
+    persona contains sections whose 'facts' value is None, str, dict, or int,
+    while valid list tombstones still hide matching reflections."""
+    env = _install(str(tmp_path))
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    persona = {
+        "master": {
+            "facts": [
+                {"id": "p_valid_ret", "text": "Retired private line", **_retired()},
+            ],
+        },
+        "neko": {"facts": None},
+        "relationship": {"facts": "bad"},
+        "custom_bad": {"facts": {"unexpected": True}},
+        "custom_int": {"facts": 42},
+        "@subject/group_chat:qq:999": {
+            "subject_kind": "group_chat",
+            "subject_id": "qq:999",
+            "scope": "group_chat:qq:999",
+            "facts": None,
+        },
+        "@subject/group_chat:qq:888": {
+            "subject_kind": "group_chat",
+            "facts": "corrupt",
+        },
+    }
+
+    hides = env.pm.retired_persona_hides(persona)
+    assert hides({"text": "Retired private line"}) is True
+    assert hides({"text": "Unrelated private line"}) is False
+
+    confirmed = [
+        {
+            "id": "r_hidden",
+            "text": "Retired private line",
+            "entity": "master",
+            "status": "confirmed",
+            "created_at": now_iso,
+            "reinforcement": 2.0,
+            "disputation": 0.0,
+            "rein_last_signal_at": now_iso,
+        },
+        {
+            "id": "r_visible",
+            "text": "Visible private reflection",
+            "entity": "master",
+            "status": "confirmed",
+            "created_at": now_iso,
+            "reinforcement": 2.0,
+            "disputation": 0.0,
+            "rein_last_signal_at": now_iso,
+        },
+    ]
+    prep = env.pm._prepare_render(persona, [], confirmed)
+    kept_texts = [r["text"] for r in prep.reflections]
+    assert "Retired private line" not in kept_texts
+    assert "Visible private reflection" in kept_texts
 
 
 # ── 5. memory/reflection/promotion.py ───────────────────────────────────

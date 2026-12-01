@@ -150,6 +150,14 @@ def _stamp_vec(entry: dict, vec: list[float]) -> dict:
             'Considering [0] and [1], merge them:\n[{"action": "merge", "source_ids": ["r1", "r2"], "absorbed_from_fact_ids": [], "produce": {"text": "merged"}}]\nDone.',
             [{"action": "merge", "source_ids": ["r1", "r2"], "absorbed_from_fact_ids": [], "produce": {"text": "merged"}}],
         ),
+        (
+            'Ref [0] and [1]:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```',
+            [{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}],
+        ),
+        (
+            'Ref [0] and [1]:\n```json\n[]\n```',
+            [],
+        ),
     ],
 )
 def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
@@ -163,6 +171,8 @@ def test_parse_refine_json_handles_fences_prose_and_quirks(raw, expected):
     [
         'Example: [{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}]\nFinal answer: []',
         '[{"action": "merge", "source_ids": ["r1", "r2"], "produce": {"text": "ex"}}] Note: return [] when nothing to do.',
+        'Example:\n```json\n[{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```\nFinal answer: []',
+        'Example: [{"action": "merge", "source_ids": ["a1", "a2"], "produce": {"text": "loves coffee"}}]\n```json\n[]\n```',
     ],
 )
 @pytest.mark.asyncio
@@ -1131,6 +1141,173 @@ async def test_reflection_apply_refine_merge_and_modify_fold_absorbed_fact_prove
     assert mod_same["speaker_trust"] == pytest.approx(0.5)
     assert mod_same["speaker_entity_id"] == "ent_alice"
     assert mod_same["fact_source_counts"] == {"user": 2, "ai": 0}
+
+
+def test_split_and_merge_preserve_source_facts_oldest_at_and_retirement_cutoff(tmp_path):
+    from memory._reflection.refine import build_merge_reflection, build_split_reflection
+    from memory.introspection import PERMANENT_SUPPRESSION_KEY, build_permanent_suppression
+
+    now = datetime(2026, 11, 10, 12, 0, 0)
+    kwargs = {"id_factory": lambda text: f"ref_{text}", "normalizer": lambda e: e}
+    s_new_1 = {
+        "id": "r1",
+        "text": "主人住在北京",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-11-05T10:00:00",
+        "source_fact_ids": ["f1"],
+        "source_facts_oldest_at": "2026-11-05T09:00:00",
+    }
+    s_new_2 = {
+        "id": "r2",
+        "text": "主人最近在北京生活",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-11-06T10:00:00",
+        "source_fact_ids": ["f2"],
+        "source_facts_oldest_at": "2026-11-03T08:00:00",
+    }
+    s_unknown = {
+        "id": "r3",
+        "text": "主人之前去过北京",
+        "entity": "master",
+        "status": "confirmed",
+        "confirmed_at": "2026-11-06T10:00:00",
+        "source_fact_ids": ["f3"],
+    }
+
+    # 1) Split preserves valid source_facts_oldest_at and omits when absent/malformed.
+    split_known = build_split_reflection(
+        s_new_1, {"text": "主人住在北京"}, "master", now, split_count=2, **kwargs,
+    )
+    assert split_known["source_facts_oldest_at"] == "2026-11-05T09:00:00"
+
+    split_unknown = build_split_reflection(
+        s_unknown, {"text": "主人去过北京"}, "master", now, split_count=2, **kwargs,
+    )
+    assert split_unknown.get("source_facts_oldest_at") is None
+
+    # 2) Merge takes earliest timestamp when all sources (and absorbed facts) are known.
+    merged_known = build_merge_reflection(
+        [s_new_1, s_new_2], [], {"text": "主人住在北京"}, "master", now, **kwargs,
+    )
+    assert merged_known["source_facts_oldest_at"] == "2026-11-03T08:00:00"
+
+    merged_with_known_fact = build_merge_reflection(
+        [s_new_1, s_new_2],
+        ["f_abs"],
+        {"text": "主人住在北京"},
+        "master",
+        now,
+        absorbed_facts=[{"id": "f_abs", "text": "x", "created_at": "2026-11-02T07:00:00"}],
+        **kwargs,
+    )
+    assert merged_with_known_fact["source_facts_oldest_at"] == "2026-11-02T07:00:00"
+
+    # 3) Merge stays unknown (None/absent) if any source or absorbed fact lacks a parseable timestamp.
+    merged_missing_src = build_merge_reflection(
+        [s_new_1, s_unknown], [], {"text": "主人住在北京"}, "master", now, **kwargs,
+    )
+    assert merged_missing_src.get("source_facts_oldest_at") is None
+
+    merged_missing_fact_dict = build_merge_reflection(
+        [s_new_1, s_new_2], ["f_unfetched"], {"text": "主人住在北京"}, "master", now, **kwargs,
+    )
+    assert merged_missing_fact_dict.get("source_facts_oldest_at") is None
+
+    merged_undated_fact = build_merge_reflection(
+        [s_new_1, s_new_2],
+        ["f_undated"],
+        {"text": "主人住在北京"},
+        "master",
+        now,
+        absorbed_facts=[{"id": "f_undated", "text": "no date"}],
+        **kwargs,
+    )
+    assert merged_undated_fact.get("source_facts_oldest_at") is None
+
+    # 4) retired_persona_hides does NOT falsely hide a post-retirement merged reflection,
+    #    while an unknown-age merge stays conservatively hidden.
+    _, pm, _, _ = _install_stores(str(tmp_path))
+    persona = {
+        "master": {
+            "facts": [
+                {
+                    "id": "p_stale",
+                    "text": "主人住在北京",
+                    PERMANENT_SUPPRESSION_KEY: build_permanent_suppression(
+                        "moved away", "2026-11-01T00:00:00", issue="stale",
+                    ),
+                },
+            ],
+        },
+    }
+    hides = pm.retired_persona_hides(persona)
+    assert hides(merged_known) is False
+    assert hides(merged_with_known_fact) is False
+    assert hides(split_known) is False
+    assert hides(merged_missing_src) is True
+    assert hides(merged_missing_fact_dict) is True
+    assert hides(merged_undated_fact) is True
+
+
+@pytest.mark.asyncio
+async def test_reflection_introspection_apply_counts_mixed_scope_merge_as_stale_and_saves_others(
+    tmp_path,
+):
+    from memory.introspection import (
+        ACTION_MERGE,
+        ACTION_REWRITE,
+        is_permanently_suppressed,
+    )
+
+    _, _, refl_engine, _ = _install_stores(str(tmp_path))
+    now_iso = datetime.now().isoformat()
+    r_priv = refl_engine._normalize_reflection({
+        "id": "r_priv", "text": "private line", "entity": "master",
+        "status": "confirmed", "source_fact_ids": ["f1"],
+        "created_at": now_iso, "confirmed_at": now_iso,
+    })
+    # Simulates a mid-flight scope change on a target during a private review.
+    r_scoped = refl_engine._normalize_reflection({
+        "id": "r_scoped", "text": "scoped line", "entity": "master",
+        "status": "confirmed", "source_fact_ids": ["f2"],
+        "created_at": now_iso, "confirmed_at": now_iso,
+        **GROUP_A.as_entry_fields(),
+    })
+    r_valid = refl_engine._normalize_reflection({
+        "id": "r_valid", "text": "valid rewrite target", "entity": "master",
+        "status": "confirmed", "source_fact_ids": ["f3"],
+        "created_at": now_iso, "confirmed_at": now_iso,
+    })
+    await refl_engine.asave_reflections("小天", [r_priv, r_scoped, r_valid])
+
+    res = await refl_engine.aapply_introspection_actions("小天", [
+        {
+            "action": ACTION_MERGE,
+            "targets": [("r_priv", "private line"), ("r_scoped", "scoped line")],
+            "entity": "master",
+            "text": "should not merge across scopes",
+            "reason": "duplicate",
+        },
+        {
+            "action": ACTION_REWRITE,
+            "targets": [("r_valid", "valid rewrite target")],
+            "entity": "master",
+            "text": "rewritten valid line",
+            "reason": "tighten wording",
+        },
+    ])
+    assert res == {"applied": 1, "stale": 1}
+
+    reloaded = await refl_engine.aload_reflections("小天")
+    by_id = {r["id"]: r for r in reloaded}
+    assert set(by_id) == {"r_priv", "r_scoped", "r_valid"}
+    assert is_permanently_suppressed(by_id["r_priv"]) is False
+    assert is_permanently_suppressed(by_id["r_scoped"]) is False
+    assert by_id["r_priv"]["text"] == "private line"
+    assert by_id["r_scoped"]["text"] == "scoped line"
+    assert by_id["r_valid"]["text"] == "rewritten valid line"
 
 
 # ── 5. Three-state scope invariant in cold_store & long_term_sync ────

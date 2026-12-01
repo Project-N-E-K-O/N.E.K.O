@@ -202,7 +202,7 @@ class RefinementMixin:
             build_permanent_suppression,
         )
 
-        from memory.scopes import entry_matches_subject
+        from memory.scopes import MemoryScopeError, entry_matches_subject
 
         applied = 0
         stale = 0
@@ -255,10 +255,14 @@ class RefinementMixin:
                         # of the merge as a fresh, uncooled reflection.
                         stale += 1
                         continue
-                    merged = self._build_merge_reflection(
-                        srcs, [], {'text': act['text']},
-                        srcs[0].get('entity') or 'master', now,
-                    )
+                    try:
+                        merged = self._build_merge_reflection(
+                            srcs, [], {'text': act['text']},
+                            srcs[0].get('entity') or 'master', now,
+                        )
+                    except MemoryScopeError:
+                        stale += 1
+                        continue
                     # The refine builder keeps only the top reinforcement;
                     # dropping a source's disputation or decay clock here
                     # could lift a disputed line to promotion.

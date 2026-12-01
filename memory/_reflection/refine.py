@@ -33,6 +33,69 @@ _PROVENANCE_KEYS = (
 )
 
 
+def _parse_oldest_at(value: object) -> tuple[datetime, str] | None:
+    """Return ``(naive_local_dt, original_iso)`` when ``value`` is a valid ISO timestamp."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    from memory.temporal import _parse_iso_safe, to_naive_local
+
+    parsed = to_naive_local(_parse_iso_safe(value))
+    if parsed is None:
+        return None
+    return parsed, value
+
+
+def _merged_source_facts_oldest_at(
+    srcs: list[dict],
+    fact_source_ids: list[str],
+    absorbed_facts=(),
+) -> str | None:
+    """Compute earliest ``source_facts_oldest_at`` across merged sources and absorbed facts.
+
+    Returns ``None`` whenever any source reflection or any absorbed fact lacks a
+    parseable timestamp (including when a ``fact_source_ids`` entry has no
+    corresponding dict in ``absorbed_facts``), preserving conservative hiding by
+    ``retired_persona_hides``.
+    """
+    if not srcs:
+        return None
+    timestamps: list[tuple[datetime, str]] = []
+    for source in srcs:
+        if not isinstance(source, dict):
+            return None
+        parsed = _parse_oldest_at(source.get("source_facts_oldest_at"))
+        if parsed is None:
+            return None
+        timestamps.append(parsed)
+
+    absorbed_list = [f for f in (absorbed_facts or ()) if isinstance(f, dict)]
+    absorbed_by_id = {
+        f["id"]: f for f in absorbed_list
+        if isinstance(f.get("id"), str) and f["id"]
+    }
+    checked_fact_ids: set[str] = set()
+    for fid in fact_source_ids or ():
+        fact = absorbed_by_id.get(fid)
+        if fact is None:
+            return None
+        parsed = _parse_oldest_at(fact.get("created_at"))
+        if parsed is None:
+            return None
+        timestamps.append(parsed)
+        checked_fact_ids.add(fid)
+
+    for fact in absorbed_list:
+        fid = fact.get("id")
+        if isinstance(fid, str) and fid in checked_fact_ids:
+            continue
+        parsed = _parse_oldest_at(fact.get("created_at"))
+        if parsed is None:
+            return None
+        timestamps.append(parsed)
+
+    return min(timestamps, key=lambda item: item[0])[1] if timestamps else None
+
+
 def _carry_scope_and_provenance(
     target: dict,
     srcs: list[dict],
@@ -205,6 +268,9 @@ def build_split_reflection(
         )
         if src.get("auto_confirmed"):
             built["auto_confirmed"] = True
+    split_oldest = _parse_oldest_at(src.get("source_facts_oldest_at"))
+    if split_oldest is not None:
+        built["source_facts_oldest_at"] = split_oldest[1]
     _carry_scope_and_provenance(built, [src])
     return normalizer(_carry_user_backing(built, [src]))
 
@@ -272,6 +338,9 @@ def build_merge_reflection(
         )
         if any(source.get("auto_confirmed") for source in srcs):
             built["auto_confirmed"] = True
+    merged_oldest = _merged_source_facts_oldest_at(srcs, fact_source_ids, absorbed_facts)
+    if merged_oldest is not None:
+        built["source_facts_oldest_at"] = merged_oldest
     built.update(merged_evidence_state(srcs))
     _carry_scope_and_provenance(built, srcs, absorbed_facts)
     return normalizer(_carry_user_backing(

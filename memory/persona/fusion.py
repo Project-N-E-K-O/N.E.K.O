@@ -81,7 +81,11 @@ from config.prompts.prompts_memory import (
     get_persona_fusion_prompt,
 )
 from memory.evidence import initial_reinforcement_from_importance
-from memory.introspection import is_permanently_suppressed
+from memory.introspection import (
+    is_permanently_suppressed,
+    retirement_blocks_restatement,
+)
+from memory.scopes import is_legacy_private_entry
 from utils.file_utils import robust_json_loads
 from utils.language_utils import (
     detect_prompt_language_with_ascii_fallback,
@@ -250,9 +254,23 @@ class ExternalFusionMixin:
                 f for f in section_facts
                 if not self._is_mutable_external_entry(f)
             ]
+            # Block fused items that verbatim-restate a same-scope (legacy-private)
+            # tombstone retired for its wording / merge / restatement. Stale /
+            # contradicted / card-conflict retirements are not blocked so fresh
+            # facts can legitimately re-introduce them.
+            blocked_retired_texts = {
+                str(f.get("text") or "").strip()
+                for f in non_external
+                if isinstance(f, dict)
+                and is_legacy_private_entry(f)
+                and retirement_blocks_restatement(f)
+                and str(f.get("text") or "").strip()
+            }
             stop_names = await self._aget_entity_stop_names(name)
             survivors: list[dict] = []
             for item in fused:
+                if str(item["text"]).strip() in blocked_retired_texts:
+                    continue
                 # Compare against "non-external-import entries + accepted survivors" — prevent two mutually
                 # contradictory entries in the same fusion batch from both being accepted and rendered together (Codex P2).
                 code, old_text = self._evaluate_fact_contradiction(

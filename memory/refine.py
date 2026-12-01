@@ -93,13 +93,71 @@ _OUTER_FENCE_CLOSE_RE = re.compile(r"\r?\n?[ \t]*```\s*$")
 _FENCED_BLOCK_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\r?\n?([\s\S]*?)```")
 
 
+def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
+    """Scan ``fragment`` for balanced JSON action arrays (non-empty list of dicts or ``[]``).
+
+    Ignores prose index citations such as ``[0]`` by requiring action-array
+    shape (empty list or list of dicts).
+    """
+    dict_list_candidates: list[list] = []
+    empty_list_seen = False
+    n = len(fragment)
+    i = 0
+    attempts = 0
+    while i < n and attempts < 64:
+        start = fragment.find("[", i)
+        if start == -1:
+            break
+        attempts += 1
+        depth = 0
+        in_string = False
+        escape = False
+        end = -1
+        for j in range(start, n):
+            ch = fragment[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        if end == -1:
+            i = start + 1
+            continue
+        candidate = fragment[start : end + 1]
+        try:
+            parsed = robust_json_loads(candidate)
+        except json.JSONDecodeError:
+            i = start + 1
+            continue
+        i = end + 1
+        if isinstance(parsed, list):
+            if not parsed:
+                empty_list_seen = True
+            elif all(isinstance(item, dict) for item in parsed):
+                dict_list_candidates.append(parsed)
+    return dict_list_candidates, empty_list_seen
+
+
 def parse_refine_json(raw: str):
     """Parse LLM refine output tolerating markdown fences, prose wrappers, and JSON quirks.
 
     Tries ``robust_json_loads`` directly first so valid JSON strings containing
     triple backticks are never corrupted, then falls back to case-insensitive
     markdown fence extraction and balanced JSON array extraction from prose.
-    Raises ``json.JSONDecodeError`` when no valid payload can be extracted.
+    Raises ``json.JSONDecodeError`` when no valid payload can be extracted or
+    when fenced and unfenced action arrays conflict ambiguously.
     """
     text = raw.strip()
     try:
@@ -127,7 +185,9 @@ def parse_refine_json(raw: str):
 
     # 2. Extract fenced code blocks embedded inside surrounding prose.
     #    Collect all fenced list blocks and take the LAST one so an illustrative
-    #    example block followed by a final fenced ``[]`` returns ``[]``.
+    #    example block followed by a final fenced ``[]`` returns ``[]``. Fail
+    #    closed if outside-fence prose also contains action arrays (``[]`` or
+    #    lists of dicts), while ignoring prose index citations like ``[0]``.
     fenced_lists: list[list] = []
     for match in _FENCED_BLOCK_RE.finditer(text):
         inner = match.group(1).strip()
@@ -143,59 +203,16 @@ def parse_refine_json(raw: str):
         except json.JSONDecodeError:
             continue
     if fenced_lists:
+        outside_text = _FENCED_BLOCK_RE.sub(" ", text)
+        outside_dict_lists, outside_empty_seen = _scan_unfenced_action_arrays(outside_text)
+        if outside_dict_lists or outside_empty_seen:
+            raise json.JSONDecodeError(
+                "ambiguous mixed fenced and unfenced refine action arrays", text, 0,
+            )
         return fenced_lists[-1]
 
     # 3. Extract balanced JSON action arrays embedded in prose without fences.
-    #    Ignore prose index citations such as ``[0]`` by requiring action-array
-    #    shape (empty list or list of dicts).
-    dict_list_candidates: list[list] = []
-    empty_list_seen = False
-    n = len(text)
-    i = 0
-    attempts = 0
-    while i < n and attempts < 64:
-        start = text.find("[", i)
-        if start == -1:
-            break
-        attempts += 1
-        depth = 0
-        in_string = False
-        escape = False
-        end = -1
-        for j in range(start, n):
-            ch = text[j]
-            if in_string:
-                if escape:
-                    escape = False
-                elif ch == "\\":
-                    escape = True
-                elif ch == '"':
-                    in_string = False
-                continue
-            if ch == '"':
-                in_string = True
-            elif ch == "[":
-                depth += 1
-            elif ch == "]":
-                depth -= 1
-                if depth == 0:
-                    end = j
-                    break
-        if end == -1:
-            i = start + 1
-            continue
-        candidate = text[start : end + 1]
-        try:
-            parsed = robust_json_loads(candidate)
-        except json.JSONDecodeError:
-            i = start + 1
-            continue
-        i = end + 1
-        if isinstance(parsed, list):
-            if not parsed:
-                empty_list_seen = True
-            elif all(isinstance(item, dict) for item in parsed):
-                dict_list_candidates.append(parsed)
+    dict_list_candidates, empty_list_seen = _scan_unfenced_action_arrays(text)
 
     if dict_list_candidates and empty_list_seen:
         raise json.JSONDecodeError(
