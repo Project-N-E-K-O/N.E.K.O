@@ -884,7 +884,7 @@ PERMISSION_BRIDGE_PREFIXES = {
     'ko': ("그리고 겸사겸사", "겸사겸사", "그리고", "또", "아참", "참", "제발"),
     'ru': ("а заодно", "и заодно", "а ещё", "а еще", "и ещё", "и еще", "пожалуйста", "заодно", "кстати", "ещё", "еще", "и"),
     'es': ("y por cierto", "y además", "y ademas", "por cierto", "por favor", "además", "ademas", "también", "tambien", "y"),
-    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "por favor", "aliás", "alias", "também", "tambem", "e"),
+    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "por favor", "aliás", "também", "tambem", "e"),
 }
 
 # Unambiguous transition phrases that can split an inline ``also_new`` task from
@@ -912,7 +912,7 @@ PERMISSION_ADDITIVE_BRIDGE_PHRASES = {
     'ko': ("그리고 겸사겸사", "겸사겸사", "아참", "또"),
     'ru': ("а заодно", "и заодно", "а ещё", "а еще", "и ещё", "и еще", "заодно", "кстати", "ещё", "еще"),
     'es': ("y por cierto", "y además", "y ademas", "por cierto", "además", "ademas", "también", "tambien"),
-    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "aliás", "alias", "também", "tambem"),
+    'pt': ("e aliás", "e alias", "e além disso", "e alem disso", "e também", "e tambem", "além disso", "alem disso", "aliás", "também", "tambem"),
 }
 
 # Negation or restrictive constraint starters across all 8 languages. A clause

@@ -7543,7 +7543,11 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
     assert told4 == []
 
     # 5. Multiple deferred additive clauses strip in one pass while keeping trailing/interleaved constraints.
-    from nekopower.host.task_agents.types import extract_permission_note, strip_deferred_also_new_clauses
+    from nekopower.host.task_agents.types import (
+        extract_permission_note,
+        is_also_new_grounded,
+        strip_deferred_also_new_clauses,
+    )
 
     multi_stripped = strip_deferred_also_new_clauses(
         "Yes; also read the report; only delete tmp files; also check the weather"
@@ -7575,6 +7579,10 @@ async def test_permission_rejected_also_new_strips_deferred_side_task_while_pres
     ):
         kept_note = extract_permission_note(strip_deferred_also_new_clauses(guarded_reply))
         assert expected_token in kept_note, (guarded_reply, kept_note)
+
+    # 7. English shell `alias` command must never collide with Portuguese "aliás".
+    assert is_also_new_grounded("rm='rm -i'", "Yes; alias rm='rm -i'") is False
+    assert extract_permission_note(strip_deferred_also_new_clauses("Yes; alias rm='rm -i'")) == "alias rm='rm -i'"
 
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 
