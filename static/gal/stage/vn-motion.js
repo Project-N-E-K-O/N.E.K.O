@@ -261,7 +261,7 @@
     for (var id in trailTargets) {
       if (faceOwn > 0.001 && RIG_IDS[id]) continue;          // 脸归 face rig
       if (faceOwn > 0.001 && FACE_OWNED.indexOf(id) !== -1) continue;
-      if (mouthYielded && id === 'ParamMouthOpenY') continue;
+      if ((mouthYielded || hostLipSync()) && id === 'ParamMouthOpenY') continue;
       var target = trailTargets[id];
       var cur = get(id);
       if (id === 'ParamEyeLOpen' || id === 'ParamEyeROpen') {
@@ -473,14 +473,21 @@
     return v;
   }
 
+  // On the desktop the main program drives the mouth from the voice audio; while it
+  // does, the face rig must leave ParamMouthOpenY alone or she speaks with a closed mouth.
+  function hostLipSync() {
+    try { var m = window.live2dManager; return !!(m && typeof m.hasActiveLipSync === 'function' && m.hasActiveLipSync()); } catch (e) { return false; }
+  }
+
   function rigWrite(coreModel) {
     var t = now();
+    var mouthFree = mouthYielded || hostLipSync();
     if (!rigFrame.vals || t - rigFrame.t > 8) { rigFrame.vals = rigCompute(t); rigFrame.t = t; }
     var vals = rigFrame.vals;
     var w = clamp01(faceOwn);
     var foreign = foreignModel();
     for (var pid in vals) {
-      if (pid === FACE.mouth && mouthYielded) continue;
+      if (pid === FACE.mouth && mouthFree) continue;
       if (foreign) { foreignWrite(coreModel, pid, vals[pid], w); continue; }   // M33：换角色时按通道写
       try {
         if (w >= 0.999) coreModel.setParameterValueById(pid, vals[pid]);

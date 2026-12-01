@@ -21,6 +21,10 @@
   var KEY_ON = 'neko.galCurtain.enabled';
 
   function enabled() { try { return localStorage.getItem(KEY_ON) !== 'off'; } catch (e) { return true; } }
+  // Reuse the theater's own locale keys (all 8 locales already carry them).
+  function tr(key, fallback) {
+    try { var v = typeof global.t === 'function' ? global.t(key) : ''; return v && v !== key ? v : fallback; } catch (e) { return fallback; }
+  }
   function safe(fn, d) { try { var r = fn(); return r === undefined ? d : r; } catch (e) { return d; } }
   function log() { try { var a = [].slice.call(arguments); a.unshift('[gal-curtain]'); console.log.apply(console, a); } catch (e) { } }
 
@@ -66,7 +70,8 @@
     root.appendChild(bgA); root.appendChild(bgB); root.appendChild(cgEl); root.appendChild(cutEl);
     document.body.appendChild(root);
     var x = document.createElement('div');
-    x.id = 'neko-gal-curtain-x'; x.className = 'neko-dialog'; x.textContent = '✕'; x.title = '结束演出';
+    x.id = 'neko-gal-curtain-x'; x.className = 'neko-dialog'; x.textContent = '✕'; x.title = tr('theater.endPerformance', 'End performance');
+    x.setAttribute('aria-label', x.title);
     x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
     document.body.appendChild(x);
   }
@@ -109,6 +114,13 @@
   }
   function sendHole() { if (holeChan && S.active) { try { holeChan.postMessage({ rect: chatScreenRect() }); } catch (e) { } } }
   var hole = null;
+  // The desktop theater runs in the chat window and pings ~3x/s (hole updates). If those
+  // stop for a while during a show (window closed / reloaded / crashed) the curtain
+  // closes itself instead of covering the desktop with no way out.
+  var lastBeat = 0, remoteShow = false;
+  setInterval(function () {
+    if (HOST && S.active && remoteShow && Date.now() - lastBeat > 8000) stop('theater-window-gone');
+  }, 2000);
   function applyHole() {
     if (!root) return;
     if (!hole || !S.active) { root.style.clipPath = ''; root.style.webkitClipPath = ''; return; }
@@ -128,14 +140,21 @@
     return b && b.classList.contains('show') ? b.style.backgroundImage : '';
   }
   // 幕布窗口把「现在铺的是哪张图」告诉对话框窗口：每次换图立刻发（不等下一次挖洞），两边同时开始淡入
+  // Both windows track whether a picture is up; the theater re-renders when it flips.
+  function markShowing(on) {
+    on = !!on;
+    if (S.showing === on) return;
+    S.showing = on;
+    try { var rt = global.nekoTheaterRuntime; if (rt && typeof rt.refresh === 'function') rt.refresh(); } catch (e) { }
+  }
   function sendPaint() {
     if (!HOST || !holeChan) return;
     try { holeChan.postMessage({ paint: S.active ? curPicture() : '', at: { x: global.screenX, y: global.screenY, w: global.innerWidth, h: global.innerHeight } }); } catch (e) { }
   }
   if (holeChan) holeChan.onmessage = function (ev) {
     var d = ev.data || {};
-    if (HOST && 'rect' in d) { hole = d.rect || null; applyHole(); sendPaint(); }
-    else if (!HOST && 'paint' in d) paintUnder(d);
+    if (HOST && 'rect' in d) { hole = d.rect || null; lastBeat = Date.now(); applyHole(); sendPaint(); }
+    else if (!HOST && 'paint' in d) { markShowing(!!(S.active && d.paint)); lastBeat = Date.now(); paintUnder(d); }
   };
   // 对话框窗口：洞里透出来的是桌面——在对话框底下垫同一块画面，看起来就是幕布接着铺过来
   // 一整块和桌宠窗口一样大、一样位置的底图（同样 cover 裁切），只露出对话框那几块——和幕布严丝合缝
@@ -188,6 +207,7 @@
       var cur = bgA.classList.contains('show') ? bgA : bgB, next = cur === bgA ? bgB : bgA;
       next.style.backgroundImage = 'url("' + url + '")';
       next.classList.add('show'); cur.classList.remove('show');
+      markShowing(true);
       sendPaint();
     });
   }
@@ -239,9 +259,17 @@
   }
 
   // ---------------------------------------------------------------- 素材来源（设置里选的）
-  function loadSources() {
-    return fetch(API + '/sources', { cache: 'no-store' }).then(function (r) { return r.json(); })
-      .then(function (b) { S.sources = b && b.ok ? b : null; return S.sources; }).catch(function () { return null; });
+  var sourcesP = null;
+  function loadSources(retry) {
+    if (sourcesP && !retry) return sourcesP;
+    sourcesP = fetch(API + '/sources', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (b) { S.sources = b && b.ok ? b : null; return S.sources; }).catch(function () { return null; })
+      .then(function (src) {
+        // The service starts on first use and the first answer can fail; try once more.
+        if (src || retry) return src;
+        return new Promise(function (res) { setTimeout(res, 3000); }).then(function () { return loadSources(true); });
+      });
+    return sourcesP;
   }
   function canGenImage() { return !!(S.sources && S.sources.effective && S.sources.effective.image); }
   function canGenMusic() { return !!(S.sources && S.sources.effective && S.sources.effective.music); }
@@ -344,7 +372,7 @@
     if (!desc || desc === S.sceneKey) return;
     S.sceneKey = desc;
     stageEv('scene', { scene: sc });
-    loadLibrary().then(function () {
+    Promise.all([loadLibrary(), loadSources()]).then(function () {
       var b = pick(lib.bg, desc, true);
       if (b) setBg(b.url);
       var m = pick(lib.bgm, desc, false);
@@ -396,7 +424,7 @@
     var before = S.lines.slice(-3, -1).map(function (x) { return x.text; });
     var body = { scene: S.sceneKey.replace(/地点：|时间：|天气：|氛围：/g, '').replace(/；/g, '，'), before: before, line: text,
                  cg: { kind: kind, show: text.slice(0, 110), because: (before[before.length - 1] || '这一刻').slice(0, 110) } };
-    S.cg = { kind: kind, pending: true };
+    var mine = S.cg = { kind: kind, pending: true };
     S.cgLeft = kind === 'item' ? 2 : 3;
     fetch(API + '/cg', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(function (r) { return r.json(); }).then(function (b) {
@@ -404,35 +432,61 @@
         if (b.cached) return b.result;
         return poll('/media/' + b.media_id, 60);
       }).then(function (r) {
+        // A late answer for an older request (hidden, replaced, or a previous show) is dropped.
+        if (S.cg !== mine || !mine.pending) return;
         var url = r && r.cg && r.cg.url;
-        // 图来得太晚（那几句已经过去了）就不出，免得画面和台词对不上
-        if (!url || !S.cg || !S.cg.pending) { if (S.cg && S.cg.pending) hideCg(); return; }
-        S.cg.pending = false;
-        preload(url).then(function () { if (S.cg) showCg(kind, url); });
-      }).catch(function () { if (S.cg && S.cg.pending) hideCg(); });
+        if (!url) { hideCg(); return; }
+        mine.pending = false;
+        preload(url).then(function () { if (S.cg === mine) showCg(kind, url); });
+      }).catch(function () { if (S.cg === mine && mine.pending) hideCg(); });
   }
 
   // ✕：请剧场正式结束这一场（和对话框里的「结束演绎」同一条路）；剧场跑在别的窗口时经频道转过去
   var endChan = null;
   try { endChan = new BroadcastChannel('neko-gal-curtain-end'); endChan.onmessage = function (ev) { localEnd((ev.data || {}).confirmed); }; } catch (e) { endChan = null; }
-  function localEnd(confirmed) {
+  function localEnd(confirmed, selector) {
     var rt = global.nekoTheaterRuntime;
-    if (rt && rt.isActive && rt.isActive() && rt.requestEnd) { try { rt.requestEnd(confirmed ? { confirmed: true } : undefined); } catch (e) { } return true; }
+    if (rt && rt.isActive && rt.isActive() && rt.requestEnd) {
+      try { rt.requestEnd(confirmed ? { confirmed: true, selector: selector || null } : undefined); } catch (e) { }
+      return true;
+    }
     return false;
   }
   // ✕：确认框就在点 ✕ 的这个窗口里弹（桌宠窗口在最上面，别的窗口弹的框点不到），确认后再让剧场结束
-  function askEnd() {
-    var msg = (typeof global.t === 'function' && global.t('theater.endConfirm')) || '确定结束当前演绎吗？';
-    if (msg === 'theater.endConfirm') msg = '确定结束当前演绎吗？';
-    if (typeof global.showConfirm === 'function') {
-      return Promise.resolve(global.showConfirm(msg, '结束演绎', { okText: '确认', cancelText: '取消', danger: true, skin: 'theater' }));
-    }
-    return Promise.resolve(global.confirm(msg));
+  // The selector page must be opened inside the confirm click itself (a later
+  // window.open is blocked by the desktop window policy); the theater then reuses it.
+  function openSelectorNow() {
+    if (!S.storyId) return null;
+    var url = '/theater?story_id=' + encodeURIComponent(S.storyId);
+    try {
+      if (typeof global.openOrFocusWindow === 'function') {
+        return global.openOrFocusWindow(url, 'neko_theater', 'width=1100,height=760,menubar=no,toolbar=no,location=no,status=no', { navigateOnReuse: true });
+      }
+      return global.open(url, 'neko_theater');
+    } catch (e) { return null; }
   }
+  function askEnd(onConfirmed) {
+    var msg = tr('theater.endConfirm', 'End the current performance?');
+    if (typeof global.showConfirm === 'function') {
+      return Promise.resolve(global.showConfirm(msg, tr('theater.endPerformance', 'End performance'), {
+        okText: tr('common.confirm', 'Confirm'), cancelText: tr('common.cancel', 'Cancel'), danger: true, skin: 'theater',
+        onResolve: function (ok) { if (ok && onConfirmed) onConfirmed(); }
+      }));
+    }
+    var ok = global.confirm(msg);
+    if (ok && onConfirmed) onConfirmed();
+    return Promise.resolve(ok);
+  }
+  var endWatch = 0;
   function requestEnd() {
-    askEnd().then(function (ok) {
+    var selector = null;
+    askEnd(function () { selector = openSelectorNow(); }).then(function (ok) {
       if (!ok) return;
-      if (!localEnd(true) && endChan) { try { endChan.postMessage({ t: 'end', confirmed: true }); } catch (e) { } }
+      if (localEnd(true, selector)) return;
+      if (endChan) { try { endChan.postMessage({ t: 'end', confirmed: true }); } catch (e) { } }
+      // Nobody answered (chat window closed / reloaded / crashed): close the curtain here.
+      clearTimeout(endWatch);
+      endWatch = setTimeout(function () { if (S.active) stop('end-unanswered'); }, 2000);
     });
   }
 
@@ -450,6 +504,9 @@
   function stop(reason) {
     if (!S.active) return;
     S.active = false;
+    remoteShow = false;
+    markShowing(false);
+    clearTimeout(endWatch);
     hideCg();
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
@@ -469,7 +526,17 @@
     handle(d);
   }
   global.addEventListener('neko:theater-stage', function (ev) { onStage((ev && ev.detail) || {}); });
-  try { var bc = new BroadcastChannel('neko-gal-curtain'); bc.onmessage = function (ev) { onStage((ev && ev.data) || {}); }; } catch (e) { }
+  try {
+    var bc = new BroadcastChannel('neko-gal-curtain');
+    bc.onmessage = function (ev) {
+      var d = (ev && ev.data) || {};
+      // Stage events from another window: that window owns the show, so watch its heartbeat.
+      if (HOST && d.kind !== 'end' && !(global.nekoTheaterRuntime && global.nekoTheaterRuntime.isActive && global.nekoTheaterRuntime.isActive())) {
+        remoteShow = true; lastBeat = Math.max(lastBeat, Date.now());
+      }
+      onStage(d);
+    };
+  } catch (e) { }
   // 幕布只在有她的那个窗口（桌宠 / 网页首页）铺；独立聊天窗口里只负责「隐藏旁白」的判断
   // 有她的窗口才铺幕布：桌面版的独立聊天窗口（body.electron-chat-window）页面里也有 live2d-container，要排除
   var HOST = !!document.getElementById('live2d-container') && !(document.body && document.body.classList.contains('electron-chat-window'))
@@ -490,6 +557,8 @@
         if (S.raiseTimer) { clearInterval(S.raiseTimer); S.raiseTimer = 0; }
         if (holeChan) { try { holeChan.postMessage({ rect: null }); } catch (e) { } }
         if (under) { under.remove(); under = null; }
+        underPic = ''; underLayers = null;
+        markShowing(false);
       }
       return;
     }
@@ -522,7 +591,10 @@
   }
 
   global.nekoGalCurtain = {
-    hidesNarration: function () { return S.active; },
+    // Narration is hidden only while the curtain really shows a picture; with no
+    // background / illustration (no library, generation off, service down) the
+    // dialog box keeps narration and actions exactly as before.
+    hidesNarration: function () { return S.active && !!S.showing; },
     enabled: enabled,
     setEnabled: function (on) { try { localStorage.setItem(KEY_ON, on ? 'on' : 'off'); } catch (e) { } if (!on) stop('disabled'); return enabled(); },
     state: function () { return { active: S.active, storyId: S.storyId, scene: S.sceneKey, bg: S.bg, bgm: S.bgm, cg: S.cg, cgCount: S.cgCount, sources: !!S.sources, lastError: S.lastError }; },

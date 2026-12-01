@@ -627,11 +627,16 @@
     var suggestionOriginals = Object.create(null);
     function visibleSuggestions() {
         var list = presentationSuggestedInputs();
-        if (!curtainHidesNarration()) return list;
         suggestionOriginals = Object.create(null);
-        return list.map(function (text) {
-            var shown = String(text || '').replace(/[（(][^（()）]*[)）]/g, '').trim() || String(text || '');
-            suggestionOriginals[shown] = text;
+        if (!curtainHidesNarration()) return list;
+        var stripped = list.map(function (text) {
+            return String(text || '').replace(/[（(][^（()）]*[)）]/g, '').trim() || String(text || '');
+        });
+        return list.map(function (text, i) {
+            // Two buttons that only differ in the bracketed action keep their full text:
+            // the host passes back only the label, so the mapping must stay one-to-one.
+            var shown = stripped.indexOf(stripped[i]) === stripped.lastIndexOf(stripped[i]) ? stripped[i] : String(text || '');
+            if (shown !== text) suggestionOriginals[shown] = text;
             return shown;
         });
     }
@@ -1503,6 +1508,9 @@
         // The GAL curtain asks the player in the window that is actually on top
         // and hands over the answer; this runtime then skips its own dialog.
         var preConfirmed = !!(options && options.confirmed === true);
+        // The curtain opens/focuses the selector inside its own confirm click (a later
+        // window.open would be blocked by the desktop window policy) and hands it over.
+        var handedSelector = options && options.selector || null;
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
             return returnToSelector(state.pendingEnd, 'natural-ending-return');
         }
@@ -1517,7 +1525,7 @@
         }
         endConfirmationPending = true;
         var confirmed = false;
-        var preparedSelector = null;
+        var preparedSelector = handedSelector;
         try {
             confirmed = preConfirmed || await confirmEnd(function () {
                 // 必须在确认按钮的原始点击事件里取得窗口句柄；等待结束接口后再打开会被桌面窗口策略拦截。
@@ -1775,6 +1783,8 @@
             return true;
         },
         requestEnd: requestEnd,
+        // Re-render when the curtain starts/stops showing a picture (narration visibility follows it).
+        refresh: function () { if (state.active) render(); },
         skipPlayback: skipPlayback,
         clear: clear,
         getState: function () { return Object.assign({}, state, { history: state.history.slice() }); }

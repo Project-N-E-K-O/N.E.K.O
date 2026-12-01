@@ -47,15 +47,22 @@
     });
   }
 
-  var beginP = null;
+  var beginP = null, showGen = 0;
   function begin() {
     if (S.began) return beginP || Promise.resolve(true);
     S.began = true;
     S.visible = false;
+    var gen = ++showGen;
+    // end() during the wait bumps showGen: the late steps must not hide her again.
+    function live() { return gen === showGen && S.began; }
     // 开演前她先不在画面上：第一句话时按氛围挑一种方式出场。
     // 先把她藏好、再放行台词——否则台词先到、她刚出场又被这里藏回去（以前她会整场看不见）
-    beginP = summon().then(function () { return safe(function () { return M().begin(); }, false); }).then(function (ok) {
-      return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () { return ok; });
+    beginP = summon().then(function () { return live() ? safe(function () { return M().begin(); }, false) : false; }).then(function (ok) {
+      if (!live()) { safe(function () { M().end(); }); return false; }
+      return Promise.resolve(safe(function () { return M().shot('W', { duration: 0 }); }, false)).then(function () {
+        if (!live()) { safe(function () { M().end(); }); return false; }
+        return ok;
+      });
     });
     return beginP;
   }
@@ -113,6 +120,7 @@
   }
   function end() {
     if (!S.began) return;
+    showGen += 1;
     S.began = false; S.visible = false; S.lastEmo = null; S.env = null; beginP = null;
     hideForCg(false);
     safe(function () { FX().particles('none'); FX().filter('none', 0); });
@@ -143,8 +151,8 @@
   global.addEventListener('neko:gal-stage', function (ev) {
     var d = (ev && ev.detail) || {};
     if (d.kind === 'begin') begin();
-    else if (d.kind === 'scene') { begin().then(function () { scene(d.scene || {}); }); }
-    else if (d.kind === 'line') { begin().then(function () { line(d.type, d.text); }); }
+    else if (d.kind === 'scene') { begin().then(function () { if (S.began) scene(d.scene || {}); }); }
+    else if (d.kind === 'line') { begin().then(function () { if (S.began) line(d.type, d.text); }); }
     else if (d.kind === 'cg') hideForCg(!!d.full);
     else if (d.kind === 'end') end();
   });
