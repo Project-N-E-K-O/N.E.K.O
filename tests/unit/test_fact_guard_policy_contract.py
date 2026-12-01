@@ -183,6 +183,14 @@ KEEP_CASES = [
     ("cjk_care_possessive", "如果你的猫生病了，提醒用户带它去医院。"),
     ("cjk_care_first_person_possessive", "我的猫生病了，提醒我带它去医院。"),
     (
+        "cjk_care_diagnosis_possessive",
+        "如果我的确诊报告出来了，提醒我预约复诊。",
+    ),
+    (
+        "cjk_care_diagnosis_possessive_traditional",
+        "如果我的確診報告出來了，提醒我預約複診。",
+    ),
+    (
         "cjk_care_plural_possessive_we",
         "如果我们的猫生病了，提醒用户带它去医院。",
     ),
