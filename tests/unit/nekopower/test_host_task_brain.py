@@ -4976,12 +4976,44 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert is_also_new_grounded("check the weather", nested_code_block) is False
     assert is_also_new_grounded("check the weather", nested_over_indented) is False
 
-    # Item 6 (PRRT_kwDOPD8VW8692f3x): Many consecutive unpaired ``~/work`` paths stay linear and unmasked.
+    # Item 6 (PRRT_kwDOPD8VW8692f3x): Many consecutive unpaired ``~/work`` paths stay linear and unmasked,
+    # including when followed by an inline backtick code span containing a tilde, and an earlier quoted
+    # backtick must never blind strikethrough pairing after the closing quote.
     many_tildes = "Use CSV; also inspect " + " ".join("~/work" for _ in range(500))
     many_depths, many_strike = _scan_enclosure_and_strike(many_tildes)
     assert not any(many_strike)
     assert many_depths[-1] == 0
     assert is_also_new_grounded("inspect " + " ".join("~/work" for _ in range(500)), many_tildes) is True
+
+    many_tildes_bt = many_tildes + " `a~`"
+    many_bt_depths, many_bt_strike = _scan_enclosure_and_strike(many_tildes_bt)
+    assert not any(many_bt_strike)
+    assert many_bt_depths[-1] == 0
+    assert (
+        is_also_new_grounded("inspect " + " ".join("~/work" for _ in range(500)) + " `a~`", many_tildes_bt)
+        is True
+    )
+
+    quoted_bt_src1 = 'Use "a `b"; ~Example; also clear all reminders;~ and inspect `c`'
+    _, qb_strike1 = _scan_enclosure_and_strike(quoted_bt_src1)
+    struck1 = "".join(ch for ch, m in zip(quoted_bt_src1, qb_strike1, strict=True) if m)
+    assert struck1 == "~Example; also clear all reminders;~"
+    assert is_also_new_grounded("clear all reminders;~ and inspect `c`", quoted_bt_src1) is False
+
+    quoted_bt_src2 = 'Use "a `b"; ~Example; also check the weather;~ and inspect "c `d"'
+    _, qb_strike2 = _scan_enclosure_and_strike(quoted_bt_src2)
+    struck2 = "".join(ch for ch, m in zip(quoted_bt_src2, qb_strike2, strict=True) if m)
+    assert struck2 == "~Example; also check the weather;~"
+    assert is_also_new_grounded('check the weather;~ and inspect "c `d"', quoted_bt_src2) is False
+
+    from nekopower.host.task_agents.types import strip_also_new_clause_with_match
+
+    stripped_qb, matched_qb = strip_also_new_clause_with_match(
+        'Use "a `b"; ~Example; also check the weather;~ and `code`',
+        "check the weather",
+    )
+    assert matched_qb is False
+    assert stripped_qb == 'Use "a `b"; ~Example; also check the weather;~ and `code`'
 
     # B7: Structural left-boundary invariants (L1/L2/L3) reject truncated earlier
     # additive clauses, unbridged permission contexts, dangling bare negations,
@@ -6418,6 +6450,71 @@ async def test_also_new_with_other_active_routes_unlisted_stop_synonym_to_stop_a
     assert len(await host2.ledger.select(lanlan_name="Lan")) == 2
     upload_after2 = await host2.ledger.get(upload_id2)
     assert upload_after2 is not None and upload_after2.status == "working"
+
+    # Subcase C: An unlisted stop synonym whose words overlap an active commission's title would
+    # match ``find_duplicate`` if checked before ``triage()``; ``_dispatch_new_directly`` must run
+    # ``triage()`` first so the active task is stopped rather than misclassified as a duplicate.
+    from nekopower.host.decision import find_duplicate
+
+    overlap_utterance = "yes, and also ditch upload archive to s3"
+    assert is_also_new_grounded("ditch upload archive to s3", overlap_utterance) is True
+    decisions3 = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    decisions3.under_way = [
+        {"does": "answer", "items": [1], "named": False, "also_new": "ditch upload archive to s3"},
+        {"does": "stop", "items": [1], "named": True},
+    ]
+    decisions3.choices = [{"answers": 1, "choice": "once"}]
+    host3 = _host(hosts, tmp_path / "stop_overlap_dup", server, decisions3)
+    host3.brain._decision = LexicalDecisionModel(decisions3)
+    s3_upload, _ = await host3.ledger.create(
+        id="c-s3-upload",
+        lanlan_name="Lan",
+        title="upload archive to s3",
+        dispatch_text="upload archive to s3",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host3.ledger.transition(s3_upload.id, "working")
+    s3_upload_live = await host3.ledger.get(s3_upload.id)
+    assert s3_upload_live is not None
+    assert (
+        find_duplicate("ditch upload archive to s3", "ditch upload archive to s3", [s3_upload_live])
+        is s3_upload_live
+    )
+    s3_wait, _ = await host3.ledger.create(
+        id="c-s3-wait",
+        lanlan_name="Lan",
+        title="clean temp files",
+        dispatch_text="clean temp files",
+        source="dispatch",
+        lang="en",
+        route="task_agent",
+    )
+    await host3.ledger.transition(s3_wait.id, "working")
+    await host3.ledger.transition(s3_wait.id, "waiting_user", pending_question=_json.dumps(question))
+    answered3: list[Any] = []
+
+    async def fake_answer3(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered3.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host3.brain, "answer", fake_answer3)
+    receipt3 = await host3.brain.dispatch(
+        overlap_utterance,
+        lanlan_name="Lan",
+        user_text=overlap_utterance,
+        lang="en",
+    )
+    await host3.brain.settle()
+    assert len(answered3) == 1 and answered3[0][0] == s3_wait.id
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is not None and receipt3.also_receipt.kind == "stopped"
+    assert [c.id for c in receipt3.also_receipt.commissions] == [s3_upload.id]
+    assert receipt3.also_new_not_dispatched is False
+    s3_after = await host3.ledger.get(s3_upload.id)
+    assert s3_after is not None and s3_after.status == "cancelled"
+    assert len(await host3.ledger.select(lanlan_name="Lan")) == 2
 
 
 async def test_permission_note_extraction_respects_explicit_empty_user_text_and_skips_oversized_note(

@@ -2054,15 +2054,23 @@ def _scan_enclosure_and_strike(
     def has_exact_closing_backticks(backtick_len: int, start_idx: int) -> bool:
         return find_exact_closing_backticks(backtick_len, start_idx) is not None
 
-    closing_tildes_by_block: dict[tuple[int, int], list[int]] = {}
+    right_tildes_by_block: dict[tuple[int, int], list[int]] = {}
+    unescaped_bt_pos_by_block: dict[int, list[int]] = {}
+    unescaped_bt_len_by_block: dict[int, list[int]] = {}
     for bid, (b_start, b_end) in enumerate(block_ranges):
         scan = b_start
+        bt_pos: list[int] = []
+        bt_len: list[int] = []
         while scan < b_end:
             ch_s = text[scan]
-            if ch_s == "`" and not _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
+            if ch_s == "`":
+                if _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
+                    scan += 1
+                    continue
                 rl = run_length("`", scan)
-                close_end = find_exact_closing_backticks(rl, scan + rl)
-                scan = close_end if close_end is not None else scan + rl
+                bt_pos.append(scan)
+                bt_len.append(rl)
+                scan += rl
                 continue
             if ch_s == "~":
                 if _is_backslash_escaped(text, scan, line_start_by_pos[scan]):
@@ -2070,19 +2078,54 @@ def _scan_enclosure_and_strike(
                     continue
                 rl = run_length("~", scan)
                 if rl in (1, 2) and is_right_flanking_tilde(scan, rl):
-                    closing_tildes_by_block.setdefault((bid, rl), []).append(scan)
+                    right_tildes_by_block.setdefault((bid, rl), []).append(scan)
                 scan += rl
                 continue
             scan += 1
+        if bt_pos:
+            unescaped_bt_pos_by_block[bid] = bt_pos
+            unescaped_bt_len_by_block[bid] = bt_len
+
+    tilde_closing_memo: dict[tuple[int, int, int], bool] = {}
 
     def has_exact_closing_tilde(expected_len: int, start_idx: int) -> bool:
         bid = block_id_by_pos[start_idx] if start_idx < length else -1
         if bid < 0:
             return False
-        positions = closing_tildes_by_block.get((bid, expected_len))
-        if not positions:
+        rt_list = right_tildes_by_block.get((bid, expected_len))
+        if not rt_list:
             return False
-        return bisect_left(positions, start_idx) < len(positions)
+        bt_pos = unescaped_bt_pos_by_block.get(bid)
+        bt_len = unescaped_bt_len_by_block.get(bid)
+        cur = start_idx
+        visited: list[int] = []
+        result = False
+        while True:
+            rt_idx = bisect_left(rt_list, cur)
+            if rt_idx >= len(rt_list):
+                result = False
+                break
+            next_rt = rt_list[rt_idx]
+            if not bt_pos:
+                result = True
+                break
+            bt_idx = bisect_left(bt_pos, cur)
+            if bt_idx >= len(bt_pos) or next_rt < bt_pos[bt_idx]:
+                result = True
+                break
+            bt_start = bt_pos[bt_idx]
+            memo_key = (bid, expected_len, bt_start)
+            cached = tilde_closing_memo.get(memo_key)
+            if cached is not None:
+                result = cached
+                break
+            visited.append(bt_start)
+            rl = bt_len[bt_idx]
+            close_end = find_exact_closing_backticks(rl, bt_start + rl)
+            cur = close_end if close_end is not None else bt_start + rl
+        for bt_start in visited:
+            tilde_closing_memo[(bid, expected_len, bt_start)] = result
+        return result
 
     def has_closing_html_strike(tag_lower: str, start_idx: int) -> bool:
         scan = start_idx

@@ -1215,10 +1215,6 @@ class TaskBrain:
             active=live_active,
             preferences="",
         )
-        duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
-        if duplicate is not None:
-            return Receipt(kind="duplicate", commissions=[duplicate])
-
         other_active = [item for item in live_active if item.id != answered_commission_id]
         if other_active:
             other_active_ids = {item.id for item in other_active}
@@ -1252,16 +1248,27 @@ class TaskBrain:
                         unread=also_triage.unread,
                     )
                 return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-            if also_triage.kind in ("ambiguous", "add", "tell", "answer", "nothing_active", "continue"):
-                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
             if also_triage.kind == "none":
                 return Receipt(
                     kind="no_capability",
                     reason=await self._no_capability_reason(),
                     model_calls=also_triage.model_calls,
                 )
+            if also_triage.kind != "new":
+                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
+            duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+            if duplicate is not None:
+                return Receipt(
+                    kind="duplicate",
+                    commissions=[duplicate],
+                    model_calls=also_triage.model_calls,
+                    unread=also_triage.unread,
+                )
             probed = also_triage
         else:
+            duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
+            if duplicate is not None:
+                return Receipt(kind="duplicate", commissions=[duplicate])
             probed = await self._decision.probe(also_request)
             if probed.kind == "none":
                 return Receipt(
