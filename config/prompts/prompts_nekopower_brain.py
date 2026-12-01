@@ -1248,7 +1248,7 @@ PERMISSION_ALSO_NEW_RETENTION_PARTICIPLES = {
     'ko': ("유지하고", "남겨두고", "남겨 두고", "남기고", "보존하고", "제외하고"),
     'ru': ("сохраняя", "оставляя", "удерживая", "пропуская", "исключая"),
     'es': ("manteniendo", "conservando", "preservando", "guardando", "dejando", "omitiendo", "saltando", "excluyendo"),
-    'pt': ("mantendo", "conservando", "preservando", "guardando", "deixando", "poupando", "omitiendo", "pulando", "excluindo"),
+    'pt': ("mantendo", "conservando", "preservando", "guardando", "deixando", "poupando", "omitindo", "pulando", "excluindo"),
 }
 
 # In-clause conditional words that reject ``also_new`` unless immediately
