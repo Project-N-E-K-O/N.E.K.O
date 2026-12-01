@@ -1054,12 +1054,17 @@ const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }}
 const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
 const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
 {source[start:end]}
-assert.equal(I.loadCompactSurfacePosition({{ height: 110 }}).top, 250);
-// A legacy record keeps the bottom from its first restore while the composer grows.
-assert.equal(I.loadCompactSurfacePosition({{ height: 198 }}).top, 162);
-assert.equal(I.loadCompactSurfacePosition({{ height: 110 }}).top, 250);
+const measured = height => ({{ height, heightMeasured: true }});
+// A placeholder height before the composer mounts must not lock the legacy bottom.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
+// A legacy record keeps the bottom from its first measured restore while the composer grows.
+assert.equal(I.loadCompactSurfacePosition(measured(198)).top, 162);
+assert.equal(I.loadCompactSurfacePosition(measured(110)).top, 250);
 position.height = 110;
-assert.equal(I.loadCompactSurfacePosition({{ height: 150 }}).top, 210);
+// New-format records also ignore placeholder heights.
+assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
+assert.equal(I.loadCompactSurfacePosition(measured(150)).top, 210);
 """
     result = run_node_script(
         node_path, script, cwd=Path(__file__).resolve().parents[2],

@@ -810,7 +810,8 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
 
     I.getCompactSurfaceMetrics = function getCompactSurfaceMetrics() {
         var shell = I.getShell();
-        var rect = I.getCompactSurfaceBaseRect() || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
+        var baseRect = I.getCompactSurfaceBaseRect();
+        var rect = baseRect || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
         var mobileWidthBounds = I.isMobileWidth() ? I.getCompactSurfaceMobileWidthBounds() : null;
         var defaultWidth = I.isMobileWidth()
             ? mobileWidthBounds.maxWidth
@@ -838,7 +839,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         var height = rect && rect.height > 0 ? rect.height : I.COMPACT_SURFACE_DEFAULT_HEIGHT;
         return {
             width: width,
-            height: height
+            height: height,
+            // True only when the height comes from the mounted compact composer, not a fallback.
+            heightMeasured: !!(baseRect && baseRect.height > 0)
         };
     }
 
@@ -881,17 +884,21 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             var top = Number(parsed && parsed.top);
             if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
             var savedHeight = Number(parsed.height);
-            if (Number.isFinite(savedHeight) && savedHeight > 0) {
-                top += savedHeight - metrics.height;
-            } else {
-                // Legacy records store only the top edge of an unknown height. Keep that top on
-                // the first restore, then hold its bottom so a growing composer extends upward.
-                // The next save records the measured height.
-                var legacyKey = left + ':' + top;
-                if (!I.compactSurfaceLegacyBottom || I.compactSurfaceLegacyBottom.key !== legacyKey) {
-                    I.compactSurfaceLegacyBottom = { key: legacyKey, bottom: top + metrics.height };
+            // Before the composer mounts the height is a placeholder, so keep the saved top
+            // until a real measurement is available.
+            if (metrics.heightMeasured === true) {
+                if (Number.isFinite(savedHeight) && savedHeight > 0) {
+                    top += savedHeight - metrics.height;
+                } else {
+                    // Legacy records store only the top edge of an unknown height. Keep that top
+                    // on the first measured restore, then hold its bottom so a growing composer
+                    // extends upward. The next save records the measured height.
+                    var legacyKey = left + ':' + top;
+                    if (!I.compactSurfaceLegacyBottom || I.compactSurfaceLegacyBottom.key !== legacyKey) {
+                        I.compactSurfaceLegacyBottom = { key: legacyKey, bottom: top + metrics.height };
+                    }
+                    top = I.compactSurfaceLegacyBottom.bottom - metrics.height;
                 }
-                top = I.compactSurfaceLegacyBottom.bottom - metrics.height;
             }
             return I.clampCompactSurfacePosition(left, top, metrics);
         } catch (_) {

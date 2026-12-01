@@ -931,6 +931,7 @@
         I.compactSurfaceAnchorSnapshot = '';
         I.compactSurfaceAnchorLocked = false;
         I.compactSurfaceBottom = null;
+        I.compactSurfaceLegacyBottom = null;
         I.dispatchCompactSurfaceLayoutChange(null);
         I.syncCompactInteractionGeometry();
     }
