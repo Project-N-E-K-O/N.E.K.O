@@ -51,7 +51,6 @@ const accountSummary: MarketAccountSummary = {
 describe('useMarketAuth', () => {
   beforeEach(() => {
     localStorage.clear()
-    localStorage.setItem('neko_bridge_token', 'bridge-token')
     vi.clearAllMocks()
     vi.unstubAllGlobals()
   })
@@ -801,15 +800,18 @@ describe('useMarketAuth', () => {
   it('reconciles an explicitly expired account summary with the auth state', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        jsonResponse({
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/market/bridge-token') {
+          return jsonResponse({ bridge_token: 'bridge-token' })
+        }
+        return jsonResponse({
           authenticated: false,
           sources: {
             auth: { status: 'unavailable' },
             market: { status: 'unavailable' },
           },
         })
-      )
+      })
     )
     const auth = useMarketAuth()
     auth.marketAuth.value = { authenticated: true }
@@ -824,6 +826,9 @@ describe('useMarketAuth', () => {
   it('does not restore an old account summary after logout', async () => {
     const pendingSummary = deferred<Response>()
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === '/market/bridge-token') {
+        return Promise.resolve(jsonResponse({ bridge_token: 'bridge-token' }))
+      }
       if (String(input).endsWith('/account-summary')) return pendingSummary.promise
       if (String(input).endsWith('/logout')) return Promise.resolve(jsonResponse({ message: 'ok' }))
       return Promise.reject(new Error(`Unexpected request: ${String(input)}`))
@@ -844,5 +849,39 @@ describe('useMarketAuth', () => {
     expect(auth.marketAuth.value.authenticated).toBe(false)
     expect(auth.marketAccountSummary.value).toBeNull()
     expect(auth.marketAccountSummaryBusy.value).toBe(false)
+  })
+
+  it('purges legacy persisted neko_bridge_token without reading it into memory', async () => {
+    const sentAuthHeaders: Array<string | null> = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/market/bridge-token') {
+        return jsonResponse({ bridge_token: 'fresh-memory-token' })
+      }
+      const headers = new Headers(init?.headers)
+      sentAuthHeaders.push(headers.get('Authorization'))
+      return jsonResponse({ authenticated: true, user: { username: 'neko' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    localStorage.setItem('neko_bridge_token', 'legacy-persisted-token')
+    const auth = useMarketAuth()
+    expect(localStorage.getItem('neko_bridge_token')).toBeNull()
+
+    // Also verify storage cleanup runs safely on token refresh when removeItem throws.
+    localStorage.setItem('neko_bridge_token', 'legacy-reseeded')
+    await auth.loadMarketAuthStatus()
+    expect(localStorage.getItem('neko_bridge_token')).toBeNull()
+    expect(sentAuthHeaders).toEqual(['Bearer fresh-memory-token'])
+
+    const removeSpy = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    try {
+      const authWithBlockedStorage = useMarketAuth()
+      await authWithBlockedStorage.loadMarketAuthStatus()
+      expect(authWithBlockedStorage.marketAuth.value.authenticated).toBe(true)
+    } finally {
+      removeSpy.mockRestore()
+    }
   })
 })

@@ -1,9 +1,16 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
+{% set is_avatar_drag_hint = request.query_params.get('nekoToastHost') == 'avatar-drag-hint' %}
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>N.E.K.O. Toast</title>
+    {% if is_avatar_drag_hint %}
+    <style>
+        html, body { margin: 0; overflow: hidden; background: transparent; pointer-events: none; }
+    </style>
+    <script defer src="/static/avatar/avatar-multiscreen-drag-hint.js?v={{ static_asset_version }}"></script>
+    {% else %}
     <link rel="stylesheet" href="/static/css/index.css">
     <link rel="stylesheet" href="/static/css/dark-mode.css">
     <!-- 主题工坊（本体内置）：界面主题加载器。只读 /api/theme_studio/theme.json。 -->
@@ -24,8 +31,10 @@
             pointer-events: auto;
         }
     </style>
+    {% endif %}
 </head>
 <body>
+    {% if not is_avatar_drag_hint %}
     <!-- Status toast（复用 index.css 中的 #status-toast 样式） -->
     <div id="status-toast"></div>
 
@@ -885,5 +894,6 @@
         console.log('[Toast] 页面初始化完成');
     })();
     </script>
+    {% endif %}
 </body>
 </html>
