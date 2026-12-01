@@ -775,6 +775,23 @@
     }
 
     /**
+     * 回退 t() 用的默认文案：第二个参数是字符串时就是它；是带 defaultValue 的对象时，
+     * 按 i18next 的写法替换 {{name}}、{{ name }}、{{- name}}、{{a.b}}，找不到的变量原样保留。
+     * 没有默认文案时返回 null。
+     */
+    function fallbackDefaultText(params) {
+        if (typeof params === 'string') return params;
+        if (!params || typeof params.defaultValue !== 'string') return null;
+        return params.defaultValue.replace(/\{\{\s*-?\s*([\w.]+)\s*\}\}/g, function (match, name) {
+            let value = params;
+            for (const part of name.split('.')) {
+                value = value === null || value === undefined ? undefined : value[part];
+            }
+            return value === null || value === undefined ? match : String(value);
+        });
+    }
+
+    /**
      * 导出降级函数（当初始化失败时使用）
      *
      * temporary: true 只给 10 秒安全网用——初始化还在进行，只先让 window.t 有定义。
@@ -795,6 +812,11 @@
         }
 
         window.t = function (key, params = {}) {
+            // 回退时没有翻译资源：调用方给了默认文案就用默认文案，和 i18next.t 一样，
+            // 第二个参数可以是字符串，也可以是带 defaultValue 的对象（支持 {{变量}}）。
+            // 没给默认文案才返回 key。
+            const defaultText = fallbackDefaultText(params);
+            if (defaultText !== null) return defaultText;
             console.warn('[i18n] Fallback t() called with key:', key);
             return key;
         };

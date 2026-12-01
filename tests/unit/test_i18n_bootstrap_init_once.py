@@ -162,6 +162,13 @@ vm.runInContext(fs.readFileSync(path.join(root, 'static/i18n-i18next.js'), 'utf8
       localeChanges: localeChanges.length,
       i18n: sandbox.i18n === undefined ? 'undefined' : (typeof sandbox.i18n.on === 'function' ? 'i18next' : 'plain'),
     };
+    if (scenario.withDefaults && typeof sandbox.t === 'function') {
+      report.checkpoints[at].tDefaults = [
+        sandbox.t('probe', 'plain default'),
+        sandbox.t('probe', { defaultValue: 'n={{n}} m={{- m}} deep={{ a.b }} x={{x}}', n: 3, m: '<b>', a: { b: 'ok' } }),
+        sandbox.t('probe'),
+      ];
+    }
   }
   report.hasBundle = typeof sandbox.i18next.hasResourceBundle === 'function'
     && sandbox.i18next.hasResourceBundle('zh-CN', 'translation');
@@ -270,3 +277,29 @@ def test_resources_after_the_deadline_still_replace_the_fallback(node_path):
     assert _at(report, 30_500) == {"t": "probe", "reads": 1, "localeChanges": 1, "i18n": "plain"}
     assert _at(report, 41_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 2, "i18n": "i18next"}
     assert report["hasBundle"] is True
+
+
+FALLBACK_DEFAULTS = ["plain default", "n=3 m=<b> deep=ok x={{x}}", "probe"]
+
+
+@pytest.mark.unit
+def test_fallback_t_uses_the_callers_default_text(node_path):
+    # Many callers pass a default text (a string second argument, or
+    # defaultValue with {{placeholders}}) the way i18next.t takes it.  Both the
+    # temporary fallback (10s to 30s) and the final one (after 30s) return it
+    # instead of the raw key; without a default the key is still returned.
+    report = _run(node_path, backendDelay=10**9, withDefaults=True, checkpoints=[10_500, 30_500])
+    assert _at(report, 10_500)["tDefaults"] == FALLBACK_DEFAULTS
+    assert _at(report, 30_500)["tDefaults"] == FALLBACK_DEFAULTS
+
+
+@pytest.mark.unit
+def test_failed_init_fallback_t_uses_the_callers_default_text(node_path):
+    report = _run(node_path, storageThrows=True, withDefaults=True, checkpoints=[1_000])
+    assert _at(report, 1_000)["tDefaults"] == FALLBACK_DEFAULTS
+
+
+@pytest.mark.unit
+def test_translated_t_ignores_default_text(node_path):
+    report = _run(node_path, backendDelay=300, withDefaults=True, checkpoints=[1_000])
+    assert _at(report, 1_000)["tDefaults"] == ["translated-zh-CN"] * 3
