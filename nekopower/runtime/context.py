@@ -947,6 +947,108 @@ class ContextManager:
             return self._anchor_tokens + added
         return self.fixed_tokens + await estimate_many(messages, self.policy.image_tokens)
 
+    async def context_breakdown(
+        self,
+        messages: Sequence[AgentMessage],
+        *,
+        system_tokens: int = 0,
+        tools_tokens: int = 0,
+        space_brief_tokens: int = 0,
+        snapshot: tuple[int | None, int, int, ContextPolicy] | None = None,
+    ) -> dict[str, Any]:
+        """Return a 6-part transparent breakdown matching the console /context schema."""
+        if snapshot is not None:
+            eff_anchor_tokens, eff_anchor_count, eff_fixed, eff_policy = snapshot
+        else:
+            eff_anchor_tokens = self._anchor_tokens
+            eff_anchor_count = self._anchor_count
+            eff_fixed = self.fixed_tokens
+            eff_policy = self.policy
+        anchored = eff_anchor_tokens is not None and eff_anchor_count <= len(messages)
+        if anchored:
+            assert eff_anchor_tokens is not None
+            added = await estimate_many(messages[eff_anchor_count:], eff_policy.image_tokens)
+            measured_total = eff_anchor_tokens + added
+        else:
+            measured_total = eff_fixed + await estimate_many(messages, eff_policy.image_tokens)
+        fixed = max(0, int(eff_fixed))
+        sys_tok = max(0, int(system_tokens))
+        space_tok = max(0, min(int(space_brief_tokens), sys_tok))
+        sys_base_tok = max(0, sys_tok - space_tok)
+        tools_tok = max(0, int(tools_tokens))
+        if sys_tok == 0 and tools_tok == 0 and fixed > 0:
+            sys_base_tok = fixed
+        messages_tok = max(0, measured_total - (sys_base_tok + space_tok + tools_tok))
+        window = max(0, int(eff_policy.window))
+        threshold = max(0, int(eff_policy.threshold))
+        free = max(0, threshold - measured_total)
+        free_hard = max(0, window - measured_total)
+        compact_buffer = min(max(0, window - threshold), free_hard)
+        return {
+            "system": sys_base_tok,
+            "tools": tools_tok,
+            "space_brief": space_tok,
+            "messages": messages_tok,
+            "compact_buffer": compact_buffer,
+            "free": free,
+            "free_hard": free_hard,
+            "total_used": measured_total,
+            "compaction_window": threshold,
+            "hard_limit": window,
+            "estimated": not anchored,
+        }
+
+    async def precompute(
+        self,
+        rows: Sequence[Row],
+        tokens_before: int,
+        *,
+        pinned: Collection[str] = (),
+    ) -> tuple[str, tuple[str, ...], str, str, Usage | None, bool] | None:
+        """Summarize the older prefix of ``rows`` without mutating ``transcript``.
+
+        Returns ``(stored_summary, replaced_entry_ids, anchor_entry_id,
+        tail_entry_id, usage, complete)`` or ``None`` if no summary could be
+        made or nothing qualifies to be compacted.
+        """
+        if not rows:
+            return None
+        row_list = list(rows)
+        policy = self.policy
+        image_tokens = policy.image_tokens
+
+        def _estimate_rows() -> list[int]:
+            return [estimate_tokens(row.message, image_tokens) for row in row_list]
+
+        sizes = await asyncio.to_thread(_estimate_rows)
+        estimated = sum(sizes)
+        measured = tokens_before - self.fixed_tokens
+        if estimated > 0 and measured > estimated:
+            factor = measured / estimated
+            sizes = [int(size * factor) + 1 for size in sizes]
+        cut = choose_cut(row_list, sizes, policy.retain_tokens)
+        region = row_list[:cut]
+        kept_ids = select_user_rows(region, sizes[:cut], policy.user_keep, pinned)
+        replaced = [row for row in region if row.entry_id not in kept_ids]
+        if not any(row.kind in ("assistant", "tool", "notice") for row in replaced):
+            return None
+        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=False)
+        if summary is None:
+            return None
+        stored = frame_summary(
+            summary,
+            head_truncated=head_truncated,
+            has_retained_tail=cut < len(row_list),
+        )
+        return (
+            stored,
+            tuple(row.entry_id for row in replaced),
+            replaced[-1].entry_id,
+            row_list[-1].entry_id,
+            usage,
+            complete,
+        )
+
     # -- layer 1 --------------------------------------------------------------
 
     async def cap_tool_result(

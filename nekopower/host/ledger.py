@@ -71,11 +71,11 @@ import time
 import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
-from nekopower.host import call_audit
+from nekopower.host import call_audit, growth
 from nekopower.host.timeline import parse_cursor, question_text, read_before, read_timeline, read_waits
 
 logger = logging.getLogger(__name__)
@@ -163,7 +163,8 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 # What is on record of a task agent itself (``agent_events``). ``model_set``:
 # the user set which model it is sent to, or took that away again.
 # ``merged``: it took over what another did, which is no task agent any more.
-AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged")
+# ``level_up``: it has done enough to reach a level (``growth.py``).
+AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
 # The kinds her commissions of a project are worked on in, one after the other.
 PROJECT_KINDS: tuple[str, ...] = ("project", "line")
 # The preset a session has when whoever makes it names none, by its kind
@@ -230,8 +231,9 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # which its sessions belong to. 12: sessions track space brief marks and taint,
 # and built-in periodic cron jobs are persisted in ``cron_jobs``. 13: the user
 # may set which model one task agent is sent to; nothing of an earlier ledger
-# is rewritten for it.)
-_SCHEMA_VERSION = 13
+# is rewritten for it. 14: a commission has on record which preset its session
+# had as it was worked on; one of an earlier ledger has none.)
+_SCHEMA_VERSION = 14
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -593,6 +595,11 @@ class Commission:
     # is to go on; None for the setting (``TASK_AGENT_USAGE_LIMIT_TOKENS``).
     # Raised when the user allows more.
     usage_allowed: int | None = None
+    # The preset its session had when somebody last began to work on it: what it was
+    # done as counts by this (``growth.py``). Written with the move to ``working``,
+    # and by nothing else. None for one nobody worked on, and for one of a ledger
+    # from before this was written.
+    preset: str | None = None
 
     @property
     def active(self) -> bool:
@@ -637,6 +644,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("relation", "TEXT"),
     ("handed_by", "TEXT"),
     ("beside_leader", "TEXT"),
+    ("preset", "TEXT"),
 )
 # What is counted of the model requests, with a commission and with a session.
 _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
@@ -645,7 +653,7 @@ _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "token
 # what was used (``add_usage``) and what may be (``allow_usage``).
 _UPDATABLE: frozenset[str] = (
     frozenset(_COMMISSION_COLUMNS)
-    - {"id", "status", "created_at", "host_instance", "resting_since", "usage_allowed"}
+    - {"id", "status", "created_at", "host_instance", "resting_since", "usage_allowed", "preset"}
     - frozenset(_USAGE_COLUMNS)
 )
 
@@ -966,6 +974,9 @@ class Transition:
     refusal: str = ""
     # Outbox rows stored together with an accepted move.
     outbox_ids: tuple[int, ...] = ()
+    # With a move to ``done`` that brought its task agent to a level: ``{"agent_id",
+    # "session_id", "name", "preset", "title", "lang", "level", "was", "done", "commission"}``. None otherwise.
+    level_up: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1101,6 +1112,8 @@ class BoardRows:
     changes: int
     # By id: the task agents the sessions on the board are sessions of (``Session.agent_id``).
     agents: dict[str, Agent] = field(default_factory=dict)
+    # By id of those: how many commissions each has done, as its level counts them (``growth.py``).
+    done: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1116,11 +1129,17 @@ class ShelvedRow:
     since: float
     # How many commissions of hers it has done, in all its sessions.
     done: int
+    # How many of them its level counts (``growth.py``).
+    counted: int = 0
 
 
 # Told about a commission that was filed (``previous`` None) or whose status
 # changed (``previous`` is the status it had).
 Listener = Callable[[Commission, "str | None"], None]
+# Given the kind and payload of a report stored with a move to ``done``, and what level that
+# move brought the commission's task agent to (``Transition.level_up``), returns the payload
+# to store. Runs on the ledger thread.
+LevelTold = Callable[[str, "dict[str, Any]", "dict[str, Any]"], "dict[str, Any]"]
 # Given a commission that reconciling failed, returns the ``(kind, payload)``
 # outbox row that reports it, or None. Runs on the ledger thread.
 ReconcileReport = Callable[[Commission], "tuple[str, dict[str, Any]] | None"]
@@ -2385,6 +2404,10 @@ class Ledger:
             if current.started_at is None:
                 changes.setdefault("started_at", now)
             changes["ended_at"] = None
+            # As what it is worked on from here: the preset of its session (of the one a copy was made of).
+            worked_as = self._preset_of(conn, changes.get("session_id", current.session_id))
+            if worked_as:
+                changes["preset"] = worked_as
         if status in ENDED_STATUSES:
             changes.setdefault("ended_at", now)
         if status != "waiting_user":
@@ -2445,7 +2468,53 @@ class Ledger:
                 (commission_id,),
             )
         updated = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
-        return Transition(True, updated, current.status)
+        reached = self._level_reached(conn, updated) if status == "done" and updated is not None else None
+        return Transition(True, updated, current.status, level_up=reached)
+
+    @staticmethod
+    def _preset_of(conn: sqlite3.Connection, session_id: str | None) -> str:
+        """Return the preset a session works as: for a copy, that of the session it was made of; "" for none."""
+        for _ in range(64):
+            if not session_id:
+                break
+            row = conn.execute("SELECT kind, preset, forked_from FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None:
+                break
+            if row["kind"] != "fork":
+                return str(row["preset"] or "")
+            session_id = row["forked_from"]
+        return ""
+
+    def _level_reached(self, conn: sqlite3.Connection, commission: Commission) -> dict[str, Any] | None:
+        """Put on record that the commission just done brought its task agent to a level; return what was reached.
+
+        None, with nothing written, for one that counts for no task
+        agent (``growth.COUNTED``), and where the level is the one it
+        had. Read and written in the transaction of the move: what
+        two commissions done at once bring is each counted once.
+        """
+        if commission.parent_id is not None or commission.source == "session":
+            return None
+        agent_id = growth.read_agent_of(conn, commission.session_id)
+        if agent_id is None:
+            return None
+        done = growth.read_done(conn, agent_id)
+        level, was = growth.level_of(done), growth.level_of(done - 1)
+        if level <= was:
+            return None
+        row = conn.execute(
+            "SELECT a.session_id, s.name, s.preset, s.title FROM agents a JOIN sessions s ON s.id = a.session_id "
+            "WHERE a.id = ?",
+            (agent_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        noted = {"level": level, "was": was, "done": done, "commission": commission.id}
+        self._agent_event(conn, agent_id, commission.session_id, "level_up", noted)
+        return {
+            "agent_id": agent_id, "session_id": str(row["session_id"]), "name": str(row["name"]),
+            "preset": str(row["preset"] or ""), "title": str(row["title"] or ""), "lang": commission.lang or "", **noted,
+        }
 
     async def transition(
         self,
@@ -2456,6 +2525,7 @@ class Ledger:
         outbox: Iterable[tuple[str, dict[str, Any]]] = (),
         only_from: Iterable[str] | None = None,
         unless_waiting_in_tree: bool = False,
+        leveled: LevelTold | None = None,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -2481,6 +2551,13 @@ class Ledger:
         when the move is refused, so a commission never ends without the
         report that says so, nor is a report left for a move that did not
         happen. Their row ids are in ``Transition.outbox_ids``.
+
+        ``leveled`` is given each of them, with what was reached, where
+        the move brought the commission's task agent to a level
+        (``Transition.level_up``), and returns the payload to store:
+        whether a level is reached is known only in this transaction.
+        It runs on the ledger's thread. Should it raise, the reports
+        are stored as they were given: the move stands either way.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -2491,8 +2568,17 @@ class Ledger:
             )
             if not moved.applied or not reports:
                 return moved
-            ids = tuple(self._outbox_insert(conn, commission_id, kind, payload) for kind, payload in reports)
-            return Transition(moved.applied, moved.commission, moved.previous, moved.refusal, ids)
+            stored = reports
+            if moved.level_up is not None and leveled is not None:
+                try:
+                    stored = [(kind, leveled(kind, payload, moved.level_up)) for kind, payload in reports]
+                except Exception:  # noqa: BLE001 - a sentence about a level never costs the move and its report
+                    # (Raised here it would take the whole transaction back: the commission would
+                    # stay at work with nothing reported.)
+                    logger.warning("telling of the level commission %s brought failed", commission_id, exc_info=True)
+                    stored = reports
+            ids = tuple(self._outbox_insert(conn, commission_id, kind, payload) for kind, payload in stored)
+            return replace(moved, outbox_ids=ids)
 
         result = await self.run(work)
         if result.applied:
@@ -3910,12 +3996,32 @@ class Ledger:
                     continue
                 commission = min(under, key=rank)
                 in_hand[session.id] = commission
-                calls = conn.execute(
-                    "SELECT payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
-                    "ORDER BY seq DESC LIMIT ?) WHERE type = 'tool_start' ORDER BY seq DESC",
+                raw_events = conn.execute(
+                    "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
+                    "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
                     (commission.id, int(events_each)),
                 ).fetchall()
-                tool_calls[commission.id] = tuple(_load(row["payload"]) for row in calls)
+                end_errors: dict[str, bool] = {}
+                started_calls: list[dict[str, Any]] = []
+                for row in raw_events:
+                    payload = _load(row["payload"])
+                    if not isinstance(payload, dict):
+                        continue
+                    if row["type"] == "tool_end":
+                        call_id = str(payload.get("tool_call_id") or "")
+                        if call_id and call_id not in end_errors:
+                            end_errors[call_id] = bool(payload.get("is_error"))
+                    elif row["type"] == "tool_start":
+                        call_id = str(payload.get("tool_call_id") or "")
+                        if call_id:
+                            payload = dict(payload)
+                            if call_id in end_errors:
+                                payload["_settled"] = True
+                                payload["_is_error"] = end_errors[call_id]
+                            else:
+                                payload["_settled"] = False
+                        started_calls.append(payload)
+                tool_calls[commission.id] = tuple(started_calls)
             done = conn.execute(
                 "SELECT project, COUNT(*) AS done FROM commissions WHERE status = 'done' AND parent_id IS NULL "
                 f"AND project IS NOT NULL AND ended_at >= ?{who} GROUP BY project",
@@ -3935,6 +4041,7 @@ class Ledger:
                 done_today={row["project"]: int(row["done"]) for row in done},
                 changes=conn.total_changes,
                 agents=agents,
+                done={agent_id: growth.read_done(conn, agent_id) for agent_id in agents},
             )
 
         return await self.run(work)
@@ -4263,6 +4370,49 @@ class Ledger:
             )
         )
 
+    async def familiar_of(self, commission_id: str) -> dict[str, Any] | None:
+        """Return who works on a commission, as a page that shows it says so; None where no task agent does.
+
+        ``{"session_id", "preset", "title", "level", "leveled",
+        "reached"}``: the session its task agent works in, with the
+        preset and the title on its card; the level that one has now
+        (``growth.level_of``); whether this commission, being done,
+        brought it to a level, and to which (``reached``; None where
+        it brought none), which is not the one it has now once another
+        commission brought the next.
+        Of the task agent the commission's session counts for (that of
+        the session a copy was made of). One transaction.
+        """
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute("SELECT session_id FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            agent_id = growth.read_agent_of(conn, row["session_id"]) if row is not None else None
+            if agent_id is None:
+                return None
+            who = conn.execute(
+                "SELECT s.id, s.preset, s.title FROM agents a JOIN sessions s ON s.id = a.session_id WHERE a.id = ?",
+                (agent_id,),
+            ).fetchone()
+            if who is None:
+                return None
+            leveled = conn.execute(
+                "SELECT json_extract(payload, '$.level') AS level FROM agent_events WHERE agent_id = ? "
+                "AND type = 'level_up' AND json_valid(payload) AND json_extract(payload, '$.commission') = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (agent_id, commission_id),
+            ).fetchone()
+            reached = leveled["level"] if leveled is not None else None
+            return {
+                "session_id": str(who["id"]),
+                "preset": str(who["preset"] or ""),
+                "title": str(who["title"] or ""),
+                "level": growth.level_of(growth.read_done(conn, agent_id)),
+                "leveled": leveled is not None,
+                "reached": int(reached) if isinstance(reached, int) else None,
+            }
+
+        return await self.run(work)
+
     async def agents_of(self, session_ids: Iterable[str]) -> dict[str, Agent]:
         """Return the task agents these sessions are sessions of, by session; those with none left out."""
         wanted = sorted({str(item) for item in session_ids if item})
@@ -4362,6 +4512,51 @@ class Ledger:
 
         return await self.run(work)
 
+    async def rename_agent(
+        self, session_id: str, name: str, *, by: str = "user"
+    ) -> tuple[Session | None, Agent | None, bool]:
+        """Rename a familiar (its ``agents`` row and current ``sessions`` row).
+
+        Raises ``ValueError("bad_name")`` for blank or over-long names,
+        ``ValueError("not_renameable")`` for non-familiar sessions or superseded
+        sessions, and ``ValueError("name_taken")`` when another session of the
+        same character already holds that name.
+        """
+        if by not in PRESET_CHANGERS:
+            raise ValueError(f"unknown renamer of a task agent {by!r}")
+        clean = " ".join(str(name or "").split())
+        if not clean or len(clean) > 64:
+            raise ValueError("bad_name")
+
+        def work(conn: sqlite3.Connection) -> tuple[Session | None, Agent | None, bool]:
+            session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if session is None:
+                return None, None, False
+            agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
+            if session.kind not in AGENT_KINDS or agent is None or agent.session_id != session.id:
+                raise ValueError("not_renameable")
+            if session.name == clean and agent.name == clean:
+                return session, agent, False
+            clash = conn.execute(
+                "SELECT id FROM sessions WHERE lanlan_name = ? AND name = ? AND id != ? LIMIT 1",
+                (session.lanlan_name, clean, session.id),
+            ).fetchone()
+            if clash is not None:
+                raise ValueError("name_taken")
+            old_name = session.name
+            try:
+                conn.execute("UPDATE sessions SET name = ? WHERE id = ?", (clean, session.id))
+            except sqlite3.IntegrityError:
+                raise ValueError("name_taken") from None
+            conn.execute("UPDATE agents SET name = ? WHERE id = ?", (clean, agent.id))
+            self._agent_event(conn, agent.id, session.id, "renamed", {"by": by, "was": old_name, "name": clean})
+            self._event_of_session(conn, session.id, "renamed", {"session": session.id, "by": by, "was": old_name, "name": clean})
+            updated_session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
+            updated_agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
+            return updated_session, updated_agent, True
+
+        return await self.run(work)
+
     async def merge_agents(
         self, session_id: str, into_session_id: str, *, by: str = "user", told: bool = False
     ) -> tuple[Session | None, Session | None, tuple[str, ...]]:
@@ -4457,6 +4652,9 @@ class Ledger:
             for commission_id in passed:
                 self._set_session(conn, commission_id, stays.id)
                 self._event(conn, commission_id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by})
+            had = growth.level_of(growth.read_done(conn, mine.id))
+            # (The levels it reached were its own: the one that stays is counted anew, below.)
+            conn.execute("DELETE FROM agent_events WHERE agent_id = ? AND type = 'level_up'", (theirs.id,))
             # All it worked in, and all that is on record of it, are the other's from here on.
             conn.execute("UPDATE sessions SET agent_id = ? WHERE agent_id = ?", (mine.id, theirs.id))
             conn.execute("UPDATE agent_events SET agent_id = ? WHERE agent_id = ?", (mine.id, theirs.id))
@@ -4476,6 +4674,13 @@ class Ledger:
                 "duty": gone.duty, "summary": gone.summary, "commissions": len(passed), "by": by, "told": bool(told),
             }
             self._agent_event(conn, mine.id, stays.id, "merged", noted)
+            # What both did is the one's that stays: it may have reached a level by that.
+            together = growth.read_done(conn, mine.id)
+            if growth.level_of(together) > had:
+                self._agent_event(
+                    conn, mine.id, stays.id, "level_up",
+                    {"level": growth.level_of(together), "was": had, "done": together, "commission": None},
+                )
             if not passed:
                 # (With those that passed it is on record already, each with its own.)
                 self._event_of_session(
@@ -4677,10 +4882,7 @@ class Ledger:
 
     # The sessions a task agent's work was done in: its own, and the copies made of them
     # (and of those), in which a commission of one may have been carried on.
-    _SESSIONS_OF_AGENT = (
-        "WITH RECURSIVE mine(id) AS (SELECT id FROM sessions WHERE agent_id = ? "
-        "UNION SELECT f.id FROM sessions f JOIN mine ON f.forked_from = mine.id WHERE f.kind = 'fork') "
-    )
+    _SESSIONS_OF_AGENT = growth.SESSIONS_OF_AGENT
 
     async def past_of(self, session_id: str, *, limit: int, skip: str = "") -> list[Commission]:
         """Return the commissions the task agent of a session finished last, the latest first; none for one that has none.
@@ -4788,6 +4990,7 @@ class Ledger:
                             else max(session.last_active_at, agent.recalled_at or 0.0) + lifetime
                         ),
                         done=int(done["done"]),
+                        counted=growth.read_done(conn, agent.id),
                     )
                 )
             return found, total
@@ -4801,7 +5004,7 @@ class Ledger:
 
         By any session of it. ``{"agent", "session", "shelved", "sessions",
         "counts", "usage", "projects", "jobs", "next", "more",
-        "events"}``: the task agent and the session it works in; all
+        "events", "growth"}``: the task agent and the session it works in; all
         its sessions, the newest first; how many of her commissions it
         was given by how they stand (``counts``, by status); what its
         sessions used; the projects those commissions were of, the one
@@ -4811,7 +5014,8 @@ class Ledger:
         before ``before`` (the ``next`` of the page before; None for the
         first), with ``more`` saying whether older ones are left; and
         what is on record of the task agent itself (``agent_events``),
-        the newest first, ``events`` at most.
+        the newest first, ``events`` at most; and how far it has come
+        and how it works (``growth.read_growth``).
 
         Its commissions are hers that were worked on in its sessions
         and in the copies made of them: not those of the task agents it
@@ -4904,6 +5108,10 @@ class Ledger:
                 "next": int(rows[page - 1]["number"]) if page and len(rows) >= page else None,
                 "more": len(rows) > page,
                 "events": noted,
+                "growth": growth.read_growth(
+                    conn, agent.id, created_at=agent.created_at, now=self._clock(),
+                    preset=current.preset if current is not None else "",
+                ),
             }
 
         return await self.run(work)

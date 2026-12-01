@@ -102,3 +102,48 @@ def next_goal_round(goals: GoalState) -> tuple[str, GoalRound] | None:
         json.dumps(goal.objective, ensure_ascii=False), number, goal.max_goal_rounds
     )
     return prompt, GoalRound(goal.id, goal.revision, number)
+
+
+class GoalNoProgressGuard:
+    """Trips after consecutive goal continuation rounds with no concrete progress."""
+
+    def __init__(self, limit: int | None = None) -> None:
+        from config.nekopower_settings import GOAL_NO_PROGRESS_ROUNDS
+
+        resolved = GOAL_NO_PROGRESS_ROUNDS if limit is None else int(limit)
+        if resolved < 1:
+            raise ValueError("limit must be at least 1")
+        self._limit = resolved
+        self._streak = 0
+        self._last_error_signature: str | None = None
+
+    @property
+    def streak(self) -> int:
+        return self._streak
+
+    def observe_round(
+        self,
+        *,
+        tool_calls_count: int,
+        all_tools_errored: bool,
+        error_signature: str = "",
+    ) -> bool:
+        """Record one completed goal round; return True when the brake should block the goal."""
+        if tool_calls_count == 0:
+            self._streak += 1
+            self._last_error_signature = None
+        elif all_tools_errored and error_signature:
+            if error_signature == self._last_error_signature:
+                self._streak += 1
+            else:
+                self._streak = 1
+                self._last_error_signature = error_signature
+        else:
+            self._streak = 0
+            self._last_error_signature = None
+        return self._streak >= self._limit
+
+    def reset(self) -> None:
+        """Reset streak when human input arrives or a new commission starts."""
+        self._streak = 0
+        self._last_error_signature = None

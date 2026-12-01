@@ -36,6 +36,7 @@ is not written at all when the change is refused.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -346,6 +347,99 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     return truncate_to_tokens(text, QUESTION_TEXT_MAX_TOKENS)
 
 
+def level_up_line(reached: dict[str, Any], lang: str) -> str:
+    """Return the sentence that tells her a task agent reached a level: who, as the user calls it, and which."""
+    from config.prompts._locale import normalize_prompt_locale
+    from config.prompts.prompts_nekopower_brain import LEVEL_UP_TEXT, ROLE_NAMES
+    from config.prompts.prompts_sys import _loc
+    from nekopower.host.decision import quote_data
+
+    lang = normalize_prompt_locale(lang)
+    preset = str(reached.get("preset") or "")
+    who = _loc(ROLE_NAMES, lang).get(preset, preset or "familiar")
+    if reached.get("title"):
+        # Quoted as the rest of what the host did not write: nothing in a title ends the sentence.
+        who = f"{who} {quote_data(str(reached['title']))}"
+    return _loc(LEVEL_UP_TEXT, lang).format(who=who, level=int(reached["level"]))
+
+
+def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -> dict[str, Any]:
+    """Return the report of a commission that was done with one more sentence: its task agent reached a level.
+
+    Of a ``task_result`` only, and from level ``growth.TOLD_FROM`` on
+    (the level every task agent reaches with its first commission is
+    put on record and shown, and not said). At the end of what she is
+    handed (``summary``, and ``detail`` where it has one), which stay
+    within the limit they had: the result gives way, not the sentence.
+    What a page shows of the result (``text``) is left as it is; pages
+    show the level with the task. Runs on the ledger's thread
+    (``Ledger.transition``).
+    """
+    from nekopower.host.growth import TOLD_FROM
+
+    if kind != KIND_TASK_RESULT or int(reached["level"]) < TOLD_FROM:
+        return payload
+    from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    line = level_up_line(reached, str(reached.get("lang") or "en"))
+    room = count_tokens(line) + 1
+    told = dict(payload)
+    for name, limit in (("summary", TASK_SUMMARY_MAX_TOKENS), ("detail", TASK_LARGE_DETAIL_MAX_TOKENS)):
+        said = str(told.get(name) or "")
+        if said:
+            told[name] = truncate_to_tokens(said, max(limit - room, 0)) + "\n" + line
+    return told
+
+
+def _truncate_ui_notice(
+    notice: dict[str, Any],
+    *,
+    summary_budget: int,
+    detail_budget: int,
+) -> dict[str, Any]:
+    """Bound every free-text field in a structured HUD ``ui_notice`` payload.
+
+    Mirrors ``text`` / ``error_message`` truncation in ``task_result_report`` so
+    a long task reply (``prefix_text``) or runtime traceback (``params.detail``)
+    cannot bypass HUD token budgets once the frontend renders ``ui_notice``.
+    """
+    from utils.tokenize import truncate_to_tokens
+
+    def _bound_param(name: str, value: Any) -> Any:
+        if isinstance(value, str):
+            limit = detail_budget if name == "detail" else summary_budget
+            return truncate_to_tokens(value, limit)
+        if isinstance(value, dict) and isinstance(value.get("parts"), list):
+            return _bound_part(value)
+        return value
+
+    def _bound_part(part: Any) -> Any:
+        if isinstance(part, str):
+            return truncate_to_tokens(part, summary_budget)
+        if not isinstance(part, dict):
+            return part
+        out = dict(part)
+        if isinstance(out.get("parts"), list):
+            out["parts"] = [_bound_part(item) for item in out["parts"]]
+        if isinstance(out.get("params"), dict):
+            out["params"] = {k: _bound_param(k, v) for k, v in out["params"].items()}
+        if isinstance(out.get("fallback"), str):
+            out["fallback"] = truncate_to_tokens(out["fallback"], summary_budget)
+        return out
+
+    bounded = dict(notice)
+    if isinstance(bounded.get("prefix_text"), str) and bounded["prefix_text"]:
+        bounded["prefix_text"] = truncate_to_tokens(bounded["prefix_text"], summary_budget)
+    if isinstance(bounded.get("parts"), list):
+        bounded["parts"] = [_bound_part(item) for item in bounded["parts"]]
+    if isinstance(bounded.get("params"), dict):
+        bounded["params"] = {k: _bound_param(k, v) for k, v in bounded["params"].items()}
+    if isinstance(bounded.get("fallback"), str):
+        bounded["fallback"] = truncate_to_tokens(bounded["fallback"], summary_budget)
+    return bounded
+
+
 class Reporter:
     """Stores reports in the outbox and nudges the sender."""
 
@@ -368,6 +462,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -376,12 +471,17 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
         Stores nothing. Returns None for a silent commission and for one
         started by another task agent, which are not reported to her.
         ``shown`` is what the HUD shows, when that is not ``summary``.
+        ``ui_notice``, when given, carries structured frontend i18n keys so the
+        HUD renders the notice in the active UI language while keeping ``text``
+        as fallback.
         ``visibility``, when given, says where it is shown as it is written
         (``[]``: nowhere); without it the main server shows it on the HUD.
         """
@@ -411,8 +511,19 @@ class Reporter:
             "expires_in_s": expires_in_s,
             "title": commission.title,
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         if visibility is not None:
             payload["visibility"] = list(visibility)
+        if media_artifacts:
+            payload["media_artifacts"] = list(media_artifacts)
+            payload["report_id"] = uuid.uuid4().hex
+            if output_hint:
+                payload["output_hint"] = str(output_hint)
         return KIND_TASK_RESULT, payload
 
     async def task_result(
@@ -424,6 +535,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -432,6 +544,8 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
     ) -> int | None:
         """Report how a commission ended. Nothing is stored for a silent one.
 
@@ -445,6 +559,7 @@ class Reporter:
             summary=summary,
             status=status,
             shown=shown,
+            ui_notice=ui_notice,
             detail=detail,
             error_message=error_message,
             source_kind=source_kind,
@@ -453,6 +568,8 @@ class Reporter:
             result_kind=result_kind,
             expires_in_s=expires_in_s,
             visibility=visibility,
+            media_artifacts=media_artifacts,
+            output_hint=output_hint,
         )
         if report is None:
             return None
@@ -473,10 +590,12 @@ class Reporter:
         Same as ``Ledger.transition`` otherwise. ``report`` is what
         ``task_result_report`` built, or None to report nothing. When the
         change is refused nothing is stored, and the sender is nudged only
-        when a row was stored.
+        when a row was stored. Where the change brought the commission's
+        task agent to a level, the report says so (``with_level_up``).
         """
         moved = await self._ledger.transition(
-            commission_id, status, reason=reason, outbox=[report] if report is not None else (), **values
+            commission_id, status, reason=reason, outbox=[report] if report is not None else (),
+            leveled=with_level_up, **values
         )
         if moved.outbox_ids and self._sender is not None:
             self._sender.kick()
@@ -543,14 +662,23 @@ class Reporter:
         }
         return await self._add(commission, KIND_RECEIPT, payload)
 
-    async def note(self, lanlan_name: str, *, about: str, text: str, commission: Commission | None = None) -> int:
+    async def note(
+        self,
+        lanlan_name: str,
+        *,
+        about: str,
+        text: str,
+        commission: Commission | None = None,
+        ui_notice: dict[str, Any] | None = None,
+    ) -> int:
         """Show the user something of the host itself, as it is written: on the HUD, and to no model.
 
         For what is about how NekoPower is set (the context length a model
         is counted with, say), which the user is to know and no model has
         any use for: she is not told, so it is in nobody's context, costs
         no model call and no token, and is not worded anew. ``text`` is
-        written for the user to read as it stands.
+        the fallback string; ``ui_notice`` carries frontend i18n keys so the
+        HUD renders in the active UI language.
 
         Not tied to a commission in what is sent: it is about the host.
         Shown once, where a front end is connected then; what it says is
@@ -566,6 +694,14 @@ class Reporter:
             "delivery_mode": "silent",
             "visibility": ["hud"],
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            from config import TASK_ERROR_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         return await self._add(commission, KIND_RECEIPT, payload)
 
     async def turn_notice(

@@ -66,9 +66,29 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-01-merge-free-agent-quota-i18n",
+        "2026-12-01-pngtuber-frontend-ui-copy-merge",
+        "2026-11-30-frontend-ui-copy-i18n",
+        "2026-11-30-free-agent-quota-unified-copy",
+        "2026-11-30-free-agent-token-quota-main-merge",
+        "2026-11-30-free-agent-token-quota",
+        "2026-11-30-pngtuber-official-main-merge",
+        "2026-11-29-pngtuber-downloads",
+        "2026-11-29-pngtuber-downloads-main-merge",
+        "2026-11-29-pngtuber-review-fixes",
+        "2026-11-30-pngtuber-builtin-label",
+        "2026-11-30-pngtuber-familiar-main-merge",
+        "2026-11-30-pngtuber-workshop-main-merge",
+        "2026-11-30-theme-studio-familiar-levels-merge",
+        "2026-11-30-theme-studio-main-merge",
+        "2026-11-30-familiar-levels",
+        "2026-11-29-theme-studio-audit-gradient-toast",
+        "2026-11-28-workshop-nekopower-locales-merge",
+        "2026-11-28-theme-studio-main-merge",
         "2026-11-28-nekopower-no-capability-removed",
         "2026-11-27-workshop-knowledge-merge",
         "2026-11-27-model-workshop-main-merge",
+        "2026-11-26-theme-studio-ask-badge-merge",
         "2026-11-27-knowledge-nekopower-hints-merge",
         "2026-11-26-knowledge-audio-message-merge",
         "2026-11-26-nekopower-half-on-hints",
@@ -82,13 +102,20 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-25-sync-channel-status",
         "2026-11-25-chat-audio-message-glue",
         "2026-11-25-chat-audio-ui-main-merge",
+        "2026-11-25-theme-studio-bailian-merge",
+        "2026-11-25-theme-studio-backup-skipped-images",
+        "2026-11-25-theme-studio-panel-i18n",
+        "2026-11-25-theme-studio-subscriptions-merge",
+        "2026-11-25-theme-studio-chat-audio-merge",
+        "2026-11-26-theme-studio-audio-glue-merge",
+        "2026-11-26-theme-studio-devkit-port",
+        "2026-11-26-compact-ball-ask-badge",
+        "2026-11-25-chat-audio-message-glue",
         "2026-11-25-chat-audio-ui-only",
         "2026-11-25-bailian-api-host",
         "2026-11-25-chat-audio-main-merge-2",
         "2026-11-25-chat-audio-main-merge",
-        "2026-11-25-subscriptions-panel",
         "2026-11-16-chat-audio-expired",
-        "2026-11-25-qwen-token-plan-tts-main-merge",
         "2026-11-15-chat-audio-independent-asr",
         "2026-11-15-chat-audio-main-rebase-4",
         "2026-11-15-chat-audio-main-rebase-3",
@@ -97,6 +124,10 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-14-chat-audio-theater-nekoclaw-manual-unavailable",
         "2026-11-15-chat-audio-main-rebase-1",
         "2026-11-14-chat-audio-theater-nekoclaw-close-preview",
+        "2026-11-25-subscriptions-panel",
+        "2026-11-25-theme-studio-main-merge",
+        "2026-11-25-qwen-token-plan-tts-main-merge",
+        "2026-11-24-theme-studio-menu",
         "2026-11-25-knowledge-subscriptions-merge",
         "2026-11-25-knowledge-qwen-main-merge",
         "2026-11-24-knowledge-emote-theater-merge",
@@ -703,7 +734,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "3787853bad7d0125a5b1ff21ede5bd8a13b8d948ce772812ec32836d53b4e308"
+LOCALE_KEY_SIGNATURE = "8afbffbcb40be9e9aaecb21565d1ea4aa2fa685a833f85fc5c101987f97e4eaf"
 
 
 _BUMP_INSTRUCTIONS = (

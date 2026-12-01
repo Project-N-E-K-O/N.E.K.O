@@ -88,6 +88,15 @@ from config import (
     BUILTIN_LIVE2D_MODEL_NAMES,
 )
 
+_MAX_PORTRAIT_IMAGE_PIXELS = 100_000_000
+
+
+def _check_portrait_image_dimensions(img) -> None:
+    """Enforce pixel-count limit without mutating PIL's global Image.MAX_IMAGE_PIXELS."""
+    width, height = getattr(img, "size", (0, 0))
+    if width <= 0 or height <= 0 or (width * height) > _MAX_PORTRAIT_IMAGE_PIXELS:
+        raise ValueError("Portrait image dimensions exceed allowed limit")
+
 
 def _is_live2d_search_root(model_dir: str | os.PathLike, config_mgr) -> bool:
     """Return True when ``model_dir`` resolves to a Live2D search root itself."""
@@ -1859,38 +1868,48 @@ async def export_catgirl_with_portrait(
         # to avoid blocking the event loop. Dedicated validation exceptions let outer handlers return 400 rather than 500.
         def _render_card_png(_portrait_data: bytes, _name: str, _png_path) -> None:
             try:
-                Image.MAX_IMAGE_PIXELS = 100_000_000  # Limit pixels to prevent decompression bombs
+                with Image.open(io.BytesIO(_portrait_data)) as probe_img:
+                    _check_portrait_image_dimensions(probe_img)
+                    probe_img.verify()
                 portrait_img = Image.open(io.BytesIO(_portrait_data))
-                portrait_img.verify()
-                portrait_img = Image.open(io.BytesIO(_portrait_data))
-                portrait_img.load()  # Force decoding here so truncated/corrupt pixels return 400 with _InvalidPortraitError rather than later resize/save 500 errors
+                try:
+                    _check_portrait_image_dimensions(portrait_img)
+                    portrait_img.load()  # Force decoding here so truncated/corrupt pixels return 400 with _InvalidPortraitError rather than later resize/save 500 errors
+                except Exception:
+                    portrait_img.close()
+                    raise
             except Exception as exc:
                 raise _InvalidPortraitError(str(exc)) from exc
 
-            logger.info(f"[导出角色卡] 立绘图片尺寸: {portrait_img.size}, 模式: {portrait_img.mode}")
+            try:
+                logger.info(f"[导出角色卡] 立绘图片尺寸: {portrait_img.size}, 模式: {portrait_img.mode}")
 
-            if portrait_img.mode != 'RGBA':
-                portrait_img = portrait_img.convert('RGBA')
+                if portrait_img.mode != 'RGBA':
+                    converted = portrait_img.convert('RGBA')
+                    portrait_img.close()
+                    portrait_img = converted
 
-            width, height = 600, 800
-            card_img = Image.new('RGBA', (width, height), color='#E8F4F8')
+                width, height = 600, 800
+                card_img = Image.new('RGBA', (width, height), color='#E8F4F8')
 
-            portrait_area_y = 0
-            portrait_area_width = width
-            portrait_area_height = height
+                portrait_area_y = 0
+                portrait_area_width = width
+                portrait_area_height = height
 
-            # Frontend already rendered the portrait at full-card dimensions; resize directly to target size and paste
-            portrait_resized = portrait_img.resize((portrait_area_width, portrait_area_height), Image.Resampling.LANCZOS)
-            logger.info(f"[导出角色卡] 立绘调整后尺寸: {portrait_resized.size}, 粘贴位置: (0, {portrait_area_y})")
+                # Frontend already rendered the portrait at full-card dimensions; resize directly to target size and paste
+                portrait_resized = portrait_img.resize((portrait_area_width, portrait_area_height), Image.Resampling.LANCZOS)
+                logger.info(f"[导出角色卡] 立绘调整后尺寸: {portrait_resized.size}, 粘贴位置: (0, {portrait_area_y})")
 
-            # Paste the portrait using its alpha channel
-            card_img.paste(portrait_resized, (0, portrait_area_y), portrait_resized)
-            logger.info("[导出角色卡] 立绘粘贴完成")
+                # Paste the portrait using its alpha channel
+                card_img.paste(portrait_resized, (0, portrait_area_y), portrait_resized)
+                logger.info("[导出角色卡] 立绘粘贴完成")
 
-            final_img = Image.new('RGB', (width, height), color='#E8F4F8')
-            final_img.paste(card_img, (0, 0), card_img)
+                final_img = Image.new('RGB', (width, height), color='#E8F4F8')
+                final_img.paste(card_img, (0, 0), card_img)
 
-            final_img.save(_png_path, 'PNG')
+                final_img.save(_png_path, 'PNG')
+            finally:
+                portrait_img.close()
 
         try:
             await asyncio.to_thread(_render_card_png, portrait_data, name, png_path)

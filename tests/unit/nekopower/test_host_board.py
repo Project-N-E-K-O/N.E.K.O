@@ -30,7 +30,7 @@ from nekopower.host.drafts import DRAFT_REASONS, DraftError, list_folder
 from tests.unit.nekopower.host_fakes import fake_model, make_host
 
 CARD_KEYS = {
-    "id", "agent_id", "shelved", "name", "kind", "lanlan_name", "runtime", "workdir",
+    "id", "agent_id", "shelved", "level", "name", "kind", "lanlan_name", "runtime", "workdir",
     "preset", "preset_was", "avatar", "label", "description",
     "title", "title_by", "duty", "duty_by", "summary", "summary_by",
     "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
@@ -141,7 +141,7 @@ async def test_sessions_are_grouped_by_project_with_every_field_of_a_card(host):
     assert set(card) == CARD_KEYS
     kept = await host.ledger.get_session(lead.id)
     assert card == {
-        "id": lead.id, "agent_id": lead.id, "shelved": "", "name": "Budget app", "kind": "project", "lanlan_name": "Lan", "runtime": "builtin",
+        "id": lead.id, "agent_id": lead.id, "shelved": "", "level": {"level": 1, "done": 0, "since": 0, "next": 1}, "name": "Budget app", "kind": "project", "lanlan_name": "Lan", "runtime": "builtin",
         "workdir": "D:/budget",
         "preset": "boss", "preset_was": None, "avatar": "boss", "label": "",
         "description": "The leader of a project: its commissions come to it, but for those that plainly go on with "
@@ -542,6 +542,13 @@ def test_what_a_session_is_doing_without_a_todo_list_and_with_other_tools():
     )
     # A tool called on nothing that can be named, and arguments that are no object.
     assert doing_of(commission(), (call("list_agents", {}),)) == "sort the photos · list_agents"
+    # A tool reached through more_tools is shown as the tool it is; a group that is read, as that.
+    reached = call("more_tools", {"tool": "read_session", "arguments": {"session": "Shop palette", "what": "results"}})
+    assert doing_of(commission(), (reached,)) == "sort the photos · read_session: Shop palette"
+    assert doing_of(commission(), (call("more_tools", '{"tool": "list_agents", "arguments": {}}'),)) == "sort the photos · list_agents"
+    assert doing_of(commission(), (call("more_tools", {"tool": "hand", "arguments": "not an object"}),)) == "sort the photos · hand"
+    assert doing_of(commission(), (call("more_tools", {"group": "staff"}),)) == "sort the photos · more_tools: staff"
+    assert doing_of(commission(), (call("more_tools", {}),)) == "sort the photos · more_tools"
     assert doing_of(commission(), (call("read", "not json"),)) == "sort the photos · read"
     assert doing_of(commission(), (call("read", ["a.py"]),)) == "sort the photos · read"
     assert doing_of(commission(), (call("read", "[1, 2]"),)) == "sort the photos · read"

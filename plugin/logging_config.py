@@ -187,7 +187,7 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
     global _runtime_pid, _runtime_service, _runtime_result, _runtime_owns_root
     from config import APP_NAME
     from utils.logger_config import (EnhancedLogger, RobustLoggerConfig, mark_project_handler, create_log_formatter,
-                                     install_httpx_filter, install_message_formatting)
+                                     create_console_stream_handler, install_httpx_filter, install_message_formatting)
     from plugin._logging_runtime import install_namespace_handlers
 
     with _process_lock():
@@ -217,7 +217,7 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
         except Exception as error:
             config = None
             base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
-            handler = logging.StreamHandler()
+            handler = create_console_stream_handler("stderr")
             handler.setFormatter(create_log_formatter())
             mark_project_handler(handler)
             install_namespace_handlers(base_logger, [handler], log_level)

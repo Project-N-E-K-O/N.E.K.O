@@ -66,7 +66,7 @@ COMPUTER_TOOL = {
         "When no uid applies or on non-Windows hosts, use integer coordinates from 0 to 999 on both "
         "axes: (0, 0) top-left, (999, 999) bottom-right, (500, 500) centre (not pixels).\n"
         "Actions:\n"
-        "- screenshot: look at the screen (also lists foreground UI controls on Windows).\n"
+        "- screenshot: look at the screen (optional region [x1, y1, x2, y2] in 0..999 for a sharp native crop; also lists foreground UI controls on Windows).\n"
         "- ui_tree: read Windows UI Automation controls with uids (text only unless include_screenshot=true; "
         "optional window title substring and offset).\n"
         "- click: click uid or (x, y). button is left (default), right or middle; clicks is 1 (default), 2 or 3.\n"
@@ -89,6 +89,13 @@ COMPUTER_TOOL = {
             "window": {"type": "string", "description": "Optional window title substring for ui_tree."},
             "offset": {"type": "integer", "description": "Control offset for paginated ui_tree."},
             "include_screenshot": {"type": "boolean", "description": "Also attach a screenshot to ui_tree (default false)."},
+            "region": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "minItems": 4,
+                "maxItems": 4,
+                "description": "Optional [x1, y1, x2, y2] crop (0 to 999) for high-detail screenshot.",
+            },
             "x": {"type": "integer", "description": "0 to 999 from the left edge"},
             "y": {"type": "integer", "description": "0 to 999 from the top edge"},
             "to_x": {"type": "integer"},

@@ -389,6 +389,8 @@
             _mmdDeferredDispose = null;
         };
 
+        const isChatFollower = !supportsLocalModelRuntime();
+        let advancedPageRevision = false;
         // forceReload bypasses same-name dedupe, never backend commit order.
         if (switchRevision) {
             const pageRevision = Number.isSafeInteger(window.lanlan_config?.switch_revision)
@@ -406,9 +408,13 @@
                 console.log('[character switch] stale revision ignored:', switchRevision, latestRevision, newCatgirl);
                 return false;
             }
-            if (switchRevision > latestRevision) {
+            if (isChatFollower && S._committedChatScopeRevision === undefined) {
+                S._committedChatScopeRevision = pageRevision;
+            }
+            if (switchRevision > latestRevision || (isChatFollower && switchRevision > pageRevision)) {
                 S._latestCatgirlSwitchRevision = switchRevision;
                 if (window.lanlan_config) {
+                    advancedPageRevision = switchRevision > pageRevision;
                     window.lanlan_config.switch_revision = switchRevision;
                 }
             }
@@ -424,7 +430,9 @@
                 // 快速 A→B→A 时，旧逻辑会把第二次请求直接丢掉；而第一轮已经开始清理
                 // A 的模型，最终就可能出现“后端已回到 A、前端模型为空”。这里只保留最新
                 // 目标（last intent wins），等当前 attempt 收尾后强制重放一次。
-                S._pendingCatgirlSwitch = { newCatgirl, oldCatgirl, switchRevision };
+                const requiresReload = forceReload
+                    || (queuedSwitch?.newCatgirl === newCatgirl && !!queuedSwitch.forceReload);
+                S._pendingCatgirlSwitch = { newCatgirl, oldCatgirl, switchRevision, forceReload: requiresReload };
                 console.log('[猫娘切换] 正在切换中，记录最新待切换目标:', newCatgirl);
             } else {
                 console.log('[猫娘切换] 正在切换中且 newCatgirl 为空，忽略');
@@ -446,7 +454,7 @@
         const currentConfigWantsVrm = currentModelType === 'vrm'
             || (currentModelType === 'live3d' && currentLive3dSubType === 'vrm');
         const sameCurrentCharacterMissingVrm = !!(
-            supportsLocalModelRuntime()
+            !isChatFollower
             && window.lanlan_config
             && window.lanlan_config.lanlan_name === newCatgirl
             && currentConfigWantsVrm
@@ -461,6 +469,26 @@
         // 让所有调用方（不光 BC/WS handler）自动受益。
         if (!forceReload && window.lanlan_config && window.lanlan_config.lanlan_name === newCatgirl) {
             if (!sameCurrentCharacterMissingVrm) {
+                // A newer stamped receipt can invalidate the follower's old portrait without reloading the model.
+                if (switchRevision) {
+                    if (isChatFollower) S._committedChatScopeRevision = switchRevision;
+                    const queuedModelRecovery = options.refreshFollowerModel === true;
+                    const refreshFollowerTypeOnly = isChatFollower && advancedPageRevision && !queuedModelRecovery;
+                    // Only replay recovery can re-enter the full switch. An idle
+                    // follower has no renderer to reload when revalidating its avatar.
+                    const attemptAtRequest = S._switchAttemptCounter;
+                    const reloadOnTypeChange = queuedModelRecovery ? (currentRevision) => {
+                        // Even an unstamped switch to another role can have taken over.
+                        if (S._switchAttemptCounter !== attemptAtRequest) return;
+                        return handleCatgirlSwitch(newCatgirl, oldCatgirl, {
+                            forceReload: true, switchRevision: currentRevision
+                        });
+                    } : undefined;
+                    window.appChatAvatar?.onCharacterScopeCommitted?.(
+                        newCatgirl, switchRevision, queuedModelRecovery || refreshFollowerTypeOnly,
+                        undefined, reloadOnTypeChange, refreshFollowerTypeOnly
+                    );
+                }
                 console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件（BC + WS 双通道收到同一切换）');
                 return;
             }
@@ -487,8 +515,14 @@
                 window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
                 window.lanlan_config.model_type = previousLanlanConfig.model_type;
                 window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
+                // Roll back the avatar identity, not the high-water mark of observed receipts.
+                if (isChatFollower && S._committedChatScopeRevision !== undefined) {
+                    window.lanlan_config.switch_revision = S._committedChatScopeRevision;
+                }
             }
             window.appChatAvatarState?.rollbackCharacterSwitch(myAttemptId);
+            if (isChatFollower) window.appChatAvatar?.resumeRestoredFollowerAvatar?.();
+            else window.appChatAvatar?.resumeRestoredOwnerAvatar?.();
         };
         // 给延迟 UI 回调用的角色归属守护：handleCatgirlSwitch 完成后挂着的 setTimeout
         // (line 964/1187/1357 那些 300ms ensure-visible 回调）触发时如果用户已切到别的角色，
@@ -504,6 +538,30 @@
             S._currentSwitchAttemptId === myAttemptId
             && !!(window.lanlan_config && window.lanlan_config.lanlan_name === newCatgirl);
         console.log('[猫娘切换] 设置 isSwitchingCatgirl = true');
+
+        const drainPendingCatgirlSwitch = (pending, didCommit, queuedReason) => {
+            if (!pending?.newCatgirl) return;
+            const sameCommittedTarget = didCommit && pending.newCatgirl === newCatgirl
+                && window.lanlan_config?.lanlan_name === newCatgirl && !pending.forceReload;
+            if (sameCommittedTarget && (pending.switchRevision || 0) <= switchRevision) {
+                console.log('[character switch] queued target already satisfied:', newCatgirl, queuedReason);
+                return;
+            }
+            // A newer same-name receipt uses the normal path to advance avatar scope without
+            // resetting chat. That path can still reload a missing model; failed or forced
+            // attempts keep the full replay even if lanlan_name already matches.
+            Promise.resolve().then(() => handleCatgirlSwitch(
+                pending.newCatgirl,
+                pending.oldCatgirl || '',
+                {
+                    forceReload: !sameCommittedTarget,
+                    queuedReason,
+                    switchRevision: pending.switchRevision || 0,
+                    // The first lookup may already have resolved a different model path.
+                    refreshFollowerModel: sameCommittedTarget
+                }
+            )).catch(err => console.error('[character switch] pending replay failed:', queuedReason, err));
+        };
 
         // Watchdog: 切换路径上有大量没有 timeout 兜底的 await（rAF 循环、wasm reset、模型加载、
         // fetch /api/characters 等）。任何一处永挂都会让 finally 永不执行、isSwitchingCatgirl
@@ -688,19 +746,7 @@
                 S._currentSwitchAttemptId = null;
                 const pendingSwitch = S._pendingCatgirlSwitch;
                 S._pendingCatgirlSwitch = null;
-                const pendingAlreadySatisfied = !!(
-                    switchAlreadyCompleted
-                    && pendingSwitch?.newCatgirl === newCatgirl
-                );
-                if (pendingSwitch?.newCatgirl && !pendingAlreadySatisfied) {
-                    Promise.resolve().then(() => handleCatgirlSwitch(
-                        pendingSwitch.newCatgirl,
-                        pendingSwitch.oldCatgirl || '',
-                        { forceReload: true, queuedReason: 'watchdog', switchRevision: pendingSwitch.switchRevision || 0 }
-                    )).catch(err => console.error('[character switch] watchdog pending replay failed:', err));
-                } else if (pendingAlreadySatisfied) {
-                    console.log('[character switch] watchdog target already satisfied; skip duplicate replay:', newCatgirl);
-                }
+                drainPendingCatgirlSwitch(pendingSwitch, switchAlreadyCompleted, 'watchdog');
                 if (!switchAlreadyCompleted) {
                     try {
                         showStatusToast((window.t && window.t('app.switchCatgirlWatchdog')) || '上次切换似乎卡住了，请再点一次切换', 5000);
@@ -2087,10 +2133,17 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            if (isChatFollower) {
+                S._committedChatScopeAttempt = myAttemptId;
+                if (switchRevision) S._committedChatScopeRevision = switchRevision;
+            }
             window.appChatAvatarState?.commitCharacterSwitch(myAttemptId, {
                 uid: catgirlConfig._reserved?.character_uid || '',
                 name: newCatgirl
             });
+            window.appChatAvatar?.onCharacterScopeCommitted?.(
+                newCatgirl, switchRevision, true, undefined, undefined, isChatFollower && !!switchRevision
+            );
             // commit 之后再 dispose 延后保留的旧 MMD 实例（MMD→非 MMD 路径）。
             // commit 前 dispose 会让中途失败的 rollback 没法恢复旧 MMD（容器没渲染 + 实例已销毁）。
             _disposeDeferredMmd();
@@ -2262,21 +2315,7 @@
                 S._currentSwitchAttemptId = null;
                 const pendingSwitch = S._pendingCatgirlSwitch;
                 S._pendingCatgirlSwitch = null;
-                const pendingAlreadySatisfied = !!(
-                    switchHasCommitted
-                    && pendingSwitch?.newCatgirl === newCatgirl
-                );
-                if (pendingSwitch?.newCatgirl && !pendingAlreadySatisfied) {
-                    // A failed attempt may roll the name back to the pending target after
-                    // model cleanup. Keep forceReload unless this attempt already committed it.
-                    Promise.resolve().then(() => handleCatgirlSwitch(
-                        pendingSwitch.newCatgirl,
-                        pendingSwitch.oldCatgirl || '',
-                        { forceReload: true, queuedReason: 'finally', switchRevision: pendingSwitch.switchRevision || 0 }
-                    )).catch(err => console.error('[character switch] pending replay failed:', err));
-                } else if (pendingAlreadySatisfied) {
-                    console.log('[character switch] latest target already satisfied; skip duplicate replay:', newCatgirl);
-                }
+                drainPendingCatgirlSwitch(pendingSwitch, switchHasCommitted, 'finally');
                 // window._currentCatgirlSwitchId 故意不清——它是 VRM applyLighting retry loop
                 // 的 ownership token（line 794-800 用 Symbol() 标识 attempt，retry 比对
                 // !== currentSwitchId 自我退出）。retry 是 setTimeout 链，可能跨 finally 还在跑；

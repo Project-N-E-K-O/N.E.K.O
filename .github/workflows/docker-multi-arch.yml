@@ -60,6 +60,7 @@ jobs:
     # validation path, which downstream Docker build jobs also allow.
     if: github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       image_version: ${{ steps.version_calc.outputs.VERSION }}
       skip_dockerhub: ${{ steps.calc_skip.outputs.SKIP_DOCKERHUB }}
@@ -523,6 +524,7 @@ jobs:
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
     if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (needs.build-standard.result == 'success' || needs.build-full.result == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write

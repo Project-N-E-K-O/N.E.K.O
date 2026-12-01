@@ -88,6 +88,13 @@ _WINDOW_FIELDS = (
     # refusal of pictures is not to take with it.
     "idle_compact_after",
     "idle_compact_off",
+    # Self-learned prompt-cache support and TTL bounds (Decision 1 Option A).
+    "cache_supported",
+    "cache_observed_at",
+    "cache_write_1h_seen",
+    "cache_ttl_low",
+    "cache_ttl_high",
+    "cache_ttl_noted_at",
 )
 
 
@@ -578,3 +585,227 @@ class ModelCapabilityStore:
             models[key] = entry
             await self._save(models)
         return True
+
+    # -- self-learning prompt-cache TTL (Decision 1 Option A) ---------------
+
+    @staticmethod
+    def _is_native_anthropic_url(base_url: Any) -> bool:
+        address = str(base_url or "").strip().lower()
+        return "api.anthropic.com" in address
+
+    @staticmethod
+    def _fresh_ttl_bounds(entry: dict[str, Any] | None, *, now: float | None = None) -> tuple[float | None, float | None]:
+        """Return fresh ``(ttl_low, ttl_high)`` bounds, or ``(None, None)`` once expired."""
+        from config.nekopower_settings import (
+            MODEL_CACHE_TTL_MAX_SECONDS,
+            MODEL_CACHE_TTL_MIN_SECONDS,
+            MODEL_CACHE_TTL_REMEMBERED_SECONDS,
+        )
+
+        if not entry:
+            return None, None
+        noted_at = entry.get("cache_ttl_noted_at")
+        if isinstance(noted_at, bool) or not isinstance(noted_at, (int, float)):
+            return None, None
+        current = time.time() if now is None else now
+        if current >= float(noted_at) + MODEL_CACHE_TTL_REMEMBERED_SECONDS:
+            return None, None
+
+        def _valid_bound(value: Any) -> float | None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            if not math.isfinite(value) or value <= 0:
+                return None
+            return max(MODEL_CACHE_TTL_MIN_SECONDS, min(MODEL_CACHE_TTL_MAX_SECONDS, float(value)))
+
+        low = _valid_bound(entry.get("cache_ttl_low"))
+        high = _valid_bound(entry.get("cache_ttl_high"))
+        if low is not None and high is not None and low > high:
+            return low, None
+        return low, high
+
+    async def observe_cache_usage(
+        self,
+        base_url: Any,
+        model: Any,
+        *,
+        gap_seconds: float | None = None,
+        cache_read: int = 0,
+        cache_write: int = 0,
+        cache_write_1h: int | None = None,
+        now: float | None = None,
+    ) -> bool:
+        """Record real prompt-cache usage and update bidirectional ``[ttl_low, ttl_high]`` bounds.
+
+        Returns True when stored capability state changed. A cache hit after an
+        idle ``gap_seconds`` raises ``cache_ttl_low`` (freely past 24 minutes up
+        to ``MODEL_CACHE_TTL_MAX_SECONDS``); a cache miss on a caching model
+        tightens ``cache_ttl_high`` (floored at ``MODEL_CACHE_TTL_MIN_SECONDS``).
+        """
+        from config.nekopower_settings import (
+            MODEL_CACHE_TTL_MAX_SECONDS,
+            MODEL_CACHE_TTL_MIN_SECONDS,
+            MODEL_CACHE_TTL_REMEMBERED_SECONDS,
+        )
+
+        if not str(model or "").strip():
+            return False
+        models = await self._loaded()
+        key = model_key(base_url, model)
+        current = time.time() if now is None else float(now)
+        observed_1h = isinstance(cache_write_1h, int) and cache_write_1h > 0
+        observed_cache = cache_read > 0 or cache_write > 0 or observed_1h
+        valid_gap = (
+            gap_seconds is not None
+            and not isinstance(gap_seconds, bool)
+            and math.isfinite(gap_seconds)
+            and gap_seconds >= 30.0
+        )
+
+        async with self._lock:
+            entry = dict(models.get(key) or {})
+            before = dict(entry)
+            prev_supported = entry.get("cache_supported")
+            prev_obs_at = entry.get("cache_observed_at")
+            if (
+                isinstance(prev_obs_at, (int, float))
+                and not isinstance(prev_obs_at, bool)
+                and current >= float(prev_obs_at) + MODEL_CACHE_TTL_REMEMBERED_SECONDS
+            ):
+                prev_supported = None
+
+            if observed_cache:
+                entry["cache_supported"] = True
+                entry["cache_observed_at"] = int(current)
+            elif prev_supported is None:
+                entry["cache_supported"] = False
+                entry["cache_observed_at"] = int(current)
+
+            if observed_1h:
+                entry["cache_write_1h_seen"] = True
+
+            if valid_gap and (observed_cache or entry.get("cache_supported") is True):
+                low, high = self._fresh_ttl_bounds(entry, now=current)
+                if low is None and high is None:
+                    # Drop any expired stored bounds before writing a fresh
+                    # observation so stale values cannot be resurrected by the
+                    # updated ``cache_ttl_noted_at`` timestamp.
+                    entry.pop("cache_ttl_low", None)
+                    entry.pop("cache_ttl_high", None)
+                clamped_gap = max(MODEL_CACHE_TTL_MIN_SECONDS, min(MODEL_CACHE_TTL_MAX_SECONDS, float(gap_seconds)))
+                if cache_read > 0:
+                    # Observed a warm hit after ``gap_seconds``: true TTL is at least this long.
+                    new_low = clamped_gap if low is None else max(low, clamped_gap)
+                    entry["cache_ttl_low"] = round(new_low, 1)
+                    if high is not None and high < new_low:
+                        entry.pop("cache_ttl_high", None)
+                    elif high is not None:
+                        entry["cache_ttl_high"] = round(high, 1)
+                    entry["cache_ttl_noted_at"] = int(current)
+                elif entry.get("cache_supported") is True and float(gap_seconds) >= MODEL_CACHE_TTL_MIN_SECONDS:
+                    # Cache missed on a caching endpoint after an idle gap: tighten upper bound.
+                    new_high = clamped_gap if high is None else min(high, clamped_gap)
+                    entry["cache_ttl_high"] = round(new_high, 1)
+                    if low is not None and low >= new_high:
+                        # A miss at ``new_high`` invalidates any previous lower bound >= ``new_high``.
+                        entry.pop("cache_ttl_low", None)
+                    elif low is not None:
+                        entry["cache_ttl_low"] = round(low, 1)
+                    entry["cache_ttl_noted_at"] = int(current)
+
+            if entry == before:
+                return False
+            models[key] = entry
+            await self._save(models)
+        return True
+
+    async def cache_ttl_info(self, base_url: Any, model: Any, *, now: float | None = None) -> dict[str, Any]:
+        """Return cache support status, learned ``[ttl_low, ttl_high]``, and warm sidecar schedule."""
+        from config.nekopower_settings import (
+            MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS,
+            MODEL_CACHE_TTL_ANTHROPIC_5M_SECONDS,
+            MODEL_CACHE_TTL_MIN_SECONDS,
+            MODEL_CACHE_TTL_PRECOMPACT_RATIO,
+            MODEL_CACHE_TTL_REMEMBERED_SECONDS,
+            TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS,
+        )
+
+        entry = (await self._loaded()).get(model_key(base_url, model))
+        current = time.time() if now is None else now
+        user_after = self._idle_time((entry or {}).get("idle_compact_after"))
+        supported: bool | None = None
+        if entry is not None and isinstance(entry.get("cache_supported"), bool):
+            obs_at = entry.get("cache_observed_at")
+            if (
+                not isinstance(obs_at, bool)
+                and isinstance(obs_at, (int, float))
+                and current < float(obs_at) + MODEL_CACHE_TTL_REMEMBERED_SECONDS
+            ):
+                supported = entry["cache_supported"]
+
+        low, high = self._fresh_ttl_bounds(entry, now=current)
+        if user_after is not None:
+            return {
+                "cache_supported": supported,
+                "ttl_low": low,
+                "ttl_high": high,
+                "estimated_ttl": user_after,
+                "idle_after": user_after,
+                "source": "user",
+            }
+        if low is not None and high is not None:
+            est = (low + high) / 2.0
+            idle_after = max(MODEL_CACHE_TTL_MIN_SECONDS, est * MODEL_CACHE_TTL_PRECOMPACT_RATIO)
+            return {
+                "cache_supported": supported,
+                "ttl_low": low,
+                "ttl_high": high,
+                "estimated_ttl": round(est, 1),
+                "idle_after": round(idle_after, 1),
+                "source": "learned",
+            }
+        if low is not None:
+            # Known to stay warm at least ``low`` seconds (may exceed 24m); fire warm sidecar near ``low``.
+            idle_after = max(MODEL_CACHE_TTL_MIN_SECONDS, low * 0.90)
+            return {
+                "cache_supported": supported,
+                "ttl_low": low,
+                "ttl_high": None,
+                "estimated_ttl": round(low, 1),
+                "idle_after": round(idle_after, 1),
+                "source": "learned",
+            }
+        if high is not None:
+            idle_after = max(MODEL_CACHE_TTL_MIN_SECONDS, high * MODEL_CACHE_TTL_PRECOMPACT_RATIO)
+            return {
+                "cache_supported": supported,
+                "ttl_low": None,
+                "ttl_high": high,
+                "estimated_ttl": round(high, 1),
+                "idle_after": round(idle_after, 1),
+                "source": "learned",
+            }
+        if self._is_native_anthropic_url(base_url):
+            prior = (
+                MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS
+                if (entry or {}).get("cache_write_1h_seen") is True
+                else MODEL_CACHE_TTL_ANTHROPIC_5M_SECONDS
+            )
+            idle_after = max(MODEL_CACHE_TTL_MIN_SECONDS, prior * MODEL_CACHE_TTL_PRECOMPACT_RATIO)
+            return {
+                "cache_supported": supported,
+                "ttl_low": None,
+                "ttl_high": None,
+                "estimated_ttl": prior,
+                "idle_after": round(idle_after, 1),
+                "source": "anthropic_prior",
+            }
+        default_after = float(TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)
+        return {
+            "cache_supported": supported,
+            "ttl_low": None,
+            "ttl_high": None,
+            "estimated_ttl": default_after,
+            "idle_after": default_after,
+            "source": "default",
+        }

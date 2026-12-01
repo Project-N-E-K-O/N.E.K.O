@@ -1117,6 +1117,20 @@ class PluginCommunicationResourceManager:
                 self.logger.warning("LLM_TOOL_REGISTER missing or invalid name: {}", msg.get("name"))
                 return
 
+            from plugin.server.application.plugins.project_sources import (
+                plugin_in_development,
+            )
+
+            if await asyncio.to_thread(plugin_in_development, self.plugin_id):
+                # A workbench project in development stays out of the main
+                # dialogue; turning the state off reloads a running plugin,
+                # which registers its tools again.
+                self.logger.info(
+                    "LLM tool not registered, the plugin is in development: plugin={} name={}",
+                    self.plugin_id, fields["name"],
+                )
+                return
+
             try:
                 await register_remote_tool(plugin_id=self.plugin_id, **fields)
             except RemoteToolError as exc:

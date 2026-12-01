@@ -540,6 +540,7 @@ class DshRuntime:
                 summary=str(payload.get("summary") or ""),
                 details=payload.get("details"),
                 delivery=payload.get("delivery"),
+                artifacts=payload.get("artifacts"),
             ),
         )
 

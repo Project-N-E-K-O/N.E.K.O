@@ -787,6 +787,9 @@ class CronScheduler:
                     updates["project"] = resolved_project
             if "catch_up" in changes:
                 updates["catch_up"] = bool(changes["catch_up"])
+            recurring = bool(changes.get("recurring", existing.recurring))
+            if "recurring" in changes:
+                updates["recurring"] = recurring
             if "expires_at" in changes:
                 raw_expires = changes["expires_at"]
                 if raw_expires is not None:
@@ -796,10 +799,15 @@ class CronScheduler:
                     updates["expires_at"] = exp_val
                 else:
                     updates["expires_at"] = None
+            elif "no_expiry" in changes or ("recurring" in changes and recurring != existing.recurring):
+                from config.nekopower_settings import CRON_DEFAULT_EXPIRES_SECONDS
 
-            recurring = bool(changes.get("recurring", existing.recurring))
-            if "recurring" in changes:
-                updates["recurring"] = recurring
+                no_expiry_val = bool(changes.get("no_expiry", False))
+                updates["expires_at"] = (
+                    None
+                    if (no_expiry_val or not recurring)
+                    else (float(self._clock()) + CRON_DEFAULT_EXPIRES_SECONDS)
+                )
             schedule = existing.schedule
             if "schedule" in changes or "recurring" in changes:
                 schedule = validate_schedule(str(changes.get("schedule", existing.schedule)), recurring=recurring)
@@ -833,7 +841,7 @@ class CronScheduler:
                 updates["enabled"] = enabled
 
             schedule_changed = schedule_only_keys or "enabled" in changes
-            expires_only = "expires_at" in changes and not schedule_changed
+            expires_only = "expires_at" in updates and not schedule_changed
             preserve_claim = False
             if schedule_changed or expires_only:
                 now = float(self._clock())
@@ -959,6 +967,21 @@ class CronScheduler:
     def in_resume_buffer(self) -> bool:
         """Return whether the scheduler is currently inside a post-sleep settling buffer."""
         return self._observe_clocks()[2] > 0.0
+
+    def notify_system_resume(self, *, buffer_seconds: float | None = None) -> float:
+        """Explicitly activate the post-resume settling buffer (e.g. from OS powerMonitor resume)."""
+        buf = self._resume_buffer_duration() if buffer_seconds is None else max(0.0, float(buffer_seconds))
+        with self._clock_lock:
+            wall_now = float(self._clock())
+            mono_now = float(self._mono())
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            self._sleep_jumps_detected += 1
+            self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+            remaining = max(0.0, self._resume_not_before - mono_now)
+        if not self._closed and self._task is not None and not self._task.done():
+            self._wake.set()
+        return remaining
 
     async def tick(self) -> float | None:
         """Run one scheduling pass. Returns seconds until next check, or None when idle."""

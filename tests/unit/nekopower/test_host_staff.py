@@ -335,7 +335,7 @@ async def test_a_ledger_of_the_build_before_is_given_the_column_for_the_model_th
         after = Ledger(path)
         kept = await after.get_session(member.id)
         assert kept.model_set == "" and kept.agent_id == member.id
-        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 13
+        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 14
         await after.close()
     again = Ledger(path)
     assert (await again.set_model(member.id, "slot_x"))[0].model_set == "slot_x"
@@ -1035,7 +1035,8 @@ async def test_merged_a_member_is_no_task_agent_of_its_own_and_all_it_did_is_the
     assert record["usage"]["requests"] == 3
     assert {item.id for item in record["sessions"]} == {stays.id, gone.id}
     kinds = [event["kind"] for event in record["events"]]
-    assert kinds == ["merged", "duty_changed"]
+    # (The level the one that stays had reached with what it did itself; two done between them reach no other.)
+    assert kinds == ["merged", "duty_changed", "level_up"]
     merged = record["events"][0]["detail"]
     assert (merged["name"], merged["duty"], merged["commissions"], merged["by"], merged["told"]) == (
         "Shop/worker 2", "Fixes the pages", 0, "session", False,
@@ -1150,7 +1151,8 @@ async def test_every_session_a_merged_task_agent_worked_in_is_the_others(ledger)
     assert {item.id for item in record["sessions"]} == {stays.id, gone.id, here.id}
     assert record["counts"] == {"done": 2}
     assert {item["project"] for item in record["projects"]} == {"Shop", "Blog"}
-    assert [event["kind"] for event in record["events"]] == ["merged", "recalled", "dismissed"]
+    # (It had done nothing itself: the two the other did bring it to a level as they become its own.)
+    assert [event["kind"] for event in record["events"]] == ["level_up", "merged", "recalled", "dismissed"]
 
 
 async def test_the_summary_the_user_wrote_is_not_added_to_and_a_long_one_keeps_room_for_what_was_taken(ledger):
@@ -1256,7 +1258,7 @@ async def test_what_waited_for_a_merged_member_is_done_by_the_other_which_is_tol
     assert words.AGENT_MERGED_NOTICE.split("{nonce}")[0] not in str(last["content"])
     # What the one that went had done is the other's record.
     record = await host.resume(stays)
-    assert [event["kind"] for event in record["events"]][0] == "merged"
+    assert [event["kind"] for event in record["events"] if event["kind"] != "level_up"][0] == "merged"
 
 
 async def test_what_passes_to_the_one_that_stays_waits_behind_what_waits_for_it_already(hosts, tmp_path):
@@ -1564,6 +1566,7 @@ async def _send(host: Any, text: str) -> Any:
 
 async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_not_before(hosts, tmp_path):
     from config.prompts.prompts_nekopower_tools import NEKOPOWER_TOOL_SCHEMAS, ON_DEMAND_GROUPS
+    from nekopower.runtime.tools.host_tools import more_tools_schema
     from utils.tokenize import count_tokens
 
     turns = [
@@ -1578,22 +1581,44 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
     receipt = await _send(host, "look at how the Shop site is staffed")
     await wait_status(host, receipt.commission_id, "done")
 
-    # Every request carries one definition, which names the group in a line. Measured: 126.
+    # Every request carries one definition: its head, and a line for each group the session has. (A
+    # planner starts no task agents, so it has nothing that looks after them.) Measured: 281 (276
+    # before cron, 255 before tasks).
     import json
 
-    definition = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
-    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 128
-    assert "more_tools" not in picks.specs[0].disabled_tools and "- staff:" in definition["description"]
-    assert set(ON_DEMAND_GROUPS) == {"staff"}
-    assert set(ON_DEMAND_GROUPS["staff"]["tools"]) == {"hand", "merge", "retire", "duty", "leader", "project"}
-    # Asked for, the group is read whole: what is said of it, and each tool with what it takes. Measured: 1062.
+    head = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
+    (offered,) = [tool["function"] for tool in llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"]
+    definition = {"name": "more_tools", "description": offered["description"], "parameters": offered["parameters"]}
+    assert set(head) == set(definition) and definition["parameters"] == head["parameters"]
+    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 285
+    assert "more_tools" not in picks.specs[0].disabled_tools
+    lines = definition["description"].split("\n")
+    assert lines[0] == head["description"]
+    assert [line.split(":", 1)[0] for line in lines[1:]] == ["- sessions", "- goal", "- staff", "- tasks"]
+    assert all(
+        line == f"- {name}: {ON_DEMAND_GROUPS[name]['line']}"
+        for line, name in zip(lines[1:], ("sessions", "goal", "staff", "tasks"))
+    )
+    # With every group there is, as a session that starts task agents carries it. Measured: 319 (314
+    # before cron, 293 with four groups).
+    whole = more_tools_schema(head, {name: group["tools"] for name, group in ON_DEMAND_GROUPS.items()})
+    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 324
+    assert list(ON_DEMAND_GROUPS) == ["sessions", "agents", "goal", "staff", "tasks"]
+    assert {name: set(group["tools"]) for name, group in ON_DEMAND_GROUPS.items()} == {
+        "sessions": {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake", "cron"},
+        "agents": {"list_agents", "send_message", "interrupt_agent"},
+        "goal": {"create_goal", "get_goal", "update_goal"},
+        "staff": {"hand", "open", "merge", "retire", "duty", "leader", "project"},
+        "tasks": {"task_create", "task_update", "task_list", "task_get"},
+    }
+    # Asked for, the group is read whole: what is said of it, and each tool with what it takes. Measured: 1350.
     read = _tool_results(llm.requests[1])
     assert read.startswith("Group staff. ") and "retire: Have a member of your project" in read
     assert '"required":["member","reason"]' in read
-    assert count_tokens(read) <= 1070
+    assert count_tokens(read) <= 1358
     # What is no group and no tool is said so, and so is what a tool is called without.
     said = _tool_results(llm.requests[-1])
-    assert "no group 'nothing'; the groups are: staff" in said
+    assert "no group 'nothing'; the groups are: sessions, goal, staff, tasks" in said
     assert "no tool 'vanish'" in said
     assert "retire needs reason." in said and "retire: Have a member" in said
 
@@ -1763,7 +1788,7 @@ async def test_a_member_proposes_a_merge_and_the_user_is_asked_each_time(hosts, 
     assert entries["merged"]["detail"] == {"from": gone, "by": "session"}
     # It asked for it and was told with the answer: not told again with its next commission.
     assert await host.ledger.merged_since(stays) == []
-    assert (await host.resume(stays))["events"][0]["detail"]["by"] == "session"
+    assert [e for e in (await host.resume(stays))["events"] if e["kind"] == "merged"][0]["detail"]["by"] == "session"
 
 
 async def test_declined_nothing_is_changed_and_the_same_is_not_put_to_the_user_again_that_day(hosts, tmp_path):
@@ -1800,7 +1825,7 @@ async def test_a_member_retires_another_once_the_user_allowed_it_and_not_one_tha
     assert agent.dismissed_at is not None
     assert "takes no more work from here on" in _tool_results(llm.requests[-1])
     assert [item["session_id"] for item in (await host.library(project="Shop site"))["familiars"]] == [gone]
-    assert (await host.resume(gone))["events"][0]["detail"]["by"] == "session"
+    assert [e for e in (await host.resume(gone))["events"] if e["kind"] == "dismissed"][0]["detail"]["by"] == "session"
 
 
 async def test_what_cannot_be_done_is_said_without_the_user_being_asked(hosts, tmp_path):
@@ -2292,7 +2317,9 @@ async def test_a_task_agent_another_one_started_and_a_copy_propose_nothing(hosts
     from config.nekopower_settings import TASK_AGENT_FORK_WITHHELD_TOOLS
     from nekopower.host.task_agents.types import _CHILD_DISABLED_TOOLS
 
-    assert "more_tools" in _CHILD_DISABLED_TOOLS and "more_tools" in TASK_AGENT_FORK_WITHHELD_TOOLS
+    # Without the group, by its name: what finds and reads other sessions they keep.
+    assert "staff" in _CHILD_DISABLED_TOOLS and "staff" in TASK_AGENT_FORK_WITHHELD_TOOLS
+    assert "more_tools" not in _CHILD_DISABLED_TOOLS and "more_tools" not in TASK_AGENT_FORK_WITHHELD_TOOLS
     host, stays, _gone, _llm = await _staffed(hosts, tmp_path, [_report("done")])
     # Called for a session that is at nothing, or by one that is no task agent's own: refused.
     with pytest.raises(RuntimeError):

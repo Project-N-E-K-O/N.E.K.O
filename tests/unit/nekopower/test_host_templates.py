@@ -94,7 +94,7 @@ def test_the_lead_has_no_tool_to_do_the_work_with_and_whoever_it_starts_has():
 
     # Nothing that writes or edits a file or runs a command; what reads, searches, reaches other
     # sessions, starts task agents and remembers is its own as ever.
-    assert boss.withheld() == frozenset({"write", "edit", "bash", "pwsh"}) and not boss.writes_files
+    assert boss.withheld() == frozenset({"write", "edit", "bash", "pwsh", "monitor"}) and not boss.writes_files
     assert (boss.read_only, boss.writes, boss.memory) == (False, "inherit", "project")
     assert boss.delegates and boss.remembers and not boss.calls_nothing and boss.max_requests is None
     # Withheld from itself only: nothing of it is handed down to the task agents it starts.
@@ -145,7 +145,7 @@ def test_a_scout_and_a_planner_read_only(name):
 
     assert item.read_only and item.writes == "none" and item.memory == "project"
     assert item.withheld() == frozenset(
-        {"write", "edit", "bash", "pwsh", "capability_call", "note_lesson", "subagent"}
+        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent"}
     ) == frozenset(READ_ONLY_WITHHELD)
     # The gateway calls nothing for it, and it starts no task agents.
     assert item.calls_nothing and not item.delegates
@@ -214,13 +214,17 @@ def test_each_role_says_what_it_is_for_what_it_hands_back_and_what_it_does_not_d
     for word in (
         "start_team", "only when it is wide and comes apart cleanly", "parts that share no files",
         "Do not split what is hard rather than wide", "what has to be done in order",
-        "only one changes files in the project at a time, and splitting saves nothing",
-        "wait for it with wait_agent", "neither do nor guess a part", "read the files where it matters",
+        "With a team at work, end your turn: what each hands back starts your next one",
+        "Neither do nor guess a part", "read the files where it matters",
         "(inspect) when a mistake would be costly", "Report to the user once, for the whole",
     ):
         assert word in boss
-    # It no longer says that task agents which change files always take turns.
-    assert "a second one waits its turn" not in boss
+    # Where a commission builds on earlier work, the brief names the session that did it.
+    assert "name the session that did it and say to read it first (read_session)" in boss
+    # It no longer says that task agents which change files always take turns, nor names a tool
+    # that waits for them: there is none.
+    assert "a second one waits its turn" not in boss and "splitting saves nothing" not in boss
+    assert "wait_agent" not in boss
 
 
 def test_a_model_reads_the_lead_and_a_copy_by_english_names():

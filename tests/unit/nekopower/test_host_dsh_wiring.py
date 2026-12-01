@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -45,6 +46,7 @@ from tests.unit.nekopower.host_fakes import (
     wait_status,
     wait_until,
 )
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 
 async def model_with_an_address() -> dict[str, Any]:
@@ -442,6 +444,11 @@ async def test_pinned_dsh_summary_is_recorded_and_a_sleeping_commission_wakes_wi
     from nekopower.host.capabilities import BuiltinOutcome
     from tests.unit.nekopower.fake_openai_server import FakeOpenAIServer, sse_finish, sse_text, sse_tool_call, sse_usage
 
+    def wake(call_id: str = "call_1"):
+        # Reached through ``more_tools``, as every tool that is needed only now and then.
+        asked = {"tool": "schedule_wake", "arguments": {"delay_seconds": 3600, "note": "look again"}}
+        return sse_tool_call("mcp__host__more_tools", asked, call_id)
+
     executable = os.getenv("NEKOPOWER_TEST_DSH_BINARY")
     if not executable:
         pytest.skip("Set NEKOPOWER_TEST_DSH_BINARY to run the pinned dsh sleep/wake test")
@@ -457,6 +464,7 @@ async def test_pinned_dsh_summary_is_recorded_and_a_sleeping_commission_wakes_wi
     phase = "before_rest"
     seen, usage, operated = [], [], []
     epochs = set()
+    said_more = threading.Event()
     browser = "mcp__gateway__browser_navigate_page"
     search = "mcp__gateway__capability_search"
     call_tool = "mcp__gateway__capability_call"
@@ -470,21 +478,22 @@ async def test_pinned_dsh_summary_is_recorded_and_a_sleeping_commission_wakes_wi
         if summary:
             chunks = [sse_text("Checkpoint: private fixture text."), sse_finish()] if complete else [sse_finish()]
         elif phase == "before_rest" and ordinal == 0:
-            chunks = [sse_text("Synthetic history. " * 4000),
-                      sse_tool_call("mcp__host__schedule_wake", {"delay_seconds": 3600, "note": "look again"}),
-                      sse_finish("tool_calls")]
+            chunks = [sse_text("Synthetic history. " * 4000), wake(), sse_finish("tool_calls")]
             tokens = 31_000
         elif phase == "before_rest" and ordinal == 1:
             chunks = [sse_tool_call(search, {"query": "unrelated fixture capability"}, "local-second"), sse_finish("tool_calls")]
         elif phase == "cold" and ordinal == 0:
-            chunks = [sse_tool_call("mcp__host__wait_agent", {"timeout_ms": 20000}), sse_finish("tool_calls")]
+            # Its turn lasts until more was said to it. No tool waits for that: dsh takes no text in the
+            # middle of a turn, so what was said is its next work once this turn is over, in the session
+            # as it is open.
+            said_more.wait(40)
+            chunks = [sse_text("Noted."), sse_finish()]
         elif phase == "cold" and ordinal == 1:
             chunks = [sse_tool_call(search, {"group": "browser"}, "local-search"), sse_finish("tool_calls")]
         elif phase == "cold" and ordinal == 2:
             chunks = [sse_tool_call(call_tool, {"name": "browser_list_pages", "arguments": {}}, "local-call"), sse_finish("tool_calls")]
         elif phase == "cold" and ordinal == 3:
-            chunks = [sse_tool_call("mcp__host__schedule_wake", {"delay_seconds": 3600, "note": "look again"}, "second-sleep"),
-                      sse_finish("tool_calls")]
+            chunks = [wake("second-sleep"), sse_finish("tool_calls")]
         else:
             chunks = [sse_text("Done."), sse_finish()]
         usage.append((tokens, 10))
@@ -557,6 +566,7 @@ async def test_pinned_dsh_summary_is_recorded_and_a_sleeping_commission_wakes_wi
             # The ordinary wake registered only discovery/call in this MCP scope.
             # A later browser instruction uses those tools until the session next opens.
             assert await host.task_agents.tell(commission_id, "打开浏览器")
+            said_more.set()
             await wait_until(resting, timeout=45, what="the second rest")
             cold = [(names, request) for (p, s, names), request in zip(seen, model.requests) if p == "cold" and not s]
             assert all(browser not in names and {search, call_tool} <= names for names, _ in cold)
@@ -874,10 +884,9 @@ async def test_a_task_agent_whose_preset_withholds_tools_runs_where_its_starter_
     # dsh has file and command tools of its own, which the host cannot keep from a session there:
     # a session of a preset that is without them is opened there all the same, and told not to use them.
     def lead(preset: dict[str, Any]) -> ScriptedLLM:
-        return ScriptedLLM(
+        return Parent(
             [
                 [call("subagent", {"description": "look", "prompt": "Look at the tests.", **preset}), finish("tool_calls")],
-                [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
                 _report("ready", "looked at"),
             ]
         )
