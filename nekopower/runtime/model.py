@@ -843,9 +843,39 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
             return int(value)
         return None
 
+    def details_dict(value: Any) -> dict[str, Any] | None:
+        if isinstance(value, dict):
+            return value
+        if value is not None and hasattr(value, "model_dump"):
+            try:
+                dumped = value.model_dump()
+                if isinstance(dumped, dict):
+                    return dumped
+            except Exception:
+                # Fall through to __dict__ inspection when model_dump fails on custom SDK objects.
+                pass
+        if value is not None and hasattr(value, "__dict__"):
+            dumped = {k: v for k, v in vars(value).items() if not k.startswith("_")}
+            return dumped or None
+        return None
+
     output = number("completion_tokens", "output_tokens")
     cache_write_1h: int | None = None
-    if "input_tokens" in metadata:
+    prompt_details = details_dict(metadata.get("prompt_tokens_details"))
+    input_details = details_dict(metadata.get("input_tokens_details"))
+    has_anthropic_cache = any(
+        metadata.get(k) is not None
+        for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
+    )
+    has_openai_cache = (
+        prompt_details is not None
+        or input_details is not None
+        or any(
+            metadata.get(k) is not None
+            for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+        )
+    )
+    if metadata.get("input_tokens") is not None and (has_anthropic_cache or not has_openai_cache):
         # Anthropic shape: input excludes the cached portions.
         fresh = number("input_tokens")
         cache_read = number("cache_read_input_tokens")
@@ -858,11 +888,30 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
         if cache_write <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
             cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
-        details = metadata.get("prompt_tokens_details")
         cache_read = 0
-        if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
-            cache_read = int(details["cached_tokens"])
-        fresh = max(0, number("prompt_tokens") - cache_read)
+        for details in (prompt_details, input_details):
+            if isinstance(details, dict):
+                raw_cached = details.get("cached_tokens")
+                if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached >= 0:
+                    cache_read = raw_cached
+                    break
+        if cache_read == 0:
+            fallback_keys = (
+                ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+                if metadata.get("input_tokens") is not None
+                else (
+                    "cached_tokens",
+                    "prompt_cache_hit_tokens",
+                    "cached_content_token_count",
+                    "cache_read_input_tokens",
+                )
+            )
+            for top_key in fallback_keys:
+                raw_top = metadata.get(top_key)
+                if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
+                    cache_read = raw_top
+                    break
+        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read)
         cache_write = 0
     reasoning: int | None = None
     completion_details = metadata.get("completion_tokens_details")
@@ -1538,6 +1587,10 @@ class _ResponseBuilder:
                     usage_meta = usage_obj
                 elif hasattr(usage_obj, "model_dump"):
                     usage_meta = usage_obj.model_dump()
+                    extra_usage = getattr(usage_obj, "model_extra", None)
+                    if isinstance(usage_meta, dict) and isinstance(extra_usage, dict):
+                        for k, v in extra_usage.items():
+                            usage_meta.setdefault(k, v)
             events.extend(
                 self.feed(
                     LLMStreamChunk(
@@ -1598,6 +1651,10 @@ class _ResponseBuilder:
                     usage_meta = usage_obj
                 elif hasattr(usage_obj, "model_dump"):
                     usage_meta = usage_obj.model_dump()
+                    extra_usage = getattr(usage_obj, "model_extra", None)
+                    if isinstance(usage_meta, dict) and isinstance(extra_usage, dict):
+                        for k, v in extra_usage.items():
+                            usage_meta.setdefault(k, v)
             events.extend(
                 self.feed(
                     LLMStreamChunk(
@@ -1964,6 +2021,7 @@ class LLMClientProvider:
         strip_images: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
+        used_fallback_out: list[bool] | None = None,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
 
@@ -1986,6 +2044,7 @@ class LLMClientProvider:
                 use_fallback=use_fallback,
                 allow_session_compact=False,
                 track_fallback_state=False,
+                used_fallback_out=used_fallback_out,
             )
         ) as events:
             async for event in events:
@@ -2014,6 +2073,7 @@ class LLMClientProvider:
         use_fallback: bool = False,
         allow_session_compact: bool = False,
         track_fallback_state: bool = False,
+        used_fallback_out: list[bool] | None = None,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -2604,6 +2664,8 @@ class LLMClientProvider:
                             await _sleep_cancellable(delay, signal)
                             continue
                     raise
+            if used_fallback_out is not None:
+                used_fallback_out.append(bool(used_fallback))
             finished = builder.finish()
             self.last_dropped_truncated_tools = tuple(builder.dropped_truncated_tools)
             self.last_dropped_unnamed_tool_calls = builder.dropped_unnamed_tool_calls

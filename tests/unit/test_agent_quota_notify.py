@@ -143,7 +143,12 @@ def test_reserve_agent_quota_atomically_keeps_required_final_unit(
     persisted = json.loads(
         (tmp_path / "agent_quota.json").read_text(encoding="utf-8")
     )
-    assert persisted == {"date": date.today().isoformat(), "used": 2}
+    assert persisted == {
+        "date": date.today().isoformat(),
+        "used": 2,
+        "input_tokens": 0,
+        "output_tokens": 0,
+    }
 
 
 def test_free_daily_quota_meters_even_when_agent_model_is_paid(tmp_path, monkeypatch):

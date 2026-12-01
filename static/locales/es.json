@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 La tasa de solicitudes de API es demasiado alta. Vuelva a intentarlo más tarde.",
         "LLM_CONNECTION_FAILED": "💥 Error en la conexión API de LLM. Verifique su conexión de red y la configuración de API.",
         "CONNECTION_CLOSED_ABNORMAL": "💥 Conexión cerrada anormalmente: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 Se alcanzó el límite de prueba diaria del modelo NekoPower gratuito ({{used}}/{{limit}}). Inténtelo de nuevo mañana.",
+        "AGENT_QUOTA_EXCEEDED": "💥 Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
         "SESSION_START_CRITICAL": "⛔ La sesión no pudo iniciarse {{count}} veces seguidas. Se detuvo el reintento automático. Verifique la configuración de su red y API y luego actualice la página.",
         "SESSION_START_FAILED": "💥 Error al iniciar la sesión: {{error}} (falló {{count}} veces)",
         "INTERNAL_UPDATE_FAILED": "💥 Error en el cambio de actualización interna: {{error}}",

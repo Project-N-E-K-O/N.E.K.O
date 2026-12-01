@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 API request rate too high, please try again later.",
         "LLM_CONNECTION_FAILED": "💥 LLM API connection failed. Please check your network connection and API configuration.",
         "CONNECTION_CLOSED_ABNORMAL": "💥 Connection closed abnormally: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 Free NekoPower model daily trial limit reached ({{used}}/{{limit}}). Please try again tomorrow.",
+        "AGENT_QUOTA_EXCEEDED": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
         "SESSION_START_CRITICAL": "⛔ Session failed to start {{count}} times in a row. Auto-retry stopped. Please check your network and API configuration, then refresh the page.",
         "SESSION_START_FAILED": "💥 Session start failed: {{error}} (failed {{count}} times)",
         "INTERNAL_UPDATE_FAILED": "💥 Internal update switch failed: {{error}}",

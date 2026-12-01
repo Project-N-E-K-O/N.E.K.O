@@ -610,7 +610,7 @@
         "API_RATE_LIMIT_SESSION": "💥 API 요청 빈도가 너무 높습니다. 잠시 후 다시 시도해 주세요.",
         "LLM_CONNECTION_FAILED": "💥 LLM API 연결에 실패했습니다. 네트워크 연결과 API 설정을 확인하세요.",
         "CONNECTION_CLOSED_ABNORMAL": "💥 연결이 비정상적으로 종료되었습니다: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 무료 냥파워 모델 일일 체험 한도에 도달했습니다 ({{used}}/{{limit}}). 내일 다시 시도해 주세요.",
+        "AGENT_QUOTA_EXCEEDED": "💥 오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
         "SESSION_START_CRITICAL": "⛔ Session 시작이 {{count}}회 연속 실패했습니다. 자동 재시도가 중지되었습니다. 네트워크와 API 설정을 확인한 후 페이지를 새로고침하세요.",
         "SESSION_START_FAILED": "💥 Session 시작 실패: {{error}} (실패 {{count}}회)",
         "INTERNAL_UPDATE_FAILED": "💥 내부 업데이트 전환 실패: {{error}}",

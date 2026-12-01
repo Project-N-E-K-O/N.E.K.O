@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging PNGTuber and upstream frontend UI locale keys.
-    const LOCALE_VERSION = '2026-12-01-pngtuber-frontend-ui-copy-merge';
+    // Refresh caches after merging PNGTuber locale keys (#4178) with unified free-agent quota copy.
+    const LOCALE_VERSION = '2026-12-01-merge-free-agent-quota-pngtuber';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1311,9 +1311,7 @@
         // Support structured error objects: {"code": "XXX", "details": {...}}
         if (message && typeof message === 'object') {
             if (message.code && typeof message.code === 'string') {
-                const translationKey = `errors.${message.code}`;
-                const details = message.details || {};
-                return i18next.t(translationKey, details);
+                return i18next.t(`errors.${message.code}`, message.details || {});
             }
             if (message.message) {
                 message = message.message;

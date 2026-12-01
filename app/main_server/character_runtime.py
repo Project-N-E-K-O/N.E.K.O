@@ -1194,18 +1194,14 @@ async def _handle_agent_event(event: dict):
 
         # Free Agent daily quota exhausted: broadcast a global, character-independent status toast
         # to all connected sessions. config_manager already throttles this to at most once per 10 seconds.
-        # Frontend support exists: AGENT_QUOTA_EXCEEDED is in criticalErrorCodes and uses i18n text
-        # ({{used}}/{{limit}}) through showStatusToast.
+        # Frontend support exists: AGENT_QUOTA_EXCEEDED is in criticalErrorCodes and renders a single
+        # unified i18n message through showStatusToast without exposing quota dimension or counts.
         if event_type == "agent_quota_exceeded":
             import json as _json
 
             status_message = _json.dumps(
                 {
                     "code": "AGENT_QUOTA_EXCEEDED",
-                    "details": {
-                        "used": event.get("used", 0),
-                        "limit": event.get("limit", 300),
-                    },
                 }
             )
             quota_payload = {"type": "status", "message": status_message}

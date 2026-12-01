@@ -66,7 +66,12 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-01-merge-free-agent-quota-i18n",
+        "2026-12-01-pngtuber-frontend-ui-copy-merge",
         "2026-11-30-frontend-ui-copy-i18n",
+        "2026-11-30-free-agent-quota-unified-copy",
+        "2026-11-30-free-agent-token-quota-main-merge",
+        "2026-11-30-free-agent-token-quota",
         "2026-11-30-pngtuber-official-main-merge",
         "2026-11-29-pngtuber-downloads",
         "2026-11-29-pngtuber-downloads-main-merge",
