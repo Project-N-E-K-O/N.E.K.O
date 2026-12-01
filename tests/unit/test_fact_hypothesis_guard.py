@@ -211,6 +211,7 @@ from memory.fact_guard import is_hypothetical_statement
         "Now you are pretending to be a cat named Tom.",
         "Tonight, pretend to be a cat.",
         "Now, pretend to be a cat.",
+        "Now, " * 16 + "pretend to be a cat.",
         "Let me pretend to be a cat.",
         "Alex said: pretend to be Alice.",
         "Roleplay as a cat named Tom.",
