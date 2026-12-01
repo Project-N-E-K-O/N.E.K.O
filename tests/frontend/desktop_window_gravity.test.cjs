@@ -1000,8 +1000,7 @@ test('a landing hull that loses a narrow window platform keeps the real Playgrou
   Object.assign(state, { token: 1, phase: 'dropping', lastTickAt: 1000,
     gravityPxPerSecond2: 2600, maxDeltaMs: 50 });
   const background = sceneWindow('background', { x: 200, y: 100, width: 600, height: 650 });
-  const platform = { ...sceneWindow('thin-platform', { x: 396, y: 550, width: 4, height: 100 }),
-    collisionOnly: true };
+  const platform = sceneWindow('thin-platform', { x: 396, y: 550, width: 4, height: 100 });
   r.sample(background.rect, { windows: [platform, background] });
   assert.equal(r.state().windowKey, background.key);
   r.frame();
@@ -1359,21 +1358,56 @@ test('late idle-controller initialization keeps normal idle progression', async 
   assert.ok(!r.window.nekoAutoGoodbye.getIdleBlockReasons().includes('window-gravity-motion'));
 });
 
-test('pinned app interiors never activate gravity, including after a drag release; unpinning enables normal containment', () => {
+test('dropping inside a pinned app ejects the cat and unpinning restores normal containment', () => {
   const r = runtime();
   const panel = { ...sceneWindow(1, { x: 200, y: 100, width: 600, height: 650 }, 'app'), collisionOnly: true };
-  r.sample(panel.rect, { windows: [panel] });
+  r.rawSample(panel.rect, { windows: [panel] });
   assert.equal(r.state().phase, 'idle');
-  prepareThrow(r); releaseThrow(r);
-  assert.equal(r.state().phase, 'idle');
-  assert.equal(r.window.NekoDesktopWindowGravity.getBounds(r.container), null);
-  const y = r.container.style.top;
-  r.frame(50);
-  assert.equal(r.container.style.top, y);
-  r.sample(panel.rect, { windows: [{ ...panel, collisionOnly: false }] });
-  assert.equal(r.state().windowKey, panel.key);
+  prepareThrow(r, 40, 40);
+  releaseThrow(r);
+  const ejected = r.state();
+  assert.equal(ejected.windowKey, '');
+  assert.ok(ejected.x + 122 * (1 - 118 / 512) <= panel.rect.x);
+  assert.ok(ejected.vx < -500 && ejected.vy < 0, 'the impulse points away from the center, against the throw');
   r.frame();
-  assert.ok(r.state().vy > 0);
+  assert.ok(r.state().x < ejected.x, 'the ejection continues beyond the window edge');
+
+  prepareThrow(r);
+  r.rawSample(panel.rect, { windows: [{ ...panel, collisionOnly: false }] });
+  releaseThrow(r);
+  assert.equal(r.state().windowKey, panel.key);
+  assert.equal(r.state().x, 350);
+  assert.equal(r.state().y, 300);
+  r.frame();
+  contained(r.state());
+});
+
+test('overlapping pinned app windows eject a desktop cat beyond both painted regions', () => {
+  const r = runtime({ screenX: 1200, screenY: -100 });
+  const body = attachPlaygroundBody(r, { width: 122, height: 122, x: 540, y: 255, grounded: true });
+  const front = { ...sceneWindow(1, { x: 1560, y: 100, width: 300, height: 220 }, 'app'), collisionOnly: true };
+  const back = { ...sceneWindow(2, { x: 1800, y: 100, width: 230, height: 220 }, 'app'), collisionOnly: true };
+  r.rawSample(front.rect, { windows: [front, back] });
+  assert.equal(r.state().phase, 'idle');
+  assert.ok(body.x + 122 * 89 / 512 >= 830, 'the visible hull clears the rear obstacle as well');
+  assert.ok(body.vx > 500);
+  assert.equal(body.grounded, false);
+  const position = { x: body.x, y: body.y, vx: body.vx, vy: body.vy };
+  r.rawSample(front.rect, { windows: [front, back] });
+  for (const key of Object.keys(position)) assert.equal(body[key], position[key], key);
+});
+
+test('a pinned window that covers a held cat uses an on-screen exit on release', () => {
+  const r = runtime();
+  const body = attachPlaygroundBody(r, { width: 122, height: 122, dragging: true });
+  const panel = { ...sceneWindow(1, { x: 0, y: 100, width: 780, height: 620 }, 'app'), collisionOnly: true };
+  r.rawSample(panel.rect, { windows: [panel] });
+  assert.equal(body.x, 300);
+  assert.equal(body.y, 200);
+  body.dragging = false;
+  r.window.NekoDesktopWindowGravity.releaseBody(r.button, body, { admit: false });
+  assert.ok(body.x + 122 * 89 / 512 >= panel.rect.width, 'the cat escapes right when the radial exit is off-screen');
+  assert.ok(body.vx > 500);
 });
 
 test('pinned app borders still support and bounce cats whose gravity belongs to an ordinary window', () => {
@@ -1417,21 +1451,61 @@ test('pinned app edges constrain desktop walks in all four directions without st
   }
 });
 
-test('pinning an existing gravity container transfers to the ordinary background without resetting momentum', () => {
+test('pinning an existing gravity container ejects the cat into ordinary background physics', () => {
   const r = runtime();
   const owner = sceneWindow(1, { x: 200, y: 100, width: 600, height: 650 }, 'app');
   const outer = sceneWindow(2, { x: 0, y: 0, width: 1200, height: 900 });
   r.sample(owner.rect, { windows: [owner, outer] });
   assert.equal(r.state().windowKey, owner.key);
   prepareThrow(r); releaseThrow(r);
-  const before = r.state();
   const pinned = { ...owner, collisionOnly: true };
   r.sample(owner.rect, { windows: [pinned, outer] });
-  assert.equal(r.state().windowKey, outer.key);
-  for (const key of ['x', 'y', 'vx', 'vy']) assert.equal(r.state()[key], before[key], key);
+  const ejected = r.state();
+  assert.equal(ejected.windowKey, outer.key);
+  assert.ok(ejected.x + 122 * (1 - 118 / 512) <= pinned.rect.x);
+  assert.ok(ejected.vx < -500 && ejected.vy < 0);
   r.sample(owner.rect, { windows: [pinned] });
   assert.equal(r.state().windowKey, '', 'losing the background must not adopt the pinned panel');
-  for (const key of ['x', 'y', 'vx', 'vy']) assert.equal(r.state()[key], before[key], key);
+  for (const key of ['x', 'y', 'vx', 'vy']) assert.equal(r.state()[key], ejected[key], key);
+});
+
+test('a new pinned window can eject a cat beyond its fully covered gravity container', () => {
+  const r = runtime();
+  const body = attachPlaygroundBody(r, { width: 122, height: 122 });
+  const owner = sceneWindow(2, { x: 250, y: 130, width: 250, height: 240 });
+  const panel = { ...sceneWindow(1, { x: 120, y: 70, width: 650, height: 400 }, 'app'), collisionOnly: true };
+  r.sample(owner.rect, { windows: [owner] });
+  assert.equal(r.state().windowKey, owner.key);
+  r.rawSample(owner.rect, { windows: [panel, owner] });
+  assert.equal(r.state().windowKey, '');
+  assert.ok(body.x + 122 * (1 - 118 / 512) <= panel.rect.x);
+  assert.ok(body.vx < -500);
+  r.frame();
+  assert.equal(r.state().windowKey, '');
+});
+
+test('a fullscreen pinned window keeps the cat on-screen until shrinking opens an exit', () => {
+  const r = runtime();
+  const desktop = { x: 0, y: 0, width: 1200, height: 900 };
+  const owner = sceneWindow(2, desktop);
+  const panel = { ...sceneWindow(1, desktop, 'app'), collisionOnly: true };
+  r.sample(desktop, { windows: [owner] });
+  r.rawSample(desktop, { windows: [panel, owner] });
+  const covered = r.state();
+  assert.equal(covered.windowKey, owner.key);
+  assert.equal(covered.x, 300);
+  assert.equal(covered.y, 200);
+  r.frame();
+  contained(r.state());
+  assert.ok(r.state().y > covered.y && r.state().vy > 0);
+
+  const restored = { ...panel, rect: { x: 240, y: 100, width: 600, height: 650 } };
+  r.rawSample(desktop, { windows: [restored, owner] });
+  const ejected = r.state();
+  contained(ejected);
+  assert.ok(ejected.x + 122 * (1 - 118 / 512) <= restored.rect.x ||
+            ejected.y + 122 * (1 - 19 / 512) <= restored.rect.y);
+  assert.ok(ejected.vx < 0 && ejected.vy < 0);
 });
 
 test('a non-foreground window owns gravity across focus changes and independently moves its floor', () => {

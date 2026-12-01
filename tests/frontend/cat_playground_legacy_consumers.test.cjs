@@ -32,6 +32,7 @@ function createGravityConsumer(hasOwner = true) {
     now: () => 1000,
     reconcilePausedOwner: () => calls.push('reconcile'),
     collide: () => calls.push('collide'),
+    ejectFromPinnedWindow: () => calls.push('eject'),
     render: () => calls.push('render'),
     requestFrame: () => calls.push('frame'),
     publishMovementState: () => calls.push('publish'),
@@ -72,7 +73,7 @@ test('ordinary stationary press retains legacy gravity hold and resumes renderin
   runtime.emit('end');
   assert.deepEqual(runtime.calls, [
     'sample', 'cancel-frame:19', 'publish',
-    'reconcile', 'collide', 'render', 'frame',
+    'reconcile', 'collide', 'eject', 'render', 'frame',
   ]);
   assert.equal(runtime.currentOwner(), runtime.owner);
   assert.equal(runtime.owner.pointerHeld, false);
