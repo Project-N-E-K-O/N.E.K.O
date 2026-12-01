@@ -44,7 +44,7 @@ The audit pass is not a second rule engine. It receives the same candidate, a si
 
 - `parse_verdict()` rejects an unknown `claim_type`, a confidence outside `[0, 1]`, an empty reason, and any `evidence_span` that is not a verbatim slice of the candidate.
 - `parse_audit()` rejects a non-boolean `agree` and an unknown `corrected_claim_type`; an override is additionally refused unless it cites a valid rubric rule id (`R1`..`R6`) and grounds its evidence in the candidate. A missing or invalid rule id is treated as an invalid reply and falls back.
-- `ClaimGate` runs in `regex`, `shadow` or `llm` mode, caches by SHA-256 of the text, and falls back on any exception. In `shadow` mode the deterministic answer is still the decision; the model verdict is recorded next to it, and `needs_label` marks a disagreement.
+- `ClaimGate` runs in `regex`, `shadow` or `llm` mode, caches successfully classified results by SHA-256 of the text up to a fixed bound, and falls back on any exception. A fallback decision caused by a transport or schema failure is deliberately **not** cached: it reflects the environment, not the text, and caching it would pin a candidate to the fallback for the process lifetime and skew shadow agreement. In `shadow` mode the deterministic answer is still the decision; the model verdict is recorded next to it, and `needs_label` marks a disagreement.
 - `retrieve_neighbors()` uses character n-gram Jaccard, so the gate needs no vector store and no new dependency.
 - Prompts are produced by `render_classifier_prompt()` / `render_reviewer_prompt()`; the model client is injected, so the module performs no network I/O and tests run offline.
 

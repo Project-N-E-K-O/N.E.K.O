@@ -364,6 +364,50 @@ def test_rule_identifier_helper_rejects_unknown_rules(rule):
     assert not rule_is_valid(rule)
 
 
+def test_transport_fallback_is_not_cached():
+    calls = {"n": 0}
+
+    def flaky(text, neighbors):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transport")
+        return {
+            "claim_type": "roleplay",
+            "confidence": 0.9,
+            "evidence_span": "假装是猫",
+            "reason": "stub",
+        }
+
+    gate = ClaimGate(flaky, _reviewer(agree=True), CORPUS, regex_fallback=_fallback)
+    first = gate.decide("假装是猫")
+    second = gate.decide("假装是猫")
+    assert first.source == "regex-fallback"
+    assert second.source == "llm"
+    assert calls["n"] == 2
+
+
+def test_cache_is_bounded(monkeypatch):
+    import memory.facts.claim_gate as claim_gate_module
+
+    monkeypatch.setattr(claim_gate_module, "CACHE_MAX", 2)
+
+    def classifier(text, neighbors):
+        return {
+            "claim_type": "roleplay",
+            "confidence": 0.9,
+            "evidence_span": text,
+            "reason": "stub",
+        }
+
+    gate = ClaimGate(
+        classifier, _reviewer(agree=True), CORPUS, regex_fallback=_fallback
+    )
+    for text in ("假装是猫", "Pretend to be a cat.", "You are pretending to be a dog."):
+        gate.decide(text)
+    assert len(gate._cache) == 2
+    assert gate.decide("You are pretending to be a dog.").claim_type == "roleplay"
+
+
 def test_span_grounding_helper():
     assert span_is_grounded("假装是猫", "假装是猫")
     assert not span_is_grounded("假装是猫", "假裝是貓")

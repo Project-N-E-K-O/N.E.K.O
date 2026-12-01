@@ -31,6 +31,10 @@ from typing import Callable, Iterable, Mapping
 
 CLAIM_TYPES = ("fact", "hypothetical", "roleplay", "instruction", "unclear")
 
+# Bounded: facts are written continuously, so an unbounded text->decision map
+# would grow without limit in a long-running process.
+CACHE_MAX = 4096
+
 # Keep this rubric short and behavioural: a long rubric recreates the
 # rule-stacking problem the regex guard already suffers from.
 RUBRIC = """\
@@ -231,7 +235,13 @@ class ClaimGate:
         if cached is not None:
             return cached
         decision = self._decide(text)
-        self._cache[key] = decision
+        # A transport failure is an environment condition, not a property of the
+        # text: caching it would pin a text to the fallback for the process
+        # lifetime and skew shadow-mode agreement.  Only real verdicts are cached.
+        if decision.source != "regex-fallback":
+            while len(self._cache) >= CACHE_MAX:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = decision
         return decision
 
     def _decide(self, text: str) -> Decision:

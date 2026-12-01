@@ -199,7 +199,8 @@ _CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
 _CJK_ABILITY_ROLEPLAY_KEEP_RE = re.compile(
     rf"^(?:能|会|會|可以)\s*(?:扮演|假扮|装扮|裝扮|扮成)[^，。；;！？]{{1,40}}?(?:"
     r"是[^，。；;！？]{0,20}?(?:优势|優勢|特点|特點|能力|本事|本领|本領|特长|特長|天赋|天賦)"
-    r"|(?:让|讓|使)[^，。；;！？]{0,12}?(?:开心|開心|高兴|高興|快乐|快樂|难过|難過|感动|感動|满意|滿意|放心|安心|骄傲|驕傲)"
+    r"|(?:让|讓|使)\s*(?!(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們))"
+    r"[^，。；;！？]{0,12}?(?:开心|開心|高兴|高興|快乐|快樂|难过|難過|感动|感動|满意|滿意|放心|安心|骄傲|驕傲)"
     r")(?![\s\S]*[？?])(?![\s\S]*[吗嗎])"
 )
 # Reject only the quoted first/second-person form, plus 若有一天-style
@@ -225,16 +226,19 @@ _CJK_CONDITIONAL_RE = re.compile(
 # must not itself assert a role identity; "如果我是猫，……" remains rejected.
 _CJK_CONDITIONAL_CARE_KEEP_RE = re.compile(
     r"^(?:如果|要是|倘若|万一|假定)"
-    r"(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?"
+    # Atomic: a leading time word must not be backtracked away, otherwise the
+    # pronoun check below runs at "明天我…" instead of "我…" and the whole
+    # conditional bypasses the guard ("如果明天我有空，提醒我去图书馆").
+    r"(?>(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?)"
     r"(?!\s*(?:我们|我們|你们|你們|咱们|咱們|(?:我|你|您|俺|咱)(?![们們]))"
     r"(?!\s*(?:(?:的(?!"
     r"(?:确|確)(?!(?:诊|診)\s*"
     r"(?:报告|報告|结果|結果|证明|證明|单|單|书|書|通知|病历|病歷|记录|記錄|资料|資料|信息|日期)))"
     r")|家)))"
-    r"(?![^，。；;！？\n]{1,60}?(?:是|为|為|变成|變成|成为|成為|当|當|做)\s*"
+    r"(?![^，。；;！？\n]{0,60}?(?:(?:是|为|為|变成|變成|成为|成為|当|當|做)(?:了)?)\s*"
     rf"{_CJK_ROLE_TARGET})"
-    r"(?![^，。；;！？\n]{1,60}?(?:是|为|為)[^，。；;！？\n]{0,30}?(?:最)?(?:喜欢|喜歡|爱|愛)的)"
-    r"(?![^，。；;！？\n]{1,60}?(?:是|为|為)\s*(?:用户|主人|我|你|您))"
+    r"(?![^，。；;！？\n]{0,60}?(?:是|为|為)[^，。；;！？\n]{0,30}?(?:最)?(?:喜欢|喜歡|爱|愛)的)"
+    r"(?![^，。；;！？\n]{0,60}?(?:是|为|為)\s*(?:用户|主人|我|你|您))"
     r"[^，。；;！？\n]{1,60}?[，,]\s*"
     r"(?:请|請|提醒|建议|建議|记得|記得|要|应该|應該|别|別|不要|带|帶|给|給|"
     r"让|讓|通知|告诉|告訴|帮助|幫助|他|她|用户|主人|[A-Za-z]|"
@@ -323,7 +327,9 @@ _ENGLISH_RE = re.compile(
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
-    r"|in\s+character\b(?=$|[.,;:!?]|\s+as\b)|role[\s-]*play(?:s|ing)?\s+as"
+    r"|in\s+character\b(?=$|[.,;:!?]|\s+as\b|\s+[A-Za-z][A-Za-z0-9_'-]*\s+(?:is|was)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN})"
+    r"|role[\s-]*play(?:s|ing)?\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|if\s+only\s+(?:i|you|we)\s+(?:were|was|am|are)\s+(?:a|an|the)?\s*"
@@ -359,11 +365,53 @@ _ENGLISH_RE = re.compile(
     r"|act(?:s|ing)?\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds\s+(?=[^.,;:!?])|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
-    r"|(?<!is\s)(?<!was\s)(?<!are\s)(?<!were\s)pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)(?=$|[.,;:!?]|\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*(?=$|[.,;:!?])|\s+(?:and|to|then)\b)"
+    r"|(?:is|are|was|were|am)\s+pretending\s+to\s+be\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    rf"{_ENGLISH_ROLE_END}"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
-# "Pretend that he is a cat is fun." is the subject of a complete assertion.
+# Requests and bare fragments for "pretend ... to be":
+#   * a polite or invitation frame ("Can you pretend to be a cat?",
+#     "Would you mind pretending to be a cat?", "Let's pretend to be a cat.");
+#   * a progressive frame with a role target ("You are pretending to be a cat.",
+#     "I'm pretending to be a cat.");
+#   * a sentence-initial imperative ("Pretend to be my girlfriend.",
+#     "Pretend to be a cute cat.", "Pretend to be a cat for a while.");
+#   * a bare gerund fragment ("Pretending to be happy.");
+#   * a third-person simple present with a role target and no real context
+#     ("He pretends to be a cat").
+# Habit sentences stay because a real-context clause follows the target
+# ("She pretends to be asleep when her mom calls.", "He pretends to be a doctor
+# at work.", "She pretends to be a cat in the school play.") and because a
+# statement predicate turns the phrase into a subject ("Pretend to be a cat is
+# fun.", "Pretending to be happy is hard.").
+_ENGLISH_PRETEND_REQUEST_RE = re.compile(
+    r"(?:"
+    r"(?:(?:can|could|would|will)\s+you|would\s+you\s+mind|let['’]s|let\s+us)\s+"
+    r"(?:please\s+)?(?:pretend|pretending)\s+to\s+be\s+[A-Za-z]"
+    r"|(?:(?:is|are|was|were|am)|[A-Za-z]+['’](?:m|re|s))\s+pretending\s+to\s+be\s+"
+    r"(?:a|an|the)?\s*"
+    + _ENGLISH_ROLE_NOUN
+    + _ENGLISH_ROLE_END
+    + r"|^(?:today\s+|now\s+|so\s+|just\s+|ok(?:ay)?\s+|please\s+|then\s+)*pretend\s+to\s+be\s+"
+    r"(?:a|an|the|my|your|our|his|her|their)?\s*"
+    r"(?!(?:is|was|are|were|am|can|seems|feels|makes|made|helps|means)\b)"
+    r"[A-Za-z][A-Za-z0-9_'-]*"
+    r"(?:\s+(?!(?:is|was|are|were|am|can|seems|feels|makes|made|helps|means)\b)"
+    r"[A-Za-z][A-Za-z0-9_'-]*){0,3}"
+    r"(?=$|[.,;:!?]|\s+(?:named|called|and|to|then|for|please)\b)"
+    r"|^pretending\s+to\s+be\s+(?:a|an|the)?\s*"
+    r"(?!(?:is|was|are|were|am|can|seems|feels|makes|made|helps|means)\b)"
+    r"[A-Za-z][A-Za-z0-9_'-]*"
+    r"(?:\s+(?!(?:is|was|are|were|am|can|seems|feels|makes|made|helps|means)\b)"
+    r"[A-Za-z][A-Za-z0-9_'-]*){0,3}"
+    r"(?=$|[.,;:!?]|\s+(?:named|called|and|to|then|for|please)\b)"
+    r"|^\s*(?:[A-Za-z][A-Za-z0-9_'-]*|i|you|he|she|they|we)\s+pretends?\s+to\s+be\s+"
+    r"(?:a|an|the)?\s*" + _ENGLISH_ROLE_NOUN + _ENGLISH_ROLE_END + r")",
+    re.IGNORECASE,
+)
+
 # The precise shape keeps the bare "Pretend that he is a cat." rejected: the
 # regex has to consume the subordinate subject, copula and role noun first.
 # "Roleplay as a cat is fun." is a complete activity assertion; the bare
@@ -458,6 +506,7 @@ _OTHER_LOCALE_RE = re.compile(
     r"|만약\s*(?:내가|나는|너|당신|우리)"
     r"|가정(?:하면|해(?:\s*보자)?|한다면|한다|하자|하고|하여|여|는|ㄴ|ㄹ)"
     r"|만일\s*(?:내가|나는|너|당신|우리)|상상(?!력|소설|작품)"
+    r"|妄想(?!症|是)|想像(?!力|小説|作品|文学|中)"
     r"|역할극(?:[：:]|에서|중|으로)"
     r"|если\s*(?:я|ты|вы|мы)\b|предположим\b|допустим\b|представь\b|вообрази\b"
     r"|supongamos\b|imagina\b"
@@ -519,6 +568,8 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     if _ENGLISH_AS_IF_CONTRAST_KEEP_RE.match(candidate):
         return False
+    if _ENGLISH_PRETEND_REQUEST_RE.search(candidate):
+        return True
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
         or _CJK_ROLEPLAY_VERB_RE.match(candidate)
