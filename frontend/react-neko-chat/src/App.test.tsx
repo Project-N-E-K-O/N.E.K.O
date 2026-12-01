@@ -8020,6 +8020,46 @@ describe('App', () => {
     }
   });
 
+  it('closes desktop tools pinned from the subtitle capsule when focus leaves the app', () => {
+    vi.useFakeTimers();
+    const originalBodyClasses = document.body.className;
+    document.body.classList.add('electron-chat-window', 'subtitle-web-host');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const guide = document.createElement('div');
+    guide.className = 'click-guide-layer click-guide-native';
+    const onCompactChatStateChange = vi.fn();
+    try {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="default"
+        onCompactChatStateChange={onCompactChatStateChange} />);
+      const fan = container.querySelector('.compact-input-tool-fan');
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+      expect(onCompactChatStateChange).not.toHaveBeenCalled();
+
+      fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
+      fireEvent(window, new Event('blur'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+      document.body.appendChild(guide);
+      hasFocus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+      guide.remove();
+      fireEvent(window, new Event('blur'));
+      act(() => vi.advanceTimersByTime(0));
+      expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+      expect(onCompactChatStateChange).not.toHaveBeenCalled();
+    } finally {
+      guide.remove();
+      hasFocus.mockRestore();
+      document.body.className = originalBodyClasses;
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('preserves native guide input and tools across desktop outside events (tools open: %s)', async (toolsOpen) => {
     vi.useFakeTimers();
     const onCompactChatStateChange = vi.fn();

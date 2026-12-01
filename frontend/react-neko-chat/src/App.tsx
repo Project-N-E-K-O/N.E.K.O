@@ -3443,7 +3443,6 @@ function CompactChatApp({
     }, 0);
   }, [collapseCompactInputIfEmpty]);
 
-  const windowBlurCollapseTimerRef = useRef(0);
   const scheduleForcedCompactInputCollapse = useCallback(() => {
     window.setTimeout(() => {
       collapseCompactInputIfEmpty({ ignoreFocusedShell: true });
@@ -3453,15 +3452,6 @@ function CompactChatApp({
   useEffect(() => {
     if (!isCompactSurface) return;
     if (effectiveCompactChatState !== 'input') return;
-
-    const desktopInputShell = document.body.matches('.electron-chat-window.subtitle-web-host')
-      ? compactInputShellRef.current
-      : null;
-    // Chromium can keep the textarea focused when the Electron window loses focus.
-    const syncDesktopWindowFocus = (focused = document.hasFocus()) => {
-      desktopInputShell?.toggleAttribute('data-compact-window-focused', focused);
-    };
-    const handleWindowFocus = () => syncDesktopWindowFocus(true);
 
     const isInsideCompactInputIsland = (target: EventTarget | null) => (
       target instanceof Node
@@ -3487,21 +3477,41 @@ function CompactChatApp({
       scheduleForcedCompactInputCollapse();
     };
 
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [effectiveCompactChatState, isCompactSurface, scheduleForcedCompactInputCollapse]);
+
+  const compactInputActive = effectiveCompactChatState === 'input';
+  const watchCompactWindowBlur = compactInputActive || compactInputToolFanOpen;
+  useEffect(() => {
+    if (!isCompactSurface || !watchCompactWindowBlur) return;
+    const isDesktopWindow = document.body.matches('.electron-chat-window.subtitle-web-host');
+    if (!compactInputActive && !isDesktopWindow) return;
+
+    const desktopInputShell = isDesktopWindow && compactInputActive ? compactInputShellRef.current : null;
+    // Chromium can keep the textarea focused when the Electron window loses focus.
+    const syncDesktopWindowFocus = (focused = document.hasFocus()) => {
+      desktopInputShell?.toggleAttribute('data-compact-window-focused', focused);
+    };
+    const handleWindowFocus = () => syncDesktopWindowFocus(true);
+    let blurTimer: number | undefined;
     const handleWindowBlur = () => {
       syncDesktopWindowFocus();
       if (document.querySelector('.click-guide-layer.click-guide-native')) return;
-      if (windowBlurCollapseTimerRef.current) {
-        window.clearTimeout(windowBlurCollapseTimerRef.current);
-      }
+      window.clearTimeout(blurTimer);
       // Next tick, not a grace period. Leaving the app reports hasFocus false.
       // Moving into a history-card iframe blurs this window while the document
-      // still has focus, and that must not fold the input.
-      windowBlurCollapseTimerRef.current = window.setTimeout(() => {
-        windowBlurCollapseTimerRef.current = 0;
+      // still has focus, so leave the input and tools open in that case.
+      blurTimer = window.setTimeout(() => {
+        blurTimer = undefined;
         const focused = document.hasFocus();
         syncDesktopWindowFocus(focused);
         if (focused || document.querySelector('.click-guide-layer.click-guide-native')) return;
-        if (desktopInputShell && compactInputToolFanOpenRef.current) {
+        if (isDesktopWindow && compactInputToolFanOpenRef.current) {
           resetCompactInputToolFanHoverBlock();
           closeCompactInputToolFan();
         }
@@ -3514,28 +3524,21 @@ function CompactChatApp({
       window.addEventListener('focus', handleWindowFocus);
     }
     window.addEventListener('blur', handleWindowBlur);
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    document.addEventListener('keydown', handleKeyDown, true);
     return () => {
-      if (windowBlurCollapseTimerRef.current) {
-        window.clearTimeout(windowBlurCollapseTimerRef.current);
-        windowBlurCollapseTimerRef.current = 0;
-      }
+      window.clearTimeout(blurTimer);
       if (desktopInputShell) {
         window.removeEventListener('focus', handleWindowFocus);
         desktopInputShell.removeAttribute('data-compact-window-focused');
       }
       window.removeEventListener('blur', handleWindowBlur);
-      document.removeEventListener('pointerdown', handlePointerDown, true);
-      document.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [
     closeCompactInputToolFan,
     collapseCompactInputIfEmpty,
-    effectiveCompactChatState,
+    compactInputActive,
     isCompactSurface,
     resetCompactInputToolFanHoverBlock,
-    scheduleForcedCompactInputCollapse,
+    watchCompactWindowBlur,
   ]);
 
   useEffect(() => {
