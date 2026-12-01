@@ -1385,7 +1385,6 @@ class CorrectionsMixin:
                     # retain old_entries in place instead of deleting them, and
                     # stamp item_cid / inherited_cids so replay dedup stays intact
                     # (aligned with the merge branch above).
-                    target_entry = None
                     if old_matches:
                         first_idx, retained = old_matches[0]
                         prev_retained_id = id(retained)
@@ -1408,7 +1407,6 @@ class CorrectionsMixin:
                                 item_cid,
                                 inherited=inherited_cids,
                             )
-                        target_entry = retained
                 else:
                     section_facts[:] = [
                         e for e in section_facts
