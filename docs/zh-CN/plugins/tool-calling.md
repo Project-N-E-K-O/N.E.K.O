@@ -64,23 +64,25 @@ helper **不**做的事：`main_server` 重启后或首启竞态后的自动重�
 
 分两层叠在一起：
 
-### 第一层 —— 原始 HTTP（通用）
+### 第一层 —— 插件服务通过 HTTP 调 main_server（内部）
 
 ```text
 ┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin (process)│ ───────────────────────────▶│  Main Server         │
-│                  │                             │  - ToolRegistry      │
+│  Plugin server   │ ───────────────────────────▶│  Main Server         │
+│                  │  + registration credential  │  - ToolRegistry      │
 │  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /tool_invoke    │       call invocation      │    LLM clients       │
+│  /api/llm-tools/ │       call invocation      │    LLM clients       │
 └──────────────────┘                             └──────────────────────┘
 ```
 
-- 插件**通过 HTTP 注册**工具到 main_server 的 `LLMSessionManager.tool_registry`
-- LLM 触发工具调用时，main_server **POST 到插件的 `callback_url`**
-- 插件返回 JSON 结果，main_server 把结果喂回 LLM 继续生成
+- 插件服务**通过 HTTP 注册**工具到 main_server 的 `LLMSessionManager.tool_registry`，
+  请求里带上本次启动的工具注册凭据
+- LLM 触发工具调用时，main_server **POST 到 `callback_url`**，这是插件服务上的路由
+- 插件服务经 IPC 把调用交给插件，再把插件返回的 JSON 结果交回 main_server，
+  由它喂回 LLM 继续生成
 
-这一层是宿主内部的契约，插件代码不应使用。只有宿主侧代码或运行在插件进程之外的
-集成（例如从非 NekoPluginBase 上下文注册工具的外部服务）才直接走这一层。
+这一层是宿主内部的契约：只有插件服务调用这些接口，其他调用方收到 HTTP `403`。
+要给模型提供工具，请做成插件并使用第二层。
 
 ### 第二层 —— `@llm_tool` SDK helper（插件首选）
 
@@ -119,7 +121,7 @@ HTTP 调用；main_server 的 dispatch 也走同一套 IPC trigger 管线（与
 插件进程不能直接调用 `main_server`（或 localhost 上任何 N.E.K.O 服务），也不能
 自己起 HTTP server 接收回调：端口和地址随安装和开发实例而不同，这些端点是内部
 接口、可能随时变化，而且会绕过 SDK 的权限检查。插件里请用 `@llm_tool` 或
-`self.register_llm_tool(...)`。下面的端点说明供宿主侧和外部集成参考。
+`self.register_llm_tool(...)`。下面的端点说明是插件服务使用的内部契约。
 :::
 
 所有端点都挂在 `MAIN_SERVER_PORT`（默认 `48911`），并强制 `verify_local_access`
@@ -239,8 +241,7 @@ main_server 在 LLM 触发工具调用时会向 `callback_url` 发 `POST`：
 `is_error: true` 时 LLM 会感知到工具调用失败，会选择跳过或换工具。
 
 `callback_url` 可以是回环地址上的任意 path。使用 `@llm_tool` 时，这个路由由
-插件服务器提供（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）；只有通过原始
-HTTP 注册的外部集成才需要自己起 server 接收。
+插件服务器提供（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
 
 ## 完整生命周期 pattern（原始 HTTP，外部集成）
 

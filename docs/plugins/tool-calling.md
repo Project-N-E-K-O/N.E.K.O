@@ -78,29 +78,30 @@ when you might need to reach for it directly.
 
 There are two integration layers, stacked:
 
-### Layer 1 — Raw HTTP (universal)
+### Layer 1 — Plugin server to main_server over HTTP (internal)
 
 ```text
 ┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin (process)│ ───────────────────────────▶│  Main Server         │
-│                  │                             │  - ToolRegistry      │
+│  Plugin server   │ ───────────────────────────▶│  Main Server         │
+│                  │  + registration credential  │  - ToolRegistry      │
 │  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /tool_invoke    │       call invocation      │    LLM clients       │
+│  /api/llm-tools/ │       call invocation      │    LLM clients       │
 └──────────────────┘                             └──────────────────────┘
 ```
 
-- The plugin **registers tools via HTTP** to main_server's
-  `LLMSessionManager.tool_registry`.
+- The plugin server **registers tools via HTTP** to main_server's
+  `LLMSessionManager.tool_registry`, sending its per-launch registration
+  credential.
 - When the LLM triggers a tool call, main_server **POSTs to the
-  plugin's `callback_url`**.
-- The plugin returns a JSON result, which main_server feeds back to the
-  LLM to continue generation.
+  `callback_url`**, a route on the plugin server.
+- The plugin server hands the call to the plugin over IPC and returns its
+  JSON result, which main_server feeds back to the LLM to continue
+  generation.
 
 This layer is documented in detail in the rest of this page. It is the
-host's internal contract: plugin code should not use it. Use it directly
-only from host-side code or an integration that runs outside the plugin
-process (for example, an external service registering tools from a
-non-NekoPluginBase context).
+host's internal contract: only the plugin server calls these endpoints,
+and other callers receive HTTP `403`. To give the model a tool, ship it
+as a plugin and use layer 2.
 
 ### Layer 2 — `@llm_tool` SDK helper (recommended for plugins)
 
@@ -143,8 +144,8 @@ server on localhost) directly, and must not start its own HTTP server to
 receive callbacks: ports and addresses differ per installation and per dev
 instance, these endpoints are internal and can change, and they bypass the
 SDK's permission checks. In a plugin, use `@llm_tool` or
-`self.register_llm_tool(...)`. The endpoints below are documented for
-host-side and external integrations.
+`self.register_llm_tool(...)`. The endpoints below document the plugin
+server's internal contract.
 :::
 
 All endpoints are mounted on `MAIN_SERVER_PORT` (default `48911`) and
@@ -282,9 +283,7 @@ or pick another one.
 
 The `callback_url` may be any path on a loopback address. With
 `@llm_tool` the plugin server provides this route for you
-(`/api/llm-tools/callback/{plugin_id}/{tool_name}`); only an external
-integration that registers over raw HTTP needs its own server to receive
-it.
+(`/api/llm-tools/callback/{plugin_id}/{tool_name}`).
 
 ## Full Lifecycle Pattern (raw HTTP, external integrations)
 

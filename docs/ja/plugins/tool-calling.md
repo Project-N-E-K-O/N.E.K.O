@@ -74,27 +74,27 @@ helper が **やらない** こと：`main_server` の再起動や初回起動�
 
 統合は 2 層に分かれます：
 
-### 第 1 層 — 生 HTTP（汎用）
+### 第 1 層 — プラグインサーバーから main_server への HTTP（内部）
 
 ```text
 ┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin (process)│ ───────────────────────────▶│  Main Server         │
-│                  │                             │  - ToolRegistry      │
+│  Plugin server   │ ───────────────────────────▶│  Main Server         │
+│                  │  + registration credential  │  - ToolRegistry      │
 │  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /tool_invoke    │       call invocation      │    LLM clients       │
+│  /api/llm-tools/ │       call invocation      │    LLM clients       │
 └──────────────────┘                             └──────────────────────┘
 ```
 
-- プラグインは **HTTP でツールを登録** します
-  （`LLMSessionManager.tool_registry` に格納）
-- LLM がツール呼び出しを発火すると、main_server が **プラグインの
-  `callback_url` に POST**
-- プラグインが JSON 結果を返し、main_server が LLM にフィードバック
-  して生成を続行
+- プラグインサーバーが起動ごとのツール登録認証情報を付けて **HTTP でツールを登録**
+  します（`LLMSessionManager.tool_registry` に格納）
+- LLM がツール呼び出しを発火すると、main_server が **`callback_url` に POST**
+  します。これはプラグインサーバー上のルートです
+- プラグインサーバーが IPC で呼び出しをプラグインに渡し、その JSON 結果を
+  main_server に返し、main_server が LLM にフィードバックして生成を続行
 
-この層はホスト内部の契約で、プラグインのコードからは使いません。直接叩くのは
-ホスト側のコードや、プラグインプロセスの外で動く連携（NekoPluginBase 以外の
-コンテキストからツールを登録する外部サービスなど）だけです。
+この層はホスト内部の契約です。これらのエンドポイントを呼ぶのはプラグインサーバー
+だけで、それ以外の呼び出し元には HTTP `403` が返ります。モデルにツールを提供する
+場合は、プラグインとして第 2 層を使ってください。
 
 ### 第 2 層 — `@llm_tool` SDK helper（プラグインの推奨）
 
@@ -138,7 +138,7 @@ main_server からの dispatch も同じ IPC trigger 配管（`@plugin_entry`
 ポートやアドレスはインストールや開発インスタンスごとに異なり、これらのエンド
 ポイントは内部用で予告なく変わり、SDK の権限チェックも迂回してしまいます。
 プラグインでは `@llm_tool` か `self.register_llm_tool(...)` を使ってください。
-以下はホスト側と外部連携のための説明です。
+以下はプラグインサーバーが使う内部契約の説明です。
 :::
 
 すべてのエンドポイントは `MAIN_SERVER_PORT`（デフォルト `48911`）に
@@ -268,8 +268,7 @@ LLM がツール呼び出しを発火すると、main_server が `callback_url` 
 
 `callback_url` はループバックアドレス上の任意のパスで OK。`@llm_tool` を使う
 場合、このルートはプラグインサーバーが提供します
-（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。自前の server が必要なのは、
-生 HTTP で登録する外部連携だけです。
+（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
 
 ## 完全なライフサイクル例（生 HTTP、外部連携向け）
 
