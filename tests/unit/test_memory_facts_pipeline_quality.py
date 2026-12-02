@@ -539,6 +539,81 @@ async def test_fact_dedup_external_import_stays_signal_processed_true_on_merge_a
     assert rep_survivor["signal_processed"] is True
 
 
+@pytest.mark.asyncio
+async def test_fact_dedup_merge_does_not_reopen_stage2_when_user_candidate_already_judged(tmp_path):
+    """If Path A already judged a user candidate before idle dedup merges it, Stage-2 must not re-run."""
+    # Case A: ai_disclosure + already-judged user_observation (importance >= 5, signal_processed=True).
+    fs_a, _ = _make_fs(tmp_path / "case_a")
+    resolver_a = FactDedupResolver(fs_a)
+    e_ai = _fact_row(
+        "e_ai", "似乎喜欢吃三文鱼", importance=6, source="ai_disclosure",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    c_judged = _fact_row(
+        "c_judged", "很喜欢吃三文鱼", importance=7, source="user_observation",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs_a._facts["小天"] = [e_ai, c_judged]
+    await fs_a.asave_facts("小天")
+    await resolver_a.aenqueue_candidates("小天", [{
+        "candidate_id": "c_judged", "existing_id": "e_ai", "entity": "master", "cosine": 0.99,
+    }])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=_make_llm_mock([{"index": 0, "action": "merge"}]))):
+        assert await resolver_a.aresolve("小天") == 1
+    fs_a._facts.pop("小天", None)
+    surv_a = (await fs_a.aload_facts("小天"))[0]
+    assert surv_a["source"] == "user_observation"
+    assert surv_a["signal_processed"] is True
+
+    # Case B: weak user_observation (imp=4) + already-judged user_observation (imp=7, signal_processed=True).
+    fs_b, _ = _make_fs(tmp_path / "case_b")
+    resolver_b = FactDedupResolver(fs_b)
+    e_weak = _fact_row(
+        "e_weak", "偶尔去海边", importance=4, source="user_observation",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    c_strong = _fact_row(
+        "c_strong", "经常去海边散步", importance=7, source="user_observation",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs_b._facts["小天"] = [e_weak, c_strong]
+    await fs_b.asave_facts("小天")
+    await resolver_b.aenqueue_candidates("小天", [{
+        "candidate_id": "c_strong", "existing_id": "e_weak", "entity": "master", "cosine": 0.99,
+    }])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=_make_llm_mock([{"index": 0, "action": "merge"}]))):
+        assert await resolver_b.aresolve("小天") == 1
+    fs_b._facts.pop("小天", None)
+    surv_b = (await fs_b.aload_facts("小天"))[0]
+    assert surv_b["importance"] == 5
+    assert surv_b["signal_processed"] is True
+
+    # Case C: ai_disclosure (imp=6) + weak unjudged user_observation (imp=4, signal_processed=True).
+    # Neither side was ever judged by Stage-2, so upgrading to user_observation (imp=7) MUST reopen Stage-2.
+    fs_c, _ = _make_fs(tmp_path / "case_c")
+    resolver_c = FactDedupResolver(fs_c)
+    e_ai_c = _fact_row(
+        "e_ai_c", "似乎喜欢爵士乐", importance=6, source="ai_disclosure",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    c_weak_c = _fact_row(
+        "c_weak_c", "偶尔听爵士乐", importance=4, source="user_observation",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs_c._facts["小天"] = [e_ai_c, c_weak_c]
+    await fs_c.asave_facts("小天")
+    await resolver_c.aenqueue_candidates("小天", [{
+        "candidate_id": "c_weak_c", "existing_id": "e_ai_c", "entity": "master", "cosine": 0.99,
+    }])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=_make_llm_mock([{"index": 0, "action": "merge"}]))):
+        assert await resolver_c.aresolve("小天") == 1
+    fs_c._facts.pop("小天", None)
+    surv_c = (await fs_c.aload_facts("小天"))[0]
+    assert surv_c["source"] == "user_observation"
+    assert surv_c["importance"] == 7
+    assert surv_c["signal_processed"] is False
+
+
 # ── F-04: weak clues skip Stage-2 thinking + archive after 30 days ───
 
 
@@ -649,29 +724,29 @@ async def test_restating_archived_weak_fact_persists_as_fresh_active_fact(tmp_pa
     cm = _make_cm(tmp_path)
     with patch("memory.timeindex.get_config_manager", return_value=cm):
         time_idx = TimeIndexedMemory(recent_history_manager=MagicMock())
-    fs, _ = _make_fs(tmp_path, time_indexed=time_idx)
+        fs, _ = _make_fs(tmp_path, time_indexed=time_idx)
 
-    now = datetime.now()
-    aged_weak = _fact_row(
-        "w_jazz", "喜欢爵士乐", importance=3, absorbed=False,
-        signal_processed=True, created_at=(now - timedelta(days=35)).isoformat(),
-    )
-    fs._facts["小天"] = [aged_weak]
-    await fs.asave_facts("小天")
-    time_idx.index_fact("小天", "w_jazz", "喜欢爵士乐")
-    # Mark backfill complete so _ensure_fts_backfilled stays a no-op during persist.
-    with patch.object(time_idx, "fts_index_needs_backfill", return_value=False):
-        assert await fs.aarchive_stale_weak_facts("小天") == 1
-        # FTS row should have been cleaned up on archival.
-        assert time_idx.search_similar_facts("小天", "喜欢爵士乐") == []
-
-        # Re-insert the archived ID into FTS to also verify defense-in-depth via weak_archived_at
-        # (e.g. after a cold backfill or cloud-sync import).
-        time_idx.index_fact("小天", "w_jazz", "喜欢爵士乐")
-        created = await fs._apersist_new_facts(
-            "小天",
-            [{"text": "喜欢爵士乐", "importance": 5, "entity": "master"}],
+        now = datetime.now()
+        aged_weak = _fact_row(
+            "w_jazz", "喜欢爵士乐", importance=3, absorbed=False,
+            signal_processed=True, created_at=(now - timedelta(days=35)).isoformat(),
         )
+        fs._facts["小天"] = [aged_weak]
+        await fs.asave_facts("小天")
+        time_idx.index_fact("小天", "w_jazz", "喜欢爵士乐")
+        # Mark backfill complete so _ensure_fts_backfilled stays a no-op during persist.
+        with patch.object(time_idx, "fts_index_needs_backfill", return_value=False):
+            assert await fs.aarchive_stale_weak_facts("小天") == 1
+            # FTS row should have been cleaned up on archival.
+            assert time_idx.search_similar_facts("小天", "喜欢爵士乐") == []
+
+            # Re-insert the archived ID into FTS to also verify defense-in-depth via weak_archived_at
+            # (e.g. after a cold backfill or cloud-sync import).
+            time_idx.index_fact("小天", "w_jazz", "喜欢爵士乐")
+            created = await fs._apersist_new_facts(
+                "小天",
+                [{"text": "喜欢爵士乐", "importance": 5, "entity": "master"}],
+            )
     assert len(created) == 1
     assert created[0]["text"] == "喜欢爵士乐"
     assert created[0]["id"] != "w_jazz"
@@ -705,6 +780,65 @@ async def test_aarchive_stale_weak_facts_skips_scoped_and_in_flight_referenced_w
     assert moved == 1
     active_ids = {r["id"] for r in await fs.aload_facts("小天")}
     assert active_ids == {"w_scoped", "w_ref", "holder", "w_queued"}
+
+
+@pytest.mark.asyncio
+async def test_weak_archived_fact_survives_portable_sync_roundtrip_and_allows_restatement(tmp_path):
+    """Portable sync must preserve weak_archived_at via v3 archiveReason='age' so synced devices allow restatements."""
+    from memory.long_term_sync import export_document, import_document
+    from utils.long_term_memory_protocol import document
+
+    weak_archived = _fact_row(
+        "w_sync", "喜欢爵士乐", importance=3, absorbed=False,
+        signal_processed=True, created_at="2026-10-01T10:00:00",
+    )
+    weak_archived["weak_archived_at"] = "2026-11-15T12:00:00"
+    source_views = {
+        "persona": {"master": {"facts": []}, "neko": {"facts": []}, "relationship": {"facts": []}},
+        "facts": [],
+        "archive": [weak_archived],
+        "reflections": [],
+        "sync": {},
+    }
+    exported = export_document(source_views, 1_795_000_000_000)
+    document(exported)  # Must pass strict v3 portable protocol validation.
+
+    entry = next(e for e in exported["entries"] if e["id"] == "w_sync")
+    assert entry["metadata"]["archived"] is True
+    assert entry["metadata"]["archiveReason"] == "age"
+    assert entry["metadata"]["archivedAt"] > 0
+
+    empty_existing = {
+        "persona": {"master": {"facts": []}, "neko": {"facts": []}, "relationship": {"facts": []}},
+        "facts": [],
+        "archive": [],
+        "reflections": [],
+        "sync": {},
+    }
+    imported = import_document(exported, empty_existing)
+    assert len(imported["archive"]) == 1
+    synced_row = imported["archive"][0]
+    assert synced_row["id"] == "w_sync"
+    assert synced_row.get("weak_archived_at")
+
+    # Receiving device indexes the synced archive via FTS backfill, then user restates the same text.
+    cm = _make_cm(tmp_path)
+    with patch("memory.timeindex.get_config_manager", return_value=cm):
+        time_idx = TimeIndexedMemory(recent_history_manager=MagicMock())
+        fs, _ = _make_fs(tmp_path, time_indexed=time_idx)
+        archive_path = Path(fs._facts_archive_path("小天"))
+        archive_path.parent.mkdir(parents=True, exist_ok=True)
+        archive_path.write_text(json.dumps(imported["archive"], ensure_ascii=False), encoding="utf-8")
+        time_idx.index_fact("小天", synced_row["id"], synced_row["text"])
+
+        with patch.object(time_idx, "fts_index_needs_backfill", return_value=False):
+            created = await fs._apersist_new_facts(
+                "小天",
+                [{"text": "喜欢爵士乐", "importance": 5, "entity": "master"}],
+            )
+    assert len(created) == 1
+    assert created[0]["text"] == "喜欢爵士乐"
+    assert created[0]["id"] != "w_sync"
 
 
 # ── F-01: conversation & known-pool input token budgets ──────────────

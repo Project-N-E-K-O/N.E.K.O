@@ -1568,18 +1568,28 @@ class FactDedupResolver:
                             for k in ('source_message_ids', 'source_created_at')
                             if k in cand
                         }
+                        # A user candidate only still needs Stage-2 if it was never
+                        # judged (either signal_processed=False, or skipped as a weak
+                        # clue with importance < 5). If Path A already judged cand
+                        # (importance >= 5 and signal_processed=True) before idle dedup,
+                        # do not reopen Stage-2 on the survivor and double-count signals.
+                        cand_needs_stage2 = (
+                            not cand.get('signal_processed', False)
+                            or safe_importance(cand, 5) < 5
+                        )
                         if exist_source == 'ai_disclosure' and cand_source == 'user_observation':
                             # User paraphrase corroborated an earlier AI disclosure:
                             # monotonically upgrade to user_observation, replace AI
                             # message citations with the user's proof (or clear if none),
-                            # and reopen Stage-2 when importance >= 5 (excluding external imports).
+                            # and reopen Stage-2 only when cand has not been judged yet.
                             existing['source'] = 'user_observation'
                             existing.pop('source_message_ids', None)
                             existing.pop('source_created_at', None)
                             if cand_proof.get('source_message_ids'):
                                 existing.update(merge_fact_source_evidence({}, cand_proof))
                             if (
-                                safe_importance(existing, 5) >= 5
+                                cand_needs_stage2
+                                and safe_importance(existing, 5) >= 5
                                 and not isinstance(existing.get('external_import'), dict)
                                 and not isinstance(cand.get('external_import'), dict)
                             ):
@@ -1593,10 +1603,12 @@ class FactDedupResolver:
                                 existing.pop('source_created_at', None)
                                 existing.update(merged_proof)
                             # Weak clue (importance < 5) graduated to >= 5 via user corroboration:
-                            # reopen Stage-2 for private non-imported user_observation facts only.
+                            # reopen Stage-2 for private non-imported user_observation facts only
+                            # when the corroborating candidate has not already been judged.
                             if (
                                 exist_source == 'user_observation'
                                 and cand_source == 'user_observation'
+                                and cand_needs_stage2
                                 and cur_imp < 5
                                 and safe_importance(existing, 5) >= 5
                                 and not isinstance(existing.get('external_import'), dict)

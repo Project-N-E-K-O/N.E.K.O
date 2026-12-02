@@ -405,6 +405,13 @@ def export_document(views, completed_at, *, source_evidence=None):
             elif native.get('arbitration_restored_at'):
                 for field in ('status', 'archivedAt', 'supersededById', 'arbitrationAction'):
                     metadata.pop(field, None)
+            if archived and native.get('weak_archived_at'):
+                # Carry weak-clue archival using existing v2/v3 protocol fields so
+                # synced devices restore weak_archived_at and allow restatements.
+                metadata['archivedAt'] = timestamp(native['weak_archived_at'])
+                metadata['archiveReason'] = 'age'
+            elif not archived:
+                metadata.pop('archiveReason', None)
             if native.get('event_start_at') and ('eventAt' in metadata or not native.get('_sync_metadata')):
                 metadata['eventAt'] = timestamp(native['event_start_at'])
         if kind == 'reflection':
@@ -715,6 +722,13 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                 native.update(proof)
             if meta.get('eventAt') is not None:
                 native['event_start_at'] = iso(meta['eventAt'])
+            if meta.get('archived') and meta.get('archiveReason') == 'age' and not meta.get('absorbed'):
+                native['weak_archived_at'] = (
+                    iso(meta['archivedAt'])
+                    if meta.get('archivedAt') is not None
+                    else iso(incoming['completedAt'])
+                )
+                native.pop('archived_at', None)
             result['archive' if meta.get('archived') else 'facts'].append(native)
         else:
             previous = local_reflections.get((subject, row['id']), {})
