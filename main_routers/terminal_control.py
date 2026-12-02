@@ -68,7 +68,8 @@ READONLY_ALLOWED_ACTIONS = frozenset({
 # Display frames copied from the controller's socket to every read-only
 # terminal, unchanged. Default deny: an unknown type is not copied. Audio,
 # session control, microphone, screenshots, game windows, VMC and ``status``
-# are deliberately absent (see HANDOFF-terminal-focus-v3 section 5.3).
+# are deliberately absent: they either drive this one device or would make a
+# read-only page act on the controller's session.
 MIRRORED_TYPES = frozenset({
     "gemini_response",
     "system",
