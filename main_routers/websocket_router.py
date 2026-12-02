@@ -1024,8 +1024,6 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             return
         await voice_mgr.stream_data(message)
 
-    if getattr(mgr, "_reload_pending", False) and session_id.get(lanlan_name) == this_session_id:
-        mgr._reload_pending = False
     if mgr.pending_agent_callbacks:
         logger.info(f"[{lanlan_name}] websocket reconnect: {len(mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
         _fire_task(mgr.trigger_agent_callbacks())
@@ -1324,6 +1322,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                         # message hits the ownership check above and closes.
                         logger.info("[%s] start_session dropped: connection superseded during route claim", lanlan_name)
                         continue
+                    if (
+                        lanlan_name not in session_manager
+                        or getattr(session_manager[lanlan_name], "_reload_pending", False)
+                    ):
+                        logger.info("[%s] start_session dropped: reload_page pending after route claim", lanlan_name)
+                        continue
                     if claim is RouteClaim.UNSETTLED:
                         # The owner kept changing while deciding: give up and
                         # tell the requester, so its preparing state resets.
@@ -1427,6 +1431,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                                     )
                                 )
                                 continue
+                        if (
+                            lanlan_name not in session_manager
+                            or session_id.get(lanlan_name) != this_session_id
+                            or getattr(session_manager[lanlan_name], "_reload_pending", False)
+                        ):
+                            logger.info("[%s] start_session dropped: reload_page pending after voice authorization", lanlan_name)
+                            continue
                     # Explicit user start_session (refresh/retry) clears circuit breakers.
                     # Internal recovery bypasses this; breakers clear only on this path.
                     # Avoid clearing while a prior start_session still runs: resetting then makes

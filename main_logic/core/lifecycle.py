@@ -1027,6 +1027,9 @@ class LifecycleMixin:
         abandon_epoch = getattr(self, '_user_session_abandon_epoch', 0)
         if self._session_start_circuit_open:
             return
+        if getattr(self, "_reload_pending", False):
+            logger.info("[%s] start_session skipped: reload_page pending", self.lanlan_name)
+            return
         if await self._start_session_handle_inflight(
             websocket, new, input_mode, user_initiated=user_initiated,
             _allow_cross_mode_restart=_allow_cross_mode_restart,
@@ -1056,6 +1059,9 @@ class LifecycleMixin:
                     await self.send_session_failed(input_mode, request_id=request_id, also_notify=websocket, allow_retired_operation=True)
                 return
             self._check_start_operation()
+            if getattr(self, "_reload_pending", False):
+                logger.info("[%s] start_session aborted after handoff: reload_page pending", self.lanlan_name)
+                raise asyncio.CancelledError("reload_page pending")
             # The reservation must not take state ownership away from the
             # preceding retirement while its memory/input cleanup is running.
             self._session_generation = operation.generation
@@ -1311,7 +1317,10 @@ class LifecycleMixin:
                 )
             except Exception:  # noqa: BLE001
                 _param_ws_connected = False
-            _self_ws_ok = self.websocket is websocket or self.websocket is None
+            _self_ws_ok = (
+                not getattr(self, "_reload_pending", False)
+                and (self.websocket is websocket or self.websocket is None)
+            )
             if self._starting_session_count != 0:
                 logger.warning("⚠️ 跨模式等待 in-flight 启动超时（%.1fs，留余量给重启），放弃改起 %s", _waited, input_mode)
             elif self._user_session_abandon_epoch != _abandon_epoch:
@@ -1414,6 +1423,9 @@ class LifecycleMixin:
             )
         else:
             self._task_outcome_reset_done_for_start_op = None
+        if getattr(self, "_reload_pending", False):
+            logger.info("[%s] start_session aborted before binding websocket: reload_page pending", self.lanlan_name)
+            raise asyncio.CancelledError("reload_page pending")
         self.websocket = websocket
         if not new:
             schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)

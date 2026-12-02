@@ -528,6 +528,11 @@ async def save_conversation_settings(request: Request):
         ):
             _apply_visit_voice(saved_voice, result.snapshot.revision)
 
+        try:
+            await chat_avatar_connections.notify_conversation_settings_write_result(result)
+        except Exception as exc:  # noqa: BLE001 - Settings are persisted; only log broadcast failure.
+            logger.warning("Failed to broadcast conversation settings change: %s", exc)
+
         if (
             isinstance(data.get("noiseReductionEnabled"), bool)
             and result.snapshot.settings.get("noiseReductionEnabled")
@@ -536,11 +541,6 @@ async def save_conversation_settings(request: Request):
             await _apply_noise_reduction_if_current(
                 data["noiseReductionEnabled"],
             )
-
-        try:
-            await chat_avatar_connections.notify_conversation_settings_write_result(result)
-        except Exception as exc:  # noqa: BLE001 - Settings are persisted; only log broadcast failure.
-            logger.warning("Failed to broadcast conversation settings change: %s", exc)
 
         return JSONResponse(
             headers=response_headers,

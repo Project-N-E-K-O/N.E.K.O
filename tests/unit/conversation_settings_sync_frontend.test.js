@@ -887,7 +887,7 @@ test('i18n-i18next followCrossWindowLanguage reverts to pre-change language when
 
 test('app-settings refreshFromServer with updated userLanguage does not trigger saveSettings or POST via subtitleBridge.setUserLanguage', async () => {
   const subtitleSource = fs.readFileSync(SUBTITLE_PATH, 'utf8');
-  const commitStart = subtitleSource.indexOf('function commitUserLanguage(lang, options)');
+  const commitStart = subtitleSource.indexOf('var userLanguageMutationSeq = 0;');
   const commitEnd = subtitleSource.indexOf('// 用户语言（懒加载', commitStart);
   assert.ok(commitStart >= 0 && commitEnd > commitStart);
   const commitFnSource = subtitleSource.slice(commitStart, commitEnd);
@@ -983,4 +983,202 @@ test('app-settings refreshFromServer with updated userLanguage does not trigger 
     { patch: { userLanguage: 'en' }, opts: { source: 'subtitle-bridge-language', persist: true } },
   ]);
   assert.deepEqual(renderSources, ['subtitle-bridge-language']);
+});
+
+test('app-settings stale initial boot GET does not trigger first-launch A/B proactiveChatInterval override after newer refreshFromServer', async () => {
+  const store = new Map([
+    ['_neko_first_launch_branch_pending', '1'],
+    ['neko_noise_reduction', '0'],
+    ['userLanguage', 'zh'],
+  ]);
+  let resolveInitialGet = null;
+  let getCount = 0;
+  const gateTimers = [];
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms >= 1000) {
+        const id = gateTimers.length + 1;
+        gateTimers.push(fn);
+        return id;
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(id) {
+      if (typeof id === 'number' && id > 0 && id <= gateTimers.length) {
+        gateTimers[id - 1] = null;
+      } else {
+        clearTimeout(id);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+          success: true,
+          revision: 3,
+          settings: body,
+          decisions: {},
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        // Slow initial boot GET that resolves with stale rev=0 and A/B branch after refreshFromServer completes.
+        return new Promise((resolve) => { resolveInitialGet = resolve; });
+      }
+      // Newer refreshFromServer GET with rev=2 and explicit proactiveChatInterval=15.
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+        success: true,
+        revision: 2,
+        settings: {
+          subtitleEnabled: true,
+          proactiveChatInterval: 15,
+        },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: {
+      subtitleEnabled: false,
+      userLanguage: 'zh',
+      proactiveChatInterval: 15,
+      settingsHydrated: false,
+    },
+    appConst: {
+      DEFAULT_PROACTIVE_CHAT_INTERVAL: 15,
+    },
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(getCount, 1);
+  assert.equal(typeof resolveInitialGet, 'function');
+
+  // Simulate _settingsGetGate timeout opening while the slow initial boot GET is still in flight.
+  assert.ok(gateTimers.length >= 1);
+  for (const fn of gateTimers.splice(0)) {
+    if (typeof fn === 'function') fn();
+  }
+
+  // Newer live refresh advances _conversationSettingsRevision to 2 with proactiveChatInterval=15.
+  const refreshed = await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(refreshed, true);
+  assert.equal(sandbox.window.appState.subtitleEnabled, true);
+  assert.equal(sandbox.window.appState.proactiveChatInterval, 15);
+
+  // Now the slow initial boot GET resolves with stale revision=0 and A/B branch proactive_interval_40s.
+  resolveInitialGet(makeResponse(true, 200, '"conversation-settings-0"', {
+    success: true,
+    revision: 0,
+    settings: {},
+    telemetryBranch: 'proactive_interval_40s',
+    decisions: {},
+  }));
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+
+  // Must NOT overwrite proactiveChatInterval from 15 to 40!
+  assert.equal(sandbox.window.appState.proactiveChatInterval, 15);
+});
+
+test('subtitle getUserLanguage does not overwrite a newer explicit setUserLanguage that landed during fetch', async () => {
+  const subtitleSource = fs.readFileSync(SUBTITLE_PATH, 'utf8');
+  const langBlockStart = subtitleSource.indexOf('var userLanguageMutationSeq = 0;');
+  const langBlockEnd = subtitleSource.indexOf('// 当前 turn 的原始（未翻译）累积文本', langBlockStart);
+  assert.ok(langBlockStart >= 0 && langBlockEnd > langBlockStart);
+  const langBlockSource = subtitleSource.slice(langBlockStart, langBlockEnd);
+
+  const setLangStart = subtitleSource.indexOf('setUserLanguage: function(lang, options)');
+  const setLangEnd = subtitleSource.indexOf('/** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage', setLangStart);
+  assert.ok(setLangStart >= 0 && setLangEnd > setLangStart);
+  const setLangMethodSource = subtitleSource.slice(setLangStart, setLangEnd).replace(/,\s*$/, '');
+
+  function createSubtitleLangEnv(fetchImpl, cachedLocalLang) {
+    const sharedCalls = [];
+    const sandbox = {
+      console: { warn() {}, log() {} },
+      window: {},
+      navigator: { language: 'en-US' },
+      localStorage: {
+        getItem(key) {
+          return key === 'userLanguage' ? (cachedLocalLang || null) : null;
+        },
+      },
+      fetch: fetchImpl,
+      normalizeLanguageCode(code) {
+        return String(code || 'zh').trim().toLowerCase().split('-')[0];
+      },
+      applySharedSubtitleSettings(patch, opts) {
+        sharedCalls.push({ patch, opts });
+        return patch;
+      },
+      syncSettingsPanel() {},
+      retranslateCurrentSubtitle() {},
+      syncSubtitleRenderState() {},
+    };
+    vm.createContext(sandbox);
+    const api = vm.runInContext(
+      `${langBlockSource}\n({ getUserLanguage, readUserLanguage: () => userLanguage, ${setLangMethodSource} });`,
+      sandbox
+    );
+    return { api, sharedCalls };
+  }
+
+  // Case 1: slow /api/config/user_language returns stale 'zh' after explicit setUserLanguage('ja').
+  let resolveFetch1 = null;
+  const env1 = createSubtitleLangEnv(
+    () => new Promise((resolve) => { resolveFetch1 = resolve; }),
+    'ko'
+  );
+  const p1 = env1.api.getUserLanguage();
+  assert.equal(typeof resolveFetch1, 'function');
+  env1.api.setUserLanguage('ja', { persist: false, source: 'server-settings-refresh' });
+  assert.equal(env1.api.readUserLanguage(), 'ja');
+
+  resolveFetch1({ json: async () => ({ success: true, language: 'zh' }) });
+  const result1 = await p1;
+  assert.equal(result1, 'ja');
+  assert.equal(env1.api.readUserLanguage(), 'ja');
+  assert.deepEqual(JSON.parse(JSON.stringify(env1.sharedCalls)), [
+    { patch: { userLanguage: 'ja' }, opts: { source: 'server-settings-refresh', persist: false } },
+  ]);
+
+  // Case 2: slow /api/config/user_language rejects after explicit setUserLanguage('es') -> must NOT fall back to cached 'ko'.
+  let rejectFetch2 = null;
+  const env2 = createSubtitleLangEnv(
+    () => new Promise((_resolve, reject) => { rejectFetch2 = reject; }),
+    'ko'
+  );
+  const p2 = env2.api.getUserLanguage();
+  assert.equal(typeof rejectFetch2, 'function');
+  env2.api.setUserLanguage('es', { persist: false, source: 'server-settings-refresh' });
+  assert.equal(env2.api.readUserLanguage(), 'es');
+
+  rejectFetch2(new Error('offline'));
+  const result2 = await p2;
+  assert.equal(result2, 'es');
+  assert.equal(env2.api.readUserLanguage(), 'es');
+  assert.deepEqual(JSON.parse(JSON.stringify(env2.sharedCalls)), [
+    { patch: { userLanguage: 'es' }, opts: { source: 'server-settings-refresh', persist: false } },
+  ]);
 });

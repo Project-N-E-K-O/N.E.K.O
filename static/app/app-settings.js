@@ -2729,6 +2729,7 @@
                     || (_crossWindowKeyMutationVersions.proactiveChatInterval || 0)
                         > mutationVersionAtGetStart;
                 if (branchResolutionFinalized
+                        && !serverSnapshotOlderThanCurrent
                         && telemetryBranch === _PROACTIVE_INTERVAL_AB_BRANCH
                         && !serverHasIntervalPref
                         && !userTouchedInterval

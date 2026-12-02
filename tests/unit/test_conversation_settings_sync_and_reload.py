@@ -219,6 +219,13 @@ async def test_preferences_save_broadcasts_on_real_change_and_skips_noop_sync(mo
             "ui_language": None,
         }
         assert len(persisted_when_broadcast) == 1
+        disk_entry_1 = next(
+            item for item in persisted_when_broadcast[0]
+            if item.get("model_path") == preferences.GLOBAL_CONVERSATION_KEY
+        )
+        assert disk_entry_1["subtitleEnabled"] is True
+        assert disk_entry_1["focusModeEnabled"] is False
+        assert disk_entry_1["_conversation_settings_revision"] == 1
 
         # 2. Periodic 60s no-op sync with identical values must NOT broadcast.
         r2 = await preferences_router.save_conversation_settings(
@@ -240,6 +247,14 @@ async def test_preferences_save_broadcasts_on_real_change_and_skips_noop_sync(mo
             "changed_keys": ["focusModeEnabled"],
             "ui_language": None,
         }
+        assert len(persisted_when_broadcast) == 2
+        disk_entry_2 = next(
+            item for item in persisted_when_broadcast[1]
+            if item.get("model_path") == preferences.GLOBAL_CONVERSATION_KEY
+        )
+        assert disk_entry_2["subtitleEnabled"] is True
+        assert disk_entry_2["focusModeEnabled"] is True
+        assert disk_entry_2["_conversation_settings_revision"] == 2
 
         # 4. Stale If-Match (412 conflict) must NOT broadcast.
         r4 = await preferences_router.save_conversation_settings(
@@ -837,4 +852,337 @@ async def test_websocket_drops_start_session_during_reload_pending_and_allows_re
     old_ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
     new_ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
     await asyncio.wait_for(asyncio.gather(old_task, new_task), timeout=2.0)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_preferences_save_broadcasts_before_noise_reduction_reconcile_error(monkeypatch, tmp_path):
+    """Broadcast fires before runtime noise-reduction reconcile so reconcile errors cannot swallow it."""
+    _use_preferences_file(monkeypatch, tmp_path)
+    ws = _RecordingWS()
+    chat_avatar_connections.register_chat_avatar_connection(ws)
+    monkeypatch.setattr(
+        preferences_router,
+        "_apply_noise_reduction_if_current",
+        AsyncMock(side_effect=RuntimeError("reconcile boom")),
+    )
+    try:
+        res = await preferences_router.save_conversation_settings(
+            _Request({"noiseReductionEnabled": True})
+        )
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(ws)
+
+    assert res == {"success": False, "error": "Internal server error"}
+    assert ws.messages == [
+        {
+            "type": "conversation_settings_changed",
+            "revision": 1,
+            "changed_keys": ["noiseReductionEnabled"],
+            "ui_language": None,
+        }
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_websocket_enable_card_yield_does_not_clear_freshly_armed_reload_pending(monkeypatch):
+    """Yielding in _show_waiting_enable_card must not clear a _reload_pending armed mid-handshake."""
+    import main_routers.websocket_router as ws_router
+
+    card_entered = asyncio.Event()
+    release_card = asyncio.Event()
+
+    async def _slow_card(_ws, _name):
+        card_entered.set()
+        await release_card.wait()
+
+    class _FakeWebSocket:
+        client = ("127.0.0.1", 23333)
+
+        def __init__(self) -> None:
+            self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+            self.closed = False
+
+        async def accept(self) -> None:
+            return None
+
+        async def receive(self) -> dict:
+            return await self.inbox.get()
+
+        async def close(self, **_kwargs) -> None:
+            self.closed = True
+
+    mgr = SimpleNamespace(
+        websocket=None,
+        websocket_lock=asyncio.Lock(),
+        _reload_pending=False,
+        pending_agent_callbacks=[],
+        cleanup=AsyncMock(),
+    )
+    sessions = {"LanCard": mgr}
+    session_ids: dict = {}
+
+    monkeypatch.setattr(ws_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids)
+    monkeypatch.setattr(ws_router, "_show_waiting_enable_card", _slow_card)
+    monkeypatch.setattr(ws_router, "register_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "unregister_chat_avatar_connection", lambda _ws: None)
+
+    ws = _FakeWebSocket()
+    task = asyncio.create_task(ws_router.websocket_endpoint(ws, "LanCard"))
+    await asyncio.wait_for(card_entered.wait(), timeout=2.0)
+
+    # Simulate persona reload arming _reload_pending while this socket yielded inside enable-card.
+    mgr._reload_pending = True
+    mgr.websocket = None
+    release_card.set()
+    await asyncio.sleep(0.02)
+
+    assert mgr._reload_pending is True
+    ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
+    await asyncio.wait_for(task, timeout=2.0)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_websocket_drops_start_session_when_reload_pending_set_during_awaits(monkeypatch):
+    """start_session is dropped if _reload_pending becomes True during route claim or voice auth."""
+    import main_routers.websocket_router as ws_router
+
+    class _QueueWebSocket:
+        client = ("127.0.0.1", 24444)
+
+        def __init__(self) -> None:
+            self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+            self.closed = False
+
+        async def accept(self) -> None:
+            return None
+
+        async def receive(self) -> dict:
+            return await self.inbox.get()
+
+        async def close(self, **_kwargs) -> None:
+            self.closed = True
+
+    scheduled: list[asyncio.Task] = []
+
+    def _fire(coro):
+        task = asyncio.create_task(coro)
+        scheduled.append(task)
+        return task
+
+    monkeypatch.setattr(ws_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(ws_router, "_show_waiting_enable_card", AsyncMock())
+    monkeypatch.setattr(ws_router, "register_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "unregister_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "_fire_task", _fire)
+    monkeypatch.setattr(ws_router, "is_theater_active", lambda _name: False)
+
+    # Case 1: _reload_pending flips True during await route_external_start_session (external audio route).
+    mgr1 = SimpleNamespace(
+        websocket=None,
+        websocket_lock=asyncio.Lock(),
+        _reload_pending=False,
+        active_session_is_idle=False,
+        _starting_session_count=0,
+        pending_agent_callbacks=[],
+        set_goodbye_silent=lambda *_a, **_kw: None,
+        reset_session_start_circuit=lambda: None,
+        start_session=AsyncMock(),
+        cleanup=AsyncMock(),
+    )
+    sessions1 = {"LanAwait1": mgr1}
+    session_ids1: dict = {}
+
+    async def _route_arms_reload(_name, _payload):
+        mgr1._reload_pending = True
+        mgr1.websocket = None
+        return ws_router.RouteClaim.UNCLAIMED, SimpleNamespace(kind="visit")
+
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: sessions1)
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids1)
+    monkeypatch.setattr(ws_router, "route_external_start_session", _route_arms_reload)
+    ext_mic_mock = AsyncMock()
+    monkeypatch.setattr(ws_router, "route_external_microphone_audio", ext_mic_mock)
+
+    ws1 = _QueueWebSocket()
+    t1 = asyncio.create_task(ws_router.websocket_endpoint(ws1, "LanAwait1"))
+    await asyncio.sleep(0.02)
+    ws1.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps({"action": "start_session", "input_type": "audio"})})
+    await asyncio.sleep(0.02)
+    ws1.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
+    await asyncio.wait_for(t1, timeout=2.0)
+    if scheduled:
+        await asyncio.gather(*scheduled)
+        scheduled.clear()
+
+    mgr1.start_session.assert_not_awaited()
+    ext_mic_mock.assert_not_awaited()
+
+    # Case 2: _reload_pending flips True during await _ensure_voice_input_session_authorized (normal audio).
+    async def _voice_auth_arms_reload(_sid):
+        mgr2._reload_pending = True
+        mgr2.websocket = None
+        return True
+
+    mgr2 = SimpleNamespace(
+        websocket=None,
+        websocket_lock=asyncio.Lock(),
+        _reload_pending=False,
+        active_session_is_idle=False,
+        _starting_session_count=0,
+        pending_agent_callbacks=[],
+        set_goodbye_silent=lambda *_a, **_kw: None,
+        reset_session_start_circuit=lambda: None,
+        _ensure_voice_input_session_authorized=_voice_auth_arms_reload,
+        start_session=AsyncMock(),
+        cleanup=AsyncMock(),
+    )
+    sessions2 = {"LanAwait2": mgr2}
+    session_ids2: dict = {}
+
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: sessions2)
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids2)
+    monkeypatch.setattr(
+        ws_router,
+        "route_external_start_session",
+        AsyncMock(return_value=(ws_router.RouteClaim.UNCLAIMED, None)),
+    )
+
+    ws2 = _QueueWebSocket()
+    t2 = asyncio.create_task(ws_router.websocket_endpoint(ws2, "LanAwait2"))
+    await asyncio.sleep(0.02)
+    ws2.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps({"action": "start_session", "input_type": "audio"})})
+    await asyncio.sleep(0.02)
+    ws2.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
+    await asyncio.wait_for(t2, timeout=2.0)
+    if scheduled:
+        await asyncio.gather(*scheduled)
+        scheduled.clear()
+
+    mgr2.start_session.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_lifecycle_start_session_aborts_when_reload_pending():
+    """LifecycleMixin refuses to bind websocket or restart when _reload_pending is True."""
+    from starlette.websockets import WebSocketState
+    from main_logic.core import LLMSessionManager
+
+    def _new_mgr():
+        mgr = LLMSessionManager.__new__(LLMSessionManager)
+        mgr._init_session_lifecycle_state()
+        mgr.lanlan_name = "LanLifecycle"
+        mgr._websocket = None
+        mgr._session_start_circuit_open = False
+        mgr._starting_session_count = 0
+        mgr._user_session_abandon_epoch = 0
+        mgr._reload_pending = False
+        mgr.input_mode = "text"
+        mgr.is_active = False
+        mgr.pending_input_data = []
+        mgr.send_session_failed = AsyncMock()
+        mgr._discard_start_reservation_inputs = AsyncMock()
+        mgr.request_end_session = lambda **_kw: None
+        return mgr
+
+    fake_ws = SimpleNamespace(client_state=WebSocketState.CONNECTED)
+
+    # 1. Early entry guard returns cleanly without binding websocket or touching in-flight counter.
+    mgr1 = _new_mgr()
+    mgr1._reload_pending = True
+    await mgr1.start_session(fake_ws, new=False, input_mode="text")
+    assert mgr1.websocket is None
+    assert mgr1._starting_session_count == 0
+
+    # 2. _reload_pending flips True during _wait_session_handoff -> raises CancelledError and cleans up.
+    mgr2 = _new_mgr()
+
+    async def _handoff_arms_reload(_deadline):
+        mgr2._reload_pending = True
+
+    mgr2._wait_session_handoff = _handoff_arms_reload
+    mgr2._start_session_retire_previous = AsyncMock()
+    with pytest.raises(asyncio.CancelledError):
+        await mgr2.start_session(fake_ws, new=False, input_mode="text", request_id="req-handoff")
+    assert mgr2.websocket is None
+    assert mgr2._starting_session_count == 0
+    mgr2._start_session_retire_previous.assert_not_awaited()
+    mgr2.send_session_failed.assert_awaited_once()
+
+    # 3. _reload_pending flips True inside _start_session_prepare_runtime before self.websocket = websocket.
+    mgr3 = _new_mgr()
+    mgr3._cleanup_pending_session_resources = AsyncMock()
+
+    async def _reset_prep_arms_reload(*_args, **_kwargs):
+        mgr3._reload_pending = True
+
+    mgr3._reset_preparation_state = _reset_prep_arms_reload
+    with pytest.raises(asyncio.CancelledError):
+        await mgr3._start_session_prepare_runtime(fake_ws, "text", False, 0.0)
+    assert mgr3.websocket is None
+
+    # 4. _start_session_handle_inflight cross-mode wait refuses to restart when _reload_pending is True.
+    mgr4 = _new_mgr()
+    mgr4._starting_session_count = 1
+    mgr4._starting_input_mode = "text"
+    mgr4.input_mode = "text"
+    mgr4._reload_pending = True
+    mgr4.start_session = AsyncMock()
+    mgr4.reset_session_start_circuit = lambda: None
+
+    async def _release_inflight():
+        await asyncio.sleep(0.02)
+        mgr4._starting_session_count = 0
+
+    release_task = asyncio.create_task(_release_inflight())
+    handled = await mgr4._start_session_handle_inflight(
+        fake_ws,
+        False,
+        "audio",
+        user_initiated=True,
+        _allow_cross_mode_restart=True,
+        request_id="req-cross",
+        handshake_override=None,
+        resource_optimization_override=None,
+        provider_preference_override=None,
+    )
+    await release_task
+    assert handled is True
+    mgr4.start_session.assert_not_awaited()
+    assert mgr4.websocket is None
+
+    # Control: when _reload_pending is False, cross-mode restart DOES dispatch start_session.
+    mgr5 = _new_mgr()
+    mgr5._starting_session_count = 1
+    mgr5._starting_input_mode = "text"
+    mgr5.input_mode = "text"
+    mgr5._reload_pending = False
+    mgr5.start_session = AsyncMock()
+    mgr5.reset_session_start_circuit = lambda: None
+
+    async def _release_inflight_5():
+        await asyncio.sleep(0.02)
+        mgr5._starting_session_count = 0
+
+    release_task_5 = asyncio.create_task(_release_inflight_5())
+    handled_5 = await mgr5._start_session_handle_inflight(
+        fake_ws,
+        False,
+        "audio",
+        user_initiated=True,
+        _allow_cross_mode_restart=True,
+        request_id="req-cross-ok",
+        handshake_override=None,
+        resource_optimization_override=None,
+        provider_preference_override=None,
+    )
+    await release_task_5
+    assert handled_5 is True
+    mgr5.start_session.assert_awaited_once()
+
 

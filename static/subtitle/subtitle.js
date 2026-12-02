@@ -571,10 +571,15 @@ function clearSubtitleTextOnly() {
     clearSubtitleDanmakuLayer();
 }
 
+// Monotonic counter incremented on explicit commitUserLanguage calls so a slow
+// lazy-init /api/config/user_language response never overwrites a newer choice.
+var userLanguageMutationSeq = 0;
+
 /**
  * 设置用户语言并同步到 appState
  */
 function commitUserLanguage(lang, options) {
+    userLanguageMutationSeq += 1;
     var next = applySharedSubtitleSettings({
         userLanguage: normalizeLanguageCode(lang)
     }, {
@@ -603,10 +608,14 @@ async function getUserLanguage() {
     if (userLanguageInitPromise) {
         return await userLanguageInitPromise;
     }
+    const startSeq = userLanguageMutationSeq;
     userLanguageInitPromise = (async () => {
         try {
             const response = await fetch('/api/config/user_language');
             const data = await response.json();
+            if (userLanguageMutationSeq !== startSeq && userLanguage !== null) {
+                return userLanguage;
+            }
             if (data.success && data.language) {
                 commitUserLanguage(normalizeLanguageCode(data.language), {
                     source: 'subtitle-api-language',
@@ -616,6 +625,9 @@ async function getUserLanguage() {
             }
         } catch (error) {
             console.warn('从API获取用户语言失败，尝试使用缓存或浏览器语言:', error);
+        }
+        if (userLanguageMutationSeq !== startSeq && userLanguage !== null) {
+            return userLanguage;
         }
         const cachedLang = localStorage.getItem('userLanguage');
         if (cachedLang) {
