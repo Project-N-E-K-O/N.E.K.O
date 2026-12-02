@@ -135,15 +135,15 @@ def _get_config_manager() -> Any:
     return _default_get_config_manager()
 
 
-def resolve_session_manager(session_manager: dict | None = None) -> dict[str, Any]:
+def resolve_session_manager(session_manager: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
     """Return the caller-supplied session manager mapping or fall back to host state."""
-    if isinstance(session_manager, dict):
+    if isinstance(session_manager, Mapping):
         return session_manager
     hook = _HOST_HOOKS.get("get_session_manager")
     if callable(hook):
         try:
             sm = hook()
-            if isinstance(sm, dict):
+            if isinstance(sm, Mapping):
                 return sm
         except Exception:
             pass
@@ -1028,11 +1028,13 @@ async def _apply_setting_mutation(
                 if expected_session is not None:
                     reload_notice_hook = _HOST_HOOKS.get("send_reload_page_notice")
                     if callable(reload_notice_hook):
-                        await reload_notice_hook(mgr, "Persona updated; reloading page")
-                        reload_sent = True
+                        sent_res = await reload_notice_hook(mgr, "人格设定已更新，页面即将刷新")
+                        reload_sent = True if sent_res is None else bool(sent_res)
                     elif old_ws is not None and callable(getattr(old_ws, "send_json", None)):
-                        await old_ws.send_json({"type": "reload_page", "message": "Persona updated; reloading page"})
+                        await old_ws.send_json({"type": "reload_page", "message": "人格设定已更新，页面即将刷新"})
                         reload_sent = True
+                    if reload_sent:
+                        mgr._reload_pending = True
                     try:
                         await mgr.end_session(by_server=True, expected_session=expected_session)
                     except Exception as exc:
@@ -1054,7 +1056,10 @@ async def _apply_setting_mutation(
                     await init_one(lanlan_name, **kwargs)
                     if reload_sent:
                         new_mgr = sm.get(lanlan_name)
-                        if new_mgr is not None and new_mgr is not mgr and getattr(new_mgr, "websocket", None) is old_ws:
+                        if new_mgr is not None and (
+                            new_mgr is mgr
+                            or (old_ws is not None and getattr(new_mgr, "websocket", None) is old_ws)
+                        ):
                             new_mgr._reload_pending = True
                             new_mgr.websocket = None
             except Exception:

@@ -394,12 +394,7 @@ from main_routers.config_router import router as config_router  # noqa
 from main_routers.emote_template_router import router as emote_template_router  # noqa
 from main_routers.proactive_router import router as proactive_router  # noqa
 from main_routers.proactive_feedback_router import router as proactive_feedback_router  # noqa
-try:
-    from main_routers.self_settings_router import router as self_settings_router  # noqa
-except ModuleNotFoundError as _exc:
-    if _exc.name != "main_routers.self_settings_router":
-        raise
-    self_settings_router = None
+from main_routers.self_settings_router import router as self_settings_router  # noqa
 from main_routers.galgame_router import router as galgame_router  # noqa
 from main_routers.widget_mode_router import router as widget_mode_router  # noqa
 from main_routers.icebreaker_router import router as icebreaker_router  # noqa
@@ -1068,8 +1063,7 @@ app.include_router(config_router)
 app.include_router(emote_template_router)
 app.include_router(proactive_router)
 app.include_router(proactive_feedback_router)
-if self_settings_router is not None:
-    app.include_router(self_settings_router)
+app.include_router(self_settings_router)
 app.include_router(characters_router)
 app.include_router(live2d_router)
 app.include_router(vrm_router)

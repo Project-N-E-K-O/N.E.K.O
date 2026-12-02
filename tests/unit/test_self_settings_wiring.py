@@ -818,6 +818,506 @@ def test_web_app_registers_self_settings_router_before_pages_router():
         for node in ast.walk(tree)
     )
     assert imports_self_settings
+    assert 'except ModuleNotFoundError' not in source.split("self_settings_router")[1][:200]
     include_self_settings = source.index("app.include_router(self_settings_router)")
     include_pages = source.index("app.include_router(pages_router)")
     assert include_self_settings < include_pages
+
+
+# ---------------------------------------------------------------------------
+# 9. Real end-to-end integration (zero mocks on main_logic.self_settings)
+# ---------------------------------------------------------------------------
+
+
+def _setup_real_self_settings_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    session_manager: dict | None = None,
+):
+    """Wire real ConfigManager, utils.preferences, SelfSettingsLedger, and L3 host hooks in tmp_path."""
+    from main_logic.self_settings import cards as real_cards
+    from main_logic.self_settings import ledger as real_ledger_mod
+    from main_logic.self_settings import service as real_service
+    from main_routers import self_settings_router
+    from utils import preferences as real_prefs
+    from utils import preferences_audit
+
+    cm = _make_config_manager(tmp_path)
+    bootstrap_local_cloudsave_environment(cm)
+    monkeypatch.setattr("utils.config_manager._config_manager", cm)
+    monkeypatch.setattr(real_prefs, "_config_manager", cm)
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _test_attribution():
+        yield {"key": "test-owner", "user_id": "u1", "community": "local"}
+
+    monkeypatch.setattr(preferences_audit, "_attribution_factory", _test_attribution)
+
+    ledger = real_ledger_mod.SelfSettingsLedger(tmp_path / "self_settings_ledger.db")
+    real_ledger_mod.set_default_ledger(ledger)
+    real_cards.reset_for_tests()
+
+    sm = session_manager if session_manager is not None else {}
+    role_state = {name: SimpleNamespace(session_manager=mgr) for name, mgr in sm.items()}
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    init_shared_state(
+        role_state=role_state,
+        steamworks=None,
+        templates=None,
+        config_manager=cm,
+        initialize_character_data=_noop,
+        switch_current_catgirl_fast=_noop,
+        init_one_catgirl=_noop,
+        remove_one_catgirl=_noop,
+    )
+    self_settings_router._install_self_settings_host_hooks()
+    return cm, ledger, real_service, real_cards, real_prefs, self_settings_router
+
+
+def test_self_settings_router_installs_all_l3_host_hooks():
+    from main_logic.self_settings import service as real_service
+    from main_routers import self_settings_router
+
+    self_settings_router._install_self_settings_host_hooks()
+    expected_hooks = {
+        "get_session_manager",
+        "get_config_manager",
+        "get_init_one_catgirl",
+        "get_initialize_character_data",
+        "apply_noise_reduction_if_current",
+        "ui_language_sync_lock",
+        "persist_ui_language_and_sync",
+        "apply_character_language_preference",
+        "read_character_language_preference",
+        "refresh_character_voice",
+        "is_voice_session_starting",
+        "send_reload_page_notice",
+        "clear_character_recent_history",
+        "append_profile_rename_event",
+        "ugc_sync_lock",
+    }
+    assert expected_hooks <= set(real_service._HOST_HOOKS.keys())
+
+
+@pytest.mark.asyncio
+async def test_self_settings_reload_hook_propagates_bool_and_persona_code():
+    from main_logic.self_settings import service as real_service
+    from main_routers import self_settings_router
+
+    self_settings_router._install_self_settings_host_hooks()
+    send_reload = real_service._HOST_HOOKS["send_reload_page_notice"]
+
+    # Disconnected manager returns False so reload_pending is not armed falsely.
+    assert await send_reload(SimpleNamespace(websocket=None), "人格设定已更新，页面即将刷新") is False
+
+    # Connected socket receives RELOAD_PAGE_PERSONA and returns True.
+    class _State:
+        CONNECTED = "CONNECTED"
+
+    sent_payloads: list[dict] = []
+
+    class _ConnectedWS:
+        client_state = _State.CONNECTED
+
+        async def send_text(self, raw: str) -> None:
+            sent_payloads.append(json.loads(raw))
+
+    # Give client_state an attribute CONNECTED matching Starlette WebSocketState.
+    ws = _ConnectedWS()
+    ws.client_state = SimpleNamespace(CONNECTED="CONNECTED")
+    ws.client_state.CONNECTED = ws.client_state
+    assert await send_reload(SimpleNamespace(websocket=ws), "人格设定已更新，页面即将刷新") is True
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0]["type"] == "reload_page"
+    assert json.loads(sent_payloads[0]["message"])["code"] == "RELOAD_PAGE_PERSONA"
+
+
+@pytest.mark.asyncio
+async def test_e2e_tool_calling_low_write_audit_origin_ws_ledger_and_undo(tmp_path, monkeypatch):
+    """End-to-end LOW write via tool_calling -> real self_settings -> preferences/WS/ledger/undo."""
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: False)
+    monkeypatch.setattr(public_knowledge, "add_availability_listener", lambda _owner: None)
+
+    class _ChatWS:
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+
+        async def send_text(self, payload: str) -> None:
+            self.sent.append(json.loads(payload))
+
+    mgr = object.__new__(ToolCallingMixin)
+    mgr.lanlan_name = "Lanlan"
+    mgr.user_language = "zh"
+    mgr.agent_flags = {"agent_enabled": False}
+    mgr._is_agent_enabled = lambda: False
+    mgr.tool_registry = ToolRegistry()
+    mgr.websocket = SimpleNamespace(send_json=AsyncMock())
+    mgr.current_speech_id = "turn-1"
+    mgr._latest_user_utterance = "把主动搭话间隔改成30秒"
+    mgr._turn_acted_through_tools = False
+    mgr._turn_has_spoken = False
+    mgr._fire_task = lambda coro: coro.close()
+
+    cm, ledger, real_service, real_cards, real_prefs, _router = _setup_real_self_settings_runtime(
+        tmp_path, monkeypatch, session_manager={"Lanlan": mgr}
+    )
+    # Seed initial conversation settings so baseline revision exists.
+    seed = real_prefs.save_global_conversation_settings_versioned(
+        {"proactiveChatEnabled": True, "proactiveChatInterval": 15, "subtitleEnabled": False},
+        audit_origin="baseline",
+    )
+    assert seed.success is True
+
+    chat_ws = _ChatWS()
+    chat_avatar_connections.register_chat_avatar_connection(chat_ws)
+    try:
+        mgr._register_builtin_tools()
+        assert mgr.tool_registry.get("self_settings") is not None
+
+        # Pure read-only get leaves _turn_acted_through_tools False.
+        get_res = await mgr._on_tool_call(
+            ToolCall(name="self_settings", arguments={"action": "get", "key": "proactiveChatInterval"}, call_id="e1")
+        )
+        assert "15" in get_res.output
+        assert mgr._turn_acted_through_tools is False
+
+        # LOW write applies directly with audit_origin="system", broadcasts WS, and writes SQLite ledger.
+        set_res = await mgr._on_tool_call(
+            ToolCall(
+                name="self_settings",
+                arguments={"action": "set", "key": "proactiveChatInterval", "value": "30"},
+                call_id="e2",
+            )
+        )
+        assert mgr._turn_acted_through_tools is True
+        assert "30" in set_res.output
+
+        snap = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap.settings["proactiveChatInterval"] == 30
+
+        journal = real_prefs.pending_settings_changes()
+        interval_entries = [
+            entry
+            for entry in journal
+            if (entry.get("payload") or {}).get("settings", {}).get("proactiveChatInterval") == 30
+        ]
+        assert interval_entries
+        assert interval_entries[-1]["payload"]["origin"] == "system"
+        assert interval_entries[-1]["payload"]["previous"]["proactiveChatInterval"] == 15
+
+        assert len(chat_ws.sent) == 1
+        assert chat_ws.sent[0]["type"] == "conversation_settings_changed"
+        assert chat_ws.sent[0]["revision"] == snap.revision
+        assert chat_ws.sent[0]["changed_keys"] == ["proactiveChatInterval"]
+
+        changes = await ledger.list_changes(limit=10)
+        assert len(changes) == 1
+        assert changes[0]["setting_key"] == "proactiveChatInterval"
+        assert changes[0]["old_value"] == 15
+        assert changes[0]["new_value"] == 30
+        assert changes[0]["status"] == "applied"
+        assert changes[0]["via"] == "tool"
+
+        # Undo via tool_calling reverts value, marks ledger row reverted, and broadcasts again.
+        mgr._latest_user_utterance = "把刚才的改动改回去"
+        undo_res = await mgr._on_tool_call(
+            ToolCall(name="self_settings", arguments={"action": "undo"}, call_id="e3")
+        )
+        assert "15" in undo_res.output
+        snap_after = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap_after.settings["proactiveChatInterval"] == 15
+        assert len(chat_ws.sent) == 2
+        assert chat_ws.sent[1]["revision"] == snap_after.revision
+
+        reverted = await ledger.get_change(changes[0]["change_id"])
+        assert reverted is not None and reverted["status"] == "reverted"
+        assert reverted["reverted_by_change_id"] is not None
+    finally:
+        chat_avatar_connections.unregister_chat_avatar_connection(chat_ws)
+        real_cards.reset_for_tests()
+        from main_logic.self_settings import ledger as real_ledger_mod
+
+        real_ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_e2e_persona_and_medium_card_console_answer_ledger_and_drift_rollback(tmp_path, monkeypatch):
+    """End-to-end card flow: tool_calling -> card frame -> /api/agent/questions & /console/questions -> answer -> ledger -> 409 drift rollback."""
+    import config
+
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: False)
+    monkeypatch.setattr(public_knowledge, "add_availability_listener", lambda _owner: None)
+    nekopower_enable.reset_for_tests()
+
+    ws_frames: list[dict] = []
+    callbacks: list[dict] = []
+
+    class _CardWS:
+        async def send_json(self, payload: dict) -> None:
+            ws_frames.append(payload)
+
+    mgr = object.__new__(ToolCallingMixin)
+    mgr.lanlan_name = "小八"
+    mgr.user_language = "zh"
+    mgr.agent_flags = {"agent_enabled": False}
+    mgr._is_agent_enabled = lambda: False
+    mgr.tool_registry = ToolRegistry()
+    mgr.websocket = _CardWS()
+    mgr.current_speech_id = "turn-card-1"
+    mgr._latest_user_utterance = "以后叫我阿明"
+    mgr._turn_acted_through_tools = False
+    mgr._turn_has_spoken = False
+    mgr._fire_task = lambda coro: coro.close()
+    mgr.submit_proactive_callback = lambda payload: callbacks.append(payload)
+
+    cm, ledger, _real_service, real_cards, real_prefs, self_settings_router = _setup_real_self_settings_runtime(
+        tmp_path, monkeypatch, session_manager={"小八": mgr}
+    )
+    characters = await cm.aload_characters()
+    original_user_name = characters["主人"]["档案名"]
+
+    # Build real main_server FastAPI app and real plugin_server console_proxy FastAPI app.
+    main_app = FastAPI()
+    main_app.include_router(agent_router.router)
+    main_app.include_router(self_settings_router.router)
+    main_transport = httpx.ASGITransport(app=main_app, client=("127.0.0.1", 49100))
+
+    async def _console_upstream_dispatch(request: httpx.Request) -> httpx.Response:
+        if request.url.port == config.TOOL_SERVER_PORT:
+            raise httpx.ConnectError("agent_server off (NekoPower OFF)")
+        if request.url.port == config.MAIN_SERVER_PORT:
+            async with httpx.AsyncClient(
+                transport=main_transport,
+                base_url=f"http://127.0.0.1:{config.MAIN_SERVER_PORT}",
+            ) as main_client:
+                return await main_client.request(
+                    request.method,
+                    str(request.url),
+                    content=request.content,
+                    headers=dict(request.headers),
+                )
+        return httpx.Response(404, json={"detail": "unhandled"})
+
+    upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_console_upstream_dispatch))
+    monkeypatch.setattr(console_proxy, "_http", lambda: upstream_client)
+    monkeypatch.setattr(console_proxy, "_remote", lambda: False)
+
+    console_app = FastAPI()
+    register_exception_handlers(console_app)
+    console_app.include_router(console_proxy.router)
+    console_app.add_middleware(HostOriginGuardMiddleware)
+
+    page = "http://127.0.0.1:48916"
+    read_headers = {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Referer": f"{page}/ui/"}
+    write_headers = {"Origin": page, "X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN}
+
+    try:
+        mgr._register_builtin_tools()
+
+        # 1. PERSONA write emits confirmation card with options+choices and line+question.
+        await mgr._on_tool_call(
+            ToolCall(
+                name="self_settings",
+                arguments={"action": "set", "request": "以后叫我阿明"},
+                call_id="p1",
+            )
+        )
+        assert mgr._turn_acted_through_tools is True
+        assert len(ws_frames) == 1
+        card_msg = ws_frames[0]
+        assert card_msg["type"] == "nekopower_question"
+        assert card_msg["task_id"].startswith("self-settings:")
+        q = card_msg["question"]
+        assert q["category"] == "self_persona"
+        assert q["options"] == ["once", "deny"]
+        assert q["choices"] == ["once", "deny"]
+        assert q["line"] and q["question"] == q["line"]
+        assert q["detail"]["setting_change"]["diffs"]
+
+        # 2. Both /api/agent/questions (local_only) and /console/questions see the card (even with agent_server off).
+        local_q = await agent_router.proxy_questions(local_only=True)
+        assert [r["task_id"] for r in local_q["questions"]] == [card_msg["task_id"]]
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=console_app, client=("127.0.0.1", 49101)),
+            base_url=page,
+        ) as console_client:
+            r_q = await console_client.get("/console/questions", headers=read_headers)
+            assert r_q.status_code == 200
+            assert [r["task_id"] for r in r_q.json()["questions"]] == [card_msg["task_id"]]
+
+            # 3. Approve through /console/commissions/{id}/answer -> main_server /api/agent/commissions/{id}/answer.
+            r_ans = await console_client.post(
+                f"/console/commissions/{card_msg['task_id']}/answer",
+                json={"question_id": q["id"], "choice": "once"},
+                headers=write_headers,
+            )
+            assert r_ans.status_code == 200
+            ans_body = r_ans.json()
+            assert ans_body["success"] is True
+            assert ans_body["outcome"] == "accepted"
+            change_id = ans_body["change"]["change_id"]
+
+            # Verify mutation applied, closed frame sent, proactive callback delivered, and ledger visible via console.
+            chars_after = await cm.aload_characters()
+            assert chars_after["主人"]["档案名"] == "阿明"
+            assert ws_frames[-1]["question"] is None
+            assert len(callbacks) == 1
+            assert callbacks[0]["channel"] == "self_settings"
+
+            r_list = await console_client.get("/console/self-settings/changes", headers=read_headers)
+            assert r_list.status_code == 200
+            assert r_list.json()["changes"][0]["change_id"] == change_id
+
+            # 4. Simulate external manual drift -> rollback returns 409 setting_drifted, then force=True succeeds.
+            chars_after["主人"]["档案名"] = "手工修改"
+            await cm.asave_characters(chars_after)
+
+            r_drift = await console_client.post(
+                f"/console/self-settings/changes/{change_id}/rollback",
+                json={"force": False},
+                headers=write_headers,
+            )
+            assert r_drift.status_code == 409
+            drift_body = r_drift.json()
+            assert drift_body["code"] == "setting_drifted"
+            assert drift_body["current_value"] == "手工修改"
+            assert drift_body["expected_value"] == "阿明"
+
+            r_force = await console_client.post(
+                f"/console/self-settings/changes/{change_id}/rollback",
+                json={"force": True},
+                headers=write_headers,
+            )
+            assert r_force.status_code == 200
+            assert r_force.json()["success"] is True
+            chars_restored = await cm.aload_characters()
+            assert chars_restored["主人"]["档案名"] == original_user_name
+
+        # 5. MEDIUM setting (autoMemoryRecallEnabled) also emits a card with options+choices and applies on answer.
+        ws_frames.clear()
+        mgr._latest_user_utterance = "关掉记忆自动召回"
+        await mgr._on_tool_call(
+            ToolCall(
+                name="self_settings",
+                arguments={"action": "set", "key": "autoMemoryRecallEnabled", "value": "false"},
+                call_id="m1",
+            )
+        )
+        assert len(ws_frames) == 1
+        med_card = ws_frames[0]
+        assert med_card["question"]["category"] == "self_setting"
+        assert med_card["question"]["options"] == ["once", "deny"]
+        assert med_card["question"]["choices"] == ["once", "deny"]
+        med_ans = await agent_router.proxy_commission_answer(
+            med_card["task_id"],
+            {"question_id": med_card["question"]["id"], "choice": "once"},
+        )
+        assert med_ans["success"] is True and med_ans["outcome"] == "accepted"
+        snap_med = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap_med.settings["autoMemoryRecallEnabled"] is False
+    finally:
+        await upstream_client.aclose()
+        nekopower_enable.reset_for_tests()
+        real_cards.reset_for_tests()
+        from main_logic.self_settings import ledger as real_ledger_mod
+
+        real_ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_e2e_cross_server_real_sidecar_prefilter_promised_and_suppression(tmp_path, monkeypatch):
+    """End-to-end cross_server -> real looks_like_self_settings_turn + check_turn_sidecar."""
+    from main_logic.self_settings import sidecar as real_sidecar
+
+    mgr = SimpleNamespace(
+        lanlan_name="Lan",
+        agent_flags={"agent_enabled": False},
+        websocket=SimpleNamespace(send_json=AsyncMock()),
+        submit_proactive_callback=lambda _payload: None,
+    )
+    sessions = {"Lan": mgr}
+    _cm, ledger, _real_service, real_cards, real_prefs, _router = _setup_real_self_settings_runtime(
+        tmp_path, monkeypatch, session_manager=sessions
+    )
+    real_prefs.save_global_conversation_settings_versioned({"subtitleEnabled": False}, audit_origin="baseline")
+
+    llm_calls: list[tuple[str, str]] = []
+    taskbrain_calls: list[str] = []
+
+    async def _fake_eval(*, user_text: str, reply_text: str, config_manager=None):
+        del config_manager
+        llm_calls.append((user_text, reply_text))
+        return {
+            "verdict": "promised",
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": True,
+            "request": "打开字幕",
+        }
+
+    async def _memory(*_args, **_kwargs):
+        return True, "", {}
+
+    async def _turn_check(lanlan_name, trigger, messages, *, conversation_id=None, language=None):
+        del lanlan_name, messages, conversation_id, language
+        taskbrain_calls.append(trigger)
+        return True
+
+    monkeypatch.setattr(real_sidecar, "_evaluate_turn_with_recognition_llm", _fake_eval)
+    monkeypatch.setattr(cross_server, "_post_memory_server", _memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", _turn_check)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            user_language_provider=lambda: "zh",
+            session_manager_provider=lambda: sessions,
+        )
+    )
+    try:
+        # 1. Ordinary chat turn: 0-token prefilter skips LLM and falls through to TaskBrain.
+        queue.put_nowait({"type": "user", "data": {"data": "今天天气真好啊", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "是呀阳光不错", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end"})
+        await _drain_queue(queue)
+
+        assert llm_calls == []
+        assert taskbrain_calls == ["turn_end"]
+
+        # 2. Promised self-settings turn (NekoPower OFF): applies subtitleEnabled=True, writes ledger, suppresses TaskBrain.
+        taskbrain_calls.clear()
+        queue.put_nowait({"type": "user", "data": {"data": "帮我把字幕打开", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的，马上打开", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end"})
+        await _drain_queue(queue)
+
+        assert len(llm_calls) == 1
+        assert taskbrain_calls == []
+        snap = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap.settings["subtitleEnabled"] is True
+        changes = await ledger.list_changes(limit=5)
+        assert len(changes) == 1
+        assert changes[0]["setting_key"] == "subtitleEnabled"
+        assert changes[0]["via"] == "sidecar"
+        assert changes[0]["new_value"] is True
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        real_cards.reset_for_tests()
+        from main_logic.self_settings import ledger as real_ledger_mod
+
+        real_ledger_mod.set_default_ledger(None)

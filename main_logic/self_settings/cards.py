@@ -23,6 +23,7 @@ Mirrors ``main_logic/nekopower_enable.py`` so cards travel through the same
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import time
 from typing import Any
@@ -352,15 +353,15 @@ def report(lanlan_name: str, text: str, *, lang: str, task_id: str = "") -> dict
     }
 
 
-def _resolve_manager(lanlan_name: str, session_manager: dict | None) -> Any:
-    if isinstance(session_manager, dict):
+def _resolve_manager(lanlan_name: str, session_manager: Mapping[str, Any] | None) -> Any:
+    if isinstance(session_manager, Mapping):
         mgr = session_manager.get(lanlan_name)
         if mgr is not None:
             return mgr
     from main_logic.self_settings import service as _service
 
     host_sm = _service.resolve_session_manager(session_manager)
-    if isinstance(host_sm, dict):
+    if isinstance(host_sm, Mapping):
         return host_sm.get(lanlan_name)
     return None
 

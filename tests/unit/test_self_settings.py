@@ -190,6 +190,7 @@ class _FakePrefsStore:
 @pytest.fixture
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Isolate ledger, preferences, config manager, screenshot store, and cards per test."""
+    saved_host_hooks = dict(service._HOST_HOOKS)
     cards.reset_for_tests()
     service.reset_host_for_tests()
 
@@ -318,6 +319,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     cards.reset_for_tests()
     service.reset_host_for_tests()
+    service._HOST_HOOKS.update(saved_host_hooks)
     set_default_ledger(None)
 
 

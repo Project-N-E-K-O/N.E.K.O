@@ -24,6 +24,7 @@ import ssl
 import uuid
 import inspect
 import functools
+from collections.abc import Mapping
 from urllib.parse import quote
 
 import asyncio
@@ -1016,7 +1017,7 @@ async def run_sync_connector(
             return None
         return selected if is_supported_language_code(selected) else None
 
-    def _current_session_manager() -> dict | None:
+    def _current_session_manager() -> Mapping | None:
         if not callable(session_manager_provider):
             return None
         try:
@@ -1024,7 +1025,7 @@ async def run_sync_connector(
         except Exception as exc:
             logger.debug("[%s] session_manager provider failed: %s", lanlan_name, exc)
             return None
-        return mapping if isinstance(mapping, dict) else None
+        return mapping if isinstance(mapping, Mapping) else None
 
     def _normalized_reply(text: str) -> str:
         tool_names = None

@@ -931,7 +931,7 @@ SELF_SETTINGS_PARSER_SYSTEM_PROMPT = (
     "widget_mode, desktop_settings, avatar_model, avatar.lighting, avatar.touch_set, "
     "memory.review_config, memory.powerful_memory_config, nekopower.role_models, "
     "permissions, api_keys, proactiveVisionEnabled, captureSelfUiMaskEnabled, "
-    "visitEnabled, visitMemoryEnabled, remote_access, storage_migration, "
+    "visitEnabled, visitMemoryEnabled, visitVoiceEnabled, remote_access, storage_migration, "
     "destructive.delete_character, destructive.clear_voices, destructive.clear_memory, "
     "destructive.uninstall_plugin, current_catgirl. "
     "If unclear, set key to null and confidence to 0.0."
