@@ -119,6 +119,34 @@ def test_get_config_manager_preserves_monkeypatched_singleton(
     assert get_plugins_directory() == fake.plugins_dir
 
 
+def test_get_plugins_directory_does_not_reuse_singleton_of_other_app(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A singleton owned by another app name must not serve the default app's plugins dir."""
+    tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
+
+    class OtherAppManager:
+        app_name = "OtherApp"
+        plugins_dir = tmp_path / "other_app_plugins"
+
+        def ensure_plugins_directory(self) -> bool:
+            self.plugins_dir.mkdir(parents=True, exist_ok=True)
+            return True
+
+    other = OtherAppManager()
+    monkeypatch.setattr(config_manager_module, "_config_manager", other)
+
+    default_dir = Path(get_plugins_directory()).resolve()
+    explicit_dir = Path(get_plugins_directory(config_manager_module.APP_NAME)).resolve()
+
+    assert default_dir != other.plugins_dir.resolve()
+    assert explicit_dir == default_dir
+    assert Path(get_plugins_directory("OtherApp")) == other.plugins_dir
+    # The externally installed singleton is left untouched.
+    assert config_manager_module._config_manager is other
+
+
 def test_direct_config_manager_instances_deduplicate_app_data_log(
     _isolated_config_manager_env,
     capsys: pytest.CaptureFixture[str],

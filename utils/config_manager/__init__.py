@@ -344,11 +344,15 @@ def get_runtime_config_path(filename):
 
 def get_plugins_directory(app_name=None):
     """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory."""
-    use_singleton = (
-        app_name is None
-        or app_name == APP_NAME
-        or (_config_manager is not None and getattr(_config_manager, "app_name", None) == app_name)
-    )
+    # Reuse the singleton only when it belongs to the requested app; get_config_manager()
+    # does not compare app_name, so a singleton created for another app must not leak here.
+    requested_app_name = app_name if app_name is not None else APP_NAME
+    with _config_manager_lock:
+        current = _config_manager
+        if current is None:
+            use_singleton = requested_app_name == APP_NAME
+        else:
+            use_singleton = getattr(current, "app_name", None) == requested_app_name
     if use_singleton:
         manager = get_config_manager(app_name, migrate=False)
     else:
