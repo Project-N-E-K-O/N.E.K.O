@@ -23,7 +23,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -1116,24 +1116,30 @@ async def test_lifecycle_start_session_aborts_when_reload_pending():
 
     mgr2._wait_session_handoff = _handoff_arms_reload
     mgr2._start_session_retire_previous = AsyncMock()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as exc_handoff:
         await mgr2.start_session(fake_ws, new=False, input_mode="text", request_id="req-handoff")
+    assert exc_handoff.value.args == ("session start operation retired",)
     assert mgr2.websocket is None
     assert mgr2._starting_session_count == 0
     mgr2._start_session_retire_previous.assert_not_awaited()
     mgr2.send_session_failed.assert_awaited_once()
 
-    # 3. _reload_pending flips True inside _start_session_prepare_runtime before self.websocket = websocket.
+    # 3. _reload_pending flips True inside _start_session_prepare_runtime before new=True card withdrawal
+    #    and before self.websocket = websocket.
     mgr3 = _new_mgr()
     mgr3._cleanup_pending_session_resources = AsyncMock()
+    withdraw_mock = MagicMock()
+    mgr3.schedule_withdraw_task_outcomes_after_reset = withdraw_mock
 
     async def _reset_prep_arms_reload(*_args, **_kwargs):
         mgr3._reload_pending = True
 
     mgr3._reset_preparation_state = _reset_prep_arms_reload
-    with pytest.raises(asyncio.CancelledError):
-        await mgr3._start_session_prepare_runtime(fake_ws, "text", False, 0.0)
+    with pytest.raises(asyncio.CancelledError) as exc_prep:
+        await mgr3._start_session_prepare_runtime(fake_ws, "text", True, 0.0)
+    assert exc_prep.value.args == ("session start operation retired",)
     assert mgr3.websocket is None
+    withdraw_mock.assert_not_called()
 
     # 4. _start_session_handle_inflight cross-mode wait refuses to restart when _reload_pending is True.
     mgr4 = _new_mgr()
@@ -1302,8 +1308,9 @@ async def test_lifecycle_start_session_aborts_after_fast_reconnect_clears_reload
     # 3. Old start_session resumes: _reload_pending is already False, but _reload_generation changed -> MUST abort
     #    without overwriting mgr.websocket (stays new_ws) and without calling request_end_session on new_ws!
     release_prep.set()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as exc_fast:
         await old_start_task
+    assert exc_fast.value.args == ("session start operation retired",)
 
     assert mgr.websocket is new_ws
     assert mgr._starting_session_count == 0
@@ -1351,5 +1358,151 @@ async def test_lifecycle_start_session_aborts_after_fast_reconnect_clears_reload
     await release_cross
     assert handled is True
     mgr_cross.start_session.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_streaming_auto_start_consumes_reload_retirement_cancellation():
+    """stream_data auto-start consumes reload retirement cancellation cleanly without killing the receive loop."""
+    from starlette.websockets import WebSocketState
+    from main_logic.core import LLMSessionManager
+
+    def _make_streaming_mgr(dying_ws):
+        mgr = LLMSessionManager.__new__(LLMSessionManager)
+        mgr._init_session_lifecycle_state()
+        mgr.lanlan_name = "LanStreamReload"
+        mgr._websocket_slot = dying_ws
+        mgr._session_start_circuit_open = False
+        mgr._starting_session_count = 0
+        mgr._user_session_abandon_epoch = 0
+        mgr._reload_pending = False
+        mgr._reload_generation = 0
+        mgr.input_mode = "text"
+        mgr.is_active = False
+        mgr.session_ready = False
+        mgr.session = None
+        mgr.input_cache_lock = asyncio.Lock()
+        mgr.pending_input_data = []
+        mgr.user_language = "zh"
+        mgr._conversation_turn_language = "zh"
+        mgr._set_conversation_turn_language = lambda lang: setattr(mgr, "_conversation_turn_language", lang)
+        mgr._maybe_handle_mini_game_magic_command = AsyncMock(return_value=False)
+        mgr._emit_cooldown_turn_end_if_needed = lambda: False
+        mgr.note_stream_input_ingress = lambda _msg: None
+        mgr._user_input_ingress_time = lambda _msg: 0.0
+        mgr._start_session_retire_previous = AsyncMock()
+        mgr._reset_proactive_gate = lambda: None
+        mgr._ensure_idle_session_reset_loop = lambda: None
+        mgr._cleanup_pending_session_resources = AsyncMock()
+        mgr.send_session_failed = AsyncMock()
+        mgr._discard_start_reservation_inputs = AsyncMock()
+        mgr.request_end_session = MagicMock()
+        mgr._process_stream_input = AsyncMock()
+        return mgr
+
+    # Case 1: reload_page triggers during _wait_session_handoff inside stream_data auto-start.
+    dying_ws_1 = SimpleNamespace(client_state=WebSocketState.CONNECTED, name="dying_1")
+    mgr1 = _make_streaming_mgr(dying_ws_1)
+
+    async def _handoff_triggers_reload(_deadline):
+        mgr1._reload_pending = True
+        mgr1._reload_generation += 1
+        mgr1._websocket_slot = None
+
+    mgr1._wait_session_handoff = _handoff_triggers_reload
+    await mgr1.stream_data({"input_type": "text", "data": "hello during reload"})
+    assert mgr1.websocket is None
+    assert mgr1._starting_session_count == 0
+    mgr1.request_end_session.assert_not_called()
+    mgr1._process_stream_input.assert_not_awaited()
+
+    # Case 2: reload_page + fast reconnect lands during _start_session_prepare_runtime inside stream_data auto-start.
+    dying_ws_2 = SimpleNamespace(client_state=WebSocketState.CONNECTED, name="dying_2")
+    new_ws_2 = SimpleNamespace(client_state=WebSocketState.CONNECTED, name="new_2")
+    mgr2 = _make_streaming_mgr(dying_ws_2)
+    mgr2._wait_session_handoff = AsyncMock()
+
+    async def _prep_triggers_reload_and_reconnect(*_args, **_kwargs):
+        mgr2._reload_pending = True
+        mgr2._reload_generation += 1
+        mgr2._reload_pending = False
+        mgr2._websocket_slot = new_ws_2
+
+    mgr2._reset_preparation_state = _prep_triggers_reload_and_reconnect
+    await mgr2.stream_data({"input_type": "text", "data": "hello during fast reconnect"})
+    assert mgr2.websocket is new_ws_2
+    assert mgr2._starting_session_count == 0
+    mgr2.request_end_session.assert_not_called()
+    mgr2._process_stream_input.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(monkeypatch):
+    """Retained active/starting managers also drop dying websocket and bump generation when reload_pending=True."""
+    from app.main_server import character_runtime as cr
+    from app.main_server import voice_identity_runtime
+
+    dying_ws = object()
+    monkeypatch.setattr(cr, "lanlan_prompt", {"LanRetain": "prompt-{LANLAN_NAME}-{MASTER_NAME}"})
+    monkeypatch.setattr(cr, "lanlan_basic_config", {"LanRetain": {"voice_id": "yui"}})
+    monkeypatch.setattr(cr, "master_name", "User")
+    monkeypatch.setattr(voice_identity_runtime, "register_voice_identity_manager", AsyncMock())
+    monkeypatch.setattr(cr, "_refresh_character_globals", AsyncMock())
+
+    # Case 1: is_starting=True with explicit reload_pending=True drops dying WS and bumps generation.
+    starting_mgr = SimpleNamespace(
+        websocket=dying_ws,
+        is_active=False,
+        is_starting=True,
+        _reload_pending=False,
+        _reload_generation=2,
+    )
+    rs = SimpleNamespace(
+        session_manager=starting_mgr,
+        websocket_lock=asyncio.Lock(),
+        sync_message_queue=asyncio.Queue(),
+        sync_task=SimpleNamespace(done=lambda: False),
+    )
+    monkeypatch.setitem(cr.role_state, "LanRetain", rs)
+    await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=True)
+    assert rs.session_manager is starting_mgr
+    assert starting_mgr._reload_pending is True
+    assert starting_mgr._reload_generation == 3
+    assert starting_mgr.websocket is None
+
+    # Case 2: is_active=True with explicit reload_pending=True updates prompt/voice and drops dying WS.
+    active_mgr = SimpleNamespace(
+        websocket=dying_ws,
+        is_active=True,
+        is_starting=False,
+        lanlan_prompt="old",
+        voice_id="old",
+        _reload_pending=False,
+        _reload_generation=3,
+    )
+    rs.session_manager = active_mgr
+    await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=True)
+    assert rs.session_manager is active_mgr
+    assert active_mgr._reload_pending is True
+    assert active_mgr._reload_generation == 4
+    assert active_mgr.websocket is None
+
+    # Case 3: Control — is_active=True with reload_pending=False preserves live websocket.
+    control_ws = object()
+    control_mgr = SimpleNamespace(
+        websocket=control_ws,
+        is_active=True,
+        is_starting=False,
+        lanlan_prompt="old",
+        voice_id="old",
+        _reload_pending=False,
+        _reload_generation=4,
+    )
+    rs.session_manager = control_mgr
+    await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=False)
+    assert control_mgr.websocket is control_ws
+    assert control_mgr._reload_pending is False
+    assert control_mgr._reload_generation == 4
 
 

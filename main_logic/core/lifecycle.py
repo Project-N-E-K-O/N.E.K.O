@@ -1046,7 +1046,12 @@ class LifecycleMixin:
         )
         diag_start = time.time()
         new_dialog_task = None
-        prepare_runtime_completed = False
+        aborted_by_reload = False
+
+        def _mark_reload_abort() -> None:
+            nonlocal aborted_by_reload
+            aborted_by_reload = True
+
         try:
             # Reserve admission before the first handoff await so ingress
             # queues behind this request instead of starting another session.
@@ -1067,7 +1072,8 @@ class LifecycleMixin:
                 or getattr(self, "_reload_generation", 0) != start_reload_generation
             ):
                 logger.info("[%s] start_session aborted after handoff: reload_page pending or superseded", self.lanlan_name)
-                raise asyncio.CancelledError("reload_page pending")
+                aborted_by_reload = True
+                raise asyncio.CancelledError("session start operation retired")
             # The reservation must not take state ownership away from the
             # preceding retirement while its memory/input cleanup is running.
             self._session_generation = operation.generation
@@ -1088,8 +1094,8 @@ class LifecycleMixin:
                     new,
                     diag_start,
                     start_reload_generation=start_reload_generation,
+                    on_reload_abort=_mark_reload_abort,
                 )
-                prepare_runtime_completed = True
                 await self._start_session_reset_stream_state(input_mode, realtime_config, core_config)
                 mem_start = time.time()
                 new_dialog_task = asyncio.create_task(self._start_session_fetch_new_dialog(
@@ -1137,14 +1143,7 @@ class LifecycleMixin:
             await self._discard_start_reservation_inputs(operation)
             if request_id is not None:
                 await self.send_session_failed(input_mode, request_id=request_id, also_notify=websocket, allow_retired_operation=True)
-            reload_superseded_before_bind = (
-                not prepare_runtime_completed
-                and (
-                    getattr(self, "_reload_pending", False)
-                    or getattr(self, "_reload_generation", 0) != start_reload_generation
-                )
-            )
-            if operation.valid and not reload_superseded_before_bind:
+            if operation.valid and not aborted_by_reload:
                 self.request_end_session(by_server=True)
             # An accepted user end revoked this operation. The manager-owned
             # retirement drains its children and releases its resources.
@@ -1417,6 +1416,7 @@ class LifecycleMixin:
         diag_start,
         *,
         start_reload_generation=None,
+        on_reload_abort=None,
     ):
         """Bind the websocket, reload config and voice routing, and notify the
         frontend that preparation started (silent window begins).
@@ -1434,6 +1434,17 @@ class LifecycleMixin:
         self._check_start_operation()
         await self._reset_preparation_state(clear_main_cache=False)
         self._check_start_operation()
+        if (
+            getattr(self, "_reload_pending", False)
+            or getattr(self, "_reload_generation", 0) != expected_reload_gen
+        ):
+            logger.info(
+                "[%s] start_session aborted before binding websocket: reload_page pending or superseded",
+                self.lanlan_name,
+            )
+            if callable(on_reload_abort):
+                on_reload_abort()
+            raise asyncio.CancelledError("session start operation retired")
 
         logger.info(f"[语音会话诊断] 开始 start_session: input_mode={input_mode}, new={new}")
         logger.info(f"启动新session: input_mode={input_mode}, new={new}")
@@ -1461,15 +1472,6 @@ class LifecycleMixin:
             )
         else:
             self._task_outcome_reset_done_for_start_op = None
-        if (
-            getattr(self, "_reload_pending", False)
-            or getattr(self, "_reload_generation", 0) != expected_reload_gen
-        ):
-            logger.info(
-                "[%s] start_session aborted before binding websocket: reload_page pending or superseded",
-                self.lanlan_name,
-            )
-            raise asyncio.CancelledError("reload_page pending")
         self.websocket = websocket
         if not new:
             schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)

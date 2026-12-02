@@ -2782,8 +2782,11 @@ async def _init_character_resources(
             logger.info(f"{k} 的角色资源已被并发删除，跳过初始化")
             return
         # When a reload_page notice was just sent, the frontend delays reloading by ~2.5s;
-        # do not copy that dying WebSocket onto the recreated manager, or proactive callbacks
-        # queued right after reload would be flushed into the page about to unload.
+        # do not copy that dying WebSocket onto the recreated (or retained) manager, or
+        # proactive callbacks queued right after reload would be flushed into the page about
+        # to unload. Callers may signal this via ``reload_pending=True`` (used by self-settings
+        # reload flows) or via ``old_mgr._reload_pending`` (set by persona-switch routes that
+        # preserve the legacy ``init_one_catgirl(name, is_new=False)`` call signature).
         effective_reload_pending = bool(
             reload_pending or getattr(rs.session_manager, "_reload_pending", False)
         )
@@ -2849,6 +2852,10 @@ async def _init_character_resources(
                 logger.error(f"更新 {k} 的活跃session配置失败: {e}", exc_info=True)
                 # Configuration update failed; keep the old configuration to protect the running session.
                 # Apply any required configuration update when the session next restarts.
+            if effective_reload_pending:
+                mgr._reload_pending = True
+                mgr._reload_generation = max(old_reload_generation, 1)
+                mgr.websocket = None
         elif has_starting_session:
             # start_session is running: keep the instance to avoid orphan leaks, but never hot-update
             # lanlan_prompt / voice_id: start_session in core.py uses
@@ -2856,6 +2863,10 @@ async def _init_character_resources(
             # to select the voice/TTS branch. Updating now would mix old and new configuration during startup,
             # leaving the session prompt / voice inconsistent with the latest settings.
             # Apply this round's new prompt / voice on the next start_session.
+            if effective_reload_pending:
+                mgr._reload_pending = True
+                mgr._reload_generation = max(old_reload_generation, 1)
+                mgr.websocket = None
             logger.info(
                 f"{k} session 正在启动中（is_starting），保留现有 session_manager，"
                 "本轮不热更新 prompt/voice_id 以免污染 in-flight 启动"
