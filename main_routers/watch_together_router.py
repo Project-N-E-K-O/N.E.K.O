@@ -231,7 +231,8 @@ async def _record_watch_experience(identifier: str, data: dict) -> None:
     The card says which video, how far it was played and whether it reached
     its end: what the local viewing history holds, nothing from inside the
     video. Opening or selecting a video without playing it writes nothing.
-    Never raises: the viewing record itself is already saved.
+    The viewing history has no delete, and neither has this card. Never
+    raises: the viewing record itself is already saved.
     """
     try:
         from config.prompts.prompts_memory import (
@@ -283,26 +284,6 @@ async def _record_watch_experience(identifier: str, data: dict) -> None:
         )
     except Exception as exc:  # noqa: BLE001
         print(f"Watch shared experience failed: {type(exc).__name__}")
-
-
-@router.post("/watches/delete")
-async def delete_watches(request: Request):
-    """Delete a character's viewing records of one video, and the shared experience made from them.
-
-    The card goes first: when memory cannot confirm it is gone, the records
-    stay too and the caller retries, so the two never disagree about whether
-    the video is remembered.
-    """
-    data = await _same_origin_object(request)
-    job, name = data.get("job"), data.get("lanlan_name")
-    if not all(isinstance(value, str) and 0 < len(value) <= 128 for value in (job, name)):
-        raise HTTPException(400, "Invalid viewing record")
-    from utils.shared_experience_client import remove_shared_experiences
-    removed_cards = await remove_shared_experiences(name, [f"watch:{job}"])
-    if removed_cards is None:
-        raise HTTPException(503, "Shared experience not removed; retry later")
-    removed = await asyncio.to_thread(_library_call, "delete_watches", job, name)
-    return {"ok": True, "removed": removed, "experience_removed": bool(removed_cards)}
 
 
 def _count_watch_event(state: dict, identifier: str, kind: str) -> None:

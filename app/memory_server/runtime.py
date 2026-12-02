@@ -117,10 +117,9 @@ _CHARACTER_SCOPED_WRITE_OPS = frozenset({
     "habitual_phrases/recompute",
     # Restoring what the one-time duplicate cleanup folded away rewrites facts.json.
     "legacy_dedup/restore",
-    # Shared-experience cards written or erased by Main (a finished mini game,
-    # a watch-together video) rewrite shared_experiences.json.
+    # Shared-experience cards written by Main (a finished mini game, a
+    # watch-together video) rewrite shared_experiences.json.
     "experiences/upsert",
-    "experiences/remove",
 })
 _admitted_character_context: ContextVar[frozenset[str]] = ContextVar(
     "admitted_character_context",

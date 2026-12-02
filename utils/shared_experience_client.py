@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Main-side calls for the shared-experience cards memory_server keeps.
+"""Main-side call for the shared-experience cards memory_server keeps.
 
 Two features on the Main server know that something was done together and
 say so here: a finished mini game and a video played in watch-together.
 memory_server owns the cards (``app/memory_server/experience_routes.py``);
-Main only posts what happened under the event's key. Neither call raises:
-the game archive and the viewing record are already saved when they run,
+Main only posts what happened under the event's key. The call never raises:
+the game archive and the viewing record are already saved when it runs,
 and a card that could not be written is reported, not retried here.
 """
 
@@ -69,13 +69,3 @@ async def upsert_shared_experience(lanlan_name: str, **card: Any) -> dict | None
         return None
     return await _post(lanlan_name, "upsert", {key: value for key, value in card.items() if value is not None})
 
-
-async def remove_shared_experiences(lanlan_name: str, keys: list[str]) -> int | None:
-    """Erase the cards of ``keys``; how many went, or None when the erase was not confirmed."""
-    if not str(lanlan_name or "").strip() or not keys:
-        return 0
-    data = await _post(lanlan_name, "remove", {"keys": list(keys)})
-    if data is None:
-        return None
-    removed = data.get("removed")
-    return int(removed) if isinstance(removed, int) and not isinstance(removed, bool) else 0

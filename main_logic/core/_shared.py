@@ -53,6 +53,11 @@ _MEMORY_FLUSH_WAIT_S = 1.5
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
+# How long after the last accepted live frame a user line still counts as said
+# while sharing (memory marks such a line; see StreamingMixin._live_vision_recent).
+# Frames arrive every second or two during a share, so this only bridges a
+# pause in the stream.
+_LIVE_VISION_RECENT_SECONDS = 30.0
 # Field the frontend sets on continuous screen/camera frames (manual screen
 # share and the voice-time vision heartbeat). Frames without it are one-shot
 # attachments the user chose to send (screenshot button, pasted image).

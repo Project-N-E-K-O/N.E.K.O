@@ -37,6 +37,7 @@ from ._shared import (
     _TEXT_SESSION_INPUT_TYPES,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
+    _LIVE_VISION_RECENT_SECONDS,
     _is_live_share_frame,
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     logger,
@@ -47,11 +48,6 @@ from ._shared import (
 # those names here: a from-import snapshots the value at import time and the
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
-
-# How long after the last accepted live frame a user line still counts as said
-# while sharing. Frames arrive every second or two during a share, so this only
-# bridges a pause in the stream.
-_LIVE_VISION_RECENT_SECONDS = 30.0
 
 
 class StreamingMixin:

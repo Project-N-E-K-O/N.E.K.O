@@ -555,11 +555,6 @@ class Library:
             return None
         return float(value)
 
-    def delete_watches(self, job: str, character: str) -> int:
-        """Delete every viewing record of one video for one character; returns how many went."""
-        with self.connect() as db:
-            return db.execute("DELETE FROM watches WHERE job=? AND character=?", (job, character)).rowcount
-
     def watches(self, limit=50, offset=0) -> list[dict]:
         return self.watch_page(limit, offset)['watches']
 

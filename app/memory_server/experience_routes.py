@@ -24,9 +24,11 @@ call, each under its own key so that writing again updates the same card:
 * ``watch:<job>`` -- a video played in watch-together (Main posts here).
 
 Taking something back takes its card along: a declined theater archive, a
-forgotten story, a forgotten visit partner, a deleted viewing record.
+forgotten story, a forgotten visit partner. A game round and a watched video
+have no way of being taken back, in the app or here: Main can write their
+cards and nothing more.
 
-The two HTTP routes are for the app's own services only (loopback skips
+The HTTP route is for the app's own services only (loopback skips
 credentials, so a page in a browser is refused by its headers).
 """
 
@@ -69,10 +71,6 @@ class ExperienceUpsertRequest(BaseModel):
     outcome: str = Field(default="", max_length=EXPERIENCE_CHANNEL_TEXT_MAX_CHARS)
     event_start_at: str | None = Field(default=None, max_length=64)
     event_end_at: str | None = Field(default=None, max_length=64)
-
-
-class ExperienceRemoveRequest(BaseModel):
-    keys: list[str] = Field(default_factory=list, max_length=64)
 
 
 def _store():
@@ -120,27 +118,6 @@ async def upsert_experience(request: Request, lanlan_name: str, req: ExperienceU
         logger.warning(f"[Experiences] {lanlan_name}: upsert not written: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail="experience not written; retry later") from exc
     return {"ok": True, "result": outcome, "id": card_id}
-
-
-@app.post("/internal/memory/{lanlan_name}/experiences/remove")
-async def remove_experiences(request: Request, lanlan_name: str, req: ExperienceRemoveRequest):
-    """Erase the cards of the given game / watch keys, cold copies included."""
-    _refuse_browsers(request)
-    lanlan_name = validate_lanlan_name(lanlan_name)
-    store = _store()
-    if store is None:
-        raise HTTPException(status_code=503, detail="memory_server not fully initialized")
-    import re
-
-    keys = [key for key in req.keys if isinstance(key, str) and re.fullmatch(_KEY_PATTERN, key)]
-    if len(keys) != len(req.keys):
-        raise HTTPException(status_code=422, detail="experience_key_invalid")
-    try:
-        removed = await store.aremove(lanlan_name, keys=keys)
-    except (ExperienceStoreUnreadable, MaintenanceModeError, OSError) as exc:
-        logger.warning(f"[Experiences] {lanlan_name}: remove failed: {type(exc).__name__}")
-        raise HTTPException(status_code=503, detail="experiences not removed; retry later") from exc
-    return {"ok": True, "removed": removed}
 
 
 # ── theater ────────────────────────────────────────────────────────────

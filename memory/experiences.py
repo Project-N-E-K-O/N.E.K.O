@@ -260,6 +260,11 @@ def span_event_window(messages: Iterable[Any], *, now: datetime | None = None) -
 # ── fields and text ────────────────────────────────────────────────────
 
 
+def _whole_characters(text: str) -> str:
+    """``text`` without the replacement characters a token-level cut leaves at its edge."""
+    return text.replace("\ufffd", "")
+
+
 def _clean_field(value: Any, name: str) -> str:
     """One line of text within the field's token cap; anything else is empty."""
     from utils.tokenize import truncate_to_tokens
@@ -275,7 +280,31 @@ def _clean_field(value: Any, name: str) -> str:
     text = re.sub(r"={3,}", "=", text)
     if not text:
         return ""
-    return truncate_to_tokens(text, _FIELD_CAPS[name]).strip()
+    return _whole_characters(truncate_to_tokens(text, _FIELD_CAPS[name])).strip()
+
+
+def _bigrams(text: str) -> set[str]:
+    folded = normalize_title(text)
+    return {folded[index:index + 2] for index in range(len(folded) - 1)}
+
+
+def _already_said(base: str, addition: str) -> bool:
+    """Whether ``addition`` repeats a sentence ``base`` already holds, in the same or nearly the same words.
+
+    A later summary often restates the same reaction ("their wrist gets
+    sore"); appending every restatement would fill the field with one
+    sentence said several ways.
+    """
+    if addition in base:
+        return True
+    wanted = _bigrams(addition)
+    if len(wanted) < 4:
+        return False
+    for sentence in re.split(r"[。！？!?.\n]+", base):
+        have = _bigrams(sentence)
+        if have and len(wanted & have) / len(wanted | have) >= 0.6:
+            return True
+    return False
 
 
 def _append_field(existing: Any, addition: str, name: str) -> str:
@@ -283,7 +312,7 @@ def _append_field(existing: Any, addition: str, name: str) -> str:
     from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
     base = existing.strip() if isinstance(existing, str) else ""
-    if not addition or addition in base:
+    if not addition or _already_said(base, addition):
         return base
     if not base:
         return addition
@@ -292,7 +321,7 @@ def _append_field(existing: Any, addition: str, name: str) -> str:
     cap = _FIELD_CAPS[name]
     if count_tokens(joined) <= cap:
         return joined
-    return truncate_head_tail_tokens(joined, cap // 3, cap - cap // 3, separator="…")
+    return _whole_characters(truncate_head_tail_tokens(joined, cap // 3, cap - cap // 3, separator="…"))
 
 
 def _is_wide(text: str) -> bool:
@@ -329,7 +358,7 @@ def build_card_text(card: dict) -> str:
         text = f"{head}{'：' if wide else ': '}{body}"
     else:
         text = head or body
-    return truncate_to_tokens(text.strip(), EXPERIENCE_ENTRY_MAX_TOKENS).strip()
+    return _whole_characters(truncate_to_tokens(text.strip(), EXPERIENCE_ENTRY_MAX_TOKENS)).strip()
 
 
 def normalize_title(title: Any) -> str:
@@ -408,7 +437,7 @@ def render_catalog_line(card: dict) -> str:
         pieces.append(progress)
     body = fence_safe(" | ".join(piece for piece in pieces if piece))
     line = f"[{card.get('id')}] {card.get('kind')}/{card.get('status')} | {body}"
-    return truncate_to_tokens(" ".join(line.split()), EXPERIENCE_CATALOG_LINE_MAX_TOKENS)
+    return _whole_characters(truncate_to_tokens(" ".join(line.split()), EXPERIENCE_CATALOG_LINE_MAX_TOKENS))
 
 
 def recall_view(card: dict) -> dict:
