@@ -793,14 +793,14 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
     # cache_control: {"type": "ephemeral"} breakpoints, further gated by
     # body_flag_model_prefixes/excludes. create_chat_llm activates
     # enable_cache_control only for multi-turn opt-in callers (explicit_cache=True)
-    # so one-shot calls do not pay DashScope's 125% cache-creation surcharge.
+    # so one-shot calls do not pay explicit cache-write charges.
     #
     # Live China Mainland verification (2026-11-28 & 2026-11-30, dashscope.aliyuncs.com):
     #   - qwen3.8-flash: explicit cache_control hits ~100% of marked prefix (vs
     #     ~67% implicit); DashScope applies breakpoints at message boundaries, so
     #     static and dynamic system text must split into separate system messages.
     #   - qwen3.8-omni-flash: accepts cache_control (HTTP 200) and falls back to
-    #     implicit caching with no creation surcharge.
+    #     implicit caching with no explicit cache-write charge.
     #   - qwen3-vl-plus, kimi-k3.1-pro, deepseek-v4.1-flash, glm-5.3, MiniMax-M2.5:
     #     dual system + array content + cache_control return HTTP 200 (2026-11-30);
     #     third-party SKUs stay off the qwen allowlist until multi-turn billing/hit
@@ -1156,7 +1156,7 @@ def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str
         ``create_chat_llm`` activates this capability on ``ChatOpenAI`` only
         when a caller opts in via ``explicit_cache=True`` /
         ``cache_conversation=True`` so one-shot calls keep platform implicit
-        caching without paying explicit write surcharges.
+        caching without paying explicit cache-write charges.
 
     Returns:
         {"default_headers": dict, "enable_cache_control": bool}

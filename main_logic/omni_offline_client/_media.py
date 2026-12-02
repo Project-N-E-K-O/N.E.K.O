@@ -78,6 +78,20 @@ _IMAGE_KIND_UNKNOWN = "unknown"
 # Captured automatically from the screen or camera rather than chosen by the user.
 _AUTO_CAPTURED_IMAGE_KINDS = frozenset({_IMAGE_KIND_LIVE, _IMAGE_KIND_AUTO_SCREENSHOT})
 
+# Track why a user message was marked cache_ephemeral in-flight so restoring
+# durability after rewriting (history_replacement_text or stripped live frames)
+# never clears an explicit caller opt-in or another still-active transient reason.
+_CACHE_EPHEMERAL_CALLER_KEY = "_cache_ephemeral_caller"
+_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY = "_cache_ephemeral_history_replace"
+_CACHE_EPHEMERAL_LIVE_FRAMES_KEY = "_cache_ephemeral_live_frames"
+
+
+def _is_live_history_image(kind: str, prefit_kinds) -> bool:
+    """Live screen/camera frame, or unknown in a turn that held a live frame."""
+    return kind == _IMAGE_KIND_LIVE or (
+        kind == _IMAGE_KIND_UNKNOWN and _IMAGE_KIND_LIVE in prefit_kinds
+    )
+
 
 def _is_auto_captured_history_image(kind: str, prefit_kinds) -> bool:
     """Captured automatically, or unknown in a turn that held an automatic capture (fail closed)."""
@@ -663,11 +677,22 @@ class _MediaMixin:
             keep = [i for i, kind in enumerate(kinds) if not should_strip(kind, prefit)]
             if len(keep) == count:
                 continue
+            new_kinds = [kinds[i] for i in keep]
             msg.content = without_image_pixels(msg.content, keep=keep)
-            msg.metadata = {
-                **metadata,
-                _HISTORY_IMAGE_KINDS_KEY: [kinds[i] for i in keep],
-            }
+            new_meta = dict(metadata)
+            new_meta[_HISTORY_IMAGE_KINDS_KEY] = new_kinds
+            if new_meta.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY) and not any(
+                _is_live_history_image(kind, prefit) for kind in new_kinds
+            ):
+                new_meta.pop(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY, None)
+                if (
+                    not new_meta.get(_CACHE_EPHEMERAL_CALLER_KEY)
+                    and not new_meta.get(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY)
+                ):
+                    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+                    new_meta.pop(CACHE_EPHEMERAL_KEY, None)
+            msg.metadata = new_meta
             stripped += count - len(keep)
         return stripped
 
@@ -679,8 +704,7 @@ class _MediaMixin:
         of pixels rather than a stale screen riding on.
         """
         stripped = self._strip_history_images(
-            lambda kind, prefit: kind == _IMAGE_KIND_LIVE
-            or (kind == _IMAGE_KIND_UNKNOWN and _IMAGE_KIND_LIVE in prefit),
+            _is_live_history_image,
             skip_in_flight=skip_in_flight,
         )
         if stripped:
@@ -751,7 +775,19 @@ class _MediaMixin:
         for idx in image_turn_indices[:len(image_turn_indices) - keep_turns]:
             old = self._conversation_history[idx]
             evicted_imgs += image_count(old.content)
-            replacement = replace(old, content=without_image_pixels(old.content))
+            replace_kwargs: dict = {"content": without_image_pixels(old.content)}
+            if isinstance(old.metadata, dict) and old.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY):
+                evicted_meta = dict(old.metadata)
+                evicted_meta.pop(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY, None)
+                if (
+                    not evicted_meta.get(_CACHE_EPHEMERAL_CALLER_KEY)
+                    and not evicted_meta.get(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY)
+                ):
+                    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+                    evicted_meta.pop(CACHE_EPHEMERAL_KEY, None)
+                replace_kwargs["metadata"] = evicted_meta
+            replacement = replace(old, **replace_kwargs)
             self._conversation_history[idx] = replacement
             # This turn's resident knowledge block follows the replaced message.
             self._rebind_resident_anchor(old, replacement)

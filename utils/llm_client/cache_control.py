@@ -247,7 +247,7 @@ def _inject_cache_control(
 
     if system_end is not None:
         split_in_run = [i for i in split_sys if 0 <= i <= system_end]
-        bp1_idx = max(split_in_run) if split_in_run else system_end
+        bp1_idx = min(split_in_run) if split_in_run else system_end
         if bp1_idx not in ephemeral:
             chosen = messages[bp1_idx]
             if isinstance(chosen, dict):
@@ -255,10 +255,12 @@ def _inject_cache_control(
                 if marked is not None:
                     out = list(messages)
                     out[bp1_idx] = marked
+        conv_ephemeral = [i for i in ephemeral if system_end < i < conv_end]
+        bp2_end = min(conv_ephemeral) if conv_ephemeral else conv_end
         if cache_conversation:
             user_indices = [
                 i
-                for i in range(system_end + 1, conv_end)
+                for i in range(system_end + 1, bp2_end)
                 if i not in ephemeral
                 and isinstance(messages[i], dict)
                 and messages[i].get("role") == "user"
@@ -276,7 +278,7 @@ def _inject_cache_control(
         elif rolling_tail:
             non_system = [
                 i
-                for i in range(system_end + 1, conv_end)
+                for i in range(system_end + 1, bp2_end)
                 if i not in ephemeral
                 and isinstance(messages[i], dict)
                 and messages[i].get("role") != "system"
@@ -296,7 +298,9 @@ def _inject_cache_control(
                     break
         return messages if out is None else out
 
-    eligible = [i for i in range(conv_end) if i not in ephemeral]
+    leading_ephemeral = [i for i in ephemeral if 0 <= i < conv_end]
+    bp2_end = min(leading_ephemeral) if leading_ephemeral else conv_end
+    eligible = [i for i in range(bp2_end) if i not in ephemeral]
     if not eligible:
         return messages
 

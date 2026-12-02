@@ -933,7 +933,7 @@ async def test_omni_offline_history_replacement_skips_bp2_during_turn_and_restor
 
         # 2) Follow-up ephemeral turn places BP2 onto that now-durable replacement message.
         _next_reply()
-        await client.stream_text("ephemeral follow-up", cache_ephemeral=True)
+        assert await client.prompt_ephemeral("ephemeral follow-up") is True
         wire_follow = recorded_requests[1]
         assert _bp2_contents(wire_follow) == [
             [{"type": "text", "text": "short summary", "cache_control": {"type": "ephemeral"}}]
@@ -1079,6 +1079,308 @@ async def test_tool_result_images_marked_ephemeral_so_bp2_stays_on_durable_user(
             {"type": "text", "text": placeholder_msg["content"], "cache_control": {"type": "ephemeral"}}
         ]
         assert wire_followup[-1] == {"role": "user", "content": "ephemeral follow-up"}
+    finally:
+        real_llm.close()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_bp2_stops_before_first_ephemeral_and_bp1_uses_first_split_system() -> None:
+    """BP2 never crosses an earlier ephemeral turn onto following resident/durable blocks; BP1 uses min split."""
+    from main_logic.omni_offline_client._turn_context import TurnContext
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.llm_client import (
+        AIMessage,
+        CACHE_EPHEMERAL_KEY,
+        ChatOpenAI,
+        HumanMessage,
+        _inject_cache_control,
+        _split_system_prefix_blocks,
+    )
+
+    # 1) Two split leading system messages: BP1 marks static0 before dynamic0 so dynamic0 never enters cached prefix.
+    multi_sys_raw = [
+        {"role": "system", "content": "static0||dynamic0"},
+        {"role": "system", "content": "static1||dynamic1"},
+        {"role": "user", "content": "u1"},
+    ]
+    multi_msgs, multi_splits, _ = _split_system_prefix_blocks(
+        multi_sys_raw,
+        {0: len("static0"), 1: len("static1")},
+    )
+    assert multi_splits == {0, 2}
+    multi_out = _inject_cache_control(
+        multi_msgs,
+        cache_conversation=True,
+        split_system_indices=multi_splits,
+    )
+    assert multi_out[0]["content"] == [{"type": "text", "text": "static0", "cache_control": {"type": "ephemeral"}}]
+    assert multi_out[1]["content"] == "||dynamic0"
+    assert multi_out[2]["content"] == "static1"
+    assert multi_out[3]["content"] == "||dynamic1"
+    assert multi_out[4]["content"] == [{"type": "text", "text": "u1", "cache_control": {"type": "ephemeral"}}]
+
+    # 2) Unit check: with and without leading system (and rolling_tail), BP2 stops strictly before first ephemeral.
+    sys_ephem_res = _inject_cache_control(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2_ephemeral"},
+            {"role": "user", "content": "resident_after"},
+        ],
+        cache_conversation=True,
+        ephemeral_indices={3},
+    )
+    assert sys_ephem_res[1]["content"] == [{"type": "text", "text": "u1", "cache_control": {"type": "ephemeral"}}]
+    assert sys_ephem_res[3]["content"] == "u2_ephemeral"
+    assert sys_ephem_res[4]["content"] == "resident_after"
+
+    sys_rolling_res = _inject_cache_control(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "u1"},
+            {"role": "user", "content": "u2_ephemeral"},
+            {"role": "user", "content": "resident_after"},
+        ],
+        cache_conversation=False,
+        rolling_tail=True,
+        ephemeral_indices={2},
+    )
+    assert sys_rolling_res[1]["content"] == [{"type": "text", "text": "u1", "cache_control": {"type": "ephemeral"}}]
+    assert sys_rolling_res[3]["content"] == "resident_after"
+
+    sys_res_before_ephem = _inject_cache_control(
+        [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "u1"},
+            {"role": "user", "content": "resident_before"},
+            {"role": "user", "content": "u3_ephemeral"},
+        ],
+        cache_conversation=True,
+        ephemeral_indices={3},
+    )
+    assert sys_res_before_ephem[2]["content"] == [
+        {"type": "text", "text": "resident_before", "cache_control": {"type": "ephemeral"}}
+    ]
+
+    no_sys_mid = _inject_cache_control(
+        [
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2_ephemeral"},
+            {"role": "user", "content": "resident_after"},
+        ],
+        cache_conversation=True,
+        ephemeral_indices={2},
+    )
+    assert no_sys_mid[0]["content"] == [{"type": "text", "text": "u1", "cache_control": {"type": "ephemeral"}}]
+    assert no_sys_mid[3]["content"] == "resident_after"
+
+    no_sys_first = _inject_cache_control(
+        [
+            {"role": "user", "content": "u1_ephemeral"},
+            {"role": "user", "content": "resident_after"},
+        ],
+        cache_conversation=True,
+        ephemeral_indices={0},
+    )
+    assert no_sys_first == [
+        {"role": "user", "content": "u1_ephemeral"},
+        {"role": "user", "content": "resident_after"},
+    ]
+
+    # 3) End-to-end: history_replacement_text + TurnContext.resident keeps BP2 before document and resident block,
+    #    then promotes resident block once document is replaced with short durable summary.
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    recorded_requests: list[list[dict]] = []
+    client = _client("openai")
+    real_llm = ChatOpenAI(
+        model="qwen3.8-flash",
+        base_url=dashscope_url,
+        api_key="k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    try:
+        client._conversation_history.extend(
+            [
+                HumanMessage(content="earlier durable turn"),
+                AIMessage(content="earlier answer"),
+            ]
+        )
+        orig_astream = client.llm.astream
+
+        async def _inspect_astream(messages, **overrides):
+            recorded_requests.append(real_llm._params(messages)["messages"])
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _inspect_astream
+        resident_msg = HumanMessage(content="resident knowledge block", metadata={"turn_context": "resident"})
+        turn_ctx = TurnContext(
+            resident=resident_msg,
+            resident_ids=("card_1",),
+            resident_tokens=10,
+        )
+
+        client.script = [[_text("doc reply"), _text("", "stop")]]
+        await client.stream_text(
+            "Huge dropped document body",
+            history_replacement_text="short summary",
+            turn_context=turn_ctx,
+        )
+        wire_turn = recorded_requests[0]
+        bp2_turn = [m["content"] for m in wire_turn[1:] if isinstance(m.get("content"), list)]
+        assert bp2_turn == [
+            [{"type": "text", "text": "earlier durable turn", "cache_control": {"type": "ephemeral"}}]
+        ]
+        assert any(m.get("content") == "resident knowledge block" for m in wire_turn)
+        assert CACHE_EPHEMERAL_KEY not in client._conversation_history[-2].metadata
+
+        client.script = [[_text("ephemeral ok"), _text("", "stop")]]
+        assert await client.prompt_ephemeral("ephemeral check") is True
+        wire_next = recorded_requests[1]
+        bp2_next = [m["content"] for m in wire_next[1:] if isinstance(m.get("content"), list)]
+        assert bp2_next == [
+            [{"type": "text", "text": "resident knowledge block", "cache_control": {"type": "ephemeral"}}]
+        ]
+    finally:
+        real_llm.close()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_live_frames_marked_ephemeral_until_stripped_and_preserves_other_ephemeral_reasons(monkeypatch) -> None:
+    """Live frames mark the turn ephemeral until _strip_answered_live_frames strips pixels back to receipts."""
+    from main_logic.omni_offline_client._media import (
+        _CACHE_EPHEMERAL_CALLER_KEY,
+        _CACHE_EPHEMERAL_LIVE_FRAMES_KEY,
+    )
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.llm_client import AIMessage, CACHE_EPHEMERAL_KEY, ChatOpenAI, HumanMessage
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    recorded_requests: list[list[dict]] = []
+    monkeypatch.setattr(
+        "main_logic.omni_offline_client._streaming.fit_images_to_turn_budget",
+        AsyncMock(side_effect=lambda imgs, _limit: (list(imgs), {})),
+    )
+
+    def _bp2_contents(wire: list[dict]) -> list:
+        return [
+            m["content"]
+            for m in wire[1:]
+            if isinstance(m.get("content"), list)
+            and any(isinstance(part, dict) and "cache_control" in part for part in m["content"])
+        ]
+
+    def _make_inspected_client():
+        client = _client("openai")
+        real_llm = ChatOpenAI(
+            model="qwen3.8-flash",
+            base_url=dashscope_url,
+            api_key="k",
+            enable_cache_control=True,
+            cache_conversation=True,
+        )
+        orig_astream = client.llm.astream
+
+        async def _inspect_astream(messages, **overrides):
+            recorded_requests.append(real_llm._params(messages)["messages"])
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _inspect_astream
+        return client, real_llm
+
+    client, real_llm = _make_inspected_client()
+    try:
+        client._conversation_history.extend(
+            [
+                HumanMessage(content="earlier durable turn"),
+                AIMessage(content="earlier answer"),
+            ]
+        )
+
+        # 1) Live frame turn: BP2 skips live-frame user message and stays on earlier durable turn.
+        client.script = [[_text("saw screen"), _text("", "stop")]]
+        await client.stream_text(
+            "what is on screen?",
+            turn_images=[_png_b64(4, 4)],
+            turn_source="screen",
+            turn_source_count=1,
+            turn_image_user_flags=(False,),
+        )
+        wire_live = recorded_requests[0]
+        assert _bp2_contents(wire_live) == [
+            [{"type": "text", "text": "earlier durable turn", "cache_control": {"type": "ephemeral"}}]
+        ]
+        live_msg = client._conversation_history[-2]
+        assert live_msg.metadata.get(CACHE_EPHEMERAL_KEY) is True
+        assert live_msg.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY) is True
+
+        # 2) Next turn strips live frames back to receipts and restores Turn 1's durability.
+        client.script = [[_text("next reply"), _text("", "stop")]]
+        await client.stream_text("plain follow-up")
+        assert CACHE_EPHEMERAL_KEY not in live_msg.metadata
+        assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in live_msg.metadata
+        wire_plain = recorded_requests[1]
+        assert _bp2_contents(wire_plain) == [
+            [{"type": "text", "text": "plain follow-up", "cache_control": {"type": "ephemeral"}}]
+        ]
+
+        # 3) Explicit user photo (not live) stays durable and receives BP2 immediately.
+        client.script = [[_text("nice photo"), _text("", "stop")]]
+        await client.stream_text(
+            "check my photo",
+            turn_images=[_png_b64(4, 4)],
+            turn_image_user_flags=(True,),
+        )
+        photo_msg = client._conversation_history[-2]
+        assert CACHE_EPHEMERAL_KEY not in photo_msg.metadata
+        wire_photo = recorded_requests[2]
+        assert _bp2_contents(wire_photo) == [wire_photo[-1]["content"]]
+        assert wire_photo[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+
+        # 4) Live frame + history_replacement_text: stays ephemeral after text replacement until next turn strips live pixels.
+        client.script = [[_text("doc+screen reply"), _text("", "stop")]]
+        await client.stream_text(
+            "Long doc prompt",
+            history_replacement_text="short summary",
+            turn_images=[_png_b64(4, 4)],
+            turn_source="screen",
+            turn_source_count=1,
+            turn_image_user_flags=(False,),
+        )
+        combo_msg = client._conversation_history[-2]
+        assert combo_msg.metadata.get(CACHE_EPHEMERAL_KEY) is True
+        assert combo_msg.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY) is True
+
+        # Follow-up strips live frames from combo_msg and restores its durability for prompt_ephemeral.
+        client.script = [[_text("after strip"), _text("", "stop")]]
+        assert await client.prompt_ephemeral("ephemeral probe") is True
+        assert CACHE_EPHEMERAL_KEY not in combo_msg.metadata
+        assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in combo_msg.metadata
+        wire_after_combo_strip = recorded_requests[4]
+        assert _bp2_contents(wire_after_combo_strip) == [wire_after_combo_strip[-3]["content"]]
+
+        # 5) Explicit cache_ephemeral=True + live frame preserves CACHE_EPHEMERAL_KEY even after live pixels are stripped.
+        client.script = [[_text("visit live"), _text("", "stop")]]
+        await client.stream_text(
+            "disposable screen prompt",
+            turn_images=[_png_b64(4, 4)],
+            turn_source="screen",
+            turn_source_count=1,
+            turn_image_user_flags=(False,),
+            cache_ephemeral=True,
+        )
+        explicit_live_msg = client._conversation_history[-2]
+        assert explicit_live_msg.metadata.get(_CACHE_EPHEMERAL_CALLER_KEY) is True
+        client._strip_answered_live_frames()
+        assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in explicit_live_msg.metadata
+        assert explicit_live_msg.metadata.get(CACHE_EPHEMERAL_KEY) is True
     finally:
         real_llm.close()
         await client.close()
@@ -1379,6 +1681,15 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
     assert all_stats["daily_stats"][today_key]["cache_creation_tokens"] == 500
     assert [r["ccr"] for r in all_stats["recent_records"]] == [400, 100]
     assert _is_valid_day_stats(today_stats) is True
+
+    # Reload from disk into a fresh TokenTracker instance to verify persistence of ccr and daily sum.
+    monkeypatch.setattr(tracker, "_report_to_server", lambda *_a, **_kw: None)
+    tracker.save()
+    reloaded = tt.TokenTracker()
+    atexit.unregister(reloaded._atexit_save)
+    reloaded_stats = reloaded.get_stats(days=1)
+    assert reloaded_stats["daily_stats"][today_key]["cache_creation_tokens"] == 500
+    assert [r["ccr"] for r in reloaded_stats["recent_records"]] == [400, 100]
 
     # Backward compatibility with legacy on-disk day/bucket dicts lacking cache_creation_tokens.
     legacy_day = {

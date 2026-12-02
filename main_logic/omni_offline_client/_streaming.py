@@ -68,6 +68,9 @@ from ._shared import (
 )
 
 from ._media import (
+    _CACHE_EPHEMERAL_CALLER_KEY,
+    _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY,
+    _CACHE_EPHEMERAL_LIVE_FRAMES_KEY,
     _FRAME_SOURCE_PLUGIN,
     _FRAME_SOURCE_SCREEN,
     _FRAME_SOURCE_UNKNOWN,
@@ -80,6 +83,7 @@ from ._media import (
     _IMAGE_KIND_USER,
     _IMAGE_KIND_UNKNOWN,
     _history_image_kinds,
+    _is_live_history_image,
 )
 
 from ._genai_support import (
@@ -837,7 +841,10 @@ class _StreamingMixin:
         ``cache_ephemeral`` marks the constructed ``HumanMessage`` with
         ``CACHE_EPHEMERAL_KEY`` so rolling explicit-cache breakpoints skip it
         while keeping the static system prefix cached (used for disposable
-        visit prompts).
+        visit prompts). Turns with a differing ``history_replacement_text`` or
+        transient live screen/camera frames are automatically marked
+        ``CACHE_EPHEMERAL_KEY`` in-flight as well and restored to durable once
+        their temporary content is replaced or stripped.
         """  # noqa: DOCSTRING_CJK
         prefix_images = list(system_prefix_images or [])
         # User frames supplied by this turn (independent ASR start/middle/end samples). Deliberately bypass
@@ -957,6 +964,7 @@ class _StreamingMixin:
         )
 
         # Prepare user message content
+        _has_live_frames = False
         if has_images:
             # Switch to vision model permanently for this session
             # (cannot switch back because image data remains in conversation history).
@@ -1164,6 +1172,10 @@ class _StreamingMixin:
             _attached_kinds, _prefit_kinds = _history_image_kinds(
                 _ordered_kinds, len(_attached_images)
             )
+            _has_live_frames = any(
+                _is_live_history_image(kind, _prefit_kinds)
+                for kind in _attached_kinds
+            )
             user_message = HumanMessage(content=content)
             user_message.metadata[_HISTORY_IMAGE_KINDS_KEY] = _attached_kinds
             if _prefit_kinds:
@@ -1194,10 +1206,10 @@ class _StreamingMixin:
         else:
             # Text-only message (already includes system_prefix watermark when present).
             user_message = HumanMessage(content=_user_text_with_prefix)
-        # Normalize history_replacement_text upfront: turns whose sent prompt will be swapped
-        # for a shorter display summary in finally must be marked cache-ephemeral during the
-        # turn so BP2 stays on durable history instead of paying 125% cache creation for a
-        # prefix invalidated on the next turn.
+        # Normalize history_replacement_text upfront: turns whose sent prompt or live
+        # share frames will be replaced before the next request must be marked
+        # cache-ephemeral in-flight so BP2 stays on durable history instead of
+        # paying explicit cache-write charges for a prefix invalidated next turn.
         history_replacement_text = (
             str(history_replacement_text).strip()
             if history_replacement_text is not None
@@ -1208,10 +1220,16 @@ class _StreamingMixin:
         _history_replaced_ephemeral = bool(
             history_replacement_text and history_replacement_text != _user_text_with_prefix
         )
-        if cache_ephemeral or _history_replaced_ephemeral:
+        if cache_ephemeral or _history_replaced_ephemeral or _has_live_frames:
             from utils.llm_client import CACHE_EPHEMERAL_KEY
 
             user_message.metadata[CACHE_EPHEMERAL_KEY] = True
+            if cache_ephemeral:
+                user_message.metadata[_CACHE_EPHEMERAL_CALLER_KEY] = True
+            if _history_replaced_ephemeral:
+                user_message.metadata[_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY] = True
+            if _has_live_frames:
+                user_message.metadata[_CACHE_EPHEMERAL_LIVE_FRAMES_KEY] = True
 
         # Live frames of earlier turns were answered there; keep only receipts
         # so a frame of a share that has since ended is not resent every turn.
@@ -2721,17 +2739,30 @@ class _StreamingMixin:
                             user_message.content, _user_text_with_prefix, history_replacement_text,
                         ),
                     }
-                    if _history_replaced_ephemeral and not cache_ephemeral:
+                    if _history_replaced_ephemeral:
                         from utils.llm_client import CACHE_EPHEMERAL_KEY
 
-                        _replaced_kwargs["metadata"] = {
-                            k: v
-                            for k, v in user_message.metadata.items()
-                            if k != CACHE_EPHEMERAL_KEY
-                        }
+                        # Keep clear of comprehensions inside multi-exit finally (Nuitka 4.2.2 guard).
+                        _replaced_metadata = dict(user_message.metadata)
+                        _replaced_metadata.pop(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY, None)
+                        if (
+                            not _replaced_metadata.get(_CACHE_EPHEMERAL_CALLER_KEY)
+                            and not _replaced_metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY)
+                        ):
+                            _replaced_metadata.pop(CACHE_EPHEMERAL_KEY, None)
+                        _replaced_kwargs["metadata"] = _replaced_metadata
                     _history[_replace_at] = replace(user_message, **_replaced_kwargs)
                     # This turn's resident knowledge blocks follow the replacement message.
                     self._rebind_resident_anchor(user_message, _history[_replace_at])
+                elif _history_replaced_ephemeral:
+                    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+                    user_message.metadata.pop(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY, None)
+                    if (
+                        not user_message.metadata.get(_CACHE_EPHEMERAL_CALLER_KEY)
+                        and not user_message.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY)
+                    ):
+                        user_message.metadata.pop(CACHE_EPHEMERAL_KEY, None)
 
             # Restore API budget temporarily raised by summary mode, preventing leakage to prompt_ephemeral.
             if _summary_prev_max_tokens is not None and getattr(self, "llm", None) is not None:
