@@ -299,14 +299,18 @@ describe('the question inside a card of the task HUD', () => {
     expect(once.disabled).toBe(false);
   });
 
-  it('keeps HUD ask lines concise across light, words, and heavy tiers', () => {
+  it('keeps HUD ask lines concise across light, words, and heavy tiers while never clipping light permissions', () => {
     const light = draw(permission);
-    expect((light.querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
+    const lightLine = light.querySelector('.task-ask-line') as HTMLElement;
+    expect(lightLine.style.overflowWrap).toBe('anywhere');
+    expect(lightLine.style.overflow).not.toBe('hidden');
     const long = { ...permission, id: 'q8', detail: { command: 'x'.repeat(200) }, line: `run the command ${'x'.repeat(60)}…`, line_cut: true };
     const heavy = draw(long);
     expect(heavy.dataset.tier).toBe('heavy');
     expect((heavy.querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
-    expect((draw(confirmation).querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');
+    const confirmLine = draw(confirmation).querySelector('.task-ask-line') as HTMLElement;
+    expect(confirmLine.style.overflowWrap).toBe('anywhere');
+    expect(confirmLine.style.overflow).not.toBe('hidden');
     const words = draw({ kind: 'report', id: 'q9', question: 'Which option do you prefer?' });
     expect(words.dataset.tier).toBe('words');
     expect((words.querySelector('.task-ask-line') as HTMLElement).style.overflow).toBe('hidden');

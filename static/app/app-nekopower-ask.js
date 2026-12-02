@@ -370,6 +370,24 @@
         return false;
     }
 
+    function isElectronPetMultiWindowHost() {
+        var pathname = (window.location && typeof window.location.pathname === 'string') ? window.location.pathname : '';
+        if (/^\/chat(?:_full)?(?:\/|$)/.test(pathname)) return false;
+        return Boolean(window.nekoPet) || window.__NEKO_MULTI_WINDOW__ === true;
+    }
+
+    function canFocusChatForApproval() {
+        if (window.nekoPet && typeof window.nekoPet.focusChatWindow === 'function') {
+            return true;
+        }
+        // On legacy Electron Pet multi-window shells without nekoPet.focusChatWindow,
+        // the Pet window disables in-page React chat, so a focus-chat button would be a dead click.
+        if (isElectronPetMultiWindowHost()) {
+            return false;
+        }
+        return true;
+    }
+
     function focusChatForApproval(options, shown) {
         if (window.nekoPet && typeof window.nekoPet.focusChatWindow === 'function') {
             window.nekoPet.focusChatWindow({
@@ -378,6 +396,9 @@
                 questionId: shown ? shown.id : ''
             });
             return true;
+        }
+        if (isElectronPetMultiWindowHost()) {
+            return false;
         }
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.openWindow === 'function') {
             window.reactChatWindowHost.openWindow();
@@ -508,18 +529,16 @@
         var detailRef = options.hideDetail ? null : buildDetailRef(options, shown);
 
         if (tier === 'light') {
-            // Tier 1 (Light approval): 1-line prompt + 1 row of quick buttons, zero input box.
+            // Tier 1 (Light approval): full-wrap prompt (never truncate commands/cwd before approval) + 1 row of quick buttons, zero input box.
             var lightPromptText = shown.shape === 'questions'
                 ? ((shown.questions[0] && shown.questions[0].text) || shown.line)
                 : shown.line;
-            var lightLine = el('div', {
-                overflow: 'hidden', display: '-webkit-box', webkitBoxOrient: 'vertical', webkitLineClamp: '1', overflowWrap: 'anywhere'
-            }, lightPromptText);
+            var lightLine = el('div', { overflowWrap: 'anywhere' }, lightPromptText);
             lightLine.className = 'task-ask-line';
             if (lightPromptText) lightLine.title = lightPromptText;
             box.appendChild(lightLine);
             if (shown.cwd) {
-                var where = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, word('cwd') + ' ' + shown.cwd);
+                var where = el('div', { fontSize: '11px', opacity: '0.85', overflowWrap: 'anywhere' }, word('cwd') + ' ' + shown.cwd);
                 where.className = 'task-ask-cwd';
                 where.title = shown.cwd;
                 box.appendChild(where);
@@ -618,11 +637,13 @@
             box.appendChild(heavyHint);
 
             var heavyRow = el('div', ROW);
-            var focusChatBtn = button(word('expandChatApproval'), null, function () {
-                focusChatForApproval(options, shown);
-            }, true);
-            focusChatBtn.dataset.askAction = 'focus-chat';
-            heavyRow.appendChild(focusChatBtn);
+            if (canFocusChatForApproval()) {
+                var focusChatBtn = button(word('expandChatApproval'), null, function () {
+                    focusChatForApproval(options, shown);
+                }, true);
+                focusChatBtn.dataset.askAction = 'focus-chat';
+                heavyRow.appendChild(focusChatBtn);
+            }
 
             if (detailRef) {
                 var heavyDetailBtn = button(word('openDetailShort') + ' ↗', PLAIN, function () {

@@ -67,15 +67,19 @@ export default function TaskOutcomeBlock({
 
   const openDetail = (tabOverride?: PowerDetailRef['tab']) => {
     if (!interactive || !openPowerDetail) return;
-    const targetRef: PowerDetailRef = tabOverride
-      ? { ...block.detailRef, tab: tabOverride }
+    const baseRef: PowerDetailRef = block.detailRef.page === 'commission' && !block.detailRef.commission
+      ? { ...block.detailRef, commission: block.commissionId }
       : block.detailRef;
+    const targetRef: PowerDetailRef = tabOverride
+      ? { ...baseRef, tab: tabOverride }
+      : baseRef;
     openPowerDetail(targetRef);
   };
 
   const detailButtonLabel = block.status === 'failed'
     ? i18n('agent.taskOutcome.openErrorLog', 'View full log')
     : i18n('agent.taskOutcome.openDetail', 'View familiar details');
+  const defaultDetailTab: PowerDetailRef['tab'] | undefined = block.status === 'failed' ? 'trace' : undefined;
 
   return (
     <section
@@ -172,7 +176,7 @@ export default function TaskOutcomeBlock({
           data-task-outcome-open-detail="true"
           data-compact-history-ignore-selection="true"
           {...hit('open-detail')}
-          onClick={() => openDetail()}
+          onClick={() => openDetail(defaultDetailTab)}
         >
           {detailButtonLabel} ↗
         </button>

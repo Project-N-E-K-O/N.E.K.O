@@ -1775,8 +1775,10 @@
 
     function markBallBadgeSeenInternal() {
         var mutated = false;
+        var curLanlan = readActiveLanlanFilter();
         (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
+            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
             if (task.status === 'failed' || task.status === 'blocked') {
                 var fKey = failKeyOf(task);
                 if (!ballReadFailedKeys[fKey]) {

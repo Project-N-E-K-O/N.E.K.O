@@ -483,13 +483,62 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     assert.ok(denyBtn);
     assert.equal(denyBtn.disabled, true, 'deny button waits during settle');
     assert.equal(heavyPermBox.querySelector('[data-ask-action="focus-chat"]').disabled, false, 'navigation stays clickable');
+    // Tier 1: light permission MUST wrap full command & cwd without ellipsis/line-clamp truncation (security P2)
+    const lightPermBox = ask.render({
+        taskId: 'c_light_perm',
+        question: {
+            id: 'qlp',
+            kind: 'permission',
+            category: 'run_command',
+            options: ['always', 'session', 'once', 'deny'],
+            line: 'run the command npm test && curl https://example.com/ok',
+            detail: { command: 'npm test && curl https://example.com/ok', cwd: '/workspace/very/deep/project/directory' },
+        },
+    });
+    assert.equal(lightPermBox.dataset.tier, 'light');
+    assert.equal(lightPermBox.querySelector('.task-ask-input'), null);
+    const permLine = lightPermBox.querySelector('.task-ask-line');
+    assert.equal(permLine.style.overflowWrap, 'anywhere');
+    assert.equal(permLine.style.overflow, undefined);
+    assert.equal(permLine.style.webkitLineClamp, undefined);
+    assert.equal(permLine.style.whiteSpace, undefined);
+    assert.equal(permLine.style.textOverflow, undefined);
+    const permCwd = lightPermBox.querySelector('.task-ask-cwd');
+    assert.ok(permCwd);
+    assert.equal(permCwd.style.overflowWrap, 'anywhere');
+    assert.equal(permCwd.style.overflow, undefined);
+    assert.equal(permCwd.style.whiteSpace, undefined);
+    assert.equal(permCwd.style.textOverflow, undefined);
+
+    // Legacy Electron Pet multi-window shell without nekoPet.focusChatWindow hides dead [Open chat] button
+    const legacyPet = loadAskModule({
+        __NEKO_MULTI_WINDOW__: true,
+        location: { pathname: '/' },
+        nekoPet: {},
+        reactChatWindowHost: { openWindow() { throw new Error('must not open in-page chat on Pet'); } },
+    });
+    const legacyHeavyBox = legacyPet.ask.render({
+        taskId: 'c_legacy_pet',
+        question: {
+            id: 'ql_heavy',
+            kind: 'permission',
+            category: 'plugin_dependencies',
+            options: ['once', 'deny'],
+            line: 'Install deps',
+            detail: { command: 'pip install foo' },
+        },
+    });
+    assert.equal(legacyHeavyBox.dataset.tier, 'heavy');
+    assert.equal(legacyHeavyBox.querySelector('[data-ask-action="focus-chat"]'), null, 'no dead focus-chat button on legacy Pet');
+    assert.ok(legacyHeavyBox.querySelector('[data-ask-action="open-detail"]'), 'detail link still offered');
+    assert.ok(legacyHeavyBox.querySelector('[data-choice="deny"]'), 'deny still offered');
 });
 
 // =========================================================================
 // 2. HUD Reshape, Sub-Questions Child Deep Link, OpenPowerWindow, 25s Linger
 // =========================================================================
 
-test('AgentHUD.openPowerWindow uses cross-origin postMessage on verified ready handle and deep URL when unopened', () => {
+test('AgentHUD.openPowerWindow replays pending ref on verified ready handshake, uses postMessage on ready handle, and preserves no-arg reuse', () => {
     const { win, openedCalls, windowListeners } = loadHudAndAsk();
 
     // Unopened deep link constructs trailing-slash-free redirect URL with ref query params
@@ -506,28 +555,71 @@ test('AgentHUD.openPowerWindow uses cross-origin postMessage on verified ready h
     assert.equal(firstUrl.searchParams.get('tab'), 'diff');
     assert.equal(firstUrl.searchParams.get('yui_opener_origin'), 'http://127.0.0.1:48911');
 
-    // Spoofed ready message from another source is ignored
+    // Spoofed ready message from another source is ignored and does not leak pending ref
     for (const fn of windowListeners.get('message') || []) {
         fn({ source: {}, origin: 'http://evil.invalid', data: { type: 'neko:power_dashboard_ready' } });
     }
-    // Authentic ready handshake from opened console caches dashboardOrigin
+    assert.equal(opened.posted.length, 0);
+
+    // Updating target while newly opened window is still booting replaces pending ref without reloading
+    const stillBooting = win.AgentHUD.openPowerWindow({
+        page: 'commission', commission: 'c_99b', tab: 'trace'
+    });
+    assert.equal(stillBooting, opened);
+    assert.equal(openedCalls.length, 1);
+    assert.equal(opened.posted.length, 0);
+
+    // Authentic ready handshake from opened console caches dashboardOrigin AND immediately flushes pending ref
     for (const fn of windowListeners.get('message') || []) {
         fn({ source: opened, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
     }
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted)), [{
+        msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_99b', tab: 'trace' } },
+        origin: 'http://127.0.0.1:48916',
+    }]);
+
+    // A duplicate ready message after pending ref is flushed does NOT replay it again
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: opened, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.equal(opened.posted.length, 1);
 
     // Subsequent deep link reuses window via cross-origin postMessage without reload
     const reused = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_100', tab: 'plan' });
     assert.equal(reused, opened);
     assert.equal(openedCalls.length, 1, 'no new window.open/openOrFocusWindow call');
-    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted)), [{
-        msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_100', tab: 'plan' } },
-        origin: 'http://127.0.0.1:48916',
-    }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(opened.posted)), [
+        {
+            msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_99b', tab: 'trace' } },
+            origin: 'http://127.0.0.1:48916',
+        },
+        {
+            msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_100', tab: 'plan' } },
+            origin: 'http://127.0.0.1:48916',
+        },
+    ]);
 
     // No-arg call still preserves navigateOnReuse: false
     win.AgentHUD.openPowerWindow();
     assert.equal(openedCalls.length, 2);
     assert.equal(openedCalls[1].options.navigateOnReuse, false);
+
+    // Pre-existing console handle (e.g. from side panel) WITHOUT verified ready handshake must NOT drop postMessage:
+    // even if same-origin location.origin or NEKO_USER_PLUGIN_BASE is readable, it takes URL navigation + ready replay.
+    const unreadyExisting = { closed: false, posted: [], focus() {}, location: { origin: 'http://127.0.0.1:48911' }, postMessage(msg, origin) { this.posted.push({ msg, origin }); } };
+    win._openedWindows.neko_plugin_dashboard = unreadyExisting;
+    win.NEKO_USER_PLUGIN_BASE = 'http://127.0.0.1:48916';
+    const beforeCount = openedCalls.length;
+    const navigated = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_unready', tab: 'overview' });
+    assert.equal(unreadyExisting.posted.length, 0, 'must not postMessage before matching window completes ready handshake');
+    assert.equal(openedCalls.length, beforeCount + 1, 'falls back to URL navigation when handle is not ready');
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: navigated, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(navigated.posted)), [{
+        msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_unready', tab: 'overview' } },
+        origin: 'http://127.0.0.1:48916',
+    }]);
 });
 
 test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
@@ -606,8 +698,9 @@ test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () 
     assert.doesNotMatch(HUD_SOURCE, /\}, 10000\)\);/);
 
     assert.match(WS_SOURCE, /const AGENT_TASK_TERMINAL_LINGER_MS = 25000;/);
-    assert.equal((WS_SOURCE.match(/AGENT_TASK_TERMINAL_LINGER_MS/g) || []).length >= 3, true);
+    assert.equal((WS_SOURCE.match(/AGENT_TASK_TERMINAL_LINGER_MS/g) || []).length >= 4, true);
     assert.doesNotMatch(WS_SOURCE, /window\._agentTaskRemoveTimers\.delete\(id\);\s*\}, 10000\)/);
+    assert.doesNotMatch(WS_SOURCE, /var LINGER_MS = 10000;/);
 
     assert.match(AGENT_SOURCE, /const LINGER_MS = 25000;/);
     assert.doesNotMatch(AGENT_SOURCE, /const LINGER_MS = 10000;/);
@@ -836,7 +929,7 @@ test('hover preview opens with zero chat text when tasks_preview is non-empty an
         { kind: 'open_power_detail', detailRef: { page: 'commission', commission: 'c_e1', tab: 'plan' } },
     ]);
 
-    // Old desktop shell without desktop.action() must not throw
+    // Old desktop shell without desktop.action() does not render non-functional action buttons
     let oldOnMsg = null;
     const oldElec = loadBallAndPreview({
         electron: true,
@@ -844,13 +937,97 @@ test('hover preview opens with zero chat text when tasks_preview is non-empty an
     });
     oldOnMsg({
         key: '', text: '', previewSide: 'above', tailOffset: 40,
-        tasks_preview: [{ id: 'c_old', status: 'waiting_user', familiar_title: '小码', title: '审批', line: '请确认', detail_ref: { page: 'commission', commission: 'c_old' } }],
+        tasks_preview: [
+            { id: 'c_old_run', status: 'running', familiar_title: '小码', title: '相同标题', line: '', detail_ref: { page: 'commission', commission: 'c_old_run' } },
+            { id: 'c_old_done', status: 'completed', familiar_title: '小码', title: '相同标题', line: '', detail_ref: { page: 'commission', commission: 'c_old_done' } },
+        ],
     });
     const oldFrame = oldElec.document.body.querySelector('.neko-minimized-message-frame');
-    assert.doesNotThrow(() => {
-        oldFrame.querySelector('[data-preview-action="focus_chat"]').click();
-        oldFrame.querySelector('[data-preview-action="open_power_detail"]').click();
+    assert.equal(oldFrame.querySelector('[data-preview-action="focus_chat"]'), null, 'legacy desktop shell omits dead reply button');
+    assert.equal(oldFrame.querySelector('[data-preview-action="open_power_detail"]'), null, 'legacy desktop shell omits dead detail button');
+
+    // Screen-reader accessible status distinguishes running vs completed even when line is empty
+    const rows = oldFrame.querySelectorAll('.neko-minimized-task-item');
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[1].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
+    const runSr = rows[0].querySelector('.neko-minimized-task-status-sr').textContent;
+    const doneSr = rows[1].querySelector('.neko-minimized-task-status-sr').textContent;
+    assert.ok(runSr && doneSr && runSr !== doneSr, 'sr status labels must be non-empty and distinct');
+    assert.notEqual(rows[0].getAttribute('aria-label'), rows[1].getAttribute('aria-label'));
+});
+
+test('markBallBadgeSeen only marks failed/completed tasks for the active character', () => {
+    const h = loadBallAndPreview();
+    h.win.lanlan_config = { lanlan_name: 'CharA' };
+    const now = Date.now();
+    const tasks = [
+        { id: 'fail_a', type: 'task_agent', status: 'failed', lanlan_name: 'CharA', terminal_at: now, outcome_brief: 'A failed' },
+        { id: 'fail_b', type: 'task_agent', status: 'failed', lanlan_name: 'CharB', terminal_at: now, outcome_brief: 'B failed' },
+    ];
+    h.parts.syncAgentTaskBadge(tasks);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    h.parts.markBallBadgeSeen();
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), null, 'CharA failed badge cleared after seen');
+
+    // Switching to CharB must still surface CharB unread failure badge
+    h.win.lanlan_config = { lanlan_name: 'CharB' };
+    h.parts.syncAgentTaskBadge(tasks);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+});
+
+test('app-agent.js stops polling timers when master switch is off and only sticky terminal cards remain, while keeping HUD visible', () => {
+    const clearedIntervals = [];
+    let intervalSeq = 1;
+    let hideCalls = 0;
+    const win = {
+        _agentTaskMap: new Map([
+            ['c_sticky', { id: 'c_sticky', status: 'failed', terminal_at: Date.now() - 60000 }],
+        ]),
+        _agentStatusSnapshot: { flags: { agent_enabled: false } },
+        AgentHUD: {
+            isStickyTerminalTask: (t) => t.status === 'failed' || t.status === 'blocked',
+            createAgentTaskHUD() {},
+            showAgentTaskHUD() {},
+            hideAgentTaskHUD() { hideCalls += 1; },
+        },
+        addEventListener() {},
+        dispatchEvent() {},
+    };
+    const doc = {
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+    };
+    const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        console,
+        Date,
+        Map,
+        Array,
+        Object,
+        Boolean,
+        setInterval: () => intervalSeq++,
+        clearInterval: (id) => clearedIntervals.push(id),
+        setTimeout: () => 1,
+        clearTimeout: () => {},
     });
+    vm.runInContext(AGENT_SOURCE, ctx, { filename: 'app-agent.js' });
+
+    // Start polling first, then switch master off with only a sticky failed card in _agentTaskMap
+    win.startAgentTaskPolling();
+    win._agentTaskTimeUpdateInterval = 999;
+    win.checkAndToggleTaskHUD();
+    assert.ok(clearedIntervals.length >= 2, 'polling intervals cleared even with sticky terminal card');
+    assert.equal(win._agentTaskTimeUpdateInterval, null);
+    assert.equal(hideCalls, 0, 'sticky card keeps HUD visible until manually dismissed');
+
+    // Dismiss sticky card -> HUD now hides cleanly
+    win._agentTaskMap.clear();
+    win.checkAndToggleTaskHUD();
+    assert.equal(hideCalls, 1, 'HUD hides once sticky card is dismissed');
 });
 
 test('goodbye mode suppresses page-in HUD while still publishing task updates for the yarn-ball badge', () => {
@@ -873,13 +1050,16 @@ test('ball badge CSS enforces 14px 4-color colors, 1px white inset border, legac
     assert.match(INDEX_CSS, /\[data-neko-ball-badge-mode="running"\][\s\S]*?background:\s*#2A7BC4;/);
     assert.match(INDEX_CSS, /\[data-neko-ball-badge-mode="done"\][\s\S]*?background:\s*#1FA866;/);
     assert.match(INDEX_CSS, /\.is-legacy-full-ball\[data-neko-ball-badge-mode\]\s+\.react-chat-minimized-ask-badge/);
+    assert.match(INDEX_CSS, /\.is-minimized\.is-collapsing\[data-neko-ball-badge-mode\]\s+\.react-chat-minimized-ask-badge/);
+    assert.match(INDEX_CSS, /\.is-minimized\.is-expanding\[data-neko-ball-badge-mode\]\s+\.react-chat-minimized-ask-badge/);
 });
 
 // =========================================================================
 // 4. WebSocket Forwarding, Geometry spokenStreamText & 8-Locale Sync
 // =========================================================================
 
-test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, and preserves content filter modal', () => {
+test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, capability query, and preserves content filter modal', () => {
+    assert.match(WS_SOURCE, /\?caps=task_outcome,spoken_delta/);
     assert.match(WS_SOURCE, /response\.type === 'task_outcome_stage'/);
     assert.match(WS_SOURCE, /response\.type === 'task_outcome_commit'/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeStage/);
@@ -888,6 +1068,110 @@ test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routi
     assert.match(WS_SOURCE, /tts_cutover:\s*response\.tts_cutover/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(notifMsg\)/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(response\.error_message\)/);
+    assert.equal((WS_SOURCE.match(/window\._geminiTurnSpokenSplit = false;/g) || []).length >= 2, true);
+});
+
+test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for music/emotion', async () => {
+    const startIdx = WS_SOURCE.indexOf('    function finalizeAssistantTurn(assistantTurnId, options) {');
+    const endIdx = WS_SOURCE.indexOf('    function ensureAssistantTurnStarted(', startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'finalizeAssistantTurn block found');
+    const fnSource = WS_SOURCE.slice(startIdx, endIdx);
+
+    const subtitles = [];
+    const emotions = [];
+    const musicCalls = [];
+    const structuredFinalizes = [];
+    const win = {
+        location: { hostname: '127.0.0.1' },
+        t: (k) => k,
+        processMusicCommands: (text) => musicCalls.push(text),
+        analyzeEmotion: async (text) => { emotions.push(text); return null; },
+        translateAndShowSubtitle: async (text) => { subtitles.push(text); },
+        finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },
+        _geminiTurnFullText: '',
+        _geminiTurnSpokenText: '',
+        _geminiTurnSpokenSplit: false,
+        _turnIsStructured: false,
+    };
+    const S = { messageReactionTarget: null };
+    const timers = [];
+    const ctx = vm.createContext({
+        window: win,
+        S,
+        Node: { ELEMENT_NODE: 1 },
+        console,
+        Promise,
+        setTimeout: (fn) => { timers.push(fn); return timers.length; },
+        emitAssistantLifecycleEvent: () => {},
+    });
+    const finalizeAssistantTurn = vm.runInContext(`(function(){ ${fnSource}\n return finalizeAssistantTurn; })()`, ctx);
+
+    // Case A: spoken-split turn -> subtitle gets short spoken summary, music/emotion still get full UI text
+    win._geminiTurnFullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
+    win._geminiTurnSpokenSplit = true;
+    win.getGeminiTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
+    finalizeAssistantTurn('turn-1');
+    for (const fn of timers.splice(0)) await fn();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(subtitles, ['汇报写好了，重点已经发给你啦。']);
+    assert.deepEqual(musicCalls, ['完整长汇报内容非常详细[play_music:bgm]还有代码与表格。']);
+    assert.deepEqual(emotions, ['完整长汇报内容非常详细还有代码与表格。']);
+
+    // Case B: spoken-split turn with empty spoken buffer -> skip translateAndShowSubtitle (do not clobber with fullText)
+    subtitles.length = 0;
+    win._geminiTurnFullText = '纯界面超长内容，完全没有口播摘要。';
+    win._geminiTurnSpokenSplit = true;
+    win.getGeminiTurnSpokenText = () => '';
+    win._geminiTurnSpokenText = '';
+    finalizeAssistantTurn('turn-2');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(subtitles, []);
+
+    // Case C: normal non-split turn -> subtitle receives fullText as before
+    delete win.getGeminiTurnSpokenText;
+    win._geminiTurnFullText = '普通回复内容。';
+    win._geminiTurnSpokenSplit = false;
+    finalizeAssistantTurn('turn-3');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(subtitles, ['普通回复内容。']);
+});
+
+test('app-websocket.js mergeActiveTasksSnapshot keeps 25s lingering and sticky terminal tasks across agent_status_update snapshots', () => {
+    const startIdx = WS_SOURCE.indexOf('    const AGENT_TASK_TERMINAL_LINGER_MS = 25000;');
+    const endIdx = WS_SOURCE.indexOf('    function scheduleAgentTaskReconciliation()', startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'mergeActiveTasksSnapshot helpers block found');
+    const helperSource = WS_SOURCE.slice(startIdx, endIdx);
+
+    const now = 1_700_000_000_000;
+    const win = {
+        _agentTaskMap: new Map([
+            ['done_18s', { id: 'done_18s', status: 'completed', lanlan_name: 'Lan', terminal_at: now - 18000 }],
+            ['done_26s', { id: 'done_26s', status: 'completed', lanlan_name: 'Lan', terminal_at: now - 26000 }],
+            ['failed_60s', { id: 'failed_60s', status: 'failed', lanlan_name: 'Lan', terminal_at: now - 60000 }],
+            ['blocked_no_ts', { id: 'blocked_no_ts', status: 'blocked', lanlan_name: 'Lan' }],
+            ['leveled_60s', { id: 'leveled_60s', status: 'completed', lanlan_name: 'Lan', terminal_at: now - 60000, familiar: { leveled: true } }],
+            ['artifacts_60s', { id: 'artifacts_60s', status: 'completed', lanlan_name: 'Lan', terminal_at: now - 60000, has_artifacts: true }],
+            ['other_char_failed', { id: 'other_char_failed', status: 'failed', lanlan_name: 'Other', terminal_at: now - 1000 }],
+        ]),
+    };
+    const ctx = vm.createContext({
+        window: win,
+        Date: { now: () => now },
+        Map,
+        Array,
+        CustomEvent: FakeCustomEvent,
+    });
+    const mergeActiveTasksSnapshot = vm.runInContext(`(function(){ ${helperSource}\n return mergeActiveTasksSnapshot; })()`, ctx);
+
+    const merged = mergeActiveTasksSnapshot([{ id: 'active_1', status: 'running', lanlan_name: 'Lan' }], 'Lan');
+    assert.equal(merged.has('active_1'), true);
+    assert.equal(merged.has('done_18s'), true, 'non-sticky terminal within 25s is retained (previously wiped at 10s)');
+    assert.equal(merged.has('done_26s'), false, 'non-sticky terminal past 25s is pruned');
+    assert.equal(merged.has('failed_60s'), true, 'failed task stays sticky across snapshots');
+    assert.equal(merged.has('blocked_no_ts'), true, 'blocked task stays sticky even without terminal_at');
+    assert.equal(merged.has('leveled_60s'), true, 'leveled completed task stays sticky');
+    assert.equal(merged.has('artifacts_60s'), true, 'completed task with artifacts stays sticky');
+    assert.equal(merged.has('other_char_failed'), false, 'other character task is not retained');
 });
 
 test('geometry-and-messages.js preserves spokenStreamText and exposes void onOpenPowerDetail', () => {

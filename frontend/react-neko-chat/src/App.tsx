@@ -515,6 +515,7 @@ type CompactMessagePreview = {
   isStreaming: boolean;
   isAssistant: boolean;
   isGuide: boolean;
+  isRichCompanion?: boolean;
 };
 
 type CompactCaptionState = {
@@ -723,7 +724,7 @@ function isGuideMessageId(id: unknown): boolean {
   return typeof id === 'string' && id.startsWith('yui-guide-');
 }
 
-function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePreview | null {
+export function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePreview | null {
   let latestStreamingAssistantIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -751,7 +752,7 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
       && Number.isFinite(latestStreamingMessage.createdAt)
       ? latestStreamingMessage.createdAt
       : null;
-    let spokenOverride = '';
+    const turnMessages: ChatMessage[] = [];
     for (let index = latestStreamingAssistantIndex; index >= 0; index -= 1) {
       const message = messages[index];
       if (!message) continue;
@@ -789,17 +790,35 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
       if (!latestStreamingTurnId) {
         turnStartId = String(message.id || turnMessageId);
       }
-      if (!spokenOverride && typeof message.spokenStreamText === 'string' && message.spokenStreamText.trim()) {
-        spokenOverride = normalizeCompactPreviewText(
-          message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''),
-        );
+      turnMessages.unshift(message);
+    }
+    let lastWasSpoken = false;
+    let lastSpoken = '';
+    for (const message of turnMessages) {
+      const spoken = typeof message.spokenStreamText === 'string'
+        ? normalizeCompactPreviewText(message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''))
+        : '';
+      if (spoken) {
+        if (lastWasSpoken && (spoken.startsWith(lastSpoken) || lastSpoken.startsWith(spoken))) {
+          const longer = spoken.length >= lastSpoken.length ? spoken : lastSpoken;
+          turnTexts[turnTexts.length - 1] = longer;
+          lastSpoken = longer;
+        } else {
+          turnTexts.push(spoken);
+          lastWasSpoken = true;
+          lastSpoken = spoken;
+        }
+        turnAuthor = message.author || turnAuthor;
+        continue;
       }
       const text = getMessageBlockPreviewText(message);
       if (!text) continue;
-      turnTexts.unshift(text);
+      turnTexts.push(text);
+      lastWasSpoken = false;
+      lastSpoken = '';
       turnAuthor = message.author || turnAuthor;
     }
-    const turnText = spokenOverride || normalizeCompactPreviewText(turnTexts.join(' '));
+    const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
     if (turnText) {
       return {
         messageId: turnMessageId || 'assistant-streaming',
@@ -833,6 +852,7 @@ function getCompactMessagePreview(messages: ChatMessage[]): CompactMessagePrevie
           isStreaming: false,
           isAssistant: latest.role === 'assistant',
           isGuide: false,
+          isRichCompanion: true,
         };
       }
     }
@@ -1979,9 +1999,16 @@ function CompactChatApp({
     };
   }, [compactCaptionState, hiddenMessageIds]);
   // 小剧场演绎统一写入历史气泡，胶囊只保留玩家输入职责，不再承担旁白或对白预览。
+  const compactPreferRichCompanionOverEndedCaption = !!compactMessagePreviewFromMessages?.isRichCompanion
+    && (!compactCaptionPreview || (
+      !compactCaptionPreview.isStreaming
+      && (!compactMessagePreviewFromMessages.turnId || compactMessagePreviewFromMessages.turnId !== compactCaptionPreview.turnId)
+    ));
   const compactMessagePreview = theaterActive
     ? null
-    : compactCaptionPreview || compactMessagePreviewFromMessages;
+    : compactPreferRichCompanionOverEndedCaption
+      ? compactMessagePreviewFromMessages
+      : (compactCaptionPreview || compactMessagePreviewFromMessages);
   const compactMatchedSpeechPlaybackState = isSpeechPlaybackStateForCompactPreview(
     speechPlaybackState,
     compactMessagePreview,
@@ -1995,9 +2022,13 @@ function CompactChatApp({
     && !compactAssistantStreamingGap.acceptStreaming
     && !!compactSpeechPreviewTurnIdRef.current
     && compactSpeechPreviewTurnIdRef.current === compactAssistantStreamingGap.turnId;
+  const compactRichCompanionBypassesEndedGap = !!compactMessagePreview?.isRichCompanion
+    && !!compactAssistantStreamingGap?.turnEnded
+    && (!compactMessagePreview.turnId || compactMessagePreview.turnId !== compactAssistantStreamingGap.turnId);
   const compactSuppressAssistantFallback = !!compactAssistantStreamingGap
     && !compactPreviewMatchesStreamingGap
-    && !compactPreservedSpeechMatchesEndingGap;
+    && !compactPreservedSpeechMatchesEndingGap
+    && !compactRichCompanionBypassesEndedGap;
   const compactRestoreEmptyStateAfterTurnEnd = compactSuppressAssistantFallback
     && compactAssistantStreamingGap.turnEnded;
   const compactPreservedSpeechActive = !theaterActive

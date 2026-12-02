@@ -239,6 +239,8 @@ function getPluginDashboardRedirectUrl() {
 var PLUGIN_DASHBOARD_WINDOW_NAME = 'neko_plugin_dashboard';
 var _powerDashboardReadyOrigin = '';
 var _powerDashboardReadyWindow = null;
+var _pendingPowerDetailRef = null;
+var _pendingPowerDetailWindow = null;
 
 var ALLOWED_POWER_PAGES = {
     'model-api': true,
@@ -297,21 +299,10 @@ function buildPluginDashboardUrl(ref) {
 }
 
 function resolvePowerDashboardOrigin(existingWindow) {
+    // Only navigate via postMessage after the matching window has completed its
+    // neko:power_dashboard_ready handshake, so messages are never dropped while loading.
     if (_powerDashboardReadyOrigin && _powerDashboardReadyWindow === existingWindow) {
         return _powerDashboardReadyOrigin;
-    }
-    try {
-        const sameOrigin = existingWindow && existingWindow.location && existingWindow.location.origin;
-        if (typeof sameOrigin === 'string' && sameOrigin && sameOrigin !== 'null') {
-            return sameOrigin;
-        }
-    } catch (_) { /* Cross-origin dashboard is expected on standalone plugin server port. */ }
-    const configured = window.YUI_GUIDE_PLUGIN_DASHBOARD_ORIGIN || window.NEKO_USER_PLUGIN_BASE || '';
-    if (configured) {
-        try {
-            const parsed = new URL(String(configured), document.baseURI || window.location.href);
-            if (parsed.origin && parsed.origin !== 'null') return parsed.origin;
-        } catch (_) { /* ignore */ }
     }
     return '';
 }
@@ -324,6 +315,15 @@ window.addEventListener('message', function (event) {
         if (typeof event.origin === 'string' && event.origin && event.origin !== 'null') {
             _powerDashboardReadyOrigin = event.origin;
             _powerDashboardReadyWindow = opened;
+            if (_pendingPowerDetailRef && _pendingPowerDetailWindow === opened
+                && typeof opened.postMessage === 'function') {
+                const pendingRef = _pendingPowerDetailRef;
+                _pendingPowerDetailRef = null;
+                _pendingPowerDetailWindow = null;
+                try {
+                    opened.postMessage({ type: 'neko:navigate_power', ref: pendingRef }, event.origin);
+                } catch (_) { /* ignore */ }
+            }
         }
     } catch (_) { /* ignore */ }
 });
@@ -347,9 +347,23 @@ window.AgentHUD.openPowerWindow = function (ref) {
 
     if (normalizedRef) {
         if (existingWindow && !existingWindow.closed) {
+            if (_pendingPowerDetailWindow === existingWindow && _powerDashboardReadyWindow !== existingWindow) {
+                // Dashboard window is still booting and has not yet sent neko:power_dashboard_ready.
+                // Update the pending target so the handshake listener delivers the latest ref once mounted.
+                _pendingPowerDetailRef = normalizedRef;
+                if (typeof window.requestOpenedWindowRestore === 'function') {
+                    window.requestOpenedWindowRestore(existingWindow);
+                }
+                try {
+                    existingWindow.focus();
+                } catch (_) {}
+                return existingWindow;
+            }
             const dashboardOrigin = resolvePowerDashboardOrigin(existingWindow);
             if (dashboardOrigin && typeof existingWindow.postMessage === 'function') {
                 try {
+                    _pendingPowerDetailRef = null;
+                    _pendingPowerDetailWindow = null;
                     existingWindow.postMessage({ type: 'neko:navigate_power', ref: normalizedRef }, dashboardOrigin);
                     if (typeof window.requestOpenedWindowRestore === 'function') {
                         window.requestOpenedWindowRestore(existingWindow);
@@ -378,10 +392,10 @@ window.AgentHUD.openPowerWindow = function (ref) {
         }
         if (deepOpened) {
             if (!window._openedWindows) window._openedWindows = {};
-            if (window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] !== deepOpened) {
-                _powerDashboardReadyOrigin = '';
-                _powerDashboardReadyWindow = null;
-            }
+            _powerDashboardReadyOrigin = '';
+            _powerDashboardReadyWindow = null;
+            _pendingPowerDetailRef = normalizedRef;
+            _pendingPowerDetailWindow = deepOpened;
             window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = deepOpened;
             try {
                 deepOpened.focus();
@@ -390,6 +404,8 @@ window.AgentHUD.openPowerWindow = function (ref) {
         return deepOpened;
     }
 
+    _pendingPowerDetailRef = null;
+    _pendingPowerDetailWindow = null;
     const targetUrl = new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
     let openedWindow = null;
     if (typeof window.openOrFocusWindow === 'function') {

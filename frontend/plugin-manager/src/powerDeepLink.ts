@@ -42,7 +42,7 @@ function isLoopbackOrigin(origin: string): boolean {
     const hostname = url.hostname.toLowerCase()
     return (
       (url.protocol === 'http:' || url.protocol === 'https:')
-      && (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1')
+      && (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]')
     )
   } catch {
     return false
@@ -98,6 +98,7 @@ export function resolveTrustedOpenerOrigin(search: string = window.location.sear
 function sanitizeSafeId(value: unknown): string {
   if (typeof value !== 'string') return ''
   const trimmed = value.trim()
+  if (trimmed === '.' || trimmed === '..') return ''
   return SAFE_ID_PATTERN.test(trimmed) ? trimmed : ''
 }
 

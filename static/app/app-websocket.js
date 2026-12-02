@@ -96,6 +96,28 @@
         return firstSentence.length > 48 ? firstSentence.slice(0, 47) + '…' : firstSentence;
     }
 
+    function mergeActiveTasksSnapshot(filteredSnapshotTasks, curName) {
+        var prevMap = window._agentTaskMap;
+        var now = Date.now();
+        var nextMap = new Map();
+        (filteredSnapshotTasks || []).forEach(function (t) {
+            if (t && t.id) nextMap.set(t.id, t);
+        });
+        if (prevMap && typeof prevMap.forEach === 'function') {
+            prevMap.forEach(function (t, id) {
+                if (!t || nextMap.has(id)) return;
+                if (curName && t.lanlan_name && t.lanlan_name !== curName) return;
+                var isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
+                if (!isTerminal) return;
+                if (isStickyTerminalAgentTask(t) || (t.terminal_at && (now - t.terminal_at < AGENT_TASK_TERMINAL_LINGER_MS))) {
+                    nextMap.set(id, t);
+                }
+            });
+        }
+        window._agentTaskMap = nextMap;
+        return nextMap;
+    }
+
     function scheduleAgentTaskReconciliation() {
         if (_agentTaskReconcileTimer || !window._agentTaskMap) return;
         // waiting_user (waiting for the user's reply) is still under way;
@@ -1937,15 +1959,27 @@
         // Strip music commands before emotion analysis / subtitle translation
         fullText = fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
 
-        if (!fullText || !fullText.trim()) {
+        var isSpokenSplit = window._geminiTurnSpokenSplit === true;
+        var rawSpokenText = typeof window.getGeminiTurnSpokenText === 'function'
+            ? window.getGeminiTurnSpokenText()
+            : (typeof window._geminiTurnSpokenText === 'string'
+                ? window._geminiTurnSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+                : '');
+        var spokenText = typeof rawSpokenText === 'string'
+            ? rawSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+            : '';
+        var subtitleText = isSpokenSplit ? spokenText : fullText;
+        var emotionText = fullText || subtitleText;
+
+        if (!emotionText && !subtitleText) {
             return;
         }
 
         // Emotion analysis (5s timeout)
         setTimeout(async function () {
             try {
-                var emotionPromise = (typeof window.analyzeEmotion === 'function')
-                    ? window.analyzeEmotion(fullText)
+                var emotionPromise = (typeof window.analyzeEmotion === 'function' && emotionText)
+                    ? window.analyzeEmotion(emotionText)
                     : Promise.resolve(null);
                 var timeoutPromise = new Promise(function (_, reject2) {
                     setTimeout(function () { reject2(new Error('情感分析超时')); }, 5000);
@@ -1991,22 +2025,25 @@
         // Frontend subtitle finalization: subtitle.js 内部根据开关决定是否
         // 真正发请求；不需要的语言会保留流式累积的原文，不会清空字幕。
         // 结构化 turn 收尾为 [markdown] 占位，跳过翻译链路。
-        if (window._turnIsStructured) {
+        if (window._turnIsStructured && !(isSpokenSplit && subtitleText)) {
             if (typeof window.finalizeSubtitleAsStructured === 'function') {
                 try { window.finalizeSubtitleAsStructured(); } catch (_) {}
             }
             return;
         }
+        if (!subtitleText) {
+            return;
+        }
         (async function () {
             try {
                 if (typeof window.translateAndShowSubtitle === 'function') {
-                    await window.translateAndShowSubtitle(fullText);
+                    await window.translateAndShowSubtitle(subtitleText);
                 }
             } catch (transError) {
                 console.error(window.t('console.translationProcessFailed'), {
                     error: transError.message,
                     stack: transError.stack,
-                    fullText: fullText.substring(0, 50) + '...'
+                    fullText: subtitleText.substring(0, 50) + '...'
                 });
                 if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
                     console.warn(window.t('console.translationUnavailable'));
@@ -2186,6 +2223,8 @@
         window._realisticGeminiQueue = [];
         window._realisticGeminiBuffer = '';
         window._geminiTurnFullText = '';
+        window._geminiTurnSpokenText = '';
+        window._geminiTurnSpokenSplit = false;
         window._pendingMusicCommand = '';
         window._structuredGeminiStreaming = false;
         window._isProcessingRealisticQueue = false;
@@ -3078,7 +3117,7 @@
         // 对 lanlan_name 做 percent-encode：WebSocket.url 会把非 ASCII 字符（中文角色名）
         // 编成 %XX，下面幂等守卫用 S.socket.url === wsUrl 比对，两侧编码口径必须一致，
         // 否则中文名时守卫永远失败、造不出真正的幂等。
-        var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName);
+        var wsUrl = protocol + '://' + window.location.host + '/ws/' + encodeURIComponent(currentLanlanName) + '?caps=task_outcome,spoken_delta';
 
         // 幂等兜底：如果当前 socket 已经 OPEN 且指向同一个 URL，说明有 stale 路径
         // （比如 Chat 窗口里被误触发 onclose 排队的 auto-reconnect）到了这一步。
@@ -3087,6 +3126,8 @@
         if (S.socket && S.socket.readyState === WebSocket.OPEN && S.socket.url === wsUrl) {
             return;
         }
+        window._geminiTurnSpokenText = '';
+        window._geminiTurnSpokenSplit = false;
         // A queued proactive/plugin dispatch belongs to the connection and
         // character that created it. Invalidate both asynchronous playback
         // stages before replacing that scope.
@@ -3226,8 +3267,7 @@
                     var filteredTasks = curName
                         ? activeTasks.filter(function (t) { return !t.lanlan_name || t.lanlan_name === curName; })
                         : activeTasks;
-                    window._agentTaskMap = new Map();
-                    filteredTasks.forEach(function (t) { if (t && t.id) window._agentTaskMap.set(t.id, t); });
+                    mergeActiveTasksSnapshot(filteredTasks, curName);
                     scheduleAgentTaskReconciliation();
                     var tasks = Array.from(window._agentTaskMap.values());
                     var hasRunning = tasks.some(function (t) { return t.status === 'running' || t.status === 'queued' || t.status === 'waiting_user'; });
@@ -3852,6 +3892,8 @@
                     }
 
                     window._geminiTurnFullText = '';
+                    window._geminiTurnSpokenText = '';
+                    window._geminiTurnSpokenSplit = false;
                     window._pendingMusicCommand = '';
                     // discard 后清掉 turn_end seal flag，避免残留导致下一个 chunk
                     // 被误判为 sealedContinuation 触发不该触发的 lifecycle reset。
@@ -5279,23 +5321,7 @@
                         var filteredSnapshotTasks = curName2
                             ? snapshotTasks.filter(function (t) { return !t.lanlan_name || t.lanlan_name === curName2; })
                             : snapshotTasks;
-                        if (!window._agentTaskMap) window._agentTaskMap = new Map();
-                        var now2 = Date.now();
-                        var LINGER_MS = 10000;
-                        var newMap = new Map();
-                        filteredSnapshotTasks.forEach(function (t) {
-                            if (t && t.id) newMap.set(t.id, t);
-                        });
-                        window._agentTaskMap.forEach(function (t, id) {
-                            if (!newMap.has(id)) {
-                                if (curName2 && t.lanlan_name && t.lanlan_name !== curName2) return;
-                                var isTerminal = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled' || t.status === 'blocked';
-                                if (isTerminal && t.terminal_at && (now2 - t.terminal_at < LINGER_MS)) {
-                                    newMap.set(id, t);
-                                }
-                            }
-                        });
-                        window._agentTaskMap = newMap;
+                        mergeActiveTasksSnapshot(filteredSnapshotTasks, curName2);
                         scheduleAgentTaskReconciliation();
                         var tasks2 = Array.from(window._agentTaskMap.values());
                         if (tasks2.length > 0) {
@@ -5310,11 +5336,16 @@
                                     failed_count: tasks2.filter(function (t) { return t.status === 'failed'; }).length,
                                     timestamp: new Date().toISOString()
                                 });
+                            } else {
+                                emitAgentTasksUpdated();
                             }
-                        } else if (typeof window.checkAndToggleTaskHUD === 'function') {
-                            window.checkAndToggleTaskHUD();
-                        } else if (window.AgentHUD && typeof window.AgentHUD.hideAgentTaskHUD === 'function') {
-                            window.AgentHUD.hideAgentTaskHUD();
+                        } else {
+                            emitAgentTasksUpdated();
+                            if (typeof window.checkAndToggleTaskHUD === 'function') {
+                                window.checkAndToggleTaskHUD();
+                            } else if (window.AgentHUD && typeof window.AgentHUD.hideAgentTaskHUD === 'function') {
+                                window.AgentHUD.hideAgentTaskHUD();
+                            }
                         }
                     } catch (_e) { /* ignore */ }
 
@@ -5411,7 +5442,7 @@
                                 merged.params = existing.params;
                             }
                             if (['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1) {
-                                if (!existing || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(existing.status) === -1) {
+                                if (!existing || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(existing.status) === -1 || !merged.terminal_at) {
                                     merged.terminal_at = Date.now();
                                 }
                             }

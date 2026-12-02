@@ -298,6 +298,14 @@ export const taskOutcomeBlockSchema = z.object({
     mime: z.string().optional(),
   })).max(4).optional(),
   detailRef: powerDetailRefSchema,
+}).superRefine((block, ctx) => {
+  if (block.detailRef.page === 'commission' && !block.detailRef.commission) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['detailRef', 'commission'],
+      message: 'detailRef.commission is required when detailRef.page is "commission"',
+    });
+  }
 });
 
 export const messageBlockSchema = z.discriminatedUnion('type', [

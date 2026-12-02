@@ -38,7 +38,18 @@
       show-icon
       class="block"
       data-testid="commission-detail-error"
-    />
+    >
+      <template #default>
+        <button
+          type="button"
+          class="mini-btn"
+          data-testid="commission-detail-retry-refresh"
+          @click="refreshAll"
+        >
+          {{ t('power.commissions.detail.refresh') }}
+        </button>
+      </template>
+    </el-alert>
     <el-alert
       v-if="answered"
       :title="answered"
@@ -154,15 +165,20 @@
       <nav class="tab-bar" role="tablist" data-testid="commission-detail-tabs">
         <button
           v-for="tabName in TABS"
+          :id="`commission-tab-${tabName}`"
           :key="tabName"
+          :ref="(el) => setTabButtonRef(tabName, el as HTMLButtonElement | null)"
           type="button"
           role="tab"
           class="tab-btn"
           :class="{ active: activeTab === tabName }"
           :aria-selected="activeTab === tabName"
+          :aria-controls="`commission-panel-${tabName}`"
+          :tabindex="activeTab === tabName ? 0 : -1"
           :data-tab="tabName"
           :data-testid="`commission-tab-${tabName}`"
           @click="selectTab(tabName)"
+          @keydown="handleTabKeydown($event, tabName)"
         >
           {{ t(`power.commissions.detail.tabs.${tabName}`) }}
           <span v-if="tabBadge(tabName)" class="tab-badge">{{ tabBadge(tabName) }}</span>
@@ -170,7 +186,15 @@
       </nav>
 
       <!-- 1. Overview: full report (<=256 KB) -->
-      <section v-if="activeTab === 'overview'" class="panel" data-testid="commission-panel-overview">
+      <section
+        v-if="activeTab === 'overview'"
+        id="commission-panel-overview"
+        role="tabpanel"
+        aria-labelledby="commission-tab-overview"
+        tabindex="0"
+        class="panel"
+        data-testid="commission-panel-overview"
+      >
         <div v-if="detail.dispatch_text || detail.user_text" class="section">
           <h2>{{ t('power.commissions.detail.overview.dispatchHeading') }}</h2>
           <pre class="plain-block">{{ detail.dispatch_text || detail.user_text }}</pre>
@@ -250,7 +274,15 @@
       </section>
 
       <!-- 2. Trace: Ledger.events -->
-      <section v-else-if="activeTab === 'trace'" class="panel" data-testid="commission-panel-trace">
+      <section
+        v-else-if="activeTab === 'trace'"
+        id="commission-panel-trace"
+        role="tabpanel"
+        aria-labelledby="commission-tab-trace"
+        tabindex="0"
+        class="panel"
+        data-testid="commission-panel-trace"
+      >
         <el-alert v-if="traceError" :title="traceError" type="error" :closable="false" show-icon class="block" />
         <p v-if="traceLoading && !traceItems.length" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <p v-else-if="!traceItems.length" class="muted" data-testid="trace-empty">
@@ -283,7 +315,15 @@
       </section>
 
       <!-- 3. Diff: per-file patch snapshot -->
-      <section v-else-if="activeTab === 'diff'" class="panel" data-testid="commission-panel-diff">
+      <section
+        v-else-if="activeTab === 'diff'"
+        id="commission-panel-diff"
+        role="tabpanel"
+        aria-labelledby="commission-tab-diff"
+        tabindex="0"
+        class="panel"
+        data-testid="commission-panel-diff"
+      >
         <el-alert v-if="diffError" :title="diffError" type="error" :closable="false" show-icon class="block" />
         <p v-if="diffLoading && !diffSummary" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <div v-else-if="diffSummary && !diffSummary.available" class="empty-box" data-testid="diff-unavailable">
@@ -358,7 +398,15 @@
       </section>
 
       <!-- 4. Plan: persisted plan.md -->
-      <section v-else-if="activeTab === 'plan'" class="panel" data-testid="commission-panel-plan">
+      <section
+        v-else-if="activeTab === 'plan'"
+        id="commission-panel-plan"
+        role="tabpanel"
+        aria-labelledby="commission-tab-plan"
+        tabindex="0"
+        class="panel"
+        data-testid="commission-panel-plan"
+      >
         <el-alert v-if="planError" :title="planError" type="error" :closable="false" show-icon class="block" />
         <p v-if="planLoading && !planView" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <p v-else-if="planView && !planView.available" class="muted" data-testid="plan-unavailable">
@@ -400,7 +448,15 @@
       </section>
 
       <!-- 5. Artifacts: validated media gallery -->
-      <section v-else-if="activeTab === 'artifacts'" class="panel" data-testid="commission-panel-artifacts">
+      <section
+        v-else-if="activeTab === 'artifacts'"
+        id="commission-panel-artifacts"
+        role="tabpanel"
+        aria-labelledby="commission-tab-artifacts"
+        tabindex="0"
+        class="panel"
+        data-testid="commission-panel-artifacts"
+      >
         <el-alert v-if="artifactsError" :title="artifactsError" type="error" :closable="false" show-icon class="block" />
         <p v-if="artifactsLoading && !artifactsLoaded" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <p v-else-if="!artifactItems.length" class="muted" data-testid="artifacts-empty">
@@ -445,7 +501,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import DOMPurify from 'dompurify'
@@ -670,9 +726,17 @@ const selectedFileIsBinary = computed(() => selectedFileMeta.value?.binary === t
 const parsedDiffLines = computed(() => {
   const patch = activeFileDiff.value?.patch || ''
   if (!patch) return []
+  let inHunk = false
   return patch.replace(/\r\n/g, '\n').split('\n').map((line) => {
-    if (line.startsWith('@@')) return { kind: 'hunk', text: line }
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) {
+    if (line.startsWith('diff --git')) {
+      inHunk = false
+      return { kind: 'meta', text: line }
+    }
+    if (line.startsWith('@@')) {
+      inHunk = true
+      return { kind: 'hunk', text: line }
+    }
+    if (!inHunk && (line.startsWith('+++') || line.startsWith('---'))) {
       return { kind: 'meta', text: line }
     }
     if (line.startsWith('+')) return { kind: 'add', text: line }
@@ -785,10 +849,11 @@ function markArtifactBroken(artifactId: string) {
 }
 
 async function copyText(text: string, key: string) {
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+    return
+  }
   try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text)
-    }
+    await navigator.clipboard.writeText(text)
     copiedKey.value = key
     if (copyResetTimer) clearTimeout(copyResetTimer)
     copyResetTimer = setTimeout(() => {
@@ -796,7 +861,7 @@ async function copyText(text: string, key: string) {
       copyResetTimer = null
     }, 1800)
   } catch {
-    // Ignore clipboard rejection in restricted contexts.
+    // Ignore clipboard rejection in restricted contexts without showing false "copied" state.
   }
 }
 
@@ -882,9 +947,23 @@ async function loadDiff() {
     if (mine !== diffTurn) return
     diffSummary.value = res
     diffError.value = ''
-    if (res.available && res.files.length > 0 && !selectedDiffFile.value) {
-      const firstTextFile = res.files.find((f) => !f.binary) ?? res.files[0]
-      if (firstTextFile) void selectDiffFile(firstTextFile)
+    if (!res.available || res.files.length === 0) {
+      selectedDiffFile.value = ''
+      activeFileDiff.value = null
+      fileDiffError.value = ''
+    } else {
+      const matched = selectedDiffFile.value
+        ? res.files.find((f) => f.path === selectedDiffFile.value) ?? null
+        : null
+      if (matched) {
+        void selectDiffFile(matched)
+      } else {
+        selectedDiffFile.value = ''
+        activeFileDiff.value = null
+        fileDiffError.value = ''
+        const firstTextFile = res.files.find((f) => !f.binary) ?? res.files[0]
+        if (firstTextFile) void selectDiffFile(firstTextFile)
+      }
     }
   } catch (failure) {
     if (mine !== diffTurn) return
@@ -942,6 +1021,7 @@ async function loadArtifacts() {
     const res = await getCommissionArtifacts(id)
     if (mine !== artifactsTurn) return
     artifactItems.value = Array.isArray(res.items) ? res.items : []
+    brokenArtifacts.value = new Set()
     artifactsLoaded.value = true
     artifactsError.value = ''
   } catch (failure) {
@@ -964,6 +1044,13 @@ function ensureActiveTabLoaded(force = false) {
   }
 }
 
+const tabButtonRefs = new Map<CommissionDetailTab, HTMLButtonElement>()
+
+function setTabButtonRef(tabName: CommissionDetailTab, el: HTMLButtonElement | null) {
+  if (el) tabButtonRefs.set(tabName, el)
+  else tabButtonRefs.delete(tabName)
+}
+
 function selectTab(tabName: CommissionDetailTab) {
   if (activeTab.value === tabName) return
   void router.replace({
@@ -971,6 +1058,23 @@ function selectTab(tabName: CommissionDetailTab) {
       ...route.query,
       tab: tabName === 'overview' ? undefined : tabName,
     },
+  })
+}
+
+function handleTabKeydown(event: KeyboardEvent, currentTab: CommissionDetailTab) {
+  const index = TABS.indexOf(currentTab)
+  if (index < 0) return
+  let nextIndex = -1
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % TABS.length
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + TABS.length) % TABS.length
+  else if (event.key === 'Home') nextIndex = 0
+  else if (event.key === 'End') nextIndex = TABS.length - 1
+  if (nextIndex < 0) return
+  event.preventDefault()
+  const nextTab = TABS[nextIndex]
+  selectTab(nextTab)
+  void nextTick(() => {
+    tabButtonRefs.get(nextTab)?.focus()
   })
 }
 
@@ -1005,7 +1109,9 @@ async function act(name: string, work: () => Promise<unknown>, done = '', words 
     failed = words(failure, t, te)
   }
   await loadDetail()
-  error.value = failed
+  if (failed) {
+    error.value = failed
+  }
   busy.value = ''
   return !failed
 }

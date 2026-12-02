@@ -270,4 +270,119 @@ describe('CommissionDetail', () => {
     await flush()
     expect(byTest('diff-unavailable')?.textContent).toContain(words.commissions.detail.diff.reasonNoWorktree)
   })
+
+  it('supports ARIA tab keyboard navigation, hunk-aware diff lines, clipboard guard, diff/artifact refresh, and act refresh errors', async () => {
+    api.getCommissionDetail.mockResolvedValue({
+      id: 'c_ux',
+      status: 'working',
+      route: 'task_agent',
+      title: 'UX checks',
+      full_result: 'Result text',
+      full_result_truncated: false,
+      session_id: 'sess_ux',
+      project: 'demo',
+      familiar: { session_id: 'sess_ux', preset: 'coder', title: 'Coder', level: 1, leveled: false, reached: null },
+      usage: { requests: 1, tokens: 100, tokens_in: 60, tokens_out: 40 },
+      has_plan: false,
+      has_diff: true,
+      landed_files: [{ path: 'src/counter.ts' }],
+      artifact_count: 1,
+      created_at: 1700000000,
+      started_at: 1700000005,
+    })
+    api.getCommissionDiff
+      .mockResolvedValueOnce({
+        available: true,
+        files: [{ path: 'src/counter.ts', status: 'M', additions: 1, deletions: 1, binary: false, size_bytes: 120 }],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        files: [{ path: 'src/counter.ts', status: 'M', additions: 2, deletions: 0, binary: false, size_bytes: 140 }],
+        truncated: false,
+      })
+    api.getCommissionFileDiff
+      .mockResolvedValueOnce({
+        path: 'src/counter.ts',
+        patch: '--- a/src/counter.ts\n+++ b/src/counter.ts\n@@ -1,2 +1,2 @@\n---i;\n+++i;',
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        path: 'src/counter.ts',
+        patch: '@@ -1,1 +1,2 @@\n+updated line',
+        truncated: false,
+      })
+    api.getCommissionArtifacts.mockResolvedValue({
+      items: [{ artifact_id: 'a1', name: 'shot.png', mime: 'image/png', size_bytes: 100, exists: true }],
+    })
+    api.stopCommission.mockResolvedValue({ ok: true })
+
+    routeState.params = { id: 'c_ux' }
+    routeState.query = {}
+    await mountDetail()
+
+    // 1. ARIA linkage + roving tabindex + ArrowRight navigation
+    const overviewTab = byTest('commission-tab-overview') as HTMLButtonElement
+    const traceTab = byTest('commission-tab-trace') as HTMLButtonElement
+    const overviewPanel = byTest('commission-panel-overview') as HTMLElement
+    expect(overviewTab.getAttribute('aria-controls')).toBe('commission-panel-overview')
+    expect(overviewTab.getAttribute('tabindex')).toBe('0')
+    expect(traceTab.getAttribute('tabindex')).toBe('-1')
+    expect(overviewPanel.getAttribute('role')).toBe('tabpanel')
+    expect(overviewPanel.getAttribute('aria-labelledby')).toBe('commission-tab-overview')
+
+    overviewTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flush()
+    expect(routeState.query.tab).toBe('trace')
+
+    // 2. Clipboard unavailable does NOT show "Copied"
+    byTest('commission-tab-overview')!.click()
+    await flush()
+    const origClipboard = navigator.clipboard
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    const copyBtn = byTest('overview-copy-result') as HTMLButtonElement
+    copyBtn.click()
+    await flush()
+    expect(copyBtn.textContent?.trim()).toBe(words.commissions.detail.overview.copy)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
+
+    // 3. Hunk-aware diff parsing + refresh re-fetches selected file patch
+    byTest('commission-tab-diff')!.click()
+    await flush()
+    const diffLines = Array.from(document.querySelectorAll('.diff-line'))
+    const metaLines = diffLines.filter((el) => el.classList.contains('is-meta')).map((el) => el.textContent)
+    const addLines = diffLines.filter((el) => el.classList.contains('is-add')).map((el) => el.textContent)
+    const delLines = diffLines.filter((el) => el.classList.contains('is-del')).map((el) => el.textContent)
+    expect(metaLines).toEqual(['--- a/src/counter.ts', '+++ b/src/counter.ts'])
+    expect(delLines).toEqual(['---i;'])
+    expect(addLines).toEqual(['+++i;'])
+
+    byTest('commission-detail-refresh')!.click()
+    await flush()
+    expect(api.getCommissionFileDiff).toHaveBeenCalledTimes(2)
+    expect(byTest('diff-patch-lines')?.textContent).toContain('+updated line')
+
+    // 4. Refreshing artifacts clears brokenArtifacts to allow retrying image preview
+    byTest('commission-tab-artifacts')!.click()
+    await flush()
+    const imgBefore = document.querySelector('[data-artifact-id="a1"] img') as HTMLImageElement
+    expect(imgBefore).toBeTruthy()
+    imgBefore.dispatchEvent(new Event('error'))
+    await flush()
+    expect(document.querySelector('[data-artifact-id="a1"] img')).toBeNull()
+    byTest('commission-detail-refresh')!.click()
+    await flush()
+    expect(document.querySelector('[data-artifact-id="a1"] img')).toBeTruthy()
+
+    // 5. Stop succeeds while subsequent loadDetail fails: preserves refresh error and offers retry-refresh button
+    api.getCommissionDetail.mockRejectedValueOnce(new Error('network timeout'))
+    byTest('commission-detail-stop')!.click()
+    await flush()
+    expect(api.stopCommission).toHaveBeenCalledTimes(1)
+    expect(byTest('commission-detail-error')).toBeTruthy()
+    expect(byTest('commission-detail-retry-refresh')).toBeTruthy()
+    byTest('commission-detail-retry-refresh')!.click()
+    await flush()
+    expect(api.stopCommission).toHaveBeenCalledTimes(1)
+  })
 })

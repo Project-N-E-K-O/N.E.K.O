@@ -1845,7 +1845,11 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badg
     background: #1FA866;
 }
 
-/* 入场/弹回动画期间隐藏角标，避免缩放形变。 */
+/* 入场/弹回动画期间隐藏角标，避免缩放形变（选择器优先级高于 (1,4,1) 显示规则）。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-nekopower-ask-waiting] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
 body.subtitle-web-host #react-chat-window-shell.is-collapsing .react-chat-minimized-ask-badge,
 body.subtitle-web-host #react-chat-window-shell.is-expanding .react-chat-minimized-ask-badge {
     display: none;

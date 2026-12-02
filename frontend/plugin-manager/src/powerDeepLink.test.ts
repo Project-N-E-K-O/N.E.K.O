@@ -59,10 +59,18 @@ describe('powerDeepLink', () => {
       query: { project: 'my-web-app', familiar: 'sess_01', tab: 'activity' },
     })
 
-    // rejects path traversal in commission and project
+    // rejects path traversal and dot segments in commission and project
     expect(resolvePowerDeepLinkLocation({
       page: 'commission',
       commission: '../etc/passwd',
+    })).toEqual({ path: '/familiars/commissions' })
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: '.',
+    })).toEqual({ path: '/familiars/commissions' })
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: '..',
     })).toEqual({ path: '/familiars/commissions' })
 
     expect(resolvePowerDeepLinkLocation({
@@ -116,6 +124,33 @@ describe('powerDeepLink', () => {
       query: { tab: 'plan' },
     })
 
+    teardown()
+  })
+
+  it('trusts IPv6 loopback [::1] opener origin from yui_opener_origin', () => {
+    window.history.replaceState({}, '', '/ui/?yui_opener_origin=http%3A%2F%2F%5B%3A%3A1%5D%3A48911')
+    const postMessage = vi.fn()
+    const fakeOpener = { closed: false, postMessage } as unknown as Window
+    Object.defineProperty(window, 'opener', { configurable: true, value: fakeOpener })
+
+    const push = vi.fn().mockResolvedValue(undefined)
+    const router = { push } as unknown as Router
+    const teardown = initPowerDeepLinkBridge(router)
+
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://[::1]:48911',
+    )
+
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://[::1]:48911',
+      source: fakeOpener,
+      data: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_v6', tab: 'trace' } },
+    }))
+    expect(push).toHaveBeenCalledWith({
+      path: '/familiars/commissions/c_v6',
+      query: { tab: 'trace' },
+    })
     teardown()
   })
 })

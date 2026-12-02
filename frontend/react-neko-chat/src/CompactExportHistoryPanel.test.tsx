@@ -776,4 +776,52 @@ describe('CompactExportHistoryPanel', () => {
     expect(row?.getAttribute('data-focus-thinking')).toBe('true');
     expect(row?.querySelectorAll('.focus-thinking-dot').length).toBe(3);
   });
+
+  it('does not intercept Enter or Space on inner task_outcome action buttons while keeping row keyboard selection', () => {
+    const onToggleMessage = vi.fn();
+    const outcomeMessage = parseChatMessage({
+      id: 'msg-outcome-kbd',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:10',
+      status: 'sent',
+      blocks: [
+        { type: 'text', text: 'Task failed.' },
+        {
+          type: 'task_outcome',
+          commissionId: 'c_kbd',
+          status: 'failed',
+          title: 'Run tests',
+          errorPreview: 'AssertionError: failed',
+          detailRef: { page: 'commission', commission: 'c_kbd', tab: 'trace' },
+        },
+      ],
+    });
+    const { container } = render(
+      <CompactExportHistoryPanel
+        {...createPanelProps({
+          messages: [outcomeMessage],
+          selectedIds: new Set(),
+          selectedCount: 0,
+          selectableCount: 1,
+          controlsOpen: true,
+          previewOpen: false,
+          visibilityState: 'open',
+          onToggleMessage,
+        })}
+      />,
+    );
+
+    const errorToggle = container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement;
+    expect(errorToggle).toBeTruthy();
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    errorToggle.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(onToggleMessage).not.toHaveBeenCalled();
+
+    const bubble = container.querySelector('[data-compact-export-history-message-id="msg-outcome-kbd"] .compact-export-history-bubble') as HTMLElement;
+    expect(bubble).toBeTruthy();
+    fireEvent.keyDown(bubble, { key: 'Enter' });
+    expect(onToggleMessage).toHaveBeenCalledWith('msg-outcome-kbd');
+  });
 });

@@ -47,7 +47,10 @@ function createAdapterHarness(options = {}) {
         mergeMessagesEnabled: options.mergeMessages !== false,
         appState: { mergeMessagesEnabled: options.mergeMessages !== false },
         appChat: {},
-        appChatTextUtils: { looksLikeStructuredRichText: () => false },
+        appChatTextUtils: {
+            looksLikeStructuredRichText: options.looksLikeStructuredRichText || (() => false),
+            splitIntoSentences: options.splitIntoSentences || ((text) => ({ sentences: [text], rest: '' })),
+        },
         reactChatWindowHost: options.hostReady === false ? null : host,
         AgentHUD: {
             openPowerWindow(ref) {
@@ -210,8 +213,125 @@ test('gemini_response splits ui_enabled=false/tts_enabled=true into spokenStream
     });
     assert.equal(h.messages[0].blocks[0].text, 'Opening line. Long code details.');
     assert.equal(h.messages[0].spokenStreamText, 'Opening line. Here is the spoken summary.');
+    assert.equal(h.window.getGeminiTurnSpokenText(), 'Opening line. Here is the spoken summary.');
+    assert.equal(h.window._geminiTurnSpokenSplit, true);
     assert.equal(h.subtitleUpdates.at(-1), 'Opening line. Here is the spoken summary.');
     assert.equal(h.captionEvents.at(-1).text, 'Opening line. Here is the spoken summary.');
+});
+
+test('renderStructuredGeminiMessage preserves task_outcome blocks attached to earlier bubbles collapsed when merge is off', () => {
+    const h = createAdapterHarness({
+        mergeMessages: false,
+        looksLikeStructuredRichText: (text) => typeof text === 'string' && text.includes('```'),
+    });
+    h.window._nekoAssistantTurnId = 't_collapse';
+
+    // 1. First sentence bubble gets outcome c_early_1 attached.
+    h.window.createGeminiBubble('First sentence.', { turnId: 't_collapse' });
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_c1',
+        block: sampleOutcomeBlock({ commissionId: 'c_early_1' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_c1',
+        mode: 'attach',
+        turn_id: 't_collapse',
+    }), true);
+
+    // 2. Second sentence bubble gets outcome c_early_2 attached.
+    h.window.createGeminiBubble('Second sentence.', { turnId: 't_collapse' });
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_c2',
+        block: sampleOutcomeBlock({ commissionId: 'c_early_2' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_c2',
+        mode: 'attach',
+        turn_id: 't_collapse',
+    }), true);
+
+    // 3. Third sentence bubble (surviving bubble) gets outcome c_surviving attached.
+    h.window.createGeminiBubble('Third sentence.', { turnId: 't_collapse' });
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_c3',
+        block: sampleOutcomeBlock({ commissionId: 'c_surviving' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_c3',
+        mode: 'attach',
+        turn_id: 't_collapse',
+    }), true);
+
+    assert.equal(h.messages.length, 3);
+    assert.equal(h.window.currentTurnGeminiBubbles.length, 3);
+
+    // 4. Structured markdown chunk triggers renderStructuredGeminiMessage, collapsing bubbles 1 & 2 into bubble 3.
+    h.window._geminiTurnFullText = 'First sentence. Second sentence. Third sentence.';
+    h.window.appendMessage('\n```js\nconsole.log(1);\n```', 'gemini', false);
+
+    assert.equal(h.messages.length, 1);
+    const outcomeIds = Array.from(h.messages[0].blocks)
+        .filter((blk) => blk && blk.type === 'task_outcome')
+        .map((blk) => blk.commissionId);
+    assert.deepEqual(outcomeIds, ['c_early_1', 'c_early_2', 'c_surviving']);
+});
+
+test('failed host writes keep pending attach and staged standalone blocks for retry, and missing detailRef.commission is filled', () => {
+    const h = createAdapterHarness({ mergeMessages: true });
+    let failNextAppend = true;
+    const origAppend = h.host.appendMessage.bind(h.host);
+    h.host.appendMessage = (msg) => {
+        if (failNextAppend) {
+            failNextAppend = false;
+            throw new Error('transient host failure');
+        }
+        return origAppend(msg);
+    };
+
+    // 1. Standalone delivery: staged block carries detailRef without commission (filled from commissionId).
+    assert.equal(h.window.stageReactTaskOutcome({
+        delivery_id: 'd_retry_solo',
+        block: sampleOutcomeBlock({
+            commissionId: 'c_fill_me',
+            detailRef: { page: 'commission', tab: 'overview' },
+        }),
+    }), true);
+
+    // First commit fails when host throws; staged entry must survive for retry.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_retry_solo',
+        mode: 'standalone',
+    }), false);
+    assert.equal(h.messages.length, 0);
+
+    // Second commit with ID only succeeds using preserved staged block, and commission is auto-filled.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_retry_solo',
+        mode: 'standalone',
+    }), true);
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].blocks[0].detailRef.commission, 'c_fill_me');
+
+    // 2. Pending attach delivery: if first bubble appendMessage fails, pending queue must not be dropped or committed.
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_retry_attach',
+        block: sampleOutcomeBlock({ commissionId: 'c_retry_attach' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_retry_attach',
+        mode: 'attach',
+        turn_id: 't_retry',
+    }), true);
+
+    failNextAppend = true;
+    h.window._nekoAssistantTurnId = 't_retry';
+    h.window.appendMessage('Will fail once.', 'gemini', true);
+    assert.equal(h.messages.length, 1); // still only standalone card
+
+    // Next attempt succeeds and attaches the preserved pending outcome block.
+    h.window.appendMessage('Second try succeeds.', 'gemini', true);
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages[1].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_retry_attach'), true);
 });
 
 test('openReactPowerDetail bridges to AgentHUD.openPowerWindow and returns undefined for Zod void check', () => {

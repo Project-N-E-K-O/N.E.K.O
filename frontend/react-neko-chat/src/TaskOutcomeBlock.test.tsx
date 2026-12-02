@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import App from './App';
+import App, { getCompactMessagePreview } from './App';
 import { ChatScreenVisibilityProvider } from './ChatScreenVisibility';
 import MessageBlockView from './MessageBlockView';
 import { MinimizedChatMessageReport } from './MinimizedChatMessageReport';
@@ -107,7 +107,31 @@ describe('task_outcome schema and TaskOutcomeBlock', () => {
     const detailBtn = container.querySelector('[data-task-outcome-open-detail]') as HTMLButtonElement;
     expect(detailBtn).toHaveAttribute('data-compact-hit-region', 'true');
     fireEvent.click(detailBtn);
-    expect(onOpenPowerDetail).toHaveBeenCalledWith(block.detailRef);
+    expect(onOpenPowerDetail).toHaveBeenCalledWith({
+      ...block.detailRef,
+      tab: 'trace',
+    });
+  });
+
+  it('rejects commission detailRef without commission id in schema while completed cards keep configured tab', () => {
+    expect(() => parseChatMessage({
+      id: 'msg-bad-ref',
+      role: 'system',
+      author: 'Coder',
+      time: '12:00',
+      blocks: [makeOutcomeBlock({ detailRef: { page: 'commission', tab: 'overview' } })],
+    })).toThrow();
+
+    const onOpenPowerDetail = vi.fn();
+    const completedBlock = makeOutcomeBlock({ status: 'completed' });
+    const message = makeMessage([completedBlock]);
+    const { container } = render(
+      <PowerDetailContext.Provider value={onOpenPowerDetail}>
+        <MessageBlockView block={message.blocks[0]} message={message} />
+      </PowerDetailContext.Provider>,
+    );
+    fireEvent.click(container.querySelector('[data-task-outcome-open-detail]') as HTMLButtonElement);
+    expect(onOpenPowerDetail).toHaveBeenCalledWith(completedBlock.detailRef);
   });
 
   it('renders only allowlisted raster images inline and degrades SVG or missing-mime artifacts to safe deep-link buttons', () => {
@@ -262,6 +286,17 @@ describe('SmartTextBlock code copy button', () => {
     });
     expect(copyBtn.textContent).toBe('Copy');
   });
+
+  it('never renders copy header for inline code while still supporting language-less fenced blocks', () => {
+    const { container: inlineContainer } = render(<SmartTextBlock text={'Use `token` inside a paragraph.'} />);
+    expect(inlineContainer.querySelector('[data-code-copy]')).toBeNull();
+    expect(inlineContainer.querySelector('.message-code-header')).toBeNull();
+    expect(inlineContainer.querySelector('code.message-markdown-inline-code')?.textContent).toBe('token');
+
+    const { container: fenceContainer } = render(<SmartTextBlock text={'```\nplain fenced block\n```'} />);
+    expect(fenceContainer.querySelector('[data-code-copy="true"]')).toBeTruthy();
+    expect(fenceContainer.querySelector('pre code')?.textContent).toBe('plain fenced block');
+  });
 });
 
 describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => {
@@ -344,5 +379,73 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
 
     render(<App chatSurfaceMode="compact" messages={[standaloneOutcome]} />);
     expect(screen.getByText(/Build release/)).toBeInTheDocument();
+  });
+
+  it('merges spokenStreamText per segment without hiding a later streaming segment on the same turnId', () => {
+    const segA1 = parseChatMessage({
+      id: 'msg-seg-a1',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:06',
+      turnId: 'turn-multi',
+      status: 'sent',
+      spokenStreamText: 'Segment A',
+      blocks: [{ type: 'text', text: 'Segment A long part 1' }],
+    });
+    const segA2 = parseChatMessage({
+      id: 'msg-seg-a2',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:06',
+      turnId: 'turn-multi',
+      status: 'sent',
+      spokenStreamText: 'Segment A summary',
+      blocks: [{ type: 'text', text: 'Segment A very long markdown body' }],
+    });
+    const segB = parseChatMessage({
+      id: 'msg-seg-b',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:06',
+      turnId: 'turn-multi',
+      status: 'streaming',
+      blocks: [{ type: 'text', text: 'Segment B live reply' }],
+    });
+
+    const preview = getCompactMessagePreview([segA1, segA2, segB]);
+    expect(preview?.isStreaming).toBe(true);
+    expect(preview?.fullText).toBe('Segment A summary Segment B live reply');
+  });
+
+  it('lets a newer standalone task_outcome replace an ended compact caption and ended streaming gap', () => {
+    const priorReply = parseChatMessage({
+      id: 'msg-prior',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:07',
+      turnId: 'turn-ended',
+      status: 'sent',
+      blocks: [{ type: 'text', text: 'Old finished reply' }],
+    });
+    const standaloneOutcome = parseChatMessage({
+      id: 'task-outcome-newer',
+      role: 'system',
+      author: 'Coder',
+      time: '12:08',
+      status: 'sent',
+      blocks: [makeOutcomeBlock({ title: 'Fresh background result', highlights: ['All checks passed'] })],
+    });
+
+    const ui = render(<App chatSurfaceMode="compact" messages={[priorReply]} />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId: 'turn-ended' } }));
+      window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+        detail: { turnId: 'turn-ended', segmentId: 'seg-1', text: 'Old finished reply' },
+      }));
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-ended' } }));
+    });
+
+    ui.rerender(<App chatSurfaceMode="compact" messages={[priorReply, standaloneOutcome]} />);
+    expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
   });
 });

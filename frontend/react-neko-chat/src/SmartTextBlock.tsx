@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Children, isValidElement, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -66,13 +66,30 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function CodeBlock({ inline, className, children }: {
-  inline?: boolean;
-  className?: string;
-  children?: React.ReactNode;
-}) {
-  const language = className?.replace(/^language-/, '') || '';
-  const content = String(children ?? '').replace(/\n$/, '');
+function extractPlainText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractPlainText).join('');
+  if (isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractPlainText(node.props.children);
+  }
+  return '';
+}
+
+function InlineCode({ className, children, ...rest }: React.ComponentPropsWithoutRef<'code'>) {
+  const combined = className ? `${className} message-markdown-inline-code` : 'message-markdown-inline-code';
+  return <code {...rest} className={combined}>{children}</code>;
+}
+
+function PreCodeBlock({ children }: React.ComponentPropsWithoutRef<'pre'>) {
+  const childArray = Children.toArray(children);
+  const firstChild = childArray.length === 1 && isValidElement<{ className?: string; children?: React.ReactNode }>(childArray[0])
+    ? childArray[0]
+    : null;
+  const codeClassName = firstChild?.props.className || undefined;
+  const languageMatch = codeClassName?.match(/(?:^|\s)language-([^\s]+)/);
+  const language = languageMatch ? languageMatch[1] : '';
+  const content = extractPlainText(firstChild ? firstChild.props.children : children).replace(/\n$/, '');
   const [copied, setCopied] = useState(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -82,10 +99,6 @@ function CodeBlock({ inline, className, children }: {
       resetTimerRef.current = null;
     }
   }, []);
-
-  if (inline) {
-    return <code className="message-markdown-inline-code">{content}</code>;
-  }
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(content);
@@ -116,7 +129,7 @@ function CodeBlock({ inline, className, children }: {
         </button>
       </div>
       <pre className="message-markdown-pre">
-        <code className={className}>{content}</code>
+        <code className={codeClassName}>{content}</code>
       </pre>
     </div>
   );
@@ -205,7 +218,8 @@ export default function SmartTextBlock({
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
-          code: CodeBlock,
+          pre: PreCodeBlock,
+          code: InlineCode,
           a: ExternalAnchor,
         }}
       >

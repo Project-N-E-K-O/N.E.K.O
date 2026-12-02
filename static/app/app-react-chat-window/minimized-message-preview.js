@@ -47,6 +47,15 @@
             replyLabel: I.getI18nText('chat.minimizedTaskReply', '回复'),
             detailLabel: I.getI18nText('agent.taskHud.openDetailShort', '详文'),
             tasksLabel: I.getI18nText('chat.minimizedTasksHeading', '使魔动态'),
+            statusLabels: {
+                waiting_user: I.getI18nText('agent.taskHud.statusWaitingUser', '等你回话'),
+                running: I.getI18nText('agent.taskHud.statusRunning', '运行中'),
+                queued: I.getI18nText('agent.taskHud.statusQueued', '队列中'),
+                completed: I.getI18nText('agent.taskHud.statusCompleted', '已完成'),
+                failed: I.getI18nText('agent.taskHud.statusFailed', '失败'),
+                blocked: I.getI18nText('agent.taskHud.statusBlocked', '卡住了'),
+                cancelled: I.getI18nText('agent.taskHud.statusCancelled', '已取消'),
+            },
         };
     }
 
