@@ -4910,7 +4910,8 @@
                 "scout": "정찰 고양이",
                 "inspector": "감독 고양이",
                 "planner": "책사 고양이",
-                "general": "일꾼 고양이"
+                "general": "일꾼 고양이",
+                "messenger": "전령 고양이"
             }
         },
         "hudNotice": {

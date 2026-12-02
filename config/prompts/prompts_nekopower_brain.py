@@ -2584,21 +2584,21 @@ UNDER_WAY_QUESTION_KINDS = {
 # request names the familiar on each item by these, as the user would.
 ROLE_NAMES = {
     'zh': {"boss": "猫老大", "worker": "猫小弟", "scout": "侦察猫", "inspector": "监工猫", "planner": "军师猫",
-           "general": "打工猫", "shadow": "副本"},
+           "general": "打工猫", "messenger": "信使猫", "shadow": "副本"},
     'zh-TW': {"boss": "貓老大", "worker": "貓小弟", "scout": "偵察貓", "inspector": "監工貓", "planner": "軍師貓",
-              "general": "打工貓", "shadow": "副本"},
+              "general": "打工貓", "messenger": "信使貓", "shadow": "副本"},
     'en': {"boss": "Boss cat", "worker": "Helper cat", "scout": "Scout cat", "inspector": "Inspector cat",
-           "planner": "Planner cat", "general": "Working cat", "shadow": "Copy"},
+           "planner": "Planner cat", "general": "Working cat", "messenger": "Messenger cat", "shadow": "Copy"},
     'ja': {"boss": "ボス猫", "worker": "子分猫", "scout": "偵察猫", "inspector": "監督猫", "planner": "軍師猫",
-           "general": "はたらき猫", "shadow": "分身"},
+           "general": "はたらき猫", "messenger": "メッセンジャー猫", "shadow": "分身"},
     'ko': {"boss": "대장 고양이", "worker": "막내 고양이", "scout": "정찰 고양이", "inspector": "감독 고양이",
-           "planner": "책사 고양이", "general": "일꾼 고양이", "shadow": "분신"},
+           "planner": "책사 고양이", "general": "일꾼 고양이", "messenger": "전령 고양이", "shadow": "분신"},
     'ru': {"boss": "Кот-вожак", "worker": "Кот-подручный", "scout": "Кот-разведчик", "inspector": "Кот-надсмотрщик",
-           "planner": "Кот-стратег", "general": "Кот-работяга", "shadow": "Двойник"},
+           "planner": "Кот-стратег", "general": "Кот-работяга", "messenger": "Кот-посыльный", "shadow": "Двойник"},
     'es': {"boss": "Gato jefe", "worker": "Gato ayudante", "scout": "Gato explorador", "inspector": "Gato capataz",
-           "planner": "Gato estratega", "general": "Gato currante", "shadow": "Doble"},
+           "planner": "Gato estratega", "general": "Gato currante", "messenger": "Gato mensajero", "shadow": "Doble"},
     'pt': {"boss": "Gato chefe", "worker": "Gato ajudante", "scout": "Gato batedor", "inspector": "Gato capataz",
-           "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
+           "planner": "Gato estrategista", "general": "Gato trabalhador", "messenger": "Gato mensageiro", "shadow": "Duplo"},
 }
 
 # Told to her at the end of the result of a commission that brought its task agent to a level

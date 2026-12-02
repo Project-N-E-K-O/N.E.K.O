@@ -135,24 +135,28 @@ LIVE_SESSION_STATUSES: frozenset[str] = frozenset({"idle", "running", "waiting",
 # commission that belongs to no project, and of what follows it up.
 # "child": of a task agent that another task agent started. "fork": made
 # from another session by copying what was said in it (``forked_from``).
-SESSION_KINDS: tuple[str, ...] = ("project", "line", "single", "child", "fork")
+# "dialogue": a 1-per-session messenger task agent bound to a conversation
+# channel (main dialogue, future messaging channels) via ``channel_bindings``.
+SESSION_KIND_DIALOGUE = "dialogue"
+SESSION_KINDS: tuple[str, ...] = ("project", "line", "single", "child", "fork", SESSION_KIND_DIALOGUE)
 # The kinds of session whose preset can be changed after they are made
 # (``Ledger.change_preset``): the ones that last and do work of their own.
 # Not a project's leader (whether a session leads or works is not a matter
 # of its preset), not a task agent another one started (it is over with its
 # part, and what it may do was settled with whoever started it), not a copy
-# (it is opened as the session it was copied from).
+# (it is opened as the session it was copied from), and not a dialogue session.
 PRESET_CHANGED_KINDS: frozenset[str] = frozenset({"line", "single"})
 # Who changes a preset: the user, a task agent (its own, or as a project's
 # leader), or a rule of the host.
 PRESET_CHANGERS: tuple[str, ...] = ("user", "session", "host")
 # The kinds of session that are a task agent's own, one that lasts (``Agent``): a
 # project's leader, a member of a project, one of a commission that belongs to no
-# project. Not a task agent another one started (it is over with its part), not a
-# copy (it is the session it was copied from, once more).
-AGENT_KINDS: tuple[str, ...] = ("project", "line", "single")
+# project, or a dialogue session bound to a channel. Not a task agent another one
+# started (it is over with its part), not a copy (it is the session it was copied
+# from, once more).
+AGENT_KINDS: tuple[str, ...] = ("project", "line", "single", SESSION_KIND_DIALOGUE)
 # Those of them that are shelved for having been out of use for long: a leader
-# is not (an old one is cleaned up, and the next commission starts over in it).
+# and a dialogue session are not.
 # Any of ``AGENT_KINDS`` is dismissed and recalled, a leader as well: its
 # project is then without one until the user recalls it or has another made.
 SHELVED_KINDS: frozenset[str] = frozenset({"line", "single"})
@@ -178,6 +182,7 @@ PRESET_OF_KIND: dict[str, str] = {
     "single": "general",
     "child": "worker",
     "fork": "shadow",
+    SESSION_KIND_DIALOGUE: "messenger",
 }
 # Who wrote a line of a session's card: whoever made the session, the review
 # of a commission worked on in it, the session itself (in a report), or the
@@ -232,8 +237,10 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # and built-in periodic cron jobs are persisted in ``cron_jobs``. 13: the user
 # may set which model one task agent is sent to; nothing of an earlier ledger
 # is rewritten for it. 14: a commission has on record which preset its session
-# had as it was worked on; one of an earlier ledger has none.)
-_SCHEMA_VERSION = 14
+# had as it was worked on; one of an earlier ledger has none. 15: channel
+# bindings map (lanlan_name, channel_kind, session_key) 1:1 to a dialogue
+# task agent session.)
+_SCHEMA_VERSION = 15
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -504,6 +511,19 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
 );
 CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS cron_jobs_by_owner ON cron_jobs (lanlan_name, enabled);
+CREATE TABLE IF NOT EXISTS channel_bindings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lanlan_name TEXT NOT NULL,
+    channel_kind TEXT NOT NULL,
+    session_key TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    runtime_set TEXT NOT NULL DEFAULT 'builtin',
+    memory_policy_json TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (lanlan_name, channel_kind, session_key)
+);
+CREATE INDEX IF NOT EXISTS channel_bindings_by_session ON channel_bindings (session_id);
 """
 
 
@@ -1095,6 +1115,29 @@ class SessionRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ChannelBinding:
+    """One 1:1 binding from ``(lanlan_name, channel_kind, session_key)`` to a dialogue session."""
+
+    id: int
+    lanlan_name: str
+    channel_kind: str
+    session_key: str
+    session_id: str
+    runtime_set: str
+    memory_policy_json: str
+    created_at: float
+    updated_at: float
+
+    def memory_policy(self) -> dict[str, Any]:
+        """Return the parsed memory policy dictionary for this binding."""
+        raw = _load(self.memory_policy_json)
+        return raw if isinstance(raw, dict) else {}
+
+
+_CHANNEL_BINDING_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(ChannelBinding))
+
+
+@dataclass(frozen=True, slots=True)
 class BoardRows:
     """What the board of sessions is put together from, read in one go; see ``Ledger.board_rows``."""
 
@@ -1114,6 +1157,10 @@ class BoardRows:
     agents: dict[str, Agent] = field(default_factory=dict)
     # By id of those: how many commissions each has done, as its level counts them (``growth.py``).
     done: dict[str, int] = field(default_factory=dict)
+    # Active 1:1 channel bindings for dialogue sessions (empty when none or filtered by project).
+    channel_bindings: tuple[ChannelBinding, ...] = ()
+    # Dialogue sessions referenced by ``channel_bindings``.
+    channel_sessions: tuple[Session, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1440,6 +1487,12 @@ def _agent(row: sqlite3.Row | None) -> Agent | None:
     if row is None:
         return None
     return Agent(**{name: row[name] for name in _AGENT_COLUMNS})
+
+
+def _channel_binding(row: sqlite3.Row | None) -> ChannelBinding | None:
+    if row is None:
+        return None
+    return ChannelBinding(**{name: row[name] for name in _CHANNEL_BINDING_COLUMNS})
 
 
 # How a git worktree a task agent works in stands (``Tree.state``):
@@ -2173,6 +2226,264 @@ class Ledger:
             return result
 
         return await asyncio.get_running_loop().run_in_executor(executor, call)
+
+    def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""
+        if self._closed:
+            raise RuntimeError("the ledger is closed")
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nekopower-ledger")
+        executor = self._executor
+
+        def call() -> T:
+            if self._conn is None:
+                self._connect()
+            conn = self._conn
+            if conn is None:
+                raise RuntimeError("the ledger is closed")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                result = work(conn)
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+            return result
+
+        return executor.submit(call).result()
+
+    # -- channel bindings (1:1 dialogue task agents) ----------------------
+
+    def _get_channel_binding_work(
+        self, conn: sqlite3.Connection, lanlan_name: str, channel_kind: str, session_key: str
+    ) -> ChannelBinding | None:
+        row = conn.execute(
+            "SELECT * FROM channel_bindings WHERE lanlan_name = ? AND channel_kind = ? AND session_key = ?",
+            (lanlan_name, channel_kind, session_key),
+        ).fetchone()
+        return _channel_binding(row)
+
+    def _list_channel_bindings_work(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lanlan_name: str | None = None,
+        channel_kind: str | None = None,
+    ) -> list[ChannelBinding]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if lanlan_name is not None:
+            clauses.append("lanlan_name = ?")
+            params.append(lanlan_name)
+        if channel_kind is not None:
+            clauses.append("channel_kind = ?")
+            params.append(channel_kind)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"SELECT * FROM channel_bindings{where} ORDER BY updated_at DESC, id DESC",
+            params,
+        ).fetchall()
+        return [item for item in (_channel_binding(row) for row in rows) if item is not None]
+
+    def _bind_channel_session_work(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lanlan_name: str,
+        channel_kind: str,
+        session_key: str,
+        session_id: str | None = None,
+        name: str | None = None,
+        workdir: str | None = None,
+        session_dir: str | None = None,
+        runtime_set: str = "builtin",
+        memory_policy_json: str = "{}",
+        title: str = "",
+        duty: str = "",
+    ) -> tuple[ChannelBinding, Session, bool]:
+        if not lanlan_name or not lanlan_name.strip():
+            raise ValueError("lanlan_name is required")
+        if not channel_kind or not channel_kind.strip():
+            raise ValueError("channel_kind is required")
+        if not session_key or not session_key.strip():
+            raise ValueError("session_key is required")
+        now = self._clock()
+        existing = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        if existing is not None:
+            bound_session = _session(
+                conn.execute("SELECT * FROM sessions WHERE id = ?", (existing.session_id,)).fetchone()
+            )
+            if bound_session is not None and bound_session.kind == SESSION_KIND_DIALOGUE:
+                if (
+                    existing.runtime_set != runtime_set
+                    or existing.memory_policy_json != memory_policy_json
+                ):
+                    conn.execute(
+                        "UPDATE channel_bindings SET runtime_set = ?, memory_policy_json = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (runtime_set, memory_policy_json, now, existing.id),
+                    )
+                    updated = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+                    assert updated is not None
+                    existing = updated
+                return existing, bound_session, False
+            # Orphaned binding whose session row was removed: recreate cleanly under the same UNIQUE key.
+            session_values: dict[str, Any] = {
+                "name": name or f"messenger-{channel_kind}-{session_key}",
+                "lanlan_name": lanlan_name,
+                "kind": SESSION_KIND_DIALOGUE,
+                "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
+                "runtime": runtime_set or "builtin",
+                "workdir": workdir,
+                "session_dir": session_dir,
+                "title": title,
+                "duty": duty,
+            }
+            if session_id:
+                session_values["id"] = session_id
+            recreated = self._insert_session(conn, session_values)
+            conn.execute(
+                "UPDATE channel_bindings SET session_id = ?, runtime_set = ?, memory_policy_json = ?, updated_at = ? "
+                "WHERE id = ?",
+                (recreated.id, runtime_set, memory_policy_json, now, existing.id),
+            )
+            updated = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+            assert updated is not None
+            return updated, recreated, True
+
+        target_session: Session | None = None
+        if session_id:
+            found = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if found is not None:
+                if found.kind != SESSION_KIND_DIALOGUE:
+                    raise ValueError(f"session {session_id!r} has kind {found.kind!r}, expected {SESSION_KIND_DIALOGUE!r}")
+                target_session = found
+        if target_session is None:
+            session_values = {
+                "name": name or f"messenger-{channel_kind}-{session_key}",
+                "lanlan_name": lanlan_name,
+                "kind": SESSION_KIND_DIALOGUE,
+                "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
+                "runtime": runtime_set or "builtin",
+                "workdir": workdir,
+                "session_dir": session_dir,
+                "title": title,
+                "duty": duty,
+            }
+            if session_id:
+                session_values["id"] = session_id
+            target_session = self._insert_session(conn, session_values)
+        conn.execute(
+            "INSERT INTO channel_bindings "
+            "(lanlan_name, channel_kind, session_key, session_id, runtime_set, memory_policy_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (lanlan_name, channel_kind, session_key, target_session.id, runtime_set, memory_policy_json, now, now),
+        )
+        created = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        assert created is not None
+        return created, target_session, True
+
+    async def get_channel_binding(
+        self, lanlan_name: str, channel_kind: str, session_key: str
+    ) -> ChannelBinding | None:
+        """Return the 1:1 channel binding for ``(lanlan_name, channel_kind, session_key)``, or None."""
+        return await self.run(
+            lambda conn: self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        )
+
+    def get_channel_binding_sync(
+        self, lanlan_name: str, channel_kind: str, session_key: str
+    ) -> ChannelBinding | None:
+        """Synchronously return the 1:1 channel binding, or None."""
+        return self.run_sync(
+            lambda conn: self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        )
+
+    async def bind_channel_session(
+        self,
+        lanlan_name: str,
+        channel_kind: str,
+        session_key: str,
+        *,
+        session_id: str | None = None,
+        name: str | None = None,
+        workdir: str | None = None,
+        session_dir: str | None = None,
+        runtime_set: str = "builtin",
+        memory_policy_json: str = "{}",
+        title: str = "",
+        duty: str = "",
+    ) -> tuple[ChannelBinding, Session, bool]:
+        """Atomically look up or create the 1:1 dialogue session bound to a channel."""
+        return await self.run(
+            lambda conn: self._bind_channel_session_work(
+                conn,
+                lanlan_name=lanlan_name,
+                channel_kind=channel_kind,
+                session_key=session_key,
+                session_id=session_id,
+                name=name,
+                workdir=workdir,
+                session_dir=session_dir,
+                runtime_set=runtime_set,
+                memory_policy_json=memory_policy_json,
+                title=title,
+                duty=duty,
+            )
+        )
+
+    def bind_channel_session_sync(
+        self,
+        lanlan_name: str,
+        channel_kind: str,
+        session_key: str,
+        *,
+        session_id: str | None = None,
+        name: str | None = None,
+        workdir: str | None = None,
+        session_dir: str | None = None,
+        runtime_set: str = "builtin",
+        memory_policy_json: str = "{}",
+        title: str = "",
+        duty: str = "",
+    ) -> tuple[ChannelBinding, Session, bool]:
+        """Synchronously look up or create the 1:1 dialogue session bound to a channel."""
+        return self.run_sync(
+            lambda conn: self._bind_channel_session_work(
+                conn,
+                lanlan_name=lanlan_name,
+                channel_kind=channel_kind,
+                session_key=session_key,
+                session_id=session_id,
+                name=name,
+                workdir=workdir,
+                session_dir=session_dir,
+                runtime_set=runtime_set,
+                memory_policy_json=memory_policy_json,
+                title=title,
+                duty=duty,
+            )
+        )
+
+    async def list_channel_bindings(
+        self, *, lanlan_name: str | None = None, channel_kind: str | None = None
+    ) -> list[ChannelBinding]:
+        """Return persisted channel bindings, optionally filtered by character and channel kind."""
+        return await self.run(
+            lambda conn: self._list_channel_bindings_work(
+                conn, lanlan_name=lanlan_name, channel_kind=channel_kind
+            )
+        )
+
+    def list_channel_bindings_sync(
+        self, *, lanlan_name: str | None = None, channel_kind: str | None = None
+    ) -> list[ChannelBinding]:
+        """Synchronously return persisted channel bindings."""
+        return self.run_sync(
+            lambda conn: self._list_channel_bindings_work(
+                conn, lanlan_name=lanlan_name, channel_kind=channel_kind
+            )
+        )
 
     # -- commissions ------------------------------------------------------
 
@@ -4027,8 +4338,25 @@ class Ledger:
                 f"AND project IS NOT NULL AND ended_at >= ?{who} GROUP BY project",
                 [day_start, *whose],
             ).fetchall()
+            channel_bindings: list[ChannelBinding] = []
+            channel_sessions: list[Session] = []
+            if project is None:
+                channel_bindings = self._list_channel_bindings_work(conn, lanlan_name=lanlan_name)
+                if channel_bindings:
+                    bound_ids = sorted({item.session_id for item in channel_bindings if item.session_id})
+                    for some in chunks(bound_ids):
+                        holes = ", ".join("?" for _ in some)
+                        channel_sessions.extend(
+                            sessions_of(
+                                f"SELECT * FROM sessions WHERE id IN ({holes}) AND kind = ?",
+                                [*some, SESSION_KIND_DIALOGUE],
+                            )
+                        )
             agents: dict[str, Agent] = {}
-            for some in chunks(sorted({item.agent_id for item in found if item.agent_id})):
+            all_agent_ids = sorted(
+                {item.agent_id for item in (*found, *channel_sessions) if item.agent_id}
+            )
+            for some in chunks(all_agent_ids):
                 holes = ", ".join("?" for _ in some)
                 for row in conn.execute(f"SELECT * FROM agents WHERE id IN ({holes})", some).fetchall():
                     agent = _agent(row)
@@ -4042,6 +4370,8 @@ class Ledger:
                 changes=conn.total_changes,
                 agents=agents,
                 done={agent_id: growth.read_done(conn, agent_id) for agent_id in agents},
+                channel_bindings=tuple(channel_bindings),
+                channel_sessions=tuple(channel_sessions),
             )
 
         return await self.run(work)

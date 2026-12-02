@@ -1039,6 +1039,94 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
     return {"success": True, "lines": lines}
 
 
+def _dialogue_fallback(reason: str, *, session_id: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "ok": False,
+        "fallback": True,
+        "text": "",
+        "tool_used": False,
+        "tools_called": [],
+        "session_id": session_id,
+        "reason": reason,
+    }
+
+
+@app.post("/nekopower/dialogue/proactive_turn")
+async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
+    """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for proactive chat.
+
+    Pre-checks NekoPower enabled state, agent API readiness, and free daily quota
+    before constructing the host or invoking any model. Any unavailability, quota
+    exhaustion, timeout, or runtime failure returns HTTP 200 with ``fallback=True``
+    so ``main_logic/proactive_chat`` degrades seamlessly to legacy single-shot Phase 2.
+    """
+    from app import agent_server as _agent_server_facade
+    from config import nekopower_settings as np_settings
+
+    from .nekopower_mount import _check_task_agent_quota
+
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = body.get("lanlan_name")
+    prompt_text = body.get("prompt_text")
+    if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+        raise HTTPException(400, "lanlan_name required")
+    if not isinstance(prompt_text, str) or not prompt_text.strip():
+        raise HTTPException(400, "prompt_text required")
+
+    if not nekopower_on():
+        return _dialogue_fallback("nekopower_disabled")
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    if not isinstance(gate, dict) or not gate.get("ready"):
+        return _dialogue_fallback("agent_api_not_ready")
+
+    if gate.get("is_free_version"):
+        try:
+            quota_ok = await _check_task_agent_quota("dialogue:proactive")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail safe to legacy fallback on quota check error
+            quota_ok = False
+        if not quota_ok:
+            return _dialogue_fallback("quota_exhausted")
+
+    session_key = body.get("session_key")
+    channel_kind = body.get("channel_kind")
+    system_context = body.get("system_context")
+    images = body.get("images")
+    memory_scope = body.get("memory_scope")
+    timeout_seconds = body.get("timeout_seconds", np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    max_output_tokens = body.get("max_output_tokens", np_settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS)
+    max_requests = body.get("max_requests", np_settings.DIALOGUE_TURN_MAX_REQUESTS)
+    lang = _resolve_session_language(body.get("language"))
+
+    try:
+        host = await ready_host()
+        result = await host.run_dialogue_turn(
+            lanlan_name=lanlan_name.strip(),
+            prompt_text=prompt_text.strip(),
+            session_key=session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main",
+            channel_kind=channel_kind.strip() if isinstance(channel_kind, str) and channel_kind.strip() else "main",
+            system_context=system_context if isinstance(system_context, str) else "",
+            images=images if isinstance(images, list) else (),
+            timeout_seconds=timeout_seconds,
+            memory_scope=memory_scope if isinstance(memory_scope, str) and memory_scope.strip() else "main",
+            language=lang,
+            max_output_tokens=max_output_tokens,
+            max_requests=max_requests,
+        )
+        return result.to_dict()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never break proactive chat; fall back cleanly
+        logger.warning(
+            "[NekoPower] dialogue proactive_turn failed: lanlan=%s exc_type=%s",
+            lanlan_name.strip(),
+            type(exc).__name__,
+        )
+        return _dialogue_fallback("runtime_error")
+
+
 @app.post("/nekopower/system_resume")
 async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
     """Notify schedulers and external HTTP pool that the OS just resumed from sleep/lock.

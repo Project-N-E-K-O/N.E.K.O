@@ -101,6 +101,7 @@ from .api_runtime import (  # noqa: F401
     get_task,
     health,
     nekopower_brief,
+    nekopower_dialogue_proactive_turn,
     nekopower_dispatch,
     nekopower_query,
     shutdown,

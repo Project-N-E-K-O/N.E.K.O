@@ -689,7 +689,10 @@ class Board:
             return by_id.get(session.parent_id or session.forked_from or "", session)
 
         # Which templates each session's project goes by, read once a project.
-        wanted = {session.project if session.project != DEFAULT_PROJECT else None for session in rows.sessions}
+        wanted = {
+            session.project if session.project != DEFAULT_PROJECT else None
+            for session in (*rows.sessions, *rows.channel_sessions)
+        }
 
         def listings() -> dict[str | None, dict[str, Listed]]:
             return {name: {item.name: item for item in self._templates.listing(name)} for name in wanted}
@@ -823,4 +826,24 @@ class Board:
                     "members": cards(leads, settings.BOARD_MEMBERS_MAX),
                 }
             )
-        return {"projects": listed, "loose": cards(loose, settings.BOARD_LOOSE_CARDS_MAX)}, whole
+        channel_by_id = {session.id: session for session in rows.channel_sessions}
+        channels = [
+            {
+                "id": binding.id,
+                "lanlan_name": binding.lanlan_name,
+                "channel_kind": binding.channel_kind,
+                "session_key": binding.session_key,
+                "session_id": binding.session_id,
+                "runtime_set": binding.runtime_set,
+                "memory_policy": binding.memory_policy(),
+                "created_at": binding.created_at,
+                "updated_at": binding.updated_at,
+                "card": card(channel_by_id[binding.session_id]),
+            }
+            for binding in rows.channel_bindings
+            if binding.session_id in channel_by_id
+        ]
+        result: dict[str, Any] = {"projects": listed, "loose": cards(loose, settings.BOARD_LOOSE_CARDS_MAX)}
+        if channels:
+            result["channels"] = channels
+        return result, whole

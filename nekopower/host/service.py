@@ -59,8 +59,10 @@ from typing import Any, Literal
 
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
+from nekopower.host.channel import ChannelService, DialogueTurnResult
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
+from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.task_agents import (
     TaskAgentManager,
     LessonSink,
@@ -183,6 +185,7 @@ class NekoPowerHost:
         conversation: Any = None,
         model_slots: Any = None,
         capability_enabler: Any = None,
+        memory_bridge: MemoryBridge | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -388,6 +391,19 @@ class NekoPowerHost:
             enabled=enabled,
             on_progress=on_progress,
         )
+        # Read-only bridge to memory_server (injected from L6; defaults to safe no-op).
+        self.memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
+        # 1:1 channel-bound silent dialogue sessions (Messenger task agents).
+        self.channels = ChannelService(
+            ledger=self.ledger,
+            paths=self.paths,
+            task_agents=self.task_agents,
+            gateway=self.gateway,
+            space=self.space,
+            memory_bridge=self.memory_bridge,
+            usage_limit_store=self.usage_limit_store,
+            enabled=enabled,
+        )
         # Set when shutting down starts; the task finishes when it is done.
         self._shut_down = False
         # Changes of where a project works that are under way: kept so that they are carried through.
@@ -537,6 +553,13 @@ class NekoPowerHost:
         """Check a turn in which she called no task tool; see ``TaskBrain.check_turn``."""
         self._first_use()
         return await self.brain.check_turn(**kwargs)
+
+    async def run_dialogue_turn(self, **kwargs: Any) -> DialogueTurnResult:
+        """Run a bounded silent turn on the 1:1 Messenger task agent bound to a channel."""
+        if self._shut_down:
+            return DialogueTurnResult(ok=False, fallback=True, reason="host_shutting_down")
+        self._first_use()
+        return await self.channels.run_dialogue_turn(**kwargs)
 
     # -- what the commission board uses -----------------------------------
 
@@ -2756,6 +2779,7 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),

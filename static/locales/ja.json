@@ -4910,7 +4910,8 @@
                 "scout": "偵察猫",
                 "inspector": "監督猫",
                 "planner": "軍師猫",
-                "general": "はたらき猫"
+                "general": "はたらき猫",
+                "messenger": "メッセンジャー猫"
             }
         },
         "hudNotice": {

@@ -103,7 +103,11 @@ class BillingUsageMixin:
             raise ValueError("not_changeable")
         if not await self._ledger.session_alive(kept):
             raise ValueError("ended")
-        if not isinstance(preset, str) or not preset.strip() or preset in (PRESET_OF_KIND["project"], SHADOW):
+        if (
+            not isinstance(preset, str)
+            or not preset.strip()
+            or preset in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"], SHADOW)
+        ):
             raise ValueError("bad_preset")
         at_work = self._held_by.get(kept.id) is not None
         if preset == kept.preset:

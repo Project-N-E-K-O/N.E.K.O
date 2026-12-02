@@ -49,7 +49,15 @@ from typing import Any
 
 from config import nekopower_settings as settings
 from nekopower.host import orchestrator as orch
-from nekopower.host.ledger import PRESET_OF_KIND, PROJECT_KINDS, UNDER_WAY_STATUSES, Commission, Ledger, Session
+from nekopower.host.ledger import (
+    PRESET_OF_KIND,
+    PROJECT_KINDS,
+    SESSION_KIND_DIALOGUE,
+    UNDER_WAY_STATUSES,
+    Commission,
+    Ledger,
+    Session,
+)
 from nekopower.host.orchestrator import Agent, Bars, Done, ProjectView, Standing, Verdict
 from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -214,6 +222,9 @@ class Families:
         agents: list[Agent] = []
         for row in rows:
             session = row.session
+            if session.kind == SESSION_KIND_DIALOGUE:
+                # Dialogue messenger sessions are 1:1 channel-bound and never take coding commissions.
+                continue
             in_project = session.kind in PROJECT_KINDS and bool(session.project) and session.project != DEFAULT_PROJECT
             if in_project and session.project not in known and session.project != commission.project:
                 # Its project is archived: only naming it brings it back.
@@ -776,9 +787,13 @@ class Families:
         if self._space is None:
             return None
         members = [item for item in [await self._ledger.get_session(one) for one in member_ids] if item is not None]
-        # (One filed under a project by an earlier build stays that project's.)
+        # (One filed under a project by an earlier build stays that project's; dialogue sessions never form families.)
         members = [
-            item for item in members if item.kind == "single" and (not item.project or item.project == DEFAULT_PROJECT)
+            item
+            for item in members
+            if item.kind == "single"
+            and item.kind != SESSION_KIND_DIALOGUE
+            and (not item.project or item.project == DEFAULT_PROJECT)
         ]
         if not members:
             return None

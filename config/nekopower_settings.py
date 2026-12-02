@@ -2563,3 +2563,39 @@ IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
 """Maximum number of reference images allowed by the standard image
 generation/editing plugin contract."""
 
+# ---------------------------------------------------------------------------
+# Dialogue / Messenger task-agent sessions (1-per-session silent dialogue)
+# ---------------------------------------------------------------------------
+
+DIALOGUE_TURN_MAX_REQUESTS = 3
+"""Hard ceiling on model requests per silent dialogue turn."""
+
+DIALOGUE_TURN_MIN_OUTPUT_TOKENS = 256
+DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS = 300
+DIALOGUE_TURN_MAX_OUTPUT_TOKENS = 600
+"""Bounds on ``max_output_tokens`` for a single silent dialogue turn."""
+
+DIALOGUE_TURN_MIN_TIMEOUT_SECONDS = 5.0
+DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS = 25.0
+DIALOGUE_TURN_MAX_TIMEOUT_SECONDS = 35.0
+"""Bounds on total request/turn timeout for a single silent dialogue turn."""
+
+DIALOGUE_MEMORY_RECALL_MAX_TOKENS = 800
+"""Hard token ceiling on formatted memory recall results returned to a messenger task agent."""
+
+DIALOGUE_MEMORY_BUDGET_MS = 800
+"""Latency budget in milliseconds passed to memory_server recall endpoints."""
+
+DIALOGUE_RECENT_TASKS_MAX_ITEMS = 8
+DIALOGUE_RECENT_TASKS_MAX_TOKENS = 400
+"""Caps on read-only recent task summaries returned to a messenger task agent."""
+
+DIALOGUE_SPACE_NOTES_MAX_ITEMS = 6
+DIALOGUE_SPACE_NOTES_MAX_TOKENS = 400
+"""Caps on read-only task-agent space notes returned to a messenger task agent."""
+
+DIALOGUE_SYSTEM_CONTEXT_MAX_TOKENS = 2_000
+DIALOGUE_PROMPT_TEXT_MAX_TOKENS = 4_000
+"""Hard input token caps on caller-supplied system context and prompt text for dialogue turns."""
+
+

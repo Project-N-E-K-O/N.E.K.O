@@ -550,7 +550,7 @@ async def test_a_session_is_not_opened_while_the_folder_of_templates_cannot_be_r
     assert llm.requests == []
     # The built-in presets are listed all the same, each with why it cannot be used.
     listed = await host.templates()
-    assert [item["name"] for item in listed] == ["boss", "worker", "scout", "inspector", "planner", "general"]
+    assert [item["name"] for item in listed] == ["boss", "worker", "scout", "inspector", "planner", "general", "messenger"]
     assert all(not item["valid"] and "cannot be read" in item["error"] for item in listed)
 
 
@@ -914,12 +914,17 @@ async def test_every_session_has_the_preset_of_its_kind_unless_one_is_named(tmp_
             kind: await ledger.create_session(
                 lanlan_name="Lan", name=kind, kind=kind, project="p" if kind in ("project", "line") else None
             )
-            for kind in ("project", "line", "single", "child", "fork")
+            for kind in ("project", "line", "single", "child", "fork", "dialogue")
         }
 
         # The leader of a project is its lead; a member that nobody named a preset for works, like a session of its own.
         assert {kind: session.preset for kind, session in made.items()} == PRESET_OF_KIND == {
-            "project": "boss", "line": "general", "single": "general", "child": "worker", "fork": "shadow",
+            "project": "boss",
+            "line": "general",
+            "single": "general",
+            "child": "worker",
+            "fork": "shadow",
+            "dialogue": "messenger",
         }
         # The one a project has is found again, with the preset it was made with.
         found, created = await ledger.project_session("Lan", "p")
@@ -982,7 +987,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.
