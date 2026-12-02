@@ -244,6 +244,7 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # Free service (lanlan.tech / lanlan.app, fixed free-model name) uses thinking.type style,
     # normally sending disabled; focus_extra_body flips it to enabled for focused cognition.
     "free-model": EXTRA_BODY_CLAUDE,
+    "free-memory-model": EXTRA_BODY_CLAUDE,
     # Claude family (native Anthropic: enabling requires adaptive; no switch in this PR, see EXTRA_BODY_ANTHROPIC).
     "claude-sonnet-5-5": EXTRA_BODY_ANTHROPIC_BETWEEN_TOOLS,
     "claude-haiku-5-5": EXTRA_BODY_ANTHROPIC,

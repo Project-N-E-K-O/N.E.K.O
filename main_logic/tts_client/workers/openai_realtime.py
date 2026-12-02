@@ -195,9 +195,9 @@ async def _stream_realtime_tts_response(
                     raise _OpenAIRealtimeTtsError(
                         f"OpenAI Realtime TTS response incomplete{detail}"
                     )
-                if status and status != "completed":
+                if status != "completed":
                     raise _OpenAIRealtimeTtsError(
-                        f"OpenAI Realtime TTS unexpected response status: {status}"
+                        f"OpenAI Realtime TTS unexpected response status: {status or 'missing'}"
                     )
                 break
         else:

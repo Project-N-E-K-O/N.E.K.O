@@ -109,7 +109,7 @@ DEFAULT_ASSIST_API_PROFILES = {
     'free': {
         'OPENROUTER_URL': "https://www.lanlan.tech/text/v1",
         'CONVERSATION_MODEL': "free-model",
-        'MEMORY_MODEL': "free-model",
+        'MEMORY_MODEL': "free-memory-model",
         'RECOGNITION_MODEL': "free-mini-model",
         'DECISION_MODEL': "free-mini-model",
         'DECISION_PROTOCOL': "chat_fallback",

@@ -65,7 +65,7 @@
       "description": "阶跃星辰赞助，免费使用，无需API Key，有使用限额",
       "openrouter_url": "https://www.lanlan.tech/text/v1",
       "conversation_model": "free-model",
-      "memory_model": "free-model",
+      "memory_model": "free-memory-model",
       "recognition_model": "free-mini-model",
       "decision_model": "free-mini-model",
       "decision_protocol": "chat_fallback",
