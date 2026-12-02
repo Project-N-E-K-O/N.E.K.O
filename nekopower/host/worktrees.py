@@ -4545,7 +4545,7 @@ class WorktreeManager:
         per_file_cap = int(settings.COMMISSION_DIFF_FILE_MAX_BYTES)
         total_cap = int(settings.COMMISSION_DIFF_TOTAL_MAX_BYTES)
 
-        if worktree.kind == "copy":
+        if worktree.kind != "git":
             if result is None or not result.files:
                 return []
             entries: list[dict[str, Any]] = []
@@ -4568,6 +4568,9 @@ class WorktreeManager:
                         "binary": binary,
                         "size_bytes": size_bytes,
                         "patch": "",
+                        # Copy worktrees have no git baseline for unified hunks; mark text
+                        # patches as truncated so callers never treat empty patch as complete.
+                        "truncated": not binary,
                     }
                 )
             return entries
@@ -4600,20 +4603,37 @@ class WorktreeManager:
 
         window = files[: max_files + 1]
         new_paths = [change.path for change in window if change.status != "deleted"]
-        old_paths = [change.path for change in window if change.status == "deleted"]
+        old_paths = [change.path for change in window if change.status != "added"]
         new_sizes = await self._blob_sizes(root, new_ref, new_paths) if new_paths else {}
         old_sizes = await self._blob_sizes(root, old_ref, old_paths) if old_paths else {}
+        large_blob_cap = max(per_file_cap * 4, 1_048_576)
 
         entries = []
         used_patch_bytes = 0
         for idx, change in enumerate(window):
             binary = change.added is None and change.deleted is None
-            size_bytes = old_sizes.get(change.path) if change.status == "deleted" else new_sizes.get(change.path)
+            new_size = new_sizes.get(change.path)
+            old_size = old_sizes.get(change.path)
+            size_bytes = old_size if change.status == "deleted" else new_size
             patch_text = ""
             patch_truncated = False
             omitted_by_budget = False
+            oversized_blob = (
+                (change.status == "added" and new_size is not None and new_size > per_file_cap)
+                or (change.status == "deleted" and old_size is not None and old_size > per_file_cap)
+                or (
+                    change.status == "modified"
+                    and (
+                        (old_size is not None and old_size > large_blob_cap)
+                        or (new_size is not None and new_size > large_blob_cap)
+                    )
+                )
+            )
             if not binary and idx < max_files:
-                if used_patch_bytes < total_cap:
+                if oversized_blob:
+                    patch_truncated = True
+                    omitted_by_budget = True
+                elif used_patch_bytes < total_cap:
                     diff_run = await self._git(
                         root,
                         "diff",

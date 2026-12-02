@@ -581,6 +581,64 @@ async def test_console_plan_falls_back_to_waiting_user_question_and_default_memb
                 )
             ).json()
             assert "+moved_ok" in d_moved_file["patch"]
+
+            # Silent and child commissions still archive validated media artifacts for Console detail view.
+            silent_dir = tmp_path / "nekopower" / "task_agents" / "sessions" / "sess_silent"
+            silent_outputs = silent_dir / "outputs"
+            silent_outputs.mkdir(parents=True)
+            silent_png = _png_bytes((200, 80, 40))
+            (silent_outputs / "silent_chart.png").write_bytes(silent_png)
+            c_silent, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="Silent chart job",
+                dispatch_text="Generate chart silently",
+                user_text="Generate chart silently",
+                source="dispatch",
+                route="task_agent",
+                delivery="silent",
+                session_dir=str(silent_dir),
+            )
+            await host.ledger.transition(c_silent.id, "working")
+            ended_silent = await host.task_agents._end(
+                c_silent.id,
+                "done",
+                reason="done",
+                text="Silent report finished.",
+                report_artifacts=["outputs/silent_chart.png"],
+            )
+            assert ended_silent is True
+            # Silent commission writes no outbox report, yet archives the image for Console endpoints.
+            assert await host.ledger.outbox_pending() == []
+            silent_arts = (await client.get(f"/console/commissions/{c_silent.id}/artifacts", headers=headers)).json()
+            assert len(silent_arts["items"]) == 1
+            assert silent_arts["items"][0]["name"] == "silent_chart.png"
+            assert silent_arts["items"][0]["exists"] is True
+
+            child_dir = tmp_path / "nekopower" / "task_agents" / "sessions" / "sess_child_art"
+            (child_dir / "outputs").mkdir(parents=True)
+            (child_dir / "outputs" / "child_plot.png").write_bytes(silent_png)
+            c_child, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="Child plot job",
+                dispatch_text="Plot",
+                user_text="Plot",
+                source="task_agent",
+                route="task_agent",
+                parent_id=c_silent.id,
+                session_dir=str(child_dir),
+            )
+            await host.ledger.transition(c_child.id, "working")
+            ended_child = await host.task_agents._end(
+                c_child.id,
+                "done",
+                reason="done",
+                text="Child finished.",
+                report_artifacts=["outputs/child_plot.png"],
+            )
+            assert ended_child is True
+            child_arts = (await client.get(f"/console/commissions/{c_child.id}/artifacts", headers=headers)).json()
+            assert len(child_arts["items"]) == 1
+            assert child_arts["items"][0]["name"] == "child_plot.png"
     finally:
         await host.shutdown()
 

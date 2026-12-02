@@ -915,7 +915,7 @@ class CallbacksMixin:
             self._read_trusted_plan_copy_sync, plan_path, session_dir or None
         )
         submitted_plan_copy = disk_plan_on_submit if disk_plan_on_submit is not None else plan_body
-        step_count = extract_plan_step_count(submitted_plan_copy or plan_body)
+        step_count = extract_plan_step_count(submitted_plan_copy)
         host_title = str(commission.title or "").strip() if commission is not None else ""
         # Security & spoken-delivery policy (owner 4.1):
         # Never use the agent-supplied ``summary`` in approval prompts (keeps
@@ -981,7 +981,7 @@ class CallbacksMixin:
                 "plan_approval": True,
                 "questions": questions,
                 "plan_path": plan_path,
-                "plan_text": plan_text,
+                "plan_text": submitted_plan_copy,
                 "plan_steps": step_count,
                 "output_hint": plan_output_hint,
             },

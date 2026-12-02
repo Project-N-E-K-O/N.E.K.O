@@ -1665,3 +1665,225 @@ async def test_cancelled_commit_buffers_pending_card_for_reconnect_flush() -> No
     with pytest.raises(asyncio.CancelledError):
         await withdraw_task
     assert "del-cancel-withdraw" not in getattr(mgr, "_pending_task_outcome_commits", {})
+
+
+@pytest.mark.asyncio
+async def test_websocket_endpoint_reconnect_flushes_pending_cards_without_new_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real websocket_router.websocket_endpoint reconnect auto-flushes buffered cards without any new turn."""
+    from main_routers import websocket_router
+
+    mgr = _OutcomeManager(ws=None)
+    mgr.is_active = False
+    mgr.active_session_is_idle = True
+    mgr.cleanup = lambda **_kw: asyncio.sleep(0)  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr if name == "Neko" else None,
+    )
+
+    silent_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-real-ws-reconn",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Background audit",
+        "source_kind": "task_agent",
+        "source_name": "Background audit",
+        "text": "Audit done offline.",
+        "summary": "Audit done offline.",
+        "detail": "Audit done offline.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "silent",
+        "commission_ref": {"page": "commission", "commission": "comm-real-ws-reconn", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(silent_event)
+    assert mgr.pending_agent_callbacks == []
+    assert len(getattr(mgr, "_pending_task_outcome_commits", {})) == 1
+
+    class _EndpointSocket:
+        client_state = WebSocketState.CONNECTED
+
+        def __init__(self) -> None:
+            self.client = SimpleNamespace(host="127.0.0.1")
+            self.headers: dict[str, str] = {}
+            self.url = SimpleNamespace(hostname="127.0.0.1")
+            self.query_params = {"caps": "task_outcome,spoken_delta"}
+            self.sent: list[dict[str, Any]] = []
+            self.accepted = False
+            self.closed = False
+            self._receive_calls = 0
+
+        async def accept(self) -> None:
+            self.accepted = True
+
+        async def receive(self) -> dict[str, Any]:
+            self._receive_calls += 1
+            # Let the reconnect-triggered flush task run before closing.
+            await mgr.flush_bg()
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            self.sent.append(payload)
+
+        async def send_text(self, payload: str) -> None:
+            return None
+
+        async def close(self, *_a: Any, **_kw: Any) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(websocket_router, "get_config_manager", object)
+    monkeypatch.setattr(websocket_router, "get_session_manager", lambda: {"Neko": mgr})
+    monkeypatch.setattr(websocket_router, "get_session_id", lambda: {})
+    monkeypatch.setattr(websocket_router, "_show_waiting_enable_card", lambda *_a, **_kw: asyncio.sleep(0))
+
+    ws = _EndpointSocket()
+    await websocket_router.websocket_endpoint(ws, "Neko")  # type: ignore[arg-type]
+    await mgr.flush_bg()
+
+    assert ws.accepted is True
+    commits = [f for f in ws.sent if f.get("type") == "task_outcome_commit"]
+    assert len(commits) == 1
+    assert commits[0]["mode"] == "standalone"
+    assert commits[0]["block"]["commissionId"] == "comm-real-ws-reconn"
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_direct_reply_discards_stale_card_if_chat_clears_before_or_during_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Direct reply discards its card instead of committing or buffering if chat resets before/during commit."""
+    # 1. Chat clears during handle_proactive_complete (before commit_task_outcome).
+    ws_before = _ConnectedWS()
+    mgr_before = _OutcomeManager(ws_before)
+    commit_calls: list[dict[str, Any]] = []
+
+    async def _rotate_before() -> None:
+        mgr_before.current_speech_id = "sid-stale-before"
+
+    async def _send_before(text: str, *_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def _complete_resets(**_kw: Any) -> None:
+        mgr_before.invalidate_staged_task_outcomes_for_reset()
+
+    async def _record_commit(delivery_id: str, **kwargs: Any) -> bool:
+        commit_calls.append({"delivery_id": delivery_id, **kwargs})
+        return True
+
+    mgr_before.rotate_speech_id_for_response_done = _rotate_before  # type: ignore[method-assign]
+    mgr_before.send_lanlan_response = _send_before  # type: ignore[method-assign]
+    mgr_before.handle_proactive_complete = _complete_resets  # type: ignore[method-assign]
+    mgr_before.commit_task_outcome = _record_commit  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_before if name == "Neko" else None,
+    )
+
+    event_before: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-direct-clear-before",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Direct report",
+        "source_kind": "task_agent",
+        "source_name": "Direct report",
+        "text": "Direct reply.",
+        "summary": "Direct reply.",
+        "detail": "Direct reply.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "proactive",
+        "direct_reply": True,
+        "commission_ref": {"page": "commission", "commission": "comm-direct-clear-before", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(event_before)
+    assert commit_calls == []
+    assert getattr(mgr_before, "_pending_task_outcome_commits", {}) == {}
+
+    # 2. Chat clears while commit_task_outcome is failing -> must NOT buffer under new generation.
+    ws_during = _ConnectedWS()
+    mgr_during = _OutcomeManager(ws_during)
+
+    async def _rotate_during() -> None:
+        mgr_during.current_speech_id = "sid-stale-during"
+
+    async def _send_during(text: str, *_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def _complete_ok(**_kw: Any) -> None:
+        return None
+
+    async def _commit_resets_and_fails(delivery_id: str, **kwargs: Any) -> bool:
+        mgr_during.invalidate_staged_task_outcomes_for_reset()
+        return False
+
+    mgr_during.rotate_speech_id_for_response_done = _rotate_during  # type: ignore[method-assign]
+    mgr_during.send_lanlan_response = _send_during  # type: ignore[method-assign]
+    mgr_during.handle_proactive_complete = _complete_ok  # type: ignore[method-assign]
+    mgr_during.commit_task_outcome = _commit_resets_and_fails  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_during if name == "Neko" else None,
+    )
+
+    event_during = {**event_before, "task_id": "comm-direct-clear-during"}
+    await character_runtime._handle_agent_event(event_during)
+    assert getattr(mgr_during, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_commit_task_outcome_aborts_send_if_generation_bumps_during_pending_flush() -> None:
+    """commit_task_outcome re-checks expected_generation after flushing pending cards and preserves A->B order otherwise."""
+    # 1. Generation bumps while pending card A flushes -> card B aborts before send_json.
+    mgr_reset = _OutcomeManager(ws=None)
+    mgr_reset._remember_pending_task_outcome_commit(
+        "del-pending-a", _sample_outcome_block("comm-pending-a"), generation=0
+    )
+
+    class _ResetOnFlushWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            await super().send_json(payload)
+            if payload.get("delivery_id") == "del-pending-a":
+                mgr_reset.invalidate_staged_task_outcomes_for_reset()
+
+    ws_reset = _ResetOnFlushWS()
+    mgr_reset._websocket_slot = ws_reset
+    sent_b = await mgr_reset.commit_task_outcome(
+        "del-attach-b",
+        mode="attach",
+        turn_id="turn-gen0",
+        block=_sample_outcome_block("comm-attach-b"),
+        expected_generation=0,
+    )
+    assert sent_b is False
+    sent_ids = [f.get("delivery_id") for f in ws_reset.sent if f.get("type") == "task_outcome_commit"]
+    assert sent_ids == ["del-pending-a"]
+
+    # 2. Without reset, pending card A flushes strictly before card B.
+    mgr_ok = _OutcomeManager(ws=None)
+    mgr_ok._remember_pending_task_outcome_commit(
+        "del-order-a", _sample_outcome_block("comm-order-a"), generation=0
+    )
+    ws_ok = _ConnectedWS()
+    mgr_ok._websocket_slot = ws_ok
+    sent_ok = await mgr_ok.commit_task_outcome(
+        "del-order-b",
+        mode="attach",
+        turn_id="turn-ok",
+        block=_sample_outcome_block("comm-order-b"),
+        expected_generation=0,
+    )
+    assert sent_ok is True
+    ordered_ids = [f.get("delivery_id") for f in ws_ok.sent if f.get("type") == "task_outcome_commit"]
+    assert ordered_ids == ["del-order-a", "del-order-b"]

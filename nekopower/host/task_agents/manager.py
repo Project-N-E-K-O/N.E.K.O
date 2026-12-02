@@ -5495,6 +5495,26 @@ class TaskAgentManager(
             return False
         report = None
         media_artifacts: list[dict[str, Any]] = []
+        output_hint = ""
+        if target != "cancelled" and (text or report_artifacts):
+            from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
+
+            try:
+                async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
+                    media_artifacts, output_hint = await self._collect_report_media_artifacts(
+                        commission,
+                        text=text,
+                        explicit_paths=report_artifacts,
+                        extra_allowed_roots=report_allowed_roots,
+                        ephemeral_roots=ephemeral_roots,
+                    )
+            except TimeoutError:
+                logger.warning(
+                    "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
+                    commission_id,
+                    TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+                )
+                media_artifacts, output_hint = [], ""
         if commission.parent_id is None and target != "cancelled":
             # Whoever stopped it knows; the task brain reports a stop when one is due.
             # The commission's own setting decides; the task agent's wish is the fallback.
@@ -5507,26 +5527,8 @@ class TaskAgentManager(
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
-            output_hint = ""
-            if not quiet and delivery != "silent":
-                from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
-
-                try:
-                    async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
-                        media_artifacts, output_hint = await self._collect_report_media_artifacts(
-                            commission,
-                            text=text,
-                            explicit_paths=report_artifacts,
-                            extra_allowed_roots=report_allowed_roots,
-                            ephemeral_roots=ephemeral_roots,
-                        )
-                except TimeoutError:
-                    logger.warning(
-                        "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
-                        commission_id,
-                        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
-                    )
-                    media_artifacts, output_hint = [], ""
+            report_media = None if (quiet or delivery == "silent") else (media_artifacts or None)
+            report_output_hint = "" if (quiet or delivery == "silent") else output_hint
             archive_has_plan = False
             archive_has_diff = bool(has_diff)
             try:
@@ -5552,13 +5554,15 @@ class TaskAgentManager(
                 source_name=commission.title,
                 delivery_mode=delivery,
                 visibility=[] if quiet else None,
-                media_artifacts=media_artifacts or None,
-                output_hint=output_hint,
+                media_artifacts=report_media,
+                output_hint=report_output_hint,
                 highlights=list(highlights) if highlights else None,
                 has_diff=archive_has_diff,
                 has_plan=archive_has_plan,
                 landed_files_count=landed_files_count,
             )
+        elif unless is not None and unless():
+            return False
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
         child_tainted = commission_id in self._tainted_commissions or bool(

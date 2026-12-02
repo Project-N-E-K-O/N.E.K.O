@@ -892,3 +892,205 @@ async def test_send_lanlan_response_checks_spoken_delta_cap_under_ws_lock_and_ke
     assert "tts_enabled" not in sync_item_b
     assert "ui_enabled" not in sync_item_b
     assert "tts_cutover" not in sync_item_b
+
+
+def test_callback_render_preserves_full_paths_in_text_mode_when_spoken_brief_missing() -> None:
+    """Pure text mode (spoken=False) keeps full file paths for task_agent callbacks without spoken_brief while capping tokens."""
+    cb = {
+        "origin": "task_result",
+        "channel": "task_agent",
+        "source_kind": "task_agent",
+        "source_name": "ConfigSync",
+        "status": "completed",
+        "summary": "Copied /home/alice/old/config.toml to /home/alice/new/config.toml",
+        "detail": "",
+        "delivery_mode": "proactive",
+    }
+    rendered_text = _build_callback_instruction(
+        [cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=False
+    )
+    assert "/home/alice/old/config.toml" in rendered_text
+    assert "/home/alice/new/config.toml" in rendered_text
+
+    rendered_spoken = _build_callback_instruction(
+        [cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=True
+    )
+    assert "/home/alice/old" not in rendered_spoken
+    assert "/home/alice/new" not in rendered_spoken
+    assert "config.toml" in rendered_spoken
+
+    long_cb = {
+        **cb,
+        "summary": " ".join(f"item{i}" for i in range(420)),
+    }
+    rendered_long = _build_callback_instruction(
+        [long_cb], lang="en", lanlan_name="Neko", master_name="Master", spoken=False
+    )
+    assert count_tokens(rendered_long) <= TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS + 90
+
+
+@pytest.mark.asyncio
+async def test_send_spoken_only_delta_frame_times_out_without_blocking_tts_enqueue() -> None:
+    """Display-socket backpressure or lock contention times out spoken-only WS delta without stalling TTS chunks."""
+    import re
+    from queue import Queue
+
+    stalled_forever = asyncio.Event()
+
+    class _StalledWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            await stalled_forever.wait()
+
+    ws = _StalledWS()
+    tts_enqueued: list[tuple[str, str]] = []
+
+    class _BackpressureTurnHarness(TurnMixin):
+        def __init__(self) -> None:
+            self.lanlan_name = "Neko"
+            self.master_name = "Master"
+            self.websocket = ws
+            self.websocket_lock = asyncio.Lock()
+            self._spoken_only_delta_send_timeout_s = 0.03
+            self.use_tts = True
+            self.tts_ready = True
+            self.tts_thread = SimpleNamespace(is_alive=lambda: True)
+            self.tts_cache_lock = asyncio.Lock()
+            self.tts_pending_chunks: list[tuple[str, str]] = []
+            self.tts_response_queue = Queue()
+            self._takeover_active = False
+            self.current_speech_id = "turn-bp-1"
+            self._active_text_request_id = "req-bp"
+            self.emotion_pattern = re.compile(r"<(.*?)>")
+            self.sync_message_queue = Queue()
+            self._current_ai_turn_text = ""
+            self._current_ai_turn_id = ""
+            self._current_ai_turn_started_at = 0.0
+            self._current_ai_turn_reply_owner = None
+            self._current_ai_turn_observation = None
+            self._current_ai_turn_client_owned = False
+            self._current_ai_turn_type = "assistant_message"
+            self._turn_has_spoken = False
+            self.session = None
+            self.state = None
+            self._pending_ai_voice_echo_chunks = deque()
+            self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
+
+        def _enqueue_tts_text_chunk(self, sid: str, text: str) -> None:
+            tts_enqueued.append((sid, text))
+
+    mgr = _BackpressureTurnHarness()
+
+    # 1. Stalled send_json times out quickly; both consecutive TTS summary chunks still enqueue cleanly.
+    await asyncio.wait_for(
+        mgr.handle_text_data(
+            "Summary chunk 1.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True
+        ),
+        timeout=0.5,
+    )
+    await asyncio.wait_for(
+        mgr.handle_text_data(
+            "Summary chunk 2.", False, ui_enabled=False, tts_enabled=True, tts_cutover=False
+        ),
+        timeout=0.5,
+    )
+    assert tts_enqueued == [
+        ("turn-bp-1", "Summary chunk 1."),
+        ("turn-bp-1", "Summary chunk 2."),
+    ]
+    assert ws.sent == []
+
+    # 2. Held websocket_lock also times out cleanly and returns False without hanging.
+    async with mgr.websocket_lock:
+        ok = await asyncio.wait_for(
+            mgr._send_spoken_only_delta_frame(
+                "Locked chunk", turn_id="turn-bp-1", tts_cutover=True, timeout_s=0.03
+            ),
+            timeout=0.5,
+        )
+    assert ok is False
+
+
+@pytest.mark.asyncio
+async def test_plan_approval_uses_single_submitted_plan_copy_for_card_steps_and_archive(
+    tmp_path: Path,
+) -> None:
+    """_cb_plan_approval uses one submitted_plan_copy snapshot across card plan_text, step count, and archive."""
+    paths = HostPaths(tmp_path / "nekopower")
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        # 1. Trusted disk plan.md diverges from payload["plan_text"] -> disk copy wins everywhere.
+        session_dir = tmp_path / "sess-plan-sync"
+        session_dir.mkdir(parents=True, exist_ok=True)
+        plan_file = session_dir / "plan.md"
+        disk_plan = "# Updated Plan\n1. Inspect schema\n2. Apply migration\n3. Verify queries\n"
+        plan_file.write_text(disk_plan, encoding="utf-8")
+
+        comm_disk, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Migrate database",
+            dispatch_text="Migrate database safely",
+            source="dispatch",
+            route="task_agent",
+            session_dir=str(session_dir),
+            lang="en",
+        )
+        ask_payloads: list[dict[str, Any]] = []
+
+        class _PlanHarness(CallbacksMixin):
+            def __init__(self, cid: str) -> None:
+                self._ledger = ledger
+                self._cid = cid
+
+            def _at_work_in(self, _sid: str) -> str:
+                return self._cid
+
+            async def _ask(self, _cid: str, payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+                ask_payloads.append(payload)
+                return {"text": "revise", "choice": None, "selected": None}
+
+        harness_disk = _PlanHarness(comm_disk.id)
+        await harness_disk._cb_plan_approval(
+            "sess-1",
+            {
+                "plan_path": str(plan_file),
+                "plan_text": "1. Stale payload draft",
+                "summary": "Agent summary ignored",
+            },
+        )
+        assert len(ask_payloads) == 1
+        assert ask_payloads[0]["plan_text"] == disk_plan
+        assert ask_payloads[0]["plan_steps"] == 3
+        archive_disk = await ledger.get_commission_archive(comm_disk.id)
+        assert archive_disk is not None
+        assert archive_disk.plan_copy == disk_plan
+        assert archive_disk.plan_approved_at is None
+
+        # 2. Missing disk file -> falls back uniformly to payload plan_text.strip() everywhere.
+        comm_fallback, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Fallback plan",
+            dispatch_text="Fallback plan goal",
+            source="dispatch",
+            route="task_agent",
+            session_dir=str(session_dir),
+            lang="en",
+        )
+        ask_payloads.clear()
+        harness_fallback = _PlanHarness(comm_fallback.id)
+        payload_plan = "1. Prepare draft\n2. Run checks"
+        await harness_fallback._cb_plan_approval(
+            "sess-2",
+            {
+                "plan_path": str(session_dir / "missing.md"),
+                "plan_text": f"  {payload_plan}  \n",
+            },
+        )
+        assert len(ask_payloads) == 1
+        assert ask_payloads[0]["plan_text"] == payload_plan
+        assert ask_payloads[0]["plan_steps"] == 2
+        archive_fallback = await ledger.get_commission_archive(comm_fallback.id)
+        assert archive_fallback is not None
+        assert archive_fallback.plan_copy == payload_plan
+    finally:
+        await ledger.close()

@@ -438,14 +438,53 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
         assert omitted_patch["omitted_by_budget"] is True
 
         # If _blob_sizes fails, size_bytes is None (never silently 0).
+        orig_blob_sizes = mgr._blob_sizes
+
         async def _fail_blob_sizes(*_args: object, **_kwargs: object) -> dict[str, int]:
             return {}
 
         monkeypatch.setattr(mgr, "_blob_sizes", _fail_blob_sizes)
         no_size_entries = await mgr.capture_diff_entries(wt, merged)
         assert all(item["size_bytes"] is None for item in no_size_entries)
+        monkeypatch.setattr(mgr, "_blob_sizes", orig_blob_sizes)
     finally:
         await mgr.remove(wt)
+
+    # Pre-diff blob size guard skips spawning `git diff` for oversized blobs and marks truncated=True.
+    monkeypatch.setattr(np_settings, "COMMISSION_DIFF_FILE_MAX_BYTES", 256 * 1024)
+    monkeypatch.setattr(np_settings, "COMMISSION_DIFF_TOTAL_MAX_BYTES", 2 * 1024 * 1024)
+    wt_large = await mgr.create(repo, wt_root / "w_large")
+    try:
+        (wt_large.path / "small.txt").write_bytes(b"ok\n")
+        (wt_large.path / "big_added.txt").write_bytes(b"a" * (np_settings.COMMISSION_DIFF_FILE_MAX_BYTES + 1024))
+        (wt_large.path / "tracked.py").write_bytes(b"x = 1\n" + (b"# pad\n" * 200_000))
+        merged_large = await mgr.merge_back(wt_large)
+        assert merged_large.status == "landed"
+
+        diff_paths_called: list[str] = []
+        orig_git = mgr._git
+
+        async def _spy_git(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args and args[0] == "diff":
+                diff_paths_called.append(args[-1])
+            return await orig_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(mgr, "_git", _spy_git)
+        large_entries = await mgr.capture_diff_entries(wt_large, merged_large)
+        by_large = {item["path"]: item for item in large_entries}
+        assert ":(literal,top)small.txt" in diff_paths_called
+        assert ":(literal,top)big_added.txt" not in diff_paths_called
+        assert ":(literal,top)tracked.py" not in diff_paths_called
+        assert "+ok" in by_large["small.txt"]["patch"]
+        assert by_large["small.txt"]["truncated"] is False
+        assert by_large["big_added.txt"]["patch"] == ""
+        assert by_large["big_added.txt"]["truncated"] is True
+        assert by_large["big_added.txt"]["omitted_by_budget"] is True
+        assert by_large["tracked.py"]["patch"] == ""
+        assert by_large["tracked.py"]["truncated"] is True
+        assert by_large["tracked.py"]["omitted_by_budget"] is True
+    finally:
+        await mgr.remove(wt_large)
 
 
 def test_write_diff_snapshot_guards_metadata_overflow_and_temp_symlinks(
@@ -691,6 +730,50 @@ def test_write_diff_snapshot_merges_multiple_landings_for_same_commission(tmp_pa
     race_loaded = read_diff_snapshot_sync(session_dir, results[0][0])
     assert race_loaded is not None
     assert {item["path"] for item in race_loaded["files"]} == {f"src/part_{i}.py" for i in range(8)}
+
+
+async def test_copy_worktree_capture_diff_entries_marks_non_binary_patches_truncated(tmp_path: Path) -> None:
+    from nekopower.host.worktrees import FileChange, MergeResult, Worktree
+
+    repo_root = tmp_path / "copy_proj"
+    (repo_root / "src").mkdir(parents=True)
+    (repo_root / "assets").mkdir(parents=True)
+    (repo_root / "src" / "app.py").write_bytes(b"print('updated')\n")
+    (repo_root / "assets" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x01")
+
+    wt = Worktree(
+        id="wt-copy-1",
+        repo_root=repo_root,
+        path=tmp_path / "wt_copy",
+        subpath="",
+        start="",
+        kind="copy",
+    )
+    merged = MergeResult(
+        status="landed",
+        files=(
+            FileChange(path="src/app.py", status="modified", added=4, deleted=1),
+            FileChange(path="assets/icon.png", status="added", added=None, deleted=None),
+        ),
+    )
+
+    mgr = WorktreeManager()
+    entries = await mgr.capture_diff_entries(wt, merged)
+    by_path = {item["path"]: item for item in entries}
+    assert by_path["src/app.py"]["binary"] is False
+    assert by_path["src/app.py"]["patch"] == ""
+    assert by_path["src/app.py"]["truncated"] is True
+    assert by_path["src/app.py"]["size_bytes"] == len("print('updated')\n".encode("utf-8"))
+    assert by_path["assets/icon.png"]["binary"] is True
+    assert by_path["assets/icon.png"]["patch"] == ""
+    assert by_path["assets/icon.png"]["truncated"] is False
+    assert by_path["assets/icon.png"]["size_bytes"] == 10
+
+    snap = build_bounded_diff_snapshot("c_copy", entries)
+    assert snap["truncated"] is True
+    assert snap["patches"]["src/app.py"]["patch"] == ""
+    assert snap["patches"]["src/app.py"]["truncated"] is True
+    assert snap["patches"]["assets/icon.png"]["truncated"] is False
 
 
 def test_extract_doing_step_strips_duplicate_commission_title_prefix() -> None:

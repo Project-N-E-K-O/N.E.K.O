@@ -286,7 +286,7 @@ def _render_callback_inner_item(
         from utils.tokenize import truncate_to_tokens
 
         text = raw_spoken_brief or raw_summary or raw_detail
-        if text and (spoken or not raw_spoken_brief):
+        if text and spoken:
             text = simplify_for_spoken_delivery(text)
         if text:
             text = truncate_to_tokens(text, TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS).strip()

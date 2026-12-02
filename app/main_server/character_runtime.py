@@ -18,6 +18,7 @@
 import asyncio
 import atexit
 import base64
+import inspect
 import ipaddress
 import logging
 import sys
@@ -1928,6 +1929,10 @@ async def _handle_agent_event(event: dict):
             if (event.get("ai_behavior") or "").strip() == "blind":
                 delivery_mode = "silent"
 
+            get_gen_fn = getattr(mgr, "_get_task_outcome_generation", None)
+            outcome_gen: int | None = (
+                int(get_gen_fn()) if callable(get_gen_fn) else None
+            )
             outcome_delivery_id = str(event.get("delivery_id") or "").strip() or uuid.uuid4().hex
             outcome_block: dict[str, Any] | None = None
             outcome_ready = False
@@ -2001,27 +2006,61 @@ async def _handle_agent_event(event: dict):
                             and not outcome_already_committed
                             and hasattr(mgr, "commit_task_outcome")
                         ):
-                            sent_direct_outcome = False
-                            try:
-                                sent_direct_outcome = bool(
-                                    await mgr.commit_task_outcome(
-                                        outcome_delivery_id,
-                                        mode="attach" if direct_reply_sid else "standalone",
-                                        turn_id=direct_reply_sid,
-                                        block=outcome_block,
+                            gen_unchanged = (
+                                outcome_gen is None
+                                or not callable(get_gen_fn)
+                                or int(get_gen_fn()) == outcome_gen
+                            )
+                            if gen_unchanged:
+                                sent_direct_outcome = False
+                                commit_kwargs: dict[str, Any] = {
+                                    "mode": "attach" if direct_reply_sid else "standalone",
+                                    "turn_id": direct_reply_sid,
+                                    "block": outcome_block,
+                                }
+                                if outcome_gen is not None:
+                                    try:
+                                        sig = inspect.signature(mgr.commit_task_outcome)
+                                        accepts_expected_gen = (
+                                            "expected_generation" in sig.parameters
+                                            or any(
+                                                p.kind == inspect.Parameter.VAR_KEYWORD
+                                                for p in sig.parameters.values()
+                                            )
+                                        )
+                                    except (TypeError, ValueError):
+                                        accepts_expected_gen = False
+                                    if accepts_expected_gen:
+                                        commit_kwargs["expected_generation"] = outcome_gen
+                                try:
+                                    sent_direct_outcome = bool(
+                                        await mgr.commit_task_outcome(
+                                            outcome_delivery_id,
+                                            **commit_kwargs,
+                                        )
                                     )
-                                )
-                            except Exception as e:
-                                logger.warning(
-                                    "[EventBus] direct task_result task_outcome commit failed: %s",
-                                    e,
-                                )
-                            if not sent_direct_outcome:
-                                remember_fn = getattr(
-                                    mgr, "_remember_pending_task_outcome_commit", None
-                                )
-                                if callable(remember_fn):
-                                    remember_fn(outcome_delivery_id, outcome_block)
+                                except Exception as e:
+                                    logger.warning(
+                                        "[EventBus] direct task_result task_outcome commit failed: %s",
+                                        e,
+                                    )
+                                if not sent_direct_outcome and (
+                                    outcome_gen is None
+                                    or not callable(get_gen_fn)
+                                    or int(get_gen_fn()) == outcome_gen
+                                ):
+                                    remember_fn = getattr(
+                                        mgr, "_remember_pending_task_outcome_commit", None
+                                    )
+                                    if callable(remember_fn):
+                                        if outcome_gen is not None:
+                                            remember_fn(
+                                                outcome_delivery_id,
+                                                outcome_block,
+                                                generation=outcome_gen,
+                                            )
+                                        else:
+                                            remember_fn(outcome_delivery_id, outcome_block)
                         # detail_text is a user-facing response; do not write it to logger.
                         logger.info(
                             "[EventBus] direct task_result reply delivered (detail_len=%d)",

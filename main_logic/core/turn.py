@@ -494,12 +494,15 @@ class TurnMixin:
         *,
         turn_id: str | None = None,
         tts_cutover: bool = False,
+        timeout_s: float | None = None,
     ) -> bool:
         """Forward a TTS-only spoken stream delta over WebSocket for subtitle/capsule sync.
 
         Does not touch ``sync_message_queue``, ``_current_ai_turn_text``, or
         ``message_cache_for_new_session`` so the full UI text already recorded
         in chat history is never duplicated by post-cutover summary audio.
+        Bounded by a short timeout on lock acquisition and ``send_json`` so
+        display-socket backpressure never stalls subsequent TTS chunks.
         """
         ws = getattr(self, "websocket", None)
         if not (
@@ -525,6 +528,11 @@ class TurnMixin:
         }
         if tts_cutover:
             payload["tts_cutover"] = True
+        effective_timeout = (
+            float(getattr(self, "_spoken_only_delta_send_timeout_s", 0.25))
+            if timeout_s is None
+            else max(0.0, float(timeout_s))
+        )
         try:
             async def _do_send() -> bool:
                 if (
@@ -543,11 +551,22 @@ class TurnMixin:
                     return True
                 return False
 
-            ws_lock = getattr(self, "websocket_lock", None)
-            if ws_lock is not None:
-                async with ws_lock:
-                    return await _do_send()
-            return await _do_send()
+            async def _locked_send() -> bool:
+                ws_lock = getattr(self, "websocket_lock", None)
+                if ws_lock is not None:
+                    async with ws_lock:
+                        return await _do_send()
+                return await _do_send()
+
+            return await asyncio.wait_for(_locked_send(), timeout=effective_timeout)
+        except asyncio.TimeoutError:
+            logger.debug(
+                "[%s] _send_spoken_only_delta_frame timed out after %.2fs (turn_id=%s); skipping delta",
+                getattr(self, "lanlan_name", ""),
+                effective_timeout,
+                effective_turn_id,
+            )
+            return False
         except Exception as exc:
             logger.debug(
                 "[%s] _send_spoken_only_delta_frame WS send failed: %s",

@@ -2158,8 +2158,9 @@ class TreeWork:
                         "additions": 0 if (change.added is None and change.deleted is None) else int(change.added or 0),
                         "deletions": 0 if (change.added is None and change.deleted is None) else int(change.deleted or 0),
                         "binary": change.added is None and change.deleted is None,
-                        "size_bytes": 0,
+                        "size_bytes": None,
                         "patch": "",
+                        "truncated": not (change.added is None and change.deleted is None),
                     }
                     for change in result.files
                 ]

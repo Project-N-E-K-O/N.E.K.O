@@ -283,6 +283,7 @@ class ProactiveMixin:
                         delivery_id,
                         mode="standalone",
                         block=entry["block"],
+                        expected_generation=entry_gen if isinstance(entry_gen, int) else None,
                     )
                 finally:
                     if isinstance(cb, dict):
@@ -367,6 +368,7 @@ class ProactiveMixin:
         mode: str,
         turn_id: str | None = None,
         block: dict[str, Any] | None = None,
+        expected_generation: Optional[int] = None,
     ) -> bool:
         """Commit or withdraw a staged ``task_outcome`` card over WebSocket.
 
@@ -377,6 +379,9 @@ class ProactiveMixin:
           disconnect between stage and commit never loses the card.
         - ``mode="withdraw"`` is reserved strictly for same-commission update
           superseding, character switching, or clearing chat.
+        - When ``expected_generation`` is provided for non-withdraw modes, the
+          conversation generation is verified both before flushing pending cards
+          and again immediately before writing ``payload`` to the WebSocket.
         """
         clean_id = str(delivery_id or "").strip()
         if not clean_id or mode not in ("attach", "standalone", "withdraw"):
@@ -388,6 +393,12 @@ class ProactiveMixin:
                 effective_mode = "standalone"
             else:
                 return False
+        if (
+            expected_generation is not None
+            and effective_mode != "withdraw"
+            and self._get_task_outcome_generation() != expected_generation
+        ):
+            return False
         payload: dict[str, Any] = {
             "type": "task_outcome_commit",
             "delivery_id": clean_id,
@@ -415,8 +426,22 @@ class ProactiveMixin:
             and not getattr(self, "_flushing_pending_task_outcomes", False)
         ):
             await self.flush_pending_task_outcome_commits(exclude_delivery_id=clean_id)
+        if (
+            expected_generation is not None
+            and effective_mode != "withdraw"
+            and self._get_task_outcome_generation() != expected_generation
+        ):
+            return False
+        cur_ws = getattr(self, "websocket", None)
+        if not (
+            cur_ws
+            and hasattr(cur_ws, "client_state")
+            and cur_ws.client_state == cur_ws.client_state.CONNECTED
+            and ws_supports_capability(cur_ws, "task_outcome")
+        ):
+            return False
         try:
-            await ws.send_json(payload)
+            await cur_ws.send_json(payload)
             return True
         except Exception as exc:
             logger.warning(
@@ -483,6 +508,7 @@ class ProactiveMixin:
                         delivery_id,
                         mode="standalone",
                         block=block,
+                        expected_generation=current_gen,
                     )
                 else:
                     staged_now = False
@@ -523,12 +549,14 @@ class ProactiveMixin:
                         mode="attach",
                         turn_id=clean_turn_id,
                         block=block,
+                        expected_generation=current_gen,
                     )
             else:
                 sent = await self.commit_task_outcome(
                     delivery_id,
                     mode="standalone",
                     block=block,
+                    expected_generation=current_gen,
                 )
             if sent:
                 post_commit_gen = self._get_task_outcome_generation()
