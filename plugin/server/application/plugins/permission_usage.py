@@ -48,7 +48,6 @@ import bisect
 import json
 import os
 import re
-import shutil
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -547,7 +546,9 @@ class UsageIndex:
                 # Copied, not moved: the file stays until this run's gap
                 # replaces it (see ensure_seeded), so a stop in between
                 # still finds a gap file it cannot use, i.e. a gap.
-                shutil.copyfile(path, path + ".bad")  # kept for a look, never read back
+                # Only what was read (bounded): kept for a look, never read back.
+                with open(path + ".bad", "wb") as stream:
+                    stream.write(raw)
             except Exception:
                 pass
             return False

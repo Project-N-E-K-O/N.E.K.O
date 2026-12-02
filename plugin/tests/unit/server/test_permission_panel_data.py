@@ -2890,6 +2890,19 @@ def test_a_gap_file_that_is_not_one_is_a_gap_of_its_own(tmp_path, content):
     assert json.loads(gap_file.read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
 
 
+def test_an_oversized_gap_file_is_copied_aside_only_as_far_as_it_was_read(tmp_path):
+    from plugin.server.application.plugins.permission_usage import _GAP_MAX_BYTES, GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / GAP_FILE).write_bytes(b"x" * (_GAP_MAX_BYTES * 50))
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    index = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert index.last_use_since() == index._created
+    assert (tmp_path / "audit" / (GAP_FILE + ".bad")).stat().st_size == _GAP_MAX_BYTES + 1
+
+
 def test_an_unusable_gap_file_stays_until_this_runs_gap_replaces_it(tmp_path):
     """The host stops right after the unusable gap file was found, before
     this run's gap is written: the next start still counts a gap."""
