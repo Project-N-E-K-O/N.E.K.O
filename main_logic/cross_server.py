@@ -235,23 +235,51 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
         return 0
 
     first_idx = len(chat_history) - consecutive
-    parts = []
-    for msg in chat_history[first_idx:]:
-        try:
-            text = msg['content'][0]['text']
-            if text:
-                parts.append(text)
-        except (KeyError, IndexError, TypeError):
-            pass
+    tail_items = chat_history[first_idx:]
+    non_empty_items = []
+    for msg in tail_items:
+        text = _extract_chat_item_text(msg)
+        if text:
+            non_empty_items.append((msg, text))
 
-    if not parts:
+    if not non_empty_items:
         return 0
 
-    # Keep only the latest proactive message, discarding older redundancy to avoid persistent-memory growth.
-    merged = {**chat_history[-1], 'content': [{'type': 'text', 'text': parts[-1]}]}
-    removed = consecutive - 1
-    chat_history[first_idx:] = [merged]
-    logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+    def _is_agent_callback_msg(msg: dict) -> bool:
+        meta = msg.get('metadata')
+        return isinstance(meta, dict) and meta.get('proactive_kind') == 'agent_callback'
+
+    has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
+    if not has_agent_callback:
+        # Keep only the latest idle proactive message, discarding older redundancy to avoid persistent-memory growth.
+        last_msg, last_text = non_empty_items[-1]
+        merged = {**last_msg, 'content': [{'type': 'text', 'text': last_text}]}
+        removed = consecutive - 1
+        chat_history[first_idx:] = [merged]
+        logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+        return removed
+
+    # Preserve distinct plugin/task-agent callback replies (capped to latest 2)
+    # alongside at most the latest 1 plain idle proactive message in chronological
+    # order so an idle proactive comment never wipes out an unsynced report.
+    callback_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if _is_agent_callback_msg(msg)
+    ][-2:]
+    plain_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
+    ][-1:]
+    keep_indices = sorted(set(callback_indices) | set(plain_indices))
+    retained = [
+        {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        for idx in keep_indices
+    ]
+    removed = consecutive - len(retained)
+    if removed <= 0:
+        return 0
+    chat_history[first_idx:] = retained
+    logger.info(
+        f"[cleanup] 精简了 {consecutive} 条未同步连续助手消息，保留 {len(retained)} 条"
+    )
     return removed
 
 
@@ -427,19 +455,48 @@ def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bo
     return bool(marked and pending_user_text)
 
 
-def _assistant_history_message(text, proof, *, system_push: bool = False):
+def _assistant_history_message(
+    text, proof, *, system_push: bool = False, proactive_kind: str | None = None,
+):
     """Preserve producer identity in the original archive, outside model context.
 
     ``system_push``: the reply closes an agent-callback turn, where the
     character relays something the system handed it (a plugin push, a task
     result) rather than answering the user.
+    ``proactive_kind``: optional classifier (e.g. ``'agent_callback'``) used
+    by ``merge_unsynced_tail_assistants`` to preserve unread task/plugin
+    callback reports beneath subsequent idle proactive comments.
     """
     item = {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}
-    item['metadata'] = ({'chat_original_source': dict(proof)} if proof
-                        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()})
+    metadata = (
+        {'chat_original_source': dict(proof)}
+        if proof
+        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()}
+    )
     if system_push:
-        item['metadata'][_LINE_CONTEXT_KEY] = _LINE_CONTEXT_SYSTEM_PUSH
+        metadata[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_SYSTEM_PUSH
+    if proactive_kind:
+        metadata['proactive_kind'] = proactive_kind
+    item['metadata'] = metadata
     return item
+
+
+def _classify_proactive_kind_from_turn_end_msg(message: dict) -> str | None:
+    """Return ``'agent_callback'`` only for turn-end events explicitly tagged
+    by genuine task/plugin callback producers.
+
+    Other proactive paths (greetings, voice proactive nudges, interrupted-reply
+    closes, user-preempted ordinary proactive turns) also reuse
+    ``turn end agent_callback`` to skip bystander checks, so leaving them
+    untagged keeps them from occupying callback report slots during tail merges.
+    """
+    if (
+        isinstance(message, dict)
+        and message.get('data') == 'turn end agent_callback'
+        and message.get('proactive_kind') == 'agent_callback'
+    ):
+        return 'agent_callback'
+    return None
 
 
 def _normalize_pending_user_attachments(pending_user_images: list) -> list[dict]:
@@ -1524,9 +1581,14 @@ async def run_sync_connector(
                                 if len(text_output_cache) > 0:
                                     chat_history.append(
                                         _assistant_history_message(
-                                            text_output_cache, text_output_proof,
+                                            text_output_cache,
+                                            text_output_proof,
                                             system_push=is_agent_callback_turn_end,
-                                        ))
+                                            proactive_kind=_classify_proactive_kind_from_turn_end_msg(
+                                                message
+                                            ),
+                                        )
+                                    )
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None

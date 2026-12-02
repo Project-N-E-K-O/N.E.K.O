@@ -55,6 +55,8 @@ from ._shared import (
     _looks_like_recent_ai_echo,
     logger,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
+    _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     _get_chat_locale_text,
 )
@@ -1233,15 +1235,33 @@ class TurnMixin:
         are read here. A user turn begun since keeps its words and its tool
         calls.
         """
+        if expected_speech_id is Ellipsis:
+            ctx_sid = _proactive_expected_sid.get()
+            speech_id_at_start = ctx_sid if ctx_sid is not None else self.current_speech_id
+        else:
+            speech_id_at_start = expected_speech_id
+        if expected_user_engagement_time is Ellipsis:
+            ctx_eng = _proactive_expected_engagement.get()
+            engagement_at_start = (
+                getattr(self, "last_user_engagement_time", None)
+                if ctx_eng is Ellipsis
+                else ctx_eng
+            )
+        else:
+            engagement_at_start = expected_user_engagement_time
         if not content_committed:
+            # An acting tool call may have run in prompt_ephemeral before the
+            # model produced no visible text. Close tool state if no user turn
+            # took over meanwhile so _turn_acted_through_tools / _tool_wait_bubble
+            # never leak into the next user turn.
+            user_turn_began_early = (
+                self.current_speech_id != speech_id_at_start
+                or getattr(self, "last_user_engagement_time", None) != engagement_at_start
+            )
+            if not user_turn_began_early:
+                self._close_turn_tool_state()
             logger.debug("[%s] handle_proactive_complete: no content committed, skipping completion flush", self.lanlan_name)
             return
-        speech_id_at_start = self.current_speech_id if expected_speech_id is Ellipsis else expected_speech_id
-        engagement_at_start = (
-            getattr(self, "last_user_engagement_time", None)
-            if expected_user_engagement_time is Ellipsis
-            else expected_user_engagement_time
-        )
         # Activity tracker flush: proactive speech counts too. Mirror _emit_turn_end
         # so seconds_since_ai_msg treats active/passive replies equally. Proactive text
         # passed send_lanlan_response via finish_proactive_delivery,
@@ -1361,6 +1381,9 @@ class TurnMixin:
         ``close_tool_state=False`` leaves the turn state alone, for a caller
         that saw a user turn begin in the meantime."""
         turn_end_msg: dict = {'type': 'system', 'data': 'turn end agent_callback'}
+        proactive_kind = _proactive_turn_end_kind.get()
+        if proactive_kind:
+            turn_end_msg['proactive_kind'] = proactive_kind
         if close_tool_state:
             self._close_turn_tool_state()
         # The source identity stays tied to this speech ID rather than shared flags.

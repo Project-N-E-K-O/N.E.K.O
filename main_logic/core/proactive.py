@@ -58,6 +58,9 @@ from ._shared import (
     _VOICE_PROACTIVE_ACK_GRACE_S,
     logger,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
+    _proactive_turn_end_kind,
+    _proactive_published_text_chunks,
     FreshScreenshot,
 )
 from .callback_render import (
@@ -1833,8 +1836,13 @@ class ProactiveMixin:
                 # when it ends. Nor may this turn end have cross_server check
                 # that turn by it: it carries none of that turn's marks, and a
                 # task done through a tool would be dispatched again. The
-                # callback kind ends a turn without a check.
+                # callback kind ends a turn without a check (without setting
+                # proactive_kind='agent_callback', so cross_server treats it as
+                # ordinary proactive chatter during tail merges).
                 turn_end_msg['data'] = 'turn end agent_callback'
+            proof = getattr(self, '_chat_original_turns', {}).get(str(commit_sid or ''))
+            if proof:
+                turn_end_msg['chat_original_id'] = proof['recordId']
             self.sync_message_queue.put(turn_end_msg)
             try:
                 if (self.websocket
@@ -3100,7 +3108,24 @@ class ProactiveMixin:
                     ]
                     callbacks_snapshot[:] = []
 
+            from main_logic.omni_offline_client._lifecycle import (
+                _ephemeral_published_text_chunks,
+            )
+
+            _callback_published_chunks: list[str] = []
+            _has_real_callback = any(
+                isinstance(cb, dict) and cb.get("channel") != "topic_hook"
+                for cb in active_callbacks
+            )
             _sid_token = _proactive_expected_sid.set(proactive_sid)
+            _eng_token = _proactive_expected_engagement.set(
+                getattr(self, "last_user_engagement_time", None)
+            )
+            _kind_token = _proactive_turn_end_kind.set(
+                "agent_callback" if _has_real_callback else None
+            )
+            _pub_token = _proactive_published_text_chunks.set(_callback_published_chunks)
+            _eph_pub_token = _ephemeral_published_text_chunks.set(_callback_published_chunks)
             _origin_token = conversation_reply_origin.set(ProactiveMixin._callback_reply_origin(active_callbacks))
             # Text-mode playback boundary for the pacing manager: no frontend
             # audio signal arrives for text delivery, so bracket prompt_ephemeral
@@ -3143,6 +3168,10 @@ class ProactiveMixin:
                         raise
             finally:
                 conversation_reply_origin.reset(_origin_token)
+                _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                _proactive_published_text_chunks.reset(_pub_token)
+                _proactive_turn_end_kind.reset(_kind_token)
+                _proactive_expected_engagement.reset(_eng_token)
                 _proactive_expected_sid.reset(_sid_token)
                 try:
                     self.lifecycle_bus.emit("text_end")
