@@ -97,8 +97,9 @@ async def test_direct_reply_records_history_clears_screenshot_and_stages_anti_re
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_direct_reply_not_delivered_skips_history_screenshot_and_anti_repeat():
-    """When send_lanlan_response returns False for direct_reply, neither
-    conversation history, screenshot state, nor anti-repeat is mutated."""
+    """When send_lanlan_response rejects direct_reply before publishing, neither
+    conversation history, screenshot state, nor anti-repeat is mutated, and the
+    event falls back into the proactive callback queue."""
     from app.main_server import character_runtime
 
     cleared_shots: list = []
@@ -115,7 +116,7 @@ async def test_direct_reply_not_delivered_skips_history_screenshot_and_anti_repe
         rotate_speech_id_for_response_done=AsyncMock(),
         send_lanlan_response=AsyncMock(return_value=False),
         handle_proactive_complete=AsyncMock(),
-        enqueue_agent_callback=AsyncMock(),
+        submit_proactive_callback=MagicMock(),
     )
     fake_corpus = MagicMock()
 
@@ -136,6 +137,70 @@ async def test_direct_reply_not_delivered_skips_history_screenshot_and_anti_repe
     assert cleared_shots == []
     fake_corpus.stage_output.assert_not_called()
     mgr.handle_proactive_complete.assert_not_awaited()
+    mgr.submit_proactive_callback.assert_called_once()
+    queued_callback = mgr.submit_proactive_callback.call_args.args[0]
+    assert queued_callback["detail"] == "不会送达的提醒"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_direct_reply_published_then_ws_failed_still_records_and_skips_callback_fallback():
+    """When send_lanlan_response publishes to sync_message_queue (invoking
+    on_published) before a WebSocket write returns False, direct_reply still
+    records history/screenshot/anti-repeat, closes the turn, and does not
+    re-submit the same event as a duplicate callback."""
+    from app.main_server import character_runtime
+
+    cleared_shots: list = []
+    session = SimpleNamespace(
+        _conversation_history=[],
+        set_proactive_screenshot=lambda val: cleared_shots.append(val),
+    )
+
+    async def _publish_then_ws_fail(_text, _is_first, *, on_published=None, **_kwargs):
+        if on_published is not None:
+            on_published(1234.5)
+        return False
+
+    mgr = SimpleNamespace(
+        lanlan_name="小八",
+        master_name="哥哥",
+        current_speech_id="sid-direct-ws-fail",
+        last_user_engagement_time=88.0,
+        session=session,
+        rotate_speech_id_for_response_done=AsyncMock(),
+        send_lanlan_response=AsyncMock(side_effect=_publish_then_ws_fail),
+        handle_proactive_complete=AsyncMock(),
+        submit_proactive_callback=MagicMock(),
+    )
+    fake_corpus = MagicMock()
+    fake_corpus.stage_output.return_value = "staged-ws-fail"
+
+    event = {
+        "event_type": "task_result",
+        "lanlan_name": "小八",
+        "direct_reply": True,
+        "detail": "{MASTER_NAME}，已经同步到队列啦！",
+        "text": "{MASTER_NAME}，已经同步到队列啦！",
+    }
+    with (
+        patch.object(character_runtime, "_get_session_manager", return_value=mgr),
+        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
+    ):
+        await character_runtime._handle_agent_event(event)
+
+    assert len(session._conversation_history) == 1
+    assert session._conversation_history[0].content == "哥哥，已经同步到队列啦！"
+    assert cleared_shots == [None]
+    fake_corpus.stage_output.assert_called_once_with(
+        "小八", "哥哥，已经同步到队列啦！", is_proactive=True
+    )
+    fake_corpus.flush_staged_detached.assert_called_once_with("staged-ws-fail")
+    mgr.handle_proactive_complete.assert_awaited_once_with(
+        expected_speech_id="sid-direct-ws-fail",
+        expected_user_engagement_time=88.0,
+    )
+    mgr.submit_proactive_callback.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -578,10 +643,6 @@ async def test_cat_greeting_and_new_character_greeting_bind_shared_published_chu
     observed: list[dict] = []
 
     class _FakeOfflineSession(OmniOfflineClient):
-        def __init__(self):
-            self._conversation_history = []
-            self._is_active = True
-
         async def prompt_ephemeral(self, _instruction, **_kwargs):
             proactive_chunks = _proactive_published_text_chunks.get()
             ephemeral_chunks = _ephemeral_published_text_chunks.get()
@@ -595,6 +656,12 @@ async def test_cat_greeting_and_new_character_greeting_bind_shared_published_chu
             )
             return True
 
+    def _make_fake_offline_session() -> _FakeOfflineSession:
+        inst = OmniOfflineClient.__new__(_FakeOfflineSession)
+        inst._conversation_history = []
+        inst._is_active = True
+        return inst
+
     class _DummyGreetingMgr(GreetingMixin):
         def __init__(self):
             self.lanlan_name = "小八"
@@ -605,7 +672,7 @@ async def test_cat_greeting_and_new_character_greeting_bind_shared_published_chu
             self.lock = asyncio.Lock()
             self._proactive_write_lock = asyncio.Lock()
             self.state = SessionStateMachine(lanlan_name="小八")
-            self.session = _FakeOfflineSession()
+            self.session = _make_fake_offline_session()
             self.is_active = True
             self.mode = "text"
             self._takeover_active = False
@@ -649,3 +716,141 @@ async def test_cat_greeting_and_new_character_greeting_bind_shared_published_chu
     assert _ephemeral_published_text_chunks.get() is None
     assert _proactive_expected_engagement.get() is Ellipsis
     assert _proactive_expected_sid.get() is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_trigger_greeting_records_published_prefix_when_stream_fails_mid_reply(
+    monkeypatch,
+):
+    """When startup trigger_greeting publishes a prefix and prompt_ephemeral
+    then fails without invoking on_committed_text, trigger_greeting still
+    commits both greeting_history and anti_repeat once from the published
+    prefix before releasing its reservation."""
+    from main_logic import core as core_module
+    from tests.unit.test_startup_greeting_delivery import (
+        _AntiRepeatDouble,
+        _GreetingMemoryClient,
+        _GreetingSession,
+        _HistoryDouble,
+        _make_manager,
+        _patch_dependencies,
+    )
+
+    class _PartialFailGreetingSession(_GreetingSession):
+        async def prompt_ephemeral(
+            self,
+            instruction,
+            *,
+            images=None,
+            on_committed=None,
+            on_committed_text=None,
+        ):
+            self.instructions.append(instruction)
+            assert _ephemeral_anti_repeat_handled_by_caller.get() is True
+            published_chunks = core_module._proactive_published_text_chunks.get()
+            assert published_chunks is not None
+            published_chunks.append("早安")
+            # Simulate mid-stream failure: prompt_ephemeral clears committed_text
+            # and never calls on_committed_text.
+            return False
+
+    session = _PartialFailGreetingSession()
+    manager = _make_manager(session)
+    memory_client = _GreetingMemoryClient()
+    history = _HistoryDouble()
+    anti_repeat = _AntiRepeatDouble()
+    holiday_commit = MagicMock()
+    _patch_dependencies(
+        monkeypatch, memory_client, history, anti_repeat, holiday_commit
+    )
+
+    await core_module.LLMSessionManager.trigger_greeting(manager)
+    if manager._post_commit_tasks:
+        await asyncio.gather(*manager._post_commit_tasks)
+
+    history.stage_committed.assert_called_once()
+    assert history.stage_committed.call_args.args[1] == "早安"
+    anti_repeat.stage_output.assert_called_once_with("Test", "早安", is_proactive=True)
+    anti_repeat.flush_staged_detached.assert_called_once()
+    history.release_reservation.assert_called_once_with("Test", "reservation-token")
+    assert _ephemeral_anti_repeat_handled_by_caller.get() is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_system_greeting_turn_end_does_not_occupy_agent_callback_slots():
+    """System-initiated greetings running through handle_proactive_complete tag
+    their turn end agent_callback with proactive_kind='proactive' so they do
+    not displace real task/plugin callback reports in cross_server, while real
+    plugin/agent callbacks retain their reserved slots."""
+    from main_logic.agent_event_bus import conversation_reply_origin
+
+    class _DummyTurnMgr(TurnMixin):
+        def __init__(self):
+            self.lanlan_name = "小八"
+            self.current_speech_id = "sid-g"
+            self.last_user_engagement_time = 10.0
+            self._turn_acted_through_tools = False
+            self._tool_wait_bubble = False
+            self.use_tts = False
+            self.tts_thread = None
+            self.websocket = None
+            self.sync_message_queue = queue.Queue()
+            self._chat_original_turns = {}
+
+        def _close_turn_tool_state(self):
+            return False
+
+        def _flush_ai_turn_text_to_tracker(self, **_kwargs):
+            return None
+
+    mgr = _DummyTurnMgr()
+
+    # 1. System greeting origin -> proactive_kind='proactive' -> cross_server classifies as None.
+    sys_tok = conversation_reply_origin.set(
+        {"kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None}
+    )
+    try:
+        await mgr.handle_proactive_complete(content_committed=True)
+    finally:
+        conversation_reply_origin.reset(sys_tok)
+    greeting_turn_end = mgr.sync_message_queue.get_nowait()
+    assert greeting_turn_end["data"] == "turn end agent_callback"
+    assert greeting_turn_end.get("proactive_kind") == "proactive"
+    assert _classify_proactive_kind_from_turn_end_msg(greeting_turn_end) is None
+
+    # 2. Genuine plugin / task-agent callback origin -> no proactive_kind override -> agent_callback.
+    for cb_kind in ("plugin", "agent"):
+        cb_tok = conversation_reply_origin.set(
+            {"kind": cb_kind, "is_proactive": True, "plugin_id": None, "task_id": "t-1"}
+        )
+        try:
+            await mgr.handle_proactive_complete(content_committed=True)
+        finally:
+            conversation_reply_origin.reset(cb_tok)
+        cb_turn_end = mgr.sync_message_queue.get_nowait()
+        assert cb_turn_end["data"] == "turn end agent_callback"
+        assert "proactive_kind" not in cb_turn_end
+        assert _classify_proactive_kind_from_turn_end_msg(cb_turn_end) == "agent_callback"
+
+    # 3. End-to-end tail merge: 2 real task reports followed by a system greeting keep both reports.
+    greeting_kind = _classify_proactive_kind_from_turn_end_msg(greeting_turn_end)
+    history = [
+        {"role": "user", "content": [{"type": "text", "text": "在吗"}]},
+        _assistant_history_message("任务报告1", None, system_push=True, proactive_kind="agent_callback"),
+        _assistant_history_message("任务报告2", None, system_push=True, proactive_kind="agent_callback"),
+        _assistant_history_message(
+            "初次见面请多指教",
+            None,
+            system_push=(greeting_kind == "agent_callback"),
+            proactive_kind=greeting_kind,
+        ),
+    ]
+    removed = merge_unsynced_tail_assistants(history, last_synced_index=1)
+    assert removed == 0
+    assert [m["content"][0]["text"] for m in history[1:]] == [
+        "任务报告1",
+        "任务报告2",
+        "初次见面请多指教",
+    ]

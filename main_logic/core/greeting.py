@@ -930,6 +930,12 @@ class GreetingMixin:
                             on_committed_text=_on_greeting_committed,
                         )
                     finally:
+                        if not greeting_commit_seen and greeting_published_text_chunks:
+                            published_fallback = _strip_nonverbal_directives(
+                                "".join(greeting_published_text_chunks)
+                            ).strip()
+                            if published_fallback:
+                                _on_greeting_committed(published_fallback)
                         greeting_history.release_reservation(
                             greeting_name, greeting_reservation_token
                         )

@@ -1685,6 +1685,12 @@ async def _handle_agent_event(event: dict):
                         master_name=getattr(mgr, "master_name", "") or "",
                     )
                     delivered = False
+                    published_to_sync = False
+
+                    def _mark_direct_reply_published(_ts: float) -> None:
+                        nonlocal published_to_sync
+                        published_to_sync = True
+
                     if detail_text and hasattr(mgr, "send_lanlan_response"):
                         try:
                             await mgr.rotate_speech_id_for_response_done()
@@ -1692,11 +1698,18 @@ async def _handle_agent_event(event: dict):
                             # The reply's turn as it was before the send:
                             # a user turn begun during it is not this one's.
                             direct_reply_engaged = getattr(mgr, "last_user_engagement_time", None)
-                            delivered = bool(
-                                await mgr.send_lanlan_response(detail_text, True, turn_id=direct_reply_sid,
-                                                              expected_speech_id=direct_reply_sid)
+                            ws_sent = bool(
+                                await mgr.send_lanlan_response(
+                                    detail_text,
+                                    True,
+                                    turn_id=direct_reply_sid,
+                                    expected_speech_id=direct_reply_sid,
+                                    on_published=_mark_direct_reply_published,
+                                )
                             )
+                            delivered = ws_sent or published_to_sync
                         except Exception as e:
+                            delivered = published_to_sync
                             logger.warning(
                                 "[EventBus] direct task_result reply failed: %s", e
                             )
