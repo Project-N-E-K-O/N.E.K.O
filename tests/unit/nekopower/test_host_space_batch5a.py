@@ -631,10 +631,10 @@ async def _notice_for_fresh_session(host: Any) -> tuple[str, dict[str, Any] | No
 
 
 def _long_root(tmp_path: Path) -> Path:
-    # A non-Latin user name under a synced documents folder: few characters,
+    # A non-Latin user name and organisation folder: few characters,
     # so the test stays under the 260-character Windows path limit, but many
     # tokens, so the old whole-text budget overflows.
-    return tmp_path / "鬱黴靄鑿齲饕餮魑魅魍魎" / "OneDrive - 貓貓鬱黴靄鑿股份有限公司" / "文檔" / "nekopower"
+    return tmp_path / "鬱黴靄鑿齲饕餮魑魅魍魎" / "貓貓鬱黴靄鑿股份有限公司" / "nekopower"
 
 
 async def test_space_update_notice_keeps_long_paths_out_of_the_token_budget(tmp_path):
@@ -702,7 +702,7 @@ def test_space_update_notice_cuts_only_the_text_never_the_paths():
     assert count_tokens(rendered.replace(paths, "")) <= 10
     whole = render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
     assert whole == space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=paths)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no {paths} slot"):
         render_notice("<space_updates>\nno paths here\n</space_updates>", paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
 
 
