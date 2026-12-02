@@ -224,9 +224,9 @@ _EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
 
 
 # Card writes in flight, one per viewing, and the viewings that reported
-# another event while theirs was running.
+# another event while theirs was running (with that event's request fields).
 _watch_card_tasks: dict[str, asyncio.Task] = {}
-_watch_card_dirty: set[str] = set()
+_watch_card_dirty: dict[str, dict] = {}
 # The write scheduled last, whatever viewing it belongs to: the next one waits
 # for it, so writes reach memory_server in the order they were asked for.
 _watch_card_tail: list[asyncio.Task] = []
@@ -239,8 +239,9 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
     is waiting for its answer (a new video cannot start until ``start``
     returns). One write per viewing runs at a time. It reads the viewing
     record when it runs, so an event that arrives meanwhile only asks for
-    one more pass: the last pass always sees the latest record, and an
-    earlier slow request can never land after a later one.
+    one more pass (sent with the latest event's request fields): the last
+    pass always sees the latest record, and an earlier slow request can
+    never land after a later one.
 
     Writes of different viewings run one after another in the order they
     were scheduled. Two viewings of the same video share one card
@@ -250,7 +251,7 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
     """
     running = _watch_card_tasks.get(identifier)
     if running is not None and not running.done() and running.get_loop() is asyncio.get_running_loop():
-        _watch_card_dirty.add(identifier)
+        _watch_card_dirty[identifier] = dict(data)
         return
     # No write of this viewing is running on this loop (a task left behind by
     # a loop that has since stopped will never finish and counts as none).
@@ -265,15 +266,17 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
             if before is not None:
                 # Its outcome is its own; only the order matters here.
                 await asyncio.wait({before})
+            fields = request_fields
             while True:
-                _watch_card_dirty.discard(identifier)
-                await _record_watch_experience(identifier, request_fields)
+                # An event that arrived while this was waiting its turn is covered by this pass.
+                fields = _watch_card_dirty.pop(identifier, fields)
+                await _record_watch_experience(identifier, fields)
                 if identifier not in _watch_card_dirty:
                     return
         finally:
             if _watch_card_tasks.get(identifier) is asyncio.current_task():
                 del _watch_card_tasks[identifier]
-                _watch_card_dirty.discard(identifier)
+                _watch_card_dirty.pop(identifier, None)
 
     task = asyncio.create_task(run())
     _watch_card_tasks[identifier] = task

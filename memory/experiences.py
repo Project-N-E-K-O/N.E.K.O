@@ -468,8 +468,10 @@ def parse_experience_ops(raw: Any) -> list[dict]:
         card_id = item.get("id")
         card_id = card_id.strip() if isinstance(card_id, str) else ""
         if action != "update" or _ID_RE.fullmatch(card_id) is None:
-            # A create never names a card; an update with a made-up id is
-            # judged by its title like a create.
+            # A create never names a card; an update whose id is not even
+            # shaped like one is judged by its title like a create. (An id
+            # that is well formed but names no active card is dropped when
+            # the update is applied, see apply_compression.)
             card_id = ""
         fields = {name: _clean_field(item.get(name), name)
                   for name in ("title", "progress", "summary", "outcome", "user_reaction")}
@@ -689,18 +691,21 @@ class ExperienceStore:
         return (state, None) if state is not None else (None, "not a card file")
 
     def _load_for_erase(self, name: str) -> dict:
-        """The current state for an erase, which must have looked to report anything.
+        """The current state for an erase, which must leave nothing of what it erases on disk.
 
         No file is an empty state. A file that is there but is not a card
-        file raises and stays where it is: moving it aside and answering
-        "nothing to erase" would report an erase of cards nobody looked at.
+        file is deleted, and the erase goes on from an empty state: it
+        cannot be searched for the cards being erased, so the whole of it
+        goes. Leaving it for the next write to move aside would keep every
+        erase failing until then, a forget among them. A file that cannot be
+        read at all right now raises: nobody looked, and nothing is deleted.
         """
         state, reason = self._read_state(name)
         if state is not None:
             return state
-        if reason is None:
-            return _empty_state()
-        raise ExperienceStoreUnreadable(f"{EXPERIENCES_FILENAME}: {reason}")
+        if reason is not None:
+            self._delete_unsearchable(name, EXPERIENCES_FILENAME)
+        return _empty_state()
 
     def _drop_set_aside(self, name: str) -> None:
         """Delete the unusable card file an earlier write moved aside, if there is one.
@@ -709,21 +714,25 @@ class ExperienceStore:
         being erased, nothing ever reads it again, and leaving it would keep
         an unerased copy on disk.
         """
-        aside = os.path.join(self.character_dir(name), EXPERIENCE_CORRUPT_FILENAME)
-        if not os.path.lexists(aside):
+        self._delete_unsearchable(name, EXPERIENCE_CORRUPT_FILENAME)
+
+    def _delete_unsearchable(self, name: str, filename: str) -> None:
+        """Delete a file of this character that an erase cannot search, if it is there."""
+        path = os.path.join(self.character_dir(name), filename)
+        if not os.path.lexists(path):
             return
         self._refuse_while_fenced(name)
         assert_cloudsave_writable(
             self._config_manager, operation="delete",
-            target=f"memory/{name}/{EXPERIENCE_CORRUPT_FILENAME}",
+            target=f"memory/{name}/{filename}",
         )
         try:
-            os.remove(aside)
+            os.remove(path)
         except FileNotFoundError:
             return
         except OSError as exc:
-            raise ExperienceStoreUnreadable(f"{EXPERIENCE_CORRUPT_FILENAME}: could not delete") from exc
-        logger.warning("[Experiences] %s: %s deleted by an erase", name, EXPERIENCE_CORRUPT_FILENAME)
+            raise ExperienceStoreUnreadable(f"{filename}: could not delete") from exc
+        logger.warning("[Experiences] %s: %s deleted by an erase", name, filename)
 
     def _refuse_while_fenced(self, name: str) -> None:
         """Raise while a rename or delete fences this name (``utils.character_memory``).
@@ -830,6 +839,7 @@ class ExperienceStore:
                     # story), or moved to cold storage. Judging the update by
                     # its title would write the forgotten card again, without
                     # the tag it was erased by.
+                    logger.info("[Experiences] %s: update of %s dropped, no such active card", name, op["id"])
                     continue
                 if target is None and op["title"]:
                     target = _find_title_match(cards, op["title"], op["kind"], now)
@@ -870,7 +880,8 @@ class ExperienceStore:
         """Write the card of one structured channel event; the same ``key`` updates the same card.
 
         Returns ``(outcome, card id)`` with outcome ``"created"``,
-        ``"updated"``, ``"unchanged"`` (nothing differs, nothing written),
+        ``"updated"``, ``"unchanged"`` (nothing differs; the file is written
+        only to record a later ``order``, which the card has to hold either way),
         ``"fenced"`` (one of ``forget_keys`` was forgotten moments ago) or
         ``"stale"`` (the card already holds a later write of the same writer).
         What a conversation added to the card (its notes and the user's

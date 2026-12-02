@@ -599,22 +599,20 @@ async def test_a_game_without_a_summary_is_kept_by_the_records_its_archive_holds
 
 
 @pytest.mark.asyncio
-async def test_a_game_card_that_was_not_confirmed_is_written_when_the_archive_is_submitted_again(monkeypatch):
+async def test_a_game_card_that_could_not_be_written_leaves_the_archive_as_it_is(monkeypatch):
+    """The exit waits for the archive, not the card; the card is asked for once."""
     from main_routers.game_router import archive
     from utils import internal_http_client
     from utils.language_utils import language_context
 
     calls: list = []
-    card_ok = {"value": False}
 
     class Client:
         async def post(self, url, **kwargs):
             calls.append(url)
             if "/cache/" in url:
                 return _Response({"status": "cached", "count": 1})
-            if not card_ok["value"]:
-                raise ConnectionError("memory server restarting")
-            return _Response({"ok": True, "result": "created", "id": "exp_1"})
+            raise ConnectionError("memory server restarting")
 
     class SessionManager(dict):
         def get(self, _name):
@@ -632,14 +630,12 @@ async def test_a_game_card_that_was_not_confirmed_is_written_when_the_archive_is
         game = archive._build_game_archive({"lanlan_name": NAME, "session_id": "game-1", "game_type": "soccer",
                                             "soccer_game_memory_archive_enabled": True})
         first = await archive._submit_game_archive_to_memory(game)
-        assert first["ok"] is True and game["memory_experience_recorded"] is False
-        card_ok["value"] = True
+        assert first["ok"] is True and game["memory_cached"] is True
         again = await archive._submit_game_archive_to_memory(game)
-        assert again == first and game["memory_experience_recorded"] is True
-        await archive._submit_game_archive_to_memory(game)
-    # One archive write; the card asked for twice (refused, then written) and not a third time.
+        assert again == first
+    # One archive write and one request for the card; the archive that is already kept sends nothing more.
     assert sum("/cache/" in url for url in calls) == 1
-    assert sum("/experiences/upsert" in url for url in calls) == 2
+    assert sum("/experiences/upsert" in url for url in calls) == 1
 
 
 @pytest.mark.asyncio
@@ -775,21 +771,22 @@ async def test_the_watch_request_does_not_wait_for_the_card(monkeypatch):
     started, release, passes = asyncio.Event(), asyncio.Event(), []
 
     async def slow_write(identifier, data):
-        passes.append(identifier)
+        passes.append((identifier, dict(data)))
         started.set()
         await release.wait()
 
     monkeypatch.setattr(router, "_record_watch_experience", slow_write)
-    router._schedule_watch_experience("watch-1", {})          # returns at once
+    router._schedule_watch_experience("watch-1", {"event": 1})          # returns at once
     await started.wait()
-    assert passes == ["watch-1"] and "watch-1" in router._watch_card_tasks
-    # Two more events of the same viewing while that write runs: one more pass, not two more requests.
-    router._schedule_watch_experience("watch-1", {})
-    router._schedule_watch_experience("watch-1", {})
+    assert passes == [("watch-1", {"event": 1})] and "watch-1" in router._watch_card_tasks
+    # Two more events of the same viewing while that write runs: one more pass, not two more
+    # requests, and it goes out with the fields of the latest one.
+    router._schedule_watch_experience("watch-1", {"event": 2})
+    router._schedule_watch_experience("watch-1", {"event": 3})
     task = router._watch_card_tasks["watch-1"]
     release.set()
     await task
-    assert passes == ["watch-1", "watch-1"]
+    assert passes == [("watch-1", {"event": 1}), ("watch-1", {"event": 3})]
     assert "watch-1" not in router._watch_card_tasks and "watch-1" not in router._watch_card_dirty
 
 

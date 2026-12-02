@@ -885,15 +885,39 @@ def test_a_missing_file_is_no_cards_and_an_unreadable_one_says_so(store):
 
 
 @pytest.mark.parametrize("content", ["{broken", "[1, 2, 3]"])
-def test_an_erase_refuses_an_active_file_it_cannot_read(store, content):
-    """Moving it aside and answering "nothing erased" would report an erase nobody did."""
+def test_an_erase_deletes_an_active_file_it_cannot_search(store, content):
+    """It cannot be searched for the cards being erased, so all of it goes; a forget does not wait for a write."""
+    subject = "group_chat:neko_visit:pair-1"
     Path(store.path(NAME)).write_text(content, encoding="utf-8")
-    with pytest.raises(ExperienceStoreUnreadable):
-        store.remove(NAME, keys=["visit:v1"])
-    with pytest.raises(ExperienceStoreUnreadable):
-        store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-1"])
-    assert Path(store.path(NAME)).read_text(encoding="utf-8") == content
+    assert store.remove(NAME, keys=["visit:v1"]) == 0
+    assert not Path(store.path(NAME)).exists()
     assert not (Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME).exists()
+
+    Path(store.path(NAME)).write_text(content, encoding="utf-8")
+    assert store.remove(NAME, forget_keys=[subject]) == 0
+    # The forget is on record in a fresh card file: a write that was on its way is refused.
+    assert _cards(store) == []
+    late = dict(kind="visit", source="visit", title="A visit", summary="diary", forget_keys=[subject], now=NOW)
+    assert store.upsert_keyed(NAME, "visit:v1", **late) == ("fenced", "")
+    assert not (Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME).exists()
+
+
+def test_an_erase_leaves_a_file_it_cannot_read_right_now(store, monkeypatch):
+    """A file that is only busy was not looked at: the erase fails and nothing is deleted."""
+    from memory import experiences
+
+    _watch(store)
+
+    def busy(_path):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(experiences, "read_json_tolerating_replace", busy)
+        with pytest.raises(ExperienceStoreUnreadable):
+            store.remove(NAME, keys=["watch:job-1"])
+        with pytest.raises(ExperienceStoreUnreadable):
+            store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-1"])
+    assert [card["title"] for card in _cards(store)] == ["Dune"]
 
 
 def test_an_erase_deletes_the_file_a_writer_set_aside(store):
