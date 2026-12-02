@@ -631,16 +631,10 @@ async def _notice_for_fresh_session(host: Any) -> tuple[str, dict[str, Any] | No
 
 
 def _long_root(tmp_path: Path) -> Path:
-    # A Windows-style profile under a synced documents folder.
-    return (
-        tmp_path
-        / "Users"
-        / ("a_rather_long_windows_user_name_" * 4)
-        / "OneDrive - Some Very Long Organisation Name Ltd"
-        / "Documents"
-        / ("deeply_nested_neko_data_directory_" * 4)
-        / "nekopower"
-    )
+    # A non-Latin user name under a synced documents folder: few characters,
+    # so the test stays under the 260-character Windows path limit, but many
+    # tokens, so the old whole-text budget overflows.
+    return tmp_path / "鬱黴靄鑿齲饕餮魑魅魍魎" / "OneDrive - 貓貓鬱黴靄鑿股份有限公司" / "文檔" / "nekopower"
 
 
 async def test_space_update_notice_keeps_long_paths_out_of_the_token_budget(tmp_path):
@@ -676,11 +670,11 @@ async def test_space_update_notice_keeps_long_paths_out_of_the_token_budget(tmp_
 
 
 async def test_space_update_notice_over_budget_text_still_defers_index_with_whole_paths(tmp_path, monkeypatch):
-    from nekopower.host.task_agents.opening import _notice_text_only
+    from nekopower.host.space_notice import notice_text_only
     from utils.tokenize import count_tokens
 
-    rules_text = _notice_text_only(space_texts.SPACE_RULES_UPDATED_NOTICE)
-    index_text = _notice_text_only(space_texts.SPACE_UPDATES_NOTICE)
+    rules_text = notice_text_only(space_texts.SPACE_RULES_UPDATED_NOTICE)
+    index_text = notice_text_only(space_texts.SPACE_UPDATES_NOTICE)
     # The rules text fits on its own, rules and notes together do not.
     budget = count_tokens(f"{rules_text}\n\n{index_text}") - 1
     assert budget >= count_tokens(rules_text)
@@ -699,15 +693,17 @@ async def test_space_update_notice_over_budget_text_still_defers_index_with_whol
 
 
 def test_space_update_notice_cuts_only_the_text_never_the_paths():
-    from nekopower.host.task_agents.opening import _render_notice
+    from nekopower.host.space_notice import render_notice
     from utils.tokenize import count_tokens
 
     paths = "C:/Users/" + "x" * 600 + "/AGENTS.md"
-    rendered = _render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, 10)
+    rendered = render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, 10)
     assert paths in rendered
     assert count_tokens(rendered.replace(paths, "")) <= 10
-    whole = _render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+    whole = render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
     assert whole == space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=paths)
+    with pytest.raises(ValueError):
+        render_notice("<space_updates>\nno paths here\n</space_updates>", paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
 
 
 # ---------------------------------------------------------------------------

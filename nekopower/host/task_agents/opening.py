@@ -828,6 +828,7 @@ class OpeningMixin:
             return "", curr
         from config.nekopower_settings import SPACE_UPDATES_NOTICE_MAX_TOKENS
         from config.prompts import prompts_nekopower_space as space_texts
+        from nekopower.host.space_notice import notice_text_only, render_notice
         from utils.tokenize import count_tokens
 
         rules_mark = str(curr.get("rules_mark") or "")
@@ -886,21 +887,21 @@ class OpeningMixin:
             return "", curr
         delivered_fp = dict(curr)
         if rules_parts is not None and index_parts is not None:
-            combined_text = f"{_notice_text_only(rules_parts[0])}\n\n{_notice_text_only(index_parts[0])}"
+            combined_text = f"{notice_text_only(rules_parts[0])}\n\n{notice_text_only(index_parts[0])}"
             if count_tokens(combined_text) > SPACE_UPDATES_NOTICE_MAX_TOKENS:
                 # Combined notice text exceeded the token budget: deliver the
                 # rules notice and defer advancing index_mark until a later
                 # turn can deliver the index update whole.
                 delivered_fp.pop("index_mark", None)
-                return _render_notice(*rules_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+                return render_notice(*rules_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
             # Both texts fit together, so each fits alone and renders uncut.
             rendered = (
-                f"{_render_notice(*rules_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}\n\n"
-                f"{_render_notice(*index_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}"
+                f"{render_notice(*rules_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}\n\n"
+                f"{render_notice(*index_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}"
             )
             return rendered, delivered_fp
         template, paths = rules_parts or index_parts  # type: ignore[misc]
-        return _render_notice(template, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+        return render_notice(template, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
 
     async def _space_prefetch(
         self,
@@ -1068,35 +1069,3 @@ class OpeningMixin:
         except Exception:  # noqa: BLE001 - it is one of the commissions that belong to no project
             logger.warning("filing a commission under a project failed", exc_info=True)
             return commission
-
-
-_NOTICE_PATHS_SLOT = "\x00paths\x00"
-
-
-def _split_notice(template: str) -> tuple[str, str]:
-    """Split a ``{paths}`` notice template into the text before and after the paths."""
-    head, _, tail = template.format(paths=_NOTICE_PATHS_SLOT).partition(_NOTICE_PATHS_SLOT)
-    return head, tail
-
-
-def _notice_text_only(template: str) -> str:
-    """Return the notice text without its paths: the part that counts against the token budget."""
-    head, tail = _split_notice(template)
-    return head + tail
-
-
-def _render_notice(template: str, paths: str, max_tokens: int) -> str:
-    """Render a space change notice with ``paths`` spliced in whole.
-
-    Only the template text is held to ``max_tokens``; the paths are never
-    counted or cut, because a partial path points the task agent at a file
-    that does not exist.
-    """
-    from utils.tokenize import count_tokens, truncate_to_tokens
-
-    head, tail = _split_notice(template)
-    if count_tokens(head + tail) <= max_tokens:
-        return head + paths + tail
-    head_kept = truncate_to_tokens(head, max_tokens)
-    tail_kept = truncate_to_tokens(tail, max(0, max_tokens - count_tokens(head_kept)))
-    return head_kept + paths + tail_kept
