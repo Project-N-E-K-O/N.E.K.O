@@ -171,6 +171,9 @@ async def test_atruncate_tail_tokens_matches_sync():
         + json.dumps({"summary": "前文\n```bash\necho hi\n```\n后文"}, ensure_ascii=False)
         + "\n```\n说明结束。",
         '```json {"summary": "单行围栏内容"} ```',
+        'Here is the result: ```json {"summary":"remember this"} ```',
+        'Result: ```{"summary":"compact"}``` thanks!',
+        'Note: ```ignore``` Output: ```json {"summary": "code: ```py\\nprint(1)\\n```"} ``` done.',
     ],
 )
 def test_parse_llm_json_response_preserves_embedded_code_blocks(raw: str):

@@ -313,6 +313,11 @@ _FENCE_LINE_OPEN_RE = re.compile(
     r'(?:^|\r?\n)[ \t]*(?P<fence>`{3,})[ \t]*(?:json)?[ \t]*\r?\n',
     re.IGNORECASE,
 )
+_INLINE_FENCE_OPEN_RE = re.compile(
+    r'(?<!`)(?P<fence>`{3,})(?!`)(?:[ \t]*json(?![a-zA-Z0-9_-]))?[ \t]*',
+    re.IGNORECASE,
+)
+_MAX_INLINE_FENCE_PARSE_ATTEMPTS = 32
 
 
 def _is_non_retryable_client_error(exc: BaseException) -> bool:
@@ -377,17 +382,38 @@ def _parse_llm_json_response(response_content: str):
             if body and body not in candidates:
                 candidates.append(body)
 
-    if text.startswith("```") and text.endswith("```"):
-        inline = re.sub(r'^`{3,}(?:json)?\s*', '', text, flags=re.IGNORECASE)
-        inline = re.sub(r'\s*`{3,}$', '', inline).strip()
-        if inline and inline not in candidates:
-            candidates.append(inline)
-
+    seen_candidates: set[str] = set()
     for cand in candidates:
+        if cand in seen_candidates:
+            continue
+        seen_candidates.add(cand)
         try:
             return robust_json_loads(cand)
         except Exception:
             continue
+
+    # Inline fenced spans with optional surrounding prose, e.g.:
+    #   Here is the result: ```json {"summary": "remember this"} ```
+    # Try the outermost (last) matching closing fence first so embedded
+    # triple-backtick code blocks inside JSON string values stay intact.
+    attempts = 0
+    for m_inline in _INLINE_FENCE_OPEN_RE.finditer(text):
+        fence = m_inline.group("fence")
+        rest = text[m_inline.end():]
+        close_re = re.compile(rf'(?<!`){re.escape(fence)}(?!`)')
+        close_matches = list(close_re.finditer(rest))
+        for cm in reversed(close_matches):
+            body = rest[:cm.start()].strip()
+            if not body or body in seen_candidates:
+                continue
+            seen_candidates.add(body)
+            attempts += 1
+            if attempts > _MAX_INLINE_FENCE_PARSE_ATTEMPTS:
+                raise first_error
+            try:
+                return robust_json_loads(body)
+            except Exception:
+                continue
     raise first_error
 
 
