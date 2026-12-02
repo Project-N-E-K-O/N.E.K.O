@@ -491,6 +491,8 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
 
         async def inject_text_and_request_response(self, instruction: str, **_kw: Any) -> None:
             self.injected.append(instruction)
+            # Simulate provider emitting the spoken reply text on the rotated turn id.
+            mgr._note_voice_reply_turn_emitted(mgr.current_speech_id)
 
     mgr.session = _FakeRealtime.create()
     mgr.pending_agent_callbacks.clear()
@@ -2576,7 +2578,7 @@ async def test_reset_clears_card_output_hint_for_already_committed_queued_callba
     committed_mirrors = [
         e for e in mgr.pending_extra_replies if e.get("_callback_delivery_id") == "del-passive-committed"
     ]
-    assert committed_mirrors and "output_hint" not in committed_mirrors[0]
+    assert committed_mirrors and all("output_hint" not in m for m in committed_mirrors)
     # Non-card question hint stays intact.
     assert cb_question.get("output_hint") == question_hint
 
@@ -2629,3 +2631,524 @@ async def test_flush_pending_retains_entry_and_reflushes_if_ws_switches_mid_send
     assert len(new_commits) == 1
     assert cb["_task_outcome_committed"] is True
     assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_acommit_callback_task_outcome_reflushes_on_mid_send_ws_switch_even_when_old_send_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When WS switches to ws_new mid-send and ws_old still returns success, keep card pending and flush it to ws_new."""
+    for commit_mode, turn_arg in (("attach", "turn-swap-1"), ("standalone", None)):
+        send_entered = asyncio.Event()
+        send_release = asyncio.Event()
+
+        class _SlowOkOldWS(_ConnectedWS):
+            async def send_json(self, payload: dict[str, Any]) -> None:
+                if payload.get("type") == "task_outcome_commit":
+                    send_entered.set()
+                    await send_release.wait()
+                await super().send_json(payload)
+
+        ws_old = _SlowOkOldWS()
+        mgr = _OutcomeManager(ws_old)
+        cb = {
+            "_callback_delivery_id": f"del-mid-commit-{commit_mode}",
+            "_task_outcome_block": _sample_outcome_block(f"comm-mid-commit-{commit_mode}"),
+            "_task_outcome_staged": True,
+            "_task_outcome_generation": 0,
+            "origin": "task_result",
+            "channel": "task_agent",
+        }
+        task = asyncio.create_task(
+            mgr._acommit_callback_task_outcome(
+                cb, mode=commit_mode, turn_id=turn_arg, expected_generation=0
+            )
+        )
+        await asyncio.wait_for(send_entered.wait(), timeout=1.0)
+        ws_new = _ConnectedWS()
+        mgr.websocket = ws_new
+        send_release.set()
+
+        assert await asyncio.wait_for(task, timeout=1.0) is False
+        await mgr.flush_bg()
+        new_commits = [
+            f
+            for f in ws_new.sent
+            if f.get("type") == "task_outcome_commit"
+            and f.get("delivery_id") == f"del-mid-commit-{commit_mode}"
+            and f.get("mode") == "standalone"
+        ]
+        assert len(new_commits) == 1
+        assert cb["_task_outcome_committed"] is True
+        assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+    # Same mid-send WS-switch protection on direct_reply path in character_runtime.
+    direct_entered = asyncio.Event()
+    direct_release = asyncio.Event()
+
+    class _SlowDirectOldWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("type") == "task_outcome_commit":
+                direct_entered.set()
+                await direct_release.wait()
+            await super().send_json(payload)
+
+    mgr_dir = _OutcomeManager(_SlowDirectOldWS())
+    direct_texts: list[str] = []
+
+    async def _rot() -> None:
+        mgr_dir.current_speech_id = "sid-dir-swap"
+
+    async def _send_txt(text: str, *_a: Any, **_kw: Any) -> bool:
+        direct_texts.append(text)
+        return True
+
+    async def _complete_dir(**_kw: Any) -> None:
+        return None
+
+    mgr_dir.rotate_speech_id_for_response_done = _rot  # type: ignore[method-assign]
+    mgr_dir.send_lanlan_response = _send_txt  # type: ignore[method-assign]
+    mgr_dir.handle_proactive_complete = _complete_dir  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_dir if name == "Neko" else None,
+    )
+    dir_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-dir-mid-swap",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Direct swap",
+        "source_kind": "task_agent",
+        "source_name": "Direct swap",
+        "text": "Direct body.",
+        "summary": "Direct body.",
+        "detail": "Direct body.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "proactive",
+        "direct_reply": True,
+        "commission_ref": {"page": "commission", "commission": "comm-dir-mid-swap", "tab": "diff"},
+    }
+    dir_task = asyncio.create_task(character_runtime._handle_agent_event(dir_event))
+    await asyncio.wait_for(direct_entered.wait(), timeout=1.0)
+    ws_dir_new = _ConnectedWS()
+    mgr_dir.websocket = ws_dir_new
+    direct_release.set()
+    await asyncio.wait_for(dir_task, timeout=1.0)
+    await mgr_dir.flush_bg()
+    assert direct_texts == ["Direct body."]
+    dir_commits = [
+        f
+        for f in ws_dir_new.sent
+        if f.get("type") == "task_outcome_commit"
+        and f.get("mode") == "standalone"
+        and f.get("block", {}).get("commissionId") == "comm-dir-mid-swap"
+    ]
+    assert len(dir_commits) == 1
+
+
+@pytest.mark.asyncio
+async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_on_interrupt_complete_or_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Provider-agnostic voice outcome attach tracks actual emitted turn_id (even after Gemini-like rotation) and degrades cleanly."""
+    import re
+    from main_logic.core.turn import TurnMixin
+
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.02)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_OUTCOME_ATTACH_WAIT_S", 0.06)
+
+    class _VoiceTurnOutcomeManager(_OutcomeManager, TurnMixin):
+        def __init__(self, ws: Any) -> None:
+            super().__init__(ws)
+            self.use_tts = False
+            self.emotion_pattern = re.compile(r"<(.*?)>")
+            self._active_text_request_id = None
+            self._takeover_input_dispatcher = None
+            self._activity_tracker = SimpleNamespace(on_voice_rms=lambda: None, on_user_message=lambda **_kw: None)
+            self._turn_dispatcher = None
+            self._master_emotion = None
+            self._session_turn_count = 0
+            self.is_preparing_new_session = False
+
+        async def send_lanlan_response(self, *_a: Any, **_kw: Any) -> bool:
+            return True
+
+        async def _emit_turn_end(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+        async def _finalize_turn_after_emit(self) -> None:
+            return None
+
+        def _should_suppress_dirty_voice_transcript(self, _text: str) -> bool:
+            return False
+
+        async def _broadcast_voice_transcript_observed(self, _text: str) -> None:
+            return None
+
+        def _note_user_turn(self, **_kw: Any) -> None:
+            return None
+
+        def note_user_engagement(self, **_kw: Any) -> None:
+            return None
+
+        def _register_recent_user_text(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+        async def send_user_transcript(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+        def _remember_recent_user_voice_transcript(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+    class _VoiceRT(OmniRealtimeClient):
+        @classmethod
+        def create(cls) -> "_VoiceRT":
+            obj = cls.__new__(cls)
+            obj._user_recent_activity_time = 0.0
+            obj._user_recent_activity_window = 0.0
+            obj._proactive_inject_awaiting_outcome = False
+            obj._inject_rejection_handlers = {}
+            obj.on_sid_rotate = None
+            return obj
+
+        def is_active_response(self) -> bool:
+            return False
+
+        async def inject_text_and_request_response(self, instruction: str, **_kw: Any) -> None:
+            return None
+
+    def _make_voice_cb(did: str) -> dict[str, Any]:
+        return {
+            "_callback_delivery_id": did,
+            "_task_outcome_block": _sample_outcome_block(f"comm-{did}"),
+            "_task_outcome_staged": True,
+            "origin": "task_result",
+            "channel": "task_agent",
+            "status": "completed",
+            "summary": "Done",
+            "spoken_brief": "Done",
+        }
+
+    # (a) Rotation + handle_text_data arrives DURING grace window -> attaches to rotated turn_id.
+    ws_a = _ConnectedWS()
+    mgr_a = _VoiceTurnOutcomeManager(ws_a)
+    mgr_a.session = _VoiceRT.create()
+    mgr_a.current_speech_id = "pre-inject-stale-sid"
+    mgr_a.enqueue_agent_callback(_make_voice_cb("del-grace-in"))
+    assert await mgr_a.trigger_agent_callbacks() is True
+    # Simulate Gemini-style on_new_message rotating current_speech_id right before first response chunk.
+    mgr_a.current_speech_id = "gemini-rotated-in-grace"
+    await mgr_a.handle_text_data("Finished checking the files.", True)
+    await asyncio.sleep(0.04)
+    await mgr_a.flush_bg()
+    commits_a = [f for f in ws_a.sent if f.get("delivery_id") == "del-grace-in"]
+    assert len(commits_a) == 1
+    assert commits_a[0]["mode"] == "attach"
+    assert commits_a[0]["turn_id"] == "gemini-rotated-in-grace"
+
+    # (b) Rotation + handle_output_transcript arrives AFTER grace window -> deferred waiter attaches to rotated turn_id.
+    ws_b = _ConnectedWS()
+    mgr_b = _VoiceTurnOutcomeManager(ws_b)
+    mgr_b.session = _VoiceRT.create()
+    mgr_b.current_speech_id = "pre-inject-stale-b"
+    mgr_b.enqueue_agent_callback(_make_voice_cb("del-grace-after"))
+    assert await mgr_b.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.035)
+    # Not committed yet: waiting for actual response turn_id.
+    assert [f for f in ws_b.sent if f.get("delivery_id") == "del-grace-after"] == []
+    mgr_b.current_speech_id = "gemini-rotated-after-grace"
+    await mgr_b.handle_output_transcript("All done!", True)
+    await mgr_b.flush_bg()
+    commits_b = [f for f in ws_b.sent if f.get("delivery_id") == "del-grace-after"]
+    assert len(commits_b) == 1
+    assert commits_b[0]["mode"] == "attach"
+    assert commits_b[0]["turn_id"] == "gemini-rotated-after-grace"
+
+    # (c) User speaks DURING grace window -> degrades immediately to standalone (never attaches to user's turn).
+    ws_c = _ConnectedWS()
+    mgr_c = _VoiceTurnOutcomeManager(ws_c)
+    mgr_c.session = _VoiceRT.create()
+    mgr_c.current_speech_id = "pre-inject-stale-c"
+    mgr_c.enqueue_agent_callback(_make_voice_cb("del-user-in-grace"))
+    assert await mgr_c.trigger_agent_callbacks() is True
+    mgr_c._note_voice_user_input_interrupted()
+    await asyncio.sleep(0.04)
+    await mgr_c.flush_bg()
+    commits_c = [f for f in ws_c.sent if f.get("delivery_id") == "del-user-in-grace"]
+    assert len(commits_c) == 1
+    assert commits_c[0]["mode"] == "standalone"
+
+    # (d) User speaks via handle_input_transcript AFTER grace window while waiting -> degrades immediately to standalone.
+    ws_d = _ConnectedWS()
+    mgr_d = _VoiceTurnOutcomeManager(ws_d)
+    mgr_d.session = _VoiceRT.create()
+    mgr_d.enqueue_agent_callback(_make_voice_cb("del-user-after-grace"))
+    assert await mgr_d.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.035)
+    assert [f for f in ws_d.sent if f.get("delivery_id") == "del-user-after-grace"] == []
+    # Trigger real handle_input_transcript admission path (is_voice_source=False skips voice-only side effects).
+    mgr_d.sync_message_queue = SimpleNamespace(put=lambda *_a, **_kw: None)
+    await mgr_d.handle_input_transcript("Wait, stop that", is_voice_source=False)
+    await mgr_d.flush_bg()
+    commits_d = [f for f in ws_d.sent if f.get("delivery_id") == "del-user-after-grace"]
+    assert len(commits_d) == 1
+    assert commits_d[0]["mode"] == "standalone"
+
+    # (e) Audio-only reply finishes via handle_response_complete without text -> degrades to standalone.
+    ws_e = _ConnectedWS()
+    mgr_e = _VoiceTurnOutcomeManager(ws_e)
+    mgr_e.session = _VoiceRT.create()
+    mgr_e.enqueue_agent_callback(_make_voice_cb("del-audio-only"))
+    assert await mgr_e.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.035)
+    await mgr_e.handle_response_complete()
+    await mgr_e.flush_bg()
+    commits_e = [f for f in ws_e.sent if f.get("delivery_id") == "del-audio-only"]
+    assert len(commits_e) == 1
+    assert commits_e[0]["mode"] == "standalone"
+
+    # (f) Silent timeout degrades to standalone, whereas chat clear cancels pending waiter with zero commits.
+    ws_f = _ConnectedWS()
+    mgr_f = _VoiceTurnOutcomeManager(ws_f)
+    mgr_f.session = _VoiceRT.create()
+    mgr_f.enqueue_agent_callback(_make_voice_cb("del-timeout"))
+    assert await mgr_f.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.11)
+    await mgr_f.flush_bg()
+    commits_f = [f for f in ws_f.sent if f.get("delivery_id") == "del-timeout"]
+    assert len(commits_f) == 1
+    assert commits_f[0]["mode"] == "standalone"
+
+    ws_g = _ConnectedWS()
+    mgr_g = _VoiceTurnOutcomeManager(ws_g)
+    mgr_g.session = _VoiceRT.create()
+    mgr_g.enqueue_agent_callback(_make_voice_cb("del-reset-cancel"))
+    assert await mgr_g.trigger_agent_callbacks() is True
+    await asyncio.sleep(0.035)
+    mgr_g.invalidate_staged_task_outcomes_for_reset()
+    await asyncio.sleep(0.09)
+    await mgr_g.flush_bg()
+    assert not any(
+        f.get("delivery_id") == "del-reset-cancel" and f.get("mode") in ("attach", "standalone")
+        for f in ws_g.sent
+    )
+
+
+@pytest.mark.asyncio
+async def test_acommit_callbacks_task_outcomes_buffers_unstarted_tail_on_cancel_without_rebuffering_prefix() -> None:
+    """Batch cancellation preserves unstarted tail cards in _pending_task_outcome_commits without re-buffering committed prefix."""
+    second_entered = asyncio.Event()
+    hold_forever = asyncio.Event()
+
+    class _BlockSecondWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("delivery_id") == "del-batch-1":
+                second_entered.set()
+                await hold_forever.wait()
+            await super().send_json(payload)
+
+    mgr = _OutcomeManager(_BlockSecondWS())
+    cbs = [
+        {
+            "_callback_delivery_id": f"del-batch-{i}",
+            "_task_outcome_block": _sample_outcome_block(f"comm-batch-{i}"),
+            "_task_outcome_staged": True,
+            "_task_outcome_generation": 0,
+            "origin": "task_result",
+            "channel": "task_agent",
+        }
+        for i in range(3)
+    ]
+    task = asyncio.create_task(
+        mgr._acommit_callbacks_task_outcomes(cbs, mode="standalone", expected_generation=0)
+    )
+    await asyncio.wait_for(second_entered.wait(), timeout=1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert cbs[0]["_task_outcome_committed"] is True
+    pending = getattr(mgr, "_pending_task_outcome_commits", {})
+    assert "del-batch-0" not in pending
+    assert "del-batch-1" in pending
+    assert "del-batch-2" in pending
+
+    # Reconnect flushes only the interrupted + unstarted tail cards (never duplicates cb0).
+    ws_back = _ConnectedWS()
+    mgr.websocket = ws_back
+    await mgr.flush_bg()
+    sent_ids = [f.get("delivery_id") for f in ws_back.sent if f.get("type") == "task_outcome_commit"]
+    assert sent_ids == ["del-batch-1", "del-batch-2"]
+    assert cbs[1]["_task_outcome_committed"] is True
+    assert cbs[2]["_task_outcome_committed"] is True
+
+
+@pytest.mark.asyncio
+async def test_direct_reply_cancelled_commit_buffers_standalone_card_only_for_valid_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling direct_reply card commit preserves the card for reconnect when generation is valid, and skips stale gen."""
+    # 1. Valid generation -> buffers card without resending text, then reconnect flushes.
+    send_entered = asyncio.Event()
+    hold_forever = asyncio.Event()
+
+    class _CancelDirectWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("type") == "task_outcome_commit":
+                send_entered.set()
+                await hold_forever.wait()
+            await super().send_json(payload)
+
+    mgr = _OutcomeManager(_CancelDirectWS())
+    replies: list[str] = []
+
+    async def _rot() -> None:
+        mgr.current_speech_id = "sid-dir-cancel"
+
+    async def _send(text: str, *_a: Any, **_kw: Any) -> bool:
+        replies.append(text)
+        return True
+
+    async def _done(**_kw: Any) -> None:
+        return None
+
+    mgr.rotate_speech_id_for_response_done = _rot  # type: ignore[method-assign]
+    mgr.send_lanlan_response = _send  # type: ignore[method-assign]
+    mgr.handle_proactive_complete = _done  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr if name == "Neko" else None,
+    )
+    ev: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-dir-cancel",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Direct cancel",
+        "source_kind": "task_agent",
+        "source_name": "Direct cancel",
+        "text": "Direct text.",
+        "summary": "Direct text.",
+        "detail": "Direct text.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "proactive",
+        "direct_reply": True,
+        "delivery_id": "del-dir-cancel",
+        "commission_ref": {"page": "commission", "commission": "comm-dir-cancel", "tab": "diff"},
+    }
+    t = asyncio.create_task(character_runtime._handle_agent_event(ev))
+    await asyncio.wait_for(send_entered.wait(), timeout=1.0)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+
+    assert replies == ["Direct text."]
+    assert "del-dir-cancel" in getattr(mgr, "_pending_task_outcome_commits", {})
+    ws_reconn = _ConnectedWS()
+    mgr.websocket = ws_reconn
+    await mgr.flush_bg()
+    assert replies == ["Direct text."]
+    assert any(
+        f.get("delivery_id") == "del-dir-cancel" and f.get("mode") == "standalone"
+        for f in ws_reconn.sent
+    )
+
+    # 2. Stale generation (chat cleared before cancel) -> must NOT buffer into new chat.
+    send_entered.clear()
+    mgr_stale = _OutcomeManager(_CancelDirectWS())
+
+    async def _rot_s() -> None:
+        mgr_stale.current_speech_id = "sid-dir-cancel-stale"
+
+    mgr_stale.rotate_speech_id_for_response_done = _rot_s  # type: ignore[method-assign]
+    mgr_stale.send_lanlan_response = _send  # type: ignore[method-assign]
+    mgr_stale.handle_proactive_complete = _done  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_stale if name == "Neko" else None,
+    )
+    t_stale = asyncio.create_task(
+        character_runtime._handle_agent_event({**ev, "delivery_id": "del-dir-cancel-stale"})
+    )
+    await asyncio.wait_for(send_entered.wait(), timeout=1.0)
+    mgr_stale.invalidate_staged_task_outcomes_for_reset()
+    t_stale.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_stale
+    assert getattr(mgr_stale, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_empty_text_failed_commit_withdraws_staged_card_when_chat_cleared_mid_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty-text proactive event withdraws staged card when generation bumps during failed commit, and buffers when unchanged."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    calls: list[dict[str, Any]] = []
+
+    async def _commit_resets_and_fails(delivery_id: str, **kwargs: Any) -> bool:
+        calls.append({"delivery_id": delivery_id, **kwargs})
+        if kwargs.get("mode") != "withdraw":
+            mgr.invalidate_staged_task_outcomes_for_reset()
+            return False
+        return True
+
+    mgr.commit_task_outcome = _commit_resets_and_fails  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr if name == "Neko" else None,
+    )
+    ev: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-empty-clear-mid",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Empty diff",
+        "source_kind": "task_agent",
+        "source_name": "Empty diff",
+        "text": "",
+        "summary": "",
+        "detail": "",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "proactive",
+        "delivery_id": "del-empty-clear-mid",
+        "commission_ref": {"page": "commission", "commission": "comm-empty-clear-mid", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(ev)
+    assert [c["mode"] for c in calls] == ["standalone", "withdraw"]
+    assert all(c["delivery_id"] == "del-empty-clear-mid" for c in calls)
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+    # When generation stays unchanged on failure, empty-text proactive card still buffers for reconnect.
+    ws_same = _ConnectedWS()
+    mgr_same = _OutcomeManager(ws_same)
+    calls_same: list[dict[str, Any]] = []
+
+    async def _commit_fails_same_gen(delivery_id: str, **kwargs: Any) -> bool:
+        calls_same.append({"delivery_id": delivery_id, **kwargs})
+        return False
+
+    mgr_same.commit_task_outcome = _commit_fails_same_gen  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr_same if name == "Neko" else None,
+    )
+    await character_runtime._handle_agent_event({**ev, "delivery_id": "del-empty-same-gen"})
+    assert [c["mode"] for c in calls_same] == ["standalone"]
+    assert "del-empty-same-gen" in getattr(mgr_same, "_pending_task_outcome_commits", {})

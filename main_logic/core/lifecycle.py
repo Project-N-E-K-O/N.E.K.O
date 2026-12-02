@@ -638,6 +638,7 @@ class LifecycleMixin:
         self.pending_session_warmed_up_event = None
         self.pending_session_final_prime_complete_event = None
         self.pending_use_tts = None
+        self._pending_tts_disabled = None
 
         if clear_main_cache:
             self.message_cache_for_new_session = []
@@ -2755,6 +2756,9 @@ class LifecycleMixin:
                 core_config_snapshot,
                 log_prefix="热切换准备: ",
             )
+            self._pending_tts_disabled = bool(
+                core_config_snapshot.get('DISABLE_TTS', False)
+            )
             
             # Create the pending-session type corresponding to input_mode.
             # Reuse the main session's ToolRegistry state (manager-scoped and persistent
@@ -3169,24 +3173,29 @@ class LifecycleMixin:
         """Return whether the hot-swap target session speaks replies aloud."""
         pending_session = getattr(self, "pending_session", None)
         pending_use_tts = getattr(self, "pending_use_tts", None)
+        pending_tts_disabled = getattr(self, "_pending_tts_disabled", None)
+        effective_pending_tts = (
+            bool(pending_use_tts) and not bool(pending_tts_disabled)
+            if pending_use_tts is not None and pending_tts_disabled is not None
+            else pending_use_tts
+        )
         helper = getattr(self, "_is_spoken_callback_delivery", None)
         if callable(helper):
             return bool(
                 helper(
                     self,
                     session=pending_session,
-                    use_tts=pending_use_tts,
+                    use_tts=effective_pending_tts,
                 )
             )
         if isinstance(pending_session, OmniRealtimeClient):
             return True
-        effective_tts = bool(
-            getattr(self, "use_tts", False)
-            if pending_use_tts is None
-            else pending_use_tts
-        )
-        if effective_tts:
-            return getattr(self, "_tts_runtime_key", None) != ("disabled",)
+        if effective_pending_tts is None:
+            if bool(getattr(self, "use_tts", False)):
+                return getattr(self, "_tts_runtime_key", None) != ("disabled",)
+        else:
+            if bool(effective_pending_tts):
+                return True
         return getattr(self, "input_mode", None) == "audio"
 
     def _select_passive_callbacks_for_swap_prime(

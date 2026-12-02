@@ -50,6 +50,10 @@ _STATUS_EMOJI = {
     "cancelled": "🚫",
 }
 
+# Fallback wait window before a voice-injected task_outcome card degrades from
+# pending turn-attach to standalone when no AI text/transcript frame arrives.
+_VOICE_OUTCOME_ATTACH_WAIT_S = 5.0
+
 
 def _format_callback_source(cb: dict, lang: str) -> str:
     """Render an agent_task_callback's source as user-facing text in ``lang``.

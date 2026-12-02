@@ -659,6 +659,7 @@ class TurnMixin:
             if tts_cutover:
                 extra_send_kwargs["tts_cutover"] = True
 
+            emitted_turn_id = expected_sid if expected_sid is not None else self.current_speech_id
             publish_result = await self.send_lanlan_response(
                 text,
                 is_first_chunk,
@@ -672,6 +673,9 @@ class TurnMixin:
             # queue-write boundary.  Do not leak the same stale chunk into TTS.
             if expected_sid is not None and publish_result is None:
                 return
+            note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
+            if callable(note_reply):
+                note_reply(emitted_turn_id)
 
         # With configured TTS, send text to its queue/cache.
         spoken_turn_id: str | None = None
@@ -1726,6 +1730,9 @@ class TurnMixin:
         if reply_turn is not None and not self._reply_turn_is_current(reply_turn):
             self._stand_down_reply_turn(reply_turn)
             return
+        note_complete = getattr(self, "_note_voice_response_completed", None)
+        if callable(note_complete):
+            note_complete()
         await self._finalize_turn_after_emit()
 
     async def _finalize_turn_after_emit(self) -> None:
@@ -2820,6 +2827,11 @@ class TurnMixin:
                     self.lanlan_name, handled, len(transcript_text),
                 )
                 if handled:
+                    note_user_interrupt = getattr(
+                        self, "_note_voice_user_input_interrupted", None
+                    )
+                    if callable(note_user_interrupt):
+                        note_user_interrupt()
                     self.note_user_engagement(at=_transcript_arrival_ts)
                     if isinstance(self.session, OmniRealtimeClient):
                         try:
@@ -2841,6 +2853,13 @@ class TurnMixin:
                 self.lanlan_name, len(transcript_text),
             )
             return False
+
+        if record_transcript_text:
+            note_user_interrupt = getattr(
+                self, "_note_voice_user_input_interrupted", None
+            )
+            if callable(note_user_interrupt):
+                note_user_interrupt()
 
         if is_voice_source and not voice_rms_recorded:
             # Transcript arrival means VAD detected sound within the window; mark voice RMS active
@@ -3028,6 +3047,9 @@ class TurnMixin:
         # Same rule; proactive only: ordinary rounds pass no expected_speech_id and never return None.)
         if expected_sid is not None and publish_result is None:
             return
+        note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
+        if callable(note_reply):
+            note_reply(turn_sid)
 
         # With configured TTS, send text to its queue/cache.
         if self.use_tts:

@@ -1006,6 +1006,10 @@ async def _stage_task_outcome_for_event(
                     exc,
                 )
                 sent = False
+            if sent and getattr(mgr, "websocket", None) is not failed_ws:
+                # Socket switched while writing to ``failed_ws``; treat as
+                # undelivered on the replacement socket so it re-flushes.
+                sent = False
             if not _task_outcome_generation_matches(mgr, expected_generation):
                 return None, False, False, False, None
             if not sent and delivery_mode == "silent":
@@ -2255,11 +2259,26 @@ async def _handle_agent_event(event: dict):
                                         block=outcome_block,
                                         expected_generation=outcome_gen,
                                     )
+                                except asyncio.CancelledError:
+                                    _remember_pending_task_outcome_checked(
+                                        mgr,
+                                        outcome_delivery_id,
+                                        outcome_block,
+                                        expected_generation=outcome_gen,
+                                        failed_ws=failed_ws,
+                                        check_ws_switch=True,
+                                    )
+                                    raise
                                 except Exception as e:
                                     logger.warning(
                                         "[EventBus] direct task_result task_outcome commit failed: %s",
                                         e,
                                     )
+                                if (
+                                    sent_direct_outcome
+                                    and getattr(mgr, "websocket", None) is not failed_ws
+                                ):
+                                    sent_direct_outcome = False
                                 if not sent_direct_outcome:
                                     if _task_outcome_generation_matches(mgr, outcome_gen):
                                         _remember_pending_task_outcome_checked(
@@ -2568,12 +2587,7 @@ async def _handle_agent_event(event: dict):
                                 block=outcome_block,
                                 expected_generation=outcome_gen,
                             )
-                        except Exception as e:
-                            logger.warning(
-                                "[EventBus] empty-text task_result standalone commit failed: %s",
-                                e,
-                            )
-                        if not sent_empty:
+                        except asyncio.CancelledError:
                             _remember_pending_task_outcome_checked(
                                 mgr,
                                 outcome_delivery_id,
@@ -2582,6 +2596,46 @@ async def _handle_agent_event(event: dict):
                                 failed_ws=failed_ws,
                                 check_ws_switch=True,
                             )
+                            raise
+                        except Exception as e:
+                            logger.warning(
+                                "[EventBus] empty-text task_result standalone commit failed: %s",
+                                e,
+                            )
+                        if sent_empty and getattr(mgr, "websocket", None) is not failed_ws:
+                            sent_empty = False
+                        if not sent_empty:
+                            if _task_outcome_generation_matches(mgr, outcome_gen):
+                                _remember_pending_task_outcome_checked(
+                                    mgr,
+                                    outcome_delivery_id,
+                                    outcome_block,
+                                    expected_generation=outcome_gen,
+                                    failed_ws=failed_ws,
+                                    check_ws_switch=True,
+                                )
+                            elif outcome_ready:
+                                try:
+                                    await mgr.commit_task_outcome(
+                                        outcome_delivery_id,
+                                        mode="withdraw",
+                                    )
+                                except Exception as e:
+                                    logger.debug(
+                                        "[EventBus] stale empty-text task_result card withdraw failed: %s",
+                                        e,
+                                    )
+                elif outcome_ready:
+                    try:
+                        await mgr.commit_task_outcome(
+                            outcome_delivery_id,
+                            mode="withdraw",
+                        )
+                    except Exception as e:
+                        logger.debug(
+                            "[EventBus] stale empty-text task_result card withdraw failed: %s",
+                            e,
+                        )
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):

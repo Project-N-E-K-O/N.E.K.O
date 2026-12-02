@@ -1094,3 +1094,27 @@ async def test_plan_approval_uses_single_submitted_plan_copy_for_card_steps_and_
         assert archive_fallback.plan_copy == payload_plan
     finally:
         await ledger.close()
+
+
+def test_is_spoken_callback_delivery_and_swap_prime_respect_explicit_target_use_tts_over_outgoing_disabled_key() -> None:
+    """Explicit target use_tts=True (e.g. hot-swap pending_use_tts) is not overridden by outgoing _tts_runtime_key=('disabled',)."""
+    offline_session = OmniOfflineClient.__new__(OmniOfflineClient)
+    mgr = SimpleNamespace(
+        session=offline_session,
+        pending_session=offline_session,
+        use_tts=True,
+        pending_use_tts=True,
+        _pending_tts_disabled=False,
+        _tts_runtime_key=("disabled",),
+        input_mode="text",
+        _is_spoken_callback_delivery=ProactiveMixin._is_spoken_callback_delivery,
+    )
+    # Outgoing session (use_tts=None) still respects its own _tts_runtime_key=("disabled",).
+    assert ProactiveMixin._is_spoken_callback_delivery(mgr) is False
+    # Explicit target use_tts=True (re-enabled TTS on hot-swap target) is NOT masked by outgoing key.
+    assert ProactiveMixin._is_spoken_callback_delivery(mgr, session=offline_session, use_tts=True) is True
+    assert LifecycleMixin._swap_prime_spoken_delivery(mgr) is True
+
+    # When target session's config has DISABLE_TTS=True, swap prime resolves to text-only (False).
+    mgr._pending_tts_disabled = True
+    assert LifecycleMixin._swap_prime_spoken_delivery(mgr) is False

@@ -64,6 +64,7 @@ from ._shared import (
     FreshScreenshot,
 )
 from .callback_render import (
+    _VOICE_OUTCOME_ATTACH_WAIT_S,
     _build_callback_instruction,
     _select_callbacks_within_token_budget,
     ws_supports_capability,
@@ -139,19 +140,22 @@ class ProactiveMixin:
 
         Covers Realtime native audio, Realtime + external TTS, independent ASR,
         and text mode with external TTS enabled (unless explicitly disabled via
-        ``DISABLE_TTS``).
+        ``DISABLE_TTS``). When ``use_tts`` is explicitly passed (e.g., hot-swap
+        target ``pending_use_tts``), it already reflects the target session's
+        TTS routing and must not be overridden by the outgoing session's
+        ``_tts_runtime_key``.
         """
         target_session = session if session is not None else getattr(mgr, "session", None)
         if isinstance(target_session, OmniRealtimeClient):
             return True
         if use_tts is None:
-            effective_use_tts = bool(getattr(mgr, "use_tts", False))
+            if bool(getattr(mgr, "use_tts", False)):
+                if getattr(mgr, "_tts_runtime_key", None) == ("disabled",):
+                    return False
+                return True
         else:
-            effective_use_tts = bool(use_tts)
-        if effective_use_tts:
-            if getattr(mgr, "_tts_runtime_key", None) == ("disabled",):
-                return False
-            return True
+            if bool(use_tts):
+                return True
         return getattr(mgr, "input_mode", None) == "audio"
 
     @staticmethod
@@ -609,7 +613,8 @@ class ProactiveMixin:
                     block=block,
                     expected_generation=current_gen,
                 )
-            if sent:
+            ws_switched_mid_send = getattr(self, "websocket", None) is not failed_ws
+            if sent and not ws_switched_mid_send:
                 post_commit_gen = self._get_task_outcome_generation()
                 cb_gen_after_commit = cb.get("_task_outcome_generation")
                 if (
@@ -621,7 +626,8 @@ class ProactiveMixin:
                     self._untrack_task_outcome_delivery(delivery_id)
             else:
                 # Re-check generation after await: do not buffer a card whose
-                # conversation was cleared while the send failed.
+                # conversation was cleared while the send failed or while WS
+                # switched to a new socket mid-send.
                 if self._get_task_outcome_generation() == current_gen:
                     self._remember_pending_task_outcome_commit(
                         delivery_id,
@@ -630,6 +636,8 @@ class ProactiveMixin:
                         generation=current_gen,
                     )
                     buffered_for_retry = True
+                if sent and ws_switched_mid_send:
+                    sent = False
             return sent
         except asyncio.CancelledError:
             # Preserve an uncommitted card for reconnect flush if cancellation
@@ -674,13 +682,48 @@ class ProactiveMixin:
         expected_generation: int | None = None,
     ) -> None:
         """Commit staged ``task_outcome`` blocks for a batch of callbacks in order."""
-        for cb in callbacks or ():
-            await self._acommit_callback_task_outcome(
-                cb,
-                mode=mode,
-                turn_id=turn_id,
-                expected_generation=expected_generation,
-            )
+        items = list(callbacks or ())
+        for idx, cb in enumerate(items):
+            try:
+                await self._acommit_callback_task_outcome(
+                    cb,
+                    mode=mode,
+                    turn_id=turn_id,
+                    expected_generation=expected_generation,
+                )
+            except BaseException:
+                # Preserve not-yet-started tail cards in the same valid
+                # generation for reconnect flush before propagating cancellation
+                # or unexpected errors; never re-buffer committed prefix items
+                # or withdraw operations.
+                cur_gen = self._get_task_outcome_generation()
+                if expected_generation is None or cur_gen == expected_generation:
+                    for rem_cb in items[idx + 1 :]:
+                        if not ProactiveMixin._callback_has_task_outcome(rem_cb):
+                            continue
+                        if rem_cb.get("_task_outcome_committed") or rem_cb.get("_task_outcome_committing"):
+                            continue
+                        rem_mode = mode
+                        if rem_mode == "auto":
+                            rem_mode = (
+                                "withdraw"
+                                if rem_cb.get("_task_outcome_superseded")
+                                else "standalone"
+                            )
+                        if rem_mode == "withdraw":
+                            continue
+                        rem_gen = rem_cb.get("_task_outcome_generation")
+                        if isinstance(rem_gen, int) and rem_gen != cur_gen:
+                            continue
+                        rem_id = str(rem_cb.get("_callback_delivery_id") or "").strip()
+                        rem_block = rem_cb.get("_task_outcome_block")
+                        self._remember_pending_task_outcome_commit(
+                            rem_id,
+                            rem_block,
+                            cb=rem_cb,
+                            generation=cur_gen,
+                        )
+                raise
 
     def _schedule_callback_task_outcome_commit(
         self,
@@ -716,15 +759,132 @@ class ProactiveMixin:
             return
 
         async def _run_batch() -> None:
-            for cb in to_commit:
-                await self._acommit_callback_task_outcome(
-                    cb,
-                    mode=mode,
-                    turn_id=turn_id,
-                    expected_generation=gen,
-                )
+            await self._acommit_callbacks_task_outcomes(
+                to_commit,
+                mode=mode,
+                turn_id=turn_id,
+                expected_generation=gen,
+            )
 
         fire(_run_batch())
+
+    def _cancel_pending_voice_outcome_attaches(self) -> None:
+        """Cancel and discard all pending voice-response card attach waiters."""
+        pending = getattr(self, "_pending_voice_outcome_attaches", None)
+        if not isinstance(pending, list) or not pending:
+            return
+        entries = list(pending)
+        pending.clear()
+        for entry in entries:
+            timer = entry.get("timer") if isinstance(entry, dict) else None
+            if timer is not None and callable(getattr(timer, "cancel", None)):
+                timer.cancel()
+
+    def _resolve_pending_voice_outcome_attaches(
+        self,
+        *,
+        mode: str,
+        turn_id: str | None = None,
+    ) -> int:
+        """Flush all pending voice-response card attach waiters for the current generation."""
+        pending = getattr(self, "_pending_voice_outcome_attaches", None)
+        if not isinstance(pending, list) or not pending:
+            return 0
+        entries = list(pending)
+        pending.clear()
+        cur_gen = ProactiveMixin._get_task_outcome_generation(self)
+        scheduled = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            timer = entry.get("timer")
+            if timer is not None and callable(getattr(timer, "cancel", None)):
+                timer.cancel()
+            entry_gen = entry.get("generation")
+            if isinstance(entry_gen, int) and entry_gen != cur_gen:
+                continue
+            batch = entry.get("batch") or ()
+            if batch:
+                ProactiveMixin._schedule_callback_task_outcome_commit(
+                    self,
+                    batch,
+                    mode=mode,
+                    turn_id=turn_id,
+                    expected_generation=entry_gen if isinstance(entry_gen, int) else cur_gen,
+                )
+                scheduled += 1
+        return scheduled
+
+    def _note_voice_reply_turn_emitted(self, turn_id: str | None) -> None:
+        """Record an emitted AI response turn id and attach any waiting voice outcome cards."""
+        clean_tid = str(turn_id or "").strip()
+        if not clean_tid:
+            return
+        self._voice_reply_turn_seq = int(getattr(self, "_voice_reply_turn_seq", 0) or 0) + 1
+        self._last_voice_reply_turn_id = clean_tid
+        ProactiveMixin._resolve_pending_voice_outcome_attaches(
+            self,
+            mode="attach",
+            turn_id=clean_tid,
+        )
+
+    def _note_voice_user_input_interrupted(self) -> None:
+        """Record a real user utterance and degrade pending voice outcome attaches to standalone."""
+        self._voice_user_input_seq = int(getattr(self, "_voice_user_input_seq", 0) or 0) + 1
+        ProactiveMixin._resolve_pending_voice_outcome_attaches(self, mode="standalone")
+
+    def _note_voice_response_completed(self) -> None:
+        """Degrade any still-waiting voice outcome attaches (e.g. audio-only reply) to standalone."""
+        ProactiveMixin._resolve_pending_voice_outcome_attaches(self, mode="standalone")
+
+    def _defer_voice_outcome_attach(
+        self,
+        batch: list[dict],
+        *,
+        generation: int,
+    ) -> None:
+        """Hold acknowledged voice outcome cards until the actual AI response turn id is emitted."""
+        if not batch:
+            return
+        pending = getattr(self, "_pending_voice_outcome_attaches", None)
+        if not isinstance(pending, list):
+            pending = []
+            self._pending_voice_outcome_attaches = pending
+        entry: dict[str, Any] = {
+            "batch": list(batch),
+            "generation": generation,
+            "timer": None,
+        }
+        pending.append(entry)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if entry in pending:
+                pending.remove(entry)
+            ProactiveMixin._schedule_callback_task_outcome_commit(
+                self,
+                entry["batch"],
+                mode="standalone",
+                expected_generation=generation,
+            )
+            return
+
+        def _on_attach_wait_timeout(_entry: dict[str, Any] = entry) -> None:
+            cur_pending = getattr(self, "_pending_voice_outcome_attaches", None)
+            if not isinstance(cur_pending, list) or _entry not in cur_pending:
+                return
+            cur_pending.remove(_entry)
+            if ProactiveMixin._get_task_outcome_generation(self) != generation:
+                return
+            ProactiveMixin._schedule_callback_task_outcome_commit(
+                self,
+                _entry["batch"],
+                mode="standalone",
+                expected_generation=generation,
+            )
+
+        wait_s = max(0.0, float(_VOICE_OUTCOME_ATTACH_WAIT_S))
+        entry["timer"] = loop.call_later(wait_s, _on_attach_wait_timeout)
 
     def _collect_tracked_task_outcome_callbacks(self) -> list[dict]:
         """Gather uncommitted task_outcome callbacks across queues and takeover sinks."""
@@ -783,6 +943,7 @@ class ProactiveMixin:
           cleanly when delivered in the new session.
         """
         new_gen = self._bump_task_outcome_generation()
+        ProactiveMixin._cancel_pending_voice_outcome_attaches(self)
         pending = getattr(self, "_pending_task_outcome_commits", None)
         if isinstance(pending, dict):
             pending.clear()
@@ -884,6 +1045,7 @@ class ProactiveMixin:
         """Withdraw uncommitted staged ``task_outcome`` cards on character switch or chat clear."""
         if mark_committed:
             self._bump_task_outcome_generation()
+            ProactiveMixin._cancel_pending_voice_outcome_attaches(self)
             pending = getattr(self, "_pending_task_outcome_commits", None)
             if isinstance(pending, dict):
                 pending.clear()
@@ -2622,8 +2784,9 @@ class ProactiveMixin:
                         voice_commit_snapshot
                     )
                     raise
-                voice_turn_id = getattr(self, "current_speech_id", None)
                 inject_gen = self._get_task_outcome_generation()
+                reply_seq_before = int(getattr(self, "_voice_reply_turn_seq", 0) or 0)
+                user_input_seq_before = int(getattr(self, "_voice_user_input_seq", 0) or 0)
                 try:
                     inject_kwargs = {
                         "on_rejected": _on_voice_inject_rejected,
@@ -2760,8 +2923,9 @@ class ProactiveMixin:
                 def _resolve_voice_ack_after_rejection_window(
                     _snapshot=tuple(voice_snapshot),
                     _state=_reject_state,
-                    _turn_id=voice_turn_id,
                     _gen=_voice_outcome_gen,
+                    _reply_seq_before=reply_seq_before,
+                    _user_input_seq_before=user_input_seq_before,
                 ) -> None:
                     if _state["rejected"]:
                         return
@@ -2774,13 +2938,33 @@ class ProactiveMixin:
                             continue
                         resolve_callback_delivery_ack(cb, True)
                         committed_batch.append(cb)
-                    if committed_batch:
+                    if not committed_batch:
+                        return
+                    cur_user_seq = int(getattr(self, "_voice_user_input_seq", 0) or 0)
+                    cur_reply_seq = int(getattr(self, "_voice_reply_turn_seq", 0) or 0)
+                    last_reply_tid = str(
+                        getattr(self, "_last_voice_reply_turn_id", None) or ""
+                    ).strip()
+                    if cur_user_seq > _user_input_seq_before:
                         ProactiveMixin._schedule_callback_task_outcome_commit(
                             self,
                             committed_batch,
-                            mode="attach" if _turn_id else "standalone",
-                            turn_id=_turn_id,
+                            mode="standalone",
                             expected_generation=_gen,
+                        )
+                    elif cur_reply_seq > _reply_seq_before and last_reply_tid:
+                        ProactiveMixin._schedule_callback_task_outcome_commit(
+                            self,
+                            committed_batch,
+                            mode="attach",
+                            turn_id=last_reply_tid,
+                            expected_generation=_gen,
+                        )
+                    else:
+                        ProactiveMixin._defer_voice_outcome_attach(
+                            self,
+                            committed_batch,
+                            generation=_gen,
                         )
 
                 try:
