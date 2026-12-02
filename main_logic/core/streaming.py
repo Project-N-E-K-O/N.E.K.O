@@ -48,6 +48,11 @@ from ._shared import (
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
 
+# How long after the last accepted live frame a user line still counts as said
+# while sharing. Frames arrive every second or two during a share, so this only
+# bridges a pause in the stream.
+_LIVE_VISION_RECENT_SECONDS = 30.0
+
 
 class StreamingMixin:
     """Live input streaming methods (see module docstring)."""
@@ -302,6 +307,20 @@ class StreamingMixin:
                     self.lanlan_name,
                     exc_info=True,
                 )
+
+    def _live_vision_recent(self) -> bool:
+        """Whether the session took in a live screen or camera frame moments ago.
+
+        True while a share is on (frames keep arriving) and for a short
+        while after the last one; false once the frontend reported the
+        share stopped. Memory uses it only as a note on what the user said
+        meanwhile: such a line may be about what was on the screen.
+        """
+        last = getattr(self, "_last_live_vision_frame_at", 0.0)
+        return (
+            last > getattr(self, "_live_share_stopped_at", 0.0)
+            and time.monotonic() - last <= _LIVE_VISION_RECENT_SECONDS
+        )
 
     def _should_drop_live_vision_stream(self, input_type: str | None) -> bool:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
@@ -1199,6 +1218,8 @@ class StreamingMixin:
                                     "_visual_input_consent_epoch"
                                 ),
                             )
+                            if image_accepted:
+                                self._last_live_vision_frame_at = time.monotonic()
                             # Keep the active Realtime adapter's provider-neutral
                             # latest-frame cache warm for proactive observation,
                             # without sending the image to the provider. Once a
@@ -1308,6 +1329,8 @@ class StreamingMixin:
                                 image_accepted = bool(
                                     getattr(stage_result, "accepted", False)
                                 )
+                                if image_accepted:
+                                    self._last_live_vision_frame_at = time.monotonic()
                             else:
                                 logger.info(
                                     "[%s] one-shot image kept out of realtime "

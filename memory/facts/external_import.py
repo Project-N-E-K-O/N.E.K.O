@@ -779,9 +779,6 @@ class ExternalImportMixin:
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping['ai'] = lanlan_name
         conversation_text = self._format_conversation(messages, name_mapping)
-        from memory.long_term_sync import retirement_source_prompt
-        conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping)
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -789,6 +786,10 @@ class ExternalImportMixin:
             ),
             ui_language=_facts_facade.get_global_language_full(),
         )
+        from memory.long_term_sync import retirement_source_prompt
+        conversation_text, source_instruction = retirement_source_prompt(
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping,
+            lang=prompt_lang)
 
         # Render known pool sorted importance DESC, strongest signals first
         # for LLM. Caller already capped it; no duplicate cap here.

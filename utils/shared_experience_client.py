@@ -1,0 +1,81 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Main-side calls for the shared-experience cards memory_server keeps.
+
+Two features on the Main server know that something was done together and
+say so here: a finished mini game and a video played in watch-together.
+memory_server owns the cards (``app/memory_server/experience_routes.py``);
+Main only posts what happened under the event's key. Neither call raises:
+the game archive and the viewing record are already saved when they run,
+and a card that could not be written is reported, not retried here.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Main")
+
+_TIMEOUT_SECONDS = 6.0
+
+
+def _url(lanlan_name: str, action: str) -> str:
+    from config import MEMORY_SERVER_PORT
+
+    name = quote(str(lanlan_name or ""), safe="")
+    return f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/memory/{name}/experiences/{action}"
+
+
+async def _post(lanlan_name: str, action: str, body: dict) -> dict | None:
+    from utils.internal_http_client import get_internal_http_client
+
+    try:
+        response = await get_internal_http_client().post(
+            _url(lanlan_name, action), json=body, timeout=_TIMEOUT_SECONDS,
+        )
+        data = response.json() if response.content else {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("shared experience %s failed: %s", action, type(exc).__name__)
+        return None
+    if not response.is_success or not isinstance(data, dict) or data.get("ok") is not True:
+        logger.warning("shared experience %s refused: status=%s", action, response.status_code)
+        return None
+    return data
+
+
+async def upsert_shared_experience(lanlan_name: str, **card: Any) -> dict | None:
+    """Write (or update) the card of one keyed event; the answer body, or None when it was not written.
+
+    ``card`` holds ``key``, ``kind``, ``source``, ``title`` and optionally
+    ``status``, ``progress``, ``summary``, ``outcome``, ``event_start_at``,
+    ``event_end_at`` (see ``ExperienceUpsertRequest``).
+    """
+    if not str(lanlan_name or "").strip():
+        return None
+    return await _post(lanlan_name, "upsert", {key: value for key, value in card.items() if value is not None})
+
+
+async def remove_shared_experiences(lanlan_name: str, keys: list[str]) -> int | None:
+    """Erase the cards of ``keys``; how many went, or None when the erase was not confirmed."""
+    if not str(lanlan_name or "").strip() or not keys:
+        return 0
+    data = await _post(lanlan_name, "remove", {"keys": list(keys)})
+    if data is None:
+        return None
+    removed = data.get("removed")
+    return int(removed) if isinstance(removed, int) and not isinstance(removed, bool) else 0

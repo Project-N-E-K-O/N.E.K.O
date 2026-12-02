@@ -373,6 +373,15 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
             await _routes.runtime.fact_store.afinalize_subject_forget(
                 lanlan_name, target,
             )
+        # A visit kept as a diary left a shared-experience card tagged with the
+        # pair's subject; forgetting that person takes it along, cold copy
+        # included. Inside the same transaction, so a failure fails the forget
+        # (safe to retry) instead of reporting an erase that left the card.
+        _merge_forget_stats(stats, {
+            "experiences": await _routes.experience_routes.forget_subject_experiences(
+                lanlan_name, erase_targets,
+            ),
+        })
     except _ForgetAlreadyErased:
         raise
     except LongTermMemoryRecoveryRequired as exc:

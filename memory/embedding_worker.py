@@ -126,6 +126,7 @@ class EmbeddingWarmupWorker:
         get_dedup_resolver=None,     # callable returning current FactDedupResolver, or None to disable
         get_sweep_barrier=None,      # callable returning the reload/forget lock
         is_character_writable=None,  # callable(name) -> bool; False while a release/rename holds the name
+        get_experience_store=None,   # callable returning the ExperienceStore, or None to skip its cards
     ) -> None:
         # All store/manager accesses go through getters so /reload (which
         # rebinds the memory_server module globals) is observed on the next
@@ -155,6 +156,11 @@ class EmbeddingWarmupWorker:
         # delete can complete between collect and write-back; a retired name
         # must not be loaded or saved (that would recreate its directory).
         self._is_character_writable = is_character_writable
+        # Shared-experience cards (memory/experiences.py) are embedded like
+        # facts so recall can find them by meaning. The store re-reads its
+        # file on every call and writes under its own lock, so unlike the
+        # managers above it has no cached state a reload could leave stale.
+        self._get_experience_store = get_experience_store
         # Stores whose last save failed go to the back of the next collect,
         # so a persistently unwritable store cannot spend every tick's budget.
         self._failed_stores: set[tuple[str, str]] = set()
@@ -280,7 +286,8 @@ class EmbeddingWarmupWorker:
         """Embed up to ``MAX_ENTRIES_PER_TICK`` stale rows across all
         characters and stores. Returns count processed.
 
-        Round-robin per-character, persona → reflection → facts. Stops
+        Round-robin per-character, persona → reflection → facts →
+        shared experiences. Stops
         once the per-tick budget is exhausted so a backlog doesn't
         starve the rest of memory_server. Remaining work picks up on
         the next sweep — eventual consistency is fine here.
@@ -340,7 +347,7 @@ class EmbeddingWarmupWorker:
         stores = [
             (name, kind)
             for name in names if self._writable(name)
-            for kind in ("persona", "reflection", "fact")
+            for kind in ("persona", "reflection", "fact", "experience")
         ]
         stores = (
             [s for s in stores if s not in self._failed_stores]
@@ -368,6 +375,18 @@ class EmbeddingWarmupWorker:
 
     async def _load_stale_texts(self, name: str, kind: str, budget: int) -> list[str]:
         """Texts of one store's stale entries, read under that store's lock."""
+        if kind == "experience":
+            store = self._experience_store()
+            model_id = self._service.model_id()
+            if store is None or model_id is None:
+                return []
+            try:
+                return await store.aembedding_backlog(name, model_id, budget)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    "[EmbeddingWorker] experience load failed for %s: %s", name, e,
+                )
+                return []
         if kind == "fact":
             try:
                 facts = await self._get_fact_store().aload_facts(name)
@@ -410,6 +429,8 @@ class EmbeddingWarmupWorker:
                 continue
             if kind == "fact":
                 total += await self._apply_facts(name, texts, vectors, model_id)
+            elif kind == "experience":
+                total += await self._apply_experiences(name, texts, vectors, model_id)
             else:
                 total += await self._apply_locked_store(name, kind, texts, vectors, model_id)
         return total
@@ -463,6 +484,39 @@ class EmbeddingWarmupWorker:
                 return 0
             self._failed_stores.discard((name, kind))
             return len(touched)
+
+    def _experience_store(self):
+        if self._get_experience_store is None:
+            return None
+        try:
+            return self._get_experience_store()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[EmbeddingWorker] experience store lookup failed: %s", e)
+            return None
+
+    async def _apply_experiences(self, name, texts, vectors, model_id) -> int:
+        """Stamp shared-experience cards whose current text was embedded.
+
+        The store reloads the file under its own lock and stamps only cards
+        that still carry one of ``texts``, so a card rewritten or removed
+        while inference ran is left for the next sweep.
+        """
+        store = self._experience_store()
+        if store is None:
+            return 0
+        embedded = {text: vectors.get(text) for text in texts}
+        try:
+            touched = await store.aapply_embeddings(name, embedded, model_id, len(texts))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "[EmbeddingWorker] experience save failed for %s: %s", name, e,
+            )
+            # Same backoff as the other stores: a persistent write error must
+            # not be counted as progress.
+            self._failed_stores.add((name, "experience"))
+            return 0
+        self._failed_stores.discard((name, "experience"))
+        return touched
 
     async def _apply_facts(self, name, texts, vectors, model_id) -> int:
         """Stamp fact rows in place, then opportunistically scan the

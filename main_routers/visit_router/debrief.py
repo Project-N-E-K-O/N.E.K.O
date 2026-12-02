@@ -797,6 +797,21 @@ async def _run_commit_locked(visit_id: str, trigger: str) -> tuple[int, dict]:
         return await _commit_held(visit_id, trigger, spool, state, epoch)
 
 
+def _experience_forget_keys(state: Mapping[str, Any]) -> list[str]:
+    """Subject keys the diary's shared-experience card is tagged with: the visit pair's group subject.
+
+    Every "forget this person" plan erases that subject, so the card goes
+    with it. A visit whose peer identity was already wiped has no pair.
+    """
+    from main_logic.visit.forget import subject_key
+    from main_logic.visit.subjects import group_chat_subject
+
+    pair_id = state.get("pair_id")
+    if not isinstance(pair_id, str) or not pair_id:
+        return []
+    return [subject_key(group_chat_subject(pair_id))]
+
+
 async def _commit_held(visit_id: str, trigger: str, spool: Any, state: Mapping[str, Any],
                        epoch: int) -> tuple[int, dict]:
     from config.visit_settings import VISIT_DEBRIEF_COMMIT_BACKOFF_S
@@ -814,7 +829,10 @@ async def _commit_held(visit_id: str, trigger: str, spool: Any, state: Mapping[s
         # Persist before commit_diary continues, retaining evidence of possible writes after in-flight crashes.
         await spool.update_state(debrief_writes=writes)
 
-    result = await debrief_writers.commit_diary(own_char, visit_id, state["debrief_pending"], writes, on_transition)
+    result = await debrief_writers.commit_diary(
+        own_char, visit_id, state["debrief_pending"], writes, on_transition,
+        forget_keys=_experience_forget_keys(state),
+    )
     lang = _lang()
     if result.kind == "done":
         await spool.update_state(debrief_choice="diary", debrief_pending=None, debrief_retry=None,

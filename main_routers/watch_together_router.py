@@ -182,8 +182,12 @@ async def watch(request: Request):
     state = _active_scene_state(data)
     try:
         if data.get("action") == "start":
+            previous = state.get("watch_together_id")
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
             state["watch_together_id"] = identifier
+            if isinstance(previous, str) and previous:
+                # Switching to another video ends the previous one as an experience.
+                await _record_watch_experience(previous, data)
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
             return {"id": identifier}
@@ -201,9 +205,104 @@ async def watch(request: Request):
         safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
         await asyncio.to_thread(_library_call, "record_watch", identifier, position, safe)
         _count_watch_event(state, identifier, safe["type"])
+        if safe["type"] in _EXPERIENCE_EVENTS:
+            await _record_watch_experience(identifier, data)
         return {"ok": True}
     except (KeyError, ValueError, TypeError):
         raise HTTPException(400, "Invalid viewing record")
+
+
+# Events after which a viewing is written down as a shared experience: the end
+# of the video, leaving the scene, and a pause (the last thing the scene
+# reports when its window is simply closed).
+_EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
+
+
+def _clock(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+async def _record_watch_experience(identifier: str, data: dict) -> None:
+    """Keep a video that was actually played as a shared-experience card (``watch:<job>``).
+
+    The card says which video, how far it was played and whether it reached
+    its end: what the local viewing history holds, nothing from inside the
+    video. Opening or selecting a video without playing it writes nothing.
+    Never raises: the viewing record itself is already saved.
+    """
+    try:
+        from config.prompts.prompts_memory import (
+            EXPERIENCE_WATCH_COMPLETED,
+            EXPERIENCE_WATCH_PROGRESS,
+            EXPERIENCE_WATCH_PROGRESS_NO_DURATION,
+            EXPERIENCE_WATCH_SUMMARY,
+            get_experience_wording,
+        )
+        from main_logic.watch_together.preparation import session_language
+        from main_routers.game_router.char_info import _extract_request_render_language_full
+        from main_routers.shared_state import get_session_manager
+        from utils.shared_experience_client import upsert_shared_experience
+
+        def read():
+            library = application_library()
+            brief = library.watch_brief(identifier)
+            if brief is None or not brief["played"]:
+                return None
+            brief["title"] = library.title(brief["job"], brief["version"]) or brief["job"]
+            brief["duration"] = library.duration(brief["job"], brief["version"])
+            return brief
+
+        brief = await asyncio.to_thread(read)
+        if brief is None:
+            return
+        manager = get_session_manager().get(brief["character"])
+        language = session_language(manager, _extract_request_render_language_full(data))
+        progress = ""
+        if not brief["completed"] and brief["progress"] is not None:
+            if brief["duration"]:
+                progress = get_experience_wording(EXPERIENCE_WATCH_PROGRESS, language).format(
+                    position=_clock(brief["progress"]), duration=_clock(brief["duration"]))
+            else:
+                progress = get_experience_wording(EXPERIENCE_WATCH_PROGRESS_NO_DURATION, language).format(
+                    position=_clock(brief["progress"]))
+        await upsert_shared_experience(
+            brief["character"],
+            key=f"watch:{brief['job']}",
+            kind="video",
+            source="watch_together",
+            title=brief["title"],
+            status="completed" if brief["completed"] else "ongoing",
+            progress=progress,
+            summary=get_experience_wording(EXPERIENCE_WATCH_SUMMARY, language),
+            outcome=get_experience_wording(EXPERIENCE_WATCH_COMPLETED, language) if brief["completed"] else "",
+            event_start_at=brief["first_played"],
+            event_end_at=brief["last_played"],
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"Watch shared experience failed: {type(exc).__name__}")
+
+
+@router.post("/watches/delete")
+async def delete_watches(request: Request):
+    """Delete a character's viewing records of one video, and the shared experience made from them.
+
+    The card goes first: when memory cannot confirm it is gone, the records
+    stay too and the caller retries, so the two never disagree about whether
+    the video is remembered.
+    """
+    data = await _same_origin_object(request)
+    job, name = data.get("job"), data.get("lanlan_name")
+    if not all(isinstance(value, str) and 0 < len(value) <= 128 for value in (job, name)):
+        raise HTTPException(400, "Invalid viewing record")
+    from utils.shared_experience_client import remove_shared_experiences
+    removed_cards = await remove_shared_experiences(name, [f"watch:{job}"])
+    if removed_cards is None:
+        raise HTTPException(503, "Shared experience not removed; retry later")
+    removed = await asyncio.to_thread(_library_call, "delete_watches", job, name)
+    return {"ok": True, "removed": removed, "experience_removed": bool(removed_cards)}
 
 
 def _count_watch_event(state: dict, identifier: str, kind: str) -> None:

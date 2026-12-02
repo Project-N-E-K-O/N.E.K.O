@@ -914,12 +914,21 @@ def retirement_evidence(directory):
             for row in state.get('evidence', {}).get('retirements', [])]
 
 
-def retirement_source_prompt(directory, messages, formatted, names):
+def retirement_source_prompt(directory, messages, formatted, names, lang=None):
     if not messages:
         return formatted, ''
+    from config.prompts.prompts_memory import get_fact_source_context_tag
     from memory.facts import FactStore
+
+    def mark(message):
+        # A line said while the screen was shared, or a reply relaying a system
+        # push, carries its mark after the speaker (see FACT_SOURCE_CONTEXT_TAG).
+        kwargs = getattr(message, 'additional_kwargs', None)
+        tag = get_fact_source_context_tag(kwargs.get('memory_line_context'), lang) if isinstance(kwargs, dict) else ''
+        return f' {tag}' if tag else ''
+
     # Exactly one source position per stored message, including multiline bodies.
-    numbered = '\n'.join(f'[SOURCE {index}] {message.type} ({names.get(message.type, message.type)}) | {FactStore._flatten_message_content(message.content)}'
+    numbered = '\n'.join(f'[SOURCE {index}] {message.type} ({names.get(message.type, message.type)}){mark(message)} | {FactStore._flatten_message_content(message.content)}'
                          for index, message in enumerate(messages, 1))
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '

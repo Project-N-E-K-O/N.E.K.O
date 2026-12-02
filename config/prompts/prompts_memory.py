@@ -74,6 +74,13 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 - 不要压缩、改写或合并，按字面记录（例如"{MASTER_NAME}明确要求：不要再提加班"）
 - 哪怕在对话里看起来口语化，也不可省略——下一轮模型据此避免再次触雷
 
+[重要]摘要的组织方式（写成自然的段落，不要加小标题或列表）：
+- 先写眼下还在进行的事：正在一起看的剧或视频、正在玩的游戏、还没聊完的话题。写清进行到哪了，以及接着聊需要知道的人物和转折。这一段以"眼下："开头
+- 再写这段时间聊过、已经告一段落的事，每件一两句，只留结论。这一段以"之前："开头
+- 哪一段没有内容就不写，不要写"无"；两段之间空一行
+- 对话里如果已经有单独一行 `---` 和它后面的较久前内容，把这部分精简后仍放在最后，前面保留单独一行 `---`；没有较久前内容就不要输出 `---`
+- 这段对话之后还有几条最新消息没有给你看。只写你看到的部分：事情停在哪就写到哪，不要替没出现的后续下结论（例如"看完了""通关了""已经解决"）
+
 请以key为"summary"、value为字符串的json字典格式返回。""",
     "zh-TW": """請總結以下對話內容，生成簡潔但資訊豐富的摘要：
 
@@ -96,6 +103,13 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 - {MASTER_NAME}明確表達「別再提 X / 不要做 Y / 不想聊 Z」這類**祈使句**時，必須原樣寫入摘要
 - 不要壓縮、改寫或合併，按字面紀錄（例如「{MASTER_NAME}明確要求：不要再提加班」）
 - 即使在對話裡看起來口語化，也不可省略——下一輪模型會據此避免再次觸雷
+
+[重要]摘要的組織方式（寫成自然的段落，不要加小標題或列表）：
+- 先寫眼下還在進行的事：正在一起看的劇或影片、正在玩的遊戲、還沒聊完的話題。寫清進行到哪了，以及接著聊需要知道的人物和轉折。這一段以「眼下：」開頭
+- 再寫這段時間聊過、已經告一段落的事，每件一兩句，只留結論。這一段以「之前：」開頭
+- 哪一段沒有內容就不寫，不要寫「無」；兩段之間空一行
+- 對話裡如果已經有單獨一行 `---` 和它後面的較久前內容，把這部分精簡後仍放在最後，前面保留單獨一行 `---`；沒有較久前內容就不要輸出 `---`
+- 這段對話之後還有幾則最新訊息沒有給你看。只寫你看到的部分：事情停在哪就寫到哪，不要替沒出現的後續下結論（例如「看完了」「通關了」「已經解決」）
 
 請以key為"summary"、value為字串的json字典格式回傳。""",
     "en": """Please summarize the following conversation to produce a concise yet informative summary:
@@ -120,6 +134,13 @@ Your summary should preserve key information, important facts, and main discussi
 - Do NOT compress, paraphrase, or merge these — keep them literal (e.g., "{MASTER_NAME} explicitly asked: don't bring up overtime")
 - Even if phrased casually, never drop them — future turns rely on the summary to honor these constraints
 
+[Important] How to organize the summary (plain paragraphs, no headings or lists):
+- First, what is still going on: a show or video being watched together, a game being played, a topic not finished yet. Say how far it has got and which people and turns the next conversation needs to know. Start this paragraph with "Right now:"
+- Then what was talked about and has wrapped up, a sentence or two each, conclusions only. Start this paragraph with "Earlier:"
+- Leave out a paragraph that has nothing to say (do not write "none"); put one blank line between the two
+- If the conversation already contains a line with only `---` followed by older content, keep that part, shortened, at the very end with the single `---` line before it; with no older content, do not emit `---`
+- A few newer messages come after this conversation and are not shown to you. Write only what you see: leave things where they stand, and do not conclude anything that has not happened in the text (such as "finished watching", "beat the game", "resolved")
+
 Return as a JSON dict with key "summary" and a string value.""",
     "ja": """以下の会話内容を要約し、簡潔かつ情報量の多い要約を作成してください：
 
@@ -141,6 +162,13 @@ Return as a JSON dict with key "summary" and a string value.""",
 - {MASTER_NAME}が「その話はやめて / もう聞きたくない / 〇〇しないで」のような**命令形**で明示した場合、要約にそのまま書き留めること
 - 圧縮・言い換え・統合は禁止——逐語で記録（例：「{MASTER_NAME}は明確に要求：残業の話はもうしないで」）
 - カジュアルに言われていても省略しない——後続のターンはこの要約に依拠して制約を守る
+
+[重要] 要約の組み立て方（自然な段落で書き、見出しや箇条書きは使わない）：
+- まず、いまも続いていること：一緒に見ているドラマや動画、プレイ中のゲーム、まだ話し終えていない話題。どこまで進んだか、続きを話すのに必要な人物や展開を書く。この段落は「いま：」で始める
+- 次に、この間に話して一区切りついたこと。それぞれ一、二文で結論だけを書く。この段落は「これまで：」で始める
+- 書くことのない段落は省く（「なし」と書かない）。二つの段落の間は一行空ける
+- 会話の中にすでに `---` だけの行とその後ろの古い内容がある場合は、その部分を短くして最後に置き、手前に `---` だけの行を残す。古い内容がなければ `---` を出力しない
+- この会話の後ろには、あなたに見せていない新しいメッセージが数件ある。見えている部分だけを書き、物事は止まっているところまでにとどめ、文中にない続きを決めつけない（例：「見終わった」「クリアした」「解決した」）
 
 JSON辞書形式で、キーを"summary"、値を文字列として返してください。""",
     "ko": """다음 대화 내용을 요약하여 간결하면서도 정보가 풍부한 요약을 생성해 주세요:
@@ -164,6 +192,13 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 - 압축, 의역, 병합 금지 — 문자 그대로 기록(예: "{MASTER_NAME}이(가) 명시적으로 요청: 야근 이야기는 더 이상 꺼내지 마세요")
 - 캐주얼하게 표현되었더라도 절대 누락하지 마세요 — 이후 턴에서는 이 요약에 의존해 제약을 지킵니다
 
+[중요] 요약을 구성하는 방법 (자연스러운 문단으로 쓰고, 소제목이나 목록은 쓰지 않음):
+- 먼저 지금도 이어지고 있는 일: 함께 보고 있는 드라마나 영상, 하고 있는 게임, 아직 끝나지 않은 이야기. 어디까지 진행됐는지, 이어서 이야기하려면 알아야 할 인물과 전개를 적는다. 이 문단은 "지금:"으로 시작한다
+- 다음으로 그동안 이야기했고 일단락된 일을 각각 한두 문장으로, 결론만 적는다. 이 문단은 "앞서:"로 시작한다
+- 쓸 내용이 없는 문단은 생략한다 ("없음"이라고 쓰지 않는다). 두 문단 사이에는 빈 줄을 하나 둔다
+- 대화 안에 이미 `---`만 있는 줄과 그 뒤의 오래된 내용이 있으면, 그 부분을 줄여서 맨 끝에 두고 그 앞에 `---`만 있는 줄을 남긴다. 오래된 내용이 없으면 `---`를 출력하지 않는다
+- 이 대화 뒤에는 보여 주지 않은 최신 메시지가 몇 개 더 있다. 보이는 부분만 쓰고, 일이 멈춘 곳까지만 적으며, 글에 없는 뒷일을 단정하지 않는다 (예: "다 봤다", "클리어했다", "해결됐다")
+
 JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 주세요.""",
     "ru": """Пожалуйста, обобщите следующую беседу, создав краткое, но информативное резюме:
 
@@ -186,6 +221,13 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 - НЕ сжимайте, не перефразируйте и не объединяйте — фиксируйте буквально (например, «{MASTER_NAME} явно попросил: не поднимать тему переработок»)
 - Даже если сказано вскользь, никогда не пропускайте — последующие реплики опираются на резюме, чтобы соблюдать эти ограничения
 
+[Важно] Как строить резюме (обычными абзацами, без заголовков и списков):
+- Сначала то, что ещё продолжается: сериал или видео, которые смотрят вместе, игра, в которую играют, незаконченная тема. Укажите, до какого места дошли и каких людей и поворотов нужно знать, чтобы продолжить разговор. Начните этот абзац словом «Сейчас:»
+- Затем то, о чём говорили и что уже завершилось: по одной-две фразы, только выводы. Начните этот абзац словами «До этого:»
+- Абзац, в котором нечего писать, пропустите (не пишите «нет»); между двумя абзацами оставьте пустую строку
+- Если в беседе уже есть строка только из `---` и за ней более старое содержание, сократите эту часть и оставьте её в самом конце, сохранив перед ней строку `---`; если старого содержания нет, не выводите `---`
+- После этой беседы есть ещё несколько новых сообщений, которые вам не показаны. Пишите только о том, что видите: оставляйте события там, где они остановились, и не делайте выводов о продолжении, которого нет в тексте (например, «досмотрели», «прошли игру», «решено»)
+
 Верните в формате JSON-словаря с ключом "summary" и строковым значением.""",
     "es": """Resume la siguiente conversación para producir un resumen conciso pero informativo:
 
@@ -200,6 +242,13 @@ El resumen debe conservar información clave, hechos importantes y puntos princi
 - NO comprimas, parafrasees ni fusiones — mantén la literalidad (p. ej., "{MASTER_NAME} pidió explícitamente: no traer a colación las horas extra")
 - Aunque se diga casualmente, nunca lo omitas — los turnos posteriores dependen del resumen para respetar estas restricciones
 
+[Importante] Cómo organizar el resumen (párrafos corrientes, sin títulos ni listas):
+- Primero, lo que sigue en curso: una serie o un vídeo que se está viendo en compañía, un juego al que se está jugando, un tema sin terminar. Indica hasta dónde se ha llegado y qué personas y giros hay que conocer para seguir la conversación. Empieza este párrafo con "Ahora:"
+- Después, lo que se habló y ya quedó cerrado, una o dos frases por asunto, solo conclusiones. Empieza este párrafo con "Hace poco:"
+- Omite el párrafo que no tenga nada que decir (no escribas "nada"); deja una línea en blanco entre los dos
+- Si la conversación ya contiene una línea con solo `---` seguida de contenido más antiguo, conserva esa parte, abreviada, al final del todo y con la línea `---` delante; si no hay contenido antiguo, no emitas `---`
+- Después de esta conversación hay algunos mensajes más recientes que no se te muestran. Escribe solo lo que ves: deja las cosas donde están y no des por concluido nada que no ocurra en el texto (por ejemplo, "terminaron de verla", "se pasaron el juego", "resuelto")
+
 Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""",
     "pt": """Resuma a conversa abaixo para produzir um resumo conciso, mas informativo:
 
@@ -213,6 +262,13 @@ O resumo deve preservar informações-chave, fatos importantes e pontos principa
 - Quando {MASTER_NAME} disser explicitamente "não mencione X / pare de falar de Y / não quero Z" (forma imperativa), registre isso como está no resumo
 - NÃO comprima, parafraseie nem mescle — mantenha o texto literal (p. ex., "{MASTER_NAME} pediu explicitamente: não trazer à tona horas extras")
 - Mesmo dito casualmente, nunca o descarte — turnos subsequentes dependem do resumo para honrar essas restrições
+
+[Importante] Como organizar o resumo (parágrafos comuns, sem títulos nem listas):
+- Primeiro, o que continua em andamento: uma série ou um vídeo que está sendo visto em companhia, um jogo que está sendo jogado, um assunto ainda não encerrado. Diga até onde se chegou e quais pessoas e reviravoltas é preciso conhecer para continuar a conversa. Comece este parágrafo com "Agora:"
+- Depois, o que foi conversado e já se encerrou, uma ou duas frases por assunto, apenas conclusões. Comece este parágrafo com "Há pouco:"
+- Omita o parágrafo que não tiver nada a dizer (não escreva "nada"); deixe uma linha em branco entre os dois
+- Se a conversa já contiver uma linha apenas com `---` seguida de conteúdo mais antigo, mantenha essa parte, abreviada, no final de tudo e com a linha `---` antes dela; se não houver conteúdo antigo, não emita `---`
+- Depois desta conversa há algumas mensagens mais recentes que não são mostradas a você. Escreva apenas o que você vê: deixe as coisas onde estão e não conclua nada que não aconteça no texto (por exemplo, "terminaram de assistir", "zeraram o jogo", "resolvido")
 
 Retorne um dicionário JSON com a chave "summary" e um valor string.""",
 }
@@ -250,6 +306,13 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 - 不要压缩、改写或合并，按字面记录（例如"{MASTER_NAME}明确要求：不要再提加班"）
 - 哪怕在对话里看起来口语化，也不可省略——下一轮模型据此避免再次触雷
 
+[重要]摘要的组织方式（写成自然的段落，不要加小标题或列表）：
+- 先写眼下还在进行的事：正在一起看的剧或视频、正在玩的游戏、还没聊完的话题。写清进行到哪了，以及接着聊需要知道的人物和转折。这一段以"眼下："开头
+- 再写这段时间聊过、已经告一段落的事，每件一两句，只留结论。这一段以"之前："开头
+- 哪一段没有内容就不写，不要写"无"；两段之间空一行
+- 对话里如果已经有单独一行 `---` 和它后面的较久前内容，把这部分精简后仍放在最后，前面保留单独一行 `---`；没有较久前内容就不要输出 `---`
+- 这段对话之后还有几条最新消息没有给你看。只写你看到的部分：事情停在哪就写到哪，不要替没出现的后续下结论（例如"看完了""通关了""已经解决"）
+
 请以key为"summary"、value为字符串的json字典格式返回。
 """,
     "zh-TW": """請總結以下對話內容，生成簡潔但資訊豐富的摘要：
@@ -273,6 +336,13 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 - {MASTER_NAME}明確表達「別再提 X / 不要做 Y / 不想聊 Z」這類**祈使句**時，必須原樣寫入摘要
 - 不要壓縮、改寫或合併，按字面紀錄（例如「{MASTER_NAME}明確要求：不要再提加班」）
 - 即使在對話裡看起來口語化，也不可省略——下一輪模型會據此避免再次觸雷
+
+[重要]摘要的組織方式（寫成自然的段落，不要加小標題或列表）：
+- 先寫眼下還在進行的事：正在一起看的劇或影片、正在玩的遊戲、還沒聊完的話題。寫清進行到哪了，以及接著聊需要知道的人物和轉折。這一段以「眼下：」開頭
+- 再寫這段時間聊過、已經告一段落的事，每件一兩句，只留結論。這一段以「之前：」開頭
+- 哪一段沒有內容就不寫，不要寫「無」；兩段之間空一行
+- 對話裡如果已經有單獨一行 `---` 和它後面的較久前內容，把這部分精簡後仍放在最後，前面保留單獨一行 `---`；沒有較久前內容就不要輸出 `---`
+- 這段對話之後還有幾則最新訊息沒有給你看。只寫你看到的部分：事情停在哪就寫到哪，不要替沒出現的後續下結論（例如「看完了」「通關了」「已經解決」）
 
 請以key為"summary"、value為字串的json字典格式回傳。
 """,
@@ -298,6 +368,13 @@ Your summary should retain as much valid and clear information as possible.
 - Do NOT compress, paraphrase, or merge these — keep them literal (e.g., "{MASTER_NAME} explicitly asked: don't bring up overtime")
 - Even if phrased casually, never drop them — future turns rely on the summary to honor these constraints
 
+[Important] How to organize the summary (plain paragraphs, no headings or lists):
+- First, what is still going on: a show or video being watched together, a game being played, a topic not finished yet. Say how far it has got and which people and turns the next conversation needs to know. Start this paragraph with "Right now:"
+- Then what was talked about and has wrapped up, a sentence or two each, conclusions only. Start this paragraph with "Earlier:"
+- Leave out a paragraph that has nothing to say (do not write "none"); put one blank line between the two
+- If the conversation already contains a line with only `---` followed by older content, keep that part, shortened, at the very end with the single `---` line before it; with no older content, do not emit `---`
+- A few newer messages come after this conversation and are not shown to you. Write only what you see: leave things where they stand, and do not conclude anything that has not happened in the text (such as "finished watching", "beat the game", "resolved")
+
 Return as a JSON dict with key "summary" and a string value.
 """,
     "ja": """以下の会話内容を要約し、簡潔かつ情報量の多い要約を作成してください：
@@ -320,6 +397,13 @@ Return as a JSON dict with key "summary" and a string value.
 - {MASTER_NAME}が「その話はやめて / もう聞きたくない / 〇〇しないで」のような**命令形**で明示した場合、要約にそのまま書き留めること
 - 圧縮・言い換え・統合は禁止——逐語で記録（例：「{MASTER_NAME}は明確に要求：残業の話はもうしないで」）
 - カジュアルに言われていても省略しない——後続のターンはこの要約に依拠して制約を守る
+
+[重要] 要約の組み立て方（自然な段落で書き、見出しや箇条書きは使わない）：
+- まず、いまも続いていること：一緒に見ているドラマや動画、プレイ中のゲーム、まだ話し終えていない話題。どこまで進んだか、続きを話すのに必要な人物や展開を書く。この段落は「いま：」で始める
+- 次に、この間に話して一区切りついたこと。それぞれ一、二文で結論だけを書く。この段落は「これまで：」で始める
+- 書くことのない段落は省く（「なし」と書かない）。二つの段落の間は一行空ける
+- 会話の中にすでに `---` だけの行とその後ろの古い内容がある場合は、その部分を短くして最後に置き、手前に `---` だけの行を残す。古い内容がなければ `---` を出力しない
+- この会話の後ろには、あなたに見せていない新しいメッセージが数件ある。見えている部分だけを書き、物事は止まっているところまでにとどめ、文中にない続きを決めつけない（例：「見終わった」「クリアした」「解決した」）
 
 JSON辞書形式で、キーを"summary"、値を文字列として返してください。
 """,
@@ -344,6 +428,13 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 - 압축, 의역, 병합 금지 — 문자 그대로 기록(예: "{MASTER_NAME}이(가) 명시적으로 요청: 야근 이야기는 더 이상 꺼내지 마세요")
 - 캐주얼하게 표현되었더라도 절대 누락하지 마세요 — 이후 턴에서는 이 요약에 의존해 제약을 지킵니다
 
+[중요] 요약을 구성하는 방법 (자연스러운 문단으로 쓰고, 소제목이나 목록은 쓰지 않음):
+- 먼저 지금도 이어지고 있는 일: 함께 보고 있는 드라마나 영상, 하고 있는 게임, 아직 끝나지 않은 이야기. 어디까지 진행됐는지, 이어서 이야기하려면 알아야 할 인물과 전개를 적는다. 이 문단은 "지금:"으로 시작한다
+- 다음으로 그동안 이야기했고 일단락된 일을 각각 한두 문장으로, 결론만 적는다. 이 문단은 "앞서:"로 시작한다
+- 쓸 내용이 없는 문단은 생략한다 ("없음"이라고 쓰지 않는다). 두 문단 사이에는 빈 줄을 하나 둔다
+- 대화 안에 이미 `---`만 있는 줄과 그 뒤의 오래된 내용이 있으면, 그 부분을 줄여서 맨 끝에 두고 그 앞에 `---`만 있는 줄을 남긴다. 오래된 내용이 없으면 `---`를 출력하지 않는다
+- 이 대화 뒤에는 보여 주지 않은 최신 메시지가 몇 개 더 있다. 보이는 부분만 쓰고, 일이 멈춘 곳까지만 적으며, 글에 없는 뒷일을 단정하지 않는다 (예: "다 봤다", "클리어했다", "해결됐다")
+
 JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 주세요.
 """,
     "ru": """Пожалуйста, обобщите следующую беседу, создав краткое, но информативное резюме:
@@ -367,6 +458,13 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 - НЕ сжимайте, не перефразируйте и не объединяйте — фиксируйте буквально (например, «{MASTER_NAME} явно попросил: не поднимать тему переработок»)
 - Даже если сказано вскользь, никогда не пропускайте — последующие реплики опираются на резюме, чтобы соблюдать эти ограничения
 
+[Важно] Как строить резюме (обычными абзацами, без заголовков и списков):
+- Сначала то, что ещё продолжается: сериал или видео, которые смотрят вместе, игра, в которую играют, незаконченная тема. Укажите, до какого места дошли и каких людей и поворотов нужно знать, чтобы продолжить разговор. Начните этот абзац словом «Сейчас:»
+- Затем то, о чём говорили и что уже завершилось: по одной-две фразы, только выводы. Начните этот абзац словами «До этого:»
+- Абзац, в котором нечего писать, пропустите (не пишите «нет»); между двумя абзацами оставьте пустую строку
+- Если в беседе уже есть строка только из `---` и за ней более старое содержание, сократите эту часть и оставьте её в самом конце, сохранив перед ней строку `---`; если старого содержания нет, не выводите `---`
+- После этой беседы есть ещё несколько новых сообщений, которые вам не показаны. Пишите только о том, что видите: оставляйте события там, где они остановились, и не делайте выводов о продолжении, которого нет в тексте (например, «досмотрели», «прошли игру», «решено»)
+
 Верните в формате JSON-словаря с ключом "summary" и строковым значением.
 """,
     "es": """Resume la siguiente conversación para producir un resumen conciso pero informativo:
@@ -382,6 +480,13 @@ Conserva tanta información válida y clara como sea posible: hechos, preferenci
 - NO comprimas, parafrasees ni fusiones — mantén la literalidad (p. ej., "{MASTER_NAME} pidió explícitamente: no traer a colación las horas extra")
 - Aunque se diga casualmente, nunca lo omitas — los turnos posteriores dependen del resumen para respetar estas restricciones
 
+[Importante] Cómo organizar el resumen (párrafos corrientes, sin títulos ni listas):
+- Primero, lo que sigue en curso: una serie o un vídeo que se está viendo en compañía, un juego al que se está jugando, un tema sin terminar. Indica hasta dónde se ha llegado y qué personas y giros hay que conocer para seguir la conversación. Empieza este párrafo con "Ahora:"
+- Después, lo que se habló y ya quedó cerrado, una o dos frases por asunto, solo conclusiones. Empieza este párrafo con "Hace poco:"
+- Omite el párrafo que no tenga nada que decir (no escribas "nada"); deja una línea en blanco entre los dos
+- Si la conversación ya contiene una línea con solo `---` seguida de contenido más antiguo, conserva esa parte, abreviada, al final del todo y con la línea `---` delante; si no hay contenido antiguo, no emitas `---`
+- Después de esta conversación hay algunos mensajes más recientes que no se te muestran. Escribe solo lo que ves: deja las cosas donde están y no des por concluido nada que no ocurra en el texto (por ejemplo, "terminaron de verla", "se pasaron el juego", "resuelto")
+
 Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""",
     "pt": """Resuma a conversa abaixo para produzir um resumo conciso, mas informativo:
 
@@ -395,6 +500,13 @@ Preserve o máximo possível de informação válida e clara: fatos, preferênci
 - Quando {MASTER_NAME} disser explicitamente "não mencione X / pare de falar de Y / não quero Z" (forma imperativa), registre isso como está no resumo
 - NÃO comprima, parafraseie nem mescle — mantenha o texto literal (p. ex., "{MASTER_NAME} pediu explicitamente: não trazer à tona horas extras")
 - Mesmo dito casualmente, nunca o descarte — turnos subsequentes dependem do resumo para honrar essas restrições
+
+[Importante] Como organizar o resumo (parágrafos comuns, sem títulos nem listas):
+- Primeiro, o que continua em andamento: uma série ou um vídeo que está sendo visto em companhia, um jogo que está sendo jogado, um assunto ainda não encerrado. Diga até onde se chegou e quais pessoas e reviravoltas é preciso conhecer para continuar a conversa. Comece este parágrafo com "Agora:"
+- Depois, o que foi conversado e já se encerrou, uma ou duas frases por assunto, apenas conclusões. Comece este parágrafo com "Há pouco:"
+- Omita o parágrafo que não tiver nada a dizer (não escreva "nada"); deixe uma linha em branco entre os dois
+- Se a conversa já contiver uma linha apenas com `---` seguida de conteúdo mais antigo, mantenha essa parte, abreviada, no final de tudo e com a linha `---` antes dela; se não houver conteúdo antigo, não emita `---`
+- Depois desta conversa há algumas mensagens mais recentes que não são mostradas a você. Escreva apenas o que você vê: deixe as coisas onde estão e não conclua nada que não aconteça no texto (por exemplo, "terminaram de assistir", "zeraram o jogo", "resolvido")
 
 Retorne um dicionário JSON com a chave "summary" e um valor string.""",
 }
@@ -431,6 +543,10 @@ FURTHER_SUMMARIZE_PROMPT = {
 - 不要压缩、改写或合并，按字面记录（例如"{MASTER_NAME}明确要求：不要再提加班"）
 - 哪怕在对话里看起来口语化，也不可省略——下一轮模型据此避免再次触雷
 
+[重要]保持原有的分段：
+- 原文如果有以"眼下："和"之前："开头的段落，压缩后保留这两段和它们的顺序；优先压缩"之前"里的细节，"眼下"尽量保留
+- 原文如果有单独一行 `---` 和它后面的较久前内容，这一行原样保留，后面的内容可以大幅压缩但仍放在它后面；原文没有 `---` 就不要新增
+
 请以key为"summary"、value为字符串的json字典格式返回。""",
     "zh-TW": """請總結以下內容，生成簡潔但資訊豐富的摘要：
 
@@ -454,6 +570,10 @@ FURTHER_SUMMARIZE_PROMPT = {
 - 不要壓縮、改寫或合併，按字面紀錄（例如「{MASTER_NAME}明確要求：不要再提加班」）
 - 即使在對話裡看起來口語化，也不可省略——下一輪模型會據此避免再次觸雷
 
+[重要]保持原有的分段：
+- 原文如果有以「眼下：」和「之前：」開頭的段落，壓縮後保留這兩段和它們的順序；優先壓縮「之前」裡的細節，「眼下」盡量保留
+- 原文如果有單獨一行 `---` 和它後面的較久前內容，這一行原樣保留，後面的內容可以大幅壓縮但仍放在它後面；原文沒有 `---` 就不要新增
+
 請以key為"summary"、value為字串的json字典格式回傳。""",
     "en": """Please summarize the following content to produce a concise yet informative summary:
 
@@ -475,6 +595,10 @@ Your summary should preserve key information, important facts, and main discussi
 - When {MASTER_NAME} explicitly says "don't mention X / stop talking about Y / I don't want Z" (imperative form), record it as-is in the summary
 - Do NOT compress, paraphrase, or merge these — keep them literal (e.g., "{MASTER_NAME} explicitly asked: don't bring up overtime")
 - Even if phrased casually, never drop them — future turns rely on the summary to honor these constraints
+
+[Important] Keep the existing paragraphs:
+- If the content has paragraphs starting with "Right now:" and "Earlier:", keep both and their order; shorten the details under "Earlier:" first and keep "Right now:" as intact as possible
+- If the content has a line with only `---` followed by older content, keep that line as it is; what follows it may be shortened heavily but stays after it. If the content has no `---`, do not add one
 
 Return as a JSON dict with key "summary" and a string value.""",
     "ja": """以下の内容を要約し、簡潔かつ情報量の多い要約を作成してください：
@@ -498,6 +622,10 @@ Return as a JSON dict with key "summary" and a string value.""",
 - 圧縮・言い換え・統合は禁止——逐語で記録（例：「{MASTER_NAME}は明確に要求：残業の話はもうしないで」）
 - カジュアルに言われていても省略しない——後続のターンはこの要約に依拠して制約を守る
 
+[重要] もとの段落構成を保つ：
+- 内容に「いま：」「これまで：」で始まる段落があれば、圧縮後もこの二つの段落と順序を保つ。「これまで」の細部から先に削り、「いま」はできるだけ残す
+- 内容に `---` だけの行とその後ろの古い内容があれば、その行はそのまま残す。後ろの内容は大きく削ってよいが、その行の後ろに置く。もとの内容に `---` がなければ追加しない
+
 JSON辞書形式で、キーを"summary"、値を文字列として返してください。""",
     "ko": """다음 내용을 요약하여 간결하면서도 정보가 풍부한 요약을 생성해 주세요:
 
@@ -519,6 +647,10 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 - {MASTER_NAME}이(가) "그 얘기는 그만 / 다시는 말하지 마 / X 하지 마"와 같은 **명령형**으로 명확히 표현하면, 요약에 그대로 기록하세요
 - 압축, 의역, 병합 금지 — 문자 그대로 기록(예: "{MASTER_NAME}이(가) 명시적으로 요청: 야근 이야기는 더 이상 꺼내지 마세요")
 - 캐주얼하게 표현되었더라도 절대 누락하지 마세요 — 이후 턴에서는 이 요약에 의존해 제약을 지킵니다
+
+[중요] 원래의 문단 구성을 유지하세요:
+- 내용에 "지금:"과 "앞서:"로 시작하는 문단이 있으면, 압축한 뒤에도 두 문단과 그 순서를 유지하세요. "앞서"의 세부 내용부터 줄이고 "지금"은 최대한 남기세요
+- 내용에 `---`만 있는 줄과 그 뒤의 오래된 내용이 있으면 그 줄은 그대로 두세요. 뒤의 내용은 크게 줄여도 되지만 그 줄 뒤에 두세요. 원래 내용에 `---`가 없으면 새로 넣지 마세요
 
 JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 주세요.""",
     "ru": """Пожалуйста, обобщите следующее содержание, создав краткое, но информативное резюме:
@@ -542,6 +674,10 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 - НЕ сжимайте, не перефразируйте и не объединяйте — фиксируйте буквально (например, «{MASTER_NAME} явно попросил: не поднимать тему переработок»)
 - Даже если сказано вскользь, никогда не пропускайте — последующие реплики опираются на резюме, чтобы соблюдать эти ограничения
 
+[Важно] Сохраняйте исходное деление на абзацы:
+- Если в содержании есть абзацы, начинающиеся с «Сейчас:» и «До этого:», сохраните оба и их порядок; сначала сокращайте подробности в «До этого:», а «Сейчас:» оставляйте как можно полнее
+- Если в содержании есть строка только из `---` и за ней более старое содержание, оставьте эту строку как есть; то, что идёт после неё, можно сильно сократить, но оно остаётся после неё. Если в содержании нет `---`, не добавляйте её
+
 Верните в формате JSON-словаря с ключом "summary" и строковым значением.""",
     "es": """Resume el siguiente contenido para producir un resumen conciso pero informativo:
 
@@ -556,6 +692,10 @@ El resumen debe conservar información clave, hechos importantes y puntos princi
 - NO comprimas, parafrasees ni fusiones — mantén la literalidad (p. ej., "{MASTER_NAME} pidió explícitamente: no traer a colación las horas extra")
 - Aunque se diga casualmente, nunca lo omitas — los turnos posteriores dependen del resumen para respetar estas restricciones
 
+[Importante] Conserva los párrafos existentes:
+- Si el contenido tiene párrafos que empiezan con "Ahora:" y "Hace poco:", conserva ambos y su orden; abrevia primero los detalles de "Hace poco:" y mantén "Ahora:" lo más completo posible
+- Si el contenido tiene una línea con solo `---` seguida de contenido más antiguo, deja esa línea tal cual; lo que la sigue puede abreviarse mucho, pero se queda después de ella. Si el contenido no tiene `---`, no la añadas
+
 Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""",
     "pt": """Resuma o conteúdo abaixo para produzir um resumo conciso, mas informativo:
 
@@ -569,6 +709,10 @@ O resumo deve preservar informações-chave, fatos importantes e pontos principa
 - Quando {MASTER_NAME} disser explicitamente "não mencione X / pare de falar de Y / não quero Z" (forma imperativa), registre isso como está no resumo
 - NÃO comprima, parafraseie nem mescle — mantenha o texto literal (p. ex., "{MASTER_NAME} pediu explicitamente: não trazer à tona horas extras")
 - Mesmo dito casualmente, nunca o descarte — turnos subsequentes dependem do resumo para honrar essas restrições
+
+[Importante] Preserve os parágrafos existentes:
+- Se o conteúdo tiver parágrafos que começam com "Agora:" e "Há pouco:", mantenha os dois e a ordem deles; abrevie primeiro os detalhes de "Há pouco:" e mantenha "Agora:" o mais completo possível
+- Se o conteúdo tiver uma linha apenas com `---` seguida de conteúdo mais antigo, deixe essa linha como está; o que vem depois pode ser bem abreviado, mas continua depois dela. Se o conteúdo não tiver `---`, não a acrescente
 
 Retorne um dicionário JSON com a chave "summary" e um valor string.""",
 }
@@ -1653,6 +1797,11 @@ FACT_EXTRACTION_PROMPT = {
 - 忽略闲聊、寒暄、模糊的内容
 - 忽略AI幻觉、胡言乱语(gibberish)、无意义的编造内容，只提取对话中有真实依据的事实
 - 每条事实必须是一个独立的原子陈述
+- 一起看的作品、玩的游戏、屏幕上的内容、系统推送的消息，按三种情况处理：
+  - 从中看出的、关于人的长期信息照常提取：偏好、体质、习惯、现实里的打算（如"{MASTER_NAME}喜欢悬疑片""{MASTER_NAME}玩第一人称游戏容易头晕""{MASTER_NAME}周末约了朋友一起打游戏"）
+  - "最近在看什么、在玩什么"只提取成一句话的近况，并标 event_when，不带任何作品内部的内容（如"{MASTER_NAME}最近在追《作品名》"，不要写成"{MASTER_NAME}看到第 3 集主角……"）
+  - 作品内部的细节不提取：角色名、剧情桥段、台词、关卡和 Boss 打法、装备数值、比分过程；推送的新闻正文、天气、通知原文也不提取
+- 标有〔看屏幕时〕的发言，是{MASTER_NAME}开着屏幕或摄像头共享时说的：其中关于人的信息照常提取，画面里的内容按上一条处理
 - 纠正/更新：如果对话明确纠正了之前说过的某件事，或说明某件事的状态变了（如"我的围巾其实是珊瑚色的""我现在不喝咖啡了"），要把**新状态**提取为一条事实，并在事实文本里写清它取代了什么旧说法（如"{MASTER_NAME}的围巾是珊瑚色（更正了之前说的薄荷色）""{MASTER_NAME}现在不喝咖啡了（以前喝）"）；对话里没提到旧说法时，注明这是更正后的说法即可，不要编造旧说法。以下都不算纠正：假设、第三人的说法、{LANLAN_NAME}的猜测、说的其实是另一个对象
 - entity 标注为 "master"(关于{MASTER_NAME})、"neko"(关于{LANLAN_NAME})或 "relationship"(关于两人关系)
 
@@ -1713,6 +1862,11 @@ pin / pin_ttl_days（可选 — 是否放进「重要事实常驻区」）：
 - 忽略閒聊、寒暄、模糊的內容
 - 忽略 AI 幻覺、胡言亂語(gibberish)、無意義的編造內容，只擷取對話中有真實依據的事實
 - 每條事實必須是一個獨立的原子陳述
+- 一起看的作品、玩的遊戲、螢幕上的內容、系統推送的訊息，按三種情況處理：
+  - 從中看出的、關於人的長期資訊照常擷取：偏好、體質、習慣、現實裡的打算（如「{MASTER_NAME}喜歡懸疑片」「{MASTER_NAME}玩第一人稱遊戲容易頭暈」「{MASTER_NAME}週末約了朋友一起打遊戲」）
+  - 「最近在看什麼、在玩什麼」只擷取成一句話的近況，並標 event_when，不帶任何作品內部的內容（如「{MASTER_NAME}最近在追《作品名》」，不要寫成「{MASTER_NAME}看到第 3 集主角……」）
+  - 作品內部的細節不擷取：角色名、劇情橋段、台詞、關卡和 Boss 打法、裝備數值、比分過程；推送的新聞正文、天氣、通知原文也不擷取
+- 標有〔看螢幕時〕的發言，是{MASTER_NAME}開著螢幕或攝影機分享時說的：其中關於人的資訊照常擷取，畫面裡的內容按上一條處理
 - 糾正/更新：如果對話明確糾正了之前說過的某件事，或說明某件事的狀態變了（如「我的圍巾其實是珊瑚色的」「我現在不喝咖啡了」），要把**新狀態**擷取為一條事實，並在事實文字裡寫清它取代了什麼舊說法（如「{MASTER_NAME}的圍巾是珊瑚色（更正了之前說的薄荷色）」「{MASTER_NAME}現在不喝咖啡了（以前喝）」）；對話裡沒提到舊說法時，註明這是更正後的說法即可，不要編造舊說法。以下都不算糾正：假設、第三人的說法、{LANLAN_NAME}的猜測、說的其實是另一個對象
 - entity 標註為 "master"(關於{MASTER_NAME})、"neko"(關於{LANLAN_NAME})或 "relationship"(關於兩人關係)
 
@@ -1769,6 +1923,11 @@ Requirements:
 - Ignore small talk, greetings, and vague content
 - Ignore AI hallucinations, gibberish, and meaningless fabricated content — only extract facts grounded in the actual conversation
 - Each fact must be an independent atomic statement
+- Works watched together, games played, what is on the screen, and messages pushed by the system fall into three cases:
+  - Long-term information about a person that they reveal is extracted as usual: preferences, physical traits, habits, real-life plans (e.g. "{MASTER_NAME} likes mystery films", "{MASTER_NAME} gets dizzy playing first-person games", "{MASTER_NAME} is playing games with friends this weekend")
+  - "What they are watching or playing lately" becomes ONE sentence of recent status with event_when, carrying nothing from inside the work (e.g. "{MASTER_NAME} has been following [work title] lately", not "{MASTER_NAME} saw the lead in episode 3 ...")
+  - Details from inside a work are not extracted: character names, plot points, lines, levels and boss tactics, gear stats, how a score went; nor is the text of a pushed news item, weather report or notification
+- A line marked [while sharing screen] was said by {MASTER_NAME} while sharing the screen or camera: what it says about a person is extracted as usual, and what was on the screen is handled by the rule above
 - Corrections / updates: if the conversation explicitly corrects something said earlier, or says the state of something has changed (e.g. "my scarf is actually coral", "I don't drink coffee anymore"), extract the **new state** as a fact and state in the fact text which earlier claim it replaces (e.g. "{MASTER_NAME}'s scarf is coral (corrects the earlier claim that it was mint)", "{MASTER_NAME} no longer drinks coffee (used to)"); if the earlier claim does not appear in the conversation, just note that this is a correction — do not invent the earlier claim. None of these count as a correction: hypotheticals, a third party's claims, {LANLAN_NAME}'s guesses, or a statement that is actually about a different thing
 - Mark entity as "master" (about {MASTER_NAME}), "neko" (about {LANLAN_NAME}), or "relationship" (about the relationship)
 
@@ -1825,6 +1984,11 @@ Return as a JSON array (empty array if nothing is worth extracting):
 - 雑談、挨拶、曖昧な内容は無視
 - AIの幻覚（ハルシネーション）、意味不明な発言、根拠のない作り話は無視し、実際の会話に基づいた事実のみを抽出
 - 各事実は独立した原子的な文であること
+- 一緒に見た作品、遊んだゲーム、画面に映っている内容、システムから届いた通知は、三つに分けて扱う：
+  - そこから分かる、人についての長期的な情報は通常どおり抽出する：好み、体質、習慣、現実の予定（例：「{MASTER_NAME}はミステリー映画が好き」「{MASTER_NAME}は一人称視点のゲームで酔いやすい」「{MASTER_NAME}は週末に友人とゲームをする約束がある」）
+  - 「最近何を見ているか・遊んでいるか」は一文の近況としてだけ抽出し、event_when を付ける。作品の中身は一切入れない（例：「{MASTER_NAME}は最近『作品名』を見ている」。「{MASTER_NAME}は第3話で主人公が……」のようには書かない）
+  - 作品の中の細部は抽出しない：登場人物の名前、筋書き、セリフ、ステージやボスの攻略、装備の数値、スコアの経過。届いたニュースの本文、天気、通知の原文も抽出しない
+- 〔画面共有中〕と付いた発言は、{MASTER_NAME} が画面やカメラを共有しながら話したもの：人についての情報は通常どおり抽出し、画面に映っていた内容は上の項目に従って扱う
 - 訂正・更新：会話の中で以前に言ったことが明確に訂正された場合、または何かの状態が変わったと述べられた場合（例：「私のマフラーは実はコーラル色」「もうコーヒーは飲んでいない」）、**新しい状態**を事実として抽出し、それがどの以前の内容を置き換えるのかを事実テキストに明記すること（例：「{MASTER_NAME}のマフラーはコーラル色（以前のミント色という内容を訂正）」「{MASTER_NAME}は今はコーヒーを飲まない（以前は飲んでいた）」）。以前の内容が会話に出てこない場合は、訂正後の内容であることだけを書き添え、以前の内容をでっち上げないこと。次のものは訂正とみなさない：仮定、第三者の発言、{LANLAN_NAME}の推測、実は別の対象についての話
 - entity は "master"({MASTER_NAME}について)、"neko"({LANLAN_NAME}について)、または "relationship"(二人の関係について) と記載
 
@@ -1881,6 +2045,11 @@ pin / pin_ttl_days（任意 — 「重要事実の常駐エリア」に入れる
 - 잡담, 인사, 모호한 내용은 무시
 - AI 환각(hallucination), 의미 없는 말, 근거 없는 조작된 내용은 무시하고, 실제 대화에 근거한 사실만 추출
 - 각 사실은 독립적인 원자적 진술이어야 함
+- 함께 본 작품, 함께 한 게임, 화면에 보이는 내용, 시스템이 보낸 알림은 세 가지로 나누어 처리함:
+  - 거기서 드러나는, 사람에 관한 장기적인 정보는 평소대로 추출: 취향, 체질, 습관, 현실의 계획 (예: "{MASTER_NAME}은(는) 미스터리 영화를 좋아함", "{MASTER_NAME}은(는) 1인칭 게임을 하면 쉽게 멀미함", "{MASTER_NAME}은(는) 주말에 친구와 게임을 하기로 함")
+  - "요즘 무엇을 보고 있는지, 하고 있는지"는 한 문장의 근황으로만 추출하고 event_when을 붙임. 작품 안의 내용은 넣지 않음 (예: "{MASTER_NAME}은(는) 요즘 《작품명》을 보고 있음". "{MASTER_NAME}은(는) 3화에서 주인공이 ……"처럼 쓰지 않음)
+  - 작품 안의 세부 내용은 추출하지 않음: 등장인물 이름, 줄거리 장면, 대사, 스테이지와 보스 공략, 장비 수치, 점수 경과. 전달된 뉴스 본문, 날씨, 알림 원문도 추출하지 않음
+- [화면 공유 중] 표시가 붙은 발언은 {MASTER_NAME}이(가) 화면이나 카메라를 공유하면서 한 말임: 사람에 관한 정보는 평소대로 추출하고, 화면에 있던 내용은 위 항목대로 처리
 - 정정/갱신: 대화에서 이전에 말한 내용을 명확히 정정하거나 어떤 것의 상태가 바뀌었다고 말한 경우(예: "내 목도리는 사실 코랄색이야", "이제 커피 안 마셔"), **새로운 상태**를 하나의 사실로 추출하고, 그것이 어떤 이전 내용을 대체하는지 사실 텍스트에 분명히 적을 것(예: "{MASTER_NAME}의 목도리는 코랄색(이전에 민트색이라고 한 내용을 정정)", "{MASTER_NAME}은(는) 이제 커피를 마시지 않음(예전에는 마셨음)"). 이전 내용이 대화에 나오지 않으면 정정된 내용이라는 것만 적고, 이전 내용을 지어내지 말 것. 다음은 정정으로 보지 않음: 가정, 제3자의 말, {LANLAN_NAME}의 추측, 실제로는 다른 대상에 관한 말
 - entity는 "master"({MASTER_NAME}에 대해), "neko"({LANLAN_NAME}에 대해), 또는 "relationship"(두 사람의 관계에 대해)로 표기
 
@@ -1937,6 +2106,11 @@ pin / pin_ttl_days (선택 — "중요 사실 상주 구역"에 넣을지 여부
 - Игнорируйте болтовню, приветствия и расплывчатое содержание
 - Игнорируйте галлюцинации ИИ, бессмыслицу и бессодержательный вымысел — извлекайте только факты, подтверждённые реальным диалогом
 - Каждый факт должен быть независимым атомарным утверждением
+- Произведения, которые смотрят вместе, игры, содержимое экрана и сообщения, присланные системой, делятся на три случая:
+  - Долговременные сведения о человеке, которые из них видны, извлекаются как обычно: предпочтения, особенности организма, привычки, реальные планы (например, «{MASTER_NAME} любит детективные фильмы», «{MASTER_NAME} укачивает в играх от первого лица», «{MASTER_NAME} в выходные играет с друзьями»)
+  - «Что сейчас смотрят или во что играют» извлекается ОДНОЙ фразой о текущем занятии с event_when, без какого-либо содержания самого произведения (например, «{MASTER_NAME} в последнее время смотрит [название произведения]», а не «{MASTER_NAME} в третьей серии видит, как герой ...»)
+  - Подробности изнутри произведения не извлекаются: имена персонажей, сюжетные эпизоды, реплики, уровни и тактика против боссов, характеристики снаряжения, ход счёта; текст присланной новости, прогноза погоды или уведомления тоже не извлекается
+- Реплика с пометкой [при показе экрана] сказана {MASTER_NAME} во время показа экрана или камеры: сведения о человеке из неё извлекаются как обычно, а то, что было на экране, обрабатывается по правилу выше
 - Исправления / обновления: если в беседе явно исправляется сказанное ранее или сообщается, что состояние чего-то изменилось (например, «мой шарф на самом деле коралловый», «я больше не пью кофе»), извлеките **новое состояние** как факт и укажите в тексте факта, какое прежнее утверждение он заменяет (например, «Шарф у {MASTER_NAME} коралловый (исправляет прежнее утверждение, что он мятный)», «{MASTER_NAME} больше не пьёт кофе (раньше пил)»); если прежнего утверждения в беседе нет, просто отметьте, что это исправление, — не выдумывайте прежнее утверждение. Исправлением НЕ считаются: предположения, слова третьих лиц, догадки {LANLAN_NAME}, высказывания, которые на самом деле о другом предмете
 - Отмечайте entity как "master" (о {MASTER_NAME}), "neko" (о {LANLAN_NAME}) или "relationship" (об отношениях)
 
@@ -1993,6 +2167,11 @@ Requisitos:
 - Ignora charla casual, saludos y contenido vago
 - Ignora alucinaciones de IA, texto sin sentido y contenido inventado sin valor; extrae solo hechos con base real en la conversación
 - Cada hecho debe ser una declaración atómica independiente
+- Las obras que se ven en compañía, los juegos, lo que hay en la pantalla y los mensajes enviados por el sistema se tratan en tres casos:
+  - La información duradera sobre una persona que dejan ver se extrae como siempre: preferencias, rasgos físicos, hábitos, planes de la vida real (p. ej., "{MASTER_NAME} prefiere las películas de misterio", "{MASTER_NAME} se marea con los juegos en primera persona", "{MASTER_NAME} juega con amigos este fin de semana")
+  - "Qué está viendo o a qué está jugando últimamente" se extrae como UNA sola frase de situación reciente con event_when, sin nada del interior de la obra (p. ej., "{MASTER_NAME} está siguiendo [título de la obra] últimamente", no "{MASTER_NAME} vio que en el episodio 3 el protagonista ...")
+  - Los detalles del interior de una obra no se extraen: nombres de personajes, momentos de la trama, diálogos, niveles y tácticas contra jefes, estadísticas del equipo, cómo fue un marcador; tampoco el texto de una noticia, un parte del tiempo o una notificación enviados por el sistema
+- Una línea marcada con [compartiendo pantalla] la dijo {MASTER_NAME} mientras compartía la pantalla o la cámara: lo que dice sobre una persona se extrae como siempre, y lo que había en la pantalla se trata según la regla anterior
 - Correcciones / actualizaciones: si la conversación corrige explícitamente algo dicho antes, o indica que el estado de algo cambió (p. ej., "mi bufanda en realidad es color coral", "ya no tomo café"), extrae el **nuevo estado** como un hecho y deja claro en el texto del hecho qué afirmación anterior reemplaza (p. ej., "La bufanda de {MASTER_NAME} es color coral (corrige lo dicho antes, que era verde menta)", "{MASTER_NAME} ya no toma café (antes sí)"); si la afirmación anterior no aparece en la conversación, basta con indicar que es una corrección; no inventes la afirmación anterior. No cuentan como corrección: hipótesis, lo que dice un tercero, las suposiciones de {LANLAN_NAME} ni lo que en realidad trata de otro objeto
 - Marca entity como "master" (sobre {MASTER_NAME}), "neko" (sobre {LANLAN_NAME}) o "relationship" (sobre la relación)
 
@@ -2049,6 +2228,11 @@ Requisitos:
 - Ignore conversa casual, cumprimentos e conteúdo vago
 - Ignore alucinações de IA, texto sem sentido e conteúdo inventado sem valor; extraia apenas fatos com base real na conversa
 - Cada fato deve ser uma declaração atômica independente
+- As obras vistas em companhia, os jogos, o que está na tela e as mensagens enviadas pelo sistema são tratados em três casos:
+  - A informação duradoura sobre uma pessoa que eles revelam é extraída como sempre: preferências, traços físicos, hábitos, planos da vida real (p. ex., "{MASTER_NAME} prefere filmes de mistério", "{MASTER_NAME} sente enjoo com jogos em primeira pessoa", "{MASTER_NAME} joga com amigos neste fim de semana")
+  - "O que está vendo ou jogando ultimamente" é extraído como UMA única frase de situação recente com event_when, sem nada do interior da obra (p. ex., "{MASTER_NAME} está acompanhando [título da obra] ultimamente", não "{MASTER_NAME} viu que no episódio 3 o protagonista ...")
+  - Os detalhes do interior de uma obra não são extraídos: nomes de personagens, momentos do enredo, falas, fases e táticas contra chefes, estatísticas de equipamento, como foi um placar; nem o texto de uma notícia, previsão do tempo ou notificação enviados pelo sistema
+- Uma linha marcada com [compartilhando a tela] foi dita por {MASTER_NAME} enquanto compartilhava a tela ou a câmera: o que ela diz sobre uma pessoa é extraído como sempre, e o que estava na tela é tratado conforme a regra acima
 - Correções / atualizações: se a conversa corrige explicitamente algo dito antes, ou diz que o estado de algo mudou (ex.: "meu cachecol na verdade é coral", "não tomo mais café"), extraia o **novo estado** como um fato e deixe claro no texto do fato qual afirmação anterior ele substitui (ex.: "O cachecol de {MASTER_NAME} é coral (corrige o que foi dito antes, que era verde-menta)", "{MASTER_NAME} não toma mais café (antes tomava)"); se a afirmação anterior não aparecer na conversa, basta indicar que é uma correção — não invente a afirmação anterior. Não contam como correção: hipóteses, o que um terceiro diz, suposições de {LANLAN_NAME} ou algo que na verdade se refere a outro objeto
 - Marque entity como "master" (sobre {MASTER_NAME}), "neko" (sobre {LANLAN_NAME}) ou "relationship" (sobre a relação)
 
@@ -2183,6 +2367,10 @@ FACT_EXTRACTION_BATCH_PROMPT = {
 - 只提取重要且明确的事实（偏好、习惯、身份、关系动态等）
 - 忽略闲聊、寒暄、模糊的内容；忽略幻觉、胡言乱语、无意义的编造内容
 - 每条事实必须是一个独立的原子陈述
+- 聊到的作品和游戏，按三种情况处理：
+  - 从中看出的、关于发言人的长期信息照常提取：偏好、体质、习惯、现实里的打算（如"X 喜欢悬疑片""X 玩第一人称游戏容易头晕""X 周末约了朋友一起打游戏"）
+  - "最近在看什么、在玩什么"只提取成一句话的近况，并标 event_when，不带任何作品内部的内容（如"X 最近在追《作品名》"，不要写成"X 看到第 3 集主角……"）
+  - 作品内部的细节不提取：角色名、剧情桥段、台词、关卡和 Boss 打法、装备数值、比分过程
 - 纠正/更新：如果发言人明确纠正了自己之前说过的某件事，或说明某件事的状态变了（如"我的围巾其实是珊瑚色的""我现在不喝咖啡了"），要把**新状态**提取为一条事实，并在事实文本里写清它取代了什么旧说法（如"X 的围巾是珊瑚色（更正了之前说的薄荷色）""X 现在不喝咖啡了（以前喝）"）；段内没提到旧说法时，注明这是更正后的说法即可，不要编造旧说法。以下都不算纠正：假设、第三人的说法、{LANLAN_NAME}的猜测、说的其实是另一个对象
 - 事实只能来自对应段的发言人自己的消息；**绝不跨段合并**，无法确定属于哪一段的信息直接不要输出
 - 各段发言人是与 {LANLAN_NAME} 聊天的群成员，不是 {LANLAN_NAME} 本人
@@ -2220,6 +2408,10 @@ event_when（可选 — 事件发生时间，一律用相对时间，绝不写�
 - 只擷取重要且明確的事實（偏好、習慣、身分、關係動態等）
 - 忽略閒聊、寒暄、模糊的內容；忽略幻覺、胡言亂語、無意義的編造內容
 - 每條事實必須是一個獨立的原子陳述
+- 聊到的作品和遊戲，按三種情況處理：
+  - 從中看出的、關於發言人的長期資訊照常擷取：偏好、體質、習慣、現實裡的打算（如「X 喜歡懸疑片」「X 玩第一人稱遊戲容易頭暈」「X 週末約了朋友一起打遊戲」）
+  - 「最近在看什麼、在玩什麼」只擷取成一句話的近況，並標 event_when，不帶任何作品內部的內容（如「X 最近在追《作品名》」，不要寫成「X 看到第 3 集主角……」）
+  - 作品內部的細節不擷取：角色名、劇情橋段、台詞、關卡和 Boss 打法、裝備數值、比分過程
 - 糾正/更新：如果發言人明確糾正了自己之前說過的某件事，或說明某件事的狀態變了（如「我的圍巾其實是珊瑚色的」「我現在不喝咖啡了」），要把**新狀態**擷取為一條事實，並在事實文字裡寫清它取代了什麼舊說法（如「X 的圍巾是珊瑚色（更正了之前說的薄荷色）」「X 現在不喝咖啡了（以前喝）」）；段內沒提到舊說法時，註明這是更正後的說法即可，不要編造舊說法。以下都不算糾正：假設、第三人的說法、{LANLAN_NAME}的猜測、說的其實是另一個對象
 - 事實只能來自對應段的發言人自己的訊息；**絕不跨段合併**，無法確定屬於哪一段的資訊直接不要輸出
 - 各段發言人是與 {LANLAN_NAME} 聊天的群組成員，不是 {LANLAN_NAME} 本人
@@ -2257,6 +2449,10 @@ Requirements:
 - Only extract important and clear facts (preferences, habits, identity, relationship dynamics, etc.)
 - Ignore small talk, greetings, vague content, hallucinations, gibberish, and fabricated content
 - Each fact must be an independent atomic statement
+- Works and games that come up fall into three cases:
+  - Long-term information about the speaker that they reveal is extracted as usual: preferences, physical traits, habits, real-life plans (e.g. "X likes mystery films", "X gets dizzy playing first-person games", "X is playing games with friends this weekend")
+  - "What they are watching or playing lately" becomes ONE sentence of recent status with event_when, carrying nothing from inside the work (e.g. "X has been following [work title] lately", not "X saw the lead in episode 3 ...")
+  - Details from inside a work are not extracted: character names, plot points, lines, levels and boss tactics, gear stats, how a score went
 - Corrections / updates: if the speaker explicitly corrects something they said earlier, or says the state of something has changed (e.g. "my scarf is actually coral", "I don't drink coffee anymore"), extract the **new state** as a fact and state in the fact text which earlier claim it replaces (e.g. "X's scarf is coral (corrects the earlier claim that it was mint)", "X no longer drinks coffee (used to)"); if the earlier claim does not appear in the segment, just note that this is a correction — do not invent the earlier claim. None of these count as a correction: hypotheticals, a third party's claims, {LANLAN_NAME}'s guesses, or a statement that is actually about a different thing
 - A fact may only come from its own segment's speaker; NEVER merge across segments. If you cannot tell which segment something belongs to, do not output it at all
 - The speakers are group members chatting with {LANLAN_NAME}; none of them is {LANLAN_NAME}
@@ -2294,6 +2490,10 @@ Return a JSON array with **exactly one object per segment**, in segment order:
 - 重要かつ明確な事実のみを抽出（好み、習慣、アイデンティティ、関係の動態など）
 - 雑談、挨拶、曖昧な内容、幻覚、意味不明な発言、根拠のない作り話は無視
 - 各事実は独立した原子的な文であること
+- 話題に出た作品やゲームは、三つに分けて扱う：
+  - そこから分かる、発言者についての長期的な情報は通常どおり抽出する：好み、体質、習慣、現実の予定（例：「X はミステリー映画が好き」「X は一人称視点のゲームで酔いやすい」「X は週末に友人とゲームをする約束がある」）
+  - 「最近何を見ているか・遊んでいるか」は一文の近況としてだけ抽出し、event_when を付ける。作品の中身は一切入れない（例：「X は最近『作品名』を見ている」。「X は第3話で主人公が……」のようには書かない）
+  - 作品の中の細部は抽出しない：登場人物の名前、筋書き、セリフ、ステージやボスの攻略、装備の数値、スコアの経過
 - 訂正・更新：発言者が自分の以前の発言を明確に訂正した場合、または何かの状態が変わったと述べた場合（例：「私のマフラーは実はコーラル色」「もうコーヒーは飲んでいない」）、**新しい状態**を事実として抽出し、それがどの以前の内容を置き換えるのかを事実テキストに明記すること（例：「X のマフラーはコーラル色（以前のミント色という内容を訂正）」「X は今はコーヒーを飲まない（以前は飲んでいた）」）。以前の内容がセグメント内に出てこない場合は、訂正後の内容であることだけを書き添え、以前の内容をでっち上げないこと。次のものは訂正とみなさない：仮定、第三者の発言、{LANLAN_NAME}の推測、実は別の対象についての話
 - 事実は対応するセグメントの発言者自身のメッセージからのみ抽出すること。**セグメントをまたいで統合してはならない**。どのセグメントに属するか判断できない情報は出力しないこと
 - 各発言者は {LANLAN_NAME} とチャットしているグループメンバーであり、{LANLAN_NAME} 本人ではない
@@ -2331,6 +2531,10 @@ event_when（任意 — 事件発生時刻、必ず相対時間で、絶対日�
 - 중요하고 명확한 사실만 추출 (선호, 습관, 정체성, 관계 동태 등)
 - 잡담, 인사, 모호한 내용, 환각, 의미 없는 말, 조작된 내용은 무시
 - 각 사실은 독립적인 원자적 진술이어야 함
+- 이야기에 나온 작품과 게임은 세 가지로 나누어 처리함:
+  - 거기서 드러나는, 발언자에 관한 장기적인 정보는 평소대로 추출: 취향, 체질, 습관, 현실의 계획 (예: "X은(는) 미스터리 영화를 좋아함", "X은(는) 1인칭 게임을 하면 쉽게 멀미함", "X은(는) 주말에 친구와 게임을 하기로 함")
+  - "요즘 무엇을 보고 있는지, 하고 있는지"는 한 문장의 근황으로만 추출하고 event_when을 붙임. 작품 안의 내용은 넣지 않음 (예: "X은(는) 요즘 《작품명》을 보고 있음". "X은(는) 3화에서 주인공이 ……"처럼 쓰지 않음)
+  - 작품 안의 세부 내용은 추출하지 않음: 등장인물 이름, 줄거리 장면, 대사, 스테이지와 보스 공략, 장비 수치, 점수 경과
 - 정정/갱신: 발언자가 자신이 이전에 말한 내용을 명확히 정정하거나 어떤 것의 상태가 바뀌었다고 말한 경우(예: "내 목도리는 사실 코랄색이야", "이제 커피 안 마셔"), **새로운 상태**를 하나의 사실로 추출하고, 그것이 어떤 이전 내용을 대체하는지 사실 텍스트에 분명히 적을 것(예: "X의 목도리는 코랄색(이전에 민트색이라고 한 내용을 정정)", "X은(는) 이제 커피를 마시지 않음(예전에는 마셨음)"). 이전 내용이 세그먼트에 나오지 않으면 정정된 내용이라는 것만 적고, 이전 내용을 지어내지 말 것. 다음은 정정으로 보지 않음: 가정, 제3자의 말, {LANLAN_NAME}의 추측, 실제로는 다른 대상에 관한 말
 - 사실은 해당 세그먼트 발언자 본인의 메시지에서만 추출할 것; **세그먼트를 넘나들며 병합 금지**. 어느 세그먼트에 속하는지 판단할 수 없는 정보는 출력하지 말 것
 - 각 발언자는 {LANLAN_NAME}과 채팅하는 그룹 멤버이며, {LANLAN_NAME} 본인이 아님
@@ -2368,6 +2572,10 @@ event_when (선택 — 사건 발생 시간; 반드시 상대 시간으로, 절�
 - Извлекайте только важные и чёткие факты (предпочтения, привычки, личность, динамика отношений и т.д.)
 - Игнорируйте болтовню, приветствия, расплывчатое содержание, галлюцинации, бессмыслицу и вымысел
 - Каждый факт должен быть независимым атомарным утверждением
+- Произведения и игры, о которых заходит речь, делятся на три случая:
+  - Долговременные сведения о говорящем, которые из них видны, извлекаются как обычно: предпочтения, особенности организма, привычки, реальные планы (например, «X любит детективные фильмы», «X укачивает в играх от первого лица», «X в выходные играет с друзьями»)
+  - «Что сейчас смотрят или во что играют» извлекается ОДНОЙ фразой о текущем занятии с event_when, без какого-либо содержания самого произведения (например, «X в последнее время смотрит [название произведения]», а не «X в третьей серии видит, как герой ...»)
+  - Подробности изнутри произведения не извлекаются: имена персонажей, сюжетные эпизоды, реплики, уровни и тактика против боссов, характеристики снаряжения, ход счёта
 - Исправления / обновления: если участник явно исправляет сказанное им ранее или сообщает, что состояние чего-то изменилось (например, «мой шарф на самом деле коралловый», «я больше не пью кофе»), извлеките **новое состояние** как факт и укажите в тексте факта, какое прежнее утверждение он заменяет (например, «Шарф у X коралловый (исправляет прежнее утверждение, что он мятный)», «X больше не пьёт кофе (раньше пил)»); если прежнего утверждения в сегменте нет, просто отметьте, что это исправление, — не выдумывайте прежнее утверждение. Исправлением НЕ считаются: предположения, слова третьих лиц, догадки {LANLAN_NAME}, высказывания, которые на самом деле о другом предмете
 - Факт может исходить только из сообщений участника своего сегмента; НИКОГДА не объединяйте между сегментами. Если непонятно, к какому сегменту относится информация — не выводите её вовсе
 - Все участники — члены группы, беседующие с {LANLAN_NAME}; никто из них не является {LANLAN_NAME}
@@ -2405,6 +2613,10 @@ Requisitos:
 - Extrae solo hechos importantes y claros (preferencias, hábitos, identidad, dinámica de relación, etc.)
 - Ignora charla casual, saludos, contenido vago, alucinaciones, texto sin sentido y contenido inventado
 - Cada hecho debe ser una declaración atómica independiente
+- Las obras y los juegos que se mencionan se tratan en tres casos:
+  - La información duradera sobre el hablante que dejan ver se extrae como siempre: preferencias, rasgos físicos, hábitos, planes de la vida real (p. ej., "X prefiere las películas de misterio", "X se marea con los juegos en primera persona", "X juega con amigos este fin de semana")
+  - "Qué está viendo o a qué está jugando últimamente" se extrae como UNA sola frase de situación reciente con event_when, sin nada del interior de la obra (p. ej., "X está siguiendo [título de la obra] últimamente", no "X vio que en el episodio 3 el protagonista ...")
+  - Los detalles del interior de una obra no se extraen: nombres de personajes, momentos de la trama, diálogos, niveles y tácticas contra jefes, estadísticas del equipo, cómo fue un marcador
 - Correcciones / actualizaciones: si el hablante corrige explícitamente algo que dijo antes, o indica que el estado de algo cambió (p. ej., "mi bufanda en realidad es color coral", "ya no tomo café"), extrae el **nuevo estado** como un hecho y deja claro en el texto del hecho qué afirmación anterior reemplaza (p. ej., "La bufanda de X es color coral (corrige lo dicho antes, que era verde menta)", "X ya no toma café (antes sí)"); si la afirmación anterior no aparece en el segmento, basta con indicar que es una corrección; no inventes la afirmación anterior. No cuentan como corrección: hipótesis, lo que dice un tercero, las suposiciones de {LANLAN_NAME} ni lo que en realidad trata de otro objeto
 - Un hecho solo puede venir de los mensajes del hablante de su propio segmento; NUNCA combines entre segmentos. Si no puedes determinar a qué segmento pertenece algo, no lo emitas
 - Los hablantes son miembros del grupo conversando con {LANLAN_NAME}; ninguno es {LANLAN_NAME}
@@ -2442,6 +2654,10 @@ Requisitos:
 - Extraia apenas fatos importantes e claros (preferências, hábitos, identidade, dinâmica da relação etc.)
 - Ignore conversa casual, cumprimentos, conteúdo vago, alucinações, texto sem sentido e conteúdo inventado
 - Cada fato deve ser uma declaração atômica independente
+- As obras e os jogos mencionados são tratados em três casos:
+  - A informação duradoura sobre o falante que eles revelam é extraída como sempre: preferências, traços físicos, hábitos, planos da vida real (p. ex., "X prefere filmes de mistério", "X sente enjoo com jogos em primeira pessoa", "X joga com amigos neste fim de semana")
+  - "O que está vendo ou jogando ultimamente" é extraído como UMA única frase de situação recente com event_when, sem nada do interior da obra (p. ex., "X está acompanhando [título da obra] ultimamente", não "X viu que no episódio 3 o protagonista ...")
+  - Os detalhes do interior de uma obra não são extraídos: nomes de personagens, momentos do enredo, falas, fases e táticas contra chefes, estatísticas de equipamento, como foi um placar
 - Correções / atualizações: se o falante corrige explicitamente algo que disse antes, ou diz que o estado de algo mudou (ex.: "meu cachecol na verdade é coral", "não tomo mais café"), extraia o **novo estado** como um fato e deixe claro no texto do fato qual afirmação anterior ele substitui (ex.: "O cachecol de X é coral (corrige o que foi dito antes, que era verde-menta)", "X não toma mais café (antes tomava)"); se a afirmação anterior não aparecer no segmento, basta indicar que é uma correção — não invente a afirmação anterior. Não contam como correção: hipóteses, o que um terceiro diz, suposições de {LANLAN_NAME} ou algo que na verdade se refere a outro objeto
 - Um fato só pode vir das mensagens do falante do seu próprio segmento; NUNCA combine entre segmentos. Se não conseguir determinar a qual segmento algo pertence, não o emita
 - Os falantes são membros do grupo conversando com {LANLAN_NAME}; nenhum deles é {LANLAN_NAME}
@@ -2516,7 +2732,7 @@ FACT_EXTRACTION_AI_AWARE_PROMPT = {
 
 ⚠️ 本次抽取的特殊点（与基础抽取不同）：
 - 对话包含 {MASTER_NAME} 和 {LANLAN_NAME} 双方发言，形如 "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..."
-- 另一通路已经从 {MASTER_NAME} 单边发言抽过一遍 fact（见下面"已知事实池"），**请只补抓那一通路漏掉的内容**——特别是 {LANLAN_NAME} 自己披露的特征、{LANLAN_NAME} 引入的屏幕/活动上下文 grounded fact
+- 另一通路已经从 {MASTER_NAME} 单边发言抽过一遍 fact（见下面"已知事实池"），**请只补抓那一通路漏掉的内容**——特别是 {LANLAN_NAME} 自己披露的特征、两人之间的约定，以及由屏幕或活动引出、但说的是 {MASTER_NAME} 本人长期情况的事实（屏幕上和作品里的内容本身不算，见下面的要求）
 - 每条 fact 必须输出 `source` 字段标注 trust-tier：
   - `"user_observation"`：主要从 {MASTER_NAME} 的发言推出（如果发现"已知池"漏抓的，归这一类）
   - `"ai_disclosure"`：主要从 {LANLAN_NAME} 自己的发言推出，且 {MASTER_NAME} 在邻近 turn 内没明确反对/否认。例："{LANLAN_NAME} | 我今天突然觉得自己挺喜欢秋天的" → fact text "{LANLAN_NAME} 觉得自己挺喜欢秋天" + source=ai_disclosure
@@ -2526,6 +2742,11 @@ FACT_EXTRACTION_AI_AWARE_PROMPT = {
 - 忽略闲聊、寒暄、模糊的内容
 - 忽略AI幻觉、胡言乱语(gibberish)、无意义的编造内容，只提取对话中有真实依据的事实
 - 每条事实必须是一个独立的原子陈述
+- 一起看的作品、玩的游戏、屏幕上的内容、系统推送的消息，按三种情况处理：
+  - 从中看出的、关于人的长期信息照常提取：偏好、体质、习惯、现实里的打算（如"{MASTER_NAME}喜欢悬疑片""{MASTER_NAME}玩第一人称游戏容易头晕""{MASTER_NAME}周末约了朋友一起打游戏"）
+  - "最近在看什么、在玩什么"只提取成一句话的近况，并标 event_when，不带任何作品内部的内容（如"{MASTER_NAME}最近在追《作品名》"，不要写成"{MASTER_NAME}看到第 3 集主角……"）
+  - 作品内部的细节不提取：角色名、剧情桥段、台词、关卡和 Boss 打法、装备数值、比分过程；推送的新闻正文、天气、通知原文也不提取
+- 标有〔看屏幕时〕的发言，是{MASTER_NAME}开着屏幕或摄像头共享时说的；标有〔回应系统推送〕的回复，是{LANLAN_NAME}在转述系统推给它的消息或任务结果。这些话里关于人的信息照常提取，画面里和推送里的内容按上一条处理
 - 纠正/更新：如果对话明确纠正了之前说过的某件事，或说明某件事的状态变了（如"我的围巾其实是珊瑚色的""我现在不喝咖啡了"），要把**新状态**提取为一条事实，并在事实文本里写清它取代了什么旧说法（如"{MASTER_NAME}的围巾是珊瑚色（更正了之前说的薄荷色）""{MASTER_NAME}现在不喝咖啡了（以前喝）"）；对话里没提到旧说法时，注明这是更正后的说法即可，不要编造旧说法。以下都不算纠正：假设、第三人的说法、{LANLAN_NAME}的猜测、说的其实是另一个对象
 - entity 标注为 "master"(关于{MASTER_NAME})、"neko"(关于{LANLAN_NAME})或 "relationship"(关于两人关系)
 - importance 1-10，规则与基础抽取一致（10 = 关键长期信息；8-9 = 长期稳定核心；6-7 = 普通偏好/日常；5 = 次要观察；1-4 = 弱相关线索）
@@ -2556,7 +2777,7 @@ FACT_EXTRACTION_AI_AWARE_PROMPT = {
 
 ⚠️ 本次擷取的特殊點（與基礎擷取不同）：
 - 對話包含 {MASTER_NAME} 和 {LANLAN_NAME} 雙方發言，形如 "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..."
-- 另一通道已經從 {MASTER_NAME} 單邊發言抽過一遍 fact（見下面「已知事實池」），**請只補抓那一通道漏掉的內容**——特別是 {LANLAN_NAME} 自己披露的特徵、{LANLAN_NAME} 引入的螢幕/活動上下文 grounded fact
+- 另一通道已經從 {MASTER_NAME} 單邊發言抽過一遍 fact（見下面「已知事實池」），**請只補抓那一通道漏掉的內容**——特別是 {LANLAN_NAME} 自己披露的特徵、兩人之間的約定，以及由螢幕或活動引出、但說的是 {MASTER_NAME} 本人長期情況的事實（螢幕上和作品裡的內容本身不算，見下面的要求）
 - 每條 fact 必須輸出 `source` 欄位標註 trust-tier：
   - `"user_observation"`：主要從 {MASTER_NAME} 的發言推出（如果發現「已知池」漏抓的，歸這一類）
   - `"ai_disclosure"`：主要從 {LANLAN_NAME} 自己的發言推出，且 {MASTER_NAME} 在鄰近 turn 內沒明確反對/否認。例："{LANLAN_NAME} | 我今天突然覺得自己挺喜歡秋天的" → fact text "{LANLAN_NAME} 覺得自己挺喜歡秋天" + source=ai_disclosure
@@ -2566,6 +2787,11 @@ FACT_EXTRACTION_AI_AWARE_PROMPT = {
 - 忽略閒聊、寒暄、模糊的內容
 - 忽略 AI 幻覺、胡言亂語(gibberish)、無意義的編造內容，只擷取對話中有真實依據的事實
 - 每條事實必須是一個獨立的原子陳述
+- 一起看的作品、玩的遊戲、螢幕上的內容、系統推送的訊息，按三種情況處理：
+  - 從中看出的、關於人的長期資訊照常擷取：偏好、體質、習慣、現實裡的打算（如「{MASTER_NAME}喜歡懸疑片」「{MASTER_NAME}玩第一人稱遊戲容易頭暈」「{MASTER_NAME}週末約了朋友一起打遊戲」）
+  - 「最近在看什麼、在玩什麼」只擷取成一句話的近況，並標 event_when，不帶任何作品內部的內容（如「{MASTER_NAME}最近在追《作品名》」，不要寫成「{MASTER_NAME}看到第 3 集主角……」）
+  - 作品內部的細節不擷取：角色名、劇情橋段、台詞、關卡和 Boss 打法、裝備數值、比分過程；推送的新聞正文、天氣、通知原文也不擷取
+- 標有〔看螢幕時〕的發言，是{MASTER_NAME}開著螢幕或攝影機分享時說的；標有〔回應系統推送〕的回覆，是{LANLAN_NAME}在轉述系統推給它的訊息或任務結果。這些話裡關於人的資訊照常擷取，畫面裡和推送裡的內容按上一條處理
 - 糾正/更新：如果對話明確糾正了之前說過的某件事，或說明某件事的狀態變了（如「我的圍巾其實是珊瑚色的」「我現在不喝咖啡了」），要把**新狀態**擷取為一條事實，並在事實文字裡寫清它取代了什麼舊說法（如「{MASTER_NAME}的圍巾是珊瑚色（更正了之前說的薄荷色）」「{MASTER_NAME}現在不喝咖啡了（以前喝）」）；對話裡沒提到舊說法時，註明這是更正後的說法即可，不要編造舊說法。以下都不算糾正：假設、第三人的說法、{LANLAN_NAME}的猜測、說的其實是另一個對象
 - entity 標註為 "master"(關於{MASTER_NAME})、"neko"(關於{LANLAN_NAME})或 "relationship"(關於兩人關係)
 - importance 1-10，規則與基礎擷取一致（10 = 關鍵長期資訊；8-9 = 長期穩定核心；6-7 = 普通偏好/日常；5 = 次要觀察；1-4 = 弱相關線索）
@@ -2594,7 +2820,7 @@ FACT_EXTRACTION_AI_AWARE_PROMPT = {
 
 ⚠️ Special notes for this extraction pass (differs from base extraction):
 - The conversation contains both {MASTER_NAME} and {LANLAN_NAME} speaking, formatted as "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..."
-- Another extraction pass has already covered facts grounded in {MASTER_NAME}'s own statements (see "Known facts pool" below). **Focus on facts that pass missed** — especially {LANLAN_NAME}'s self-disclosure or screen/activity context {LANLAN_NAME} introduced
+- Another extraction pass has already covered facts grounded in {MASTER_NAME}'s own statements (see "Known facts pool" below). **Focus on facts that pass missed** — especially {LANLAN_NAME}'s self-disclosure, promises between the two, and facts that the screen or an activity brought up but that are about {MASTER_NAME}'s own long-term situation (what is on the screen or inside a work does not count by itself; see the requirements below)
 - Each fact MUST output a `source` field marking its trust-tier:
   - `"user_observation"`: grounded primarily in {MASTER_NAME}'s statements (use this for any facts the "known pool" missed)
   - `"ai_disclosure"`: grounded primarily in {LANLAN_NAME}'s own self-statements, with no clear contradiction from {MASTER_NAME} in nearby turns. Example: "{LANLAN_NAME} | I suddenly realized I really like autumn" → fact text "{LANLAN_NAME} likes autumn" + source=ai_disclosure
@@ -2603,6 +2829,11 @@ Requirements:
 - Only extract important and clear facts (preferences, habits, identity, relationship dynamics)
 - Ignore small talk, greetings, vague content, AI hallucinations / gibberish
 - Each fact is an independent atomic statement
+- Works watched together, games played, what is on the screen, and messages pushed by the system fall into three cases:
+  - Long-term information about a person that they reveal is extracted as usual: preferences, physical traits, habits, real-life plans (e.g. "{MASTER_NAME} likes mystery films", "{MASTER_NAME} gets dizzy playing first-person games", "{MASTER_NAME} is playing games with friends this weekend")
+  - "What they are watching or playing lately" becomes ONE sentence of recent status with event_when, carrying nothing from inside the work (e.g. "{MASTER_NAME} has been following [work title] lately", not "{MASTER_NAME} saw the lead in episode 3 ...")
+  - Details from inside a work are not extracted: character names, plot points, lines, levels and boss tactics, gear stats, how a score went; nor is the text of a pushed news item, weather report or notification
+- A line marked [while sharing screen] was said by {MASTER_NAME} while sharing the screen or camera; a reply marked [replying to a system push] is {LANLAN_NAME} relaying a message or task result the system handed over. What these lines say about a person is extracted as usual; what was on the screen or in the push is handled by the rule above
 - Corrections / updates: if the conversation explicitly corrects something said earlier, or says the state of something has changed (e.g. "my scarf is actually coral", "I don't drink coffee anymore"), extract the **new state** as a fact and state in the fact text which earlier claim it replaces (e.g. "{MASTER_NAME}'s scarf is coral (corrects the earlier claim that it was mint)", "{MASTER_NAME} no longer drinks coffee (used to)"); if the earlier claim does not appear in the conversation, just note that this is a correction — do not invent the earlier claim. None of these count as a correction: hypotheticals, a third party's claims, {LANLAN_NAME}'s guesses, or a statement that is actually about a different thing
 - entity ∈ "master" / "neko" / "relationship"
 - importance 1-10 (10 = critical long-term facts; 8-9 = long-term stable core preferences/habits; 6-7 = ordinary preferences/routine; 5 = minor observations; 1-4 = weakly related hints)
@@ -2631,7 +2862,7 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 
 ⚠️ この抽出パスの特殊事項（基本抽出と異なる）：
 - 会話には {MASTER_NAME} と {LANLAN_NAME} の両方の発言が含まれ、"{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..." の形式
-- 別のパスが既に {MASTER_NAME} の発言から事実を抽出済み（下記「既知事実プール」参照）。**そのパスが見逃した内容に焦点を当ててください** —— 特に {LANLAN_NAME} 自身の自己開示、{LANLAN_NAME} が持ち込んだ画面/活動コンテキストに基づく事実
+- 別のパスが既に {MASTER_NAME} の発言から事実を抽出済み（下記「既知事実プール」参照）。**そのパスが見逃した内容に焦点を当ててください** —— 特に {LANLAN_NAME} 自身の自己開示、二人の間の約束、そして画面や活動をきっかけに出てきたが {MASTER_NAME} 本人の長期的な事情についての事実（画面や作品の中身そのものは対象外。下の要件を参照）
 - 各事実は trust-tier を示す `source` フィールドを必須で出力：
   - `"user_observation"`: 主に {MASTER_NAME} の発言から推測（既知プールが見逃した場合はこれ）
   - `"ai_disclosure"`: 主に {LANLAN_NAME} 自身の発言から推測、近隣ターンに {MASTER_NAME} の明確な否定がない場合
@@ -2640,6 +2871,11 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 - 重要かつ明確な事実のみ抽出（好み、習慣、アイデンティティ、関係の動態など）
 - 雑談、挨拶、曖昧な内容、AI 幻覚は無視
 - 各事実は独立した原子的な文
+- 一緒に見た作品、遊んだゲーム、画面に映っている内容、システムから届いた通知は、三つに分けて扱う：
+  - そこから分かる、人についての長期的な情報は通常どおり抽出する：好み、体質、習慣、現実の予定（例：「{MASTER_NAME}はミステリー映画が好き」「{MASTER_NAME}は一人称視点のゲームで酔いやすい」「{MASTER_NAME}は週末に友人とゲームをする約束がある」）
+  - 「最近何を見ているか・遊んでいるか」は一文の近況としてだけ抽出し、event_when を付ける。作品の中身は一切入れない（例：「{MASTER_NAME}は最近『作品名』を見ている」。「{MASTER_NAME}は第3話で主人公が……」のようには書かない）
+  - 作品の中の細部は抽出しない：登場人物の名前、筋書き、セリフ、ステージやボスの攻略、装備の数値、スコアの経過。届いたニュースの本文、天気、通知の原文も抽出しない
+- 〔画面共有中〕と付いた発言は、{MASTER_NAME} が画面やカメラを共有しながら話したもの。〔システム通知への返答〕と付いた返答は、{LANLAN_NAME} がシステムから渡された通知やタスク結果を伝えているもの。人についての情報は通常どおり抽出し、画面や通知の内容は上の項目に従って扱う
 - 訂正・更新：会話の中で以前に言ったことが明確に訂正された場合、または何かの状態が変わったと述べられた場合（例：「私のマフラーは実はコーラル色」「もうコーヒーは飲んでいない」）、**新しい状態**を事実として抽出し、それがどの以前の内容を置き換えるのかを事実テキストに明記すること（例：「{MASTER_NAME}のマフラーはコーラル色（以前のミント色という内容を訂正）」「{MASTER_NAME}は今はコーヒーを飲まない（以前は飲んでいた）」）。以前の内容が会話に出てこない場合は、訂正後の内容であることだけを書き添え、以前の内容をでっち上げないこと。次のものは訂正とみなさない：仮定、第三者の発言、{LANLAN_NAME}の推測、実は別の対象についての話
 - entity ∈ "master" / "neko" / "relationship"
 - importance 1-10（10 = 重要な長期情報；8-9 = 長期的に安定した中核的な好み・習慣；6-7 = 一般的な好み・日常；5 = 副次的な観察；1-4 = 弱い関連の手がかり）
@@ -2668,7 +2904,7 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 
 ⚠️ 이번 추출의 특수 사항 (기본 추출과 다름):
 - 대화에는 {MASTER_NAME}과 {LANLAN_NAME}의 발언이 모두 포함되며, "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..." 형식
-- 다른 통로가 이미 {MASTER_NAME}의 발언에서 사실을 추출함 (아래 "기지 사실 풀" 참조). **그 통로가 놓친 부분에 집중해 주세요** — 특히 {LANLAN_NAME} 자신의 자기 개시, {LANLAN_NAME}이 도입한 화면/활동 컨텍스트 grounded 사실
+- 다른 통로가 이미 {MASTER_NAME}의 발언에서 사실을 추출함 (아래 "기지 사실 풀" 참조). **그 통로가 놓친 부분에 집중해 주세요** — 특히 {LANLAN_NAME} 자신의 자기 개시, 두 사람 사이의 약속, 그리고 화면이나 활동을 계기로 나왔지만 {MASTER_NAME} 본인의 장기적인 사정에 관한 사실 (화면이나 작품 안의 내용 자체는 해당하지 않음. 아래 요구 사항 참조)
 - 각 사실은 trust-tier를 표시하는 `source` 필드를 필수로 출력:
   - `"user_observation"`: 주로 {MASTER_NAME}의 발언에서 추론 (기지 풀이 놓친 경우 이것)
   - `"ai_disclosure"`: 주로 {LANLAN_NAME} 자신의 발언에서 추론, 근접 턴에 {MASTER_NAME}의 명확한 반대가 없음
@@ -2677,6 +2913,11 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 - 중요하고 명확한 사실만 추출
 - 잡담, 인사, 모호한 내용, AI 환각 무시
 - 각 사실은 독립적인 원자적 진술
+- 함께 본 작품, 함께 한 게임, 화면에 보이는 내용, 시스템이 보낸 알림은 세 가지로 나누어 처리함:
+  - 거기서 드러나는, 사람에 관한 장기적인 정보는 평소대로 추출: 취향, 체질, 습관, 현실의 계획 (예: "{MASTER_NAME}은(는) 미스터리 영화를 좋아함", "{MASTER_NAME}은(는) 1인칭 게임을 하면 쉽게 멀미함", "{MASTER_NAME}은(는) 주말에 친구와 게임을 하기로 함")
+  - "요즘 무엇을 보고 있는지, 하고 있는지"는 한 문장의 근황으로만 추출하고 event_when을 붙임. 작품 안의 내용은 넣지 않음 (예: "{MASTER_NAME}은(는) 요즘 《작품명》을 보고 있음". "{MASTER_NAME}은(는) 3화에서 주인공이 ……"처럼 쓰지 않음)
+  - 작품 안의 세부 내용은 추출하지 않음: 등장인물 이름, 줄거리 장면, 대사, 스테이지와 보스 공략, 장비 수치, 점수 경과. 전달된 뉴스 본문, 날씨, 알림 원문도 추출하지 않음
+- [화면 공유 중] 표시가 붙은 발언은 {MASTER_NAME}이(가) 화면이나 카메라를 공유하면서 한 말이고, [시스템 알림에 대한 답] 표시가 붙은 답변은 {LANLAN_NAME}이(가) 시스템이 건넨 알림이나 작업 결과를 전하는 말임. 사람에 관한 정보는 평소대로 추출하고, 화면과 알림의 내용은 위 항목대로 처리
 - 정정/갱신: 대화에서 이전에 말한 내용을 명확히 정정하거나 어떤 것의 상태가 바뀌었다고 말한 경우(예: "내 목도리는 사실 코랄색이야", "이제 커피 안 마셔"), **새로운 상태**를 하나의 사실로 추출하고, 그것이 어떤 이전 내용을 대체하는지 사실 텍스트에 분명히 적을 것(예: "{MASTER_NAME}의 목도리는 코랄색(이전에 민트색이라고 한 내용을 정정)", "{MASTER_NAME}은(는) 이제 커피를 마시지 않음(예전에는 마셨음)"). 이전 내용이 대화에 나오지 않으면 정정된 내용이라는 것만 적고, 이전 내용을 지어내지 말 것. 다음은 정정으로 보지 않음: 가정, 제3자의 말, {LANLAN_NAME}의 추측, 실제로는 다른 대상에 관한 말
 - entity ∈ "master" / "neko" / "relationship"
 - importance 1-10 (10 = 핵심 장기 정보; 8-9 = 장기적으로 안정된 핵심 선호/습관; 6-7 = 평범한 선호/일상; 5 = 부차적 관찰; 1-4 = 약한 관련 단서)
@@ -2705,7 +2946,7 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 
 ⚠️ Особенности этого прохода извлечения (отличается от базового):
 - Беседа содержит реплики и {MASTER_NAME}, и {LANLAN_NAME}, форматированные как "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..."
-- Другой проход уже извлёк факты из реплик {MASTER_NAME} (см. «Пул известных фактов» ниже). **Сосредоточьтесь на том, что тот проход пропустил** — особенно на самораскрытии {LANLAN_NAME} и фактах из экранного/активного контекста, который {LANLAN_NAME} ввёл
+- Другой проход уже извлёк факты из реплик {MASTER_NAME} (см. «Пул известных фактов» ниже). **Сосредоточьтесь на том, что тот проход пропустил** — особенно на самораскрытии {LANLAN_NAME}, договорённостях между ними и фактах, которые всплыли из-за экрана или занятия, но относятся к долговременным обстоятельствам самого {MASTER_NAME} (само содержимое экрана или произведения не считается; см. требования ниже)
 - Каждый факт ОБЯЗАН содержать поле `source`, отмечающее его trust-tier:
   - `"user_observation"`: основан главным образом на репликах {MASTER_NAME} (используйте это для фактов, пропущенных пулом)
   - `"ai_disclosure"`: основан главным образом на собственных репликах {LANLAN_NAME}, без явного возражения {MASTER_NAME} в соседних ходах
@@ -2714,6 +2955,11 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 - Извлекайте только важные и чёткие факты
 - Игнорируйте болтовню, приветствия, расплывчатое содержание, галлюцинации ИИ
 - Каждый факт — независимое атомарное утверждение
+- Произведения, которые смотрят вместе, игры, содержимое экрана и сообщения, присланные системой, делятся на три случая:
+  - Долговременные сведения о человеке, которые из них видны, извлекаются как обычно: предпочтения, особенности организма, привычки, реальные планы (например, «{MASTER_NAME} любит детективные фильмы», «{MASTER_NAME} укачивает в играх от первого лица», «{MASTER_NAME} в выходные играет с друзьями»)
+  - «Что сейчас смотрят или во что играют» извлекается ОДНОЙ фразой о текущем занятии с event_when, без какого-либо содержания самого произведения (например, «{MASTER_NAME} в последнее время смотрит [название произведения]», а не «{MASTER_NAME} в третьей серии видит, как герой ...»)
+  - Подробности изнутри произведения не извлекаются: имена персонажей, сюжетные эпизоды, реплики, уровни и тактика против боссов, характеристики снаряжения, ход счёта; текст присланной новости, прогноза погоды или уведомления тоже не извлекается
+- Реплика с пометкой [при показе экрана] сказана {MASTER_NAME} во время показа экрана или камеры; ответ с пометкой [ответ на системное сообщение] — это {LANLAN_NAME} пересказывает сообщение или результат задачи, переданные системой. Сведения о человеке из этих реплик извлекаются как обычно, а то, что было на экране или в сообщении, обрабатывается по правилу выше
 - Исправления / обновления: если в беседе явно исправляется сказанное ранее или сообщается, что состояние чего-то изменилось (например, «мой шарф на самом деле коралловый», «я больше не пью кофе»), извлеките **новое состояние** как факт и укажите в тексте факта, какое прежнее утверждение он заменяет (например, «Шарф у {MASTER_NAME} коралловый (исправляет прежнее утверждение, что он мятный)», «{MASTER_NAME} больше не пьёт кофе (раньше пил)»); если прежнего утверждения в беседе нет, просто отметьте, что это исправление, — не выдумывайте прежнее утверждение. Исправлением НЕ считаются: предположения, слова третьих лиц, догадки {LANLAN_NAME}, высказывания, которые на самом деле о другом предмете
 - entity ∈ "master" / "neko" / "relationship"
 - importance 1-10 (10 = критически важные долгосрочные факты; 8-9 = долговременные устойчивые ключевые предпочтения/привычки; 6-7 = обычные предпочтения/быт; 5 = второстепенные наблюдения; 1-4 = слабо связанные намёки)
@@ -2742,7 +2988,7 @@ Return as a JSON array (empty array if nothing worth additionally extracting):
 
 ⚠️ Notas especiales para esta extracción (difiere de la extracción base):
 - La conversación contiene intervenciones de {MASTER_NAME} y {LANLAN_NAME}, con formato "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..."
-- Otra pasada ya extrajo hechos basados en las declaraciones de {MASTER_NAME} (ver "Reserva de hechos conocidos" abajo). **Concéntrate en lo que esa pasada se perdió** — especialmente la autorrevelación de {LANLAN_NAME} o hechos basados en contexto de pantalla/actividad introducido por {LANLAN_NAME}
+- Otra pasada ya extrajo hechos basados en las declaraciones de {MASTER_NAME} (ver "Reserva de hechos conocidos" abajo). **Concéntrate en lo que esa pasada se perdió** — especialmente la autorrevelación de {LANLAN_NAME}, los compromisos entre ambos y los hechos que surgieron a raíz de la pantalla o de una actividad pero que tratan de la situación duradera de {MASTER_NAME} (lo que hay en la pantalla o dentro de una obra no cuenta por sí mismo; ver los requisitos de abajo)
 - Cada hecho DEBE incluir un campo `source` que marque su trust-tier:
   - `"user_observation"`: basado principalmente en declaraciones de {MASTER_NAME} (úsalo para hechos que la reserva se perdió)
   - `"ai_disclosure"`: basado principalmente en las propias declaraciones de {LANLAN_NAME}, sin contradicción clara de {MASTER_NAME} en turnos cercanos
@@ -2751,6 +2997,11 @@ Requisitos:
 - Extrae solo hechos importantes y claros
 - Ignora charla casual, saludos, contenido vago, alucinaciones de IA
 - Cada hecho es una declaración atómica independiente
+- Las obras que se ven en compañía, los juegos, lo que hay en la pantalla y los mensajes enviados por el sistema se tratan en tres casos:
+  - La información duradera sobre una persona que dejan ver se extrae como siempre: preferencias, rasgos físicos, hábitos, planes de la vida real (p. ej., "{MASTER_NAME} prefiere las películas de misterio", "{MASTER_NAME} se marea con los juegos en primera persona", "{MASTER_NAME} juega con amigos este fin de semana")
+  - "Qué está viendo o a qué está jugando últimamente" se extrae como UNA sola frase de situación reciente con event_when, sin nada del interior de la obra (p. ej., "{MASTER_NAME} está siguiendo [título de la obra] últimamente", no "{MASTER_NAME} vio que en el episodio 3 el protagonista ...")
+  - Los detalles del interior de una obra no se extraen: nombres de personajes, momentos de la trama, diálogos, niveles y tácticas contra jefes, estadísticas del equipo, cómo fue un marcador; tampoco el texto de una noticia, un parte del tiempo o una notificación enviados por el sistema
+- Una línea marcada con [compartiendo pantalla] la dijo {MASTER_NAME} mientras compartía la pantalla o la cámara; una respuesta marcada con [respuesta a un aviso del sistema] es {LANLAN_NAME} transmitiendo un mensaje o un resultado de tarea que le entregó el sistema. Lo que estas líneas dicen sobre una persona se extrae como siempre; lo que había en la pantalla o en el aviso se trata según la regla anterior
 - Correcciones / actualizaciones: si la conversación corrige explícitamente algo dicho antes, o indica que el estado de algo cambió (p. ej., "mi bufanda en realidad es color coral", "ya no tomo café"), extrae el **nuevo estado** como un hecho y deja claro en el texto del hecho qué afirmación anterior reemplaza (p. ej., "La bufanda de {MASTER_NAME} es color coral (corrige lo dicho antes, que era verde menta)", "{MASTER_NAME} ya no toma café (antes sí)"); si la afirmación anterior no aparece en la conversación, basta con indicar que es una corrección; no inventes la afirmación anterior. No cuentan como corrección: hipótesis, lo que dice un tercero, las suposiciones de {LANLAN_NAME} ni lo que en realidad trata de otro objeto
 - entity ∈ "master" / "neko" / "relationship"
 - importance 1-10 (10 = información crítica de largo plazo; 8-9 = preferencias centrales o hábitos estables a largo plazo; 6-7 = preferencias ordinarias/rutina; 5 = observaciones menores; 1-4 = pistas débiles)
@@ -2779,7 +3030,7 @@ Devuelve un array JSON (si no hay hechos adicionales que extraer, devuelve []):
 
 ⚠️ Notas especiais para esta extração (difere da extração base):
 - A conversa contém falas de {MASTER_NAME} e {LANLAN_NAME}, formatadas como "{MASTER_NAME} | ..." / "{LANLAN_NAME} | ..."
-- Outra passagem já extraiu fatos baseados nas falas de {MASTER_NAME} (veja "Pool de fatos conhecidos" abaixo). **Concentre-se no que essa passagem perdeu** — especialmente autorrevelação de {LANLAN_NAME} ou fatos baseados em contexto de tela/atividade que {LANLAN_NAME} introduziu
+- Outra passagem já extraiu fatos baseados nas falas de {MASTER_NAME} (veja "Pool de fatos conhecidos" abaixo). **Concentre-se no que essa passagem perdeu** — especialmente autorrevelação de {LANLAN_NAME}, compromissos entre os dois e fatos que surgiram por causa da tela ou de uma atividade, mas que tratam da situação duradoura de {MASTER_NAME} (o que está na tela ou dentro de uma obra não conta por si só; veja os requisitos abaixo)
 - Cada fato DEVE incluir um campo `source` marcando seu trust-tier:
   - `"user_observation"`: baseado principalmente em falas de {MASTER_NAME} (use isto para fatos que o pool perdeu)
   - `"ai_disclosure"`: baseado principalmente em falas próprias de {LANLAN_NAME}, sem contradição clara de {MASTER_NAME} em turnos próximos
@@ -2788,6 +3039,11 @@ Requisitos:
 - Extraia apenas fatos importantes e claros
 - Ignore conversa casual, cumprimentos, conteúdo vago, alucinações de IA
 - Cada fato é uma declaração atômica independente
+- As obras vistas em companhia, os jogos, o que está na tela e as mensagens enviadas pelo sistema são tratados em três casos:
+  - A informação duradoura sobre uma pessoa que eles revelam é extraída como sempre: preferências, traços físicos, hábitos, planos da vida real (p. ex., "{MASTER_NAME} prefere filmes de mistério", "{MASTER_NAME} sente enjoo com jogos em primeira pessoa", "{MASTER_NAME} joga com amigos neste fim de semana")
+  - "O que está vendo ou jogando ultimamente" é extraído como UMA única frase de situação recente com event_when, sem nada do interior da obra (p. ex., "{MASTER_NAME} está acompanhando [título da obra] ultimamente", não "{MASTER_NAME} viu que no episódio 3 o protagonista ...")
+  - Os detalhes do interior de uma obra não são extraídos: nomes de personagens, momentos do enredo, falas, fases e táticas contra chefes, estatísticas de equipamento, como foi um placar; nem o texto de uma notícia, previsão do tempo ou notificação enviados pelo sistema
+- Uma linha marcada com [compartilhando a tela] foi dita por {MASTER_NAME} enquanto compartilhava a tela ou a câmera; uma resposta marcada com [resposta a um aviso do sistema] é {LANLAN_NAME} transmitindo uma mensagem ou um resultado de tarefa entregue pelo sistema. O que essas linhas dizem sobre uma pessoa é extraído como sempre; o que estava na tela ou no aviso é tratado conforme a regra acima
 - Correções / atualizações: se a conversa corrige explicitamente algo dito antes, ou diz que o estado de algo mudou (ex.: "meu cachecol na verdade é coral", "não tomo mais café"), extraia o **novo estado** como um fato e deixe claro no texto do fato qual afirmação anterior ele substitui (ex.: "O cachecol de {MASTER_NAME} é coral (corrige o que foi dito antes, que era verde-menta)", "{MASTER_NAME} não toma mais café (antes tomava)"); se a afirmação anterior não aparecer na conversa, basta indicar que é uma correção — não invente a afirmação anterior. Não contam como correção: hipóteses, o que um terceiro diz, suposições de {LANLAN_NAME} ou algo que na verdade se refere a outro objeto
 - entity ∈ "master" / "neko" / "relationship"
 - importance 1-10 (10 = informações críticas de longo prazo; 8-9 = preferências centrais ou hábitos estáveis de longo prazo; 6-7 = preferências comuns/rotina; 5 = observações menores; 1-4 = pistas fracas)
@@ -4696,11 +4952,46 @@ RECALL_ENTRY_TIER_LABEL = {
         "ko": "장기 기억", "ru": "долговременная память",
         "es": "memoria a largo plazo", "pt": "memória de longo prazo",
     },
+    # A shared-experience card (memory/experiences.py): something the two went
+    # through together. Kept apart from "fact" so the model does not read the
+    # plot of a show as something true of the user.
+    "experience": {
+        "zh": "共同经历", "zh-TW": "共同經歷", "en": "shared experience", "ja": "一緒の体験",
+        "ko": "함께한 경험", "ru": "общее событие",
+        "es": "experiencia compartida", "pt": "experiência compartilhada",
+    },
 }
 
 # master means facts about users, not an address form; always use neutral
 # user wording, never subordinate titles.
 RECALL_ENTRY_ENTITY_LABEL = {
+    # What a shared-experience card was about (memory.experiences.recall_view
+    # sets the entity to "experience_<kind>").
+    "experience_video": {
+        "zh": "剧或视频", "zh-TW": "劇或影片", "en": "show or video", "ja": "ドラマ・動画",
+        "ko": "드라마·영상", "ru": "сериал или видео",
+        "es": "serie o vídeo", "pt": "série ou vídeo",
+    },
+    "experience_game": {
+        "zh": "游戏", "zh-TW": "遊戲", "en": "game", "ja": "ゲーム", "ko": "게임",
+        "ru": "игра", "es": "juego", "pt": "jogo",
+    },
+    "experience_media": {
+        "zh": "作品", "zh-TW": "作品", "en": "work", "ja": "作品", "ko": "작품",
+        "ru": "произведение", "es": "obra", "pt": "obra",
+    },
+    "experience_activity": {
+        "zh": "活动", "zh-TW": "活動", "en": "activity", "ja": "活動", "ko": "활동",
+        "ru": "занятие", "es": "actividad", "pt": "atividade",
+    },
+    "experience_theater": {
+        "zh": "小剧场", "zh-TW": "小劇場", "en": "theater story", "ja": "小劇場", "ko": "소극장 이야기",
+        "ru": "театральная история", "es": "historia teatral", "pt": "história teatral",
+    },
+    "experience_visit": {
+        "zh": "串门", "zh-TW": "串門", "en": "visit", "ja": "お出かけ", "ko": "놀러가기",
+        "ru": "визит в гости", "es": "visita", "pt": "visita",
+    },
     "master": {
         "zh": "关于用户", "zh-TW": "關於使用者", "en": "about the user", "ja": "ユーザーについて",
         "ko": "사용자에 대해", "ru": "о пользователе",
@@ -7589,3 +7880,290 @@ Retorne APENAS um array JSON válido sem markdown nem texto extra; mantenha em `
 
 def get_deep_conflict_check_prompt(lang: str = "zh") -> str:
     return _loc(DEEP_CONFLICT_CHECK_PROMPT, lang)
+
+
+# =====================================================================
+# ======= Shared experiences (memory/experiences.py) ==================
+# =====================================================================
+
+# Appended to the recent-history summary prompt when the compressed span has
+# something the user said. It asks for one optional key in the JSON the model
+# already returns; ``compress_history`` drops that key when it is malformed
+# and keeps the summary. The catalog lists the cards an "update" may name.
+# The frame around the catalog is prose (translated per locale); the
+# conversation watermark stays in the summary prompt itself.
+SUMMARY_EXPERIENCE_ADDENDUM = {
+    "zh": """======以下为共同经历目录======
+{CATALOG}
+======以上为共同经历目录======
+
+另外，如果上面的对话里有{MASTER_NAME}和{LANLAN_NAME}一起经历的一件具体的事（一起看的剧、电影、视频，一起玩或聊了很久的游戏，一起读的书、听的专辑，一起做完的一件事），在同一个 JSON 里再加一个 key "experiences"，值为数组，每件事一个对象：
+- "action"：上面的目录里已有这件事就写 "update"，并在 "id" 里填目录方括号中的编号；目录里没有就写 "create"
+- "kind"："video"（剧、电影、视频、直播）、"game"（游戏）、"media"（书、漫画、音乐等其它作品）、"activity"（其它一起做的事）
+- "title"：作品或活动的名字
+- "status"："ongoing"（还会继续，拿不准也写这个）或 "completed"（你看到的部分里已经明确结束）
+- "progress"：进行到哪了（如"第 3 集"），没有就省略
+- "summary"：这次一起看了、玩了、聊了什么，一两句完整的话
+- "outcome"：有明确结果时写一句完整的话，没有就省略
+- "user_reaction"：{MASTER_NAME}的感受或评价，一句完整的话，没有就省略
+顺口提到、没有一起经历过程的作品不算；日常闲聊和{MASTER_NAME}自己的工作生活安排不算。没有这样的事就不要写 "experiences"。已经结束并写进 "experiences" 的事，在摘要的"之前"段里只留一句话。""",
+    "zh-TW": """======以下為共同經歷目錄======
+{CATALOG}
+======以上為共同經歷目錄======
+
+另外，如果上面的對話裡有{MASTER_NAME}和{LANLAN_NAME}一起經歷的一件具體的事（一起看的劇、電影、影片，一起玩或聊了很久的遊戲，一起讀的書、聽的專輯，一起做完的一件事），在同一個 JSON 裡再加一個 key "experiences"，值為陣列，每件事一個物件：
+- "action"：上面的目錄裡已有這件事就寫 "update"，並在 "id" 裡填目錄方括號中的編號；目錄裡沒有就寫 "create"
+- "kind"："video"（劇、電影、影片、直播）、"game"（遊戲）、"media"（書、漫畫、音樂等其他作品）、"activity"（其他一起做的事）
+- "title"：作品或活動的名字
+- "status"："ongoing"（還會繼續，拿不準也寫這個）或 "completed"（你看到的部分裡已經明確結束）
+- "progress"：進行到哪了（如「第 3 集」），沒有就省略
+- "summary"：這次一起看了、玩了、聊了什麼，一兩句完整的話
+- "outcome"：有明確結果時寫一句完整的話，沒有就省略
+- "user_reaction"：{MASTER_NAME}的感受或評價，一句完整的話，沒有就省略
+順口提到、沒有一起經歷過程的作品不算；日常閒聊和{MASTER_NAME}自己的工作生活安排不算。沒有這樣的事就不要寫 "experiences"。已經結束並寫進 "experiences" 的事，在摘要的「之前」段裡只留一句話。""",
+    "en": """======Below is the shared-experience catalog======
+{CATALOG}
+======Above is the shared-experience catalog======
+
+In addition, if the conversation above contains something specific that {MASTER_NAME} and {LANLAN_NAME} went through together (a show, film or video watched together, a game played or discussed at length, a book read or an album listened to together, something they got done together), add one more key "experiences" to the same JSON, whose value is an array with one object per such thing:
+- "action": "update" if the catalog above already has it, with the id from the square brackets of the catalog in "id"; otherwise "create"
+- "kind": "video" (shows, films, videos, streams), "game" (games), "media" (books, comics, music and other works), "activity" (anything else done together)
+- "title": the name of the work or activity
+- "status": "ongoing" (it will go on; also when unsure) or "completed" (clearly finished within what you can see)
+- "progress": how far it has got (e.g. "episode 3"); omit when there is none
+- "summary": what they watched, played or talked through this time, one or two full sentences
+- "outcome": one full sentence when there is a clear result; omit otherwise
+- "user_reaction": how {MASTER_NAME} felt about it or judged it, one full sentence; omit when there is none
+A work mentioned in passing, without going through it together, does not count; neither does small talk, nor the work and life arrangements of {MASTER_NAME}. With nothing of this kind, do not write "experiences" at all. For something that has finished and is written into "experiences", keep a single sentence in the "Earlier:" paragraph of the summary.""",
+    "ja": """======以下は共有体験カタログ======
+{CATALOG}
+======以上は共有体験カタログ======
+
+さらに、上の会話の中に {MASTER_NAME} と {LANLAN_NAME} が一緒に体験した具体的な出来事（一緒に見たドラマ・映画・動画、一緒に遊んだり長く話したりしたゲーム、一緒に読んだ本や聴いたアルバム、一緒にやり遂げたこと）があれば、同じ JSON にキー "experiences" を追加し、値は出来事ごとに一つのオブジェクトを持つ配列にしてください：
+- "action"：上のカタログにすでにある場合は "update" とし、"id" にカタログの角括弧内の番号を入れる。カタログにない場合は "create"
+- "kind"："video"（ドラマ、映画、動画、配信）、"game"（ゲーム）、"media"（本、漫画、音楽などその他の作品）、"activity"（その他、一緒にしたこと）
+- "title"：作品や活動の名前
+- "status"："ongoing"（まだ続く。迷うときもこちら）または "completed"（見えている範囲で明らかに終わっている）
+- "progress"：どこまで進んだか（例：「第3話」）。なければ省略
+- "summary"：今回一緒に何を見たか、遊んだか、話したか。一、二文の完全な文で
+- "outcome"：はっきりした結果があるときだけ完全な一文で。なければ省略
+- "user_reaction"：{MASTER_NAME} の感想や評価を完全な一文で。なければ省略
+話のついでに出ただけで一緒に体験していない作品は含めない。日常の雑談や {MASTER_NAME} 自身の仕事・生活の予定も含めない。該当するものがなければ "experiences" を書かない。すでに終わっていて "experiences" に書いたことは、要約の「これまで：」の段落では一文だけにする。""",
+    "ko": """======아래는 함께한 경험 목록======
+{CATALOG}
+======위는 함께한 경험 목록======
+
+또한 위 대화에 {MASTER_NAME}와(과) {LANLAN_NAME}이(가) 함께 겪은 구체적인 일(함께 본 드라마·영화·영상, 함께 하거나 오래 이야기한 게임, 함께 읽은 책이나 들은 앨범, 함께 해낸 일)이 있으면, 같은 JSON에 "experiences" 키를 하나 더 넣고, 값은 일마다 객체 하나씩을 담은 배열로 해 주세요:
+- "action": 위 목록에 이미 있는 일이면 "update"로 쓰고 "id"에 목록의 대괄호 안 번호를 넣음. 목록에 없으면 "create"
+- "kind": "video"(드라마, 영화, 영상, 방송), "game"(게임), "media"(책, 만화, 음악 등 그 밖의 작품), "activity"(그 밖에 함께 한 일)
+- "title": 작품이나 활동의 이름
+- "status": "ongoing"(계속될 일. 확실하지 않을 때도 이것) 또는 "completed"(보이는 범위 안에서 분명히 끝남)
+- "progress": 어디까지 진행됐는지 (예: "3화"). 없으면 생략
+- "summary": 이번에 함께 무엇을 보고, 하고, 이야기했는지 한두 개의 완전한 문장으로
+- "outcome": 분명한 결과가 있을 때만 완전한 한 문장으로. 없으면 생략
+- "user_reaction": {MASTER_NAME}의 느낌이나 평가를 완전한 한 문장으로. 없으면 생략
+지나가듯 언급했을 뿐 함께 겪지 않은 작품은 넣지 않음. 일상 잡담과 {MASTER_NAME} 자신의 일·생활 계획도 넣지 않음. 해당하는 일이 없으면 "experiences"를 쓰지 않음. 이미 끝났고 "experiences"에 적은 일은 요약의 "앞서:" 문단에 한 문장만 남김.""",
+    "ru": """======Ниже каталог общих событий======
+{CATALOG}
+======Выше каталог общих событий======
+
+Кроме того, если в беседе выше есть что-то конкретное, что {MASTER_NAME} и {LANLAN_NAME} пережили вместе (сериал, фильм или видео, которые смотрели вместе; игра, в которую играли или о которой долго говорили; книга, которую читали, или альбом, который слушали вместе; дело, которое вместе довели до конца), добавьте в тот же JSON ещё один ключ "experiences" со значением-массивом, по одному объекту на каждое такое событие:
+- "action": "update", если в каталоге выше это уже есть (в "id" укажите номер из квадратных скобок каталога); иначе "create"
+- "kind": "video" (сериалы, фильмы, видео, трансляции), "game" (игры), "media" (книги, комиксы, музыка и другие произведения), "activity" (всё остальное, что делали вместе)
+- "title": название произведения или занятия
+- "status": "ongoing" (будет продолжаться; так же, если не уверены) или "completed" (в видимой вам части явно завершено)
+- "progress": до какого места дошли (например, «3-я серия»); если нечего указать, опустите
+- "summary": что смотрели, во что играли или что обсуждали в этот раз, одна-две полные фразы
+- "outcome": одна полная фраза, если есть ясный итог; иначе опустите
+- "user_reaction": что {MASTER_NAME} об этом думает или чувствует, одна полная фраза; если нечего указать, опустите
+Произведение, упомянутое вскользь, без совместного переживания, не считается; не считаются и обычная болтовня, и собственные рабочие и житейские планы {MASTER_NAME}. Если ничего такого нет, не пишите "experiences" вовсе. О том, что уже завершилось и записано в "experiences", в абзаце «До этого:» оставьте одну фразу.""",
+    "es": """======Abajo está el catálogo de experiencias compartidas======
+{CATALOG}
+======Arriba está el catálogo de experiencias compartidas======
+
+Además, si la conversación de arriba contiene algo concreto que {MASTER_NAME} y {LANLAN_NAME} vivieron en compañía (una serie, película o vídeo que vieron, un juego al que jugaron o del que hablaron largo rato, un libro que leyeron o un álbum que escucharon, algo que terminaron de hacer en compañía), añade al mismo JSON una clave más, "experiences", cuyo valor es un array con un objeto por cada cosa:
+- "action": "update" si el catálogo de arriba ya la tiene, con el id de los corchetes del catálogo en "id"; si no, "create"
+- "kind": "video" (series, películas, vídeos, directos), "game" (juegos), "media" (libros, cómics, música y otras obras), "activity" (cualquier otra cosa hecha en compañía)
+- "title": el nombre de la obra o de la actividad
+- "status": "ongoing" (va a continuar; también en caso de duda) o "completed" (claramente terminada en lo que ves)
+- "progress": hasta dónde se ha llegado (p. ej., "episodio 3"); omítelo si no hay
+- "summary": qué vieron, jugaron o comentaron esta vez, una o dos frases completas
+- "outcome": una frase completa cuando hay un resultado claro; si no, omítelo
+- "user_reaction": qué sintió u opinó {MASTER_NAME}, una frase completa; omítelo si no hay
+Una obra mencionada de pasada, sin haberla vivido en compañía, no cuenta; tampoco la charla cotidiana ni los planes de trabajo y de vida de {MASTER_NAME}. Si no hay nada así, no escribas "experiences". De lo que ya terminó y quedó escrito en "experiences", deja una sola frase en el párrafo "Hace poco:" del resumen.""",
+    "pt": """======Abaixo está o catálogo de experiências compartilhadas======
+{CATALOG}
+======Acima está o catálogo de experiências compartilhadas======
+
+Além disso, se a conversa acima contiver algo concreto que {MASTER_NAME} e {LANLAN_NAME} viveram em companhia (uma série, um filme ou um vídeo que viram, um jogo que jogaram ou sobre o qual conversaram bastante, um livro que leram ou um álbum que ouviram, algo que terminaram de fazer em companhia), acrescente ao mesmo JSON mais uma chave, "experiences", cujo valor é um array com um objeto para cada coisa:
+- "action": "update" se o catálogo acima já a tiver, com o id dos colchetes do catálogo em "id"; caso contrário, "create"
+- "kind": "video" (séries, filmes, vídeos, transmissões), "game" (jogos), "media" (livros, quadrinhos, música e outras obras), "activity" (qualquer outra coisa feita em companhia)
+- "title": o nome da obra ou da atividade
+- "status": "ongoing" (vai continuar; também em caso de dúvida) ou "completed" (claramente encerrada no que você vê)
+- "progress": até onde se chegou (p. ex., "episódio 3"); omita se não houver
+- "summary": o que viram, jogaram ou conversaram desta vez, uma ou duas frases completas
+- "outcome": uma frase completa quando há um resultado claro; caso contrário, omita
+- "user_reaction": o que {MASTER_NAME} sentiu ou achou, uma frase completa; omita se não houver
+Uma obra mencionada de passagem, sem ter sido vivida em companhia, não conta; nem a conversa do dia a dia, nem os planos de trabalho e de vida de {MASTER_NAME}. Se não houver nada assim, não escreva "experiences". Do que já terminou e ficou escrito em "experiences", deixe uma única frase no parágrafo "Há pouco:" do resumo.""",
+}
+
+SUMMARY_EXPERIENCE_CATALOG_EMPTY = {
+    "zh": "（还没有记录）",
+    "zh-TW": "（還沒有紀錄）",
+    "en": "(nothing recorded yet)",
+    "ja": "（まだ記録なし）",
+    "ko": "(아직 기록 없음)",
+    "ru": "(пока ничего не записано)",
+    "es": "(aún no hay nada registrado)",
+    "pt": "(ainda não há nada registrado)",
+}
+
+
+def render_summary_experience_addendum(
+    lang: str, catalog_lines: list[str], *, master_name: str, lanlan_name: str,
+) -> str:
+    """The block appended to a summary prompt to ask for the optional ``experiences`` key.
+
+    ``catalog_lines`` are ``memory.experiences.render_catalog_line`` lines.
+    The names go in before the catalog, so a title that happens to contain
+    a placeholder is left as written.
+    """
+    template = (
+        _loc(SUMMARY_EXPERIENCE_ADDENDUM, lang)
+        .replace("{MASTER_NAME}", master_name)
+        .replace("{LANLAN_NAME}", lanlan_name)
+    )
+    catalog = "\n".join(catalog_lines) if catalog_lines else _loc(SUMMARY_EXPERIENCE_CATALOG_EMPTY, lang)
+    return template.replace("{CATALOG}", catalog)
+
+
+# Marks on a conversation line handed to fact extraction: the line was said
+# while the screen or camera was shared, or it is a reply relaying something
+# the system pushed. The fact prompts explain both; the turn is still read,
+# since what the user says about themself while watching is as true as ever.
+FACT_SOURCE_CONTEXT_TAG = {
+    "live_vision": {
+        "zh": "〔看屏幕时〕", "zh-TW": "〔看螢幕時〕", "en": "[while sharing screen]",
+        "ja": "〔画面共有中〕", "ko": "[화면 공유 중]", "ru": "[при показе экрана]",
+        "es": "[compartiendo pantalla]", "pt": "[compartilhando a tela]",
+    },
+    "system_push": {
+        "zh": "〔回应系统推送〕", "zh-TW": "〔回應系統推送〕", "en": "[replying to a system push]",
+        "ja": "〔システム通知への返答〕", "ko": "[시스템 알림에 대한 답]",
+        "ru": "[ответ на системное сообщение]",
+        "es": "[respuesta a un aviso del sistema]", "pt": "[resposta a um aviso do sistema]",
+    },
+}
+
+
+def get_fact_source_context_tag(context: str, lang: str | None) -> str:
+    """The mark for one line context in the fact prompt's language; "" for an unknown context."""
+    table = FACT_SOURCE_CONTEXT_TAG.get(str(context or ""))
+    return _loc(table, _normalize_memory_prompt_lang(lang)) if table else ""
+
+
+# Wording of the cards the structured channels write (no model call). A card's
+# text is built by code from these and the channel's own data.
+EXPERIENCE_WATCH_SUMMARY = {
+    "zh": "两人在「一起看」里一起看了这部视频",
+    "zh-TW": "兩人在「一起看」裡一起看了這部影片",
+    "en": "The two watched this video together in Watch Together",
+    "ja": "二人は「一緒に見る」でこの動画を一緒に見た",
+    "ko": "두 사람은 '함께 보기'에서 이 영상을 함께 봤다",
+    "ru": "Они вместе посмотрели это видео в режиме совместного просмотра",
+    "es": "Vieron este vídeo en compañía con Ver juntos",
+    "pt": "Viram este vídeo em companhia no Assistir juntos",
+}
+
+EXPERIENCE_WATCH_PROGRESS = {
+    "zh": "看到 {position}，全长 {duration}",
+    "zh-TW": "看到 {position}，全長 {duration}",
+    "en": "watched to {position} of {duration}",
+    "ja": "{duration} のうち {position} まで視聴",
+    "ko": "{duration} 중 {position}까지 시청",
+    "ru": "досмотрено до {position} из {duration}",
+    "es": "visto hasta {position} de {duration}",
+    "pt": "visto até {position} de {duration}",
+}
+
+EXPERIENCE_WATCH_PROGRESS_NO_DURATION = {
+    "zh": "看到 {position}",
+    "zh-TW": "看到 {position}",
+    "en": "watched to {position}",
+    "ja": "{position} まで視聴",
+    "ko": "{position}까지 시청",
+    "ru": "досмотрено до {position}",
+    "es": "visto hasta {position}",
+    "pt": "visto até {position}",
+}
+
+EXPERIENCE_WATCH_COMPLETED = {
+    "zh": "播放到了结尾",
+    "zh-TW": "播放到了結尾",
+    "en": "It played through to the end",
+    "ja": "最後まで再生した",
+    "ko": "끝까지 재생했다",
+    "ru": "Видео доиграло до конца",
+    "es": "Se reprodujo hasta el final",
+    "pt": "Foi reproduzido até o fim",
+}
+
+EXPERIENCE_THEATER_ENDING = {
+    "zh": "这次演到了结局「{ending}」",
+    "zh-TW": "這次演到了結局「{ending}」",
+    "en": "This run reached the ending “{ending}”",
+    "ja": "今回は結末「{ending}」まで演じた",
+    "ko": "이번에는 결말 “{ending}”까지 연기했다",
+    "ru": "В этот раз дошли до финала «{ending}»",
+    "es": "Esta vez se llegó al final «{ending}»",
+    "pt": "Desta vez chegou-se ao final «{ending}»",
+}
+
+EXPERIENCE_THEATER_UNTITLED = {
+    "zh": "一场小剧场",
+    "zh-TW": "一場小劇場",
+    "en": "A theater story",
+    "ja": "小劇場のひと幕",
+    "ko": "소극장 이야기 한 편",
+    "ru": "Театральная история",
+    "es": "Una historia teatral",
+    "pt": "Uma história teatral",
+}
+
+EXPERIENCE_VISIT_TITLE = {
+    "zh": "一次串门",
+    "zh-TW": "一次串門",
+    "en": "A visit",
+    "ja": "お出かけ",
+    "ko": "놀러가기",
+    "ru": "Визит в гости",
+    "es": "Una visita",
+    "pt": "Uma visita",
+}
+
+EXPERIENCE_GAME_TITLE = {
+    "zh": "小游戏「{game}」",
+    "zh-TW": "小遊戲「{game}」",
+    "en": "Mini game “{game}”",
+    "ja": "ミニゲーム「{game}」",
+    "ko": "미니게임 “{game}”",
+    "ru": "Мини-игра «{game}»",
+    "es": "Minijuego «{game}»",
+    "pt": "Minijogo «{game}»",
+}
+
+EXPERIENCE_GAME_SCORE = {
+    "zh": "这一局的结果：{score}",
+    "zh-TW": "這一局的結果：{score}",
+    "en": "Result of this round: {score}",
+    "ja": "この回の結果：{score}",
+    "ko": "이번 판의 결과: {score}",
+    "ru": "Итог этой партии: {score}",
+    "es": "Resultado de esta partida: {score}",
+    "pt": "Resultado desta partida: {score}",
+}
+
+
+def get_experience_wording(table: dict[str, str], lang: str | None) -> str:
+    """One of the EXPERIENCE_* channel tables in the memory prompt locale."""
+    return _loc(table, _normalize_memory_prompt_lang(lang))

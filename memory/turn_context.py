@@ -23,7 +23,12 @@ than ``recall_memory``'s:
 * **pool** - what the system prompt does not already hold: active facts
   (minus those written during the current session, whose conversation is
   still in context), archived facts (keywords only), reflections the persona
-  render leaves out, and persona entries it leaves out. Private scope only.
+  render leaves out, persona entries it leaves out, and shared-experience
+  cards (minus those updated during the current session: the show being
+  watched right now is in front of the model already). Private scope only.
+* **cards** share the two memory slots and take at most one of them; a fact
+  that names the work a shown card is about gives way to the card, so one
+  thing is not shown twice.
 * **rare term** - the message and a memory share a term of at least three
   CJK characters or four letters that at most two memories contain;
 * **keywords and meaning** - a top BM25 hit whose cosine clears the dual bar;
@@ -49,6 +54,10 @@ from typing import Any
 import numpy as np
 
 from config import HYBRID_RECALL_BM25_THRESHOLD
+from config.experience_settings import (
+    EXPERIENCE_SAME_THING_TITLE_MIN_CHARS,
+    TURN_CONTEXT_MAX_EXPERIENCES,
+)
 from config.turn_context_settings import (
     TURN_CONTEXT_CALIBRATION_BASE_QUANTILE,
     TURN_CONTEXT_CALIBRATION_BATCH,
@@ -201,10 +210,11 @@ def _parse_time(value) -> datetime | None:
 
 async def _aload_pools(
     lanlan_name: str, fact_store, reflection_engine, persona_manager,
-    session_started_at: datetime | None,
+    session_started_at: datetime | None, experience_store=None,
 ):
     from memory.hybrid_recall import (
         _aload_archive_facts,
+        _aload_experiences,
         _aload_reflections_for_recall,
         _drop_archive_overlap,
         _render_reflection_split,
@@ -213,10 +223,11 @@ async def _aload_pools(
     from memory.recall import MemoryRecallReranker
     from memory.scopes import filter_entries_for_subjects
 
-    facts, reflections, archive = await asyncio.gather(
+    facts, reflections, archive, experiences = await asyncio.gather(
         fact_store.aload_facts(lanlan_name),
         _aload_reflections_for_recall(reflection_engine, lanlan_name),
         _aload_archive_facts(fact_store, lanlan_name),
+        _aload_experiences(experience_store, lanlan_name),
     )
     # Pending/confirmed come from the same cached parse, not two more reads.
     pending, confirmed = _render_reflection_split(reflections or [])
@@ -236,6 +247,13 @@ async def _aload_pools(
             if (created := _parse_time(fact.get('created_at'))) is None
             or created < session_started_at
         ]
+        # Same reasoning for a card touched during this session: whatever
+        # it was updated from is still in the conversation.
+        experiences = [
+            card for card in experiences
+            if (updated := _parse_time(card.get('updated_at'))) is None
+            or updated < session_started_at
+        ]
     reflections = [
         reflection for reflection in reflections or []
         if str(reflection.get('id') or '') not in resident_reflections
@@ -245,6 +263,7 @@ async def _aload_pools(
         'reflection': _tag_tier(reflections, 'reflection'),
         'fact_archive': _tag_tier(archive, 'fact_archive'),
         'persona': _tag_tier(persona_left_out, 'persona'),
+        'experience': _tag_tier(experiences, 'experience'),
     }
     tagged = {
         tier: filter_entries_for_subjects(rows, None, include_legacy_private=None)
@@ -252,11 +271,70 @@ async def _aload_pools(
     }
     bm25_pool = MemoryRecallReranker._hard_filter(
         tagged['fact'] + tagged['reflection'] + tagged['fact_archive'] + tagged['persona']
+        + tagged['experience']
     )
     embedding_pool = MemoryRecallReranker._hard_filter(
-        tagged['fact'] + tagged['reflection'] + tagged['persona']
+        tagged['fact'] + tagged['reflection'] + tagged['persona'] + tagged['experience']
     )
     return bm25_pool, embedding_pool
+
+
+def _is_card(doc: dict) -> bool:
+    return doc.get('_tier') == 'experience'
+
+
+def _same_thing(doc: dict, card: dict) -> bool:
+    """Whether a fact is the one-line status of the work a card is about.
+
+    Fact extraction keeps "has been following <title> lately" as a fact while
+    the card holds how it went. When both would be shown, the fact adds
+    nothing the card does not say.
+    """
+    from memory.experiences import normalize_title
+
+    if doc.get('_tier') not in ('fact', 'fact_archive'):
+        return False
+    title = normalize_title(card.get('title'))
+    if len(title) < EXPERIENCE_SAME_THING_TITLE_MIN_CHARS:
+        return False
+    return title in normalize_title(doc.get('text'))
+
+
+def _pick(ranked: list[dict]) -> list[dict]:
+    """The memories to show, best first, from the candidates in rank order.
+
+    At most ``TURN_CONTEXT_MAX_ITEMS_PER_KIND`` in all, of which at most
+    ``TURN_CONTEXT_MAX_EXPERIENCES`` cards. A fact that is the same thing as
+    a shown card is dropped and its slot goes to the next candidate.
+    """
+    picked: list[dict] = []
+    cards = 0
+    for doc in ranked:
+        if len(picked) >= TURN_CONTEXT_MAX_ITEMS_PER_KIND:
+            break
+        if _is_card(doc):
+            if cards >= TURN_CONTEXT_MAX_EXPERIENCES:
+                continue
+            cards += 1
+        picked.append(doc)
+    shown_cards = [doc for doc in picked if _is_card(doc)]
+    if not shown_cards:
+        return picked
+    kept = [
+        doc for doc in picked
+        if _is_card(doc) or not any(_same_thing(doc, card) for card in shown_cards)
+    ]
+    if len(kept) == len(picked):
+        return picked
+    for doc in ranked:
+        if len(kept) >= TURN_CONTEXT_MAX_ITEMS_PER_KIND:
+            break
+        if _is_card(doc) or any(doc is seen for seen in picked):
+            continue
+        if any(_same_thing(doc, card) for card in shown_cards):
+            continue
+        kept.append(doc)
+    return kept
 
 
 def _pool_matrix(pool: list[dict], model_id: str, dim: int):
@@ -337,6 +415,7 @@ async def amemory_turn_context(
     budget_ms: int,
     language: str,
     session_started_at: datetime | None = None,
+    experience_store=None,
 ) -> dict[str, Any]:
     """Memories to show this reply unasked; never raises.
 
@@ -399,6 +478,7 @@ async def amemory_turn_context(
             deadline=deadline,
             language=language,
             session_started_at=session_started_at,
+            experience_store=experience_store,
             superseded=lambda: _latest_request.get(lanlan_name) != number,
             finish=finish,
             in_worker=in_worker,
@@ -427,6 +507,7 @@ async def _arecall(
     finish,
     in_worker,
     track,
+    experience_store=None,
 ) -> dict[str, Any]:
     """The body of ``amemory_turn_context``, once the previous request is done.
 
@@ -456,6 +537,7 @@ async def _arecall(
         # that a cancel cannot stop, so the slot waits for it.
         pools = asyncio.ensure_future(_aload_pools(
             lanlan_name, fact_store, reflection_engine, persona_manager, session_started_at,
+            experience_store,
         ))
         track(pools)
         bm25_pool, embedding_pool = await asyncio.shield(pools)
@@ -589,7 +671,7 @@ async def _arecall(
                         offer(doc, 2, score)
 
         ranked = sorted(chosen.values(), key=lambda item: (-item[0], -item[1]))
-        picked = [doc for _strength, _score, doc in ranked[:TURN_CONTEXT_MAX_ITEMS_PER_KIND]]
+        picked = _pick([doc for _strength, _score, doc in ranked])
         if not picked:
             return finish("miss", mode=mode)
         if superseded():
