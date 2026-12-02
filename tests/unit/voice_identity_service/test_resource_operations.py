@@ -364,6 +364,10 @@ async def test_slow_spawn_with_large_pcm_keeps_loop_live_and_cancellation_retire
         assert all(worker.exited() for worker in launched)
         assert {child.pid for child in multiprocessing.active_children()} <= before
     finally:
+        # An early failure can land while the start thread still sleeps; retiring
+        # the task waits for that thread, so every pinned handle is in launched.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
         for worker in launched:
             worker.close()
 
