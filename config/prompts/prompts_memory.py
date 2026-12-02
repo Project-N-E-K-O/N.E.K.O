@@ -133,6 +133,7 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 ======以上为对话======
 
 你的摘要应该保留关键信息、重要事实和主要讨论点，且不能具有误导性或产生歧义。
+只总结对话中明确出现的内容，不要脑补未提及的细节或结论；人名、数字、日期及对方关键原话请保留原意，不要随意泛化改写。
 
 [重要]避免在摘要中过度重复使用相同的词汇：
 - 对于反复出现的名词或主题词，在第一次提及后应使用代词（它/其/该/这个）或上下文指代替换
@@ -164,6 +165,7 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 ======以上为对话======
 
 你的摘要應該保留關鍵資訊、重要事實和主要討論點，且不能具有誤導性或產生歧義。
+只總結對話中明確出現的內容，不要臆測或腦補未提及的細節或結論；人名、數字、日期及對方關鍵原話請保留原意，不要隨意泛化改寫。
 
 [重要]避免在摘要中過度重複使用相同的詞彙：
 - 對於反覆出現的名詞或主題詞，在第一次提及後應使用代詞（它/其/該/這個）或上下文指代替換
@@ -195,6 +197,7 @@ RECENT_HISTORY_MANAGER_PROMPT = {
 ======以上为对话======
 
 Your summary should preserve key information, important facts, and main discussion points without being misleading or ambiguous.
+Summarize only what explicitly appears in the conversation; do not invent unmentioned details or conclusions. Keep names, numbers, dates, and key user wording accurate without over-generalizing.
 
 [Important] Avoid excessive repetition of the same words in the summary:
 - After first mention of recurring nouns or topic words, use pronouns (it/its/this) or contextual references
@@ -226,6 +229,7 @@ Return as a JSON dict with key "summary" and a string value.""",
 ======以上为对话======
 
 要約には重要な情報、事実、主な議論のポイントを保持し、誤解を招いたり曖昧にならないようにしてください。
+会話に明示された内容だけを要約し、言及のない細部や結論を推測で補わないでください。人名・数字・日付・相手の重要な発言は安易に一般化せず原意を保ってください。
 
 [重要] 要約中で同じ語彙を過度に繰り返さないでください：
 - 繰り返し出現する名詞やトピックワードは、最初の言及後に代名詞（それ/その/この）や文脈上の指示で置き換えてください
@@ -256,6 +260,7 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 ======以上为对话======
 
 요약에는 핵심 정보, 중요한 사실, 주요 논의 사항을 보존해야 하며, 오해를 일으키거나 모호해서는 안 됩니다.
+대화에 명시된 내용만 요약하고, 언급되지 않은 세부 사항이나 결론을 지어내지 마세요. 이름·숫자·날짜와 상대의 핵심 원문은 일반화하지 말고 원뜻을 유지하세요.
 
 [중요] 요약에서 동일한 단어를 과도하게 반복하지 마세요:
 - 반복적으로 등장하는 명사나 주제어는 첫 언급 이후 대명사(그것/해당/이)나 문맥적 지시어로 대체하세요
@@ -286,6 +291,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 ======以上为对话======
 
 Резюме должно сохранять ключевую информацию, важные факты и основные обсуждаемые темы, при этом не вводить в заблуждение и не быть двусмысленным.
+Обобщайте только явно сказанное в беседе, не додумывая деталей и выводов. Точно сохраняйте имена, числа, даты и ключевые слова собеседника без обобщения.
 
 [Важно] Избегайте чрезмерного повторения одних и тех же слов в резюме:
 - После первого упоминания повторяющихся существительных или тематических слов используйте местоимения (это/его/данный) или контекстные ссылки
@@ -316,6 +322,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 ======以上为对话======
 
 El resumen debe conservar información clave, hechos importantes y puntos principales sin ser engañoso ni ambiguo. Evita repetir en exceso las mismas palabras; usa pronombres o referencias contextuales después de la primera mención. Si una parte posterior corrige un hecho anterior, conserva el recorrido "al principio X, luego corregido a Y".
+Resume solo lo explícito en la conversación; no inventes detalles ni conclusiones. Conserva con precisión nombres, cifras, fechas y palabras clave del interlocutor sin generalizar.
 
 [Importante] Preserva la retroalimentación negativa de {MASTER_NAME} textualmente (señal de alto valor):
 - Cuando {MASTER_NAME} diga explícitamente "no menciones X / deja de hablar de Y / no quiero Z" (forma imperativa), registra esto tal cual en el resumen
@@ -338,6 +345,7 @@ Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""
 ======以上为对话======
 
 O resumo deve preservar informações-chave, fatos importantes e pontos principais sem ser enganoso nem ambíguo. Evite repetir demais as mesmas palavras; use pronomes ou referências contextuais depois da primeira menção. Se uma parte posterior corrigir um fato anterior, preserve o percurso "primeiro X, depois corrigido para Y".
+Resuma apenas o explícito na conversa; não invente detalhes nem conclusões. Preserve com precisão nomes, números, datas e palavras-chave do interlocutor sem generalizar.
 
 [Importante] Preserve o feedback negativo de {MASTER_NAME} literalmente (sinal de alto valor):
 - Quando {MASTER_NAME} disser explicitamente "não mencione X / pare de falar de Y / não quero Z" (forma imperativa), registre isso como está no resumo
@@ -373,6 +381,7 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 ======以上为对话======
 
 你的摘要应该尽可能多地保留有效且清晰的信息。
+只总结对话中明确出现的内容，不要脑补未提及的细节或结论；人名、数字、日期及对方关键原话请保留原意，不要随意泛化改写。
 
 [重要]避免在摘要中过度重复使用相同的词汇：
 - 对于反复出现的名词或主题词，在第一次提及后应使用代词（它/其/该/这个）或上下文指代替换
@@ -405,6 +414,7 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 ======以上为对话======
 
 你的摘要應該儘可能多地保留有效且清晰的資訊。
+只總結對話中明確出現的內容，不要臆測或腦補未提及的細節或結論；人名、數字、日期及對方關鍵原話請保留原意，不要隨意泛化改寫。
 
 [重要]避免在摘要中過度重複使用相同的詞彙：
 - 對於反覆出現的名詞或主題詞，在第一次提及後應使用代詞（它/其/該/這個）或上下文指代替換
@@ -437,6 +447,7 @@ DETAILED_RECENT_HISTORY_MANAGER_PROMPT = {
 ======以上为对话======
 
 Your summary should retain as much valid and clear information as possible.
+Summarize only what explicitly appears in the conversation; do not invent unmentioned details or conclusions. Keep names, numbers, dates, and key user wording accurate without over-generalizing.
 
 [Important] Avoid excessive repetition of the same words in the summary:
 - After first mention of recurring nouns or topic words, use pronouns (it/its/this) or contextual references
@@ -469,6 +480,7 @@ Return as a JSON dict with key "summary" and a string value.
 ======以上为对话======
 
 要約にはできるだけ多くの有効で明確な情報を保持してください。
+会話に明示された内容だけを要約し、言及のない細部や結論を推測で補わないでください。人名・数字・日付・相手の重要な発言は安易に一般化せず原意を保ってください。
 
 [重要] 要約中で同じ語彙を過度に繰り返さないでください：
 - 繰り返し出現する名詞やトピックワードは、最初の言及後に代名詞（それ/その/この）や文脈上の指示で置き換えてください
@@ -500,6 +512,7 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 ======以上为对话======
 
 요약에는 가능한 한 많은 유효하고 명확한 정보를 보존해야 합니다.
+대화에 명시된 내용만 요약하고, 언급되지 않은 세부 사항이나 결론을 지어내지 마세요. 이름·숫자·날짜와 상대의 핵심 원문은 일반화하지 말고 원뜻을 유지하세요.
 
 [중요] 요약에서 동일한 단어를 과도하게 반복하지 마세요:
 - 반복적으로 등장하는 명사나 주제어는 첫 언급 이후 대명사(그것/해당/이)나 문맥적 지시어로 대체하세요
@@ -531,6 +544,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 ======以上为对话======
 
 Резюме должно сохранять как можно больше достоверной и ясной информации.
+Обобщайте только явно сказанное в беседе, не додумывая деталей и выводов. Точно сохраняйте имена, числа, даты и ключевые слова собеседника без обобщения.
 
 [Важно] Избегайте чрезмерного повторения одних и тех же слов в резюме:
 - После первого упоминания повторяющихся существительных или тематических слов используйте местоимения (это/его/данный) или контекстные ссылки
@@ -562,6 +576,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 ======以上为对话======
 
 Conserva tanta información válida y clara como sea posible: hechos, preferencias, compromisos, estado emocional, asuntos abiertos y posibles próximos pasos. Evita repetición excesiva y no inventes. Si una parte posterior corrige un hecho anterior, conserva ese recorrido.
+Resume solo lo explícito en la conversación; no inventes detalles ni conclusiones. Conserva con precisión nombres, cifras, fechas y palabras clave del interlocutor sin generalizar.
 
 [Importante] Preserva la retroalimentación negativa de {MASTER_NAME} textualmente (señal de alto valor):
 - Cuando {MASTER_NAME} diga explícitamente "no menciones X / deja de hablar de Y / no quiero Z" (forma imperativa), registra esto tal cual en el resumen
@@ -584,6 +599,7 @@ Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""
 ======以上为对话======
 
 Preserve o máximo possível de informação válida e clara: fatos, preferências, compromissos, estado emocional, assuntos abertos e possíveis próximos passos. Evite repetição excessiva e não invente. Se uma parte posterior corrigir um fato anterior, preserve esse percurso.
+Resuma apenas o explícito na conversa; não invente detalhes nem conclusões. Preserve com precisão nomes, números, datas e palavras-chave do interlocutor sem generalizar.
 
 [Importante] Preserve o feedback negativo de {MASTER_NAME} literalmente (sinal de alto valor):
 - Quando {MASTER_NAME} disser explicitamente "não mencione X / pare de falar de Y / não quero Z" (forma imperativa), registre isso como está no resumo
@@ -618,6 +634,7 @@ FURTHER_SUMMARIZE_PROMPT = {
 ======以上为内容======
 
 你的摘要应该保留关键信息、重要事实和主要讨论点，且不能具有误导性或产生歧义，不得超过700字。
+只总结原文中明确出现的内容，不要脑补未提及的细节或结论；人名、数字、日期及关键原话请保留原意，不要随意泛化改写。
 
 [重要]避免在摘要中过度重复使用相同的词汇：
 - 对于反复出现的名词或主题词，在第一次提及后应使用代词（它/其/该/这个）或上下文指代替换
@@ -645,6 +662,7 @@ FURTHER_SUMMARIZE_PROMPT = {
 ======以上为内容======
 
 你的摘要應該保留關鍵資訊、重要事實和主要討論點，且不能具有誤導性或產生歧義，不得超過700字。
+只總結原文明確出現的內容，不要臆測或腦補未提及的細節或結論；人名、數字、日期及關鍵原話請保留原意，不要隨意泛化改寫。
 
 [重要]避免在摘要中過度重複使用相同的詞彙：
 - 對於反覆出現的名詞或主題詞，在第一次提及後應使用代詞（它/其/該/這個）或上下文指代替換
@@ -672,6 +690,7 @@ FURTHER_SUMMARIZE_PROMPT = {
 ======以上为对话======
 
 Your summary should preserve key information, important facts, and main discussion points without being misleading or ambiguous. It must not exceed 700 words.
+Summarize only what explicitly appears in the source text; do not invent unmentioned details or conclusions. Keep names, numbers, dates, and key wording accurate without over-generalizing.
 
 [Important] Avoid excessive repetition of the same words in the summary:
 - After first mention of recurring nouns or topic words, use pronouns (it/its/this) or contextual references
@@ -698,6 +717,7 @@ Return as a JSON dict with key "summary" and a string value.""",
 ======以上为对话======
 
 要約には重要な情報、事実、主な議論のポイントを保持し、誤解を招いたり曖昧にならないようにしてください。700字を超えないでください。
+原文に明示された内容だけを要約し、言及のない細部や結論を推測で補わないでください。人名・数字・日付・重要な発言は安易に一般化せず原意を保ってください。
 
 [重要] 要約中で同じ語彙を過度に繰り返さないでください：
 - 繰り返し出現する名詞やトピックワードは、最初の言及後に代名詞で置き換えてください
@@ -724,6 +744,7 @@ JSON辞書形式で、キーを"summary"、値を文字列として返してく�
 ======以上为对话======
 
 요약에는 핵심 정보, 중요한 사실, 주요 논의 사항을 보존해야 하며, 오해를 일으키거나 모호해서는 안 됩니다. 700자를 초과하면 안 됩니다.
+원문에 명시된 내용만 요약하고, 언급되지 않은 세부 사항이나 결론을 지어내지 마세요. 이름·숫자·날짜와 핵심 표현은 일반화하지 말고 원뜻을 유지하세요.
 
 [중요] 요약에서 동일한 단어를 과도하게 반복하지 마세요:
 - 반복적으로 등장하는 명사나 주제어는 첫 언급 이후 대명사로 대체하세요
@@ -750,6 +771,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 ======以上为对话======
 
 Резюме должно сохранять ключевую информацию, важные факты и основные обсуждаемые темы, при этом не вводить в заблуждение и не быть двусмысленным. Не более 700 слов.
+Обобщайте только явно указанное в тексте, не додумывая деталей и выводов. Точно сохраняйте имена, числа, даты и ключевые формулировки без обобщения.
 
 [Важно] Избегайте чрезмерного повторения одних и тех же слов в резюме:
 - После первого упоминания повторяющихся существительных используйте местоимения или контекстные ссылки
@@ -776,6 +798,7 @@ JSON 딕셔너리 형식으로 키를 "summary", 값을 문자열로 반환해 �
 ======以上为对话======
 
 El resumen debe conservar información clave, hechos importantes y puntos principales sin ser engañoso ni ambiguo. No debe superar 700 palabras. Si hay discusiones antiguas ya cerradas o sustituidas por un tema/tarea nuevo, reduce sus detalles y conserva solo la conclusión o una mención breve. No borres las correcciones factuales.
+Resume solo lo explícito en el texto original; no inventes detalles ni conclusiones. Conserva con precisión nombres, cifras, fechas y expresiones clave sin generalizar.
 
 [Importante] Preserva la retroalimentación negativa de {MASTER_NAME} textualmente (señal de alto valor):
 - Cuando {MASTER_NAME} diga explícitamente "no menciones X / deja de hablar de Y / no quiero Z" (forma imperativa), registra esto tal cual en el resumen
@@ -794,6 +817,7 @@ Devuelve un diccionario JSON con la clave "summary" y un valor de tipo string.""
 ======以上为对话======
 
 O resumo deve preservar informações-chave, fatos importantes e pontos principais sem ser enganoso nem ambíguo. Não deve passar de 700 palavras. Se houver discussões antigas já encerradas ou substituídas por um novo tema/tarefa, reduza seus detalhes e mantenha apenas a conclusão ou uma menção breve. Não apague correções factuais.
+Resuma apenas o explícito no texto original; não invente detalhes nem conclusões. Preserve com precisão nomes, números, datas e expressões-chave sem generalizar.
 
 [Importante] Preserve o feedback negativo de {MASTER_NAME} literalmente (sinal de alto valor):
 - Quando {MASTER_NAME} disser explicitamente "não mencione X / pare de falar de Y / não quero Z" (forma imperativa), registre isso como está no resumo
