@@ -1407,23 +1407,45 @@
     });
   }
 
+  function getPanelCropLayout() {
+    if (standalone) return null;
+    try {
+      var api = window.__nekoNiriPetPhysicalCrop;
+      var state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
+      if (state?.enabled !== true) return null;
+      var bounds = state.virtualBounds;
+      var x = Number(bounds?.x ?? NaN);
+      var y = Number(bounds?.y ?? NaN);
+      var width = Number(bounds?.width);
+      var height = Number(bounds?.height);
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+      var offsetX = Number(state.offsetX ?? NaN);
+      var offsetY = Number(state.offsetY ?? NaN);
+      if (!Number.isFinite(offsetX)) offsetX = Number(state.cropBounds?.x ?? NaN) - x;
+      if (!Number.isFinite(offsetY)) offsetY = Number(state.cropBounds?.y ?? NaN) - y;
+      if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return null;
+      return { x: x, y: y, width: width, height: height, offsetX: offsetX, offsetY: offsetY };
+    } catch (_) {
+      return null;
+    }
+  }
+
   function panelViewport() {
     // 裁剪会平移 body。浮层的 CSS 使用裁剪前坐标，DOM 测量结果需要加回这段偏移。
-    var crop = !standalone && window.__nekoNiriPetPhysicalCrop?.getLayoutState?.();
-    var virtual = crop?.enabled ? crop.virtualBounds : null;
-    var visual = virtual ? null : window.visualViewport;
+    var crop = getPanelCropLayout();
+    var visual = crop ? null : window.visualViewport;
     var left = visual ? Number(visual.offsetLeft) || 0 : 0;
     var top = visual ? Number(visual.offsetTop) || 0 : 0;
-    var width = virtual?.width || (visual && visual.width > 0 ? visual.width : innerWidth);
-    var height = virtual?.height || (visual && visual.height > 0 ? visual.height : innerHeight);
+    var width = crop ? crop.width : (visual && visual.width > 0 ? visual.width : innerWidth);
+    var height = crop ? crop.height : (visual && visual.height > 0 ? visual.height : innerHeight);
     var right = left + width;
     var bottom = top + height;
 
     // Electron 的透明桌面窗可能覆盖 Dock / 任务栏，innerHeight 因而比实际可用区大。
     // 把浮层的布局视口与 screen.avail* 的工作区取交集。
     var screenRef = window.screen || {};
-    var windowLeft = Number(virtual ? virtual.x : window.screenX);
-    var windowTop = Number(virtual ? virtual.y : window.screenY);
+    var windowLeft = crop ? crop.x : Number(window.screenX);
+    var windowTop = crop ? crop.y : Number(window.screenY);
     var availableLeft = Number(screenRef.availLeft);
     var availableTop = Number(screenRef.availTop);
     var availableWidth = Number(screenRef.availWidth);
@@ -1438,8 +1460,8 @@
     }
     return {
       left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom),
-      offsetX: virtual ? crop.offsetX : 0,
-      offsetY: virtual ? crop.offsetY : 0
+      offsetX: crop?.offsetX ?? 0,
+      offsetY: crop?.offsetY ?? 0
     };
   }
 

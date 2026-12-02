@@ -371,6 +371,38 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.open_menu()
         self.assert_options_hit_test()
 
+        # Older host snapshots may only supply the two window origins.
+        self.page.evaluate('''() => {
+            const { virtualBounds } = window.__nekoNiriPetPhysicalCrop.getLayoutState();
+            window.__nekoNiriPetPhysicalCrop = {getState: () => ({
+                enabled: true, virtualBounds, cropBounds: {x: 840, y: 280}
+            })};
+            window.dispatchEvent(new Event('neko:niri-pet-physical-crop-state-applied'));
+        }''')
+        expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+        self.assert_options_hit_test()
+
+    def test_unusable_crop_layout_preserves_panel_and_menu_positioning(self):
+        self.complete_refresh()
+        button = self.page.locator('#preview-btn-social')
+        for scenario in ['throws', 'incomplete']:
+            with self.subTest(scenario=scenario):
+                button.click()
+                self.page.evaluate('''scenario => {
+                    window.__nekoNiriPetPhysicalCrop = {getLayoutState() {
+                        if (scenario === 'throws') throw new Error('crop layout unavailable');
+                        return {enabled: true, offsetX: -2400, offsetY: -2000,
+                            virtualBounds: {x: 0, y: 0, width: 0, height: 800}};
+                    }};
+                }''', scenario)
+                button.click()
+                self.complete_refresh()
+                expect(self.page.locator(PANEL)).to_be_focused()
+                expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+                self.open_menu()
+                self.assert_options_hit_test()
+                self.page.keyboard.press('Escape')
+
     def test_standalone_window_menu_uses_root_and_remains_clickable(self):
         for route in self.pending:
             route.abort()
