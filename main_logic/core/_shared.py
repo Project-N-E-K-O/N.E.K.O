@@ -201,6 +201,15 @@ _proactive_expected_sid: contextvars.ContextVar[str | None] = contextvars.Contex
 _proactive_expected_engagement: contextvars.ContextVar[Any] = contextvars.ContextVar(
     '_proactive_expected_engagement', default=Ellipsis,
 )
+# Explicit turn-end classification for genuine task/plugin callback deliveries.
+# Only real callback producers (trigger_agent_callbacks for non-topic-hook
+# callbacks, and plugin direct_reply) set this to ``'agent_callback'`` so
+# cross_server reserves tail-merge report slots for them and leaves greetings,
+# voice proactive nudges, interrupted-reply closes, and preempted chatter
+# untagged.
+_proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    '_proactive_turn_end_kind', default=None,
+)
 
 # Startup greeting text that crossed the real frontend publish boundary in the
 # current proactive task.  ``prompt_ephemeral`` accumulates model output before

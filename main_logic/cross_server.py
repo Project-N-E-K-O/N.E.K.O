@@ -482,16 +482,18 @@ def _assistant_history_message(
 
 
 def _classify_proactive_kind_from_turn_end_msg(message: dict) -> str | None:
-    """Return ``'agent_callback'`` only for genuine task/plugin callback turn ends.
+    """Return ``'agent_callback'`` only for turn-end events explicitly tagged
+    by genuine task/plugin callback producers.
 
-    User-preempted ordinary proactive turns reuse ``turn end agent_callback``
-    for turn-end routing, and carry ``proactive_kind='proactive'`` so they do
-    not displace real task reports during unsynced-tail collapsing.
+    Other proactive paths (greetings, voice proactive nudges, interrupted-reply
+    closes, user-preempted ordinary proactive turns) also reuse
+    ``turn end agent_callback`` to skip bystander checks, so leaving them
+    untagged keeps them from occupying callback report slots during tail merges.
     """
     if (
         isinstance(message, dict)
         and message.get('data') == 'turn end agent_callback'
-        and message.get('proactive_kind') != 'proactive'
+        and message.get('proactive_kind') == 'agent_callback'
     ):
         return 'agent_callback'
     return None
@@ -1577,13 +1579,14 @@ async def run_sync_connector(
                                 current_turn = 'user'
                                 text_output_cache = _normalized_reply(text_output_cache)
                                 if len(text_output_cache) > 0:
-                                    proactive_kind = _classify_proactive_kind_from_turn_end_msg(message)
                                     chat_history.append(
                                         _assistant_history_message(
                                             text_output_cache,
                                             text_output_proof,
-                                            system_push=(proactive_kind == 'agent_callback'),
-                                            proactive_kind=proactive_kind,
+                                            system_push=is_agent_callback_turn_end,
+                                            proactive_kind=_classify_proactive_kind_from_turn_end_msg(
+                                                message
+                                            ),
                                         )
                                     )
                                 text_output_cache = ''

@@ -56,6 +56,7 @@ from ._shared import (
     logger,
     _proactive_expected_sid,
     _proactive_expected_engagement,
+    _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     _get_chat_locale_text,
 )
@@ -1255,18 +1256,9 @@ class TurnMixin:
         ``close_tool_state=False`` leaves the turn state alone, for a caller
         that saw a user turn begin in the meantime."""
         turn_end_msg: dict = {'type': 'system', 'data': 'turn end agent_callback'}
-        from main_logic.agent_event_bus import conversation_reply_origin
-
-        reply_origin = conversation_reply_origin.get()
-        if (
-            isinstance(reply_origin, dict)
-            and reply_origin.get('kind') == 'system'
-            and reply_origin.get('is_proactive') is True
-        ):
-            # System-initiated greetings reuse ``turn end agent_callback`` so
-            # cross_server skips bystander checks, but should not occupy the
-            # reserved task/plugin report slots in merge_unsynced_tail_assistants.
-            turn_end_msg['proactive_kind'] = 'proactive'
+        proactive_kind = _proactive_turn_end_kind.get()
+        if proactive_kind:
+            turn_end_msg['proactive_kind'] = proactive_kind
         if close_tool_state:
             self._close_turn_tool_state()
         # The source identity stays tied to this speech ID rather than shared flags.

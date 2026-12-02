@@ -663,10 +663,14 @@ class _LifecycleMixin:
         if self._declines_over_another_reply(completion_mode):
             return False
 
-        # A regular visible response stages anti-repeat memory immediately
-        # before terminal callbacks. That commit boundary cannot gain an await,
-        # so perform the first disk-backed load before generation starts.
-        if completion_mode == "response" and persist_response:
+        # Visible replies (regular responses and proactive ephemeral turns not
+        # handled by the caller) stage anti-repeat memory synchronously before
+        # terminal callbacks. That commit boundary cannot gain an await, so
+        # perform the first disk-backed load before generation starts.
+        if persist_response and (
+            completion_mode == "response"
+            or not _ephemeral_anti_repeat_handled_by_caller.get()
+        ):
             try:
                 from memory.anti_repeat import get_anti_repeat_corpus
                 await get_anti_repeat_corpus().apreload(self.lanlan_name)
