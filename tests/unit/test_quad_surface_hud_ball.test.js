@@ -1171,9 +1171,11 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
         cssRules.push({ selectors, body: m[2] });
     }
     const assertNoOverflowGlow = (body, label) => {
-        const shadow = body.match(/\bbox-shadow:\s*([^;]+);/);
-        assert.ok(!shadow || shadow[1].trim() === 'none', `${label} must have no overflow box-shadow`);
-        assert.doesNotMatch(body, /\banimation\s*:/, `${label} must have no animation`);
+        const cleanBody = body.replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const shadow of cleanBody.matchAll(/\bbox-shadow\s*:\s*([^;}\r\n]+)(?:;|$)/gi)) {
+            assert.equal(shadow[1].trim().toLowerCase(), 'none', `${label} must have no overflow box-shadow`);
+        }
+        assert.doesNotMatch(cleanBody, /\banimation\s*:/i, `${label} must have no animation`);
     };
 
     const baseRule = cssRules.find((r) =>
@@ -1181,12 +1183,13 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
         && r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge')
     );
     assert.ok(baseRule, 'shared 14px badge base rule found');
-    assert.match(baseRule.body, /\bwidth:\s*14px;/);
-    assert.match(baseRule.body, /\bheight:\s*14px;/);
-    assert.match(baseRule.body, /\bbox-sizing:\s*border-box;/);
-    assert.match(baseRule.body, /\bborder:\s*1px solid #fff;/);
-    assert.match(baseRule.body, /\boverflow:\s*hidden;/);
-    assert.match(baseRule.body, /\btext-align:\s*center;/);
+    assert.match(baseRule.body, /\bwidth:\s*14px;?/);
+    assert.match(baseRule.body, /\bheight:\s*14px;?/);
+    assert.match(baseRule.body, /\bbox-sizing:\s*border-box;?/);
+    assert.match(baseRule.body, /\bborder:\s*1px solid #fff;?/);
+    assert.match(baseRule.body, /\bbackground:\s*#E8962A;?/);
+    assert.match(baseRule.body, /\boverflow:\s*hidden;?/);
+    assert.match(baseRule.body, /\btext-align:\s*center;?/);
     assertNoOverflowGlow(baseRule.body, 'base badge');
 
     const modeColors = [

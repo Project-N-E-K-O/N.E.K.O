@@ -569,6 +569,22 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     ui.rerender(<App chatSurfaceMode="compact" messages={[sameTurnFinished]} />);
     expect(screen.queryByText(/Same-turn build/)).toBeNull();
 
+    // A sentence-level turn-ending must NOT prematurely swap to the same-turn task_outcome summary between sentences.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-ending', { detail: { turnId: 'turn-same' } }));
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.queryByText(/Same-turn build/)).toBeNull();
+
+    // Next sentence caption chunk continues seamlessly without flashing the outcome summary.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+        detail: { turnId: 'turn-same', segmentId: 'seg-2', text: 'Here are the details.' },
+      }));
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.queryByText(/Same-turn build/)).toBeNull();
+
     // Once turn-end arrives for the same turnId, the attached task_outcome replaces the ended caption and bypasses the ended gap.
     act(() => {
       window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-same' } }));

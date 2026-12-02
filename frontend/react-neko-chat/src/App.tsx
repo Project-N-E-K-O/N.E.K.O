@@ -528,6 +528,7 @@ type CompactCaptionState = {
   }>;
   text: string;
   isEnded?: boolean;
+  isTurnEnded?: boolean;
 };
 
 type DesktopCompactChoicePlacementLayout = {
@@ -1983,8 +1984,17 @@ function CompactChatApp({
     };
   }, [compactCaptionState, hiddenMessageIds]);
   // 小剧场演绎统一写入历史气泡，胶囊只保留玩家输入职责，不再承担旁白或对白预览。
+  const compactRichCompanionSameTurnAsCaption = !!compactMessagePreviewFromMessages?.turnId
+    && !!compactCaptionPreview?.turnId
+    && compactMessagePreviewFromMessages.turnId === compactCaptionPreview.turnId;
   const compactPreferRichCompanionOverEndedCaption = !!compactMessagePreviewFromMessages?.isRichCompanion
-    && (!compactCaptionPreview || !compactCaptionPreview.isStreaming);
+    && (
+      !compactCaptionPreview
+      || (
+        !compactCaptionPreview.isStreaming
+        && (!compactRichCompanionSameTurnAsCaption || !!compactCaptionState?.isTurnEnded)
+      )
+    );
   const compactMessagePreview = theaterActive
     ? null
     : compactPreferRichCompanionOverEndedCaption
@@ -2171,12 +2181,13 @@ function CompactChatApp({
         turnEnded: false,
       });
     };
-    const settleCompactCaption = (turnId: string) => {
+    const settleCompactCaption = (turnId: string, isTurnEnded: boolean) => {
       setCompactCaptionState(current => (
         current?.turnId === turnId
           ? {
             ...current,
             isEnded: true,
+            isTurnEnded: current.isTurnEnded || isTurnEnded,
           }
           : current
       ));
@@ -2184,7 +2195,7 @@ function CompactChatApp({
     const handleAssistantTurnEnding = (event: Event) => {
       const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
       const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-ended-${Date.now()}`;
-      settleCompactCaption(turnId);
+      settleCompactCaption(turnId, false);
       setCompactAssistantStreamingGap({
         turnId,
         acceptStreaming: false,
@@ -2194,7 +2205,7 @@ function CompactChatApp({
     const handleAssistantTurnEnd = (event: Event) => {
       const detail = (event as CustomEvent).detail as Record<string, unknown> | undefined;
       const turnId = detail?.turnId ? String(detail.turnId) : `assistant-gap-ended-${Date.now()}`;
-      settleCompactCaption(turnId);
+      settleCompactCaption(turnId, true);
       setCompactAssistantStreamingGap({
         turnId,
         acceptStreaming: false,
@@ -2308,6 +2319,7 @@ function CompactChatApp({
           segments: nextSegments,
           text: nextText,
           isEnded: false,
+          isTurnEnded: false,
         };
       });
     };
