@@ -293,10 +293,10 @@ class TestRequestyResolution:
         )
         assert cfg['AGENT_MODEL_API_KEY'] == requesty_key
         for task, model in {
-            'conversation': 'google/gemini-2.5-flash',
-            'summary': 'google/gemini-2.5-flash',
-            'emotion': 'google/gemini-2.5-flash-lite',
-            'vision': 'google/gemini-2.5-flash',
+            'conversation': 'google/gemini-3.5-flash-lite',
+            'summary': 'google/gemini-3.5-flash-lite',
+            'emotion': 'google/gemini-3.1-flash-lite',
+            'vision': 'google/gemini-3.5-flash-lite',
             'agent': 'google/gemini-3.8-flash',
         }.items():
             resolved = config_manager.get_model_api_config(task)

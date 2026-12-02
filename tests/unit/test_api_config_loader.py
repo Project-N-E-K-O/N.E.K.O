@@ -70,3 +70,28 @@ def test_fallback_profiles_mirror_api_providers_json():
     assert DEFAULT_CORE_API_PROFILES == core
     assert DEFAULT_ASSIST_API_PROFILES == assist
     assert DEFAULT_ASSIST_API_KEY_FIELDS == data['assist_api_key_fields']
+
+
+# Google shut these down on 2026-12-01 (https://aistudio.google.com/docs/deprecations);
+# OpenRouter no longer serves google/gemini-2.5-flash. A default pointing at one breaks
+# every user of that tier who has not typed a model of their own.
+_RETIRED_DEFAULT_MODELS = frozenset({
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+})
+
+
+def test_assist_defaults_avoid_retired_models():
+    """No assist tier may default to a model its upstream vendor has shut down."""
+    from config import DEFAULT_ASSIST_API_PROFILES
+
+    offenders = []
+    for tier, profile in DEFAULT_ASSIST_API_PROFILES.items():
+        for field, value in profile.items():
+            if not field.endswith('_MODEL') or not isinstance(value, str):
+                continue
+            # Router ids carry a vendor prefix ("google/..."); variants a ":suffix".
+            upstream = value.rsplit('/', 1)[-1].split(':', 1)[0]
+            if upstream in _RETIRED_DEFAULT_MODELS:
+                offenders.append((tier, field, value))
+    assert offenders == []

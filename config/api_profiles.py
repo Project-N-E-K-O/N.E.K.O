@@ -242,13 +242,13 @@ DEFAULT_ASSIST_API_PROFILES = {
     },
     'openrouter': {
         'OPENROUTER_URL': "https://openrouter.ai/api/v1",
-        'CONVERSATION_MODEL': "google/gemini-2.5-flash",
+        'CONVERSATION_MODEL': "google/gemini-3.5-flash-lite",
         'MEMORY_MODEL': "deepseek/deepseek-v4-flash",
         'RECOGNITION_MODEL': "qwen/qwen3.5-9b",
         'DECISION_MODEL': "liquid/d1.2-ultra",
         'DECISION_PROTOCOL': "openrouter_decisions",
         'DECISION_URL': "https://openrouter.ai/api/alpha/decisions",
-        'VISION_MODEL': "google/gemini-2.5-flash",
+        'VISION_MODEL': "google/gemini-3.5-flash-lite",
         'AGENT_MODEL': "google/gemini-3.8-flash",
     },
     'orcarouter': {
@@ -264,13 +264,13 @@ DEFAULT_ASSIST_API_PROFILES = {
     },
     'requesty': {
         'OPENROUTER_URL': "https://router.requesty.ai/v1",
-        'CONVERSATION_MODEL': "google/gemini-2.5-flash",
-        'MEMORY_MODEL': "google/gemini-2.5-flash",
-        'RECOGNITION_MODEL': "google/gemini-2.5-flash-lite",
+        'CONVERSATION_MODEL': "google/gemini-3.5-flash-lite",
+        'MEMORY_MODEL': "google/gemini-3.5-flash-lite",
+        'RECOGNITION_MODEL': "google/gemini-3.1-flash-lite",
         'DECISION_MODEL': "typesafe/jev-1.14.0",
         'DECISION_PROTOCOL': "systemone",
         'DECISION_URL': "https://router.requesty.ai/v1/systemone",
-        'VISION_MODEL': "google/gemini-2.5-flash",
+        'VISION_MODEL': "google/gemini-3.5-flash-lite",
         'AGENT_MODEL': "google/gemini-3.8-flash",
     },
     'opper': {
