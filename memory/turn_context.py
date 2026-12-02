@@ -471,10 +471,13 @@ def _score(matrix: np.ndarray, query_vector: np.ndarray, probes: np.ndarray | No
     return sims, background
 
 
-def _render(picked: list[dict], lang: str) -> tuple[str, int]:
+def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
     from memory.recall_render import render_recall_block
     from utils.tokenize import count_tokens
 
+    # Mirror ``render_recall_block``'s non-empty filtering so ``kept`` maps
+    # 1:1 to the entries that actually survived the token budget.
+    non_empty = [doc for doc in picked if str(doc.get('text') or '').strip()]
     block = render_recall_block(
         [
             {
@@ -485,12 +488,13 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int]:
                 "event_start_at": doc.get('event_start_at'),
                 "event_end_at": doc.get('event_end_at'),
             }
-            for doc in picked
+            for doc in non_empty
         ],
         lang,
     )
     text = fence_safe(block.text).strip()
-    return text, (count_tokens(text) if text else 0)
+    kept_docs = non_empty[:block.kept] if text else []
+    return text, (count_tokens(text) if text else 0), kept_docs
 
 
 async def amemory_turn_context(
@@ -802,10 +806,10 @@ async def _arecall(
             return finish("miss", mode=mode)
         if superseded():
             return finish("superseded")
-        context, tokens = await in_worker(_render, picked, language)
+        context, tokens, rendered_docs = await in_worker(_render, picked, language)
         if not context:
             return finish("miss", mode=mode)
-        return finish("matched", picked=picked, context=context, tokens=tokens, mode=mode)
+        return finish("matched", picked=rendered_docs, context=context, tokens=tokens, mode=mode)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "[turn_context] %s: memory turn context failed: %s", lanlan_name, type(exc).__name__,

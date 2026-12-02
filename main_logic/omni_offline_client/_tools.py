@@ -688,12 +688,14 @@ class _ToolingMixin(_TurnContextMixin):
             kept = len(tool_results)
             if not round_complete or not generation_is_active() or tool_results:
                 kept = self._settle_unfinished_tool_round(messages, assistant_turn, tool_results)
-        # Anchor active-recall exclusions strictly to tool-result messages that
-        # actually persisted in live history (skipping nonpersistent turns that
-        # run on a disposable copy, or rounds dropped by settlement / history wipe).
-        if kept and recalled_by_message and messages is self._conversation_history:
-            for tool_msg, memory_ids in recalled_by_message:
-                self.record_recalled_memory_ids(memory_ids, anchor=tool_msg)
+            # Anchor active-recall exclusions strictly to tool-result messages that
+            # actually persisted in live history (skipping nonpersistent turns that
+            # run on a disposable copy, or rounds dropped by settlement / history wipe).
+            # Kept inside ``finally`` so a round cancelled while awaiting a later tool
+            # still records the earlier completed ``recall_memory`` result it retained.
+            if kept and recalled_by_message and messages is self._conversation_history:
+                for tool_msg, memory_ids in recalled_by_message:
+                    self.record_recalled_memory_ids(memory_ids, anchor=tool_msg)
         # A round that left history with its turn (kept nothing) is not live:
         # its images would be orphaned at the end of history.
         live = round_complete and generation_is_active() and (kept or not tool_results)

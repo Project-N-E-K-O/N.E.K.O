@@ -578,6 +578,89 @@ async def test_nonpersistent_ephemeral_recall_memory_does_not_exclude_live_sessi
     assert client.excluded_turn_context_memory_ids() == []
 
 
+async def test_cancelled_second_tool_still_records_persisted_recall_exclusions():
+    """When a tool round completes ``recall_memory`` and is then cancelled while
+    awaiting a subsequent tool, ``_settle_unfinished_tool_round`` retains the
+    completed recall result in live history and must still record its exclusions."""
+    import asyncio
+    from main_logic.tool_calling import ToolCall
+
+    client = _client("openai")
+    client._conversation_history = [HumanMessage(content="查两件事")]
+
+    async def handler(call: ToolCall) -> ToolResult:
+        if call.name == "recall_memory":
+            return ToolResult(
+                call_id=call.call_id,
+                name="recall_memory",
+                output="1. [事实/关于用户] 喜欢喝抹茶拿铁",
+                recalled_memory_ids=("f_partial_kept",),
+            )
+        raise asyncio.CancelledError()
+
+    client.on_tool_call = handler
+    assistant_turn = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "recall_memory", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+        ],
+    }
+    calls = [
+        ToolCall(name="recall_memory", arguments={}, call_id="c1"),
+        ToolCall(name="lookup", arguments={}, call_id="c2"),
+    ]
+    with pytest.raises(asyncio.CancelledError):
+        await client._run_tool_round(
+            client._conversation_history,
+            assistant_turn,
+            calls,
+            tool_image_slots=[],
+            tool_bus_frames=[],
+            generation_is_active=lambda: True,
+            log_prefix="test",
+        )
+
+    assert client.excluded_turn_context_memory_ids() == ["f_partial_kept"]
+
+
+async def test_turn_context_memory_ids_exclude_entries_dropped_by_render_budget(tmp_path, monkeypatch):
+    """Passive ``memory_ids`` must only include entries that actually survived
+    ``render_recall_block``'s total token budget."""
+    import config
+
+    _calibrate()
+    long_a = "露营看日出的回忆" * 60
+    long_b = "海边看日落的回忆" * 60
+    facts = [
+        _fact("f_keep", long_a, vector=[1, 0, 0, 0, 0, 0, 0, 0]),
+        _fact("f_drop", long_b, vector=[0.96, 0.28, 0, 0, 0, 0, 0, 0]),
+        _fact("f_other", "平时喜欢吃辣味拉面", vector=[0, 0, 1, 0, 0, 0, 0, 0]),
+    ]
+    fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=facts)
+
+    # Cap total render budget tight enough that only the first long memory fits.
+    monkeypatch.setattr(config, "RECALL_RENDER_TOTAL_MAX_TOKENS", 140)
+    with patch.object(emb, "get_embedding_service", MagicMock(return_value=_vectors([1, 0, 0, 0, 0, 0, 0, 0]))), \
+         patch("memory.stop_names.collect_stop_names", return_value=[]):
+        res = await mtc.amemory_turn_context(
+            lanlan_name="小天",
+            text="想再去露营看日出",
+            fact_store=fact_store,
+            reflection_engine=reflection_engine,
+            persona_manager=persona_manager,
+            config_manager=MagicMock(),
+            budget_ms=1000,
+            language="zh",
+        )
+
+    assert res["result"] == "matched"
+    assert res["memory_ids"] == ["f_keep"]
+    assert "f_drop" not in res["memory_ids"]
+    assert "海边看日落" not in res["context"]
+
+
 async def test_tool_round_turn_counts_as_one_settled_turn(monkeypatch):
     monkeypatch.setattr(_client_tc, "TURN_CONTEXT_MEMORY_COOLDOWN_TURNS", 2)
     client = _client("openai", handler=_ok_tool_handler())
