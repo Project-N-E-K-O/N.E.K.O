@@ -147,6 +147,136 @@ def _main_base() -> str:
     return f"http://127.0.0.1:{MAIN_SERVER_PORT}"
 
 
+_MAIN_LOCAL_CARD_PREFIXES = ("self-settings:", "nekopower-enable:")
+
+
+def _safe_segment(segment: str) -> str:
+    """Validate one path segment against traversal, slashes, and control characters."""
+    if (
+        segment in ("", ".", "..")
+        or "/" in segment
+        or "\\" in segment
+        or any(ord(char) < 0x20 for char in segment)
+    ):
+        raise HTTPException(404, {"code": "not_found"})
+    return quote(segment, safe="")
+
+
+def _main_headers(main_base: str) -> dict[str, str]:
+    return {
+        TOKEN_HEADER: csrf_token(),
+        "Referer": f"{main_base}/",
+    }
+
+
+async def _forward_main(request: Request, main_path: str) -> JSONResponse:
+    """Forward a console request directly to main_server, preserving status and JSON."""
+    main_base = _main_base()
+    url = f"{main_base}{main_path}"
+    options: dict[str, Any] = {
+        "params": list(request.query_params.multi_items()),
+        "headers": _main_headers(main_base),
+    }
+    if request.method != "GET":
+        body = await request.body()
+        if body:
+            options["content"] = body
+            options["headers"]["Content-Type"] = "application/json"
+    try:
+        answer = await _http().request(request.method, url, **options)
+    except httpx.HTTPError as exc:
+        logger.warning("the main server did not answer a console request (exc_type=%s)", type(exc).__name__)
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    try:
+        content = answer.json()
+    except ValueError:
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    return JSONResponse(content, status_code=answer.status_code)
+
+
+@router.get("/self-settings/changes", dependencies=[Depends(require_plugin_token_bootstrap_access)])
+async def list_self_settings_changes(request: Request) -> JSONResponse:
+    """Read the self-settings change ledger directly from main_server."""
+    return await _forward_main(request, "/api/self-settings/changes")
+
+
+@router.post("/self-settings/changes/{change_id}/rollback", dependencies=[Depends(require_plugin_mutation_access)])
+async def rollback_self_settings_change(request: Request, change_id: str) -> JSONResponse:
+    """Roll back a self-settings change on main_server, preserving 409 drift JSON."""
+    if _remote():
+        raise HTTPException(501, {"code": "remote_backend"})
+    encoded_id = _safe_segment(change_id)
+    return await _forward_main(request, f"/api/self-settings/changes/{encoded_id}/rollback")
+
+
+@router.get("/questions", dependencies=[Depends(require_plugin_token_bootstrap_access)])
+async def read_console_questions(request: Request) -> JSONResponse:
+    """Merge waiting task-agent questions with main_server local cards (self_settings, enable_nekopower)."""
+    agent_questions: list[dict[str, Any]] | None = None
+    agent_status: int | None = None
+    agent_content: Any = None
+    try:
+        answer = await _http().get(
+            _console_url("questions"),
+            params=list(request.query_params.multi_items()),
+            headers={TOKEN_HEADER: csrf_token()},
+        )
+        parsed = answer.json()
+        if answer.is_success and isinstance(parsed, dict):
+            agent_questions = list(parsed.get("questions") or [])
+        else:
+            agent_status = answer.status_code
+            agent_content = parsed
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("the agent process did not answer /console/questions (exc_type=%s)", type(exc).__name__)
+
+    main_questions: list[dict[str, Any]] | None = None
+    try:
+        main_base = _main_base()
+        local_answer = await _http().get(
+            f"{main_base}/api/agent/questions",
+            params={"local_only": "1"},
+            headers=_main_headers(main_base),
+            timeout=httpx.Timeout(5.0, connect=1.0),
+        )
+        local_parsed = local_answer.json()
+        if local_answer.is_success and isinstance(local_parsed, dict):
+            main_questions = list(local_parsed.get("questions") or [])
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("main_server local questions unavailable (exc_type=%s)", type(exc).__name__)
+
+    if agent_questions is None and main_questions is None:
+        if agent_status is not None and agent_content is not None:
+            return JSONResponse(agent_content, status_code=agent_status)
+        raise HTTPException(502, {"code": "agent_unreachable"})
+
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in (agent_questions or []) + (main_questions or []):
+        if not isinstance(row, dict):
+            continue
+        tid = str(row.get("task_id") or "")
+        question = row.get("question")
+        qid = str(question.get("id") or "") if isinstance(question, dict) else ""
+        key = (tid, qid)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    return JSONResponse({"questions": merged}, status_code=200)
+
+
+@router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_mutation_access)])
+async def answer_console_commission(request: Request, commission_id: str) -> JSONResponse:
+    """Route main_server local cards to main_server and task-agent commissions to agent_server."""
+    if _remote():
+        raise HTTPException(501, {"code": "remote_backend"})
+    if commission_id.startswith(_MAIN_LOCAL_CARD_PREFIXES):
+        encoded_id = _safe_segment(commission_id)
+        return await _forward_main(request, f"/api/agent/commissions/{encoded_id}/answer")
+    return await _forward(request, f"commissions/{commission_id}/answer")
+
+
 # The keys of the switches a console page may set besides the one for all of
 # it. The plugins' switch is not among them: it follows the one for all.
 _SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled"})

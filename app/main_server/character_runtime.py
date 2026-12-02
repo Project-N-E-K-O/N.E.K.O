@@ -2062,7 +2062,12 @@ def _ensure_character_slots(k: str) -> bool:
     return False
 
 
-async def _init_character_resources(k: str, is_new_character: bool):
+async def _init_character_resources(
+    k: str,
+    is_new_character: bool,
+    *,
+    reload_pending: bool = False,
+):
     """Complete the session_manager update + sync connector task check/restart for a single neko.
 
     Depends on module globals: master_name, lanlan_prompt, lanlan_basic_config (the caller must refresh them first).
@@ -2079,9 +2084,15 @@ async def _init_character_resources(k: str, is_new_character: bool):
         if role_state.get(k) is not rs:
             logger.info(f"{k} 的角色资源已被并发删除，跳过初始化")
             return
-        # Preserve the websocket reference if a connection already exists.
+        # When a reload_page notice was just sent, the frontend delays reloading by ~2.5s;
+        # do not copy that dying WebSocket onto the recreated manager, or proactive callbacks
+        # queued right after reload would be flushed into the page about to unload.
+        effective_reload_pending = bool(
+            reload_pending or getattr(rs.session_manager, "_reload_pending", False)
+        )
+        # Preserve the websocket reference if a connection already exists and is not reloading.
         old_websocket = None
-        if rs.session_manager is not None and rs.session_manager.websocket:
+        if not effective_reload_pending and rs.session_manager is not None and rs.session_manager.websocket:
             old_websocket = rs.session_manager.websocket
             logger.info(f"保留 {k} 的现有WebSocket连接")
 
@@ -2183,8 +2194,12 @@ async def _init_character_resources(k: str, is_new_character: bool):
             except Exception as e:
                 logger.warning(f"重放 {k} 的远端工具注册失败: {e}")
 
-            # Restore the websocket reference, if any.
-            if old_websocket:
+            # Restore the websocket reference unless the page is in a reload_page countdown.
+            if effective_reload_pending:
+                new_mgr._reload_pending = True
+                new_mgr.websocket = None
+                logger.info(f"{k} 正在等待页面刷新重连，新 session_manager 不继承旧 WebSocket 连接")
+            elif old_websocket:
                 new_mgr.websocket = old_websocket
                 logger.info(f"已恢复 {k} 的WebSocket连接")
 
@@ -2271,6 +2286,9 @@ async def _init_character_resources(k: str, is_new_character: bool):
                     ),
                     tool_names_provider=(
                         lambda _name=k: _get_session_tool_names(_name)
+                    ),
+                    session_manager_provider=(
+                        lambda: dict(_iter_session_managers())
                     ),
                 ),
                 name=f"SyncConnector-{k}",
@@ -2437,19 +2455,24 @@ async def switch_current_catgirl_fast():
     logger.info(f"[fast-switch] 已刷新 globals，当前猫娘: {her_name}")
 
 
-async def init_one_catgirl(name: str, *, is_new: bool = False):
+async def init_one_catgirl(name: str, *, is_new: bool = False, reload_pending: bool = False):
     """Fast path for adding / editing a single neko.
 
     - is_new=True: addition; force-starts the sync connector thread
     - is_new=False: edit (prompt / voice_id etc.) — only refreshes the session_manager's
                     prompt/voice_id, does not restart the thread
+    - reload_pending=True: do not inherit the dying WebSocket during a frontend reload_page countdown
     """
     await _refresh_character_globals()
     if name not in lanlan_prompt:
         logger.warning(f"[init-one] '{name}' 不在 config 中，跳过（可能是并发删除）")
         return
     slot_new = _ensure_character_slots(name)
-    await _init_character_resources(name, is_new_character=is_new or slot_new)
+    await _init_character_resources(
+        name,
+        is_new_character=is_new or slot_new,
+        reload_pending=reload_pending,
+    )
 
 
 async def remove_one_catgirl(name: str):

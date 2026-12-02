@@ -201,19 +201,37 @@ router = APIRouter(tags=["websocket"])
 logger = get_module_logger(__name__, "Main")
 
 
-async def _show_waiting_enable_card(websocket, lanlan_name: str) -> None:
-    """Show again the enable_nekopower card that waits, on a page that has just (re)connected.
+async def _show_waiting_self_settings_cards(websocket, lanlan_name: str) -> None:
+    """Replay waiting self_settings confirmation cards on a newly connected socket."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return
+    try:
+        frames = self_settings_cards.card_frames_for(lanlan_name)
+    except Exception as e:
+        logger.debug("[%s] self_settings card replay lookup failed: %s", lanlan_name, type(e).__name__)
+        return
+    for frame in frames or ():
+        try:
+            await websocket.send_json(frame)
+        except Exception as e:
+            logger.debug("[%s] self_settings card not sent on connect: %s", lanlan_name, type(e).__name__)
 
-    The card lives in this process, not the agent process: the page gets it whether
+
+async def _show_waiting_enable_card(websocket, lanlan_name: str) -> None:
+    """Show again the waiting in-process cards on a page that has just (re)connected.
+
+    The cards live in this process, not the agent process: the page gets them whether
     or not the agent process's question list (/api/agent/questions) can be read.
     """
     enable_card = nekopower_enable.card_frame(lanlan_name)
-    if enable_card is None:
-        return
-    try:
-        await websocket.send_json(enable_card)
-    except Exception as e:
-        logger.debug("[%s] enable_nekopower card not sent on connect: %s", lanlan_name, type(e).__name__)
+    if enable_card is not None:
+        try:
+            await websocket.send_json(enable_card)
+        except Exception as e:
+            logger.debug("[%s] enable_nekopower card not sent on connect: %s", lanlan_name, type(e).__name__)
+    await _show_waiting_self_settings_cards(websocket, lanlan_name)
 
 # Lock for session management
 _lock = asyncio.Lock()
@@ -771,6 +789,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     # Set session_manager websocket immediately for proactive chat.
     # Even if cleanup() runs after this, start_session sets websocket again.
     mgr = session_manager[lanlan_name]
+    if getattr(mgr, "_reload_pending", False):
+        mgr._reload_pending = False
     mgr.websocket = websocket
     logger.info(f"✅ 已设置 {lanlan_name} 的WebSocket连接")
     await _show_waiting_enable_card(websocket, lanlan_name)
@@ -988,6 +1008,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             return
         await voice_mgr.stream_data(message)
 
+    if getattr(mgr, "_reload_pending", False):
+        mgr._reload_pending = False
     if mgr.pending_agent_callbacks:
         logger.info(f"[{lanlan_name}] websocket reconnect: {len(mgr.pending_agent_callbacks)} pending callbacks, scheduling delivery")
         _fire_task(mgr.trigger_agent_callbacks())

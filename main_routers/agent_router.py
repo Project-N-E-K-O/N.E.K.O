@@ -704,17 +704,48 @@ async def proxy_task_cancel(task_id: str):
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
 
 
+_SELF_SETTINGS_TASK_ID_PREFIX = "self-settings:"
+
+
+def _is_self_settings_task_id(task_id: object) -> bool:
+    """Return whether ``task_id`` belongs to an in-process self_settings card."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+        return bool(self_settings_cards.is_task_id(task_id))
+    except ImportError:
+        return isinstance(task_id, str) and task_id.startswith(_SELF_SETTINGS_TASK_ID_PREFIX)
+
+
+def _waiting_self_settings_rows() -> list[dict]:
+    """Return waiting self_settings card rows, or an empty list when unavailable."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return []
+    try:
+        rows = self_settings_cards.waiting_rows()
+        return list(rows) if rows else []
+    except Exception as exc:
+        logger.warning("[self_settings] failed to list waiting cards: %s", type(exc).__name__)
+        return []
+
+
 @router.get('/questions')
-async def proxy_questions():
+async def proxy_questions(local_only: bool = False):
     """Return what NekoPower commissions ask the user right now, for the chat window to show.
 
     A page that opens, or comes back after its connection was away, missed
     the questions put meanwhile; and a task agent's own task agent is not
     among the tasks of the HUD. Read from the agent process's
-    ``/console/questions``; the cards of ``enable_nekopower`` that wait
-    (``main_logic/nekopower_enable.py``) are added, or a page that comes back
-    would take them down.
+    ``/console/questions``; the in-process cards of ``enable_nekopower`` and
+    ``self_settings`` that wait are added, or a page that comes back would
+    take them down. When ``local_only`` is true, return only those in-process
+    cards without querying the agent process.
     """
+    local_rows = nekopower_enable.waiting_rows() + _waiting_self_settings_rows()
+    if local_only:
+        return {"questions": local_rows}
+
     from config import AUTOSTART_CSRF_TOKEN
 
     try:
@@ -726,7 +757,7 @@ async def proxy_questions():
         )
         if not r.is_success:
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
-        return {"questions": (r.json().get("questions") or []) + nekopower_enable.waiting_rows()}
+        return {"questions": (r.json().get("questions") or []) + local_rows}
     except Exception as e:
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
 
@@ -788,6 +819,51 @@ async def _answer_enable_nekopower_card(task_id: str, payload: dict):
     return {"success": True, "outcome": outcome}
 
 
+async def _answer_self_settings_card(task_id: str, payload: dict):
+    """Handle an answer to an in-process self_settings confirmation card."""
+    not_taken = JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
+    if not isinstance(payload, dict):
+        return not_taken
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return JSONResponse({"success": False, "detail": {"code": "not_found"}}, status_code=404)
+    text = str(payload.get("text") or payload.get("note") or "")
+    result = await self_settings_cards.answer_card(
+        task_id,
+        question_id=str(payload.get("question_id") or ""),
+        choice=str(payload.get("choice") or ""),
+        text=text,
+        session_manager=get_session_manager(),
+    )
+    if not isinstance(result, dict):
+        return not_taken
+    status_code = result.get("status_code")
+    if isinstance(status_code, int) and status_code >= 400:
+        body = {k: v for k, v in result.items() if k != "status_code"}
+        return JSONResponse(body, status_code=status_code)
+    outcome = str(result.get("outcome") or "").strip().lower()
+    detail = result.get("detail")
+    code = str(
+        result.get("code")
+        or (detail.get("code") if isinstance(detail, dict) else "")
+        or ""
+    ).strip().lower()
+    if result.get("success") is False:
+        if code in {"not_found", "unknown_card"}:
+            body = dict(result)
+            body.setdefault("detail", {"code": code})
+            return JSONResponse(body, status_code=404)
+        body = dict(result)
+        body.setdefault("detail", {"code": code or "not_taken"})
+        return JSONResponse(body, status_code=409)
+    if outcome == "stale":
+        return not_taken
+    body = {k: v for k, v in result.items() if k != "status_code"}
+    body.setdefault("success", True)
+    return body
+
+
 @router.post('/commissions/{commission_id}/answer')
 async def proxy_commission_answer(commission_id: str, payload: dict = Body(...)):
     """Give the user's answer to a NekoPower commission that waits for one, as the console pages do.
@@ -800,12 +876,13 @@ async def proxy_commission_answer(commission_id: str, payload: dict = Body(...))
     or replaced by another meanwhile. 502 says the answer never got there;
     504 that it was sent and nothing is known of what came of it.
 
-    The card of ``enable_nekopower`` (its id starts with
-    ``nekopower_enable.TASK_ID_PREFIX``) is no commission: it is answered
-    here, in this process.
+    In-process cards (``enable_nekopower`` and ``self_settings``) are no
+    commissions: they are answered here, in this process.
     """
     if nekopower_enable.is_task_id(commission_id):
         return await _answer_enable_nekopower_card(commission_id, payload)
+    if _is_self_settings_task_id(commission_id):
+        return await _answer_self_settings_card(commission_id, payload)
 
     from urllib.parse import quote
 

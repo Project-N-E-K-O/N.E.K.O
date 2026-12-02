@@ -55,6 +55,9 @@ OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es"
 # Since the owner gave her the enable_nekopower tool (2026-11-27) its definition rides
 # along and is counted here too: Chinese 122 for the opening and note, 52 for the tool.
 OFF_WITH_NOTE_LIMIT = {"zh": 176, "zh-TW": 200, "en": 186, "ja": 278, "ko": 232, "ru": 215, "es": 209, "pt": 203}
+# Dedicated ceiling for the always-on built-in ``self_settings`` tool definition
+# (compact OpenAI chat JSON). Registered both when NekoPower is on and off.
+SELF_SETTINGS_TOOL_LIMIT = 155
 
 
 def _registered_tools(lang: str) -> list[dict]:
@@ -109,6 +112,26 @@ def test_opening_with_the_master_switch_off_stays_within_its_limit(lang):
     definition = count_tokens(_compact(_enable_tool_definition(lang)))
 
     assert opening + definition <= OFF_WITH_NOTE_LIMIT[lang], (lang, opening, definition)
+
+
+def _self_settings_tool_definition(lang: str) -> dict:
+    """self_settings as a session registers and sends it (whether NekoPower is on or off)."""
+    manager = object.__new__(ToolCallingMixin)
+    manager.user_language = lang
+    manager.tool_registry = ToolRegistry()
+    manager._is_agent_enabled = lambda: False
+    assert manager._register_self_settings_tool() is True
+    tool = manager.tool_registry.get(manager._self_settings_tool_name())
+    assert tool is not None
+    return tool.to_openai_chat()
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_self_settings_tool_definition_stays_within_the_limit(lang):
+    serialized = _compact(_self_settings_tool_definition(lang))
+
+    assert "master" not in serialized.lower(), (lang, serialized)
+    assert count_tokens(serialized) <= SELF_SETTINGS_TOOL_LIMIT, (lang, count_tokens(serialized))
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)

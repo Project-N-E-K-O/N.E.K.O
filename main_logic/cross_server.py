@@ -101,6 +101,45 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     return user_text, reply_text, bool(user_message.get("attachments")), source_ref
 
 
+async def _maybe_run_self_settings_sidecar(
+    lanlan_name: str,
+    messages: list[dict],
+    *,
+    language: str | None = None,
+    session_manager: dict | None = None,
+) -> bool:
+    """Run the 0-token self-settings prefilter and conditional sidecar check.
+
+    Returns True when the sidecar handled the turn so the caller skips the
+    duplicate TaskBrain turn check; returns False on prefilter miss, verdict
+    ``none``, missing module, or any error.
+    """
+    try:
+        turn = _turn_to_check(messages)
+        if turn is None:
+            return False
+        user_text, reply_text, _has_attachments, _source_ref = turn
+        if not user_text.strip():
+            return False
+        try:
+            from main_logic.self_settings import sidecar as self_settings_sidecar
+        except ImportError:
+            return False
+        if not self_settings_sidecar.looks_like_self_settings_turn(user_text, reply_text):
+            return False
+        handled = await self_settings_sidecar.check_turn_sidecar(
+            lanlan_name=lanlan_name,
+            lang=language or "",
+            user_text=user_text,
+            reply_text=reply_text,
+            session_manager=session_manager,
+        )
+        return bool(handled)
+    except Exception as exc:
+        logger.debug("[%s] self_settings sidecar check failed: %s", lanlan_name, exc)
+        return False
+
+
 async def _publish_turn_check_with_fallback(lanlan_name: str, trigger: str, messages: list[dict], *, conversation_id: str | None = None, language: str | None = None) -> bool:
     """Ask the agent process to check the turn that just ended, via EventBus with ack/retry.
 
@@ -919,6 +958,7 @@ async def run_sync_connector(
     render_language_provider=None,
     monitor_auth_token: str | None = MONITOR_TOKEN or None,
     tool_names_provider=None,
+    session_manager_provider=None,
 ):
     """Async-native sync connector, running on the caller's main event loop.
 
@@ -975,6 +1015,16 @@ async def run_sync_connector(
             logger.debug("[%s] render language provider failed: %s", lanlan_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
+
+    def _current_session_manager() -> dict | None:
+        if not callable(session_manager_provider):
+            return None
+        try:
+            mapping = session_manager_provider()
+        except Exception as exc:
+            logger.debug("[%s] session_manager provider failed: %s", lanlan_name, exc)
+            return None
+        return mapping if isinstance(mapping, dict) else None
 
     def _normalized_reply(text: str) -> str:
         tool_names = None
@@ -1637,15 +1687,27 @@ async def run_sync_connector(
                                             and not is_agent_callback_turn_end
                                             and not acted_through_tools
                                         ):
-                                            sent = await _publish_turn_check_with_fallback(
+                                            _analyze_lang = _current_analyze_language()
+                                            sidecar_handled = await _maybe_run_self_settings_sidecar(
                                                 lanlan_name=lanlan_name,
-                                                trigger="turn_end",
                                                 messages=recent,
-                                                conversation_id=uuid.uuid4().hex,
-                                                language=_current_analyze_language(),
+                                                language=_analyze_lang,
+                                                session_manager=_current_session_manager(),
                                             )
-                                            if sent:
-                                                logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
+                                            if sidecar_handled:
+                                                logger.debug(
+                                                    f"[{lanlan_name}] self_settings sidecar handled turn (turn_end)"
+                                                )
+                                            else:
+                                                sent = await _publish_turn_check_with_fallback(
+                                                    lanlan_name=lanlan_name,
+                                                    trigger="turn_end",
+                                                    messages=recent,
+                                                    conversation_id=uuid.uuid4().hex,
+                                                    language=_analyze_lang,
+                                                )
+                                                if sent:
+                                                    logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:

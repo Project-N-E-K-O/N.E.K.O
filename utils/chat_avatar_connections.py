@@ -15,9 +15,8 @@ def unregister_chat_avatar_connection(websocket):
     _connections.discard(websocket)
 
 
-async def notify_chat_avatar_changed(character_uid: str, revision: str):
-    payload = json.dumps({"type": "chat_avatar_changed", "character_uid": character_uid,
-                          "revision": revision})
+async def _broadcast_payload(payload: str) -> None:
+    """Broadcast a JSON text payload across all connected chat sockets with a 2s timeout."""
 
     async def send(websocket):
         try:
@@ -27,3 +26,26 @@ async def notify_chat_avatar_changed(character_uid: str, revision: str):
             pass
 
     await asyncio.gather(*(send(websocket) for websocket in list(_connections)))
+
+
+async def notify_chat_avatar_changed(character_uid: str, revision: str):
+    payload = json.dumps({"type": "chat_avatar_changed", "character_uid": character_uid,
+                          "revision": revision})
+    await _broadcast_payload(payload)
+
+
+async def notify_conversation_settings_changed(
+    revision: int,
+    changed_keys: list[str] | tuple[str, ...],
+    ui_language: str | None = None,
+) -> None:
+    """Notify all connected chat windows to refresh conversation settings."""
+    payload = json.dumps(
+        {
+            "type": "conversation_settings_changed",
+            "revision": revision,
+            "changed_keys": list(changed_keys or ()),
+            "ui_language": ui_language,
+        }
+    )
+    await _broadcast_payload(payload)
