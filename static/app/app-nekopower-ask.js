@@ -29,9 +29,11 @@
     // that never ends would keep every later one waiting on it, and nothing looked into.
     var READ_MS = 8000;
     var WIDE_CHOICES = ['always', 'session'];
+    var SETTING_CHOICES = ['once', 'deny'];
     // A command or path longer than this is not read at a glance: it is shown whole before an
     // approval that holds for more than this once is offered.
     var GLANCE_CHARS = 80;
+    var SETTING_DIFF_LONG_CHARS = 80;
 
     function tr(key, fallback, vars) {
         var text = '';
@@ -75,6 +77,87 @@
     function word(name, vars) { return tr(WORDS[name][0], WORDS[name][1], vars); }
 
     function text(value) { return typeof value === 'string' ? value.trim() : ''; }
+
+    function formatSettingValue(value) {
+        if (value === null || value === undefined || value === '') {
+            return tr('agent.ask.settings.emptyValue', '(empty)');
+        }
+        if (typeof value === 'boolean') {
+            return value
+                ? tr('agent.ask.settings.valueOn', 'On')
+                : tr('agent.ask.settings.valueOff', 'Off');
+        }
+        if (typeof value === 'string' || typeof value === 'number') return String(value);
+        try { return JSON.stringify(value); } catch (_) { return String(value); }
+    }
+
+    function settingFieldLabel(field) {
+        if (!field) return '';
+        return tr('agent.ask.settings.settingKeys.' + field, field);
+    }
+
+    function settingConflictText(warning) {
+        var vars = warning.uiLocationId
+            ? { location: tr('agent.ask.settings.uiLocations.' + warning.uiLocationId, warning.uiLocationId) }
+            : undefined;
+        return tr('agent.ask.settings.conflicts.' + warning.code, warning.message || warning.code, vars);
+    }
+
+    function settingChangeOf(asked, detail) {
+        var raw = detail && detail.setting_change && typeof detail.setting_change === 'object'
+            ? detail.setting_change
+            : null;
+        if (!raw) return null;
+        var category = text(asked && asked.category);
+        var risk = text(raw.risk) || (category === 'self_persona' ? 'persona' : 'medium');
+        var isPersona = risk === 'persona' || category === 'self_persona';
+        var conflictWarnings = (Array.isArray(raw.conflict_warnings) ? raw.conflict_warnings : [])
+            .map(function (item) {
+                if (typeof item === 'string') {
+                    var codeOnly = text(item);
+                    return codeOnly ? { code: codeOnly, uiLocationId: '', message: '' } : null;
+                }
+                if (!item || typeof item !== 'object') return null;
+                var code = text(item.code);
+                if (!code) return null;
+                return {
+                    code: code,
+                    uiLocationId: text(item.ui_location_id),
+                    message: text(item.message)
+                };
+            })
+            .filter(Boolean);
+        var diffs = (Array.isArray(raw.diffs) ? raw.diffs : [])
+            .map(function (item) {
+                if (!item || typeof item !== 'object') return null;
+                var field = text(item.field);
+                if (!field) return null;
+                return {
+                    field: field,
+                    before: formatSettingValue(item.before),
+                    after: formatSettingValue(item.after)
+                };
+            })
+            .filter(Boolean);
+        var hasLongDiff = diffs.some(function (item) {
+            return item.before.length > SETTING_DIFF_LONG_CHARS
+                || item.after.length > SETTING_DIFF_LONG_CHARS
+                || item.before.indexOf('\n') !== -1
+                || item.after.indexOf('\n') !== -1;
+        });
+        return {
+            settingKey: text(raw.setting_key),
+            risk: risk,
+            isPersona: isPersona,
+            via: text(raw.via),
+            targetName: text(raw.target_name),
+            restartsSession: raw.restarts_session === true,
+            clearsRecentHistory: raw.clears_recent_history === true,
+            conflictWarnings: conflictWarnings,
+            diffs: diffs,
+            hasLongDiff: hasLongDiff
+        };
+    }
 
     function isPlanReviseOption(option, index, total) {
         if (option && option.role === 'revise') return true;
@@ -123,7 +206,16 @@
     function view(question) {
         var asked = question && typeof question === 'object' ? question : {};
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
-        var options = Array.isArray(asked.options) ? asked.options.filter(function (option) { return WORDS[option]; }) : [];
+        var settingChange = settingChangeOf(asked, detail);
+        var isSelfSetting = Boolean(settingChange) || asked.category === 'self_setting' || asked.category === 'self_persona';
+        var rawOptions = Array.isArray(asked.options)
+            ? asked.options
+            : (Array.isArray(asked.choices) ? asked.choices : []);
+        var options = rawOptions.filter(function (option) {
+            if (!WORDS[option]) return false;
+            if (isSelfSetting && SETTING_CHOICES.indexOf(option) === -1) return false;
+            return true;
+        });
         var questions = questionsOf(asked);
         var shape = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
@@ -142,7 +234,11 @@
         var questionText = text(asked.question_key)
             ? tr(text(asked.question_key), text(asked.question), asked.question_params && typeof asked.question_params === 'object' ? asked.question_params : undefined)
             : text(asked.question);
-        var line = shape === 'permission' ? (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category))
+        var settingFallbackLine = settingChange && settingChange.settingKey
+            ? settingFieldLabel(settingChange.settingKey)
+            : '';
+        var line = shape === 'permission'
+            ? (said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(asked.category))
             : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
         return {
@@ -161,6 +257,7 @@
             planText: text(asked.plan_text),
             planPath: text(asked.plan_path),
             planSummary: text(asked.plan_summary),
+            settingChange: settingChange,
             options: options,
             questions: questions,
             quick: questions.length === 1 && !questions[0].multi
@@ -342,6 +439,9 @@
         // Keep full plan text visible by default before approval; missing or collapsed plan disables approval buttons.
         var isPlanApproval = Boolean(shown.planApproval || shown.planText);
         var planOpen = true;
+        var settingChange = shown.settingChange;
+        var personaDiffMissing = Boolean(settingChange && settingChange.isPersona && settingChange.diffs.length === 0);
+        var settingDiffOpen = Boolean(settingChange && (settingChange.isPersona || !settingChange.hasLongDiff));
         var picked = {};
         var buttons = [];
         var wide = [];
@@ -355,7 +455,9 @@
             var wholeBlocked = Boolean(shown.requireWholeBeforeApprove && !shown.whole)
                 || Boolean(shown.needsWhole && !wholeOpen);
             buttons.forEach(function (button) {
-                button.disabled = busy || done || settling || unknown || (planBlocked && button._planGated !== false);
+                button.disabled = busy || done || settling || unknown
+                    || (planBlocked && button._planGated !== false)
+                    || (personaDiffMissing && button._personaDiffGated === true);
                 button.style.opacity = button.disabled ? '0.55' : '1';
                 button.style.cursor = button.disabled ? 'default' : 'pointer';
             });
@@ -377,6 +479,7 @@
         }
         async function give(given, allowWhenPlanBlocked) {
             if (busy || done || settling || unknown || (planBlockedNow() && !allowWhenPlanBlocked)) return;
+            if (personaDiffMissing && given && given.choice && given.choice !== 'deny') return;
             busy = true;
             status.textContent = '';
             refresh();
@@ -501,6 +604,122 @@
             box.appendChild(el('div', ROW)).appendChild(planToggle);
         }
 
+        if (settingChange) {
+            var settingWrap = el('div', { display: 'flex', flexDirection: 'column', gap: '4px' });
+            settingWrap.className = 'task-ask-setting';
+            settingWrap.dataset.askSetting = 'true';
+            settingWrap.dataset.settingRisk = settingChange.risk;
+
+            if (settingChange.settingKey || settingChange.risk) {
+                var metaRow = el('div', { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px', fontSize: '11px' });
+                metaRow.className = 'task-ask-setting-meta';
+                if (settingChange.settingKey) {
+                    var keyLabel = settingFieldLabel(settingChange.settingKey);
+                    var keyText = settingChange.targetName ? keyLabel + ' · ' + settingChange.targetName : keyLabel;
+                    var keyEl = el('span', { fontWeight: '600', overflowWrap: 'anywhere' }, keyText);
+                    keyEl.className = 'task-ask-setting-key';
+                    metaRow.appendChild(keyEl);
+                }
+                if (settingChange.risk) {
+                    var riskBadge = el('span', {
+                        fontSize: '10px', padding: '1px 6px', borderRadius: '999px',
+                        background: settingChange.isPersona ? 'rgba(220, 38, 38, 0.12)' : 'rgba(217, 119, 6, 0.14)',
+                        color: settingChange.isPersona ? 'var(--neko-popup-error, #b91c1c)' : '#a16207'
+                    }, tr('agent.ask.settings.risk.' + settingChange.risk, settingChange.risk));
+                    riskBadge.className = 'task-ask-setting-badge';
+                    metaRow.appendChild(riskBadge);
+                }
+                settingWrap.appendChild(metaRow);
+            }
+
+            var warnings = [];
+            settingChange.conflictWarnings.forEach(function (warning) {
+                warnings.push({ code: warning.code, text: settingConflictText(warning) });
+            });
+            if (settingChange.restartsSession) {
+                warnings.push({
+                    code: 'restarts_session',
+                    text: tr('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.')
+                });
+            }
+            if (settingChange.clearsRecentHistory) {
+                warnings.push({
+                    code: 'clears_recent_history',
+                    text: tr('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).')
+                });
+            }
+            if (personaDiffMissing) {
+                warnings.push({
+                    code: 'diff_missing',
+                    text: tr('agent.ask.settings.diffMissing', 'Change details are missing; approval is disabled for safety.')
+                });
+            }
+            if (warnings.length) {
+                var warningList = el('div', { display: 'flex', flexDirection: 'column', gap: '3px' });
+                warningList.className = 'task-ask-setting-warnings';
+                warningList.setAttribute('role', 'alert');
+                warnings.forEach(function (item) {
+                    var banner = el('div', {
+                        fontSize: '11px', padding: '4px 7px', borderRadius: '6px', overflowWrap: 'anywhere',
+                        background: 'rgba(217, 119, 6, 0.14)', border: '1px solid rgba(217, 119, 6, 0.35)',
+                        color: 'var(--neko-popup-text, inherit)'
+                    }, item.text);
+                    banner.className = 'task-ask-setting-warning';
+                    banner.dataset.settingWarning = item.code;
+                    warningList.appendChild(banner);
+                });
+                settingWrap.appendChild(warningList);
+            }
+
+            if (settingChange.diffs.length) {
+                var diffsBox = el('div', {
+                    display: settingDiffOpen ? 'flex' : 'none', flexDirection: 'column', gap: '4px',
+                    padding: '6px 8px', maxHeight: '150px', overflow: 'auto', borderRadius: '6px',
+                    background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', fontSize: '11px'
+                });
+                diffsBox.className = 'task-ask-setting-diffs';
+                diffsBox.dataset.askSettingDiffs = 'true';
+                settingChange.diffs.forEach(function (diff) {
+                    var row = el('div', { display: 'flex', flexDirection: 'column', gap: '2px', overflowWrap: 'anywhere' });
+                    row.className = 'task-ask-setting-diff-row';
+                    row.dataset.settingDiffField = diff.field;
+                    var fieldEl = el('div', { fontWeight: '600' }, settingFieldLabel(diff.field));
+                    var valuesEl = el('div', { fontFamily: 'Consolas, Menlo, monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-word' });
+                    var beforeLabel = tr('agent.ask.settings.before', 'Before');
+                    var afterLabel = tr('agent.ask.settings.after', 'After');
+                    var beforeSpan = el('span', { opacity: '0.8' }, beforeLabel + ': ' + diff.before);
+                    beforeSpan.dataset.settingDiffBefore = 'true';
+                    var arrowSpan = el('span', { margin: '0 4px', opacity: '0.6' }, '→');
+                    var afterSpan = el('span', { fontWeight: '600' }, afterLabel + ': ' + diff.after);
+                    afterSpan.dataset.settingDiffAfter = 'true';
+                    valuesEl.appendChild(beforeSpan);
+                    valuesEl.appendChild(arrowSpan);
+                    valuesEl.appendChild(afterSpan);
+                    row.appendChild(fieldEl);
+                    row.appendChild(valuesEl);
+                    diffsBox.appendChild(row);
+                });
+                var diffToggle = el('button', Object.assign({}, BUTTON, PLAIN), settingDiffOpen
+                    ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
+                    : tr('agent.ask.settings.diffToggleShow', 'Show changes'));
+                diffToggle.type = 'button';
+                diffToggle.dataset.askSettingDiff = 'toggle';
+                diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
+                diffToggle.addEventListener('click', function () {
+                    settingDiffOpen = !settingDiffOpen;
+                    diffsBox.style.display = settingDiffOpen ? 'flex' : 'none';
+                    diffToggle.textContent = settingDiffOpen
+                        ? tr('agent.ask.settings.diffToggleHide', 'Hide changes')
+                        : tr('agent.ask.settings.diffToggleShow', 'Show changes');
+                    diffToggle.setAttribute('aria-expanded', settingDiffOpen ? 'true' : 'false');
+                });
+                settingWrap.appendChild(el('div', ROW)).appendChild(diffToggle);
+                settingWrap.appendChild(diffsBox);
+            }
+
+            box.appendChild(settingWrap);
+        }
+
         if (shown.shape === 'permission') {
             if (shown.needsWhole && shown.whole) {
                 var whole = el('pre', {
@@ -525,6 +744,7 @@
                     give({ choice: option, note: input ? input.value : '' });
                 });
                 node.dataset.choice = option;
+                if (personaDiffMissing && option !== 'deny') node._personaDiffGated = true;
                 if (WIDE_CHOICES.indexOf(option) !== -1 || (shown.requireWholeBeforeApprove && option !== 'deny')) wide.push(node);
                 choices.appendChild(node);
             });

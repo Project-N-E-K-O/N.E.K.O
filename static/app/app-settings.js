@@ -410,6 +410,8 @@
     function _mergeConversationSettingsSnapshot(data, preservedKeys) {
         const serverSettings = _serverSettingsForMerge(data);
         if (!serverSettings || typeof serverSettings !== 'object') return;
+        const previousSubtitleEnabled = S.subtitleEnabled;
+        const previousUserLanguage = S.userLanguage;
         const protectedKeys = preservedKeys || _pendingSettingsKeys;
         const resetSnapshot = !!(data && data.reset === true);
         const rawServerAsrDecision = _serverAsrDecision(data);
@@ -457,6 +459,8 @@
         _settingsMergedFromServer = true;
         S.settingsHydrated = true;
         S.independentAsrAuthoritative = true;
+        S.voiceInputResourceOptimizationAuthoritative = true;
+        S.independentAsrProviderPreferenceAuthoritative = true;
         if (_settingsBaseline) {
             for (const key of Object.keys(serverSettings)) {
                 if (protectedKeys.has(key)) continue;
@@ -475,6 +479,21 @@
                 (key) => _SHARED_SETTINGS_KEYS.indexOf(key) !== -1
             )
         });
+        if (Object.prototype.hasOwnProperty.call(acceptedSettings, 'subtitleEnabled')
+            && S.subtitleEnabled !== previousSubtitleEnabled
+            && window.subtitleBridge
+            && typeof window.subtitleBridge.setSubtitleEnabled === 'function') {
+            window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {
+                persist: false,
+                source: 'server-settings-refresh'
+            });
+        }
+        if (Object.prototype.hasOwnProperty.call(acceptedSettings, 'userLanguage')
+            && S.userLanguage !== previousUserLanguage
+            && window.subtitleBridge
+            && typeof window.subtitleBridge.setUserLanguage === 'function') {
+            window.subtitleBridge.setUserLanguage(S.userLanguage);
+        }
         if (changed) {
             if (typeof window.appProactive !== 'undefined'
                 && window.appProactive.scheduleProactiveChat) {
@@ -483,6 +502,11 @@
                 window.scheduleProactiveChat();
             }
         }
+        try {
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
+            }
+        } catch (_) {}
     }
     // Bounded gate for the boot settings GET: settings POST bodies are built
     // at send time AFTER awaiting this gate, so once the GET settled the merge
@@ -1815,6 +1839,61 @@
             _syncTimerId = null;
             console.log('[app-settings] 已停止定期同步到服务器');
         }
+    }
+
+    /**
+     * Refresh conversation settings from the server (e.g. on a
+     * `conversation_settings_changed` WebSocket broadcast). Chained onto
+     * `_syncChainTail` with revision deduplication so unsaved local edits are
+     * preserved and subsequent saves carry the latest ETag/revision.
+     */
+    function refreshFromServer(notice) {
+        const runRefresh = async () => {
+            await _settingsGetGate;
+            try {
+                const noticeRevision = notice && Number.isInteger(notice.revision)
+                    ? notice.revision
+                    : null;
+                if (noticeRevision !== null
+                    && Number.isInteger(_conversationSettingsRevision)
+                    && noticeRevision <= _conversationSettingsRevision) {
+                    return false;
+                }
+                const mutationVersionAtGetStart = _crossWindowMutationVersion;
+                const data = await loadSettingsFromServer();
+                if (!data) return false;
+                const dataRevision = Number.isInteger(data.revision) ? data.revision : null;
+                if (dataRevision !== null
+                    && Number.isInteger(_conversationSettingsRevision)
+                    && dataRevision < _conversationSettingsRevision) {
+                    return false;
+                }
+                if (data.etag) {
+                    _conversationSettingsEtag = data.etag;
+                    _SHARED_SETTINGS_KEYS.forEach((key) => {
+                        _conversationSettingsEtagKeyMutationVersions[key] =
+                            mutationVersionAtGetStart;
+                    });
+                }
+                if (dataRevision !== null) {
+                    _conversationSettingsRevision = dataRevision;
+                }
+                const preservedKeys = new Set(_pendingSettingsKeys);
+                for (const key of Object.keys(_crossWindowKeyMutationVersions)) {
+                    if ((_crossWindowKeyMutationVersions[key] || 0) > mutationVersionAtGetStart) {
+                        preservedKeys.add(key);
+                    }
+                }
+                _mergeConversationSettingsSnapshot(data, preservedKeys);
+                return true;
+            } catch (err) {
+                console.warn('[app-settings] Failed to refresh settings from server:', err);
+                return false;
+            }
+        };
+        const chained = _syncChainTail.then(runRefresh, runRefresh);
+        _syncChainTail = chained;
+        return chained;
     }
 
     /**
@@ -3290,6 +3369,7 @@
     mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
     mod.loadSettings = loadSettings;
     mod.syncSettingsToServer = syncSettingsToServer;
+    mod.refreshFromServer = refreshFromServer;
     mod.getConversationSettings = getConversationSettings;
     mod.initProactiveChatScheduler = initProactiveChatScheduler;
     mod._isUserRegionChina = _isUserRegionChina;

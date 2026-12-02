@@ -4874,7 +4874,95 @@
             "wideBlocked": "Não dá para mostrar tudo aqui: conceda as permissões mais amplas na janela do NekoPower",
             "cwd": "Na pasta",
             "enableNekoPowerTitle": "Ativar o NekoPower",
-            "enableNekoPowerQuestion": "{{name}} quer ativar o NekoPower para fazer coisas no computador por você. Você concorda?"
+            "enableNekoPowerQuestion": "{{name}} quer ativar o NekoPower para fazer coisas no computador por você. Você concorda?",
+            "settings": {
+                "title": "Alterar configuração",
+                "categories": {
+                    "self_setting": "Configurações próprias",
+                    "self_persona": "Perfil e persona"
+                },
+                "risk": {
+                    "low": "Risco baixo",
+                    "medium": "Risco médio",
+                    "persona": "Perfil e persona"
+                },
+                "before": "Antes",
+                "after": "Depois",
+                "diffToggleShow": "Mostrar alterações",
+                "diffToggleHide": "Ocultar alterações",
+                "diffMissing": "Faltam os detalhes da alteração; a aprovação foi desativada por segurança.",
+                "emptyValue": "(vazio)",
+                "valueOn": "Ativado",
+                "valueOff": "Desativado",
+                "restartsSession": "Esta alteração encerrará a sessão atual de voz ou chat.",
+                "clearsRecentHistory": "Esta alteração limpará o histórico recente de conversas (desfazer não restaurará as mensagens removidas).",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "O Modo Privacidade está ativado, então o bate-papo proativo visual não terá efeito. Para desativá-lo, altere manualmente em {{location}}.",
+                    "proactive_master_switch_off": "O interruptor geral do bate-papo proativo está desativado; esta opção terá efeito quando você ativá-lo (não será ligado automaticamente).",
+                    "custom_prompt_conflicts_with_preset": "Este cartão de personagem tem configurações personalizadas; uma predefinição de persona pode conflitar com elas ou sobrescrevê-las parcialmente. Para editar as configurações originais, acesse {{location}}.",
+                    "voice_incompatible_or_starting": "Esta voz não é compatível com a rota de voz atual ou uma sessão de voz está iniciando. Verifique {{location}} ou tente novamente em instantes.",
+                    "independent_asr_disabled": "O ASR independente está desativado; esta preferência de provedor terá efeito quando você ativá-lo.",
+                    "concurrent_drift": "Esta configuração foi alterada em outro lugar enquanto aguardava confirmação; a atualização foi cancelada para evitar sobrescrevê-la."
+                },
+                "uiLocations": {
+                    "permissions": "Ambiente dos familiares → Permissões",
+                    "usage_limit": "Ambiente dos familiares → Contexto e compactação → Limites de uso",
+                    "landing_settings": "Ambiente dos familiares → Permissões → Integração",
+                    "api_settings": "Chaves de API",
+                    "privacy": "Modo Privacidade",
+                    "visit": "Visitas → Permitir visitas",
+                    "character_editor": "Configurações de personagem → Em geral (Gerenciador de Cartões de Personagem)",
+                    "memory_manager": "Navegador de memória",
+                    "storage": "Seleção do local de armazenamento",
+                    "plugin_manager": "Plugins",
+                    "remote_access": "Configurações → Avançado → Acesso remoto",
+                    "widget_mode": "Configurações → Ativar espiar pela borda",
+                    "desktop_settings": "Bandeja do sistema → Configurações"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "Modo de bate-papo proativo"
+                    },
+                    "proactiveChatEnabled": "Bate-papo proativo",
+                    "proactiveVisionChatEnabled": "Compartilhamento de tela",
+                    "proactiveNewsChatEnabled": "Site de notícias",
+                    "proactiveCommunityChatEnabled": "Universo Miau",
+                    "proactiveVideoChatEnabled": "Site de vídeo",
+                    "proactivePersonalChatEnabled": "Atualizações pessoais",
+                    "proactiveMusicEnabled": "Recomendação de música",
+                    "proactiveMemeEnabled": "Compartilhamento de memes",
+                    "proactiveMiniGameInviteEnabled": "Convites para minijogos",
+                    "proactiveTheaterInviteEnabled": "Teatro",
+                    "proactiveChatInterval": "Intervalo de bate-papo proativo",
+                    "proactiveVisionInterval": "Intervalo de chat visual",
+                    "subtitleEnabled": "Legendas em tempo real",
+                    "mergeMessagesEnabled": "Mesclar mensagens",
+                    "avatarReactionBubbleEnabled": "Bolha de Expressão",
+                    "slopFilterEnabled": "Expressão natural",
+                    "focusModeEnabled": "Permitir interrupção",
+                    "focusCognitionEnabled": "Modo de concentração",
+                    "noiseReductionEnabled": "Redução de ruído",
+                    "voiceInputResourceOptimizationEnabled": "Otimização inteligente de recursos",
+                    "screenshot": {
+                        "local_save_enabled": "Salvar capturas localmente"
+                    },
+                    "character": {
+                        "voice_id": "Voz do personagem",
+                        "language_preference": "Idioma do personagem",
+                        "persona_preset": "Predefinição de persona"
+                    },
+                    "ui": {
+                        "language": "Idioma da interface"
+                    },
+                    "autoMemoryRecallEnabled": "Lembrar automaticamente",
+                    "independentAsrEnabled": "ASR independente",
+                    "independentAsrProviderPreference": "Provedor de ASR independente",
+                    "user": {
+                        "profile": "Meu perfil",
+                        "rename": "Meu nome"
+                    }
+                }
+            }
         },
         "taskHud": {
             "tasksTab": "Tarefas",

@@ -3457,6 +3457,16 @@
                     window.appChatAvatarState?.onBackendChanged(response);
                     return;
                 }
+                if (response.type === 'conversation_settings_changed') {
+                    window.appSettings?.refreshFromServer?.(response);
+                    if (typeof response.ui_language === 'string' && response.ui_language.trim()
+                            && typeof window.changeLanguage === 'function') {
+                        Promise.resolve(window.changeLanguage(response.ui_language.trim())).catch((err) => {
+                            console.warn('[WS] Failed to apply broadcast ui_language:', err);
+                        });
+                    }
+                    return;
+                }
                 if (response.type === 'catgirl_switched') {
                     console.log(window.t('console.catgirlSwitchedReceived'), response);
                 }
