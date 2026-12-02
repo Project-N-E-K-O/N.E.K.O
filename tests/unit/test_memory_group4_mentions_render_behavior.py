@@ -145,24 +145,48 @@ def test_is_mentioned_spaced_whole_word_and_mixed_scripts():
         "写 python 配拿铁最棒了",
         stop_names=["主人"],
     )
-    # Short-token-only facts fall back to whole-token phrase match.
+    # Short-token-only facts fall back to non-stopword whole tokens (or phrase match).
+    assert _is_mentioned("Has a cat", "your cat is adorable")
+    assert not _is_mentioned("Has a cat", "she has a dog")
+    assert not _is_mentioned("Has a cat", "check the category list")
+    assert _is_mentioned("Is a dev", "as a dev you know that well")
+    assert not _is_mentioned("Is a dev", "new device arrived")
     assert _is_mentioned("I use an API", "Yeah, I use an API every day")
     assert not _is_mentioned("I use an API", "I used an APIs service")
-    assert _is_mentioned("cat", "your cat is adorable")
-    assert not _is_mentioned("cat", "check the category list")
+    assert not _is_mentioned("I use an API", "I use a fork")
+    assert _is_mentioned("I am not ok", "she said I am not ok yesterday")
+    assert not _is_mentioned("I am not ok", "I am doing great")
 
 
 def test_persona_mentions_and_suppression_skip_permanently_suppressed(tmp_path):
     _, _, pm, _, _ = _install_stack(tmp_path)
-    old_ts = (datetime.now() - timedelta(hours=24)).isoformat()
-    retired = {
-        "id": "p_retired",
+    now = datetime.now()
+    old_ts = (now - timedelta(hours=24)).isoformat()
+    retired_at = (now - timedelta(hours=20)).isoformat()
+    newer_fact_ts = (now - timedelta(hours=1)).isoformat()
+
+    # Retired entry that was NOT in temporary cooldown: neither record_mentions
+    # nor update_suppressions should mutate it.
+    retired_quiet = {
+        "id": "p_retired_quiet",
         "text": "主人喜欢喝手冲咖啡",
+        "protected": False,
+        "suppress": False,
+        "suppressed_at": None,
+        "recent_mentions": [old_ts],
+        PERMANENT_SUPPRESSION_KEY: {"reason": "stale", "at": retired_at},
+    }
+    # Retired entry that WAS in temporary 5h cooldown when retired as stale:
+    # cooldown must still lift once expired, and a newer same-text reflection
+    # must not be permanently blocked by _suppressed_text_set.
+    retired_cooling = {
+        "id": "p_retired_cooling",
+        "text": "主人最近经常熬夜加班",
         "protected": False,
         "suppress": True,
         "suppressed_at": old_ts,
         "recent_mentions": [old_ts],
-        PERMANENT_SUPPRESSION_KEY: {"reason": "retired", "at": old_ts},
+        PERMANENT_SUPPRESSION_KEY: {"reason": "stale", "at": retired_at},
     }
     active = {
         "id": "p_active",
@@ -172,44 +196,80 @@ def test_persona_mentions_and_suppression_skip_permanently_suppressed(tmp_path):
         "suppressed_at": None,
         "recent_mentions": [],
     }
-    pm.save_persona("小天", {"master": {"facts": [retired, active]}})
+    pm.save_persona(
+        "小天",
+        {"master": {"facts": [retired_quiet, retired_cooling, active]}},
+    )
 
     # Single common bigram must not count toward suppression.
     for _ in range(SUPPRESS_MENTION_LIMIT + 2):
         pm.record_mentions("小天", "我也喜欢晴朗的周末")
     saved = pm.ensure_persona("小天")["master"]["facts"]
-    assert saved[1]["recent_mentions"] == []
-    assert not saved[1]["suppress"]
+    active_mid = next(e for e in saved if e["id"] == "p_active")
+    assert active_mid["recent_mentions"] == []
+    assert not active_mid["suppress"]
 
-    # Genuine mentions suppress the active entry while leaving retired untouched.
+    # Genuine mentions suppress the active entry while leaving retired entries
+    # out of mention counting; update_suppressions lifts expired temporary
+    # cooldown on retired_cooling while leaving retired_quiet untouched.
     for _ in range(SUPPRESS_MENTION_LIMIT + 1):
         pm.record_mentions("小天", "今天一起喝手冲咖啡吧")
     pm.update_suppressions("小天")
 
     saved = pm.ensure_persona("小天")["master"]["facts"]
-    retired_after = next(e for e in saved if e["id"] == "p_retired")
+    quiet_after = next(e for e in saved if e["id"] == "p_retired_quiet")
+    cooling_after = next(e for e in saved if e["id"] == "p_retired_cooling")
     active_after = next(e for e in saved if e["id"] == "p_active")
-    assert retired_after["suppress"] is True
-    assert retired_after["suppressed_at"] == old_ts
-    assert retired_after["recent_mentions"] == [old_ts]
+    assert quiet_after["suppress"] is False
+    assert quiet_after["recent_mentions"] == [old_ts]
+    assert cooling_after["suppress"] is False
+    assert cooling_after["suppressed_at"] is None
+    assert cooling_after["recent_mentions"] == []
     assert active_after["suppress"] is True
+
+    # A fresh reflection restating the stale-retired text with newer source
+    # facts must render once the 5h cooldown has been lifted by update_suppressions.
+    fresh_refl = {
+        "id": "r_restated",
+        "text": "主人最近经常熬夜加班",
+        "status": "confirmed",
+        "reinforcement": 1.5,
+        "disputation": 0.0,
+        "rein_last_signal_at": newer_fact_ts,
+        "source_facts_oldest_at": newer_fact_ts,
+        "created_at": newer_fact_ts,
+    }
+    rendered = pm.render_persona_markdown(
+        "小天",
+        confirmed_reflections=[fresh_refl],
+    )
+    assert "主人最近经常熬夜加班" in rendered
 
 
 def test_reflection_selection_skips_permanently_suppressed():
     now = datetime(2026, 12, 2, 12, 0, 0)
     old_ts = (now - timedelta(hours=24)).isoformat()
-    retired = {
-        "id": "r_retired",
+    retired_quiet = {
+        "id": "r_retired_quiet",
         "text": "主人喜欢喝手冲咖啡",
+        "status": "confirmed",
+        "suppress": False,
+        "suppressed_at": None,
+        "recent_mentions": [old_ts],
+        PERMANENT_SUPPRESSION_KEY: {"reason": "stale", "at": old_ts},
+    }
+    retired_cooling = {
+        "id": "r_retired_cooling",
+        "text": "主人最近经常熬夜加班",
         "status": "confirmed",
         "suppress": True,
         "suppressed_at": old_ts,
         "recent_mentions": [old_ts],
-        PERMANENT_SUPPRESSION_KEY: {"reason": "retired", "at": old_ts},
+        PERMANENT_SUPPRESSION_KEY: {"reason": "stale", "at": old_ts},
     }
     changed_record = reflection_selection.record_mentions(
-        [retired],
-        "今天一起喝手冲咖啡吧",
+        [retired_quiet, retired_cooling],
+        "今天一起喝手冲咖啡吧，别熬夜加班",
         stop_names=["主人"],
         now=now,
         window_hours=5,
@@ -217,19 +277,21 @@ def test_reflection_selection_skips_permanently_suppressed():
         is_mentioned=_is_mentioned,
     )
     assert changed_record is False
-    assert retired["recent_mentions"] == [old_ts]
+    assert retired_quiet["recent_mentions"] == [old_ts]
+    assert retired_cooling["recent_mentions"] == [old_ts]
 
     changed_update = reflection_selection.update_suppressions(
-        [retired],
+        [retired_quiet, retired_cooling],
         now=now,
         window_hours=5,
         cooldown_hours=5,
         on_bad_timestamp=lambda *_args: None,
     )
-    assert changed_update is False
-    assert retired["suppress"] is True
-    assert retired["suppressed_at"] == old_ts
-    assert retired["recent_mentions"] == [old_ts]
+    assert changed_update is True
+    assert retired_quiet["recent_mentions"] == [old_ts]
+    assert retired_cooling["suppress"] is False
+    assert retired_cooling["suppressed_at"] is None
+    assert retired_cooling["recent_mentions"] == []
 
 
 # ── Block 2: Pinned facts whole-word match & delayed replay clock ───
@@ -258,6 +320,17 @@ def test_pinned_mentions_spaced_requires_whole_word(tmp_path):
     assert store.record_mentions(
         "小天", "good luck on your exam tomorrow", stop_names=["Master"], now=t0 + 20,
     ) == [entry["id"]]
+
+    # Short-token-only pinned entry ("Master has a cat") shares the same fallback.
+    cat_cand = {"text": "Master has a cat", "entity": "master", "ttl_days": 14, "kind": KIND_FACT}
+    store.apply_decisions("小天", [cat_cand], [("add", None)], now=t0 + 30)
+    cat_entry = next(e for e in store.get_active("小天", now=t0 + 30) if "cat" in e["text"])
+    assert store.record_mentions(
+        "小天", "she has a dog and a category list", stop_names=["Master"], now=t0 + 40,
+    ) == []
+    assert store.record_mentions(
+        "小天", "your cat sounds super cute", stop_names=["Master"], now=t0 + 50,
+    ) == [cat_entry["id"]]
 
 
 def test_pinned_record_mentions_guards_out_of_order_replay_clock(tmp_path):
@@ -695,7 +768,10 @@ def test_behavior_notes_script_guard_handles_mixed_ascii_in_cjk():
             "我用 markdown 给你排一下版，今天天气真不错呀，我们去散步吧",
             "Let me help you with that right now",
             "I completely understand you",
+            "好了早点睡吧，goodnight sweetie~",
             "markdown",
+            "明天早点休息 hello",
+            "world 早安",
         ],
         phrases=["哈哈哈哈", "ok"],
         language="zh-CN",
@@ -705,12 +781,16 @@ def test_behavior_notes_script_guard_handles_mixed_ascii_in_cjk():
     assert not guard.echoes("少用markdown格式回复")
     # Whole-word check prevents short English phrase 'ok' from matching 'notebook'.
     assert not guard.echoes("避免把回复写得像 notebook 文档")
-    # Genuine CJK echo, English multi-word echo, verbatim short English reply,
-    # habitual phrases, and quotes are caught.
+    # Multi-word non-wide spans must never bleed across two distinct replies.
+    assert not guard.echoes("不要总说 hello world 问候")
+    # Non-verbatim paraphrase stays allowed.
+    assert not guard.echoes("减少过度附和式的英语客套")
+    # Genuine CJK echo, English multi-word echo, short English catchphrases
+    # inside CJK replies, habitual phrases, and quotes are caught.
     assert guard.echoes("不要总说今天天气真不错呀")
     assert guard.echoes("不要总说 let me help you with that")
     assert guard.echoes("减少重复 I completely understand you")
-    assert not guard.echoes("减少重复 I completely understand your point")
+    assert guard.echoes("她常说goodnight sweetie")
     assert guard.echoes("减少哈哈哈哈式的敷衍回应")
     assert guard.echoes("不要总说 ok 敷衍")
     assert guard.echoes("不要用「markdown」格式")

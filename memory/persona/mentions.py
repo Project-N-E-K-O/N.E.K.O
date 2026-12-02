@@ -106,15 +106,19 @@ class MentionsMixin:
         changed = False
 
         for entry in self._collect_all_entries(persona):
-            if not isinstance(entry, dict) or is_permanently_suppressed(entry):
+            if not isinstance(entry, dict):
                 continue
+            retired = is_permanently_suppressed(entry)
+            if not retired:
+                mentions = entry.get('recent_mentions', [])
+                cleaned = [t for t in mentions if self._in_window(t, cutoff)]
+                if len(cleaned) != len(mentions):
+                    entry['recent_mentions'] = cleaned
+                    changed = True
 
-            mentions = entry.get('recent_mentions', [])
-            cleaned = [t for t in mentions if self._in_window(t, cutoff)]
-            if len(cleaned) != len(mentions):
-                entry['recent_mentions'] = cleaned
-                changed = True
-
+            # Lift expired temporary 5h cooldown even on permanently retired
+            # entries so a stale/contradicted retirement never stays stuck with
+            # `suppress=True`.
             if entry.get('suppress'):
                 suppressed_str = entry.get('suppressed_at')
                 if suppressed_str:

@@ -77,7 +77,6 @@ import os
 import re
 import threading
 import time
-import unicodedata
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -133,6 +132,7 @@ from memory.introspection import (
     is_permanently_suppressed,
     parse_actions,
 )
+from memory.text_matching import non_wide_echo_spans, script_echo_units
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -407,40 +407,6 @@ def _evidence_summary(user: EvidenceCount, reply: EvidenceCount) -> dict[str, in
     }
 
 
-def _is_wide_char(ch: str) -> bool:
-    """Return whether a character belongs to a full-width script (CJK, kana, hangul)."""
-    return unicodedata.east_asian_width(ch) in ("W", "F")
-
-
-def _echo_units(text: str) -> tuple[str, ...]:
-    """Split text into script-aware units for non-spaced echo detection.
-
-    Each full-width character counts as one unit while each contiguous
-    non-wide alphanumeric run (for example ``markdown``) counts as one unit,
-    preventing single Latin technical words from consuming an 8-character
-    CJK echo window while still catching genuine multi-unit copies.
-    """
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    units: list[str] = []
-    buf: list[str] = []
-    for ch in folded:
-        if not ch.isalnum():
-            if buf:
-                units.append("".join(buf))
-                buf.clear()
-            continue
-        if _is_wide_char(ch):
-            if buf:
-                units.append("".join(buf))
-                buf.clear()
-            units.append(ch)
-        else:
-            buf.append(ch)
-    if buf:
-        units.append("".join(buf))
-    return tuple(units)
-
-
 class _ScriptGuard:
     """Tells whether note text carries a line of hers instead of describing a way of talking."""
 
@@ -449,11 +415,11 @@ class _ScriptGuard:
         reply_list = list(replies)
         phrases = list(phrases)
         sources = [*reply_list, *phrases]
-        self._phrases_units = tuple(filter(None, (_echo_units(p) for p in phrases)))
+        self._phrases_units = tuple(filter(None, (script_echo_units(p) for p in phrases)))
         self._phrases_words = tuple(filter(None, (tuple(_words(p)) for p in phrases)))
         self._word_runs: set[tuple[str, ...]] = set()
         self._unit_runs: set[tuple[str, ...]] = set()
-        self._full_reply_units: tuple[tuple[str, ...], ...] = ()
+        self._non_wide_spans: set[tuple[str, ...]] = set()
         for text in sources:
             words = _words(text)
             self._word_runs.update(
@@ -461,25 +427,21 @@ class _ScriptGuard:
                 for i in range(len(words) - _ECHO_WORDS + 1)
             )
             if not self._spaced:
-                units = _echo_units(text)
+                units = script_echo_units(text)
                 self._unit_runs.update(
                     units[i : i + _ECHO_CHARACTERS]
                     for i in range(len(units) - _ECHO_CHARACTERS + 1)
                 )
         if not self._spaced:
-            # Catch verbatim copies of short multi-word replies (e.g. a 4-word
-            # English reply inside a CJK session) that have >= _ECHO_CHARACTERS
-            # characters overall but fewer than _ECHO_WORDS / _ECHO_CHARACTERS
-            # units, while still allowing single technical nouns like "markdown".
-            short_full: set[tuple[str, ...]] = set()
+            # Within each reply independently, index contiguous >=2-word
+            # non-wide spans reaching _ECHO_CHARACTERS chars so short Latin
+            # catchphrases (e.g. "goodnight sweetie" or "I completely
+            # understand you") are still caught while single technical nouns
+            # like "markdown" are never flagged.
             for text in reply_list:
-                units = _echo_units(text)
-                if (
-                    2 <= len(units) < _ECHO_CHARACTERS
-                    and sum(len(u) for u in units) >= _ECHO_CHARACTERS
-                ):
-                    short_full.add(units)
-            self._full_reply_units = tuple(short_full)
+                self._non_wide_spans.update(
+                    non_wide_echo_spans(script_echo_units(text), _ECHO_CHARACTERS)
+                )
 
     def echoes(self, text: str) -> bool:
         if _QUOTE_RE.search(text):
@@ -492,13 +454,15 @@ class _ScriptGuard:
             return True
         if self._spaced:
             return any(_is_sublist(phrase, words) for phrase in self._phrases_words)
-        units = _echo_units(text)
+        units = script_echo_units(text)
         if any(
             units[i : i + _ECHO_CHARACTERS] in self._unit_runs
             for i in range(len(units) - _ECHO_CHARACTERS + 1)
         ):
             return True
-        if any(_is_sublist(reply_units, units) for reply_units in self._full_reply_units):
+        if self._non_wide_spans and not self._non_wide_spans.isdisjoint(
+            non_wide_echo_spans(units, _ECHO_CHARACTERS)
+        ):
             return True
         return any(_is_sublist(phrase, units) for phrase in self._phrases_units)
 

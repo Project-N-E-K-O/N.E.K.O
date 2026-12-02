@@ -97,7 +97,6 @@ import re
 import secrets
 import threading
 import time
-import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -140,6 +139,15 @@ from config.prompts.prompts_memory import (
     render_pinned_fact_removed_line,
 )
 from memory.temporal import compute_event_timestamps, normalize_event_when
+from memory.text_matching import (
+    extract_mention_keywords,
+    extract_ordered_tokens,
+    extract_spaced_words,
+    is_text_mentioned,
+    is_wide_char as _is_wide,
+    matches_mention_keywords,
+    normalize_mention_text,
+)
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json, robust_json_loads
 from utils.logger_config import get_module_logger
@@ -295,46 +303,23 @@ def due_date(entry: Dict[str, Any]) -> str:
 
 
 def _mention_text_key(text: str, stop_names: Optional[List[str]]) -> str:
-    from memory.stop_names import strip_stop_names
-
-    return (strip_stop_names(text, stop_names) if stop_names else text).casefold()
+    return normalize_mention_text(text, stop_names)
 
 
 def _mention_keywords(text: str, stop_names: Optional[List[str]]) -> set[str]:
     """The content pieces of an entry a reply has to repeat to have mentioned it.
 
-    Character pairs for scripts written without spaces (CJK, kana, hangul);
-    whole words of at least ``_MENTION_MIN_WORD_CHARS`` characters for the
-    rest, so that "to", "you" or "не" never count.
+    Delegates to ``memory.text_matching.extract_mention_keywords`` so pinned
+    facts and persona/reflection sniffing share one script-aware rule.
     """
-    keywords: set[str] = set()
-    for run in re.findall(r"\w+", _mention_text_key(text, stop_names)):
-        piece = ""
-        for ch in run + " ":
-            if piece and (_is_wide(ch) != _is_wide(piece[-1]) or ch == " "):
-                if _is_wide(piece[-1]):
-                    keywords.update(piece[i:i + 2] for i in range(len(piece) - 1))
-                elif len(piece) >= _MENTION_MIN_WORD_CHARS:
-                    keywords.add(piece)
-                piece = ""
-            if ch != " ":
-                piece += ch
-    return keywords
+    return extract_mention_keywords(
+        text, stop_names, min_word_chars=_MENTION_MIN_WORD_CHARS,
+    )
 
 
 def _mention_spaced_words(text_key: str) -> set[str]:
-    """Whole non-wide words extracted from a casefolded reply or entry key."""
-    words: set[str] = set()
-    for run in re.findall(r"\w+", text_key):
-        piece = ""
-        for ch in run + " ":
-            if piece and (_is_wide(ch) != _is_wide(piece[-1]) or ch == " "):
-                if not _is_wide(piece[-1]):
-                    words.add(piece)
-                piece = ""
-            if ch != " ":
-                piece += ch
-    return words
+    """Whole non-wide words extracted from a normalized reply or entry key."""
+    return extract_spaced_words(text_key)
 
 
 def _mentions(
@@ -343,29 +328,13 @@ def _mentions(
     *,
     reply_words: Optional[set[str]] = None,
 ) -> bool:
-    """Whether a reply repeats enough of an entry's content pieces to have brought it up.
-
-    At least ``_MENTION_MIN_HITS`` distinct pieces (all of them for an entry
-    with fewer): one shared word ("tomorrow") is small talk, not the matter.
-    Wide-script bigrams match by substring; spaced-script keywords match whole
-    words so "exam" does not match inside "example".
-    """
-    if not keywords:
-        return False
-    words = reply_words
-    hits = 0
-    for keyword in keywords:
-        if not keyword:
-            continue
-        if _is_wide(keyword[0]):
-            if keyword in reply_key:
-                hits += 1
-        else:
-            if words is None:
-                words = _mention_spaced_words(reply_key)
-            if keyword in words:
-                hits += 1
-    return hits >= min(_MENTION_MIN_HITS, len(keywords))
+    """Whether a reply repeats enough of an entry's content pieces to have brought it up."""
+    return matches_mention_keywords(
+        keywords,
+        reply_key,
+        reply_words=reply_words,
+        min_hits=_MENTION_MIN_HITS,
+    )
 
 
 def _mention_cooldown_until(entry: Dict[str, Any]) -> Optional[float]:
@@ -445,11 +414,6 @@ def _quote_key(text: Any) -> str:
     if not isinstance(text, str):
         return ""
     return " ".join(text.strip(_QUOTE_WRAPPING).split()).casefold()
-
-
-def _is_wide(ch: str) -> bool:
-    """CJK, kana, hangul and other full-width characters."""
-    return unicodedata.east_asian_width(ch) in ("W", "F")
 
 
 def _spaced_letter(ch: str) -> bool:
@@ -1155,15 +1119,23 @@ class PinnedFactStore:
             return []
         ts = float(now if now is not None else _now())
         reply_key = _mention_text_key(response_text, stop_names)
-        reply_words = _mention_spaced_words(reply_key)
+        reply_tokens = extract_ordered_tokens(reply_key)
+        reply_words = {
+            token for token in reply_tokens if token and not _is_wide(token[0])
+        }
         hit = {
             entry["id"]: entry["rev"] for entry in self.get_active(name, now=ts)
             if ts >= entry["text_at"]
             and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
-            and _mentions(
-                _mention_keywords(entry["text"], stop_names),
-                reply_key,
+            and is_text_mentioned(
+                entry["text"],
+                response_text,
+                stop_names=stop_names,
+                min_word_chars=_MENTION_MIN_WORD_CHARS,
+                min_hits=_MENTION_MIN_HITS,
+                reply_key=reply_key,
                 reply_words=reply_words,
+                reply_tokens=reply_tokens,
             )
         }
         if not hit:

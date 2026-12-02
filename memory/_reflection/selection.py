@@ -68,15 +68,16 @@ def update_suppressions(
     cutoff = now - timedelta(hours=window_hours)
     changed = False
     for reflection in reflections:
-        if not isinstance(reflection, dict) or is_permanently_suppressed(reflection):
+        if not isinstance(reflection, dict):
             continue
-        mentions = reflection.get("recent_mentions", [])
-        cleaned = [
-            timestamp for timestamp in mentions if is_in_window(timestamp, cutoff)
-        ]
-        if len(cleaned) != len(mentions):
-            reflection["recent_mentions"] = cleaned
-            changed = True
+        if not is_permanently_suppressed(reflection):
+            mentions = reflection.get("recent_mentions", [])
+            cleaned = [
+                timestamp for timestamp in mentions if is_in_window(timestamp, cutoff)
+            ]
+            if len(cleaned) != len(mentions):
+                reflection["recent_mentions"] = cleaned
+                changed = True
         if not reflection.get("suppress"):
             continue
         suppressed_at = reflection.get("suppressed_at")
