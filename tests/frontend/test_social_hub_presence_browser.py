@@ -363,6 +363,10 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
                 width: '1700px', height: '1050px', transform: 'translate(-840px, -280px)'
             });
             Object.assign(document.querySelector('#preview-btn-social').style, {left: '950px', top: '430px'});
+            const hiddenButton = document.createElement('button');
+            hiddenButton.id = 'mmd-btn-social';
+            hiddenButton.hidden = true;
+            document.body.prepend(hiddenButton);
         }''')
 
         button.click()
@@ -377,9 +381,13 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
             window.__nekoNiriPetPhysicalCrop = {getState: () => ({
                 enabled: true, virtualBounds, cropBounds: {x: 840, y: 280}
             })};
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '900px', top: '480px'});
             window.dispatchEvent(new Event('neko:niri-pet-physical-crop-state-applied'));
         }''')
-        expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+        panel = self.page.locator(PANEL)
+        expect(panel).to_be_in_viewport(ratio=0.9)
+        button_rect = button.bounding_box()
+        self.assertAlmostEqual(panel.bounding_box()['x'] - (button_rect['x'] + button_rect['width']), 14, delta=1)
         self.assert_options_hit_test()
 
     def test_unusable_crop_layout_preserves_panel_and_menu_positioning(self):

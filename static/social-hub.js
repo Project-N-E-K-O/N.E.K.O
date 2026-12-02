@@ -1432,6 +1432,7 @@
 
   function panelViewport() {
     // 裁剪会平移 body。浮层的 CSS 使用裁剪前坐标，DOM 测量结果需要加回这段偏移。
+    // 桌面端会把按钮旁的浮层计入原生窗口的裁剪范围。
     var crop = getPanelCropLayout();
     var visual = crop ? null : window.visualViewport;
     var left = visual ? Number(visual.offsetLeft) || 0 : 0;
@@ -1498,7 +1499,10 @@
     if (standalone) { positionPresenceMenu(); return; }
     var margin = 12;
     var gap = 14;
-    var anchor = document.querySelector('[id$="-btn-social"]');
+    var anchor = Array.from(document.querySelectorAll('[id$="-btn-social"]')).find(function (button) {
+      var rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && window.getComputedStyle(button).visibility === 'visible';
+    });
     var viewport = panelViewport();
     var leftEdge = viewport.left + margin;
     var rightEdge = viewport.right - margin;
