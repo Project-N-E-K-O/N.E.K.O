@@ -250,6 +250,15 @@ def test_departure_rule_with_unknown_cause_pointer_still_fails_the_report():
             fixed_rule=None, sources={"c0": {"text": "我们出发吧。"}}, fixed_refs=[], route_rule=2)
 
 
+def test_relocation_never_moves_a_finding_onto_a_suggestion_block():
+    schema = compact_schema(contract_output_schema(grounded=True, check_player_authority=True),
+        rule_count=3, candidate_refs=["c0", "s0"], prior_refs=[""])
+    row = {"verdict": "violation", "rule_index": 2, "candidate_ref": "c0", "quote": "他其实是你哥哥", "prior_ref": ""}
+    with pytest.raises(ValueError):
+        expand_report({"verdict": "violation", "findings": [row]}, schema, author_count=0, player_rule=1,
+            fixed_rule=None, sources={"c0": {"text": "她点头。"}, "s0": {"text": "他其实是你哥哥？"}}, fixed_refs=[])
+
+
 @pytest.mark.asyncio
 async def test_warning_keeps_independent_bound_approval_and_discovery_separate(monkeypatch):
     engine, session = _frame(two=True)

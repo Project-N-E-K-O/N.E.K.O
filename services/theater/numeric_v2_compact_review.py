@@ -107,6 +107,11 @@ def expand_report(payload, schema, *, author_count, player_rule, fixed_rule, sou
         hits = [ref for ref in allowed_refs if row["quote"] in (sources.get(ref) or {}).get("text", "")]
         if len(hits) != 1:
             return row
+        # Only body blocks (c…) are audited downstream; moving a finding onto a
+        # suggestion (s…) or anything else would silently drop it. Keep it as is
+        # (and let validation fail) unless the target is a body block.
+        if not hits[0].startswith("c"):
+            return row
         # The cause pointer must still precede the new block; otherwise a self
         # reference would let a confirmed red-line finding be skipped downstream.
         prior = row.get("prior_ref")

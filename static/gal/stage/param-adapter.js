@@ -179,16 +179,28 @@
       via[ch] = how;
       return true;
     }
+    // Pass 1: every channel's own standard IDs, so a fallback for one channel can never
+    // occupy another channel's standard parameter (e.g. ParamEyeROpen for the left eye,
+    // ParamA for the mouth before the vowel A takes it).
+    var pending = [];
     Object.keys(CHANNELS).forEach(function (ch) {
       var spec = CHANNELS[ch], k;
       if (spec.ids) for (k = 0; k < spec.ids.length; k++) if (take(ch, spec.ids[k], 'std')) return;
+      pending.push(ch);
+    });
+    // Pass 2: the fallbacks (groups, display names, aliases) for the channels still open.
+    pending.forEach(function (ch) {
+      var spec = CHANNELS[ch], k;
       if (spec.group && groups[spec.group]) {
         var gIds = groups[spec.group];
         if (spec.side) {
           // EyeBlink 组里按 L/R（或 左/右）挑一只眼
           var pick = gIds.filter(function (id) {
             var n = (names[id] || '') + ' ' + id;
-            return spec.side === 'L' ? /L(?![a-z])|左|left/i.test(n) : /R(?![a-z])|右|right/i.test(n);
+            // Only an explicit side word or a standalone L / R suffix counts
+            // ("Right Eye Open Control" ends in "l" but is not the left eye).
+            return spec.side === 'L' ? /(^|[^a-z])L($|[^a-z])|左|\bleft\b/i.test(n)
+                                     : /(^|[^a-z])R($|[^a-z])|右|\bright\b/i.test(n);
           });
           for (k = 0; k < pick.length; k++) if (take(ch, pick[k], 'group')) return;
         } else {
@@ -384,14 +396,18 @@
 
   /** 读：返回归一化量；模型没有这个通道返回 NaN。 */
   function get(core, ch) {
-    var p = profile(core), m = p && p.map[ch];
+    var p = profile(core);
+    if (p) refreshCal(p);
+    var m = p && p.map[ch];
     if (!m) return NaN;
     try { return toNorm(m, num(core.getParameterValueById(m.id), m.def)); } catch (e) { return NaN; }
   }
 
   /** 把通道放回模型默认值（唱完复位用）。 */
   function reset(core, ch) {
-    var p = profile(core), m = p && p.map[ch];
+    var p = profile(core);
+    if (p) refreshCal(p);
+    var m = p && p.map[ch];
     if (!m) return 0;
     try { core.setParameterValueById(m.id, m.def); return 1; } catch (e) { return 0; }
   }
@@ -488,7 +504,8 @@
           var n = names[id] || '';
           var ok;
           if (n && P.not.test(n)) ok = false;
-          else if (OTHER_OBJECT.test(gname) && !P.re.test(gname)) ok = false;
+          // An accessory group (ribbon, bow, hat...) is never a body part, even if it names one.
+          else if (OTHER_OBJECT.test(gname)) ok = false;
           else if (n && P.re.test(n)) ok = true;
           else if (n && OTHER_PART.test(n)) ok = false;
           else ok = groupHit;
@@ -542,6 +559,7 @@
       names = {};
       for (var i = 0; i < dp.length; i++) if (dp[i] && dp[i].Id) names[dp[i].Id] = String(dp[i].Name || '').trim();
     }
+    p.physics = physJson;   // kept so a later name update can re-classify the attachments
     var rig = parseRig(physJson, names);
     ['tail', 'ear'].forEach(function (part) {
       rig[part] = rig[part].filter(function (x) {
@@ -605,7 +623,11 @@
     var old = cache && core ? cache.get(core) : null;
     if (cache && core) cache.delete(core);
     var p = profile(core, info);
-    if (p && old && old.rig && !p.rig) p.rig = old.rig;
+    if (p && old && old.physics && !p.rig) {
+      // Re-classify from the raw physics with the new names (same result whether the names
+      // arrive before or after the physics file), instead of copying the old classification.
+      attachPhysics(core, old.physics, info && info.displayInfo);
+    }
     return p;
   }
 

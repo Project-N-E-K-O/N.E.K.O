@@ -86,7 +86,8 @@
     bgA = div('ngc-bg'); bgB = div('ngc-bg'); cgEl = div('ngc-cg'); cutEl = div('ngc-cut');
     root.appendChild(bgA); root.appendChild(bgB); root.appendChild(cgEl); root.appendChild(cutEl);
     document.body.appendChild(root);
-    var x = document.createElement('div');
+    var x = document.createElement('button');
+    x.type = 'button';
     x.id = 'neko-gal-curtain-x'; x.className = 'neko-dialog'; x.textContent = '✕'; x.title = tr('theater.endPerformance', 'End performance');
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
@@ -312,11 +313,13 @@
   function preload(url) {
     return new Promise(function (res) { var i = new Image(); i.onload = function () { res(true); }; i.onerror = function () { res(false); }; i.src = url; });
   }
+  var bgSeq = 0;
   function setBg(url) {
     if (!url || url === S.bg) return;
     S.bg = url;
+    var mine = ++bgSeq;   // a later load or the end of the show makes this one stale
     preload(url).then(function (ok) {
-      if (!ok || S.bg !== url) return;
+      if (!ok || mine !== bgSeq || !S.active || S.bg !== url) return;
       var cur = bgA.classList.contains('show') ? bgA : bgB, next = cur === bgA ? bgB : bgA;
       next.style.backgroundImage = 'url("' + url + '")';
       next.classList.add('show'); cur.classList.remove('show');
@@ -487,6 +490,7 @@
     S.sceneKey = desc;
     stageEv('scene', { scene: sc });
     Promise.all([loadLibrary(), loadSources()]).then(function () {
+      if (!S.active || S.sceneKey !== desc) return;   // a newer scene (or the end) superseded this lookup
       var b = pick(lib.bg, desc, true);
       if (b) setBg(b.url);
       var m = pick(lib.bgm, desc, false);
@@ -552,7 +556,10 @@
         var url = r && r.cg && r.cg.url;
         if (!url) { hideCg(); return; }
         mine.pending = false;
-        preload(url).then(function () { if (S.cg === mine) showCg(kind, url); });
+        preload(url).then(function (ok) {
+          if (S.cg !== mine) return;
+          if (ok) showCg(kind, url); else hideCg();   // failed image: keep the backdrop and her
+        });
       }).catch(function () { if (S.cg === mine && mine.pending) hideCg(); });
   }
 
@@ -619,6 +626,7 @@
     log('start', S.storyId);
   }
   function clearBackdrops() {
+    bgSeq += 1;   // pending background loads no longer apply
     [bgA, bgB].forEach(function (b) { if (b) { b.classList.remove('show'); b.style.backgroundImage = ''; } });
   }
   function stop(reason) {

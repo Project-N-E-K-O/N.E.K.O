@@ -98,6 +98,21 @@ API_PREFIX = '/theater-gen'
 
 import gal_paths  # noqa: E402  M45 路径可配置
 PROXY = gal_paths.use_system_proxy()  # noqa: E402  M50 外网（图像接口）走系统代理，本机直连
+class _Reply(object):
+    """Model reply (content / model / usage); same fields as the workshop SDK's ModelReply.
+
+    The curtain's media / illustration calls must not depend on the workshop SDK, which
+    packaged builds do not ship (build workflows exclude services.theater_workshop).
+    """
+    __slots__ = ('content', 'model', 'usage', 'finish_reason')
+
+    def __init__(self, content, model, usage=None):
+        self.content, self.model, self.usage, self.finish_reason = content, model, usage, None
+
+    def __str__(self):
+        return self.content
+
+
 def _workshop(sub):
     """M45: newer main app versions moved the story workshop from services/theater_workshop to top-level theater_workshop -- accept both layouts."""
     import importlib
@@ -1131,8 +1146,6 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
         except ValueError:
             raise RuntimeError('model_bad_response')
 
-        ModelReply = _workshop('sdk').ModelReply
-
         choices = body.get('choices') or []
         content = (choices[0].get('message') or {}).get('content') if choices else ''
         usage = body.get('usage') or {}
@@ -1142,19 +1155,15 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
             'total_tokens': usage.get('total_tokens'),
         }
         reply_usage = {k: v for k, v in reply_usage.items() if isinstance(v, int)}
-        reply = ModelReply(content or '', body.get('model') or config['model'],
-                           reply_usage)
+        reply = _Reply(content or '', body.get('model') or config['model'], reply_usage)
         # M7：把截断信息带出去（finish_reason == 'length' 说明输出被上限截断）
-        try:
-            object.__setattr__(reply, 'finish_reason', (choices[0].get('finish_reason') if choices else None))
-        except Exception:
-            pass
+        reply.finish_reason = choices[0].get('finish_reason') if choices else None
         return reply
 
     # ---- 假模型（试导入专用）----
     def _fake_model_reply(self, messages, **options):
         """Return the minimal valid JSON the workshop needs for each operation; no network reads or writes."""
-        ModelReply = _workshop('sdk').ModelReply
+        ModelReply = _Reply
 
         web = _FakeStoryBuilder(self.authoring_names())
         op = options.get('operation') or ''

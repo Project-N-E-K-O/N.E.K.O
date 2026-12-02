@@ -333,7 +333,16 @@
       // 适配层用模型的显示名补全通道映射（cdi3 里中文 / 日文的「脸红」「眼泪」…）
       try {
         var A = window.NekoParamAdapter, st = settings(m);
-        if (A && A.attachInfo && st && st.json) A.attachInfo(core(m), { json: st.json, url: st.url });
+        if (A && A.attachInfo && st && st.json) {
+          var info = { settings: st.json, name: modelName(m) };
+          A.attachInfo(core(m), info);   // groups (EyeBlink / LipSync) and expression files
+          var cdi = st.json.FileReferences && st.json.FileReferences.DisplayInfo;
+          if (cdi && st.url) {
+            fetchJson(new URL(cdi, new URL(st.url, location.href)).href).then(function (d) {
+              if (d && model() === m) A.attachInfo(core(m), { settings: st.json, name: info.name, displayInfo: d });
+            });
+          }
+        }
       } catch (e) { /* 忽略 */ }
       try { window.dispatchEvent(new CustomEvent('demovnexpr:ready', { detail: describe() })); } catch (e) { /* 忽略 */ }
       return true;
@@ -417,9 +426,14 @@
   }
 
   // 模型换了就重新归类
+  // Only while a GAL show runs: contacting the service would start the generation worker.
+  function showRunning() {
+    var c = window.nekoGalCurtain;
+    return !!(c && typeof c.state === 'function' && c.state().active);
+  }
   (function watch() {
     var m = model();
-    if (m && lib.model !== m && !(lib.loading && lib.loading.m === m)) ensure();
+    if (m && showRunning() && lib.model !== m && !(lib.loading && lib.loading.m === m)) ensure();
     setTimeout(watch, 800);
   })();
 

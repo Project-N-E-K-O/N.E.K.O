@@ -401,8 +401,9 @@ class SceneMediaMixin(object):
                     raw = json.load(f) or {}
             except Exception:
                 continue
-            if raw.get('imageModelProvider'):
-                return raw
+            # The first readable file decides: the custom-API switch and the image keys
+            # must come from the same core_config.json (no fallback to another root's keys).
+            return raw
         raise RuntimeError('image_not_configured')
 
     def _image_call(self, cfg, prompt, size):
@@ -624,7 +625,7 @@ class SceneCGMixin(object):
         before = [str(x)[:120] for x in (payload.get('before') or [])][-2:]
         scene = str(payload.get('scene') or '')[:200]
         custom = str(payload.get('prompt') or '').strip()[:1400]   # M12：后台改过的插图提示词
-        key = 'cg_' + norm_key('|'.join([scene, line, kind, show]))
+        key = 'cg_' + norm_key('|'.join([scene, line, kind, show, heroine]))
         st = self._media_state()
         with st['lock']:
             cached = st['index'].get(key)

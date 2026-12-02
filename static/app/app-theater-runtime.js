@@ -609,13 +609,6 @@
         }
         return suggestions.slice(0, 3);
     }
-    // GAL 幕布开着时：画面已经由背景 / 插图演出来了，对话框里只留说出口的话——
-    // 旁白、场景描写、括号里的动作都不显示（语音本来就只读台词）。
-    function curtainHidesNarration() {
-        // The furball box shows the whole conversation during a GAL show too:
-        // narration (in brackets), the player's lines and hers.
-        return false;
-    }
     // GAL show running in this window (the curtain is on behind her).
     function galShowActive() {
         var c = window.nekoGalCurtain;
@@ -626,31 +619,14 @@
         return state.phase === 'awaiting_player' && (state.invitationAcceptanceAvailable || state.revision === 0)
             && presentationSuggestedInputs().length > 0;
     }
-    function visibleHistory() {
-        if (!curtainHidesNarration()) return state.history.slice();
-        return state.history.filter(function (entry) { return entry.type !== 'narration'; }).map(function (entry) {
-            if (entry.type !== 'dialogue') return entry;
-            var text = String(entry.text || '').replace(/[（(][^（()）]*[)）]/g, '').replace(/[（(][^（()）]*$/, '').replace(/[ 	]{2,}/g, ' ').trim();
-            return Object.assign({}, entry, { text: text });
-        }).filter(function (entry) { return entry.type !== 'dialogue' || entry.text || entry.status === 'streaming'; });
-    }
-    // 幕布开着时选项按钮也只显示要说的话（点下去提交的仍是原文，见 submitSuggestedFromHost）
-    var suggestionOriginals = Object.create(null);
+    // The chat box always shows the whole conversation, GAL show or not:
+    // narration (in brackets), the player's lines and hers.
+    function visibleHistory() { return state.history.slice(); }
+    // GAL show: the chat box has no suggestion buttons. Choices float over the scene only
+    // at a real decision (publishGalChoices); on other turns the player types freely.
+    // Without a GAL show the buttons are shown as before.
     function visibleSuggestions() {
-        var list = presentationSuggestedInputs();
-        suggestionOriginals = Object.create(null);
-        if (galShowActive()) return [];
-        if (!curtainHidesNarration()) return list;
-        var stripped = list.map(function (text) {
-            return String(text || '').replace(/[（(][^（()）]*[)）]/g, '').trim() || String(text || '');
-        });
-        return list.map(function (text, i) {
-            // Two buttons that only differ in the bracketed action keep their full text:
-            // the host passes back only the label, so the mapping must stay one-to-one.
-            var shown = stripped.indexOf(stripped[i]) === stripped.lastIndexOf(stripped[i]) ? stripped[i] : String(text || '');
-            if (shown !== text) suggestionOriginals[shown] = text;
-            return shown;
-        });
+        return galShowActive() ? [] : presentationSuggestedInputs();
     }
     function presentation() {
         return {
@@ -753,7 +729,6 @@
         });
     }
     function submitSuggestedFromHost(text) {
-        if (suggestionOriginals[text]) text = suggestionOriginals[text];
         if (state.phase === 'performing' && presentationSuggestedInputs().indexOf(text) >= 0) skipPlayback();
         // 只有建议按钮回调加当前服务端能力态才能选中控制；手动输入同名文案仍走普通演绎。
         var source = state.invitationAcceptanceAvailable && text === t('theater.acceptInvitation', '接受邀请')
@@ -969,8 +944,10 @@
             var timer = 0;
             function done() {
                 window.clearInterval(timer);
-                if (galAdvanceWaiter === done) galAdvanceWaiter = null;   // a newer wait may already be registered
-                emitStage('waiting', { on: false });
+                // A newer wait may already be registered (after a skip): leave its marker alone.
+                var current = galAdvanceWaiter === done || galAdvanceWaiter === null;
+                if (galAdvanceWaiter === done) galAdvanceWaiter = null;
+                if (current) emitStage('waiting', { on: false });
                 resolve(token === state.queueToken);
             }
             galAdvanceWaiter = done;

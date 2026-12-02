@@ -106,6 +106,7 @@ class StoryAssetsMixin(object):
                                       'label': '差分·' + e})
                     continue
                 items.append({'type': 'cg', 'node': n.get('id'), 'beat': bi, 'kind': cg.get('kind'),
+                              'heroine': names.get('heroine') or '',
                               'scene': node_scene(n), 'line': fill_names(b.get('text'), names),
                               'show': fill_names(cg.get('show'), names), 'because': fill_names(cg.get('because'), names),
                               'before': [fill_names(x.get('text'), names) for x in beats[max(0, bi - 2):bi] if isinstance(x, dict)],
@@ -212,7 +213,7 @@ class StoryAssetsMixin(object):
         return self._asset_wait(mj, 'bg', it)
 
     def _asset_cg(self, it):
-        code, res = self.cg_start({'scene': it['scene'], 'before': it['before'], 'line': it['line'],
+        code, res = self.cg_start({'heroine': it.get('heroine') or '', 'scene': it['scene'], 'before': it['before'], 'line': it['line'],
                                    'cg': {'kind': it['kind'], 'show': it['show'], 'because': it['because']}})
         if code >= 400:
             it['error'] = res.get('reason')
