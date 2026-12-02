@@ -840,3 +840,123 @@ test('dropping a queued message after 4 consecutive flush failures un-commits it
     assert.equal(h2.messages.length, 1);
     assert.equal(h2.messages[0].id, 'task-outcome-d_drop_solo');
 });
+
+test('createGeminiBubble prepares pending task_outcomes after flushing so bubble B immediately receives D when flush drops bubble A', () => {
+    const h = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_flush_order';
+
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_flush_drop',
+        block: sampleOutcomeBlock({ commissionId: 'c_flush_drop' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_flush_drop',
+        mode: 'attach',
+        turn_id: 't_flush_order',
+    }), true);
+    const refA = h.window.createGeminiBubble('Bubble A failing permanently', { turnId: 't_flush_order' });
+    const idA = refA.dataset.reactChatMessageId;
+
+    // Host rejects bubble A on every flush attempt, while accepting bubble B.
+    const origAppend = h.host.appendMessage.bind(h.host);
+    h.host.appendMessage = (msg) => {
+        if (msg.id === idA) throw new Error('permanent failure on bubble A');
+        return origAppend(msg);
+    };
+    h.window.reactChatWindowHost = h.host;
+
+    // Attempts 1, 2, 3 keep bubble A in _pendingHostMessages.
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 0);
+
+    // Creating bubble B runs attempt 4 via _tryFlushPendingHostMessages() FIRST, dropping A and restoring D,
+    // so bubble B immediately picks up D and renders it to host.
+    const refB = h.window.createGeminiBubble('Bubble B receives restored D', { turnId: 't_flush_order' });
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].id, refB.dataset.reactChatMessageId);
+    assert.equal(
+        h.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_flush_drop'),
+        true,
+    );
+});
+
+test('withdraw cancels queued pending outcome delivery and restore metadata while keeping un-withdrawn outcomes and rendered host cards', () => {
+    const h = createAdapterHarness({ mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_withdraw_pending';
+
+    // Already-rendered standalone card in host must stay untouched when withdrawn.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_rendered',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_rendered' }),
+    }), true);
+    assert.equal(h.messages.length, 1);
+
+    // Host goes unavailable: queue assistant bubble A with two outcomes (d_withdraw + d_keep) and a queued standalone card.
+    h.window.reactChatWindowHost = null;
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_withdraw',
+        block: sampleOutcomeBlock({ commissionId: 'c_withdrawn' }),
+    });
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_keep',
+        block: sampleOutcomeBlock({ commissionId: 'c_kept' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_withdraw',
+        mode: 'attach',
+        turn_id: 't_withdraw_pending',
+    }), true);
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_keep',
+        mode: 'attach',
+        turn_id: 't_withdraw_pending',
+    }), true);
+    const refA = h.window.createGeminiBubble('Queued bubble A', { turnId: 't_withdraw_pending' });
+    const idA = refA.dataset.reactChatMessageId;
+
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_solo_withdraw',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_solo_withdrawn' }),
+    }), true);
+
+    // Withdraw d_withdraw, d_solo_withdraw, and already-rendered d_rendered.
+    assert.equal(h.window.commitReactTaskOutcome({ delivery_id: 'd_withdraw', mode: 'withdraw' }), true);
+    assert.equal(h.window.commitReactTaskOutcome({ delivery_id: 'd_solo_withdraw', mode: 'withdraw' }), true);
+    assert.equal(h.window.commitReactTaskOutcome({ delivery_id: 'd_rendered', mode: 'withdraw' }), true);
+
+    // Already-rendered card in host is preserved.
+    assert.equal(h.messages.some((m) => m.id === 'task-outcome-d_rendered'), true);
+
+    // Remount host where bubble A fails 4 times and is dropped, then bubble B arrives for the same turn.
+    const origAppend = h.host.appendMessage.bind(h.host);
+    h.host.appendMessage = (msg) => {
+        if (msg.id === idA) throw new Error('permanent fail on A');
+        return origAppend(msg);
+    };
+    h.window.reactChatWindowHost = h.host;
+
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+    h.window._tryFlushPendingHostMessages();
+
+    // Queued standalone d_solo_withdraw must have been removed and never rendered.
+    assert.equal(h.messages.some((m) => m.id === 'task-outcome-d_solo_withdraw'), false);
+
+    // Bubble B receives ONLY un-withdrawn c_kept, NOT withdrawn c_withdrawn.
+    const refB = h.window.createGeminiBubble('Bubble B after drop', { turnId: 't_withdraw_pending' });
+    const msgB = h.messages.find((m) => m.id === refB.dataset.reactChatMessageId);
+    assert.ok(msgB);
+    assert.equal(
+        msgB.blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_kept'),
+        true,
+    );
+    assert.equal(
+        msgB.blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_withdrawn'),
+        false,
+    );
+});

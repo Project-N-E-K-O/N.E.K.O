@@ -723,15 +723,15 @@
         var preparedPendingOutcomes = null;
         if (msg) {
             _applySpokenStreamTextToMessageObject(msg);
-            preparedPendingOutcomes = _preparePendingTaskOutcomes(msg);
         }
 
         var appendedToHost = false;
         if (msg && host && typeof host.appendMessage === 'function') {
-            // host 就绪，先重放待发队列；若前序待发队列仍有写入失败项等待重试，
-            // 将新消息排在其后保持同轮顺序，并延迟到该气泡成功刷入宿主后再静音同段旧气泡
+            // host 就绪，先重放待发队列再准备待附加结果卡：若前序失败气泡 A 在本次刷新中被丢弃并恢复了
+            // 结果卡 D，紧随其后的同轮气泡 B 可立即接收 D；若队列仍有积压则顺排其后并延迟静音同段旧气泡
             _bindPowerDetailBridgeToHost(host);
             _tryFlushPendingHostMessages();
+            preparedPendingOutcomes = _preparePendingTaskOutcomes(msg);
             if (_pendingHostMessages.length > 0) {
                 _attachDeferredMuteBubbleIds(msg, msgId);
                 _recordPendingMessageOutcomes(msg, preparedPendingOutcomes && preparedPendingOutcomes.entries);
@@ -747,6 +747,7 @@
         } else if (msg) {
             // host 尚未初始化，放入待重发队列而非静默丢弃；延迟到刷入宿主成功后再静音同段旧气泡
             console.warn('[ChatAdapter] host not ready, queuing message', msgId);
+            preparedPendingOutcomes = _preparePendingTaskOutcomes(msg);
             _attachDeferredMuteBubbleIds(msg, msgId);
             _recordPendingMessageOutcomes(msg, preparedPendingOutcomes && preparedPendingOutcomes.entries);
             _queuePendingHostMessage(msg);
@@ -1134,9 +1135,10 @@
                 status: 'streaming'
             };
             _applySpokenStreamTextToMessageObject(structuredMessage);
-            var preparedPassthrough = _preparePendingTaskOutcomes(structuredMessage);
+            var preparedPassthrough = null;
             if (host && typeof host.appendMessage === 'function') {
                 _tryFlushPendingHostMessages();
+                preparedPassthrough = _preparePendingTaskOutcomes(structuredMessage);
                 if (!appendHostMessageSafely(host, structuredMessage, 'structured_passthrough')) {
                     return false;
                 }
@@ -1144,6 +1146,7 @@
                 markAssistantVisibleResponseForAchievement();
             } else {
                 console.warn('[ChatAdapter] host not ready, queuing structured passthrough', structuredMessageId);
+                preparedPassthrough = _preparePendingTaskOutcomes(structuredMessage);
                 _recordPendingMessageOutcomes(structuredMessage, preparedPassthrough && preparedPassthrough.entries);
                 _queuePendingHostMessage(structuredMessage);
                 _commitPreparedTaskOutcomes(preparedPassthrough);
@@ -1664,6 +1667,63 @@
         if (idx >= 0) _stagedTaskOutcomeOrder.splice(idx, 1);
     }
 
+    function _withdrawPendingHostMessageOutcome(deliveryId) {
+        if (!deliveryId || _pendingHostMessages.length === 0) return;
+        var standaloneId = 'task-outcome-' + deliveryId;
+        for (var i = _pendingHostMessages.length - 1; i >= 0; i--) {
+            var pendingMsg = _pendingHostMessages[i];
+            if (!pendingMsg || typeof pendingMsg !== 'object') continue;
+            var isStandaloneTarget = pendingMsg.id === standaloneId;
+            var outcomes = Array.isArray(pendingMsg._nekoCommittedOutcomes)
+                ? pendingMsg._nekoCommittedOutcomes
+                : null;
+            var removedBlocks = [];
+            var keptOutcomes = [];
+            var hadOutcomeEntry = false;
+            if (outcomes) {
+                for (var oi = 0; oi < outcomes.length; oi++) {
+                    var entry = outcomes[oi];
+                    if (entry && entry.deliveryId === deliveryId) {
+                        hadOutcomeEntry = true;
+                        if (entry.block) removedBlocks.push(entry.block);
+                    } else if (entry) {
+                        keptOutcomes.push(entry);
+                    }
+                }
+                if (hadOutcomeEntry) {
+                    pendingMsg._nekoCommittedOutcomes = keptOutcomes.length > 0 ? keptOutcomes : null;
+                }
+            }
+            if (!isStandaloneTarget && !hadOutcomeEntry) continue;
+            if (Array.isArray(pendingMsg.blocks)) {
+                if (isStandaloneTarget) {
+                    pendingMsg.blocks = pendingMsg.blocks.filter(function (blk) {
+                        return !(blk && blk.type === 'task_outcome');
+                    });
+                } else if (removedBlocks.length > 0) {
+                    pendingMsg.blocks = pendingMsg.blocks.filter(function (blk) {
+                        if (!blk || blk.type !== 'task_outcome') return true;
+                        var matchesRemoved = removedBlocks.some(function (rb) {
+                            return rb.commissionId === blk.commissionId && rb.status === blk.status;
+                        });
+                        if (!matchesRemoved) return true;
+                        var stillOwnedByKept = keptOutcomes.some(function (ko) {
+                            return ko.block
+                                && ko.block.commissionId === blk.commissionId
+                                && ko.block.status === blk.status;
+                        });
+                        return stillOwnedByKept;
+                    });
+                }
+            }
+            var hasRemainingBlocks = Array.isArray(pendingMsg.blocks) && pendingMsg.blocks.length > 0;
+            var hasBodyText = typeof pendingMsg.text === 'string' && pendingMsg.text.trim().length > 0;
+            if ((isStandaloneTarget || pendingMsg.role === 'system') && !hasRemainingBlocks && !hasBodyText) {
+                _pendingHostMessages.splice(i, 1);
+            }
+        }
+    }
+
     function _removePendingAttachDelivery(deliveryId) {
         if (!deliveryId) return;
         Object.keys(_pendingAttachByTurnId).forEach(function (turnKey) {
@@ -2080,6 +2140,7 @@
         if (mode === 'withdraw') {
             _removeStagedDelivery(deliveryId);
             _removePendingAttachDelivery(deliveryId);
+            _withdrawPendingHostMessageOutcome(deliveryId);
             return true;
         }
 
