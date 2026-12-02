@@ -2,12 +2,12 @@
 
 ``psutil.pid_exists(pid)`` is not a reliable "this worker was retired" check on
 Windows. Once the exit code is set it answers from the system-wide process
-list, and on the Windows Server CI runners a terminated worker stays in that
-list for a few milliseconds after its parent closed its last handle, because
-another component still holds the process object. Once the worker is gone
-the number can also be given to an unrelated process. A handle opened while
-the worker is known to be running names that exact process object, and it is
-signalled only once that process has terminated.
+list, and on the Windows Server CI runners a process stays in that list for a
+few milliseconds after its handle was signalled, whoever holds a handle to
+it. Once the worker is gone the number can also be given to an unrelated
+process. A handle opened while the worker is known to be running names that
+exact process object, and it is signalled only once that process has
+terminated.
 """
 
 from __future__ import annotations
