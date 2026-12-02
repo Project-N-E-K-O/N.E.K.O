@@ -3045,6 +3045,16 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   color: var(--neko-appearance-text);
 }
 
+:root[data-neko-appearance~="surface"][data-neko-appearance~="text"] .compact-chat-surface-frame :is(.compact-chat-capsule-text, .composer-input) {
+  color: var(--neko-appearance-text);
+  text-shadow: none;
+}
+
+:root[data-neko-appearance~="surface"][data-neko-appearance~="text"] .compact-chat-surface-frame .composer-input::placeholder {
+  color: color-mix(in srgb, var(--neko-appearance-text) 60%, transparent);
+  text-shadow: none;
+}
+
 :root:is([data-neko-appearance~="tint"], [data-neko-appearance~="background_image_id"]) {
   --neko-appearance-overlay: linear-gradient(var(--neko-appearance-tint, transparent), var(--neko-appearance-tint, transparent)), var(--neko-appearance-background_image_id, none);
 }

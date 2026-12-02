@@ -117,6 +117,54 @@ def test_chat_theme_preserves_native_avatar_popup_colors(page: Page, theme: str,
     assert chat_background_alphas == [0, 0]
 
 
+@pytest.mark.parametrize(("theme", "surface", "foreground"), [
+    ("dark", "#ffffff", "rgb(0, 0, 0)"),
+    ("light", "#191919", "rgb(255, 255, 255)"),
+])
+def test_compact_chat_text_follows_the_paired_surface_palette(
+    page: Page, theme: str, surface: str, foreground: str,
+):
+    page.set_content("""
+        <section class="chat-window chat-surface-mode-compact">
+            <div class="compact-chat-surface-frame" data-compact-chat-state="input">
+                <span class="compact-chat-capsule-text">Preview</span>
+                <textarea id="compact-input" class="composer-input" placeholder="Type here"></textarea>
+            </div>
+        </section>
+        <section class="chat-window">
+            <div class="composer-input-shell"><textarea id="full-input" class="composer-input"></textarea></div>
+        </section>
+    """)
+    page.add_style_tag(path=PROJECT_ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(path=PROJECT_ROOT / "static/css/dark-mode.css")
+    page.evaluate("theme => { document.documentElement.dataset.theme = theme }", theme)
+    preview = page.locator(".compact-chat-capsule-text")
+    compact_input = page.locator("#compact-input")
+    full_input = page.locator("#full-input")
+    placeholder_color = "node => getComputedStyle(node, '::placeholder').color"
+    native_preview_color = preview.evaluate("node => getComputedStyle(node).color")
+    native_input_color = compact_input.evaluate("node => getComputedStyle(node).color")
+    native_placeholder_color = compact_input.evaluate(placeholder_color)
+    native_full_input_color = full_input.evaluate("node => getComputedStyle(node).color")
+
+    page.evaluate("""([surface, foreground]) => {
+        const root = document.documentElement;
+        root.dataset.nekoAppearance = 'text';
+        root.style.setProperty('--neko-appearance-surface', surface);
+        root.style.setProperty('--neko-appearance-text', foreground);
+    }""", [surface, foreground])
+    expect(preview).to_have_css("color", native_preview_color)
+    expect(compact_input).to_have_css("color", native_input_color)
+    assert compact_input.evaluate(placeholder_color) == native_placeholder_color
+
+    page.evaluate("() => { document.documentElement.dataset.nekoAppearance = 'surface text' }")
+    expect(preview).to_have_css("color", foreground)
+    expect(compact_input).to_have_css("color", foreground)
+    expect(preview).to_have_css("text-shadow", "none")
+    assert compact_input.evaluate(placeholder_color) != native_placeholder_color
+    expect(full_input).to_have_css("color", native_full_input_color)
+
+
 @pytest.mark.parametrize(("effect", "value", "layer"), [
     ("tint", "#aa663355", "rgba(170, 102, 51,"),
     ("background_image_id", 'url("http://neko.test/missing.png")', "missing.png"),
@@ -194,6 +242,47 @@ def test_host_appearance_retries_quickly_and_clears_revoked_or_expired_snapshots
         expect(root).to_have_attribute("data-neko-appearance", "tint")
         page.clock.run_for(1000)
     assert root.get_attribute("data-neko-appearance") is None
+
+
+@pytest.mark.parametrize("resume_status", [200, 204, 503])
+def test_host_appearance_retains_snapshot_while_hidden_until_resume_response(page: Page, resume_status: int):
+    page.clock.install(time="2026-01-01T00:00:00Z")
+    page.clock.pause_at("2026-01-01T00:00:05Z")
+    page.evaluate("""() => {
+        let hidden = false;
+        let calls = 0;
+        let resolveResume;
+        const snapshot = tint => new Response(JSON.stringify({ version: 1, light: { tint } }), {
+            headers: { 'X-Neko-Appearance-Version': '1' },
+        });
+        Object.defineProperty(document, 'hidden', { get: () => hidden });
+        window.setAppearanceHidden = value => {
+            hidden = value;
+            document.dispatchEvent(new Event('visibilitychange'));
+        };
+        window.appearanceRequests = () => calls;
+        window.fetch = async () => ++calls === 1
+            ? snapshot('#aa663355')
+            : new Promise(resolve => { resolveResume = resolve; });
+        window.finishAppearanceResume = status => resolveResume(
+            status === 200 ? snapshot('#123456') : new Response(null, { status }),
+        );
+    }""")
+    page.add_script_tag(path=PROJECT_ROOT / "static/js/host-appearance.js")
+    root = page.locator("html")
+    expect(root).to_have_attribute("data-neko-appearance", "tint")
+    page.evaluate("window.setAppearanceHidden(true)")
+    page.clock.run_for(15_000)
+    assert page.evaluate("window.appearanceRequests()") == 1
+
+    page.evaluate("window.setAppearanceHidden(false)")
+    assert page.evaluate("window.appearanceRequests()") == 2
+    expect(root).to_have_attribute("data-neko-appearance", "tint")
+    page.evaluate("status => window.finishAppearanceResume(status)", resume_status)
+    if resume_status == 200:
+        assert root.evaluate("node => node.style.getPropertyValue('--neko-appearance-tint')") == "#123456"
+    else:
+        assert root.get_attribute("data-neko-appearance") is None
 
 
 @pytest.mark.parametrize("viewport", VIEWPORTS)

@@ -10,6 +10,7 @@
   const idlePollMs = 15000;
   const snapshotRetentionMs = 10000;
   let current = null;
+  let acceptedAt = 0;
   let applied = new Map();
   let timer = null;
   let expiryTimer = null;
@@ -48,13 +49,23 @@
   }
 
   function applySnapshot(snapshot) {
-    clearTimeout(expiryTimer);
     current = snapshot;
-    if (current) {
-      // Bound the lifetime of a cached snapshot when the host is unreachable.
-      expiryTimer = setTimeout(() => applySnapshot(null), snapshotRetentionMs);
-    }
+    if (snapshot) acceptedAt = performance.now();
     render();
+  }
+
+  function scheduleExpiry() {
+    clearTimeout(expiryTimer);
+    if (!current || document.hidden) return;
+
+    const remaining = snapshotRetentionMs - (performance.now() - acceptedAt);
+    if (remaining <= 0) {
+      applySnapshot(null);
+      return;
+    }
+    expiryTimer = setTimeout(() => {
+      if (!document.hidden) applySnapshot(null);
+    }, remaining);
   }
 
   async function refresh() {
@@ -78,12 +89,23 @@
     } catch {
       // Keep the last accepted snapshot until it expires, and retry sooner.
     } finally {
+      scheduleExpiry();
       fetching = false;
-      timer = setTimeout(refresh, delay);
+      if (!document.hidden) timer = setTimeout(refresh, delay);
+    }
+  }
+
+  function handleVisibilityChange() {
+    if (document.hidden) {
+      clearTimeout(timer);
+      clearTimeout(expiryTimer);
+    } else {
+      // Keep the previous render on screen until the fresh request settles.
+      void refresh();
     }
   }
 
   new MutationObserver(render).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-  document.addEventListener('visibilitychange', refresh);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   void refresh();
 })();
