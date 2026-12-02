@@ -609,14 +609,17 @@ async function _initLive2DModelInner(replacement) {
     }
     const recoveringSkippedTutorialBoot = window.NekoAvatarFloatingBoot?.wasUserModelBootSkipped?.() === true;
     if (window.__nekoPageModelConfigPending) return;
-    if (recoveringSkippedTutorialBoot && !replacement && !hasMountedLive2D() && window.appState?.isSwitchingCatgirl) {
-        // Tutorial recovery is the only pending boot when its startup watchers
-        // have already run. Keep it through rollback, not a successful takeover.
+    if (!replacement && !hasMountedLive2D() && window.appState?.isSwitchingCatgirl) {
+        // Both ordinary cold boots and tutorial recovery can be the only pending
+        // Live2D boot once startup watchdogs have passed. Keep them through
+        // rollback, not a successful takeover.
         const entryOwner = window.appCharacter?.committedPageModelAttempt?.();
         do {
             if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
         } while (window.appState?.isSwitchingCatgirl);
         if (window.__nekoPageModelConfigPending || hasMountedLive2D()
+            || (window.vrmManager && window.vrmManager.currentModel)
+            || (window.mmdManager && window.mmdManager.currentModel)
             || window.appCharacter?.committedPageModelAttempt?.() !== entryOwner
             || (window.lanlan_config?.model_type || 'live2d').toLowerCase() !== 'live2d'
             || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
