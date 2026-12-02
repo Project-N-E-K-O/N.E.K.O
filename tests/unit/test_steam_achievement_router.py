@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -94,7 +96,14 @@ def client(monkeypatch: pytest.MonkeyPatch):
         return None
 
     monkeypatch.setattr(system_router_shared, "AUTOSTART_CSRF_TOKEN", "test-csrf-token")
-    monkeypatch.setattr(system_router_module.asyncio, "sleep", _sleep_noop)
+    # Patch only the router module's view of asyncio. Setting the attribute on
+    # ``system_router_module.asyncio`` would replace the global ``asyncio.sleep``:
+    # the TestClient below then imports anyio's asyncio backend, which binds
+    # ``from asyncio import sleep`` once per process, so the no-op would stay in
+    # anyio after monkeypatch restores asyncio and break later WebSocket tests.
+    module_asyncio = SimpleNamespace(**vars(asyncio))
+    module_asyncio.sleep = _sleep_noop
+    monkeypatch.setattr(system_router_module, "asyncio", module_asyncio)
 
     app = FastAPI()
     app.include_router(system_router_module.router)
