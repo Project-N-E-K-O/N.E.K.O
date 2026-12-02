@@ -2143,3 +2143,89 @@ async def test_voice_inject_skips_stale_attach_and_keeps_callbacks_queued_on_res
         and f.get("mode") in ("attach", "standalone")
         for f in ws.sent
     )
+
+
+@pytest.mark.asyncio
+async def test_passive_failed_commit_flushes_immediately_when_ws_switches_mid_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a passive task_result commit fails on ws_old after ws_new already connected, flush triggers immediately on ws_new."""
+    fail_entered = asyncio.Event()
+    fail_release = asyncio.Event()
+
+    class _SlowFailPassiveWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("type") == "task_outcome_commit":
+                fail_entered.set()
+                await fail_release.wait()
+                raise RuntimeError("old passive socket dropped")
+            await super().send_json(payload)
+
+    ws_old = _SlowFailPassiveWS()
+    mgr = _OutcomeManager(ws_old)
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr if name == "Neko" else None,
+    )
+
+    passive_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-passive-switch",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Passive report",
+        "source_kind": "task_agent",
+        "source_name": "Passive report",
+        "text": "Passive summary.",
+        "summary": "Passive summary.",
+        "detail": "Passive summary.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "passive",
+        "commission_ref": {"page": "commission", "commission": "comm-passive-switch", "tab": "diff"},
+    }
+    handle_task = asyncio.create_task(character_runtime._handle_agent_event(passive_event))
+    await asyncio.wait_for(fail_entered.wait(), timeout=1.0)
+    # New capable socket binds while old passive send is still suspended and pending is empty.
+    ws_new = _ConnectedWS()
+    mgr.websocket = ws_new
+    fail_release.set()
+    await asyncio.wait_for(handle_task, timeout=1.0)
+    await mgr.flush_bg()
+
+    commits = [
+        f
+        for f in ws_new.sent
+        if f.get("type") == "task_outcome_commit"
+        and f.get("mode") == "standalone"
+        and f.get("block", {}).get("commissionId") == "comm-passive-switch"
+    ]
+    assert len(commits) == 1
+    assert len(mgr.pending_agent_callbacks) == 1
+    assert mgr.pending_agent_callbacks[0]["_task_outcome_committed"] is True
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+    # Control: if the same failing socket stays attached (no switch), passive buffers without looping.
+    send_attempts = 0
+
+    class _SameFailPassiveWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            nonlocal send_attempts
+            if payload.get("type") == "task_outcome_commit":
+                send_attempts += 1
+                raise RuntimeError("same socket still dead")
+            await super().send_json(payload)
+
+    mgr2 = _OutcomeManager(_SameFailPassiveWS())
+    monkeypatch.setattr(
+        character_runtime,
+        "_get_session_manager",
+        lambda name: mgr2 if name == "Neko" else None,
+    )
+    await character_runtime._handle_agent_event({**passive_event, "task_id": "comm-passive-same"})
+    await mgr2.flush_bg()
+    assert send_attempts == 1
+    assert len(getattr(mgr2, "_pending_task_outcome_commits", {})) == 1

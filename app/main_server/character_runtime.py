@@ -958,12 +958,15 @@ async def _stage_task_outcome_for_event(
     delivery_mode: str,
     delivery_id: str,
     expected_generation: int | None = None,
-) -> tuple[dict[str, Any] | None, bool, bool, bool]:
+) -> tuple[dict[str, Any] | None, bool, bool, bool, Any]:
     """Validate media and stage (or immediately commit standalone) a ``task_outcome`` block.
 
-    Returns ``(outcome_block, outcome_ready, already_committed, has_validated_media)``.
+    Returns ``(outcome_block, outcome_ready, already_committed, has_validated_media, failed_ws)``.
     ``outcome_ready`` is True only when the frontend WebSocket send succeeded,
-    preserving the honesty invariant for ``output_hint``.
+    preserving the honesty invariant for ``output_hint``. ``failed_ws`` records
+    the WebSocket that failed an inline standalone commit so callers buffering
+    for retry (e.g. ``passive``) can trigger an immediate flush if a new capable
+    socket connected while the failed send was in flight.
     """
     if expected_generation is None:
         get_gen_fn = getattr(mgr, "_get_task_outcome_generation", None)
@@ -972,7 +975,7 @@ async def _stage_task_outcome_for_event(
 
     image_blocks, validated_artifacts, validated_digests = await _collect_validated_task_agent_media(event)
     if not _task_outcome_generation_matches(mgr, expected_generation):
-        return None, False, False, False
+        return None, False, False, False, None
     outcome_block = _build_task_outcome_block(event, validated_artifacts, cb_status=cb_status)
 
     from main_logic.core.callback_render import ws_supports_capability
@@ -983,11 +986,11 @@ async def _stage_task_outcome_for_event(
         ws_supports_capability(ws, "task_outcome") or not ws_connected
     ):
         if outcome_block is None:
-            return None, False, False, False
+            return None, False, False, False, None
         if delivery_mode in ("silent", "passive"):
             commit_fn = getattr(mgr, "commit_task_outcome", None)
             if not callable(commit_fn):
-                return outcome_block, False, False, bool(validated_artifacts)
+                return outcome_block, False, False, bool(validated_artifacts), ws
             failed_ws = getattr(mgr, "websocket", None)
             try:
                 sent = await _commit_task_outcome_checked(
@@ -1004,7 +1007,7 @@ async def _stage_task_outcome_for_event(
                 )
                 sent = False
             if not _task_outcome_generation_matches(mgr, expected_generation):
-                return None, False, False, False
+                return None, False, False, False, None
             if not sent and delivery_mode == "silent":
                 # Silent deliveries enqueue no LLM callback to carry retries;
                 # buffer the failed standalone card for reconnect flush.
@@ -1016,7 +1019,7 @@ async def _stage_task_outcome_for_event(
                     failed_ws=failed_ws,
                     check_ws_switch=True,
                 )
-            return outcome_block, sent, sent, bool(validated_artifacts)
+            return outcome_block, sent, sent, bool(validated_artifacts), (None if sent else failed_ws)
         try:
             sent = bool(await mgr.stage_task_outcome(delivery_id, outcome_block))
         except Exception as exc:
@@ -1034,8 +1037,8 @@ async def _stage_task_outcome_for_event(
                         "[EventBus] stale staged card withdraw after reset failed: %s",
                         exc,
                     )
-            return None, False, False, False
-        return outcome_block, sent, False, bool(validated_artifacts)
+            return None, False, False, False, None
+        return outcome_block, sent, False, bool(validated_artifacts), None
 
     # Compatibility path for legacy frontends (no ``caps=task_outcome``) or
     # unit-test doubles mocking only ``render_chat_blocks``: preserve the
@@ -1045,8 +1048,8 @@ async def _stage_task_outcome_for_event(
         sent = await _emit_legacy_task_agent_media_chat_blocks(
             event, mgr, image_blocks, validated_digests
         )
-        return None, sent, True, True
-    return None, False, False, False
+        return None, sent, True, True, None
+    return None, False, False, False, None
 
 
 def _resolve_callback_origin(event_type: str, event: dict, channel: str) -> str:
@@ -2040,6 +2043,7 @@ async def _handle_agent_event(event: dict):
             outcome_ready = False
             outcome_already_committed = False
             outcome_has_media = False
+            outcome_failed_ws: Any = None
             if (
                 event_type == "task_result"
                 and str(event.get("channel") or "") == "task_agent"
@@ -2051,6 +2055,7 @@ async def _handle_agent_event(event: dict):
                     outcome_ready,
                     outcome_already_committed,
                     outcome_has_media,
+                    outcome_failed_ws,
                 ) = await _stage_task_outcome_for_event(
                     event,
                     mgr,
@@ -2223,6 +2228,8 @@ async def _handle_agent_event(event: dict):
                             outcome_block,
                             cb=callback,
                             expected_generation=outcome_gen,
+                            failed_ws=outcome_failed_ws,
+                            check_ws_switch=True,
                         )
                 if outcome_ready:
                     from nekopower.host.media_artifacts import MEDIA_ARTIFACTS_OUTPUT_HINT
