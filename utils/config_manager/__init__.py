@@ -372,6 +372,23 @@ def _manager_matches_storage_env(manager) -> bool:
     return True
 
 
+def _manager_runtime_root_present(manager) -> bool:
+    """Whether the cached ``app_docs_dir`` still exists as a directory.
+
+    If it vanished (e.g. an external drive was unmounted), reusing the cached
+    manager would skip StorageRootsMixin.__init__'s availability / recovery
+    resolution and ``ensure_plugins_directory()`` would recreate the stale tree.
+    Treat it as a cache miss so a throwaway manager re-resolves the root.
+    """
+    app_docs_dir = getattr(manager, "app_docs_dir", None)
+    if not app_docs_dir:
+        return True
+    try:
+        return Path(app_docs_dir).is_dir()
+    except OSError:
+        return False
+
+
 def get_plugins_directory(app_name=None):
     """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory.
 
@@ -392,6 +409,7 @@ def get_plugins_directory(app_name=None):
             use_singleton = (
                 getattr(current, "app_name", None) == requested_app_name
                 and _manager_matches_storage_env(current)
+                and _manager_runtime_root_present(current)
             )
         if use_singleton:
             manager = get_config_manager(app_name, migrate=False)

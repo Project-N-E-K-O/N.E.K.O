@@ -25,6 +25,9 @@ def _isolated_config_manager_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     appdata_dir.mkdir(parents=True, exist_ok=True)
     selected_root = tmp_path / "selected_a" / "N.E.K.O"
     anchor_root = tmp_path / "anchor" / "N.E.K.O"
+    # The runtime root exists, as it does after first-run setup; a missing root is a
+    # cache miss in get_plugins_directory() and is covered by its own test.
+    selected_root.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setenv("LOCALAPPDATA", str(appdata_dir))
     monkeypatch.setenv("APPDATA", str(appdata_dir))
@@ -337,6 +340,37 @@ def test_get_plugins_directory_treats_anchor_env_change_as_miss(
 
     monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(tmp_path / "anchor_b" / "N.E.K.O"))
     assert get_plugins_directory() == fallback_plugins
+    assert config_manager_module._config_manager is singleton
+
+
+def test_get_plugins_directory_re_resolves_when_cached_root_vanishes(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A vanished cached runtime root (e.g. unmounted drive) is re-resolved, not recreated."""
+    import shutil
+
+    tmp_path, _appdata_dir, selected_root = _isolated_config_manager_env
+    singleton = get_config_manager(migrate=False)
+    assert Path(get_plugins_directory()) == Path(singleton.plugins_dir)
+
+    shutil.rmtree(selected_root)
+    fallback_plugins = tmp_path / "recovered_plugins"
+
+    class FallbackManager:
+        def __init__(self, app_name=None) -> None:
+            self.app_name = app_name
+            self.plugins_dir = fallback_plugins
+
+        def ensure_plugins_directory(self) -> bool:
+            fallback_plugins.mkdir(parents=True, exist_ok=True)
+            return True
+
+    monkeypatch.setattr(config_manager_module, "ConfigManager", FallbackManager)
+
+    assert get_plugins_directory() == fallback_plugins
+    # The stale tree is not recreated through the cached manager.
+    assert not selected_root.exists()
     assert config_manager_module._config_manager is singleton
 
 
