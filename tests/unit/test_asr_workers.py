@@ -2057,9 +2057,10 @@ async def test_openai_transcription_resampling_and_out_of_order_finals(
     assert audio_input["format"] == {"type": "audio/pcm", "rate": 24_000}
     assert (
         audio_input["transcription"]["model"]
-        == "gpt-4o-mini-transcribe-2025-12-15"
+        == "gpt-transcribe"
     )
-    assert audio_input["transcription"]["language"] == "en"
+    assert audio_input["transcription"]["languages"] == ["en"]
+    assert "language" not in audio_input["transcription"]
     assert audio_input["turn_detection"] == {
         "type": "server_vad",
         "threshold": 0.5,
@@ -2072,7 +2073,7 @@ async def test_openai_transcription_resampling_and_out_of_order_finals(
     assert diagnostics[0]["type"] == "websocket.connected"
     requested = next(event for event in diagnostics if event["type"] == "session.update")
     accepted = next(event for event in diagnostics if event["type"] == "session.updated")
-    assert requested["requested_model"] == "gpt-4o-mini-transcribe-2025-12-15"
+    assert requested["requested_model"] == "gpt-transcribe"
     assert requested["requested_turn_detection"]["silence_duration_ms"] == 1_000
     assert accepted["accepted_model"] == requested["requested_model"]
     assert accepted["accepted_turn_detection"]["type"] == "server_vad"
@@ -2791,7 +2792,7 @@ async def test_openai_failed_event_without_valid_item_id_fails_closed(
     ("accepted_model", "accepted_vad"),
     [
         ("gpt-4o-transcribe", "server_vad"),
-        ("gpt-4o-mini-transcribe-2025-12-15", "semantic_vad"),
+        ("gpt-transcribe", "semantic_vad"),
     ],
 )
 async def test_openai_rejects_unaccepted_session_capabilities(

@@ -34,7 +34,12 @@ from ._shared import is_auth_rejection, normalize_zh_en_language
 
 
 _OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime?intent=transcription"
-_OPENAI_MODEL = "gpt-4o-mini-transcribe-2025-12-15"
+# gpt-4o-mini-transcribe (and its 2025-12-15 snapshot) shuts down 2027-02-26;
+# gpt-transcribe is OpenAI's documented replacement for transcribing committed
+# turns over a Realtime transcription session. gpt-live-transcribe is not used:
+# it supports neither server_vad nor semantic_vad, and this worker relies on
+# server_vad for endpointing. Mirrors the Realtime session's input transcription.
+_OPENAI_MODEL = "gpt-transcribe"
 _OPENAI_VAD_THRESHOLD = 0.5
 _OPENAI_PREFIX_PADDING_MS = 300
 _OPENAI_SILENCE_DURATION_MS = 1_000
@@ -558,7 +563,8 @@ async def openai_asr_worker(
             return
         transcription: dict[str, Any] = {"model": _OPENAI_MODEL}
         if language is not None:
-            transcription["language"] = language
+            # gpt-transcribe takes the plural ``languages`` hint list.
+            transcription["languages"] = [language]
         session_update = {
             "type": "session.update",
             "session": {

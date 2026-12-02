@@ -74,6 +74,7 @@ from utils.steam_state import get_steamworks
 
 from ._shared import _as_bool, logger
 from .json_update import update_json_config
+from .retired_models import migrate_retired_decision_model, migrate_retired_subscription_models
 from .tier_renames import canonical_model_type, migrate_renamed_tier_fields
 
 # Slots that are another tier unless set up in full on their own. Following it,
@@ -397,6 +398,94 @@ class CoreConfigMixin:
             if migrated:
                 logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
             return bool(migrated)
+        return False
+
+    def migrate_retired_model_ids(self) -> bool:
+        """Persist the rewrite of vendor-retired model ids the user saved, once, at startup.
+
+        Covers the custom decision slot in core_config.json and subscription tiers
+        in subscriptions.json; the rules live in retired_models.py. Same shape as
+        migrate_renamed_tiers: a locked read-modify-write, a short retry for Windows
+        sharing locks, and files that cannot be parsed or written left untouched.
+        The log names only the slot and the two catalogue ids.
+        """
+        decision = self._migrate_retired_decision_model()
+        subscriptions = self._migrate_retired_subscription_models()
+        return decision or subscriptions
+
+    def _migrate_retired_decision_model(self) -> bool:
+        migrations: list = []
+
+        def _mutate(core_cfg: dict):
+            migrations[:] = migrate_retired_decision_model(core_cfg)
+            return bool(migrations)
+
+        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
+            try:
+                migrated = update_json_config(self, 'core_config.json', _mutate)
+            except OSError as exc:
+                logger.warning(
+                    "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
+                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
+                )
+                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
+                    return False
+                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
+                continue
+            except Exception as exc:
+                from utils.cloudsave_runtime import MaintenanceModeError
+
+                if isinstance(exc, MaintenanceModeError):
+                    logger.debug("维护模式下跳过已下线决策模型的迁移")
+                    return False
+                logger.warning("跳过已下线决策模型的迁移（core_config.json 不可改写）: %s", type(exc).__name__)
+                return False
+            for slot, old, new in migrations if migrated else ():
+                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+            return bool(migrated)
+        return False
+
+    def _migrate_retired_subscription_models(self) -> bool:
+        from filelock import Timeout as FileLockTimeout
+
+        from utils.subscriptions.store import SubscriptionStore
+
+        store = SubscriptionStore(self.local_state_dir / "subscriptions.json")
+        if not store.path.exists():
+            return False
+        # Cheap pre-check on a copy: the store writes on every change, so only
+        # take the lock and rewrite the file when something actually needs it.
+        if not migrate_retired_subscription_models(store.read()):
+            return False
+        migrations: list = []
+
+        def _mutate(document: dict):
+            migrations[:] = migrate_retired_subscription_models(document)
+
+        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
+            try:
+                store._change(_mutate)
+            except FileLockTimeout:
+                # Another process holds the file lock (the lock wait is already
+                # 30 s): give up at once rather than stall startup across retries.
+                logger.warning("跳过订阅里已下线模型的迁移：subscriptions.json 被占用")
+                return False
+            except OSError as exc:
+                logger.warning(
+                    "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
+                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
+                )
+                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
+                    return False
+                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
+                continue
+            except Exception as exc:
+                # Unreadable file: leave it for the settings page to surface.
+                logger.warning("跳过订阅里已下线模型的迁移: %s", type(exc).__name__)
+                return False
+            for slot, old, new in migrations:
+                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+            return bool(migrations)
         return False
 
     @staticmethod
