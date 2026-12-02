@@ -86,7 +86,7 @@ def test_fallback_profiles_mirror_api_providers_json():
 # their own. Other 2.5 siblings (flash-image, native-audio, TTS) are separate models with
 # their own dates, so they are not matched by prefix.
 _RETIRED_UPSTREAM_MODEL = re.compile(
-    r'gemini-2\.5-pro(?:-.+)?|gemini-2\.5-flash(?:-lite)?(?:-preview-\d{2}-\d{2,4})?'
+    r'gemini-2\.5-pro(?:-preview(?:-\d{2}-\d{2,4})?)?|gemini-2\.5-flash(?:-lite)?(?:-preview-\d{2}-\d{2,4})?'
 )
 
 
@@ -116,10 +116,10 @@ def test_defaults_avoid_retired_models(profiles_name):
 
 def test_retired_model_pattern_scope():
     """The pattern catches retired variants without sweeping in live 2.5 siblings."""
-    for model in ('gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-pro-preview-06-05',
+    for model in ('gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-pro-preview', 'gemini-2.5-pro-preview-06-05',
                   'gemini-2.5-flash-preview-09-2025', 'gemini-2.5-flash-preview-05-20',
                   'gemini-2.5-flash-lite', 'gemini-2.5-flash-lite-preview-09-2025'):
         assert _RETIRED_UPSTREAM_MODEL.fullmatch(model), model
-    for model in ('gemini-2.5-flash-image', 'gemini-2.5-flash-preview-tts',
+    for model in ('gemini-2.5-flash-image', 'gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts',
                   'gemini-2.5-flash-native-audio-preview-12-2025', 'gemini-3.5-flash-lite'):
         assert not _RETIRED_UPSTREAM_MODEL.fullmatch(model), model

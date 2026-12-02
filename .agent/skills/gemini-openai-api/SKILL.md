@@ -33,7 +33,7 @@ https://generativelanguage.googleapis.com/v1beta/openai/
 
 Gemini 2.5+ 模型需要通过 `extra_body` 控制 thinking 行为。
 
-### 禁用 Thinking（用于 gemini-2.5-flash-lite）
+### 禁用 Thinking（用于 gemini-2.5-flash / gemini-2.5-flash-lite，旧模型）
 
 ```python
 extra_body = {
@@ -106,8 +106,9 @@ if result_text.startswith("```"):
 
 ## 配置文件位置
 
-- `config/api_providers.json` - 添加 gemini 到 `assist_api_providers`
-- `config/__init__.py` - 添加 `EXTRA_BODY_GEMINI` 和 `MODELS_EXTRA_BODY_MAP`
+- `config/api_providers.json` - `assist_api_providers` 里的 gemini 档默认值
+- `config/api_profiles.py` - 同一份默认值的内置兜底（`DEFAULT_ASSIST_API_PROFILES`），须与 json 保持一致
+- `config/providers.py` - `EXTRA_BODY_GEMINI*` 和 `MODELS_EXTRA_BODY_MAP`（按模型登记 thinking 参数）
 
 ### api_providers.json 示例
 
@@ -115,11 +116,13 @@ if result_text.startswith("```"):
 "gemini": {
   "key": "gemini",
   "name": "Gemini（Google）",
-  "description": "Google AI 辅助模型，国内无法使用",
+  "description": "智能和性价比极高的辅助模型，国内版不支持",
   "openrouter_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "conversation_model": "gemini-3.1-flash-lite",
   "memory_model": "gemini-3.1-flash-lite",
   "recognition_model": "gemini-3.5-flash-lite",
-  "vision_model": "gemini-3.8-flash"
+  "vision_model": "gemini-3.1-flash-lite",
+  "agent_model": "gemini-3.8-flash"
 }
 ```
 
