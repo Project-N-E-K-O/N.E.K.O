@@ -114,6 +114,31 @@ def _extract_spaced_words(text_key: str) -> set[str]:
     return words
 
 
+def _extract_ordered_tokens(text_key: str) -> list[str]:
+    """Split a normalized text into ordered wide/non-wide word tokens."""
+    tokens: list[str] = []
+    for run in re.findall(r"\w+", text_key):
+        piece = ""
+        for ch in run + " ":
+            if piece and (_is_wide_char(ch) != _is_wide_char(piece[-1]) or ch == " "):
+                tokens.append(piece)
+                piece = ""
+            if ch != " ":
+                piece += ch
+    return tokens
+
+
+def _contains_token_sequence(needle: list[str], haystack: list[str]) -> bool:
+    """Return whether ``needle`` appears contiguously inside ``haystack``."""
+    span = len(needle)
+    if span == 0 or span > len(haystack):
+        return False
+    return any(
+        haystack[i:i + span] == needle
+        for i in range(len(haystack) - span + 1)
+    )
+
+
 def _is_mentioned(
     fact_text: str,
     response_text: str,
@@ -124,20 +149,35 @@ def _is_mentioned(
     Requires at least ``_MENTION_MIN_HITS`` distinct content pieces (or all of
     them for very short entries) so a single common bigram or word does not
     falsely trigger suppression, and matches spaced scripts on whole words.
+    When an entry contains only short tokens (for example ``I use an API``),
+    falls back to a whole-token phrase match so verbatim repeats still count.
     """
     if not fact_text or not response_text:
         return False
     wide_pieces, spaced_words = _extract_mention_pieces(
         fact_text, stop_names=stop_names,
     )
-    total = len(wide_pieces) + len(spaced_words)
-    if total == 0:
-        return False
     haystack = (
         strip_stop_names(response_text, stop_names)
         if stop_names
         else response_text
     ).casefold()
+    total = len(wide_pieces) + len(spaced_words)
+    if total == 0:
+        cleaned_fact = (
+            strip_stop_names(fact_text, stop_names)
+            if stop_names
+            else fact_text
+        ).casefold()
+        fact_tokens = _extract_ordered_tokens(cleaned_fact)
+        if not fact_tokens:
+            return False
+        if len(fact_tokens) == 1 and len(fact_tokens[0]) < 2:
+            return False
+        return _contains_token_sequence(
+            fact_tokens,
+            _extract_ordered_tokens(haystack),
+        )
     hits = sum(1 for piece in wide_pieces if piece in haystack)
     if spaced_words:
         haystack_words = _extract_spaced_words(haystack)

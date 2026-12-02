@@ -821,7 +821,12 @@ class FactsMixin:
                 merged_disp_ts = target_entry.get('disp_last_signal_at')
             elif ref_disp == 0.0:
                 merged_disputation = target_disp
-                merged_disp_ts = target_entry.get('disp_last_signal_at')
+                target_disp_ts = target_entry.get('disp_last_signal_at')
+                merged_disp_ts = (
+                    target_disp_ts
+                    if isinstance(target_disp_ts, str) and target_disp_ts
+                    else now_iso
+                )
             elif target_disp == 0.0:
                 merged_disputation = ref_disp
                 ref_disp_ts = ref_ev.get('disp_last_signal_at')
@@ -845,7 +850,12 @@ class FactsMixin:
                     )
                 else:
                     merged_disputation = target_disp
-                    merged_disp_ts = target_entry.get('disp_last_signal_at')
+                    target_disp_ts = target_entry.get('disp_last_signal_at')
+                    merged_disp_ts = (
+                        target_disp_ts
+                        if isinstance(target_disp_ts, str) and target_disp_ts
+                        else now_iso
+                    )
 
             # Normalize the id we put in event payloads + log lines to the
             # canonical bare form stored on disk. `_find_entry_with_section`

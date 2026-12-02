@@ -145,6 +145,11 @@ def test_is_mentioned_spaced_whole_word_and_mixed_scripts():
         "写 python 配拿铁最棒了",
         stop_names=["主人"],
     )
+    # Short-token-only facts fall back to whole-token phrase match.
+    assert _is_mentioned("I use an API", "Yeah, I use an API every day")
+    assert not _is_mentioned("I use an API", "I used an APIs service")
+    assert _is_mentioned("cat", "your cat is adorable")
+    assert not _is_mentioned("cat", "check the category list")
 
 
 def test_persona_mentions_and_suppression_skip_permanently_suppressed(tmp_path):
@@ -650,6 +655,36 @@ async def test_merge_keeps_fresher_effective_disputation_and_none_when_zero(tmp_
     assert facts["p_compete"]["disputation"] == 1.0
     assert facts["p_compete"]["disp_last_signal_at"] == fresh_disp_ts
 
+    # Legacy target with positive disputation but missing disp_last_signal_at
+    # gets stamped on merge so the disputation can decay rather than stay timeless.
+    undated_target = {
+        "id": "p_undated_disp",
+        "text": "主人喜欢喝绿茶",
+        "source": "reflection",
+        "reinforcement": 1.0,
+        "disputation": 1.5,
+        "rein_last_signal_at": None,
+        "disp_last_signal_at": None,
+        "sub_zero_days": 0,
+        "merged_from_ids": [],
+        "version_history": [],
+    }
+    await pm.asave_persona("小天", {"master": {"facts": [undated_target]}})
+    assert await pm.amerge_into(
+        "小天",
+        "p_undated_disp",
+        "主人偶尔喝绿茶",
+        reflection_evidence={"reinforcement": 2.0, "disputation": 0.0},
+        source_reflection_id="ref_undated",
+    ) == "merged"
+    undated_after = (await pm.aget_persona("小天"))["master"]["facts"][0]
+    assert undated_after["disputation"] == 1.5
+    assert undated_after["disp_last_signal_at"] is not None
+    assert effective_disputation(
+        undated_after,
+        datetime.now() + timedelta(days=EVIDENCE_DISP_HALF_LIFE_DAYS),
+    ) < 1.5
+
 
 # ── Block 4: Behavior notes script guard & bidirectional sampling ───
 
@@ -659,6 +694,8 @@ def test_behavior_notes_script_guard_handles_mixed_ascii_in_cjk():
         replies=[
             "我用 markdown 给你排一下版，今天天气真不错呀，我们去散步吧",
             "Let me help you with that right now",
+            "I completely understand you",
+            "markdown",
         ],
         phrases=["哈哈哈哈", "ok"],
         language="zh-CN",
@@ -668,9 +705,12 @@ def test_behavior_notes_script_guard_handles_mixed_ascii_in_cjk():
     assert not guard.echoes("少用markdown格式回复")
     # Whole-word check prevents short English phrase 'ok' from matching 'notebook'.
     assert not guard.echoes("避免把回复写得像 notebook 文档")
-    # Genuine CJK echo, English multi-word echo, habitual phrases, and quotes are caught.
+    # Genuine CJK echo, English multi-word echo, verbatim short English reply,
+    # habitual phrases, and quotes are caught.
     assert guard.echoes("不要总说今天天气真不错呀")
     assert guard.echoes("不要总说 let me help you with that")
+    assert guard.echoes("减少重复 I completely understand you")
+    assert not guard.echoes("减少重复 I completely understand your point")
     assert guard.echoes("减少哈哈哈哈式的敷衍回应")
     assert guard.echoes("不要总说 ok 敷衍")
     assert guard.echoes("不要用「markdown」格式")

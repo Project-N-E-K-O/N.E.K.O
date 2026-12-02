@@ -446,12 +446,14 @@ class _ScriptGuard:
 
     def __init__(self, replies: Iterable[str], phrases: Iterable[str], language: str) -> None:
         self._spaced = _short_language(language) in _SPACED_LANGUAGES
+        reply_list = list(replies)
         phrases = list(phrases)
-        sources = [*replies, *phrases]
+        sources = [*reply_list, *phrases]
         self._phrases_units = tuple(filter(None, (_echo_units(p) for p in phrases)))
         self._phrases_words = tuple(filter(None, (tuple(_words(p)) for p in phrases)))
         self._word_runs: set[tuple[str, ...]] = set()
         self._unit_runs: set[tuple[str, ...]] = set()
+        self._full_reply_units: tuple[tuple[str, ...], ...] = ()
         for text in sources:
             words = _words(text)
             self._word_runs.update(
@@ -464,6 +466,20 @@ class _ScriptGuard:
                     units[i : i + _ECHO_CHARACTERS]
                     for i in range(len(units) - _ECHO_CHARACTERS + 1)
                 )
+        if not self._spaced:
+            # Catch verbatim copies of short multi-word replies (e.g. a 4-word
+            # English reply inside a CJK session) that have >= _ECHO_CHARACTERS
+            # characters overall but fewer than _ECHO_WORDS / _ECHO_CHARACTERS
+            # units, while still allowing single technical nouns like "markdown".
+            short_full: set[tuple[str, ...]] = set()
+            for text in reply_list:
+                units = _echo_units(text)
+                if (
+                    2 <= len(units) < _ECHO_CHARACTERS
+                    and sum(len(u) for u in units) >= _ECHO_CHARACTERS
+                ):
+                    short_full.add(units)
+            self._full_reply_units = tuple(short_full)
 
     def echoes(self, text: str) -> bool:
         if _QUOTE_RE.search(text):
@@ -481,6 +497,8 @@ class _ScriptGuard:
             units[i : i + _ECHO_CHARACTERS] in self._unit_runs
             for i in range(len(units) - _ECHO_CHARACTERS + 1)
         ):
+            return True
+        if any(_is_sublist(reply_units, units) for reply_units in self._full_reply_units):
             return True
         return any(_is_sublist(phrase, units) for phrase in self._phrases_units)
 
