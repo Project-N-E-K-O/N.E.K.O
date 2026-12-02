@@ -63,6 +63,7 @@ from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
 )
+from utils.tts.providers.openai import normalize_openai_tts_voice
 from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
@@ -404,7 +405,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         },
                     },
                     "output": {
-                        "voice": self.voice if self.voice else "marin",
+                        "voice": normalize_openai_tts_voice(self.voice)[0],
                         "speed": 1.0
                     }
                 }
