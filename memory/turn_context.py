@@ -292,10 +292,11 @@ def _names_title(text: str, title: str) -> bool:
     """Whether ``text`` names, as a title, the work called ``title``.
 
     Only a name the text itself sets apart as a title counts, and it has to
-    be the whole title: "星河" is not "《星河之旅》", "Her" is not in "The
-    Other Side", and a card called "Dunes" says nothing about a fact on sand
-    dunes. A fact that names the work without marking it keeps its place: not
-    being able to tell is not a reason to drop it.
+    be the whole title: a title that is only the first two characters of a
+    longer quoted one is another work, "Her" is not in "The Other Side", and
+    a card called "Dunes" says nothing about a fact on sand dunes. A fact
+    that names the work without marking it keeps its place: not being able
+    to tell is not a reason to drop it.
     """
     from memory.experiences import normalize_title
 
