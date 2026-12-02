@@ -3299,6 +3299,7 @@ class ProactiveMixin:
             # with nothing said is still delivered (its side effect happened),
             # but nothing fills the topic teaser then.
             text_committed = False
+            text_outcome_gen = ProactiveMixin._get_task_outcome_generation(self)
 
             def _mark_text_committed(_text: str) -> None:
                 nonlocal text_committed
@@ -3362,6 +3363,36 @@ class ProactiveMixin:
                         on_committed=lambda: _resolve_text_delivery_ack(True),
                         on_committed_text=_mark_text_committed,
                     )
+                except asyncio.CancelledError:
+                    # If prompt_ephemeral already acknowledged delivery before
+                    # cancellation (e.g. session retirement after partial output),
+                    # callbacks_snapshot has been cleared so the outer handler
+                    # will not requeue them. Schedule generation-checked card
+                    # finalization synchronously without awaiting so cancellation
+                    # propagates immediately.
+                    if (
+                        ack_resolved
+                        and ProactiveMixin._get_task_outcome_generation(self)
+                        == text_outcome_gen
+                    ):
+                        delivered_ids = {
+                            cb.get("_callback_delivery_id")
+                            for cb in active_callbacks
+                            if isinstance(cb, dict) and cb.get("_callback_delivery_id")
+                        }
+                        if delivered_ids and hasattr(self, "pending_extra_replies"):
+                            self.pending_extra_replies = [
+                                extra for extra in self.pending_extra_replies
+                                if extra.get("_callback_delivery_id") not in delivered_ids
+                            ]
+                        ProactiveMixin._schedule_callback_task_outcome_commit(
+                            self,
+                            active_callbacks,
+                            mode="attach" if text_committed else "standalone",
+                            turn_id=proactive_sid if text_committed else None,
+                            expected_generation=text_outcome_gen,
+                        )
+                    raise
                 except Exception as exc:
                     if ack_resolved:
                         logger.warning(
@@ -3380,6 +3411,7 @@ class ProactiveMixin:
                         await self._acommit_callbacks_task_outcomes(
                             active_callbacks,
                             mode="standalone",
+                            expected_generation=text_outcome_gen,
                         )
                         raise
             finally:
@@ -3403,11 +3435,13 @@ class ProactiveMixin:
                         active_callbacks,
                         mode="attach",
                         turn_id=proactive_sid,
+                        expected_generation=text_outcome_gen,
                     )
                 else:
                     await self._acommit_callbacks_task_outcomes(
                         active_callbacks,
                         mode="standalone",
+                        expected_generation=text_outcome_gen,
                     )
                 if topic_hint_sent and not text_committed:
                     await self.send_cancel_topic_hint(turn_id=proactive_sid)
@@ -3427,6 +3461,7 @@ class ProactiveMixin:
                 await self._acommit_callbacks_task_outcomes(
                     active_callbacks,
                     mode="standalone",
+                    expected_generation=text_outcome_gen,
                 )
                 # No committed output — retract the teaser so it can't dangle
                 # while the callback is requeued for a later retry (which will

@@ -3152,3 +3152,127 @@ async def test_empty_text_failed_commit_withdraws_staged_card_when_chat_cleared_
     await character_runtime._handle_agent_event({**ev, "delivery_id": "del-empty-same-gen"})
     assert [c["mode"] for c in calls_same] == ["standalone"]
     assert "del-empty-same-gen" in getattr(mgr_same, "_pending_task_outcome_commits", {})
+
+
+@pytest.mark.asyncio
+async def test_text_proactive_cancellation_after_ack_finalizes_cards_only_for_valid_generation() -> None:
+    """Cancelled text prompt_ephemeral after on_committed schedules attach/standalone in same gen, skips stale gen, and leaves unacked snapshots for requeue."""
+
+    class _CancellingOffline(OmniOfflineClient):
+        @classmethod
+        def create(
+            cls,
+            *,
+            commit_text: bool,
+            commit_ack: bool,
+            reset_mgr: Any = None,
+        ) -> "_CancellingOffline":
+            obj = cls.__new__(cls)
+            obj.commit_text = commit_text
+            obj.commit_ack = commit_ack
+            obj.reset_mgr = reset_mgr
+            obj.llm = None
+            return obj
+
+        async def prompt_ephemeral(
+            self,
+            instruction,
+            *,
+            images=None,
+            on_committed=None,
+            on_committed_text=None,
+        ):
+            if self.commit_text and on_committed_text is not None:
+                on_committed_text("Partial reply already published.")
+            if self.commit_ack and on_committed is not None:
+                on_committed()
+            if self.reset_mgr is not None:
+                self.reset_mgr.invalidate_staged_task_outcomes_for_reset()
+            raise asyncio.CancelledError("retired mid-proactive")
+
+    def _make_cb(delivery_id: str, commission_id: str) -> dict[str, Any]:
+        return {
+            "_callback_delivery_id": delivery_id,
+            "_task_outcome_block": _sample_outcome_block(commission_id),
+            "_task_outcome_staged": True,
+            "_task_outcome_generation": 0,
+            "origin": "task_result",
+            "channel": "task_agent",
+            "status": "completed",
+            "summary": f"{commission_id} done",
+            "spoken_brief": f"{commission_id} done",
+        }
+
+    # 1. Text + ack committed before cancellation -> propagates CancelledError and attaches card to proactive_sid.
+    ws_attach = _ConnectedWS()
+    mgr_attach = _OutcomeManager(ws_attach)
+    mgr_attach.session = _CancellingOffline.create(commit_text=True, commit_ack=True)
+    cb_attach = _make_cb("del-cancel-attach", "comm-cancel-attach")
+    mgr_attach.pending_extra_replies.append({"_callback_delivery_id": "del-cancel-attach"})
+    snap_attach = [cb_attach]
+    assert await mgr_attach.state.try_start_proactive(session=mgr_attach.session)
+    with pytest.raises(asyncio.CancelledError):
+        await mgr_attach._deliver_agent_callbacks_text(snap_attach)
+    await mgr_attach.state.fire(SessionEvent.PROACTIVE_DONE)
+    await mgr_attach.flush_bg()
+    assert snap_attach == []
+    assert mgr_attach.pending_extra_replies == []
+    commits_attach = [f for f in ws_attach.sent if f.get("type") == "task_outcome_commit"]
+    assert len(commits_attach) == 1
+    assert commits_attach[0]["delivery_id"] == "del-cancel-attach"
+    assert commits_attach[0]["mode"] == "attach"
+    assert commits_attach[0]["turn_id"] == mgr_attach.current_speech_id
+
+    # 2. Ack committed without visible text before cancellation -> propagates CancelledError and commits standalone.
+    ws_standalone = _ConnectedWS()
+    mgr_standalone = _OutcomeManager(ws_standalone)
+    mgr_standalone.session = _CancellingOffline.create(commit_text=False, commit_ack=True)
+    cb_standalone = _make_cb("del-cancel-standalone", "comm-cancel-standalone")
+    snap_standalone = [cb_standalone]
+    assert await mgr_standalone.state.try_start_proactive(session=mgr_standalone.session)
+    with pytest.raises(asyncio.CancelledError):
+        await mgr_standalone._deliver_agent_callbacks_text(snap_standalone)
+    await mgr_standalone.state.fire(SessionEvent.PROACTIVE_DONE)
+    await mgr_standalone.flush_bg()
+    assert snap_standalone == []
+    commits_standalone = [f for f in ws_standalone.sent if f.get("type") == "task_outcome_commit"]
+    assert len(commits_standalone) == 1
+    assert commits_standalone[0]["delivery_id"] == "del-cancel-standalone"
+    assert commits_standalone[0]["mode"] == "standalone"
+    assert commits_standalone[0]["block"]["commissionId"] == "comm-cancel-standalone"
+
+    # 3. Chat cleared (generation bumped) before cancellation -> never schedules, commits, or buffers stale card.
+    ws_stale = _ConnectedWS()
+    mgr_stale = _OutcomeManager(ws_stale)
+    mgr_stale.session = _CancellingOffline.create(
+        commit_text=True,
+        commit_ack=True,
+        reset_mgr=mgr_stale,
+    )
+    cb_stale = _make_cb("del-cancel-stale", "comm-cancel-stale")
+    snap_stale = [cb_stale]
+    assert await mgr_stale.state.try_start_proactive(session=mgr_stale.session)
+    with pytest.raises(asyncio.CancelledError):
+        await mgr_stale._deliver_agent_callbacks_text(snap_stale)
+    await mgr_stale.state.fire(SessionEvent.PROACTIVE_DONE)
+    await mgr_stale.flush_bg()
+    assert not any(
+        f.get("type") == "task_outcome_commit" and f.get("mode") in ("attach", "standalone")
+        for f in ws_stale.sent
+    )
+    assert getattr(mgr_stale, "_pending_task_outcome_commits", {}) == {}
+
+    # 4. Cancelled BEFORE on_committed (ack_resolved=False) -> no premature commit; snapshot stays intact for outer requeue.
+    ws_unacked = _ConnectedWS()
+    mgr_unacked = _OutcomeManager(ws_unacked)
+    mgr_unacked.session = _CancellingOffline.create(commit_text=False, commit_ack=False)
+    cb_unacked = _make_cb("del-cancel-unacked", "comm-cancel-unacked")
+    snap_unacked = [cb_unacked]
+    assert await mgr_unacked.state.try_start_proactive(session=mgr_unacked.session)
+    with pytest.raises(asyncio.CancelledError):
+        await mgr_unacked._deliver_agent_callbacks_text(snap_unacked)
+    await mgr_unacked.state.fire(SessionEvent.PROACTIVE_DONE)
+    await mgr_unacked.flush_bg()
+    assert snap_unacked == [cb_unacked]
+    assert [f for f in ws_unacked.sent if f.get("type") == "task_outcome_commit"] == []
+    assert getattr(mgr_unacked, "_pending_task_outcome_commits", {}) == {}
