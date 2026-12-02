@@ -1051,6 +1051,29 @@ def _dialogue_fallback(reason: str, *, session_id: Optional[str] = None) -> Dict
     }
 
 
+async def _probe_dialogue_model_caps(
+    *,
+    lanlan_name: str,
+    channel_kind: str,
+    session_key: str,
+) -> Dict[str, Any]:
+    """Probe Messenger model readiness/image/billing status without lazily building NekoPowerHost."""
+    from nekopower.host.channel import probe_cold_dialogue_capabilities
+
+    host = peek_host()
+    if host is not None:
+        return await host.dialogue_capabilities(
+            lanlan_name=lanlan_name,
+            channel_kind=channel_kind,
+            session_key=session_key,
+        )
+    return await probe_cold_dialogue_capabilities(
+        lanlan_name=lanlan_name,
+        channel_kind=channel_kind,
+        session_key=session_key,
+    )
+
+
 @app.get("/nekopower/dialogue/capabilities")
 async def nekopower_dialogue_capabilities(
     lanlan_name: str = "",
@@ -1059,44 +1082,27 @@ async def nekopower_dialogue_capabilities(
 ):
     """Return read-only readiness and image-input capability for the Messenger task agent.
 
-    Never constructs ``NekoPowerHost`` lazily. Used by proactive chat before
-    capturing a desktop screenshot or injecting a screen prompt section when no
-    separate vision model is configured.
+    Never constructs ``NekoPowerHost`` lazily. Checks readiness and free-tier
+    quota against the resolved Messenger model (honoring paid preset/session
+    model-slot overrides even when the global Agent model is free or unready).
     """
     from app import agent_server as _agent_server_facade
-    from nekopower.host.channel import probe_cold_dialogue_capabilities
 
     from .nekopower_mount import _check_task_agent_quota
 
     if not nekopower_on():
         return {"ready": False, "supports_images": False, "reason": "nekopower_disabled"}
 
-    gate = _agent_server_facade._check_agent_api_gate()
-    if not isinstance(gate, dict) or not gate.get("ready"):
-        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
-
-    if gate.get("is_free_version"):
-        try:
-            quota_ok = await _check_task_agent_quota("dialogue:proactive")
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - fail closed when quota cannot be checked
-            quota_ok = False
-        if not quota_ok:
-            return {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
-
     clean_name = str(lanlan_name or "").strip()
     clean_key = str(session_key or "main").strip() or "main"
     clean_channel = str(channel_kind or "main").strip() or "main"
-    host = peek_host()
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
+    gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
+
     try:
-        if host is not None:
-            return await host.dialogue_capabilities(
-                lanlan_name=clean_name,
-                channel_kind=clean_channel,
-                session_key=clean_key,
-            )
-        return await probe_cold_dialogue_capabilities(
+        caps = await _probe_dialogue_model_caps(
             lanlan_name=clean_name,
             channel_kind=clean_channel,
             session_key=clean_key,
@@ -1106,12 +1112,40 @@ async def nekopower_dialogue_capabilities(
     except Exception:  # noqa: BLE001 - fail closed on capability lookup error
         return {"ready": False, "supports_images": False, "reason": "runtime_error"}
 
+    custom_slot = bool(caps.get("custom_slot"))
+    if not gate_ready and not (caps.get("ready") and custom_slot):
+        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+    if not caps.get("ready"):
+        return {
+            "ready": False,
+            "supports_images": False,
+            "reason": str(caps.get("reason") or "agent_api_not_ready"),
+        }
+
+    needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
+    if needs_free_quota:
+        try:
+            quota_ok = await _check_task_agent_quota("dialogue:proactive")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail closed when quota cannot be checked
+            quota_ok = False
+        if not quota_ok:
+            return {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
+
+    return {
+        "ready": True,
+        "supports_images": bool(caps.get("supports_images")),
+        "reason": "",
+    }
+
 
 @app.post("/nekopower/dialogue/proactive_turn")
 async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for proactive chat.
 
-    Pre-checks NekoPower enabled state, agent API readiness, and free daily quota
+    Pre-checks NekoPower enabled state, resolved Messenger model readiness, and
+    free daily quota (when the resolved Messenger model uses free-tier access)
     before constructing the host or invoking any model. Any unavailability, quota
     exhaustion, timeout, or runtime failure returns HTTP 200 with ``fallback=True``
     so ``main_logic/proactive_chat`` degrades seamlessly to legacy single-shot Phase 2.
@@ -1132,11 +1166,40 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     if not nekopower_on():
         return _dialogue_fallback("nekopower_disabled")
 
-    gate = _agent_server_facade._check_agent_api_gate()
-    if not isinstance(gate, dict) or not gate.get("ready"):
-        return _dialogue_fallback("agent_api_not_ready")
+    clean_name = lanlan_name.strip()
+    session_key = body.get("session_key")
+    channel_kind = body.get("channel_kind")
+    clean_key = session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main"
+    clean_channel = channel_kind.strip() if isinstance(channel_kind, str) and channel_kind.strip() else "main"
 
-    if gate.get("is_free_version"):
+    gate = _agent_server_facade._check_agent_api_gate()
+    gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
+    gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
+
+    caps: Dict[str, Any] = {}
+    try:
+        caps = await _probe_dialogue_model_caps(
+            lanlan_name=clean_name,
+            channel_kind=clean_channel,
+            session_key=clean_key,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - fall back to global gate check when cold probe cannot read overrides
+        caps = {}
+
+    custom_slot = bool(caps.get("custom_slot"))
+    if not gate_ready and not (caps.get("ready") and custom_slot):
+        return _dialogue_fallback("agent_api_not_ready")
+    if caps.get("reason") == "agent_dismissed":
+        return _dialogue_fallback("agent_dismissed")
+
+    needs_free_quota = (
+        bool(caps.get("free"))
+        if (caps.get("ready") and custom_slot)
+        else bool(caps.get("free") or gate_is_free)
+    )
+    if needs_free_quota:
         try:
             quota_ok = await _check_task_agent_quota("dialogue:proactive")
         except asyncio.CancelledError:
@@ -1146,8 +1209,6 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
         if not quota_ok:
             return _dialogue_fallback("quota_exhausted")
 
-    session_key = body.get("session_key")
-    channel_kind = body.get("channel_kind")
     system_context = body.get("system_context")
     images = body.get("images")
     memory_scope = body.get("memory_scope")
@@ -1161,10 +1222,10 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     try:
         host = await ready_host()
         result = await host.run_dialogue_turn(
-            lanlan_name=lanlan_name.strip(),
+            lanlan_name=clean_name,
             prompt_text=prompt_text.strip(),
-            session_key=session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main",
-            channel_kind=channel_kind.strip() if isinstance(channel_kind, str) and channel_kind.strip() else "main",
+            session_key=clean_key,
+            channel_kind=clean_channel,
             system_context=system_context if isinstance(system_context, str) else "",
             images=images if isinstance(images, list) else (),
             timeout_seconds=timeout_seconds,

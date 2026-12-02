@@ -639,6 +639,7 @@ class Phase2GuardedOutput:
     selected_music_link: dict[str, Any] | None = None
     music_content: dict[str, Any] | None = None
     is_music_used: bool = False
+    used_vision_image: bool = False
 
 
 async def _run_unified_phase1(
@@ -1054,6 +1055,8 @@ async def _run_phase2_generation(
         return llm
     silence_since_before_generation = _proactive_silence_since(mgr)
     generated: Phase2Generation | None = None
+    messenger_used_output = False
+    messenger_used_image = False
     if should_use_messenger_proactive(
         mgr,
         is_restricted_screen_only=is_restricted_screen_only,
@@ -1229,6 +1232,8 @@ async def _run_phase2_generation(
             if on_model_reply is not None:
                 on_model_reply()
                 on_model_reply = None
+            messenger_used_output = True
+            messenger_used_image = bool(messenger_payload.get("images"))
             generated = await _finalize_messenger_phase2_output(
                 mgr=mgr,
                 proactive_sid=proactive_sid,
@@ -1238,6 +1243,8 @@ async def _run_phase2_generation(
             )
 
     if generated is None:
+        messenger_used_output = False
+        messenger_used_image = False
         generated = await _generate_phase2_stream(
             mgr=mgr,
             proactive_sid=proactive_sid,
@@ -1299,6 +1306,11 @@ async def _run_phase2_generation(
         human_text=human_text,
         screenshot_b64=screenshot_b64,
         phase2_use_vision=use_vision,
+        initial_used_vision_image=(
+            messenger_used_image
+            if messenger_used_output
+            else bool(use_vision and screenshot_b64)
+        ),
         phase2_disable_thinking=disable_thinking,
         proactive_lang=proactive_lang,
         master_name=master_name,
@@ -1729,10 +1741,16 @@ async def _guard_phase2_output(
     phase2_disable_thinking: bool,
     proactive_lang: str,
     master_name: str,
+    initial_used_vision_image: bool | None = None,
     log: logging.Logger | None = None,
 ) -> Phase2GuardedOutput:
     """Apply Phase 2 dedup and data guards in their established order."""
     active_logger = log or logger
+    used_vision_image = (
+        bool(phase2_use_vision and screenshot_b64)
+        if initial_used_vision_image is None
+        else bool(initial_used_vision_image)
+    )
 
     def _output(
         *,
@@ -1747,6 +1765,7 @@ async def _guard_phase2_output(
             selected_music_link=selected_music_link,
             music_content=music_content,
             is_music_used=is_music_used,
+            used_vision_image=used_vision_image,
         )
 
     music_only_pending = (
@@ -2375,6 +2394,7 @@ async def _guard_phase2_output(
             music_content = None
         response_text = cleaned
         full_text = cleaned
+        used_vision_image = bool(phase2_use_vision and screenshot_b64)
 
     has_music_topic = "music" in active_channels
     is_music_used = has_music_topic and source_tag == "MUSIC"

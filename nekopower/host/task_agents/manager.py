@@ -1190,18 +1190,30 @@ class TaskAgentManager(
         return model_cfg, bool(choice.free), choice.columns()
 
     async def dialogue_model_capabilities(self, session: Session | None) -> dict[str, Any]:
-        """Return read-only readiness and image-input capability for a Messenger dialogue session."""
+        """Return read-only readiness, image-input capability, and billing status for a Messenger session."""
         if session is not None:
             choice = await self.session_model(session, record=False)
         else:
             choice = await self._new_session_model("messenger")
         if choice.config is None:
-            return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+            return {
+                "ready": False,
+                "supports_images": False,
+                "free": False,
+                "custom_slot": False,
+                "reason": "agent_api_not_ready",
+            }
         if "supports_images" in choice.config:
             supports_images = bool(choice.config["supports_images"])
         else:
             supports_images = await self._sees_images(choice.config)
-        return {"ready": True, "supports_images": bool(supports_images), "reason": ""}
+        return {
+            "ready": True,
+            "supports_images": bool(supports_images),
+            "free": bool(choice.free),
+            "custom_slot": not bool(choice.agent),
+            "reason": "",
+        }
 
     async def check_dialogue_quota(self, session_id: str, *, free: bool) -> tuple[bool, str]:
         """Pre-check free daily quota and per-run usage limits before starting a dialogue turn."""

@@ -2811,9 +2811,14 @@ async def handle_proactive_chat(
         selected_music_link = guarded_output.selected_music_link
         music_content = guarded_output.music_content
         is_music_used = guarded_output.is_music_used
+        used_vision_image = getattr(guarded_output, "used_vision_image", None)
         phase2_use_vision = bool(
             screenshot_b64_for_phase2
-            and model_config.has_vision_model
+            and (
+                model_config.has_vision_model
+                if used_vision_image is None
+                else used_vision_image
+            )
             and not await _privacy_mode_active_for_round()
         )
         delivery_commit = await _commit_proactive_delivery(

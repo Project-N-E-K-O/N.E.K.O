@@ -222,6 +222,9 @@ def _runtime_accepts_images(runtime: Any) -> bool:
     return False
 
 
+_STATUS_CLEANUP_TIMEOUT_SECONDS = 2.0
+
+
 async def _await_with_deadline(awaitable: Any, deadline: float) -> Any:
     """Await ``awaitable`` within the remaining budget before monotonic ``deadline``."""
     remaining = deadline - time.monotonic()
@@ -300,7 +303,13 @@ async def probe_cold_dialogue_capabilities(
 
     if bound_row is not None:
         if bound_row.get("dismissed_at") is not None:
-            return {"ready": False, "supports_images": False, "reason": "agent_dismissed"}
+            return {
+                "ready": False,
+                "supports_images": False,
+                "free": False,
+                "custom_slot": False,
+                "reason": "agent_dismissed",
+            }
         model_ident = str(bound_row.get("model_ident") or "")
         model_slot = str(bound_row.get("model_slot") or "")
         model_tier = str(bound_row.get("model_tier") or "")
@@ -310,19 +319,25 @@ async def probe_cold_dialogue_capabilities(
                 choice = await role_models.again(model_slot, model_ident, model_tier)
             except SlotUnavailable:
                 # Never assume the preset's image capability when a bound session's settled slot is unreadable.
-                return {"ready": True, "supports_images": False, "reason": ""}
+                return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
         elif model_set:
             try:
                 choice = await role_models.slot(model_set)
             except SlotUnavailable:
-                return {"ready": True, "supports_images": False, "reason": ""}
+                return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
         else:
             choice = await role_models.choose(str(bound_row.get("preset") or "messenger"), None, _nobody)
     else:
         choice = await role_models.choose("messenger", None, _nobody)
 
     if choice.config is None:
-        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+        return {
+            "ready": False,
+            "supports_images": False,
+            "free": False,
+            "custom_slot": False,
+            "reason": "agent_api_not_ready",
+        }
     if "supports_images" in choice.config:
         supports_images = bool(choice.config["supports_images"])
     else:
@@ -331,7 +346,13 @@ async def probe_cold_dialogue_capabilities(
                 choice.config.get("base_url"), choice.config.get("model")
             )
         )
-    return {"ready": True, "supports_images": supports_images, "reason": ""}
+    return {
+        "ready": True,
+        "supports_images": supports_images,
+        "free": bool(choice.free),
+        "custom_slot": not bool(choice.agent),
+        "reason": "",
+    }
 
 
 class ChannelService:
@@ -359,6 +380,8 @@ class ChannelService:
         self._enabled = enabled
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        self._cleanup_tasks: set[asyncio.Future[Any]] = set()
+        self._session_turn_gen: dict[str, int] = {}
         self._closed = False
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
@@ -368,6 +391,48 @@ class ChannelService:
             self._session_locks[session_id] = lock
         return lock
 
+    def _track_cleanup_task(self, task: asyncio.Future[Any]) -> None:
+        """Track a deferred cleanup task so close() cancels it and exceptions are retrieved."""
+        self._cleanup_tasks.add(task)
+
+        def _done(done_task: asyncio.Future[Any]) -> None:
+            self._cleanup_tasks.discard(done_task)
+            if not done_task.cancelled():
+                try:
+                    done_task.exception()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        task.add_done_callback(_done)
+
+    def _schedule_deferred_close(
+        self,
+        session_id: str,
+        turn_gen: int,
+        pending_write: asyncio.Future[Any] | None = None,
+    ) -> None:
+        """Settle session status to 'closed' in the background without clobbering newer turns."""
+        if pending_write is not None:
+            self._track_cleanup_task(pending_write)
+        if self._closed:
+            return
+
+        async def _settle() -> None:
+            if pending_write is not None:
+                try:
+                    await asyncio.shield(pending_write)
+                except Exception:  # noqa: BLE001 - pending running write did not commit
+                    return
+            if self._closed or self._session_turn_gen.get(session_id) != turn_gen:
+                return
+            try:
+                await self._ledger.update_session(session_id, status="closed", last_active_at=time.time())
+            except Exception:  # noqa: BLE001 - best-effort deferred status settle
+                pass
+
+        task = asyncio.create_task(_settle())
+        self._track_cleanup_task(task)
+
     async def close(self) -> None:
         """Prevent new dialogue turns and cancel any active silent turns."""
         self._closed = True
@@ -376,6 +441,11 @@ class ChannelService:
             task.cancel()
         if active:
             await asyncio.gather(*active, return_exceptions=True)
+        cleanup = [task for task in list(self._cleanup_tasks) if not task.done()]
+        for task in cleanup:
+            task.cancel()
+        if cleanup:
+            await asyncio.gather(*cleanup, return_exceptions=True)
 
     def _build_dialogue_tools(
         self,
@@ -502,9 +572,21 @@ class ChannelService:
     ) -> dict[str, Any]:
         """Return read-only readiness and image-input support for a channel's Messenger task agent."""
         if self._closed:
-            return {"ready": False, "supports_images": False, "reason": "host_shutting_down"}
+            return {
+                "ready": False,
+                "supports_images": False,
+                "free": False,
+                "custom_slot": False,
+                "reason": "host_shutting_down",
+            }
         if self._enabled is not None and not self._enabled():
-            return {"ready": False, "supports_images": False, "reason": "nekopower_disabled"}
+            return {
+                "ready": False,
+                "supports_images": False,
+                "free": False,
+                "custom_slot": False,
+                "reason": "nekopower_disabled",
+            }
 
         clean_name = str(lanlan_name or "").strip()
         clean_channel = str(channel_kind or "main").strip() or "main"
@@ -516,7 +598,13 @@ class ChannelService:
             if binding is not None:
                 bound = await self._ledger.get_session(binding.session_id)
                 if bound is not None and not await self._ledger.session_alive(bound):
-                    return {"ready": False, "supports_images": False, "reason": "agent_dismissed"}
+                    return {
+                        "ready": False,
+                        "supports_images": False,
+                        "free": False,
+                        "custom_slot": False,
+                        "reason": "agent_dismissed",
+                    }
 
         return await self._task_agents.dialogue_model_capabilities(bound)
 
@@ -583,7 +671,15 @@ class ChannelService:
         channel_lock_key = f"{clean_name}\0{clean_channel}\0{clean_key}"
         lock = self._lock_for(channel_lock_key)
         if lock.locked():
-            existing_busy = await self._ledger.get_channel_binding(clean_name, clean_channel, clean_key)
+            busy_deadline = min(deadline, time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS)
+            try:
+                existing_busy = await _await_with_deadline(
+                    self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), busy_deadline
+                )
+            except asyncio.TimeoutError:
+                if time.monotonic() >= deadline:
+                    return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
+                existing_busy = None
             return DialogueTurnResult(
                 ok=False,
                 fallback=True,
@@ -779,6 +875,8 @@ class ChannelService:
             "quota_exhausted": False,
         }
 
+        turn_gen = self._session_turn_gen.get(session.id, 0) + 1
+        self._session_turn_gen[session.id] = turn_gen
         ledger_marked_running = False
         token_issued = False
         listener_registered = False
@@ -807,11 +905,17 @@ class ChannelService:
                 await _await_with_deadline(asyncio.shield(running_write), deadline)
                 ledger_marked_running = True
             except (asyncio.CancelledError, asyncio.TimeoutError):
-                # Wait for the in-flight SQLite worker write to settle so finally:
-                # always resets status='closed' if it committed before cancelling.
+                # Bound synchronous wait for the in-flight SQLite write; if it is still
+                # stuck past the short cleanup budget, hand off to a generation-guarded
+                # deferred closer so the caller receives timeout/cancel promptly and a
+                # late settle can never clobber a newer turn's status.
                 try:
-                    await running_write
+                    await asyncio.wait_for(
+                        asyncio.shield(running_write), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS
+                    )
                     ledger_marked_running = True
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    self._schedule_deferred_close(session.id, turn_gen, pending_write=running_write)
                 except Exception:  # noqa: BLE001 - write did not commit
                     pass
                 raise
@@ -964,9 +1068,19 @@ class ChannelService:
                     self._task_agents.unregister_dialogue_listener(session.id)
                 if token_issued:
                     self._gateway.revoke(turn_id)
-                if ledger_marked_running:
+                if ledger_marked_running and self._session_turn_gen.get(session.id) == turn_gen:
+                    close_write = asyncio.ensure_future(
+                        self._ledger.update_session(session.id, status="closed", last_active_at=time.time())
+                    )
                     try:
-                        await self._ledger.update_session(session.id, status="closed", last_active_at=time.time())
+                        await asyncio.wait_for(
+                            asyncio.shield(close_write), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS
+                        )
+                    except asyncio.TimeoutError:
+                        self._track_cleanup_task(close_write)
+                    except asyncio.CancelledError:
+                        self._track_cleanup_task(close_write)
+                        raise
                     except Exception:  # noqa: BLE001 - best-effort status settle
                         pass
 

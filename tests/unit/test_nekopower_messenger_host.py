@@ -1685,7 +1685,9 @@ async def test_dialogue_capabilities_and_images_unsupported_guard(
     )
     try:
         caps = await host.dialogue_capabilities(lanlan_name="Xiao8")
-        assert caps == {"ready": True, "supports_images": False, "reason": ""}
+        assert caps["ready"] is True
+        assert caps["supports_images"] is False
+        assert caps["reason"] == ""
 
         # Passing an inbound image to a text-only Messenger must fall back with 0 LLM requests.
         tiny_png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
@@ -1795,7 +1797,13 @@ async def test_probe_cold_dialogue_capabilities_real_default_and_bound_session_m
     cold_default = await channel_mod.probe_cold_dialogue_capabilities(
         root=root, lanlan_name="Xiao8", slots=slots, agent_config=_agent_cfg
     )
-    assert cold_default == {"ready": True, "supports_images": True, "reason": ""}
+    assert cold_default == {
+        "ready": True,
+        "supports_images": True,
+        "free": False,
+        "custom_slot": False,
+        "reason": "",
+    }
 
     # 2. Persist a channel binding overridden to text-only slot, shut down host, and re-probe cold.
     host = NekoPowerHost(
@@ -1815,7 +1823,13 @@ async def test_probe_cold_dialogue_capabilities_real_default_and_bound_session_m
     cold_bound_text = await channel_mod.probe_cold_dialogue_capabilities(
         root=root, lanlan_name="Xiao8", slots=slots, agent_config=_agent_cfg
     )
-    assert cold_bound_text == {"ready": True, "supports_images": False, "reason": ""}
+    assert cold_bound_text == {
+        "ready": True,
+        "supports_images": False,
+        "free": False,
+        "custom_slot": True,
+        "reason": "",
+    }
 
     # 3. Dismiss the bound Messenger, shut down host, and verify cold probe reports agent_dismissed.
     host2 = NekoPowerHost(
@@ -1833,7 +1847,13 @@ async def test_probe_cold_dialogue_capabilities_real_default_and_bound_session_m
     cold_dismissed = await channel_mod.probe_cold_dialogue_capabilities(
         root=root, lanlan_name="Xiao8", slots=slots, agent_config=_agent_cfg
     )
-    assert cold_dismissed == {"ready": False, "supports_images": False, "reason": "agent_dismissed"}
+    assert cold_dismissed == {
+        "ready": False,
+        "supports_images": False,
+        "free": False,
+        "custom_slot": False,
+        "reason": "agent_dismissed",
+    }
 
 
 @pytest.mark.asyncio
@@ -1893,5 +1913,251 @@ async def test_dialogue_turn_rejects_missing_stop_reason_and_enforces_prep_deadl
         assert res_timeout.reason == "timeout"
         sess_after = await host.ledger.get_session(res_missing_stop.session_id)
         assert sess_after is not None and sess_after.status == "closed"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_paid_messenger_override_bypasses_exhausted_global_free_quota_cold_and_warm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When global Agent is free (exhausted) or unready, a paid Messenger slot override must still run."""
+    from types import SimpleNamespace
+
+    import app.agent_server as agent_facade
+    import app.agent_server.api_runtime as api_runtime
+    import app.agent_server.nekopower_mount as nekopower_mount
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+
+    class _FreeGlobalPaidMessengerSlots:
+        def __init__(self) -> None:
+            self.by_id = {
+                "slot_free_agent": SimpleNamespace(
+                    slot_id="slot_free_agent",
+                    name="Free Agent",
+                    source="host_follow",
+                    host_api="agent",
+                    model="free-agent-model",
+                    base_url="http://127.0.0.1:9994/v1",
+                    api_key="free-access",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling",),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=True,
+                    error_code="",
+                ),
+                "slot_paid_messenger": SimpleNamespace(
+                    slot_id="slot_paid_messenger",
+                    name="Paid Vision Messenger",
+                    source="manual",
+                    host_api="",
+                    model="paid-messenger-model",
+                    base_url="http://127.0.0.1:9993/v1",
+                    api_key="sk-paid-user-key",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling", "image_input"),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+            }
+
+        async def list(self) -> list[Any]:
+            return list(self.by_id.values())
+
+        async def resolve(self, slot_id: str) -> Any:
+            if slot_id not in self.by_id:
+                raise SlotUnavailable(SLOT_NOT_FOUND)
+            return self.by_id[slot_id]
+
+        async def tier(self, _host_api: str) -> dict[str, Any]:
+            return {
+                "model": "free-agent-model",
+                "base_url": "http://127.0.0.1:9994/v1",
+                "api_key": "free-access",
+            }
+
+    root = tmp_path / "paid_override_vs_free_global"
+    slots = _FreeGlobalPaidMessengerSlots()
+
+    async def _free_agent_cfg() -> dict[str, Any]:
+        return {"model": "free-agent-model", "base_url": "http://127.0.0.1:9994/v1", "api_key": "free-access"}
+
+    async def _quota_exhausted(_cid: str) -> bool:
+        return False
+
+    runtimes: list[_FakeDialogueRuntime] = []
+    host = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=_free_agent_cfg,
+        model_slots=slots,
+        task_agent_quota_check=_quota_exhausted,
+        runtime_factory=lambda on_ev, cb: (runtimes.append(_FakeDialogueRuntime(on_ev, cb, reply_text="Paid reply!")), runtimes[-1])[1],
+    )
+    try:
+        # Configure preset-level paid override for messenger.
+        await host.set_role_model("messenger", "slot_paid_messenger")
+
+        monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+        monkeypatch.setattr(
+            agent_facade,
+            "_check_agent_api_gate",
+            lambda: {"ready": True, "reasons": [], "is_free_version": True},
+        )
+        monkeypatch.setattr(nekopower_mount, "_check_task_agent_quota", _quota_exhausted)
+
+        # 1. Cold capabilities check (peek_host is None; ready_host must NOT be called).
+        cold_ready_called = False
+
+        async def _fail_ready_host() -> Any:
+            nonlocal cold_ready_called
+            cold_ready_called = True
+            raise AssertionError("ready_host must not be built on cold capabilities probe")
+
+        orig_cold_probe = channel_mod.probe_cold_dialogue_capabilities
+
+        async def _real_cold_probe(**kwargs: Any) -> dict[str, Any]:
+            return await orig_cold_probe(
+                root=root, slots=slots, agent_config=_free_agent_cfg, **kwargs
+            )
+
+        monkeypatch.setattr(api_runtime, "peek_host", lambda: None)
+        monkeypatch.setattr(api_runtime, "ready_host", _fail_ready_host)
+        monkeypatch.setattr(channel_mod, "probe_cold_dialogue_capabilities", _real_cold_probe)
+
+        cold_caps = await api_runtime.nekopower_dialogue_capabilities(lanlan_name="Xiao8")
+        assert cold_caps == {"ready": True, "supports_images": True, "reason": ""}
+        assert cold_ready_called is False
+
+        # 2. Warm capabilities check (peek_host returns host).
+        monkeypatch.setattr(api_runtime, "peek_host", lambda: host)
+        warm_caps = await api_runtime.nekopower_dialogue_capabilities(lanlan_name="Xiao8")
+        assert warm_caps == {"ready": True, "supports_images": True, "reason": ""}
+
+        # 3. POST /nekopower/dialogue/proactive_turn runs paid override despite exhausted free quota.
+        async def _return_host() -> NekoPowerHost:
+            return host
+
+        monkeypatch.setattr(api_runtime, "ready_host", _return_host)
+        resp = await api_runtime.nekopower_dialogue_proactive_turn(
+            {"lanlan_name": "Xiao8", "prompt_text": "Say hi on paid override!"}
+        )
+        assert resp["ok"] is True
+        assert resp["fallback"] is False
+        assert resp["text"] == "Paid reply!"
+        assert runtimes[-1].started_specs[-1].model.model == "paid-messenger-model"
+
+        # 4. Also succeeds when global Agent gate reports ready=False but paid override slot is configured.
+        monkeypatch.setattr(
+            agent_facade,
+            "_check_agent_api_gate",
+            lambda: {"ready": False, "reasons": ["no_global_agent_key"], "is_free_version": False},
+        )
+        caps_when_global_unready = await api_runtime.nekopower_dialogue_capabilities(lanlan_name="Xiao8")
+        assert caps_when_global_unready == {"ready": True, "supports_images": True, "reason": ""}
+        resp_unready = await api_runtime.nekopower_dialogue_proactive_turn(
+            {"lanlan_name": "Xiao8", "prompt_text": "Still works with paid slot!"}
+        )
+        assert resp_unready["ok"] is True and resp_unready["fallback"] is False
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_bounds_hung_status_write_and_busy_lookup_without_clobbering_next_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hung status='running' write and busy-branch binding lookup must honor bounds without clobbering Turn 2."""
+    host = NekoPowerHost(
+        root=tmp_path / "bounded_status_and_busy",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Turn OK"),
+    )
+    try:
+        # Establish initial channel binding.
+        r0 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Init")
+        assert r0.ok is True and r0.session_id is not None
+
+        # 1. Hung get_channel_binding during session_busy must honor both caller deadline and fast cap.
+        from config import nekopower_settings as np_settings
+
+        monkeypatch.setattr(np_settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.2)
+        orig_get_binding = host.ledger.get_channel_binding
+        lock = host.channels._lock_for("Xiao8\0main\0main")
+
+        async def _hung_get_binding(*_args: Any, **_kwargs: Any) -> Any:
+            await asyncio.sleep(30.0)
+            return None
+
+        async with lock:
+            monkeypatch.setattr(host.ledger, "get_channel_binding", _hung_get_binding)
+            # 1a. Tight caller deadline expires before busy lookup cap -> reason='timeout'.
+            monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 1.0)
+            res_busy_timeout = await asyncio.wait_for(
+                host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Busy hung", timeout_seconds=0.2),
+                timeout=2.0,
+            )
+            assert res_busy_timeout.ok is False
+            assert res_busy_timeout.fallback is True
+            assert res_busy_timeout.reason == "timeout"
+
+            # 1b. Ample caller deadline but hung lookup hits short cap -> fast session_busy with session_id=None.
+            monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.2)
+            res_busy_fast = await asyncio.wait_for(
+                host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Busy fast reject", timeout_seconds=5.0),
+                timeout=2.0,
+            )
+            assert res_busy_fast.ok is False
+            assert res_busy_fast.fallback is True
+            assert res_busy_fast.reason == "session_busy"
+            assert res_busy_fast.session_id is None
+        monkeypatch.setattr(host.ledger, "get_channel_binding", orig_get_binding)
+
+        # 2. Hung update_session(status='running') must return timeout promptly (bounded ~0.4s, not 30s)
+        #    and its late deferred closer must NOT clobber Turn 2 once Turn 2 starts.
+        orig_update = host.ledger.update_session
+        release_hung_write = asyncio.Event()
+        hung_write_started = asyncio.Event()
+        first_running_blocked = {"done": False}
+        closed_calls: list[str] = []
+
+        async def _intercept_update(session_id: str, **kwargs: Any) -> Any:
+            if kwargs.get("status") == "running" and not first_running_blocked["done"]:
+                first_running_blocked["done"] = True
+                hung_write_started.set()
+                await release_hung_write.wait()
+            if kwargs.get("status") == "closed":
+                closed_calls.append(session_id)
+            return await orig_update(session_id, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "update_session", _intercept_update)
+        res_hung_running = await asyncio.wait_for(
+            host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hung running write", timeout_seconds=0.2),
+            timeout=2.0,
+        )
+        assert hung_write_started.is_set()
+        assert res_hung_running.ok is False
+        assert res_hung_running.fallback is True
+        assert res_hung_running.reason == "timeout"
+
+        # Now start Turn 2 (advances session turn generation), then release Turn 1's hung write.
+        closed_before_t2 = len(closed_calls)
+        r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Turn 2 healthy")
+        assert r2.ok is True and r2.text == "Turn OK"
+        closed_after_t2 = len(closed_calls)
+        assert closed_after_t2 == closed_before_t2 + 1
+
+        release_hung_write.set()
+        await asyncio.sleep(0.1)
+        # Turn 1's deferred closer saw generation mismatch and did NOT issue a stale 'closed' write!
+        assert len(closed_calls) == closed_after_t2
     finally:
         await host.shutdown()

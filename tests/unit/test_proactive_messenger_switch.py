@@ -1439,3 +1439,91 @@ async def test_privacy_toggled_during_vision_consent_rechecks_privacy_and_emits_
     assert payload["images"] == []
     assert "secret_ide_session" not in payload["prompt_text"]
     assert "secret_ide_session" not in payload["system_context"]
+
+
+@pytest.mark.asyncio
+async def test_messenger_only_image_support_preserves_visual_delivery_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When no legacy vision model is configured but Messenger sees the screenshot, delivery preserves visual state."""
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=False,
+        messenger_supports_images=True,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "DesignCanvas", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+
+    result = await _invoke_proactive(harness, enabled_modes=["vision"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "chat"
+    assert harness.seen_legacy_messages == []
+    # Messenger saw the screenshot and succeeded -> preserve next-reply screenshot & screen_observation payload.
+    assert (
+        harness.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"]
+        == jpeg_b64
+    )
+    assert result.body.get("screen_observation") is not None
+
+
+@pytest.mark.asyncio
+async def test_messenger_only_image_support_fallback_to_legacy_discards_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When Messenger-only image support falls back to legacy text-only Phase 2, delivery discards the screenshot."""
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+
+    async def _messenger_fallback(_url: str, **_kwargs):
+        return _FakeResponse(
+            status_code=200,
+            json_data={
+                "ok": False,
+                "fallback": True,
+                "text": "",
+                "tool_used": False,
+                "tools_called": [],
+                "session_id": None,
+                "reason": "timeout",
+            },
+        )
+
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=False,
+        messenger_supports_images=True,
+        messenger_post_handler=_messenger_fallback,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "DesignCanvas", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+
+    result = await _invoke_proactive(harness, enabled_modes=["vision"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "chat"
+    assert len(harness.seen_legacy_messages) == 1
+    # Legacy text-only model never saw the screenshot -> discard next-reply screenshot & screen_observation payload.
+    assert (
+        harness.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"]
+        is None
+    )
+    assert result.body.get("screen_observation") is None
