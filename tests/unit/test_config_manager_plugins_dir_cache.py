@@ -374,6 +374,40 @@ def test_get_plugins_directory_re_resolves_when_cached_root_vanishes(
     assert config_manager_module._config_manager is singleton
 
 
+def test_get_plugins_directory_vanished_root_with_env_still_selecting_it(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real ConfigManager: if the env still selects the vanished root, a fresh resolution
+    returns that root again (pre-existing behavior) and the singleton is not reused or replaced."""
+    import shutil
+
+    _tmp_path, _appdata_dir, selected_root = _isolated_config_manager_env
+    original_get_docs = ConfigManager._get_documents_directory
+    probe_calls = 0
+
+    def counting_get_docs(self):
+        nonlocal probe_calls
+        probe_calls += 1
+        return original_get_docs(self)
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", counting_get_docs)
+
+    singleton = get_config_manager(migrate=False)
+    expected = (selected_root / "plugins").resolve()
+    assert Path(get_plugins_directory()).resolve() == expected
+    assert probe_calls == 1
+
+    shutil.rmtree(selected_root)
+
+    assert Path(get_plugins_directory()).resolve() == expected
+    # A fresh manager resolved the root (no singleton reuse) ...
+    assert probe_calls == 2
+    # ... and, as before this PR, the env-selected root is recreated by the ensure path.
+    assert expected.is_dir()
+    assert config_manager_module._config_manager is singleton
+
+
 def test_app_data_directory_log_is_deduplicated_per_path(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,

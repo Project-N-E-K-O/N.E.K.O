@@ -375,10 +375,13 @@ def _manager_matches_storage_env(manager) -> bool:
 def _manager_runtime_root_present(manager) -> bool:
     """Whether the cached ``app_docs_dir`` still exists as a directory.
 
-    If it vanished (e.g. an external drive was unmounted), reusing the cached
-    manager would skip StorageRootsMixin.__init__'s availability / recovery
-    resolution and ``ensure_plugins_directory()`` would recreate the stale tree.
-    Treat it as a cache miss so a throwaway manager re-resolves the root.
+    If it vanished (e.g. an external drive was unmounted), singleton reuse is
+    abandoned and ``get_plugins_directory()`` builds a throwaway manager, i.e. it
+    resolves the root exactly as it did before the singleton was reused here,
+    including StorageRootsMixin.__init__'s availability / recovery handling.
+    This does not by itself prevent recreating the old root: when
+    ``NEKO_STORAGE_SELECTED_ROOT`` still names it, the fresh resolution returns
+    it again and ``ensure_plugins_directory()`` recreates it, as before.
     """
     app_docs_dir = getattr(manager, "app_docs_dir", None)
     if not app_docs_dir:
