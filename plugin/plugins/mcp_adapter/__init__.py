@@ -1707,6 +1707,18 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             suffix += 1
         return candidate
 
+    def _chat_tool_injected(self, tool_id: str) -> bool:
+        """Whether ``tool_id`` already has a chat injection with a local handler.
+
+        A pending mapping whose removal failed after its handler was released
+        is kept only so a later disable can retry the remote removal; enabling
+        registers it again.
+        """
+        if tool_id in self._chat_tools:
+            return True
+        pending = self._pending_chat_tools.get(tool_id)
+        return pending is not None and self._holds_llm_tool_locally(str(pending.get("llm_name") or ""))
+
     async def _confirm_pending_chat_tools_locked(self, server_name: str) -> int:
         """Confirm a server's pending chat injections have taken effect on main_server in one batch.
 
@@ -1791,7 +1803,11 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             if info is None:
                 continue
             llm_name = str(info.get("llm_name") or "")
-            if llm_name in confirmed_names:
+            if not self._holds_llm_tool_locally(llm_name):
+                # No local handler (released by a removal that then failed): never
+                # confirm it; keep it pending so a later disable retries the removal.
+                self._pending_chat_tools[tid] = info
+            elif llm_name in confirmed_names:
                 self._chat_tools[tid] = info
                 confirmed_count += 1
             else:
@@ -1818,8 +1834,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         ``_confirm_pending_chat_tools_locked``. Registration paths (connection callbacks,
         enabling the toggle) must not await each tool's confirmation here, which would multiply stalls by tool count.
         """
-        if tool_id in self._chat_tools or tool_id in self._pending_chat_tools:
+        if self._chat_tool_injected(tool_id):
             return "registered"
+        # A pending mapping without a local handler is registered again below (its
+        # name is free locally, so normally reused) and replaced once that succeeds.
         try:
             parameters = portable_chat_schema(
                 schema if isinstance(schema, dict) else {"type": "object", "properties": {}}
@@ -3048,7 +3066,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                         tool_id = f"mcp_{server_name}_{tool.name}"
                         if self._route_engine is None or self._route_engine.get_tool_server(tool_id) != server_name:
                             continue
-                        if tool_id in self._chat_tools or tool_id in self._pending_chat_tools:
+                        if self._chat_tool_injected(tool_id):
                             expected_tool_ids.add(tool_id)
                             continue
                         outcome = await self._register_chat_tool_local_locked(

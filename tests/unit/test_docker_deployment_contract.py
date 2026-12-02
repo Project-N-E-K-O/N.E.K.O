@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -380,7 +381,13 @@ def test_entrypoint_hands_the_tool_registration_credential_to_main_and_agent_onl
     assert "NEKO_TOOL_REGISTRATION_TOKEN" not in launch_command("app.memory_server")
     # The plugin host starts only after main_server consumed its file.
     assert 'while [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ]' in start_block
-    assert 'rm -f "$TOOL_REGISTRATION_TOKEN_DIR/main"' in start_block
+    # A main_server that never consumed its file fails the start before the
+    # plugin host is launched, and neither file is left behind.
+    wait_branch = start_block.split('if [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ]; then', 1)[1].split("fi\n", 1)[0]
+    assert 'rm -f "$TOOL_REGISTRATION_TOKEN_DIR/main" "$TOOL_REGISTRATION_TOKEN_DIR/agent"' in wait_branch
+    assert "return 1" in wait_branch
+    services = re.search(r"local services=\(([^)]*)\)", start_block).group(1)
+    assert services.index("app/main_server/") < services.index("app/agent_server/")
     assert "export NEKO_TOOL_REGISTRATION_TOKEN" not in script
     for line in script.splitlines():
         if "echo" in line:
@@ -401,13 +408,19 @@ def test_entrypoint_hands_the_tool_registration_credential_to_main_and_agent_onl
         [
             bash_bin, "-euo", "pipefail", "-c",
             f'{fn_src}\nprepare_tool_registration_token_files "$1"\n'
-            'stat -c "%a" "$TOOL_REGISTRATION_TOKEN_DIR" "$TOOL_REGISTRATION_TOKEN_DIR/main"\n'
-            'cat "$TOOL_REGISTRATION_TOKEN_DIR/main"; echo; cat "$TOOL_REGISTRATION_TOKEN_DIR/agent"; echo\n'
-            'rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"',
+            'printf "%s\\n" "$TOOL_REGISTRATION_TOKEN_DIR"',
             "bash", sys.executable,
         ],
         env=probe_env, capture_output=True, text=True, check=True,
     )
-    dir_mode, file_mode, main_value, agent_value = probe.stdout.strip().splitlines()
-    assert dir_mode == "700" and file_mode == "600"
-    assert main_value and main_value == agent_value
+    token_dir = Path(probe.stdout.strip().splitlines()[-1])
+    try:
+        # Python's stat, not GNU stat flags, so the probe also runs on macOS.
+        assert stat.S_IMODE(os.stat(token_dir).st_mode) == 0o700
+        for name in ("main", "agent"):
+            assert stat.S_IMODE(os.stat(token_dir / name).st_mode) == 0o600
+        main_value = (token_dir / "main").read_text(encoding="utf-8")
+        agent_value = (token_dir / "agent").read_text(encoding="utf-8")
+        assert main_value and main_value == agent_value
+    finally:
+        shutil.rmtree(token_dir, ignore_errors=True)

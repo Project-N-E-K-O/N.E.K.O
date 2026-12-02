@@ -184,6 +184,31 @@ def test_file_value_is_taken_and_the_file_and_variable_removed(monkeypatch, tmp_
     assert not token_file.exists()
 
 
+def test_a_file_that_cannot_be_removed_stops_the_load(monkeypatch, tmp_path):
+    token_file = tmp_path / "token"
+    token_file.write_text("file-credential\n", encoding="utf-8")
+    monkeypatch.setenv(credential.ENV_TOKEN_FILE, str(token_file))
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(credential.os, "unlink", refuse)
+    with pytest.raises(PermissionError):
+        credential._load_initial_token()
+
+
+def test_a_file_already_removed_after_reading_still_loads(monkeypatch, tmp_path):
+    token_file = tmp_path / "token"
+    token_file.write_text("file-credential\n", encoding="utf-8")
+    monkeypatch.setenv(credential.ENV_TOKEN_FILE, str(token_file))
+
+    def gone(path):
+        raise FileNotFoundError(2, "No such file or directory", path)
+
+    monkeypatch.setattr(credential.os, "unlink", gone)
+    assert credential._load_initial_token() == "file-credential"
+
+
 def test_value_in_the_environment_is_not_accepted(monkeypatch):
     monkeypatch.delenv(credential.ENV_TOKEN_FILE, raising=False)
     monkeypatch.setenv("NEKO_TOOL_REGISTRATION_TOKEN", "env-credential")
@@ -237,7 +262,7 @@ def test_launcher_hands_the_credential_only_to_main_and_agent(monkeypatch, modul
             handed.append(list(handoff) if handoff is not None else None)
 
     monkeypatch.setattr(launcher, "check_port", lambda port: False)
-    monkeypatch.setattr(launcher, "Event", lambda: object())
+    monkeypatch.setattr(launcher, "Event", object)
     monkeypatch.setattr(launcher, "Process", _Process)
     server = {"name": module, "module": module, "port": 59998}
     assert launcher.start_server(server) is True
@@ -310,10 +335,12 @@ def test_spawned_server_receives_the_credential_and_its_spawned_children_do_not(
     process.start()
     handoff.clear()
     try:
-        assert parent_conn.poll(60)
+        child_conn.close()
+        assert parent_conn.poll(90), "the server child never answered"
         installed, grandchild_value, child_handoff_after = parent_conn.recv()
     finally:
-        process.join(60)
+        parent_conn.close()
+        helpers._reap(process)
     assert installed == "spawn-credential"
     assert child_handoff_after == []
     assert grandchild_value and grandchild_value != "spawn-credential"

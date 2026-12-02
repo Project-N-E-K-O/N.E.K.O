@@ -25,8 +25,25 @@ def spawned_server_child(handoff, conn) -> None:
     grandchild = multiprocessing.get_context("spawn").Process(
         target=spawned_plugin_like_child, args=(inner_child,),
     )
-    grandchild.start()
-    grandchild_value = inner_parent.recv()
-    grandchild.join(30)
-    conn.send((installed, grandchild_value, handoff))
-    conn.close()
+    try:
+        grandchild.start()
+        # Only the grandchild keeps its end open, so its exit ends the wait.
+        inner_child.close()
+        # None tells the test the grandchild never answered.
+        grandchild_value = inner_parent.recv() if inner_parent.poll(30) else None
+        conn.send((installed, grandchild_value, handoff))
+    finally:
+        inner_parent.close()
+        inner_child.close()
+        conn.close()
+        _reap(grandchild)
+
+
+def _reap(process) -> None:
+    """Join a child; one still alive after the wait is terminated."""
+    if process.pid is None:
+        return
+    process.join(30)
+    if process.is_alive():
+        process.terminate()
+        process.join(10)

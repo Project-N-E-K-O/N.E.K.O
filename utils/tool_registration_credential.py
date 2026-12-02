@@ -47,8 +47,11 @@ def _read_token_file(path: str) -> str:
         return ""
     try:
         os.unlink(path)
-    except OSError:
+    except FileNotFoundError:
+        # Already gone: nothing is left on disk.
         pass
+    # Any other failure propagates: a credential whose file stays readable on
+    # disk must not be installed.
     return value
 
 

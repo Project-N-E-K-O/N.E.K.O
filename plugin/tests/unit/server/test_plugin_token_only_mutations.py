@@ -160,7 +160,8 @@ async def test_token_guarded_route_class_checks_before_reading_the_body():
     reached = AsyncMock()
 
     @router.post("/guarded")
-    async def guarded(request: Request):
+    async def guarded(payload: dict):
+        # FastAPI reads this body before the handler and its dependencies run.
         await reached()
         return {"ok": True}
 
@@ -168,11 +169,23 @@ async def test_token_guarded_route_class_checks_before_reading_the_body():
     register_exception_handlers(app)
     app.include_router(router)
 
-    denied = await _send(app, "post", "/guarded", None, {})
+    consumed = False
+
+    async def body():
+        nonlocal consumed
+        consumed = True
+        yield b"not read before the guard"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1234)),
+        base_url="http://127.0.0.1:48916",
+    ) as client:
+        denied = await client.post("/guarded", content=body())
     assert denied.status_code == 403
     assert denied.headers.get("X-CSRF-Failure") == "token"
+    assert not consumed
     reached.assert_not_awaited()
 
-    accepted = await _send(app, "post", "/guarded", None, {"X-CSRF-Token": TOKEN})
+    accepted = await _send(app, "post", "/guarded", {}, {"X-CSRF-Token": TOKEN})
     assert accepted.status_code == 200
     reached.assert_awaited_once()

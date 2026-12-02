@@ -7,8 +7,13 @@ from pathlib import Path
 import pytest
 import aiohttp
 
-from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig, MCPTool
-import plugin.plugins.mcp_adapter as mcp_module
+from plugin.plugins.mcp_adapter import (
+    _CHAT_TOOL_UNREGISTER_TIMEOUT_S,
+    MCPAdapterPlugin,
+    MCPClient,
+    MCPServerConfig,
+    MCPTool,
+)
 from plugin.plugins.mcp_adapter.invoker import MCPPluginInvoker
 from plugin.plugins.mcp_adapter.normalizer import MCPRequestNormalizer
 from plugin.plugins.mcp_adapter.router import MCPRouteEngine
@@ -1541,7 +1546,7 @@ async def test_chat_tool_remote_unregister_goes_through_the_sdk(monkeypatch, sdk
     monkeypatch.setattr(plugin, "unregister_llm_tool_async", unregister_async)
 
     assert await plugin._remote_unregister_llm_tool("mcp_demo_tool") == expected
-    assert calls == [("mcp_demo_tool", mcp_module._CHAT_TOOL_UNREGISTER_TIMEOUT_S)]
+    assert calls == [("mcp_demo_tool", _CHAT_TOOL_UNREGISTER_TIMEOUT_S)]
 
 
 @pytest.mark.asyncio
@@ -1584,3 +1589,65 @@ async def test_chat_tool_removal_queues_sync_unregister_only_for_pending(monkeyp
     if pending:
         expected.insert(0, ("sync", "mcp_demo_tool"))
     assert order == expected
+
+
+@pytest.mark.asyncio
+async def test_pending_tool_whose_removal_failed_is_registered_again_on_enable(monkeypatch):
+    plugin = MCPAdapterPlugin(_Ctx())
+    queued = []
+    monkeypatch.setattr(plugin, "_notify_llm_tool_registered", lambda *a, **k: queued.append("register"))
+    monkeypatch.setattr(plugin, "_notify_llm_tool_unregistered", lambda *a, **k: queued.append("unregister"))
+
+    async def no_foreign():
+        return frozenset()
+
+    async def failed(name, *, request_timeout):
+        return _unregister_result(ok=False, removed=False, error="partial_failure", failed_roles=[{"role": "chat"}])
+
+    monkeypatch.setattr(plugin, "_fetch_foreign_llm_tool_names", no_foreign)
+    monkeypatch.setattr(plugin, "unregister_llm_tool_async", failed)
+
+    async def register():
+        return await plugin._register_chat_tool_local_locked(
+            tool_id="mcp_srv_tool", server_name="srv", tool_name="tool", description="d", schema=None,
+        )
+
+    assert await register() == "registered"
+    llm_name = plugin._pending_chat_tools["mcp_srv_tool"]["llm_name"]
+    assert plugin._holds_llm_tool_locally(llm_name)
+
+    # Disabled while pending: the queued unregister releases the handler; the remote
+    # removal fails, so the mapping stays for a retry.
+    assert await plugin._unregister_chat_tool_locked("mcp_srv_tool") == "failed"
+    assert "mcp_srv_tool" in plugin._pending_chat_tools
+    assert not plugin._holds_llm_tool_locally(llm_name)
+    assert not plugin._chat_tool_injected("mcp_srv_tool")
+
+    # Enabled again: registered locally again under the same name.
+    assert await register() == "registered"
+    assert plugin._pending_chat_tools["mcp_srv_tool"]["llm_name"] == llm_name
+    assert plugin._holds_llm_tool_locally(llm_name)
+    assert plugin._chat_tool_injected("mcp_srv_tool")
+
+
+@pytest.mark.asyncio
+async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch):
+    import httpx
+    import plugin.plugins.mcp_adapter as module
+
+    plugin = MCPAdapterPlugin(_Ctx())
+    cfg = {"srv": {"transport": "stdio", "command": "demo", "inject_to_chat": True}}
+    plugin.ctx._effective_config["mcp_servers"] = cfg
+    plugin._servers_config = cfg
+    plugin._pending_chat_tools["mcp_srv_tool"] = {"server_name": "srv", "llm_name": "mcp_srv_tool", "tool_name": "tool"}
+    own = f"plugin:{plugin.plugin_id}"
+
+    def respond(request):
+        return httpx.Response(200, json={"tools_by_role": {"chat": [{"name": "mcp_srv_tool", "source": own}]}})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(respond)))
+
+    assert await plugin._confirm_pending_chat_tools_locked("srv") == 0
+    assert "mcp_srv_tool" not in plugin._chat_tools
+    assert "mcp_srv_tool" in plugin._pending_chat_tools

@@ -1090,15 +1090,17 @@ start_services() {
         echo "     Started $service with PID: $pid (running as neko)"
         if [[ "$service" == "app/main_server/__main__.py" ]]; then
             # main_server deletes its credential file at import. Start the
-            # plugin host only after that, and never leave the file behind.
+            # plugin host only after that: a main_server that has not loaded
+            # the file would hold a different credential than agent_server.
             local waited=0
-            while [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ] && [ "$waited" -lt 120 ]; do
+            while [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ] && [ "$waited" -lt 120 ] && kill -0 "$pid" 2>/dev/null; do
                 sleep 0.5
                 waited=$((waited + 1))
             done
             if [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ]; then
-                echo "⚠️ main_server did not load the tool registration credential; plugin tools will not register" >&2
-                rm -f "$TOOL_REGISTRATION_TOKEN_DIR/main"
+                rm -f "$TOOL_REGISTRATION_TOKEN_DIR/main" "$TOOL_REGISTRATION_TOKEN_DIR/agent"
+                echo "❌ main_server did not load the tool registration credential" >&2
+                return 1
             fi
         fi
         sleep 5  # 给服务启动留出更多时间
