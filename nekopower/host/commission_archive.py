@@ -1,0 +1,580 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Pure helpers for commission archives, spoken briefs, HUD summaries, and diff snapshots.
+
+Kept strictly inside the ``nekopower/host/`` layering boundary: imports only
+the Python standard library, ``config.nekopower_settings``, ``utils.tokenize``,
+and sibling ``nekopower.host`` helpers.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from config.nekopower_settings import (
+    COMMISSION_DIFF_FILE_MAX_BYTES,
+    COMMISSION_DIFF_MAX_FILES,
+    COMMISSION_DIFF_TOTAL_MAX_BYTES,
+    TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
+    TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+)
+
+logger = logging.getLogger(__name__)
+
+COMMISSION_DETAIL_TABS: frozenset[str] = frozenset({"overview", "trace", "diff", "plan", "artifacts"})
+FAMILIAR_SPACE_TABS: frozenset[str] = frozenset(
+    {"familiars", "activity", "rules", "notes", "reviews", "preferences"}
+)
+
+_DIFF_SNAPSHOT_VERSION = 1
+_DIFF_SNAPSHOT_SUBDIR = "outputs"
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_WIN_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/\\])[A-Za-z]:\\(?:[^\\\s\"'`,;()<>]+\\){2,}([^\\\s\"'`,;()<>]+)")
+_POSIX_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/~.-])(?:~|\.\.?)?/(?:[^/\s\"'`,;()<>]+/){2,}([^/\s\"'`,;()<>]+)")
+_LONG_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)/[^\s)\"'>]+")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
+_MD_HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+")
+_MD_BULLET_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+_TECH_LOG_CUE_RE = re.compile(
+    r"(?im)"
+    r"(?:Traceback \(most recent call last\):|"
+    r"File \"[^\"]+\",\s*line \d+|"
+    r"^\s+at\s+\S+\s*\([^)]+:\d+:\d+\)|"
+    r"\b(?:full\s+log|stack\s*trace|traceback|stderr|stdout)\s*:)"
+)
+_LOG_LINE_RE = re.compile(
+    r"^(?:\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\[?(?:DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL)\b)"
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])|(?<=\.)(?=\s|$)")
+_PLAN_ORDERED_RE = re.compile(r"^[ \t]*\d+[.)][ \t]+\S")
+_PLAN_HEADING_RE = re.compile(r"^[ \t]*#{2,3}[ \t]+\S")
+_SPOKEN_FENCE_MAX_LINES = 4
+_SPOKEN_FENCE_MAX_CHARS = 240
+
+
+def truncate_utf8_bytes(text: str, max_bytes: int) -> tuple[str, bool]:
+    """Truncate ``text`` to at most ``max_bytes`` UTF-8 bytes without splitting code points.
+
+    Returns ``(truncated_text, was_truncated)``.
+    """
+    value = str(text or "")
+    limit = max(0, int(max_bytes))
+    encoded = value.encode("utf-8")
+    if len(encoded) <= limit:
+        return value, False
+    if limit == 0:
+        return "", bool(encoded)
+    cut = encoded[:limit].decode("utf-8", errors="ignore")
+    return cut, True
+
+
+def _strip_fenced_blocks(text: str, *, keep_short_blocks: bool) -> str:
+    """Remove or unwrap CommonMark fenced blocks while omitting tracebacks when prose exists."""
+    lines = text.splitlines()
+    segments: list[tuple[bool, list[str]]] = []
+    prose_buf: list[str] = []
+    block_buf: list[str] = []
+    fence_char = ""
+    fence_len = 0
+
+    for line in lines:
+        if not fence_char:
+            match = _FENCE_OPEN_RE.match(line)
+            if match:
+                marker, info = match.group(1), match.group(2)
+                if marker[0] == "`" and "`" in info:
+                    prose_buf.append(line)
+                    continue
+                if prose_buf:
+                    segments.append((False, prose_buf))
+                    prose_buf = []
+                fence_char = marker[0]
+                fence_len = len(marker)
+                block_buf = []
+                continue
+            prose_buf.append(line)
+        else:
+            stripped = line.lstrip(" \t")
+            indent = len(line) - len(stripped)
+            if indent <= 3 and stripped.startswith(fence_char * fence_len):
+                rest = stripped.lstrip(fence_char)
+                if not rest.strip(" \t"):
+                    segments.append((True, block_buf))
+                    block_buf = []
+                    fence_char = ""
+                    fence_len = 0
+                    continue
+            block_buf.append(line)
+
+    if fence_char:
+        segments.append((True, block_buf))
+    if prose_buf:
+        segments.append((False, prose_buf))
+
+    has_prose = any(not is_block and any(ln.strip() for ln in seg) for is_block, seg in segments)
+    out_lines: list[str] = []
+    for is_block, seg in segments:
+        if not is_block:
+            out_lines.extend(seg)
+            continue
+        if not keep_short_blocks and has_prose:
+            continue
+        raw_block = "\n".join(seg)
+        content_lines = [ln.strip() for ln in seg if ln.strip() and not _FENCE_OPEN_RE.match(ln)]
+        if not content_lines:
+            continue
+        is_log_or_trace = bool(_TECH_LOG_CUE_RE.search(raw_block)) or (
+            sum(1 for ln in content_lines if _LOG_LINE_RE.match(ln)) >= 2
+        )
+        if has_prose and is_log_or_trace:
+            continue
+        joined = "\n".join(content_lines)
+        if len(content_lines) <= _SPOKEN_FENCE_MAX_LINES and len(joined) <= _SPOKEN_FENCE_MAX_CHARS:
+            out_lines.extend(content_lines)
+        else:
+            preview: list[str] = []
+            used = 0
+            for ln in content_lines[: max(1, _SPOKEN_FENCE_MAX_LINES - 1)]:
+                if used + len(ln) > _SPOKEN_FENCE_MAX_CHARS:
+                    remaining = _SPOKEN_FENCE_MAX_CHARS - used
+                    if remaining > 16:
+                        preview.append(ln[:remaining].rstrip())
+                    break
+                preview.append(ln)
+                used += len(ln) + 1
+            if preview:
+                preview[-1] = preview[-1] + " ..."
+                out_lines.extend(preview)
+    return "\n".join(out_lines).strip()
+
+
+def build_spoken_brief(text: str, *, max_tokens: int | None = None) -> str:
+    """Distill a commission result into a spoken-safe brief capped to ``max_tokens``.
+
+    Removes fenced code/log dumps, shortens deep filesystem paths and long URLs,
+    strips inline markdown markers, and truncates to ``TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS``
+    (250 tokens by default) regardless of voice or text delivery mode.
+    """
+    from utils.tokenize import truncate_to_tokens
+
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    limit = TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS if max_tokens is None else max(0, int(max_tokens))
+    cleaned = raw
+    if "```" in cleaned or "~~~" in cleaned:
+        unwrapped = _strip_fenced_blocks(cleaned, keep_short_blocks=True)
+        if unwrapped:
+            cleaned = unwrapped
+    # Drop raw trailing stacktrace lines when natural prose already precedes them.
+    raw_lines = cleaned.splitlines()
+    prose_prefix: list[str] = []
+    for ln in raw_lines:
+        if prose_prefix and _TECH_LOG_CUE_RE.search(ln):
+            break
+        prose_prefix.append(ln)
+    if prose_prefix:
+        cleaned = "\n".join(prose_prefix)
+    cleaned = _MD_IMAGE_RE.sub(lambda m: m.group(1).strip(), cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _WIN_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _POSIX_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _LONG_URL_RE.sub(lambda m: m.group(1) if len(m.group(0)) > 48 else m.group(0), cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _BOLD_RE.sub(r"\1", cleaned)
+    cleaned = "\n".join(_MD_HEADING_RE.sub("", ln) for ln in cleaned.splitlines())
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    candidate = cleaned or raw
+    return truncate_to_tokens(candidate, limit).strip()
+
+
+def extract_outcome_brief(text: str, *, max_chars: int | None = None) -> str:
+    """Extract a rule-based single-sentence terminal summary for HUD cards (0 LLM calls).
+
+    Returns at most ``TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS`` (48) characters.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    limit = TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS if max_chars is None else max(1, int(max_chars))
+    cleaned = _strip_fenced_blocks(raw, keep_short_blocks=False) if ("```" in raw or "~~~" in raw) else raw
+    if not cleaned:
+        cleaned = raw
+    cleaned = _MD_IMAGE_RE.sub(lambda m: m.group(1).strip(), cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _WIN_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _POSIX_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _LONG_URL_RE.sub(lambda m: m.group(1) if len(m.group(0)) > 48 else m.group(0), cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _BOLD_RE.sub(r"\1", cleaned)
+
+    first_line = ""
+    fallback_heading = ""
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _MD_HEADING_RE.match(stripped):
+            if not fallback_heading:
+                fallback_heading = _MD_HEADING_RE.sub("", stripped).strip()
+            continue
+        candidate = _MD_BULLET_RE.sub("", stripped).strip()
+        if candidate:
+            first_line = candidate
+            break
+    if not first_line:
+        first_line = fallback_heading or " ".join(cleaned.split())
+    if not first_line:
+        return ""
+
+    parts = [part.strip() for part in _SENTENCE_SPLIT_RE.split(first_line) if part and part.strip()]
+    sentence = parts[0] if parts else first_line
+    sentence = re.sub(r"\s+", " ", sentence).strip()
+    if len(sentence) <= limit:
+        return sentence
+    if limit <= 1:
+        return sentence[:limit]
+    return sentence[: limit - 1].rstrip() + "…"
+
+
+def extract_error_preview(text: str, *, max_lines: int = 5, max_chars: int = 600) -> str:
+    """Return a bounded preview of error text (up to ``max_lines`` lines and ``max_chars`` chars)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    lines = [ln.rstrip() for ln in raw.splitlines() if ln.strip()]
+    preview = "\n".join(lines[: max(1, int(max_lines))])
+    if len(preview) > max_chars:
+        preview = preview[: max(1, max_chars - 1)].rstrip() + "…"
+    return preview
+
+
+def extract_plan_step_count(plan_text: str) -> int:
+    """Count plan steps by rule from markdown ordered items or level 2/3 headings.
+
+    Returns 0 when no clear step list is detected (callers then mention only the
+    host-owned commission title without using agent-authored summary text).
+    """
+    raw = str(plan_text or "")
+    if not raw.strip():
+        return 0
+    in_fence = False
+    ordered = 0
+    headings = 0
+    for line in raw.splitlines():
+        if _FENCE_OPEN_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if _PLAN_ORDERED_RE.match(line):
+            ordered += 1
+        elif _PLAN_HEADING_RE.match(line):
+            headings += 1
+    if ordered > 0:
+        return ordered
+    return headings
+
+
+def build_commission_ref(
+    commission_id: str,
+    *,
+    familiar: str | None = None,
+    project: str | None = None,
+    tab: str = "overview",
+) -> dict[str, Any]:
+    """Build a canonical ``powerDetailRef`` dict targeting a commission detail tab."""
+    resolved_tab = tab if tab in COMMISSION_DETAIL_TABS else "overview"
+    ref: dict[str, Any] = {
+        "page": "commission",
+        "commission": str(commission_id),
+        "tab": resolved_tab,
+    }
+    if familiar:
+        ref["familiar"] = str(familiar)
+    if project:
+        ref["project"] = str(project)
+    return ref
+
+
+def extract_doing_step(commission: Any, calls: tuple[dict[str, Any], ...]) -> str:
+    """Extract the current HUD ``doing`` line via ``board.doing_of`` without repeating title.
+
+    Stays within ``BOARD_DOING_MAX_TOKENS`` (60 tokens) and removes the leading
+    commission title segment that duplicates the HUD card description line.
+    """
+    from config.nekopower_settings import BOARD_DOING_PART_MAX_TOKENS
+    from nekopower.host.board import _cut, doing_of
+
+    if commission is None:
+        return ""
+    combined = doing_of(commission, calls)
+    if not combined:
+        return ""
+    title_prefix = _cut(getattr(commission, "title", "") or "", BOARD_DOING_PART_MAX_TOKENS)
+    if not title_prefix:
+        return combined
+    if combined == title_prefix:
+        return ""
+    sep = f"{title_prefix} · "
+    if combined.startswith(sep):
+        return combined[len(sep) :].strip()
+    return combined
+
+
+def validate_diff_relpath(rel_path: str) -> str | None:
+    """Validate and normalize a repository-relative diff path, rejecting traversal or escapes.
+
+    Returns a POSIX-normalized relative path (``/`` separators) or None when invalid.
+    """
+    raw = str(rel_path or "").strip()
+    if not raw or len(raw) > 1024:
+        return None
+    if any(ord(ch) < 32 for ch in raw):
+        return None
+    if "\\" in raw:
+        return None
+    if raw.startswith("/") or raw.startswith("~"):
+        return None
+    if ":" in raw:
+        return None
+    parts = raw.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def diff_snapshot_relpath(commission_id: str) -> str:
+    """Return the relative path under ``<session_dir>`` where a commission's diff snapshot lives."""
+    from nekopower.host.paths import safe_segment
+
+    raw = str(commission_id or "").strip()
+    try:
+        safe_id = safe_segment(raw, "commission id")
+    except ValueError:
+        import hashlib
+
+        safe_id = hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:24]
+    return f"{_DIFF_SNAPSHOT_SUBDIR}/diff-{safe_id}.json"
+
+
+def _resolve_snapshot_file(session_dir: str | Path, diff_relpath: str) -> Path | None:
+    """Resolve ``diff_relpath`` strictly inside ``<session_dir>/outputs/`` without escaping."""
+    rel = validate_diff_relpath(diff_relpath)
+    if rel is None or not rel.startswith(f"{_DIFF_SNAPSHOT_SUBDIR}/"):
+        return None
+    parts = rel.split("/")
+    if len(parts) != 2 or not parts[1].startswith("diff-") or not parts[1].endswith(".json"):
+        return None
+    try:
+        root = Path(session_dir).resolve(strict=True)
+        outputs = (root / _DIFF_SNAPSHOT_SUBDIR).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if outputs.parent != root or outputs.is_symlink():
+        return None
+    candidate = outputs / parts[1]
+    if candidate.is_symlink():
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if resolved.parent != outputs or not resolved.is_file():
+        return None
+    return resolved
+
+
+def build_bounded_diff_snapshot(
+    commission_id: str,
+    entries: list[dict[str, Any]],
+    *,
+    file_max_bytes: int | None = None,
+    total_max_bytes: int | None = None,
+    max_files: int | None = None,
+) -> dict[str, Any]:
+    """Construct a bounded JSON-serializable diff snapshot payload from per-file diff records.
+
+    Each item in ``entries`` may provide:
+    ``path``, ``status`` (``M``/``A``/``D``/``R``/``C``), ``additions``,
+    ``deletions``, ``binary`` (bool), ``size_bytes`` (int), and ``patch`` (str).
+    Binary files keep only filename and ``size_bytes`` with an empty patch.
+    """
+    per_file_cap = COMMISSION_DIFF_FILE_MAX_BYTES if file_max_bytes is None else max(0, int(file_max_bytes))
+    total_cap = COMMISSION_DIFF_TOTAL_MAX_BYTES if total_max_bytes is None else max(0, int(total_max_bytes))
+    files_cap = COMMISSION_DIFF_MAX_FILES if max_files is None else max(0, int(max_files))
+
+    truncated = False
+    files: list[dict[str, Any]] = []
+    patches: dict[str, dict[str, Any]] = {}
+    used_patch_bytes = 0
+
+    for item in entries:
+        if len(files) >= files_cap:
+            truncated = True
+            break
+        raw_path = str(item.get("path") or "").replace("\\", "/")
+        rel = validate_diff_relpath(raw_path)
+        if rel is None:
+            continue
+        binary = bool(item.get("binary", False))
+        status = str(item.get("status") or "M").strip()[:8] or "M"
+        size_bytes = max(0, int(item.get("size_bytes") or 0))
+        additions = 0 if binary else max(0, int(item.get("additions") or 0))
+        deletions = 0 if binary else max(0, int(item.get("deletions") or 0))
+
+        patch_text = ""
+        patch_truncated = False
+        if not binary:
+            raw_patch = str(item.get("patch") or "")
+            patch_text, patch_truncated = truncate_utf8_bytes(raw_patch, per_file_cap)
+            remaining = max(0, total_cap - used_patch_bytes)
+            encoded_len = len(patch_text.encode("utf-8"))
+            if encoded_len > remaining:
+                patch_text, cut_total = truncate_utf8_bytes(patch_text, remaining)
+                patch_truncated = patch_truncated or cut_total
+                truncated = True
+                encoded_len = len(patch_text.encode("utf-8"))
+            if patch_truncated:
+                truncated = True
+            used_patch_bytes += encoded_len
+
+        files.append(
+            {
+                "path": rel,
+                "status": status,
+                "additions": additions,
+                "deletions": deletions,
+                "binary": binary,
+                "size_bytes": size_bytes,
+            }
+        )
+        patches[rel] = {
+            "patch": "" if binary else patch_text,
+            "truncated": patch_truncated,
+            "binary": binary,
+            "size_bytes": size_bytes,
+        }
+
+    return {
+        "version": _DIFF_SNAPSHOT_VERSION,
+        "commission_id": str(commission_id),
+        "truncated": truncated,
+        "files": files,
+        "patches": patches,
+    }
+
+
+def write_diff_snapshot_sync(
+    session_dir: str | Path,
+    commission_id: str,
+    entries: list[dict[str, Any]],
+    *,
+    file_max_bytes: int | None = None,
+    total_max_bytes: int | None = None,
+    max_files: int | None = None,
+) -> tuple[str, int, bool] | None:
+    """Write a bounded diff snapshot JSON file under ``<session_dir>/outputs/``. Blocking.
+
+    Returns ``(relpath, written_bytes, truncated)`` on success, or ``None`` if
+    ``session_dir`` does not exist or writing fails safely.
+    """
+    base = Path(session_dir)
+    if not base.is_dir() or base.is_symlink():
+        return None
+    relpath = diff_snapshot_relpath(commission_id)
+    outputs_dir = base / _DIFF_SNAPSHOT_SUBDIR
+    if outputs_dir.is_symlink():
+        return None
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+
+    snapshot = build_bounded_diff_snapshot(
+        commission_id,
+        entries,
+        file_max_bytes=file_max_bytes,
+        total_max_bytes=total_max_bytes,
+        max_files=max_files,
+    )
+    total_cap = COMMISSION_DIFF_TOTAL_MAX_BYTES if total_max_bytes is None else max(0, int(total_max_bytes))
+    encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # Guard final serialized JSON size including metadata wrapper against total_cap.
+    if total_cap > 0 and len(encoded) > total_cap:
+        snapshot["truncated"] = True
+        overflow = len(encoded) - total_cap
+        # Trim patches from the tail until serialized size fits total_cap.
+        for file_meta in reversed(snapshot["files"]):
+            if overflow <= 0:
+                break
+            entry = snapshot["patches"].get(file_meta["path"])
+            if not isinstance(entry, dict) or not entry.get("patch"):
+                continue
+            raw_bytes = len(str(entry["patch"]).encode("utf-8"))
+            keep = max(0, raw_bytes - overflow - 64)
+            trimmed, _ = truncate_utf8_bytes(str(entry["patch"]), keep)
+            entry["patch"] = trimmed
+            entry["truncated"] = True
+            encoded = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            overflow = len(encoded) - total_cap
+
+    target = base / relpath
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        logger.warning("commission %s: writing diff snapshot failed", commission_id, exc_info=True)
+        return None
+
+    logger.info(
+        "commission %s: wrote diff snapshot %s (%d bytes, %d files, truncated=%s)",
+        commission_id,
+        relpath,
+        len(encoded),
+        len(snapshot["files"]),
+        bool(snapshot["truncated"]),
+    )
+    return relpath, len(encoded), bool(snapshot["truncated"])
+
+
+def read_diff_snapshot_sync(session_dir: str | Path, diff_relpath: str) -> dict[str, Any] | None:
+    """Read a previously written diff snapshot JSON from ``<session_dir>/outputs/``. Blocking."""
+    resolved = _resolve_snapshot_file(session_dir, diff_relpath)
+    if resolved is None:
+        return None
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+        return None
+    return data

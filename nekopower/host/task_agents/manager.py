@@ -171,10 +171,15 @@ class TaskAgentManager(
         switched_on: Callable[[], bool] | None = None,
         model_slots: Any = None,
         workbench: Any = None,
+        on_doing: Callable[[str, str], None] | None = None,
     ) -> None:
         self._meter = meter
         self._token_meter = token_meter
         self._quota_check = quota_check
+        self._on_doing = on_doing
+        self._doing_last_sent_at: dict[str, float] = {}
+        self._doing_last_text: dict[str, str] = {}
+        self._doing_pending_timers: dict[str, asyncio.TimerHandle] = {}
         # ``nekopower.host.conversation.RecentConversation``, or None: then a
         # commission that opens a new session is handed no excerpt of what
         # was said in the main dialogue just before it.
@@ -3393,6 +3398,8 @@ class TaskAgentManager(
             live.stands = commission
         # What follows for the git worktree it was worked on in, and for a leader's team.
         self._tree_commission_changed(commission, previous)
+        if commission.status != "working":
+            self._clear_doing_state(commission.id)
         if commission.status in ENDED_STATUSES:
             self._side_said.pop(commission.id, None)
             if commission.id not in self._sessions:
@@ -4003,6 +4010,8 @@ class TaskAgentManager(
             logger.warning("putting a runtime event (%s) on record failed; it is acted on all the same", kind, exc_info=True)
         if kind == "report":
             await self._on_report(session, event)
+        elif kind in ("tool_start", "tool_end"):
+            self._schedule_doing_update(session.commission_id)
         elif kind == "ended":
             await self._on_ended(session, event)
         elif kind == "error":
@@ -4023,6 +4032,78 @@ class TaskAgentManager(
             if not event.get("staged"):
                 self._last_cache_request_at.pop(session.session_id, None)
                 await self._ledger.update_session(session.session_id, compacted_at=self._ledger._clock())
+
+    def _clear_doing_state(self, commission_id: str) -> None:
+        """Drop throttled HUD ``doing`` state and cancel any trailing timer for ``commission_id``."""
+        timers = getattr(self, "_doing_pending_timers", None)
+        if isinstance(timers, dict):
+            handle = timers.pop(commission_id, None)
+            if handle is not None:
+                handle.cancel()
+        last_sent = getattr(self, "_doing_last_sent_at", None)
+        if isinstance(last_sent, dict):
+            last_sent.pop(commission_id, None)
+        last_text = getattr(self, "_doing_last_text", None)
+        if isinstance(last_text, dict):
+            last_text.pop(commission_id, None)
+
+    def _schedule_doing_update(self, commission_id: str) -> None:
+        """Schedule a throttled (<= 1 Hz) event-driven HUD ``doing`` refresh for ``commission_id``."""
+        if getattr(self, "_on_doing", None) is None or getattr(self, "_closed", False):
+            return
+        from config.nekopower_settings import TASK_AGENT_HUD_DOING_THROTTLE_SECONDS
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        throttle = max(0.0, float(TASK_AGENT_HUD_DOING_THROTTLE_SECONDS))
+        now = loop.time()
+        last_sent = self._doing_last_sent_at.get(commission_id)
+        if last_sent is None or (now - last_sent) >= throttle:
+            pending = self._doing_pending_timers.pop(commission_id, None)
+            if pending is not None:
+                pending.cancel()
+            self._doing_last_sent_at[commission_id] = now
+            self._spawn(self._push_doing(commission_id))
+            return
+        if commission_id not in self._doing_pending_timers:
+            delay = max(0.01, throttle - (now - last_sent))
+
+            def _fire(cid: str = commission_id) -> None:
+                self._doing_pending_timers.pop(cid, None)
+                if self._closed or self._on_doing is None:
+                    return
+                try:
+                    self._doing_last_sent_at[cid] = asyncio.get_running_loop().time()
+                except RuntimeError:
+                    return
+                self._spawn(self._push_doing(cid))
+
+            self._doing_pending_timers[commission_id] = loop.call_later(delay, _fire)
+
+    async def _push_doing(self, commission_id: str) -> None:
+        """Read recent tool calls and emit the deduplicated HUD ``doing`` line."""
+        callback = self._on_doing
+        if callback is None or self._closed:
+            return
+        from nekopower.host.commission_archive import extract_doing_step
+
+        try:
+            commission = await self._ledger.get(commission_id)
+            if commission is None or commission.status != "working" or commission.parent_id is not None:
+                self._clear_doing_state(commission_id)
+                return
+            calls = await self._ledger.latest_tool_calls(commission_id)
+            doing = extract_doing_step(commission, calls)
+            if doing == self._doing_last_text.get(commission_id):
+                return
+            self._doing_last_text[commission_id] = doing
+            callback(commission_id, doing)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort HUD hint never breaks runtime event pump
+            logger.debug("pushing HUD doing update for commission %s failed", commission_id, exc_info=True)
 
     async def _record_space_read(self, candidate_path: str, commission_id: str, expected_token: Any) -> None:
         """Record best-effort space entry read telemetry off the event pump with a strict timeout."""
@@ -5362,6 +5443,9 @@ class TaskAgentManager(
         report_artifacts: Sequence[str] = (),
         report_allowed_roots: Sequence[str] = (),
         ephemeral_roots: Sequence[str] = (),
+        has_diff: bool = False,
+        landed_files_count: int = 0,
+        highlights: Sequence[str] = (),
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -5399,6 +5483,7 @@ class TaskAgentManager(
         if unless is not None and unless():
             return False
         report = None
+        media_artifacts: list[dict[str, Any]] = []
         if commission.parent_id is None and target != "cancelled":
             # Whoever stopped it knows; the task brain reports a stop when one is due.
             # The commission's own setting decides; the task agent's wish is the fallback.
@@ -5411,7 +5496,6 @@ class TaskAgentManager(
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
-            media_artifacts: list[dict[str, Any]] = []
             output_hint = ""
             if not quiet and delivery != "silent":
                 from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
@@ -5432,8 +5516,17 @@ class TaskAgentManager(
                         TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
                     )
                     media_artifacts, output_hint = [], ""
-                if unless is not None and unless():
-                    return False
+            archive_has_plan = False
+            archive_has_diff = bool(has_diff)
+            try:
+                existing_archive = await self._ledger.get_commission_archive(commission_id)
+                if existing_archive is not None:
+                    archive_has_plan = bool(existing_archive.plan_copy)
+                    archive_has_diff = archive_has_diff or bool(existing_archive.diff_relpath)
+            except Exception:  # noqa: BLE001 - best-effort archive hint
+                pass
+            if unless is not None and unless():
+                return False
             report = self._reporter.task_result_report(
                 commission,
                 channel=CHANNEL_TASK_AGENT,
@@ -5450,6 +5543,10 @@ class TaskAgentManager(
                 visibility=[] if quiet else None,
                 media_artifacts=media_artifacts or None,
                 output_hint=output_hint,
+                highlights=list(highlights) if highlights else None,
+                has_diff=archive_has_diff,
+                has_plan=archive_has_plan,
+                landed_files_count=landed_files_count,
             )
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
@@ -5458,7 +5555,15 @@ class TaskAgentManager(
         )
         # (Nothing is awaited between ``unless`` and here.)
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():
-            moved = await self._reporter.transition(commission_id, target, reason=reason, report=report, **values)
+            moved = await self._reporter.transition(
+                commission_id,
+                target,
+                reason=reason,
+                report=report,
+                archive_full_result=text if text else None,
+                archive_artifacts=media_artifacts or None,
+                **values,
+            )
         if not moved.applied or moved.commission is None:
             return False
         if moved.commission.parent_id is not None:
@@ -6890,6 +6995,8 @@ class TaskAgentManager(
             self._drop_idle_timer(session_id)
         for cid in list(self._wait_unload_timers):
             self._cancel_wait_unload(cid)
+        for cid in list(getattr(self, "_doing_pending_timers", ())):
+            self._clear_doing_state(cid)
         for ask_id, waiter in list(self._ephemeral_waiters.items()):
             self._ephemeral_waiters.pop(ask_id, None)
             if not waiter.done():

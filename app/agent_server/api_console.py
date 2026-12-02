@@ -43,7 +43,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 logger = logging.getLogger(__name__)
 
@@ -1782,6 +1782,97 @@ def build_console_router(
         if usage is None:
             raise _refuse(404, "no_commission")
         return {"success": True, **usage}
+
+    @router.get("/commissions/{commission_id}")
+    async def get_commission_detail(commission_id: str) -> dict[str, Any]:
+        """Return full detail for one commission including archived full_result."""
+        host = await get_host()
+        detail = await host.commission_detail(commission_id)
+        if detail is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **detail}
+
+    @router.get("/commissions/{commission_id}/events")
+    async def get_commission_events(
+        commission_id: str,
+        after: str | None = None,
+        limit: str | None = None,
+    ) -> dict[str, Any]:
+        """Return paginated execution events directly from ``Ledger.events``."""
+        cursor = whole_number(after, "bad_after")
+        page_limit = whole_number(limit, "bad_limit", least=1)
+        host = await get_host()
+        data = await host.commission_events(
+            commission_id,
+            after=0 if cursor is None else cursor,
+            limit=page_limit,
+        )
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/diff")
+    async def get_commission_diff(
+        commission_id: str,
+        file: str | None = None,
+    ) -> dict[str, Any]:
+        """Return landed diff file summary or one file's unified patch."""
+        host = await get_host()
+        try:
+            data = await host.commission_diff(commission_id, file=file)
+        except ValueError as exc:
+            raise _refuse(400, str(exc) or "bad_path") from None
+        except LookupError as exc:
+            raise _refuse(404, str(exc) or "no_diff_file") from None
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/plan")
+    async def get_commission_plan(commission_id: str) -> dict[str, Any]:
+        """Return persisted plan copy or active waiting_user plan text."""
+        host = await get_host()
+        data = await host.commission_plan(commission_id)
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/artifacts")
+    async def get_commission_artifacts(commission_id: str) -> dict[str, Any]:
+        """Return validated media artifact metadata list for one commission."""
+        host = await get_host()
+        data = await host.commission_artifacts(commission_id)
+        if data is None:
+            raise _refuse(404, "no_commission")
+        return {"success": True, **data}
+
+    @router.get("/commissions/{commission_id}/artifacts/{artifact_id}/content")
+    async def get_commission_artifact_content(commission_id: str, artifact_id: str) -> Response:
+        """Stream one validated raster image artifact with strict nosniff headers."""
+        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
+
+        if not artifact_id or len(artifact_id) > 128 or any(
+            not (ch.isalnum() or ch in "._-") for ch in artifact_id
+        ):
+            raise _refuse(400, "bad_artifact_id")
+        host = await get_host()
+        found = await host.commission_artifact_content(commission_id, artifact_id)
+        if found is None:
+            raise _refuse(404, "no_artifact")
+        data, mime, filename = found
+        if mime not in SUPPORTED_MEDIA_MIMES:
+            raise _refuse(415, "unsupported_media_type")
+        safe_name = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in (filename or "image"))[:120] or "image"
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "private, max-age=300",
+                "Content-Disposition": f'inline; filename="{safe_name}"',
+            },
+        )
 
     # -- the MCP tools, and how each server is set -----------------------------
 

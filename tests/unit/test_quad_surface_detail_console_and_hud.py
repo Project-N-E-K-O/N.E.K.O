@@ -1,0 +1,521 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for Console detail APIs, deep-link whitelist, and HUD incremental push."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from PIL import Image
+
+from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from app.agent_server.nekopower_mount import HudTasks, hud_task
+from nekopower.host.commission_archive import write_diff_snapshot_sync
+from nekopower.host.service import NekoPowerHost
+
+
+def _png_bytes(color: tuple[int, int, int] = (40, 120, 200)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), color=color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+async def _make_console_app(tmp_path: Path, token: str = "tok-123") -> tuple[NekoPowerHost, FastAPI]:
+    host = NekoPowerHost(root=tmp_path / "nekopower")
+    await host.ledger.open()
+
+    async def get_host() -> NekoPowerHost:
+        return host
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: token))
+    return host, app
+
+
+async def test_console_commission_detail_events_diff_plan_and_artifacts(tmp_path: Path) -> None:
+    token = "secret-csrf"
+    headers = {TOKEN_HEADER: token}
+    host, app = await _make_console_app(tmp_path, token=token)
+    try:
+        session_dir = tmp_path / "nekopower" / "task_agents" / "sessions" / "sess_01"
+        outputs_dir = session_dir / "outputs"
+        outputs_dir.mkdir(parents=True)
+
+        # Create a session and commission.
+        session = await host.ledger.create_session(
+            name="coder-1",
+            lanlan_name="Xiao8",
+            kind="line",
+            project="demo-app",
+            workdir=str(tmp_path / "work"),
+            session_dir=str(session_dir),
+            preset="coder",
+            seat="tree",
+        )
+        comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Implement feature X",
+            dispatch_text="Build feature X",
+            user_text="Please build feature X",
+            source="dispatch",
+            route="task_agent",
+            project="demo-app",
+            workdir=str(tmp_path / "work"),
+            session_dir=str(session_dir),
+            session_id=session.id,
+            lang="en",
+        )
+        await host.ledger.transition(comm.id, "working")
+        await host.ledger.add_usage(
+            commission_id=comm.id,
+            session_id=session.id,
+            requests=1,
+            tokens_in=120,
+            tokens_out=45,
+            cache_read=30,
+            cache_write=15,
+        )
+
+        # Record events and landed files.
+        await host.ledger.append_events(
+            comm.id,
+            [
+                ("tool_start", {"tool_name": "read", "args": {"path": "a.py"}}),
+                ("tool_end", {"tool_name": "read", "is_error": False}),
+                ("landed", {"files": [{"path": "src/a.py", "status": "modified", "added": 5, "deleted": 1}]}),
+            ],
+        )
+
+        # Write diff snapshot into <session_dir>/outputs/.
+        saved_diff = write_diff_snapshot_sync(
+            session_dir,
+            comm.id,
+            [
+                {
+                    "path": "src/a.py",
+                    "status": "M",
+                    "additions": 5,
+                    "deletions": 1,
+                    "binary": False,
+                    "size_bytes": 120,
+                    "patch": "@@ -1 +1 @@\n-old\n+new\n",
+                }
+            ],
+        )
+        assert saved_diff is not None
+        await host.ledger.save_commission_diff_relpath(comm.id, saved_diff[0])
+        await host.ledger.save_commission_plan_copy(comm.id, "# Plan\n1. Edit a.py\n2. Run tests\n", approved=True)
+
+        # Create one valid PNG inside outputs/ and one escaped PNG outside allowed_roots.
+        png_data = _png_bytes()
+        valid_img = outputs_dir / "result.png"
+        valid_img.write_bytes(png_data)
+        escaped_img = tmp_path / "outside.png"
+        escaped_img.write_bytes(png_data)
+        sha = hashlib.sha256(png_data).hexdigest()
+
+        await host.ledger.transition(
+            comm.id,
+            "done",
+            reason="done",
+            result_summary="Short summary",
+            archive_full_result="Full untruncated report body\nwith multiple lines.",
+            archive_artifacts=[
+                {
+                    "path": str(valid_img),
+                    "mime": "image/png",
+                    "alt": "Result preview",
+                    "filename": "result.png",
+                    "size_bytes": len(png_data),
+                    "sha256": sha,
+                    "width": 8,
+                    "height": 8,
+                },
+                {
+                    "path": str(escaped_img),
+                    "mime": "image/png",
+                    "alt": "Escaped file",
+                    "filename": "outside.png",
+                    "size_bytes": len(png_data),
+                    "sha256": sha,
+                    "width": 8,
+                    "height": 8,
+                },
+            ],
+        )
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 0) CSRF required.
+            unauth = await client.get(f"/console/commissions/{comm.id}")
+            assert unauth.status_code == 403
+
+            # 1) Detail endpoint.
+            res = await client.get(f"/console/commissions/{comm.id}", headers=headers)
+            assert res.status_code == 200
+            detail = res.json()
+            assert detail["success"] is True
+            assert detail["id"] == comm.id
+            assert detail["full_result"] == "Full untruncated report body\nwith multiple lines."
+            assert detail["full_result_truncated"] is False
+            assert detail["has_plan"] is True
+            assert detail["has_diff"] is True
+            assert detail["artifact_count"] == 2
+            assert len(detail["landed_files"]) == 1
+            assert detail["parent_id"] is None
+            assert detail["plugin_id"] is None
+            assert detail["entry_id"] is None
+            usage = detail["usage"]
+            assert usage["requests"] == 1
+            assert usage["input"] == 120 and usage["tokens_in"] == 120
+            assert usage["output"] == 45 and usage["tokens_out"] == 45
+            assert usage["cache_read"] == 30 and usage["tokens_cache_read"] == 30
+            assert usage["cache_write"] == 15 and usage["tokens_cache_write"] == 15
+            assert usage["tokens"] == 210
+            assert (await client.get("/console/commissions/missing", headers=headers)).status_code == 404
+
+            # 1b) Plugin / child commission detail carries plugin_id, entry_id, and parent_id.
+            plugin_comm, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="Run weather plugin",
+                dispatch_text="Check weather",
+                user_text="Check weather",
+                source="task_agent",
+                route="plugin",
+                parent_id=comm.id,
+                plugin_id="weather_plugin",
+                entry_id="forecast",
+            )
+            plugin_detail = (await client.get(f"/console/commissions/{plugin_comm.id}", headers=headers)).json()
+            assert plugin_detail["parent_id"] == comm.id
+            assert plugin_detail["plugin_id"] == "weather_plugin"
+            assert plugin_detail["entry_id"] == "forecast"
+
+            # 2) Events pagination directly from Ledger.events.
+            ev1 = (await client.get(f"/console/commissions/{comm.id}/events?after=0&limit=2", headers=headers)).json()
+            assert ev1["success"] is True
+            assert len(ev1["items"]) == 2
+            assert ev1["has_more"] is True
+            ev2 = (
+                await client.get(
+                    f"/console/commissions/{comm.id}/events?after={ev1['next_after']}&limit=10", headers=headers
+                )
+            ).json()
+            assert ev2["success"] is True
+            assert ev2["has_more"] is False
+            assert all(item["seq"] > ev1["next_after"] for item in ev2["items"])
+
+            # 3) Diff list, file patch, and path traversal guard.
+            diff_list = (await client.get(f"/console/commissions/{comm.id}/diff", headers=headers)).json()
+            assert diff_list["available"] is True
+            assert diff_list["files"][0]["path"] == "src/a.py"
+
+            diff_file = (
+                await client.get(f"/console/commissions/{comm.id}/diff", params={"file": "src/a.py"}, headers=headers)
+            ).json()
+            assert diff_file["path"] == "src/a.py"
+            assert "+new" in diff_file["patch"]
+
+            bad_diff = await client.get(
+                f"/console/commissions/{comm.id}/diff", params={"file": "../secret.py"}, headers=headers
+            )
+            assert bad_diff.status_code == 400
+            missing_diff = await client.get(
+                f"/console/commissions/{comm.id}/diff", params={"file": "src/missing.py"}, headers=headers
+            )
+            assert missing_diff.status_code == 404
+
+            # 4) Plan endpoint.
+            plan_res = (await client.get(f"/console/commissions/{comm.id}/plan", headers=headers)).json()
+            assert plan_res["available"] is True
+            assert "Edit a.py" in plan_res["content"]
+            assert plan_res["approved_at"] is not None
+
+            # 5) Artifacts list & content with explicit allowed_roots containment.
+            arts = (await client.get(f"/console/commissions/{comm.id}/artifacts", headers=headers)).json()
+            assert len(arts["items"]) == 2
+            valid_item, escaped_item = arts["items"][0], arts["items"][1]
+            assert valid_item["exists"] is True
+            assert escaped_item["exists"] is False
+
+            content_res = await client.get(valid_item["preview_url"], headers=headers)
+            assert content_res.status_code == 200
+            assert content_res.headers["content-type"].startswith("image/png")
+            assert content_res.headers["x-content-type-options"] == "nosniff"
+            assert content_res.content == png_data
+
+            # Escaped artifact outside allowed_roots is rejected (404).
+            esc_res = await client.get(escaped_item["preview_url"], headers=headers)
+            assert esc_res.status_code == 404
+
+            # Deleted local file gracefully reports exists=False and 404 on content.
+            valid_img.unlink()
+            arts_after = (await client.get(f"/console/commissions/{comm.id}/artifacts", headers=headers)).json()
+            assert arts_after["items"][0]["exists"] is False
+            assert (await client.get(valid_item["preview_url"], headers=headers)).status_code == 404
+    finally:
+        await host.shutdown()
+
+
+async def test_console_plan_falls_back_to_waiting_user_question_and_default_member_diff_reason(tmp_path: Path) -> None:
+    token = "tok-plan"
+    headers = {TOKEN_HEADER: token}
+    host, app = await _make_console_app(tmp_path, token=token)
+    try:
+        session = await host.ledger.create_session(
+            name="default-member",
+            lanlan_name="Xiao8",
+            kind="line",
+            project="demo",
+            workdir=str(tmp_path / "work"),
+            seat="",
+        )
+        comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Plan work",
+            dispatch_text="Plan it",
+            user_text="Plan it",
+            source="dispatch",
+            route="task_agent",
+            project="demo",
+            session_id=session.id,
+        )
+        await host.ledger.transition(comm.id, "working")
+        await host.ledger.transition(
+            comm.id,
+            "waiting_user",
+            pending_question=json.dumps({"kind": "questions", "plan_approval": True, "plan_text": "# Live Plan\n1. A\n"}),
+        )
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            plan = (await client.get(f"/console/commissions/{comm.id}/plan", headers=headers)).json()
+            assert plan["available"] is True
+            assert plan["content"] == "# Live Plan\n1. A\n"
+            assert plan["approved_at"] is None
+
+            diff = (await client.get(f"/console/commissions/{comm.id}/diff", headers=headers)).json()
+            assert diff["available"] is False
+            assert diff["reason"] == "no_worktree_baseline"
+    finally:
+        await host.shutdown()
+
+
+async def test_agent_router_dashboard_deeplink_whitelist(monkeypatch: pytest.MonkeyPatch) -> None:
+    from main_routers import agent_router
+
+    async def _fake_base() -> str:
+        return "http://127.0.0.1:48916"
+
+    monkeypatch.setattr(agent_router, "_resolve_user_plugin_base", _fake_base)
+    monkeypatch.delenv("NEKO_BEHIND_PROXY", raising=False)
+
+    app = FastAPI()
+    app.include_router(agent_router.router)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48911", follow_redirects=False) as client:
+        # Valid commission deep link with tab and loopback opener origin.
+        r1 = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={
+                "page": "commission",
+                "commission": "c_8f3a12",
+                "tab": "diff",
+                "yui_opener_origin": "http://127.0.0.1:48911",
+            },
+        )
+        assert r1.status_code == 307
+        parsed1 = urlparse(r1.headers["location"])
+        assert parsed1.path == "/ui/familiars/commissions/c_8f3a12"
+        qs1 = parse_qs(parsed1.query)
+        assert qs1["tab"] == ["diff"]
+        assert qs1["yui_opener_origin"] == ["http://127.0.0.1:48911"]
+
+        # Commission tab must reject FamiliarSpace tabs and fall back to overview.
+        r2 = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "commission", "commission": "c_8f3a12", "tab": "rules"},
+        )
+        assert urlparse(r2.headers["location"]).path == "/ui/familiars/commissions/c_8f3a12"
+        assert parse_qs(urlparse(r2.headers["location"]).query)["tab"] == ["overview"]
+
+        # Traversal commission id is ignored safely (stays at /ui).
+        r3 = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "commission", "commission": "../evil"},
+        )
+        assert urlparse(r3.headers["location"]).path == "/ui"
+
+        # Familiar deep link honors its own 6-tab allowlist and drops commission-only tabs / bad projects.
+        r4 = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "familiar", "project": "my-app", "familiar": "sess_01", "tab": "rules"},
+        )
+        parsed4 = urlparse(r4.headers["location"])
+        assert parsed4.path == "/ui/familiars/space"
+        qs4 = parse_qs(parsed4.query)
+        assert qs4 == {"project": ["my-app"], "familiar": ["sess_01"], "tab": ["rules"]}
+
+        r5 = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "familiar", "project": "../escape", "familiar": "bad/id", "tab": "diff"},
+        )
+        parsed5 = urlparse(r5.headers["location"])
+        assert parsed5.path == "/ui/familiars/space"
+        assert parse_qs(parsed5.query) == {"tab": ["familiars"]}
+
+        # Behind reverse proxy uses relative /ui path.
+        monkeypatch.setenv("NEKO_BEHIND_PROXY", "1")
+        r6 = await client.get(
+            "/api/agent/user_plugin/dashboard",
+            params={"page": "commission", "commission": "c_proxy", "tab": "plan"},
+        )
+        assert r6.headers["location"] == "/ui/familiars/commissions/c_proxy?tab=plan"
+
+
+def test_hud_task_and_sub_questions_commission_ref_and_doing() -> None:
+    parent = SimpleNamespace(
+        id="c_parent",
+        parent_id=None,
+        status="working",
+        route="task_agent",
+        title="Parent job",
+        dispatch_text="Do parent job",
+        lanlan_name="Xiao8",
+        started_at=100.0,
+        created_at=99.0,
+        ended_at=None,
+        updated_at=101.0,
+        status_reason="",
+        result_summary="",
+        session_id="sess_parent",
+        project="demo",
+        lang="en",
+        plugin_id=None,
+        entry_id=None,
+        question=lambda: None,
+    )
+    child = SimpleNamespace(
+        id="c_child_01",
+        parent_id="c_parent",
+        status="waiting_user",
+        route="task_agent",
+        name="tester",
+        title="Run regression tests",
+        dispatch_text="Run tests",
+        lanlan_name="Xiao8",
+        started_at=102.0,
+        created_at=101.0,
+        ended_at=None,
+        updated_at=102.0,
+        status_reason="",
+        result_summary="",
+        session_id="sess_child",
+        project="demo",
+        lang="en",
+        plugin_id=None,
+        entry_id=None,
+        question=lambda: {"kind": "questions", "plan_approval": True, "questions": []},
+    )
+
+    hud = HudTasks()
+    t1 = hud.update(parent)
+    assert t1 is not None
+    assert t1["commission_ref"] == {
+        "page": "commission",
+        "commission": "c_parent",
+        "familiar": "sess_parent",
+        "project": "demo",
+        "tab": "overview",
+    }
+
+    # Throttled doing update applies and deduplicates.
+    assert hud.doing("c_parent", "pytest · test_auth.py") is not None
+    assert hud.get("c_parent")["doing"] == "pytest · test_auth.py"
+    assert hud.doing("c_parent", "pytest · test_auth.py") is None
+
+    # Child sub_question carries its own child commission_ref (never parent id).
+    t2 = hud.update(child)
+    assert t2 is not None
+    assert len(t2["sub_questions"]) == 1
+    sub = t2["sub_questions"][0]
+    assert sub["id"] == "c_child_01"
+    assert sub["commission_ref"]["commission"] == "c_child_01"
+    assert sub["commission_ref"]["tab"] == "plan"
+
+    # Terminal hud_task populates rule-based outcome_brief without LLM.
+    ended_parent = SimpleNamespace(
+        **{
+            **parent.__dict__,
+            "status": "done",
+            "ended_at": 120.0,
+            "result_summary": "Updated 3 files and all 12 tests passed. Extra notes follow.",
+        }
+    )
+    t3 = hud_task(ended_parent)
+    assert t3 is not None
+    assert t3["outcome_brief"] == "Updated 3 files and all 12 tests passed."
+
+
+async def test_task_agent_manager_doing_push_is_throttled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import config.nekopower_settings as np_settings
+
+    monkeypatch.setattr(np_settings, "TASK_AGENT_HUD_DOING_THROTTLE_SECONDS", 0.15)
+    seen: list[tuple[str, str]] = []
+    host = NekoPowerHost(root=tmp_path / "np", on_doing=lambda cid, text: seen.append((cid, text)))
+    try:
+        await host.ledger.open()
+        comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Check build",
+            dispatch_text="Check build",
+            user_text="Check build",
+            source="dispatch",
+            route="task_agent",
+        )
+        await host.ledger.transition(comm.id, "working")
+
+        # First tool_start pushes immediately.
+        await host.ledger.append_event(comm.id, "tool_start", {"tool_name": "read", "args": {"path": "a.py"}})
+        host.task_agents._schedule_doing_update(comm.id)
+        await asyncio.sleep(0.05)
+        assert len(seen) == 1
+        assert "a.py" in seen[0][1]
+        assert not seen[0][1].startswith("Check build")
+
+        # Rapid second and third tool_start within throttle window coalesce into one trailing push.
+        await host.ledger.append_event(comm.id, "tool_start", {"tool_name": "read", "args": {"path": "b.py"}})
+        host.task_agents._schedule_doing_update(comm.id)
+        await host.ledger.append_event(comm.id, "tool_start", {"tool_name": "read", "args": {"path": "c.py"}})
+        host.task_agents._schedule_doing_update(comm.id)
+        await asyncio.sleep(0.04)
+        assert len(seen) == 1
+
+        # After throttle window expires, trailing update delivers latest tool (c.py).
+        await asyncio.sleep(0.18)
+        assert len(seen) == 2
+        assert "c.py" in seen[1][1]
+    finally:
+        await host.shutdown()

@@ -67,6 +67,267 @@ class ProactiveMixin:
     """Proactive delivery methods (see module docstring)."""
 
     @staticmethod
+    def _is_spoken_callback_delivery(
+        mgr: Any,
+        *,
+        session: Any = None,
+        use_tts: Any = None,
+    ) -> bool:
+        """Return True when the target session speaks replies aloud.
+
+        Covers Realtime native audio, Realtime + external TTS, independent ASR,
+        and text mode with external TTS enabled (unless explicitly disabled via
+        ``DISABLE_TTS``).
+        """
+        target_session = session if session is not None else getattr(mgr, "session", None)
+        if isinstance(target_session, OmniRealtimeClient):
+            return True
+        if use_tts is None:
+            effective_use_tts = bool(getattr(mgr, "use_tts", False))
+        else:
+            effective_use_tts = bool(use_tts)
+        if effective_use_tts:
+            if getattr(mgr, "_tts_runtime_key", None) == ("disabled",):
+                return False
+            return True
+        return getattr(mgr, "input_mode", None) == "audio"
+
+    async def stage_task_outcome(
+        self,
+        delivery_id: str,
+        block: dict[str, Any],
+    ) -> bool:
+        """Stage a ``task_outcome`` companion card on the connected chat WebSocket.
+
+        Non-blocking WS send mirroring :meth:`render_chat_blocks`: returns True
+        only when ``task_outcome_stage`` was written to a connected WebSocket so
+        callers can gate ``output_hint`` honestly.
+        """
+        clean_id = str(delivery_id or "").strip()
+        if not clean_id or not isinstance(block, dict) or block.get("type") != "task_outcome":
+            return False
+        ws = getattr(self, "websocket", None)
+        if not (
+            ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+        ):
+            return False
+        try:
+            await ws.send_json(
+                {
+                    "type": "task_outcome_stage",
+                    "delivery_id": clean_id,
+                    "block": dict(block),
+                }
+            )
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[%s] stage_task_outcome WS send failed: %s",
+                getattr(self, "lanlan_name", ""),
+                exc,
+            )
+            return False
+
+    async def commit_task_outcome(
+        self,
+        delivery_id: str,
+        *,
+        mode: str,
+        turn_id: str | None = None,
+        block: dict[str, Any] | None = None,
+    ) -> bool:
+        """Commit or withdraw a staged ``task_outcome`` card over WebSocket.
+
+        - ``mode="attach"`` binds the staged card under ``turn_id`` and also
+          carries the fallback ``block`` when provided so a WebSocket reconnect
+          between stage and commit never loses the card.
+        - ``mode="standalone"`` always carries the fallback ``block`` so a
+          disconnect between stage and commit never loses the card.
+        - ``mode="withdraw"`` is reserved strictly for same-commission update
+          superseding, character switching, or clearing chat.
+        """
+        clean_id = str(delivery_id or "").strip()
+        if not clean_id or mode not in ("attach", "standalone", "withdraw"):
+            return False
+        effective_mode = mode
+        clean_turn_id = str(turn_id or "").strip()
+        if effective_mode == "attach" and not clean_turn_id:
+            if isinstance(block, dict) and block.get("type") == "task_outcome":
+                effective_mode = "standalone"
+            else:
+                return False
+        payload: dict[str, Any] = {
+            "type": "task_outcome_commit",
+            "delivery_id": clean_id,
+            "mode": effective_mode,
+        }
+        if effective_mode == "attach":
+            payload["turn_id"] = clean_turn_id
+            if isinstance(block, dict) and block.get("type") == "task_outcome":
+                payload["block"] = dict(block)
+        elif effective_mode == "standalone":
+            if not isinstance(block, dict) or block.get("type") != "task_outcome":
+                return False
+            payload["block"] = dict(block)
+        ws = getattr(self, "websocket", None)
+        if not (
+            ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+        ):
+            return False
+        try:
+            await ws.send_json(payload)
+            return True
+        except Exception as exc:
+            logger.warning(
+                "[%s] commit_task_outcome WS send failed (mode=%s): %s",
+                getattr(self, "lanlan_name", ""),
+                effective_mode,
+                exc,
+            )
+            return False
+
+    async def _acommit_callback_task_outcome(
+        self,
+        cb: Any,
+        *,
+        mode: str,
+        turn_id: str | None = None,
+        _already_claimed: bool = False,
+    ) -> bool:
+        """Idempotently commit one callback's ``task_outcome`` companion card."""
+        if not isinstance(cb, dict):
+            return False
+        block = cb.get("_task_outcome_block")
+        delivery_id = str(cb.get("_callback_delivery_id") or "").strip()
+        if not isinstance(block, dict) or not delivery_id:
+            return False
+        if not _already_claimed:
+            if cb.get("_task_outcome_committed"):
+                return False
+            cb["_task_outcome_committed"] = True
+        effective_mode = mode
+        if effective_mode == "auto":
+            effective_mode = "withdraw" if cb.get("_task_outcome_superseded") else "standalone"
+        if effective_mode == "withdraw":
+            if not cb.get("_task_outcome_staged"):
+                return False
+            cb["_task_outcome_staged"] = False
+            return await self.commit_task_outcome(delivery_id, mode="withdraw")
+        if effective_mode == "attach":
+            clean_turn_id = str(turn_id or "").strip()
+            if not clean_turn_id:
+                return await self.commit_task_outcome(
+                    delivery_id,
+                    mode="standalone",
+                    block=block,
+                )
+            if not cb.get("_task_outcome_staged"):
+                staged_now = await self.stage_task_outcome(delivery_id, block)
+                if staged_now:
+                    cb["_task_outcome_staged"] = True
+            return await self.commit_task_outcome(
+                delivery_id,
+                mode="attach",
+                turn_id=clean_turn_id,
+                block=block,
+            )
+        return await self.commit_task_outcome(
+            delivery_id,
+            mode="standalone",
+            block=block,
+        )
+
+    async def _acommit_callbacks_task_outcomes(
+        self,
+        callbacks: list,
+        *,
+        mode: str,
+        turn_id: str | None = None,
+    ) -> None:
+        """Commit staged ``task_outcome`` blocks for a batch of callbacks in order."""
+        for cb in callbacks or ():
+            await self._acommit_callback_task_outcome(cb, mode=mode, turn_id=turn_id)
+
+    def _schedule_callback_task_outcome_commit(
+        self,
+        callbacks: Any,
+        *,
+        mode: str,
+        turn_id: str | None = None,
+    ) -> None:
+        """Schedule non-blocking ``task_outcome_commit`` frames from synchronous hooks."""
+        items = [callbacks] if isinstance(callbacks, dict) else list(callbacks or ())
+        to_commit: list[tuple[dict, str]] = []
+        for cb in items:
+            if not isinstance(cb, dict):
+                continue
+            block = cb.get("_task_outcome_block")
+            delivery_id = str(cb.get("_callback_delivery_id") or "").strip()
+            if not isinstance(block, dict) or not delivery_id or cb.get("_task_outcome_committed"):
+                continue
+            effective_mode = mode
+            if effective_mode == "auto":
+                effective_mode = "withdraw" if cb.get("_task_outcome_superseded") else "standalone"
+            cb["_task_outcome_committed"] = True
+            if effective_mode == "withdraw" and not cb.get("_task_outcome_staged"):
+                continue
+            to_commit.append((cb, effective_mode))
+        if not to_commit:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        fire = getattr(self, "_fire_task", None)
+        if not callable(fire):
+            return
+
+        async def _run_batch() -> None:
+            for cb, effective_mode in to_commit:
+                await self._acommit_callback_task_outcome(
+                    cb,
+                    mode=effective_mode,
+                    turn_id=turn_id,
+                    _already_claimed=True,
+                )
+
+        fire(_run_batch())
+
+    async def withdraw_staged_task_outcomes(self, *, mark_committed: bool = True) -> int:
+        """Withdraw uncommitted staged ``task_outcome`` cards on character switch or chat clear."""
+        candidates: list[dict] = []
+        for cb in (getattr(self, "pending_agent_callbacks", None) or []):
+            if isinstance(cb, dict):
+                candidates.append(cb)
+        manager = getattr(self, "proactive_manager", None)
+        for cue in (getattr(manager, "_queue", None) or []):
+            cb = getattr(cue, "callback", None)
+            if isinstance(cb, dict):
+                candidates.append(cb)
+        seen_ids: set[str] = set()
+        withdrawn = 0
+        for cb in candidates:
+            delivery_id = str(cb.get("_callback_delivery_id") or "").strip()
+            if (
+                not delivery_id
+                or delivery_id in seen_ids
+                or cb.get("_task_outcome_committed")
+                or not cb.get("_task_outcome_staged")
+            ):
+                continue
+            seen_ids.add(delivery_id)
+            cb["_task_outcome_staged"] = False
+            if mark_committed:
+                cb["_task_outcome_committed"] = True
+            if await self.commit_task_outcome(delivery_id, mode="withdraw"):
+                withdrawn += 1
+        return withdrawn
+
+    @staticmethod
     def _callback_reply_origin(callbacks: list) -> dict[str, object]:
         """Project only provenance established on every callback in this batch."""
         def is_plugin_callback(callback: object) -> bool:
@@ -205,6 +466,7 @@ class ProactiveMixin:
             leftover = self.proactive_manager.drain_pending()
             for callback in leftover:
                 self.enqueue_agent_callback(callback)
+            self._schedule_callback_task_outcome_commit(leftover, mode="standalone")
             self.proactive_manager.reset_gate()
             if leftover:
                 logger.info("[%s] goodbye_silent parked proactive callbacks n=%d", self.lanlan_name, len(leftover))
@@ -1085,6 +1347,9 @@ class ProactiveMixin:
         for callback in dropped_callbacks:
             callback[DELIVERY_RETRACTED_KEY] = True
             resolve_callback_delivery_ack(callback, False)
+        ProactiveMixin._schedule_callback_task_outcome_commit(
+            self, dropped_callbacks, mode="auto"
+        )
 
         self.pending_agent_callbacks = [
             callback
@@ -1159,6 +1424,9 @@ class ProactiveMixin:
         if not self.pending_agent_callbacks:
             return False
         if self.is_goodbye_silent():
+            ProactiveMixin._schedule_callback_task_outcome_commit(
+                self, self.pending_agent_callbacks, mode="standalone"
+            )
             logger.info(
                 "[%s] trigger_agent_callbacks deferred: goodbye silent, keeping %d callback(s)",
                 self.lanlan_name, len(self.pending_agent_callbacks),
@@ -1761,6 +2029,7 @@ class ProactiveMixin:
                         voice_commit_snapshot
                     )
                     raise
+                voice_turn_id = getattr(self, "current_speech_id", None)
                 try:
                     inject_kwargs = {
                         "on_rejected": _on_voice_inject_rejected,
@@ -1786,6 +2055,9 @@ class ProactiveMixin:
                         cb for cb in self.pending_agent_callbacks
                         if id(cb) not in voice_ids
                     ]
+                    await self._acommit_callbacks_task_outcomes(
+                        voice_snapshot, mode="standalone"
+                    )
                     logger.info(
                         "[%s] trigger_agent_callbacks: voice provider does not support manual inject; falling back to hot-swap (n=%d)",
                         self.lanlan_name, len(voice_snapshot),
@@ -1873,14 +2145,24 @@ class ProactiveMixin:
                 def _resolve_voice_ack_after_rejection_window(
                     _snapshot=tuple(voice_snapshot),
                     _state=_reject_state,
+                    _turn_id=voice_turn_id,
                 ) -> None:
                     if _state["rejected"]:
                         return
                     _state["acknowledged"] = True
+                    committed_batch = []
                     for cb in _snapshot:
                         if cb.get(DELIVERY_RETRACTED_KEY):
                             continue
                         resolve_callback_delivery_ack(cb, True)
+                        committed_batch.append(cb)
+                    if committed_batch:
+                        ProactiveMixin._schedule_callback_task_outcome_commit(
+                            self,
+                            committed_batch,
+                            mode="attach" if _turn_id else "standalone",
+                            turn_id=_turn_id,
+                        )
 
                 try:
                     loop = asyncio.get_running_loop()
@@ -2207,6 +2489,7 @@ class ProactiveMixin:
                 lanlan_name=self.lanlan_name,
                 master_name=self.master_name,
                 passive=False,
+                spoken=ProactiveMixin._is_spoken_callback_delivery(self),
             )
             ack_resolved = False
             # Whether visible text came out. A callback whose tool call ran
@@ -2285,6 +2568,17 @@ class ProactiveMixin:
             logger.debug("[%s] trigger_agent_callbacks: prompt_ephemeral delivered=%s", self.lanlan_name, delivered)
             if delivered or ack_resolved:
                 _resolve_text_delivery_ack(True)
+                if text_committed:
+                    await self._acommit_callbacks_task_outcomes(
+                        active_callbacks,
+                        mode="attach",
+                        turn_id=proactive_sid,
+                    )
+                else:
+                    await self._acommit_callbacks_task_outcomes(
+                        active_callbacks,
+                        mode="standalone",
+                    )
                 if topic_hint_sent and not text_committed:
                     await self.send_cancel_topic_hint(turn_id=proactive_sid)
                 delivered_ids = {
@@ -2300,6 +2594,10 @@ class ProactiveMixin:
                 return True
             else:
                 _resolve_text_delivery_ack(False)
+                await self._acommit_callbacks_task_outcomes(
+                    active_callbacks,
+                    mode="standalone",
+                )
                 # No committed output — retract the teaser so it can't dangle
                 # while the callback is requeued for a later retry (which will
                 # send its own fresh teaser).
@@ -2530,13 +2828,21 @@ class ProactiveMixin:
         drop it — exactly like the other mid-delivery removal paths. Returns
         True when anything was retracted."""
         retracted = False
+        retracted_cbs: list[dict] = []
         for cb in callbacks:
             if not isinstance(cb, dict) or cb.get(DELIVERY_RETRACTED_KEY):
                 continue
             if self._coalesce_entry_is_stale(cb):
+                if isinstance(cb.get("_task_outcome_block"), dict):
+                    cb["_task_outcome_superseded"] = True
                 resolve_callback_delivery_ack(cb, False)
                 cb[DELIVERY_RETRACTED_KEY] = True
+                retracted_cbs.append(cb)
                 retracted = True
+        if retracted_cbs:
+            ProactiveMixin._schedule_callback_task_outcome_commit(
+                self, retracted_cbs, mode="auto"
+            )
         if retracted:
             logger.info(
                 "[%s] retracted stale coalesced callback(s) at delivery point",
@@ -2579,6 +2885,9 @@ class ProactiveMixin:
             self._note_coalesce_submission(_key, callback["_coalesce_submit_seq"])
         if self.is_goodbye_silent():
             self.enqueue_agent_callback(callback)
+            ProactiveMixin._schedule_callback_task_outcome_commit(
+                self, callback, mode="standalone"
+            )
             logger.debug(
                 "[%s] goodbye_silent queued proactive callback for later delivery",
                 self.lanlan_name,
@@ -2610,6 +2919,47 @@ class ProactiveMixin:
                 )
             if consumed:
                 return
+        # Mark older queued cues for the exact same commission as superseded so
+        # ProactiveDeliveryManager coalescing withdraws their replaced staged card.
+        if _key and callback.get("task_id"):
+            incoming_task_id = str(callback.get("task_id") or "")
+            for queued_cue in getattr(self.proactive_manager, "_queue", ()) or ():
+                old_cb = getattr(queued_cue, "callback", None)
+                if (
+                    isinstance(old_cb, dict)
+                    and getattr(queued_cue, "coalesce_key", None) == _key
+                    and str(old_cb.get("task_id") or "") == incoming_task_id
+                    and isinstance(old_cb.get("_task_outcome_block"), dict)
+                ):
+                    old_cb["_task_outcome_superseded"] = True
+        # Watch delivery ack resolution for task_outcome callbacks so TTL expiry,
+        # queue-budget eviction, or manager retraction never drops a companion card.
+        if (
+            isinstance(callback.get("_task_outcome_block"), dict)
+            and not callback.get("_task_outcome_committed")
+            and DELIVERY_ACK_FUTURE_KEY not in callback
+        ):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                ack_future = loop.create_future()
+
+                def _on_task_outcome_ack(fut: asyncio.Future, _cb: dict = callback) -> None:
+                    if fut.cancelled():
+                        return
+                    try:
+                        delivered_ok = bool(fut.result())
+                    except Exception:
+                        delivered_ok = False
+                    if not delivered_ok:
+                        ProactiveMixin._schedule_callback_task_outcome_commit(
+                            self, _cb, mode="auto"
+                        )
+
+                ack_future.add_done_callback(_on_task_outcome_ack)
+                callback[DELIVERY_ACK_FUTURE_KEY] = ack_future
         evicted_keys = self.proactive_manager.submit(
             callback, priority=priority, coalesce_key=coalesce_key
         )
@@ -3647,6 +3997,10 @@ class ProactiveMixin:
             delivery_id = queued.get("_callback_delivery_id")
             if delivery_id:
                 dropped_ids.add(delivery_id)
+        if dropped:
+            ProactiveMixin._schedule_callback_task_outcome_commit(
+                self, dropped, mode="standalone"
+            )
 
         if dropped_ids:
             self.pending_extra_replies = [
@@ -3855,8 +4209,17 @@ class ProactiveMixin:
                         # DELIVERY_RETRACTED_KEY, so an in-flight cue must carry the
                         # flag or it is still spoken even though its ack was resolved
                         # False. Mirrors retract() / _drop_pending_topic_hooks_for_voice.
+                        if (
+                            isinstance(_cb.get("_task_outcome_block"), dict)
+                            and str(_cb.get("task_id") or "")
+                            and str(_cb.get("task_id") or "") == str(callback.get("task_id") or "")
+                        ):
+                            _cb["_task_outcome_superseded"] = True
                         resolve_callback_delivery_ack(_cb, False)
                         _cb[DELIVERY_RETRACTED_KEY] = True
+                        ProactiveMixin._schedule_callback_task_outcome_commit(
+                            self, _cb, mode="auto"
+                        )
                         dropped += 1
                         _did = _cb.get("_callback_delivery_id")
                         if _did:
@@ -3903,12 +4266,17 @@ class ProactiveMixin:
                 if incoming_superseded:
                     # A newer same-key cue already won in the live queues; don't
                     # enqueue this stale one (ack it False so any waiter unblocks).
+                    if isinstance(callback.get("_task_outcome_block"), dict):
+                        callback["_task_outcome_superseded"] = True
                     resolve_callback_delivery_ack(callback, False)
                     callback[DELIVERY_RETRACTED_KEY] = True
+                    ProactiveMixin._schedule_callback_task_outcome_commit(
+                        self, callback, mode="auto"
+                    )
                     return
             self.pending_agent_callbacks.append(callback)
             if not is_passive:
-                self.pending_extra_replies.append({
+                extra_entry = {
                     "_callback_delivery_id": delivery_id,
                     # Stamp the coalesce_key + submission seq so a later same-key cue
                     # can evict this voice mirror even after its callback half is
@@ -3924,7 +4292,16 @@ class ProactiveMixin:
                     "source_kind": callback.get("source_kind") or "unknown",
                     "source_name": source_name,
                     "error_message": error_message,
-                })
+                }
+                if callback.get("channel") == "task_agent":
+                    extra_entry["channel"] = "task_agent"
+                spoken_brief = str(callback.get("spoken_brief") or "").strip()
+                if spoken_brief:
+                    extra_entry["spoken_brief"] = spoken_brief
+                output_hint = str(callback.get("output_hint") or "").strip()
+                if output_hint:
+                    extra_entry["output_hint"] = output_hint
+                self.pending_extra_replies.append(extra_entry)
             # Flood guard: evict only callbacks that have not crossed a
             # provider-delivery ownership boundary. If every older entry is
             # claimed/committed, the just-appended callback is the safe victim.
@@ -4151,6 +4528,7 @@ class ProactiveMixin:
                 lanlan_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
                 passive=False,
+                spoken=ProactiveMixin._is_spoken_callback_delivery(self),
             )
             delivered_to_prompt = True
             return rendered
@@ -4158,6 +4536,9 @@ class ProactiveMixin:
             if delivered_to_prompt:
                 for cb in active_callbacks:
                     resolve_callback_delivery_ack(cb, True)
+                ProactiveMixin._schedule_callback_task_outcome_commit(
+                    self, active_callbacks, mode="standalone"
+                )
             # Keep claimed and over-budget callbacks in their original order;
             # only the entries actually rendered by this drain leave the queue.
             delivered_obj_ids = {id(cb) for cb in active_callbacks}

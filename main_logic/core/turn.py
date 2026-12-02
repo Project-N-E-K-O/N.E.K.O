@@ -487,6 +487,67 @@ class TurnMixin:
         async with self.lock:
             self.current_speech_id = str(uuid4())
 
+    async def _send_spoken_only_delta_frame(
+        self,
+        text: str,
+        *,
+        turn_id: str | None = None,
+        tts_cutover: bool = False,
+    ) -> bool:
+        """Forward a TTS-only spoken stream delta over WebSocket for subtitle/capsule sync.
+
+        Does not touch ``sync_message_queue``, ``_current_ai_turn_text``, or
+        ``message_cache_for_new_session`` so the full UI text already recorded
+        in chat history is never duplicated by post-cutover summary audio.
+        """
+        ws = getattr(self, "websocket", None)
+        if not (
+            ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+        ):
+            return False
+        emotion_pattern = getattr(self, "emotion_pattern", None)
+        text_clean = emotion_pattern.sub("", text) if emotion_pattern is not None else text
+        if not text_clean:
+            return False
+        effective_turn_id = turn_id or self.current_speech_id
+        payload: dict[str, Any] = {
+            "type": "gemini_response",
+            "text": text_clean,
+            "isNewMessage": False,
+            "turn_id": effective_turn_id,
+            "request_id": getattr(self, "_active_text_request_id", None),
+            "ui_enabled": False,
+            "tts_enabled": True,
+        }
+        if tts_cutover:
+            payload["tts_cutover"] = True
+        try:
+            async def _do_send() -> bool:
+                cur_ws = getattr(self, "websocket", None)
+                if (
+                    cur_ws
+                    and hasattr(cur_ws, "client_state")
+                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                ):
+                    await cur_ws.send_json(payload)
+                    return True
+                return False
+
+            ws_lock = getattr(self, "websocket_lock", None)
+            if ws_lock is not None:
+                async with ws_lock:
+                    return await _do_send()
+            return await _do_send()
+        except Exception as exc:
+            logger.debug(
+                "[%s] _send_spoken_only_delta_frame WS send failed: %s",
+                getattr(self, "lanlan_name", ""),
+                exc,
+            )
+            return False
+
     async def handle_text_data(
         self,
         text: str,
@@ -494,6 +555,7 @@ class TurnMixin:
         *,
         ui_enabled: bool = True,
         tts_enabled: bool = True,
+        tts_cutover: bool = False,
     ):
         """Text callback: handles text display and TTS (for text mode).
 
@@ -501,8 +563,11 @@ class TurnMixin:
         long-reply summary path: the tail text after the cutover goes to UI only
         (keeping the frontend "show full text"), while the condensed version from
         the summary LLM goes to TTS only (keeping TTS from reading the whole
-        tail). Both flags off is also consistent — going to neither UI nor TTS
-        equals discarding the segment, so return immediately.
+        tail) and forwards an explicit ``ui_enabled=False, tts_enabled=True``
+        (plus ``tts_cutover=True`` on summary cutover) delta frame so subtitles
+        and compact capsules stay aligned with spoken audio. Both flags off is
+        also consistent — going to neither UI nor TTS equals discarding the
+        segment, so return immediately.
         """
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime text chunk len=%d", self.lanlan_name, len(text or ""))
@@ -557,6 +622,14 @@ class TurnMixin:
 
                 on_published = _record_published_text
 
+            extra_send_kwargs: dict[str, Any] = {}
+            if _reply_observation_owner.get() is not None:
+                extra_send_kwargs["reply_owner"] = _reply_observation_owner.get()
+            if not tts_enabled:
+                extra_send_kwargs["tts_enabled"] = False
+            if tts_cutover:
+                extra_send_kwargs["tts_cutover"] = True
+
             publish_result = await self.send_lanlan_response(
                 text,
                 is_first_chunk,
@@ -564,7 +637,7 @@ class TurnMixin:
                 remember_voice_echo=not self.use_tts,
                 expected_speech_id=expected_sid,
                 on_published=on_published,
-                **({"reply_owner": _reply_observation_owner.get()} if _reply_observation_owner.get() is not None else {}),
+                **extra_send_kwargs,
             )
             # ``None`` means the guarded send lost ownership at its internal
             # queue-write boundary.  Do not leak the same stale chunk into TTS.
@@ -572,6 +645,7 @@ class TurnMixin:
                 return
 
         # With configured TTS, send text to its queue/cache.
+        spoken_turn_id: str | None = None
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
                 # ``send_lanlan_response`` may await the WebSocket after its
@@ -579,16 +653,17 @@ class TurnMixin:
                 # intervening user turn cannot inherit proactive audio.
                 if expected_sid is not None and self.current_speech_id != expected_sid:
                     return
+                spoken_turn_id = self.current_speech_id
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
                     try:
-                        self._enqueue_tts_text_chunk(self.current_speech_id, text)
+                        self._enqueue_tts_text_chunk(spoken_turn_id, text)
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
-                    self.tts_pending_chunks.append((self.current_speech_id, text))
+                    self.tts_pending_chunks.append((spoken_turn_id, text))
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")
                     # Restart only on the first reply chunk, not every chunk.
@@ -597,6 +672,26 @@ class TurnMixin:
                         or not self._tts_runtime_is_current(self._snapshot_tts_runtime())
                     ):
                         self._respawn_tts_worker()
+
+            # For TTS-only spoken deltas (e.g., post-cutover summary audio),
+            # emit the lightweight WebSocket frame only AFTER TTS accepted the
+            # chunk so a turn cut while waiting on tts_cache_lock never leaks a
+            # phantom subtitle/capsule delta.
+            if not ui_enabled and getattr(self, "websocket", None) is not None:
+                sender = getattr(self, "_send_spoken_only_delta_frame", None)
+                if callable(sender):
+                    await sender(
+                        text,
+                        turn_id=spoken_turn_id,
+                        tts_cutover=tts_cutover,
+                    )
+                else:
+                    await TurnMixin._send_spoken_only_delta_frame(
+                        self,
+                        text,
+                        turn_id=spoken_turn_id,
+                        tts_cutover=tts_cutover,
+                    )
 
     def _set_conversation_turn_language(self, language: str | None) -> None:
         dispatcher = getattr(self, '_turn_dispatcher', None)
@@ -2929,6 +3024,9 @@ class TurnMixin:
         on_published: Callable[[float], None] | None = None,
         reply_owner: _ReplyTurn | None = None,
         publish_if: Callable[[], bool] | None = None,
+        ui_enabled: bool = True,
+        tts_enabled: bool = True,
+        tts_cutover: bool = False,
     ):
         """Qwen output transcription callback: usable for frontend display/cache/sync.
 
@@ -2987,6 +3085,12 @@ class TurnMixin:
             "turn_id": effective_turn_id,
             "request_id": effective_request_id,
         }
+        if not ui_enabled:
+            message["ui_enabled"] = False
+        if not tts_enabled:
+            message["tts_enabled"] = False
+        if tts_cutover:
+            message["tts_cutover"] = True
         # Source proof is server-created and immutable for this particular reply.
         proof = mark_turn_origin(self, effective_turn_id, 'chat')
         message['chat_original_source'] = proof

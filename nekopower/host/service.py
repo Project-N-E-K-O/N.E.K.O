@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -177,6 +178,7 @@ class NekoPowerHost:
         task_agent_token_meter: TokenUsageMeter | None = None,
         task_agent_quota_check: QuotaCheck | None = None,
         on_commission: Listener | None = None,
+        on_doing: Callable[[str, str], None] | None = None,
         on_builtin_activity: ActivityListener | None = None,
         dsh: Any = None,
         dsh_runtime_factory: Any = None,
@@ -280,6 +282,7 @@ class NekoPowerHost:
             # is sent to the task agent model, as before there were slots.
             model_slots=model_slots,
             workbench=self.workbench,
+            on_doing=on_doing,
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).
@@ -1226,6 +1229,323 @@ class NekoPowerHost:
 
         await asyncio.to_thread(shorten)
         return {"commissions": out, "more": more}
+
+    async def _commission_landed_files(self, commission_id: str) -> list[dict[str, Any]]:
+        """Return the ``files`` list recorded on the latest ``landed`` event for ``commission_id``."""
+
+        def work(conn: Any) -> list[dict[str, Any]]:
+            row = conn.execute(
+                "SELECT payload FROM events WHERE commission_id = ? AND type = 'landed' ORDER BY seq DESC LIMIT 1",
+                (commission_id,),
+            ).fetchone()
+            if row is None or not row["payload"]:
+                return []
+            try:
+                loaded = json.loads(row["payload"])
+            except ValueError:
+                return []
+            files = loaded.get("files") if isinstance(loaded, dict) else None
+            return [dict(item) for item in files if isinstance(item, dict)] if isinstance(files, list) else []
+
+        return await self.ledger.run(work)
+
+    async def _commission_artifact_entries(
+        self, commission_id: str, archive: Any | None = None
+    ) -> list[dict[str, Any]]:
+        """Return serialized ``media_artifacts`` metadata from archive or outbox fallback."""
+        if archive is not None and getattr(archive, "artifacts", ()):
+            return [dict(item) for item in archive.artifacts if isinstance(item, dict)]
+        return await self.ledger.get_commission_outbox_artifacts(commission_id)
+
+    def _commission_artifact_roots_sync(self, commission: Commission, session: Any | None) -> list[Path]:
+        """Build explicit approved filesystem roots for reading a commission's media artifacts."""
+        roots: list[Path] = []
+        has_session_dir = False
+        has_workdir = False
+        if commission.session_dir:
+            roots.append(Path(commission.session_dir) / "outputs")
+            has_session_dir = True
+        if commission.workdir:
+            roots.append(Path(commission.workdir))
+            has_workdir = True
+        if session is not None:
+            if getattr(session, "session_dir", None):
+                roots.append(Path(session.session_dir) / "outputs")
+                has_session_dir = True
+            if getattr(session, "workdir", None):
+                roots.append(Path(session.workdir))
+                has_workdir = True
+        if not has_session_dir or not has_workdir:
+            try:
+                if not has_session_dir:
+                    roots.append(self.paths.session_dir(commission.id, commission.project) / "outputs")
+                if not has_workdir:
+                    roots.append(self.paths.work_dir(commission.id, commission.project))
+            except ValueError:
+                pass
+        return roots
+
+    @staticmethod
+    def _artifact_id_for(index: int, entry: dict[str, Any]) -> str:
+        """Build a deterministic URL-safe artifact id for one validated artifact entry."""
+        raw_sha = str(entry.get("sha256") or "").strip().lower()
+        suffix = raw_sha[:16] if len(raw_sha) >= 16 and all(ch in "0123456789abcdef" for ch in raw_sha[:16]) else "item"
+        return f"a{index}-{suffix}"
+
+    async def commission_detail(self, commission_id: str) -> dict[str, Any] | None:
+        """Return full read-only detail for one commission, including archived full_result."""
+        from nekopower.host.reports import page_question
+
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return None
+        archive = await self.ledger.get_commission_archive(commission_id)
+        familiar = await self.familiar_of(commission_id) if commission.route == "task_agent" else None
+        landed_files = await self._commission_landed_files(commission_id)
+        artifacts = await self._commission_artifact_entries(commission_id, archive)
+        pending_question = commission.question() if commission.status == "waiting_user" else None
+        has_plan = bool(archive is not None and archive.plan_copy is not None) or bool(
+            isinstance(pending_question, dict) and str(pending_question.get("plan_text") or "").strip()
+        )
+        has_diff = bool(archive is not None and archive.diff_relpath)
+        full_result = (
+            archive.full_result
+            if archive is not None and archive.full_result is not None
+            else (commission.result_summary or "")
+        )
+        full_result_truncated = bool(archive.full_result_truncated) if archive is not None else False
+        return {
+            "id": commission.id,
+            "status": "resting" if commission.resting else commission.status,
+            "title": commission.title,
+            "dispatch_text": commission.dispatch_text,
+            "user_text": commission.user_text,
+            "full_result": full_result,
+            "full_result_truncated": full_result_truncated,
+            "status_reason": commission.status_reason or "",
+            "session_id": commission.session_id,
+            "parent_id": commission.parent_id,
+            "project": commission.project,
+            "lanlan_name": commission.lanlan_name,
+            "route": commission.route,
+            "source": commission.source,
+            "runtime": commission.runtime,
+            "plugin_id": commission.plugin_id,
+            "entry_id": commission.entry_id,
+            "familiar": familiar,
+            "usage": {
+                "requests": commission.requests,
+                "tokens": commission.tokens,
+                "input": commission.tokens_in,
+                "output": commission.tokens_out,
+                "cache_read": commission.tokens_cache_read,
+                "cache_write": commission.tokens_cache_write,
+                "tokens_in": commission.tokens_in,
+                "tokens_out": commission.tokens_out,
+                "tokens_cache_read": commission.tokens_cache_read,
+                "tokens_cache_write": commission.tokens_cache_write,
+                "allowed": commission.usage_allowed,
+            },
+            "ask": page_question(pending_question, commission.lang or "en") if pending_question is not None else None,
+            "has_plan": has_plan,
+            "has_diff": has_diff,
+            "landed_files": landed_files,
+            "artifact_count": len(artifacts),
+            "created_at": commission.created_at,
+            "started_at": commission.started_at,
+            "ended_at": commission.ended_at,
+            "updated_at": commission.updated_at,
+        }
+
+    async def commission_events(
+        self, commission_id: str, *, after: int = 0, limit: int | None = None
+    ) -> dict[str, Any] | None:
+        """Return paginated ledger events for ``commission_id`` directly from ``Ledger.events``."""
+        from config.nekopower_settings import (
+            COMMISSION_EVENTS_DEFAULT_LIMIT,
+            COMMISSION_EVENTS_MAX_LIMIT,
+        )
+
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return None
+        page_limit = (
+            COMMISSION_EVENTS_DEFAULT_LIMIT
+            if limit is None
+            else max(1, min(int(limit), COMMISSION_EVENTS_MAX_LIMIT))
+        )
+        start_after = max(0, int(after))
+        rows = await self.ledger.events(commission_id, after=start_after, limit=page_limit + 1)
+        has_more = len(rows) > page_limit
+        page = rows[:page_limit]
+        items = [
+            {"seq": item.seq, "kind": item.type, "ts": item.ts, "payload": item.payload}
+            for item in page
+        ]
+        next_after = page[-1].seq if page else start_after
+        return {"items": items, "next_after": next_after, "has_more": has_more}
+
+    async def commission_diff(
+        self, commission_id: str, *, file: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return landed diff file list or one file's unified patch for ``commission_id``.
+
+        Raises ``ValueError("bad_path")`` for unsafe ``file`` paths and
+        ``LookupError("no_diff_file")`` when a requested file patch is missing.
+        """
+        from nekopower.host.commission_archive import read_diff_snapshot_sync, validate_diff_relpath
+        from nekopower.host.ledger import UNDER_WAY_STATUSES
+
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return None
+        rel: str | None = None
+        if file is not None:
+            rel = validate_diff_relpath(file)
+            if rel is None:
+                raise ValueError("bad_path")
+        archive = await self.ledger.get_commission_archive(commission_id)
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        session_dir = commission.session_dir or (session.session_dir if session is not None else None)
+
+        if archive is None or not archive.diff_relpath:
+            if commission.route != "task_agent":
+                reason = "not_task_agent"
+            elif session is not None and session.seat != "tree":
+                reason = "no_worktree_baseline"
+            elif commission.status in UNDER_WAY_STATUSES:
+                reason = "not_landed_yet"
+            else:
+                reason = "no_changes"
+            if rel is not None:
+                raise LookupError(reason)
+            return {"available": False, "reason": reason, "files": [], "truncated": False}
+
+        snapshot = (
+            await asyncio.to_thread(read_diff_snapshot_sync, session_dir, archive.diff_relpath)
+            if session_dir
+            else None
+        )
+        if snapshot is None:
+            if rel is not None:
+                raise LookupError("expired_or_removed")
+            return {"available": False, "reason": "expired_or_removed", "files": [], "truncated": False}
+
+        if rel is None:
+            return {
+                "available": True,
+                "reason": "",
+                "files": snapshot.get("files") or [],
+                "truncated": bool(snapshot.get("truncated", False)),
+            }
+
+        patches = snapshot.get("patches")
+        entry = patches.get(rel) if isinstance(patches, dict) else None
+        if not isinstance(entry, dict):
+            raise LookupError("no_diff_file")
+        return {
+            "path": rel,
+            "patch": str(entry.get("patch") or ""),
+            "truncated": bool(entry.get("truncated", False)),
+            "binary": bool(entry.get("binary", False)),
+            "size_bytes": int(entry.get("size_bytes") or 0),
+        }
+
+    async def commission_plan(self, commission_id: str) -> dict[str, Any] | None:
+        """Return archived plan copy for ``commission_id``, falling back to ``pending_question.plan_text``."""
+        from config.nekopower_settings import COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
+        from nekopower.host.commission_archive import truncate_utf8_bytes
+
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return None
+        archive = await self.ledger.get_commission_archive(commission_id)
+        if archive is not None and archive.plan_copy is not None:
+            return {
+                "available": True,
+                "content": archive.plan_copy,
+                "truncated": bool(archive.plan_truncated),
+                "approved_at": archive.plan_approved_at,
+            }
+        if commission.status == "waiting_user":
+            question = commission.question()
+            if isinstance(question, dict):
+                raw_plan = question.get("plan_text")
+                if isinstance(raw_plan, str) and raw_plan.strip():
+                    bounded, cut = truncate_utf8_bytes(raw_plan, COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES)
+                    return {
+                        "available": True,
+                        "content": bounded,
+                        "truncated": cut,
+                        "approved_at": None,
+                    }
+        return {"available": False, "content": "", "truncated": False, "approved_at": None}
+
+    async def commission_artifacts(self, commission_id: str) -> dict[str, Any] | None:
+        """Return validated media artifact metadata list for ``commission_id`` with explicit ``allowed_roots``."""
+        from urllib.parse import quote
+
+        from nekopower.host.media_artifacts import aread_validated_media_artifact
+
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return None
+        archive = await self.ledger.get_commission_archive(commission_id)
+        entries = await self._commission_artifact_entries(commission_id, archive)
+        if not entries:
+            return {"items": []}
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        items: list[dict[str, Any]] = []
+        for idx, entry in enumerate(entries):
+            artifact_id = self._artifact_id_for(idx, entry)
+            loaded = await aread_validated_media_artifact(entry, allowed_roots=allowed_roots)
+            exists = loaded is not None
+            items.append(
+                {
+                    "artifact_id": artifact_id,
+                    "name": str(entry.get("filename") or "image"),
+                    "mime": str(entry.get("mime") or ""),
+                    "size_bytes": int(entry.get("size_bytes") or 0),
+                    "caption": str(entry.get("alt") or ""),
+                    "width": int(entry.get("width") or 0) or None,
+                    "height": int(entry.get("height") or 0) or None,
+                    "exists": exists,
+                    "preview_url": (
+                        f"/console/commissions/{quote(commission.id, safe='')}"
+                        f"/artifacts/{quote(artifact_id, safe='')}/content"
+                    ),
+                }
+            )
+        return {"items": items}
+
+    async def commission_artifact_content(
+        self, commission_id: str, artifact_id: str
+    ) -> tuple[bytes, str, str] | None:
+        """Read and re-validate one media artifact's bytes strictly inside explicit ``allowed_roots``."""
+        from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES, aread_validated_media_artifact
+
+        commission = await self.ledger.get(commission_id)
+        if commission is None:
+            return None
+        archive = await self.ledger.get_commission_archive(commission_id)
+        entries = await self._commission_artifact_entries(commission_id, archive)
+        matched: dict[str, Any] | None = None
+        for idx, entry in enumerate(entries):
+            if self._artifact_id_for(idx, entry) == artifact_id:
+                matched = entry
+                break
+        if matched is None:
+            return None
+        session = await self.ledger.get_session(commission.session_id) if commission.session_id else None
+        allowed_roots = await asyncio.to_thread(self._commission_artifact_roots_sync, commission, session)
+        loaded = await aread_validated_media_artifact(matched, allowed_roots=allowed_roots)
+        if loaded is None:
+            return None
+        data, artifact = loaded
+        if artifact.mime not in SUPPORTED_MEDIA_MIMES:
+            return None
+        return data, artifact.mime, artifact.filename
 
     async def mcp_tools(self) -> dict[str, Any]:
         """Return the MCP tools there are by server, with how each server is set, for a page that shows them.

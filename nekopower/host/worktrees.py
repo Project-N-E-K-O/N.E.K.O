@@ -4497,6 +4497,135 @@ class WorktreeManager:
             for name, kind in kinds.items()
         )
 
+    async def _blob_sizes(self, root: Path, ref: str) -> dict[str, int]:
+        """Return ``{path: byte_size}`` for every blob in git tree ``ref``."""
+        listed = await self._git(
+            root, "ls-tree", "-r", "-l", "-z", ref, check=False, timeout=settings.WORKTREE_GIT_WORK_SECONDS
+        )
+        if not listed.ok:
+            return {}
+        sizes: dict[str, int] = {}
+        for entry in listed.stdout.split(b"\0"):
+            if not entry or b"\t" not in entry:
+                continue
+            meta, raw_name = entry.split(b"\t", 1)
+            parts = meta.split()
+            if len(parts) >= 4 and parts[3].isdigit():
+                sizes[_decode(raw_name)] = int(parts[3])
+        return sizes
+
+    async def capture_diff_entries(
+        self, worktree: Worktree, result: MergeResult | None = None
+    ) -> list[dict[str, Any]]:
+        """Capture bounded per-file unified diff entries for a worktree before removal.
+
+        Uses ``WorktreeManager._run`` (via ``_git``) and existing temporary-index
+        snapshots so untracked files are included, hooks stay disabled, and binary
+        files record only filename and ``size_bytes``.
+        """
+        status_codes = {"added": "A", "modified": "M", "deleted": "D"}
+        max_files = int(settings.COMMISSION_DIFF_MAX_FILES)
+        per_file_cap = int(settings.COMMISSION_DIFF_FILE_MAX_BYTES)
+        total_cap = int(settings.COMMISSION_DIFF_TOTAL_MAX_BYTES)
+
+        if worktree.kind == "copy":
+            if result is None or not result.files:
+                return []
+            entries: list[dict[str, Any]] = []
+            for change in result.files[: max_files + 1]:
+                binary = change.added is None and change.deleted is None
+                size_bytes = 0
+                if change.status != "deleted":
+                    target = worktree.repo_root / change.path
+                    try:
+                        size_bytes = int((await asyncio.to_thread(target.stat)).st_size)
+                    except OSError:
+                        size_bytes = 0
+                entries.append(
+                    {
+                        "path": change.path,
+                        "status": status_codes.get(change.status, "M"),
+                        "additions": 0 if binary else int(change.added or 0),
+                        "deletions": 0 if binary else int(change.deleted or 0),
+                        "binary": binary,
+                        "size_bytes": size_bytes,
+                        "patch": "",
+                    }
+                )
+            return entries
+
+        root = worktree.repo_root
+        old_ref = ""
+        new_ref = ""
+        files: tuple[FileChange, ...] = ()
+        if result is not None and result.current and result.merged_tree:
+            old_ref = f"{result.current}^{{tree}}"
+            new_ref = result.merged_tree
+            files = result.files
+        elif result is not None and result.base and (result.result_tree or result.result or result.commit):
+            old_ref = result.base
+            new_ref = result.result_tree or result.result or result.commit
+            files = result.files
+        else:
+            async with await self._lock(root):
+                old_ref = await self._start(worktree)
+                links = await self._worktree_links(root, worktree.path, worktree.linked_dependencies)
+                if links:
+                    snap = await self._snapshot(worktree.path, "nekopower: diff snapshot", old_ref, linked=links)
+                else:
+                    snap = await self._snapshot(worktree.path, "nekopower: diff snapshot", old_ref)
+                new_ref = snap.tree
+                files = await self._changes(root, old_ref, new_ref)
+
+        if not files:
+            return []
+
+        new_sizes = await self._blob_sizes(root, new_ref)
+        has_deleted = any(change.status == "deleted" for change in files[: max_files + 1])
+        old_sizes = await self._blob_sizes(root, old_ref) if has_deleted else {}
+
+        entries = []
+        used_patch_bytes = 0
+        for idx, change in enumerate(files[: max_files + 1]):
+            binary = change.added is None and change.deleted is None
+            size_bytes = old_sizes.get(change.path, 0) if change.status == "deleted" else new_sizes.get(change.path, 0)
+            patch_text = ""
+            if not binary and idx < max_files and used_patch_bytes < total_cap:
+                diff_run = await self._git(
+                    root,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-color",
+                    "--no-renames",
+                    "--no-textconv",
+                    old_ref,
+                    new_ref,
+                    "--",
+                    change.path,
+                    check=False,
+                    timeout=settings.WORKTREE_GIT_WORK_SECONDS,
+                )
+                if diff_run.ok and diff_run.stdout:
+                    decoded = diff_run.stdout.decode("utf-8", errors="replace")
+                    if b"\x00" in diff_run.stdout or "\nBinary files " in decoded or decoded.startswith("Binary files "):
+                        binary = True
+                        patch_text = ""
+                    else:
+                        patch_text = decoded
+                        used_patch_bytes += min(len(diff_run.stdout), per_file_cap)
+            entries.append(
+                {
+                    "path": change.path,
+                    "status": status_codes.get(change.status, "M"),
+                    "additions": 0 if binary else int(change.added or 0),
+                    "deletions": 0 if binary else int(change.deleted or 0),
+                    "binary": binary,
+                    "size_bytes": size_bytes,
+                    "patch": "" if binary else patch_text,
+                }
+            )
+        return entries
+
     # -- worktrees and refs ----------------------------------------------------
 
     async def _registered(self, repo_root: Path) -> list[Path]:

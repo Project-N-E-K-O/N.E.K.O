@@ -2544,6 +2544,9 @@ class LifecycleMixin:
             self._check_start_operation()
             self.pending_input_data.clear()
             self._clear_pending_context_appends(release_durable_cached=True)
+        withdraw = getattr(self, "withdraw_staged_task_outcomes", None)
+        if callable(withdraw):
+            await withdraw(mark_committed=True)
 
     @start_phase
     async def _start_session_activate(
@@ -3116,6 +3119,30 @@ class LifecycleMixin:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered extras: {e}")
 
+    def _swap_prime_spoken_delivery(self) -> bool:
+        """Return whether the hot-swap target session speaks replies aloud."""
+        pending_session = getattr(self, "pending_session", None)
+        pending_use_tts = getattr(self, "pending_use_tts", None)
+        helper = getattr(self, "_is_spoken_callback_delivery", None)
+        if callable(helper):
+            return bool(
+                helper(
+                    self,
+                    session=pending_session,
+                    use_tts=pending_use_tts,
+                )
+            )
+        if isinstance(pending_session, OmniRealtimeClient):
+            return True
+        effective_tts = bool(
+            getattr(self, "use_tts", False)
+            if pending_use_tts is None
+            else pending_use_tts
+        )
+        if effective_tts:
+            return getattr(self, "_tts_runtime_key", None) != ("disabled",)
+        return getattr(self, "input_mode", None) == "audio"
+
     def _select_passive_callbacks_for_swap_prime(
         self,
         extras_selected: list = None,
@@ -3210,6 +3237,7 @@ class LifecycleMixin:
                     lanlan_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                     passive=True,
+                    spoken=self._swap_prime_spoken_delivery(),
                 )
             # No await exists between selection and this ownership claim. From
             # here until promote/abort, every queue mutation sees the same
@@ -3273,6 +3301,7 @@ class LifecycleMixin:
             lanlan_name=getattr(self, "lanlan_name", "") or "",
             master_name=getattr(self, "master_name", "") or "",
             passive=True,
+            spoken=self._swap_prime_spoken_delivery(),
         )
 
     @staticmethod
@@ -3310,6 +3339,9 @@ class LifecycleMixin:
             ]
             for cb in removed:
                 resolve_callback_delivery_ack(cb, True)
+            schedule_commit = getattr(self, "_schedule_callback_task_outcome_commit", None)
+            if callable(schedule_commit):
+                schedule_commit(removed, mode="standalone")
             return removed
         except Exception as e:
             logger.warning(f"Final Swap Sequence: passive callback dequeue failed: {e}")

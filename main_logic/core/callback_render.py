@@ -259,7 +259,17 @@ def _render_callback_inner_item(
 
     Plugin-supplied ``summary``/``detail`` may contain ``{MASTER_NAME}`` /
     ``{LANLAN_NAME}`` placeholders; see :func:`apply_role_placeholders`.
+
+    When ``cb`` carries ``spoken_brief`` or originates from a ``task_agent``,
+    only a single bounded brief (up to ``TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS``)
+    plus optional ``output_hint`` is injected so long reports never duplicate
+    ``summary`` and ``detail`` into the prompt. When ``spoken=True``, technical
+    cleanup applies uniformly across both ``task_result`` and ``event`` origins.
     """
+    raw_spoken_brief = apply_role_placeholders(
+        (cb.get("spoken_brief") or "").strip(),
+        lanlan_name=lanlan_name, master_name=master_name,
+    )
     raw_summary = apply_role_placeholders(
         (cb.get("summary") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
@@ -268,10 +278,31 @@ def _render_callback_inner_item(
         (cb.get("detail") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
+    single_brief_mode = bool(raw_spoken_brief) or (
+        cb.get("channel") == "task_agent" or cb.get("source_kind") == "task_agent"
+    )
+    if single_brief_mode:
+        from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        text = raw_spoken_brief or raw_summary or raw_detail
+        if text and (spoken or not raw_spoken_brief):
+            text = simplify_for_spoken_delivery(text)
+        if text:
+            text = truncate_to_tokens(text, TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS).strip()
+        if not text:
+            return ""
+        status = cb.get("status") or "completed"
+        emoji = _STATUS_EMOJI.get(status, "•")
+        line = f"{emoji} {text}"
+        output_hint = (cb.get("output_hint") or "").strip()
+        if output_hint:
+            line += f"\n{output_hint}"
+        return line
+
     summary = raw_summary
     detail = raw_detail
-    spoken_task = spoken and cb.get("origin") == "task_result"
-    if spoken_task:
+    if spoken:
         if summary:
             summary = simplify_for_spoken_delivery(summary)
         if detail:
@@ -288,11 +319,11 @@ def _render_callback_inner_item(
         and detail != summary
         and (
             (len(detail) > len(summary) or len(raw_detail) > len(raw_summary))
-            if spoken_task
+            if spoken
             else len(detail) > len(summary)
         )
     )
-    if include_detail and spoken_task:
+    if include_detail and spoken:
         if detail in summary or _is_technical_log_detail(raw_detail, detail):
             include_detail = False
     if include_detail:
@@ -460,6 +491,10 @@ def _format_voice_swap_item(
     Returns ``""`` when the entry is genuinely empty (no body, no error, and
     a benign ``completed`` status) — caller filters those out.
     """
+    spoken_brief = apply_role_placeholders(
+        (entry.get("spoken_brief") or "").strip(),
+        lanlan_name=lanlan_name, master_name=master_name,
+    )
     summary = apply_role_placeholders(
         (entry.get("summary") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
@@ -468,9 +503,17 @@ def _format_voice_swap_item(
         (entry.get("detail") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
-    text = summary or detail
-    if text and entry.get("origin") == "task_result":
+    single_brief_mode = bool(spoken_brief) or (
+        entry.get("channel") == "task_agent" or entry.get("source_kind") == "task_agent"
+    )
+    text = spoken_brief or summary or detail
+    if text:
         text = simplify_for_spoken_delivery(text)
+        if single_brief_mode:
+            from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+            from utils.tokenize import truncate_to_tokens
+
+            text = truncate_to_tokens(text, TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS).strip()
     status = entry.get("status") or "completed"
     emoji = _STATUS_EMOJI.get(status, "•")
 
@@ -609,11 +652,29 @@ def _select_callbacks_within_token_budget(callbacks, total_budget):
     used = 0
     for i, cb in enumerate(callbacks):
         if isinstance(cb, dict):
-            # Count every field the renderer may emit — body line (summary or
-            # detail) plus the error/source fallback line — not just summary.
+            # Single-brief callbacks (explicit spoken_brief or task_agent) inject
+            # one bounded brief rather than both summary and detail.
+            if (
+                (cb.get("spoken_brief") or "").strip()
+                or cb.get("channel") == "task_agent"
+                or cb.get("source_kind") == "task_agent"
+            ):
+                from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+
+                body_text = (
+                    cb.get("spoken_brief")
+                    or cb.get("summary")
+                    or cb.get("detail")
+                    or ""
+                )
+                body_tokens = min(count_tokens(body_text), TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS)
+            else:
+                body_tokens = (
+                    count_tokens(cb.get("summary") or "")
+                    + count_tokens(cb.get("detail") or "")
+                )
             t = (
-                count_tokens(cb.get("summary") or "")
-                + count_tokens(cb.get("detail") or "")
+                body_tokens
                 + count_tokens(cb.get("error_message") or "")
                 + count_tokens(cb.get("source_name") or "")
                 + count_tokens(cb.get("output_hint") or "")
