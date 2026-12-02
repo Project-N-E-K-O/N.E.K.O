@@ -33,6 +33,7 @@ from ._shared import (
     _merge_archive_entries,
     _readable_fact_id,
     _speaker_trust_fact_id,
+    safe_importance,
 )
 
 class ForgetArchiveMixin:
@@ -756,28 +757,26 @@ class ForgetArchiveMixin:
         )
         return len(archived) - len(staying)
 
-    def _archive_absorbed(self, name: str) -> int:
-        """Move facts that are absorbed and older than _ARCHIVE_AGE_DAYS into the archive file."""
-        from datetime import timedelta
+    def _archive_matching_facts_locked(
+        self,
+        name: str,
+        should_archive: Callable[[dict], bool],
+        *,
+        log_label: str,
+    ) -> int:
+        """Archive active facts matching ``should_archive`` using archive-first two-file commit.
+
+        Caller holds ``self._get_lock(name)``.
+        """
         _facts_facade.assert_cloudsave_writable(
             self._config_manager,
             operation="archive",
             target=f"memory/{name}/facts.json",
         )
         facts = self._facts.get(name, [])
-        cutoff = datetime.now() - timedelta(days=_ARCHIVE_AGE_DAYS)
         active, to_archive = [], []
         for f in facts:
-            if not isinstance(f, dict):
-                active.append(f)
-                continue
-            try:
-                created = datetime.fromisoformat(f.get('created_at', ''))
-            except (ValueError, TypeError):
-                active.append(f)
-                continue
-            created = to_naive_local(created)
-            if f.get('absorbed') and created < cutoff and not f.get('_near_dup_pending'):
+            if isinstance(f, dict) and should_archive(f):
                 to_archive.append(f)
             else:
                 active.append(f)
@@ -793,7 +792,7 @@ class ForgetArchiveMixin:
                 if isinstance(data, list):
                     existing_archive = data
             except (json.JSONDecodeError, OSError) as e:
-                # Corrupt archive → abort this archive attempt, avoiding overwrite/data loss.
+                # Corrupt archive -> abort this archive attempt, avoiding overwrite/data loss.
                 _facts_facade.logger.warning(f"[FactStore] {name}: 读取归档文件失败，跳过本次归档: {e}")
                 return 0
         # Idempotently merge appends by ID: after partial commit (archive succeeded, facts.json failed),
@@ -807,22 +806,72 @@ class ForgetArchiveMixin:
         # import fingerprints, reimporting whole days). Never reverse this order.
         _facts_facade.atomic_write_json(self._facts_path(name), active, indent=2, ensure_ascii=False)
         # Change cache only after facts.json persists, matching event_log.record_and_save's
-        # documented discipline (cache only changes after the disk write). Former cache-first
-        # writes left cache missing k rows versus disk after failure;
-        # save_facts eviction applies only to the preceding try, not here.
-        #
-        # Update active list in place, preserving references so external holders do not lose modifications.
-        # Remove archived entries by object identity, not wholesale replacement with initial active snapshot:
-        # add_facts appends after aload_facts without _get_lock (existing repository convention),
-        # so snapshot replacement erases concurrent appends between snapshot and this point;
-        # reordered writes extend that window from one disk write to two.
-        # id() keys are safe: to_archive keeps strong references to these dictionaries throughout,
-        # preventing collection and ID reuse by other objects.
+        # documented discipline (cache only changes after the disk write).
+        # Remove archived entries by object identity so concurrent appends are preserved.
         archived_identities = {id(f) for f in to_archive}
         facts[:] = [f for f in facts if id(f) not in archived_identities]
-        # Report actual remaining cache length, not snapshot length: concurrent appends remain.
-        _facts_facade.logger.info(f"[FactStore] {name}: 归档 {len(to_archive)} 条已吸收的旧 facts，剩余 {len(facts)} 条")
+        _facts_facade.logger.info(
+            f"[FactStore] {name}: 归档 {len(to_archive)} 条{log_label} facts，剩余 {len(facts)} 条"
+        )
         return len(to_archive)
+
+    def _archive_absorbed(self, name: str) -> int:
+        """Move facts that are absorbed and older than _ARCHIVE_AGE_DAYS into the archive file."""
+        from datetime import timedelta
+        cutoff = datetime.now() - timedelta(days=_ARCHIVE_AGE_DAYS)
+
+        def _is_aged_absorbed(f: dict) -> bool:
+            if not f.get('absorbed') or f.get('_near_dup_pending'):
+                return False
+            try:
+                created = to_naive_local(datetime.fromisoformat(f.get('created_at', '')))
+            except (ValueError, TypeError):
+                return False
+            return created < cutoff
+
+        return self._archive_matching_facts_locked(
+            name, _is_aged_absorbed, log_label="已吸收的旧",
+        )
+
+    async def aarchive_stale_weak_facts(self, name: str) -> int:
+        """Move aged unabsorbed weak clues (importance < 5) into facts_archive.json.
+
+        Called from the periodic archive sweep (never synchronously inside
+        ``save_facts``) so newly imported historical rows and in-flight dedup
+        fixtures are never archived out from under a write.
+        """
+        from datetime import timedelta
+
+        async with self._get_persist_alock(name):
+            await self.aload_facts(name)
+
+            def _run() -> int:
+                cutoff = datetime.now() - timedelta(
+                    days=_facts_facade._WEAK_FACT_ARCHIVE_AGE_DAYS,
+                )
+
+                def _is_aged_weak(f: dict) -> bool:
+                    if (
+                        f.get('absorbed')
+                        or f.get('_near_dup_pending')
+                        or safe_importance(f, 5) >= 5
+                        or not f.get('signal_processed', True)
+                    ):
+                        return False
+                    try:
+                        created = to_naive_local(
+                            datetime.fromisoformat(f.get('created_at', ''))
+                        )
+                    except (ValueError, TypeError):
+                        return False
+                    return created < cutoff
+
+                with self._get_lock(name):
+                    return self._archive_matching_facts_locked(
+                        name, _is_aged_weak, log_label="超龄弱线索",
+                    )
+
+            return await _facts_facade.asyncio.to_thread(_run)
 
     def _archive_subject_facts(
         self, name: str, subject: MemorySubject, archived_at_iso: str,

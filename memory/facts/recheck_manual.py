@@ -70,15 +70,34 @@ class RecheckManualMixin:
             entry.pop('source_message_ids', None)
             entry.pop('source_created_at', None)
             entry.update(previous)
-        for entry, prev_source, prev_signal in (upgraded_snapshots or []):
+        for snapshot in reversed(upgraded_snapshots or []):
             # Restore in-place upgrades too: otherwise retry hits upgrade guard (source already
             # user_observation), gets upgraded_count=0, skips saving altogether;
             # caller receives success and advances cursor while disk fact remains unconfirmed.
+            # Support both legacy 3-tuples (entry, prev_source, prev_signal) and 4-tuples
+            # carrying extra mutated keys (_SIGNAL_RESET_PENDING, external_import, tags, event_start_at).
+            if len(snapshot) == 4:
+                entry, prev_source, prev_signal, extra_snapshot = snapshot
+            else:
+                entry, prev_source, prev_signal = snapshot
+                extra_snapshot = None
             entry['source'] = prev_source
             if prev_signal is None:
                 entry.pop('signal_processed', None)
             else:
                 entry['signal_processed'] = prev_signal
+            entry.pop(self._SIGNAL_RESET_PENDING, None)
+            if isinstance(extra_snapshot, dict):
+                for key in (
+                    self._SIGNAL_RESET_PENDING,
+                    'external_import',
+                    'tags',
+                    'event_start_at',
+                ):
+                    if key in extra_snapshot:
+                        entry[key] = extra_snapshot[key]
+                    else:
+                        entry.pop(key, None)
         for entry, previous in reversed(provenance_snapshots or []):
             # Must be the SAME key set `_reconcile_existing_provenance` pops
             # and rewrites — a key it wrote but this loop does not clear would
@@ -90,6 +109,9 @@ class RecheckManualMixin:
             ):
                 entry.pop(key, None)
             entry.update(previous)
+        added_obj_ids = {
+            id(nf) for nf in new_facts if isinstance(nf, dict)
+        }
         added_ids = {
             nf.get('id') for nf in new_facts if isinstance(nf, dict)
         }
@@ -99,10 +121,17 @@ class RecheckManualMixin:
         }
         cache = self._facts.get(lanlan_name)
         if cache is not None:
-            cache[:] = [
-                f for f in cache
-                if not (isinstance(f, dict) and f.get('id') in added_ids)
-            ]
+            # Prefer exact object-identity removal so an ID collision can never
+            # drop an already-committed row; fall back to ID matching only when
+            # none of the new_facts objects sit directly in cache (e.g. unit
+            # tests invoking rollback with standalone copies).
+            if any(id(f) in added_obj_ids for f in cache):
+                cache[:] = [f for f in cache if id(f) not in added_obj_ids]
+            else:
+                cache[:] = [
+                    f for f in cache
+                    if not (isinstance(f, dict) and f.get('id') in added_ids)
+                ]
         for content_hash in added_hashes:
             existing_hashes.discard(content_hash)
         if self._time_indexed is not None:

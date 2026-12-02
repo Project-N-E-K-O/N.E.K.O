@@ -918,9 +918,9 @@ def retirement_source_prompt(directory, messages, formatted, names):
     if not messages:
         return formatted, ''
     from memory.facts import FactStore
-    # Exactly one source position per stored message, including multiline bodies.
-    numbered = '\n'.join(f'[SOURCE {index}] {message.type} ({names.get(message.type, message.type)}) | {FactStore._flatten_message_content(message.content)}'
-                         for index, message in enumerate(messages, 1))
+    # Exactly one source position per stored message, including multiline bodies;
+    # long bodies or oversized windows are token-capped while keeping original 1-based indices.
+    numbered = FactStore._format_budgeted_conversation(messages, names, numbered=True)
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '
                       'Resolve first-person statements using the SOURCE speaker, not names mentioned in the text. '

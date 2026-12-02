@@ -81,6 +81,7 @@ from memory.facts import (
     _fact_scoped_identity,
     _readable_fact_id,
     _speaker_trust_fact_id,
+    iter_near_dup_pending,
     safe_importance,
     safe_int_field,
 )
@@ -487,7 +488,13 @@ class FactDedupResolver:
                 )
                 if (
                     key in existing_keys
-                    or (on_persisted is not None and (pair_rows[0] or {}).get('_near_dup_pending', {}).get('existing_id') != p.get('existing_id'))
+                    or (
+                        on_persisted is not None
+                        and not any(
+                            entry.get('existing_id') == p.get('existing_id')
+                            for entry in iter_near_dup_pending(pair_rows[0])
+                        )
+                    )
                     or key[0] is None
                     or key[1] is None
                     or self._fact_store._subject_forget_fields_are_active(
@@ -1450,6 +1457,31 @@ class FactDedupResolver:
                 )
                 action = 'replace'
 
+            # Private-chat source trust guard (aligned with legacy_dedup and
+            # exact-dedup monotonic upgrade): an ai_disclosure must never
+            # overwrite a higher-trust user_observation via replace.
+            from memory.scopes import is_legacy_private_entry
+            cand_source = cand.get('source') or 'user_observation'
+            exist_source = existing.get('source') or 'user_observation'
+            is_private_pair = (
+                is_legacy_private_entry(existing)
+                and is_legacy_private_entry(cand)
+            )
+            source_trust_protected = False
+            if (
+                preference is None
+                and is_private_pair
+                and action == 'replace'
+                and exist_source == 'user_observation'
+                and cand_source == 'ai_disclosure'
+            ):
+                logger.info(
+                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 ai_disclosure replace=%s",
+                    name, exist_id, cand_id,
+                )
+                action = 'merge'
+                source_trust_protected = True
+
             def _fold_survivor_provenance(
                 survivor: dict, absorbed: dict,
             ) -> None:
@@ -1515,15 +1547,50 @@ class FactDedupResolver:
                 if cand_id not in merged:
                     merged.append(cand_id)
                 existing['merged_from_ids'] = merged
-                if preference != 'old':
-                    cur_imp = safe_importance(existing)
+                cur_imp = safe_importance(existing)
+                if preference != 'old' and not source_trust_protected:
                     existing['importance'] = min(10, cur_imp + 1)
                 # A trust-arbitrated correction is replacement semantics even
                 # when the surviving side is represented by ``merge``.  The
                 # rejected contradiction is not corroborating provenance;
                 # keep the selected winner attributable for later disputes.
-                if preference != 'old':
+                if preference != 'old' and not source_trust_protected:
                     _fold_survivor_provenance(existing, cand)
+                    if is_private_pair:
+                        from memory.long_term_sync import merge_fact_source_evidence
+                        cand_proof = {
+                            k: cand[k]
+                            for k in ('source_message_ids', 'source_created_at')
+                            if k in cand
+                        }
+                        if exist_source == 'ai_disclosure' and cand_source == 'user_observation':
+                            # User paraphrase corroborated an earlier AI disclosure:
+                            # monotonically upgrade to user_observation, replace AI
+                            # message citations with the user's proof (or clear if none),
+                            # and reopen Stage-2 when importance >= 5.
+                            existing['source'] = 'user_observation'
+                            existing.pop('source_message_ids', None)
+                            existing.pop('source_created_at', None)
+                            if cand_proof.get('source_message_ids'):
+                                existing.update(merge_fact_source_evidence({}, cand_proof))
+                            if safe_importance(existing, 5) >= 5:
+                                existing['signal_processed'] = False
+                        else:
+                            if cand_proof.get('source_message_ids') and (
+                                cand_source == 'user_observation'
+                                or exist_source == 'ai_disclosure'
+                            ):
+                                merged_proof = merge_fact_source_evidence(existing, cand_proof)
+                                existing.pop('source_created_at', None)
+                                existing.update(merged_proof)
+                            # Weak clue (importance < 5) graduated to >= 5 via corroboration:
+                            # reopen Stage-2 for private user_observation facts.
+                            if (
+                                exist_source == 'user_observation'
+                                and cur_imp < 5
+                                and safe_importance(existing, 5) >= 5
+                            ):
+                                existing['signal_processed'] = False
                 mutated_survivor_identities.add(exist_identity)
                 identities_to_remove.add(cand_identity)
                 archive_specs[cand_identity] = {
@@ -1545,10 +1612,17 @@ class FactDedupResolver:
                 cand['merged_from_ids'] = merged
                 # Importance: max of the two so a "replace" doesn't
                 # silently demote a high-importance row.
+                cur = safe_importance(cand)
                 if preference != 'new':
-                    cur = safe_importance(cand)
                     old = safe_importance(existing)
                     cand['importance'] = max(cur, old)
+                if (
+                    is_private_pair
+                    and cand_source == 'user_observation'
+                    and cur < 5
+                    and safe_importance(cand, 5) >= 5
+                ):
+                    cand['signal_processed'] = False
                 # ``replace`` selects the candidate assertion rather than
                 # corroborating it with the rejected row. Keep the selected
                 # author's provenance; the loser remains traceable through

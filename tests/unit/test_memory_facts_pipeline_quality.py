@@ -1,0 +1,678 @@
+# -*- coding: utf-8 -*-
+"""Regression and contract tests for facts pipeline quality hardening.
+
+Covers:
+  - F-09: Guarded asymmetric containment in FTS5 near-dup similarity, Top-2 FTS
+    nomination, independent shared_source nomination, and multi-entry
+    ``_near_dup_pending`` handoff/ack/retry lifecycle.
+  - F-07: Private-chat ``user_observation`` vs ``ai_disclosure`` trust
+    protection and monotonic upgrade in ``FactDedupResolver``.
+  - F-04: Weak clues (``importance < 5``) skipping Stage-2 thinking, graduation
+    back into Stage-2 when bumped to >= 5, and 30-day archival.
+  - F-01: Per-message and total conversation token budgets (preserving 1-based
+    ``[SOURCE n]`` alignment) plus Path-B ``{KNOWN_POOL}`` token cap.
+  - F-08: Lossless rollback of exact-hash upgrades (``_SIGNAL_RESET_PENDING``,
+    ``external_import``, ``tags``, ``event_start_at``).
+  - F-16: Single lazy archive/cold read per persistence batch.
+  - F-12 / F-13: Stage-2 sourceless/duplicate/contradictory signal guards and
+    negative-keyword target deduplication.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from memory.fact_dedup import FactDedupResolver
+from memory.facts import (
+    FactStore,
+    iter_near_dup_pending,
+)
+from memory.timeindex import (
+    FACT_NEAR_DUP_ARBITRATE_OVERLAP,
+    TimeIndexedMemory,
+    fts_tokens,
+    near_dup_similarity,
+    token_overlap,
+)
+
+
+class _FakeMsg:
+    def __init__(self, content: str, msg_type: str = "human", *, source_id: str | None = None):
+        self.content = content
+        self.type = msg_type
+        self.additional_kwargs = {}
+        if source_id is not None:
+            self.additional_kwargs["memory_source_id"] = source_id
+            self.additional_kwargs["memory_source_created_at"] = "2026-12-01T10:00:00"
+
+
+def _make_cm(tmp_path: Path):
+    cm = MagicMock()
+    cm.memory_dir = str(tmp_path)
+    cm.app_docs_dir = tmp_path
+    cm.local_state_dir = tmp_path / "local_state"
+    cm.local_state_dir.mkdir(exist_ok=True)
+    character_data = (
+        "小明", "小天", {}, {}, {"human": "小明", "system": "SYS"}, {}, {}, {}, {},
+    )
+    cm.get_character_data = MagicMock(return_value=character_data)
+    cm.aget_character_data = AsyncMock(return_value=character_data)
+    cm.aget_model_api_config = AsyncMock(return_value={
+        "model": "test-model",
+        "base_url": "http://localhost:1234/v1",
+        "api_key": "test-key",
+    })
+    return cm
+
+
+def _make_fs(tmp_path: Path, *, time_indexed=None):
+    cm = _make_cm(tmp_path)
+    with patch("memory.facts.get_config_manager", return_value=cm):
+        fs = FactStore()
+    fs._config_manager = cm
+    fs._time_indexed = time_indexed
+    return fs, cm
+
+
+def _fact_row(
+    fid: str,
+    text: str,
+    *,
+    importance: int = 7,
+    entity: str = "master",
+    source: str = "user_observation",
+    signal_processed: bool = False,
+    absorbed: bool = False,
+    created_at: str | None = None,
+    embedding: list[float] | None = None,
+    source_message_ids: list[str] | None = None,
+) -> dict:
+    row = {
+        "id": fid,
+        "text": text,
+        "importance": importance,
+        "entity": entity,
+        "source": source,
+        "tags": [],
+        "hash": hashlib.sha256(text.encode()).hexdigest()[:16],
+        "created_at": created_at or "2026-12-01T10:00:00",
+        "absorbed": absorbed,
+        "signal_processed": signal_processed,
+    }
+    if embedding is not None:
+        row["embedding"] = embedding
+        row["embedding_model_id"] = "test-emb"
+    if source_message_ids is not None:
+        row["source_message_ids"] = list(source_message_ids)
+        row["source_created_at"] = "2026-12-01T10:00:00"
+    return row
+
+
+def _make_llm_mock(decisions: list[dict]):
+    llm = MagicMock()
+    resp = MagicMock()
+    resp.content = json.dumps(decisions, ensure_ascii=False)
+    llm.ainvoke = AsyncMock(return_value=resp)
+    llm.aclose = AsyncMock(return_value=None)
+    return llm
+
+
+# ── F-09: guarded containment, Top-2 FTS, independent shared_source ──
+
+
+def test_near_dup_similarity_catches_short_inside_long_correction():
+    old_scarf = fts_tokens("围巾是薄荷色")
+    new_scarf = fts_tokens("围巾其实是珊瑚色（更正了之前说的薄荷色说法）")
+    assert token_overlap(old_scarf, new_scarf) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
+    assert near_dup_similarity(old_scarf, new_scarf) >= FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+    old_city = fts_tokens("住在上海")
+    new_city = fts_tokens("最近因为新工作已经搬到杭州长期定居了（以前住在上海，现在彻底离开了）")
+    assert token_overlap(old_city, new_city) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
+    assert near_dup_similarity(old_city, new_city) >= FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+
+def test_near_dup_similarity_guards_block_trivial_or_low_containment_noise():
+    # Shorter side has fewer than 3 tokens -> containment disabled, stays Dice.
+    short_two = ["alpha", "beta"]
+    long_unrelated = ["alpha", "beta"] + [f"w{i}" for i in range(20)]
+    assert near_dup_similarity(short_two, long_unrelated) == token_overlap(short_two, long_unrelated)
+    assert near_dup_similarity(short_two, long_unrelated) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+    # Intersection < 2 -> containment disabled.
+    one_shared = ["alpha", "t1", "t2", "t3"]
+    long_one = ["alpha"] + [f"z{i}" for i in range(20)]
+    assert near_dup_similarity(one_shared, long_one) == token_overlap(one_shared, long_one)
+
+    # Containment 2/8 = 0.25 < 0.40 -> containment disabled, stays low Dice.
+    eight_tokens = ["common1", "common2", "a1", "a2", "a3", "a4", "a5", "a6"]
+    forty_tokens = ["common1", "common2"] + [f"b{i}" for i in range(38)]
+    assert near_dup_similarity(eight_tokens, forty_tokens) == token_overlap(eight_tokens, forty_tokens)
+    assert near_dup_similarity(eight_tokens, forty_tokens) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+
+def test_real_sqlite_fts5_correction_retrieves_short_legacy_fact(tmp_path):
+    """End-to-end real SQLite FTS5 test verifying guarded containment works on persisted rows."""
+    cm = _make_cm(tmp_path)
+    with patch("memory.timeindex.get_config_manager", return_value=cm):
+        index = TimeIndexedMemory(recent_history_manager=MagicMock())
+        index.index_fact("小天", "f_coffee", "喜欢喝咖啡")
+        index.index_fact("小天", "f_city", "住在上海")
+        index.index_fact("小天", "f_other", "平时喜欢看悬疑电影")
+
+        hits = dict(
+            index.search_similar_facts(
+                "小天",
+                "现在不喝咖啡了（更正之前喜欢喝咖啡的说法，最近彻底戒了）",
+            )
+        )
+        assert "f_coffee" in hits
+        assert hits["f_coffee"] >= FACT_NEAR_DUP_ARBITRATE_OVERLAP
+        assert hits.get("f_other", 0.0) < FACT_NEAR_DUP_ARBITRATE_OVERLAP
+
+
+@pytest.mark.asyncio
+async def test_write_pipeline_nominates_top2_fts_plus_independent_shared_source_and_acks(tmp_path):
+    time_idx = MagicMock()
+    time_idx.fts_index_needs_backfill = MagicMock(return_value=False)
+    time_idx.asearch_similar_facts = AsyncMock(
+        return_value=[("f_top1", 0.65), ("f_top2", 0.45), ("f_top3", 0.30)]
+    )
+    time_idx.aindex_fact = AsyncMock(return_value=None)
+
+    fs, cm = _make_fs(tmp_path, time_indexed=time_idx)
+    resolver = FactDedupResolver(fs)
+    fs.attach_dedup_resolver(resolver)
+
+    existing = [
+        _fact_row("f_top1", "喜欢喝拿铁咖啡"),
+        _fact_row("f_top2", "每天早上喝咖啡"),
+        _fact_row("f_top3", "家里有咖啡机"),
+        _fact_row("f_shared", "完全不同措辞的同源事实", source_message_ids=["msg_same"]),
+    ]
+    fs._facts["小天"] = list(existing)
+    await fs.asave_facts("小天")
+
+    src_msg = _FakeMsg("其实我现在戒咖啡了", "human", source_id="msg_same")
+    created = await fs._apersist_new_facts(
+        "小天",
+        [{"text": "现在不喝咖啡了", "importance": 8, "entity": "master", "source_indices": [1]}],
+        source_messages=[src_msg],
+    )
+    assert len(created) == 1
+    cand_id = created[0]["id"]
+
+    # All 3 pairs (Top-2 FTS + independent shared_source, excluding 3rd FTS) landed in queue
+    # and the durable _near_dup_pending handoff was cleanly acknowledged and removed.
+    pending = await resolver.aload_pending("小天")
+    queued_existing_ids = {item["existing_id"] for item in pending if item["candidate_id"] == cand_id}
+    assert queued_existing_ids == {"f_top1", "f_top2", "f_shared"}
+    detectors = {
+        item["existing_id"]: item.get("detector")
+        for item in pending
+        if item["candidate_id"] == cand_id
+    }
+    assert detectors["f_top1"] == "fts_near_dup"
+    assert detectors["f_top2"] == "fts_near_dup"
+    assert detectors["f_shared"] == "shared_source"
+
+    stored_cand = next(r for r in await fs.aload_facts("小天") if r["id"] == cand_id)
+    assert "_near_dup_pending" not in stored_cand
+
+
+@pytest.mark.asyncio
+async def test_multi_entry_near_dup_pending_partial_ack_and_retry(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+    fs.attach_dedup_resolver(resolver)
+
+    row_c = _fact_row("c1", "新事实")
+    row_c["_near_dup_pending"] = [
+        {"existing_id": "e1", "text_overlap": 0.6},
+        {"existing_id": "e2", "text_overlap": 0.4},
+    ]
+    row_e1 = _fact_row("e1", "旧事实一")
+    row_e2 = _fact_row("e2", "旧事实二")
+    fs._facts["小天"] = [row_c, row_e1, row_e2]
+    await fs.asave_facts("小天")
+
+    assert len(iter_near_dup_pending(row_c)) == 2
+    # Partial ack leaves 1 entry collapsed to legacy single-dict shape.
+    await fs._aack_near_dup_pairs("小天", {("c1", "e1", (None, None))})
+    reloaded = next(r for r in await fs.aload_facts("小天") if r["id"] == "c1")
+    assert reloaded["_near_dup_pending"] == {"existing_id": "e2", "text_overlap": 0.4}
+
+    # Retry recovers the remaining entry cleanly and clears _near_dup_pending.
+    ok = await fs.aretry_pending_near_dups("小天")
+    assert ok is True
+    reloaded_after = next(r for r in await fs.aload_facts("小天") if r["id"] == "c1")
+    assert "_near_dup_pending" not in reloaded_after
+    pending = await resolver.aload_pending("小天")
+    assert {(p["candidate_id"], p["existing_id"]) for p in pending} == {("c1", "e2")}
+
+
+# ── F-07: private-chat source trust guard and monotonic upgrade ──────
+
+
+@pytest.mark.asyncio
+async def test_fact_dedup_protects_user_observation_from_ai_disclosure_replace(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+
+    existing = _fact_row("e1", "喜欢吃抹茶冰淇淋", importance=6, source="user_observation", embedding=[1.0, 0.0])
+    cand = _fact_row(
+        "c1", "大概喜欢吃香草冰淇淋", importance=8, source="ai_disclosure",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs._facts["小天"] = [existing, cand]
+    await fs.asave_facts("小天")
+
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "c1", "existing_id": "e1", "entity": "master", "cosine": 0.99,
+    }])
+    fake_llm = _make_llm_mock([{"index": 0, "action": "replace"}])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=fake_llm)):
+        resolved = await resolver.aresolve("小天")
+
+    assert resolved == 1
+    live = await fs.aload_facts("小天")
+    assert [r["id"] for r in live] == ["e1"]
+    # Protected survivor must keep user_observation and not be bumped by rejected AI disclosure.
+    assert live[0]["source"] == "user_observation"
+    assert live[0]["importance"] == 6
+    assert "c1" in (live[0].get("merged_from_ids") or [])
+
+
+@pytest.mark.asyncio
+async def test_fact_dedup_merge_upgrades_ai_disclosure_to_user_observation_and_reopens_stage2(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+
+    existing = _fact_row(
+        "e1", "似乎喜欢吃三文鱼", importance=6, source="ai_disclosure",
+        signal_processed=True, embedding=[1.0, 0.0], source_message_ids=["ai_msg_1"],
+    )
+    cand = _fact_row(
+        "c1", "很喜欢吃三文鱼", importance=7, source="user_observation",
+        signal_processed=False, embedding=[0.99, 0.05], source_message_ids=["user_msg_2"],
+    )
+    fs._facts["小天"] = [existing, cand]
+    await fs.asave_facts("小天")
+
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "c1", "existing_id": "e1", "entity": "master", "cosine": 0.99,
+    }])
+    fake_llm = _make_llm_mock([{"index": 0, "action": "merge"}])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=fake_llm)):
+        resolved = await resolver.aresolve("小天")
+
+    assert resolved == 1
+    # Reload fresh from disk to confirm persistence.
+    fs._facts.pop("小天", None)
+    live = await fs.aload_facts("小天")
+    assert [r["id"] for r in live] == ["e1"]
+    survivor = live[0]
+    assert survivor["source"] == "user_observation"
+    assert survivor["signal_processed"] is False
+    assert survivor["importance"] == 7
+    assert survivor["source_message_ids"] == ["user_msg_2"]
+
+
+@pytest.mark.asyncio
+async def test_fact_dedup_merge_clears_ai_proof_when_user_candidate_lacks_source_ids(tmp_path):
+    fs, _cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+
+    existing = _fact_row(
+        "e1", "似乎对猫毛过敏", importance=6, source="ai_disclosure",
+        signal_processed=True, embedding=[1.0, 0.0], source_message_ids=["ai_only_1"],
+    )
+    cand = _fact_row(
+        "c1", "对猫毛过敏", importance=7, source="user_observation",
+        signal_processed=False, embedding=[0.99, 0.05],
+    )
+    fs._facts["小天"] = [existing, cand]
+    await fs.asave_facts("小天")
+
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "c1", "existing_id": "e1", "entity": "master", "cosine": 0.99,
+    }])
+    fake_llm = _make_llm_mock([{"index": 0, "action": "merge"}])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=fake_llm)):
+        resolved = await resolver.aresolve("小天")
+
+    assert resolved == 1
+    fs._facts.pop("小天", None)
+    survivor = (await fs.aload_facts("小天"))[0]
+    assert survivor["source"] == "user_observation"
+    assert survivor["signal_processed"] is False
+    assert "source_message_ids" not in survivor
+    assert "source_created_at" not in survivor
+
+
+@pytest.mark.asyncio
+async def test_fact_dedup_merge_graduating_weak_clue_to_5_reopens_stage2(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+
+    existing = _fact_row(
+        "e1", "偶尔听古典音乐", importance=4, source="user_observation",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    cand = _fact_row(
+        "c1", "有时会听古典音乐", importance=4, source="user_observation",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs._facts["小天"] = [existing, cand]
+    await fs.asave_facts("小天")
+
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "c1", "existing_id": "e1", "entity": "master", "cosine": 0.99,
+    }])
+    fake_llm = _make_llm_mock([{"index": 0, "action": "merge"}])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=fake_llm)):
+        resolved = await resolver.aresolve("小天")
+
+    assert resolved == 1
+    fs._facts.pop("小天", None)
+    survivor = (await fs.aload_facts("小天"))[0]
+    assert survivor["importance"] == 5
+    assert survivor["signal_processed"] is False
+
+
+# ── F-04: weak clues skip Stage-2 thinking + archive after 30 days ───
+
+
+@pytest.mark.asyncio
+async def test_weak_clues_persist_signal_processed_true_and_legacy_rows_dequeue_without_llm(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+
+    created = await fs._apersist_new_facts(
+        "小天",
+        [
+            {"text": "今天路过一家新面包店", "importance": 3, "entity": "master"},
+            {"text": "对坚果严重过敏", "importance": 9, "entity": "master"},
+        ],
+    )
+    by_imp = {r["importance"]: r for r in created}
+    assert by_imp[3]["signal_processed"] is True
+    assert by_imp[9]["signal_processed"] is False
+
+    # Seed a legacy pre-upgrade weak row that still had signal_processed=False.
+    legacy_weak = _fact_row("legacy_w", "随口提过下雨", importance=2, signal_processed=False)
+    fs._facts["小天"] = [legacy_weak]
+    await fs.asave_facts("小天")
+
+    with patch.object(fs, "_allm_detect_signals", new=AsyncMock()) as detect_mock:
+        signals, batch_ids = await fs.adetect_pending_signals("小天")
+    assert signals == []
+    assert batch_ids == []
+    detect_mock.assert_not_awaited()
+    reloaded = (await fs.aload_facts("小天"))[0]
+    assert reloaded["signal_processed"] is True
+
+
+@pytest.mark.asyncio
+async def test_aarchive_stale_weak_facts_archives_aged_weak_clues_after_30_days(tmp_path):
+    fs, _cm = _make_fs(tmp_path)
+
+    now = datetime.now()
+    aged_weak = _fact_row(
+        "w_old", "三十五天前的弱线索", importance=3, absorbed=False,
+        signal_processed=True,
+        created_at=(now - timedelta(days=35)).isoformat(),
+    )
+    fresh_weak = _fact_row(
+        "w_new", "十天前的弱线索", importance=3, absorbed=False,
+        signal_processed=True,
+        created_at=(now - timedelta(days=10)).isoformat(),
+    )
+    aged_strong = _fact_row(
+        "s_old", "三十五天前的正常未吸收事实", importance=6, absorbed=False,
+        signal_processed=True,
+        created_at=(now - timedelta(days=35)).isoformat(),
+    )
+    fs._facts["小天"] = [aged_weak, fresh_weak, aged_strong]
+    await fs.asave_facts("小天")
+    # save_facts must NOT synchronously archive unabsorbed weak clues.
+    assert {r["id"] for r in await fs.aload_facts("小天")} == {"w_old", "w_new", "s_old"}
+
+    moved = await fs.aarchive_stale_weak_facts("小天")
+    assert moved == 1
+    active_ids = {r["id"] for r in await fs.aload_facts("小天")}
+    assert active_ids == {"w_new", "s_old"}
+    archive_path = fs._facts_archive_path("小天")
+    archived = json.loads(Path(archive_path).read_text(encoding="utf-8"))
+    assert [r["id"] for r in archived] == ["w_old"]
+
+
+# ── F-01: conversation & known-pool input token budgets ──────────────
+
+
+def test_retirement_source_prompt_caps_budget_and_preserves_original_source_indices(tmp_path):
+    from memory.long_term_sync import fact_source_evidence, retirement_source_prompt
+    from utils.tokenize import count_tokens
+
+    msgs = [
+        _FakeMsg(f"第{i}条消息：" + ("很长的重复背景描述 " * 40), "human", source_id=f"src_{i}")
+        for i in range(1, 13)
+    ]
+    with (
+        patch("memory.facts.FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS", 60),
+        patch("memory.facts.FACT_EXTRACTION_CONVERSATION_MAX_TOKENS", 220),
+    ):
+        rendered, _instr = retirement_source_prompt(
+            str(tmp_path), msgs, "", {"human": "小明", "ai": "小天"},
+        )
+
+    assert count_tokens(rendered) <= 230  # small tolerance for truncation marker
+    # Must retain the newest message with its ORIGINAL index [SOURCE 12], not [SOURCE 1].
+    assert "[SOURCE 12]" in rendered
+    assert "[SOURCE 1]" not in rendered
+
+    proof = fact_source_evidence(
+        [],
+        {"text": "最新事实", "source_indices": [12]},
+        "master",
+        msgs,
+        source="user_observation",
+    )
+    assert proof is not None
+    assert proof["source_message_ids"] == ["src_12"]
+
+
+@pytest.mark.asyncio
+async def test_path_b_known_pool_respects_token_budget(tmp_path):
+    from utils.tokenize import count_tokens
+
+    fs, cm = _make_fs(tmp_path)
+    captured_prompts: list[str] = []
+
+    async def _fake_llm(prompt, *_a, **_kw):
+        captured_prompts.append(prompt)
+        return []
+
+    known_pool = [
+        {"text": f"重要已知事实{i}：" + ("详细补充描述 " * 25), "importance": 10 - (i % 5)}
+        for i in range(20)
+    ]
+    with (
+        patch("memory.facts.FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS", 120),
+        patch.object(fs, "_allm_call_with_retries", new=AsyncMock(side_effect=_fake_llm)),
+    ):
+        result = await fs._allm_extract_facts_with_known_pool(
+            "小天", [_FakeMsg("你好"), _FakeMsg("你好呀", "ai")], known_pool,
+        )
+
+    assert result == []
+    assert len(captured_prompts) == 1
+    prompt = captured_prompts[0]
+    # Extract known pool section between its delimiters.
+    assert "重要已知事实0" in prompt
+    assert "重要已知事实19" not in prompt
+    start = prompt.find("重要已知事实0")
+    end = prompt.find("======以上为已知事实池======", start)
+    assert start != -1 and end != -1
+    assert count_tokens(prompt[start:end]) <= 130
+
+
+# ── F-08: complete rollback of exact-hash upgrade mutations ──────────
+
+
+@pytest.mark.asyncio
+async def test_rollback_restores_signal_reset_pending_and_external_import_fields(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+
+    text = "喜欢在雨天看书"
+    existing = _fact_row(
+        "e_ai", text, importance=7, source="ai_disclosure", signal_processed=True,
+    )
+    fs._facts["小天"] = [existing]
+
+    with patch.object(fs, "asave_facts", new=AsyncMock(side_effect=RuntimeError("disk full"))):
+        with pytest.raises(RuntimeError, match="disk full"):
+            await fs._apersist_new_facts(
+                "小天",
+                [{
+                    "text": text,
+                    "importance": 7,
+                    "entity": "master",
+                    "source": "user_observation",
+                    "_external_import": {"format": "journal", "event_date": "2026-11-01"},
+                }],
+            )
+
+    assert existing["source"] == "ai_disclosure"
+    assert existing["signal_processed"] is True
+    assert fs._SIGNAL_RESET_PENDING not in existing
+    assert "external_import" not in existing
+    assert existing["tags"] == []
+    assert "event_start_at" not in existing
+
+
+# ── F-16: batch reads archive/cold at most once ──────────────────────
+
+
+@pytest.mark.asyncio
+async def test_persist_batch_reads_archive_at_most_once_across_multiple_facts(tmp_path):
+    time_idx = MagicMock()
+    time_idx.fts_index_needs_backfill = MagicMock(return_value=False)
+    time_idx.asearch_similar_facts = AsyncMock(return_value=[("archived_fid", 0.5)])
+    time_idx.aindex_fact = AsyncMock(return_value=None)
+
+    fs, _cm = _make_fs(tmp_path, time_indexed=time_idx)
+    archive_path = Path(fs._facts_archive_path("小天"))
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    archive_path.write_text(
+        json.dumps([_fact_row("archived_fid", "归档旧事实", absorbed=True)], ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    with patch.object(fs, "_cold_identities", wraps=fs._cold_identities) as cold_spy:
+        created = await fs._apersist_new_facts(
+            "小天",
+            [
+                {"text": "批次新事实一", "importance": 7, "entity": "master"},
+                {"text": "批次新事实二", "importance": 7, "entity": "master"},
+                {"text": "批次新事实三", "importance": 7, "entity": "master"},
+            ],
+        )
+
+    assert len(created) == 3
+    assert cold_spy.call_count == 1
+
+
+# ── F-12 & F-13: Stage-2 signal guards and negative-keyword dedup ────
+
+
+@pytest.mark.asyncio
+async def test_stage2_rejects_sourceless_in_multifact_batch_and_dedups_or_drops_contradictions(tmp_path):
+    fs, cm = _make_fs(tmp_path)
+
+    new_facts = [
+        _fact_row("f1", "喜欢抹茶"),
+        _fact_row("f2", "讨厌香菜"),
+    ]
+    observations = [
+        {"id": "reflection.r1", "raw_id": "r1", "target_type": "reflection",
+         "text": "喜欢茶味甜品", "entity": "master", "score": 1.0},
+        {"id": "reflection.r2", "raw_id": "r2", "target_type": "reflection",
+         "text": "对香料敏感", "entity": "master", "score": 1.0},
+    ]
+
+    async def _multi_llm(*_a, **_kw):
+        return {
+            "signals": [
+                # Missing source_fact_id in a 2-fact batch -> dropped.
+                {"target_type": "reflection", "target_id": "r1", "signal": "reinforces"},
+                # Duplicate identical signal emitted 3 times -> deduplicated to 1.
+                {"source_fact_id": "f1", "target_type": "reflection", "target_id": "r1", "signal": "reinforces"},
+                {"source_fact_id": "f1", "target_type": "reflection", "target_id": "reflection.r1", "signal": "reinforces"},
+                {"source_fact_id": "f1", "target_type": "reflection", "target_id": "r1", "signal": "reinforces"},
+                # Contradictory reinforces + negates for same (f2, r2) -> both dropped.
+                {"source_fact_id": "f2", "target_type": "reflection", "target_id": "r2", "signal": "reinforces"},
+                {"source_fact_id": "f2", "target_type": "reflection", "target_id": "r2", "signal": "negates"},
+            ],
+        }
+
+    with patch.object(fs, "_allm_call_with_retries", new=AsyncMock(side_effect=_multi_llm)):
+        signals = await fs._allm_detect_signals("小天", new_facts, observations)
+
+    assert signals is not None
+    assert len(signals) == 1
+    assert signals[0]["source_fact_id"] == "f1"
+    assert signals[0]["target_id"] == "r1"
+    assert signals[0]["signal"] == "reinforces"
+
+    # Single-fact batch tolerates missing source_fact_id by attributing to the sole fact.
+    async def _single_llm(*_a, **_kw):
+        return {"signals": [{"target_type": "reflection", "target_id": "r1", "signal": "reinforces"}]}
+
+    with patch.object(fs, "_allm_call_with_retries", new=AsyncMock(side_effect=_single_llm)):
+        sole_signals = await fs._allm_detect_signals("小天", [new_facts[0]], observations)
+
+    assert sole_signals is not None
+    assert len(sole_signals) == 1
+    assert sole_signals[0]["source_fact_id"] == "f1"
+
+
+@pytest.mark.asyncio
+async def test_negative_keyword_hook_deduplicates_repeated_targets():
+    from app.memory_server import signal_extraction
+
+    observations = [
+        {"id": "reflection.r1", "raw_id": "r1", "target_type": "reflection",
+         "text": "喜欢熬夜", "entity": "master", "score": 1.0},
+    ]
+    fake_store = MagicMock()
+    fake_store._aload_signal_targets = AsyncMock(return_value=observations)
+    fake_store._allm_call_with_retries = AsyncMock(return_value={
+        "targets": [
+            {"target_id": "r1"},
+            {"target_id": "reflection.r1"},
+            {"target_id": "r1"},
+        ],
+    })
+    dispatch_mock = AsyncMock(return_value=True)
+
+    with (
+        patch.object(signal_extraction.runtime, "fact_store", fake_store),
+        patch.object(signal_extraction.runtime, "reflection_engine", MagicMock()),
+        patch.object(signal_extraction.runtime, "persona_manager", MagicMock()),
+        patch.object(signal_extraction, "scan_negative_keywords", return_value=True),
+        patch.object(signal_extraction, "_adecide_negative_targets", new=AsyncMock(return_value=None)),
+        patch.object(signal_extraction, "_adispatch_evidence_signals", dispatch_mock),
+    ):
+        await signal_extraction._amaybe_trigger_negative_keyword_hook(
+            "小天", ["我不喜欢熬夜了，你别乱说"], "zh",
+        )
+
+    dispatch_mock.assert_awaited_once()
+    dispatched_signals = dispatch_mock.await_args.args[1]
+    assert len(dispatched_signals) == 1
+    assert dispatched_signals[0]["target_id"] == "r1"

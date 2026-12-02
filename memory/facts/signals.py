@@ -315,7 +315,9 @@ class SignalsMixin:
         # or hallucinated fact IDs absent from this prompt become valid sources
         # for evidence-counter updates.
         new_fact_ids = {f['id'] for f in new_facts if f.get('id')}
+        sole_fact_id = next(iter(new_fact_ids)) if len(new_fact_ids) == 1 else None
         validated: list[dict] = []
+        seen_signals: set[tuple[object, str, str]] = set()
         # One Stage-2 call may return N signals for the same reflection with inconsistent
         # target_type: model guesses naming conventions ("persona.relationship"
         # versus "persona" versus "persona.relationship.prom"), copying visible prefixes.
@@ -331,7 +333,16 @@ class SignalsMixin:
             if signal not in ('reinforces', 'negates'):
                 continue
             sid = s.get('source_fact_id')
-            if sid is not None and sid not in new_fact_ids:
+            if sid is None or sid == '':
+                if sole_fact_id is not None:
+                    sid = sole_fact_id
+                else:
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: Stage-2 返回缺少 source_fact_id 的信号"
+                        f"（本批 {len(new_fact_ids)} 条事实无法唯一定位），丢弃"
+                    )
+                    continue
+            elif sid not in new_fact_ids:
                 _facts_facade.logger.warning(
                     f"[FactStore] {lanlan_name}: Stage-2 返回 source_fact_id="
                     f"{sid!r} 不在本批 new_facts 里，丢弃"
@@ -351,6 +362,10 @@ class SignalsMixin:
                         f"target_id={tid}，丢弃"
                     )
                     continue
+            dedup_key = (sid, candidate_full, signal)
+            if dedup_key in seen_signals:
+                continue
+            seen_signals.add(dedup_key)
             obs = id_to_obs[candidate_full]
             if obs['target_type'] != ttype:
                 # LLM target_type differs from actual → correct to actual.
@@ -363,7 +378,7 @@ class SignalsMixin:
                     target_type_fixes.get((key_ttype, obs['target_type']), 0) + 1
                 )
             validated.append({
-                'source_fact_id': s.get('source_fact_id'),
+                'source_fact_id': sid,
                 'target_type': obs['target_type'],
                 'target_id': obs['raw_id'],
                 'target_full_id': candidate_full,
@@ -371,6 +386,25 @@ class SignalsMixin:
                 'signal': signal,
                 'reason': s.get('reason', ''),
             })
+        # Drop self-contradictory pairs where the same (source_fact_id, target_full_id)
+        # emitted both reinforces and negates within one response.
+        signals_by_pair: dict[tuple[object, str], set[str]] = {}
+        for item in validated:
+            signals_by_pair.setdefault(
+                (item['source_fact_id'], item['target_full_id']), set(),
+            ).add(item['signal'])
+        contradictory_pairs = {
+            pair for pair, kinds in signals_by_pair.items() if len(kinds) > 1
+        }
+        if contradictory_pairs:
+            _facts_facade.logger.warning(
+                f"[FactStore] {lanlan_name}: Stage-2 对 {len(contradictory_pairs)} 组"
+                f"同一 (source_fact, target) 同时输出 reinforces 与 negates，丢弃矛盾信号"
+            )
+            validated = [
+                item for item in validated
+                if (item['source_fact_id'], item['target_full_id']) not in contradictory_pairs
+            ]
         if target_type_fixes:
             summary = ", ".join(
                 f"{src!r}→{dst}×{n}" if n > 1 else f"{src!r}→{dst}"
@@ -509,6 +543,14 @@ class SignalsMixin:
             )
             if stray_ids:
                 await self.amark_signal_processed(lanlan_name, stray_ids)
+        # Defense in depth: dequeue pre-existing weak clues (importance < 5)
+        # without invoking the Stage-2 thinking LLM.
+        weak_clues = [f for f in unprocessed if safe_importance(f, 5) < 5]
+        if weak_clues:
+            unprocessed = [f for f in unprocessed if safe_importance(f, 5) >= 5]
+            weak_ids = [f['id'] for f in weak_clues if f.get('id')]
+            if weak_ids:
+                await self.amark_signal_processed(lanlan_name, weak_ids)
         if not unprocessed:
             return [], []
 

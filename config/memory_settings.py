@@ -366,6 +366,15 @@ SCOPED_HISTORY_PER_MESSAGE_MAX_TOKENS = 500
 # On exceeding the overall cap, distribute remaining budget / remaining messages fairly; charge short
 # messages their actual size and carry savings forward, avoiding greedy ordering starving later bodies.
 SCOPED_HISTORY_BATCH_CONTENT_MAX_TOKENS = 8000
+# Per-message and total conversation token budgets for single-prompt Stage-1 fact extraction
+# (Path A, Path B, single-subject /scoped_history, and OFF-mode fallback). Mirrors the
+# scoped-batch bounds above so an unusually long message or burst window cannot blow past
+# upstream context limits and dead-letter an entire window after repeated retries.
+FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS = 500
+FACT_EXTRACTION_CONVERSATION_MAX_TOKENS = 8000
+# Token cap for the Path-B {KNOWN_POOL} block (top MAX_KNOWN_POOL_FACTS by importance).
+# Bounds prompt size even when active facts contain verbose text.
+FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS = 1500
 # Bytes in the one-time segment-header token (token_hex doubles this length in hexadecimal).
 # Prevents members forging [SEGMENT n | speaker: 别人] inside their own messages: the batch template
 # tells the model that headers determine ownership; successful forgery writes to another subject

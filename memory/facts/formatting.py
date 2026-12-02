@@ -72,6 +72,91 @@ class FormattingMixin:
         return "\n".join(lines)
 
     @classmethod
+    def _format_budgeted_conversation(
+        cls,
+        messages: list,
+        name_mapping: dict,
+        *,
+        numbered: bool = False,
+        per_message_max_tokens: int | None = None,
+        total_max_tokens: int | None = None,
+    ) -> str:
+        """Serialize messages with per-message and total token caps.
+
+        When ``numbered=True``, emits ``[SOURCE {index}] {type} ({role}) | {body}``
+        preserving every message's original 1-based index even when older entries
+        are dropped for the total budget so ``source_indices`` citations remain
+        aligned with ``source_messages``. Short conversations are returned
+        byte-for-byte identical to the uncapped renderer.
+        """
+        from utils.tokenize import count_tokens, truncate_head_tail_tokens
+
+        per_msg = (
+            _facts_facade.FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS
+            if per_message_max_tokens is None
+            else per_message_max_tokens
+        )
+        total_budget = (
+            _facts_facade.FACT_EXTRACTION_CONVERSATION_MAX_TOKENS
+            if total_max_tokens is None
+            else total_max_tokens
+        )
+
+        def _cap_body(body: str, limit: int) -> str:
+            if limit <= 0 or not body:
+                return body
+            # Bound pathological megabyte runs before tokenizing.
+            char_guard = limit * 16
+            if len(body) > char_guard:
+                half_chars = char_guard // 2
+                body = f"{body[:half_chars]}\n...\n{body[-half_chars:]}"
+            if count_tokens(body) <= limit:
+                return body
+            head = limit // 2
+            return truncate_head_tail_tokens(body, head, limit - head)
+
+        rendered: list[tuple[str, str, str]] = []
+        for index, msg in enumerate(messages, 1):
+            msg_type = getattr(msg, 'type', '')
+            role = name_mapping.get(msg_type, msg_type)
+            content = getattr(msg, 'content', '')
+            if not numbered and not isinstance(content, (str, list)):
+                continue
+            prefix = (
+                f"[SOURCE {index}] {msg_type} ({role}) | "
+                if numbered
+                else f"{role} | "
+            )
+            body = _cap_body(cls._flatten_message_content(content), per_msg)
+            rendered.append((f"{prefix}{body}", prefix, body))
+
+        if not rendered:
+            return ""
+        if total_budget <= 0:
+            return "\n".join(line for line, _, _ in rendered)
+
+        costs = [count_tokens(line) for line, _, _ in rendered]
+        if sum(costs) + max(0, len(costs) - 1) <= total_budget:
+            return "\n".join(line for line, _, _ in rendered)
+
+        # Keep the newest messages that fit within total_budget, preserving original
+        # chronological order and original 1-based [SOURCE index] labels.
+        kept: list[str] = []
+        used = 0
+        for (line, prefix, body), cost in reversed(list(zip(rendered, costs))):
+            sep = 1 if kept else 0
+            if kept and used + sep + cost > total_budget:
+                break
+            if not kept and cost > total_budget:
+                avail = max(1, total_budget - count_tokens(prefix))
+                kept.append(f"{prefix}{_cap_body(body, avail)}")
+                break
+            kept.append(line)
+            used += sep + cost
+        kept.reverse()
+        return "\n".join(kept)
+
+    @classmethod
     def _messages_locale_text(
         cls,
         messages: list,
