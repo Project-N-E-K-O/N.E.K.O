@@ -1530,6 +1530,31 @@
         return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || 'completed');
     }
 
+    function terminalSeenKeyOf(task) {
+        if (!task || typeof task !== 'object' || !task.id) return '';
+        if (task.status === 'failed' || task.status === 'blocked') {
+            return 'fail:' + failKeyOf(task);
+        }
+        if (task.status === 'completed') {
+            return 'done:' + doneKeyOf(task);
+        }
+        return '';
+    }
+
+    function attachTerminalSeenKey(item, seenKey) {
+        if (!item || !seenKey) return item;
+        try {
+            Object.defineProperty(item, '_terminalSeenKey', {
+                value: seenKey,
+                enumerable: false,
+                configurable: true
+            });
+        } catch (_) {
+            item._terminalSeenKey = seenKey;
+        }
+        return item;
+    }
+
     function scheduleRecentDoneExpiry(earliestRemainingMs) {
         if (ballRecentDoneTimer) {
             window.clearTimeout(ballRecentDoneTimer);
@@ -1584,14 +1609,14 @@
                 }
                 previewCandidates.push({
                     priority: isFailedUnread ? 1 : 4,
-                    item: {
+                    item: attachTerminalSeenKey({
                         id: String(task.id),
                         status: status,
                         familiar_title: famTitle,
                         title: taskTitle || famTitle,
                         line: truncateBadgeLine(task.outcome_brief || task.error || task.reason || '', 60),
                         detail_ref: resolvePreviewDetailRef(task, null)
-                    }
+                    }, 'fail:' + fKey)
                 });
             } else if (status === 'running' || status === 'queued') {
                 runningCount += 1;
@@ -1620,14 +1645,14 @@
                         if (remaining < earliestDoneRemaining) earliestDoneRemaining = remaining;
                         previewCandidates.push({
                             priority: 3,
-                            item: {
+                            item: attachTerminalSeenKey({
                                 id: String(task.id),
                                 status: 'completed',
                                 familiar_title: famTitle,
                                 title: taskTitle || famTitle,
                                 line: truncateBadgeLine(task.outcome_brief || '', 60),
                                 detail_ref: resolvePreviewDetailRef(task, null)
-                            }
+                            }, 'done:' + dKey)
                         });
                     }
                 }
@@ -1774,20 +1799,22 @@
         }
     }
 
-    function markBallBadgeSeenInternal(taskIds) {
+    function markBallBadgeSeenInternal(seenTerminalKeys) {
         var mutated = false;
         var curLanlan = readActiveLanlanFilter();
-        var allowedIds = null;
-        if (Array.isArray(taskIds)) {
-            allowedIds = Object.create(null);
-            taskIds.forEach(function (id) {
-                if (id != null && String(id)) allowedIds[String(id)] = true;
+        var allowedKeys = null;
+        if (Array.isArray(seenTerminalKeys)) {
+            allowedKeys = Object.create(null);
+            seenTerminalKeys.forEach(function (key) {
+                if (typeof key === 'string' && key) allowedKeys[key] = true;
             });
         }
         (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
             if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
-            if (allowedIds && !allowedIds[String(task.id)]) return;
+            var seenKey = terminalSeenKeyOf(task);
+            if (!seenKey) return;
+            if (allowedKeys && !allowedKeys[seenKey]) return;
             if (task.status === 'failed' || task.status === 'blocked') {
                 var fKey = failKeyOf(task);
                 if (!ballReadFailedKeys[fKey]) {
@@ -1835,8 +1862,8 @@
             : [];
     };
 
-    I.markBallBadgeSeen = function markBallBadgeSeen(taskIds) {
-        if (markBallBadgeSeenInternal(taskIds)) {
+    I.markBallBadgeSeen = function markBallBadgeSeen(seenTerminalKeys) {
+        if (markBallBadgeSeenInternal(seenTerminalKeys)) {
             refreshBallBadgeAndNotify(false);
         }
     };

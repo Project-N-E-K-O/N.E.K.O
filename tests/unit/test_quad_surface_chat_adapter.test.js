@@ -540,3 +540,196 @@ test('openReactPowerDetail bridges to AgentHUD.openPowerWindow and returns undef
     assert.equal(result, undefined);
     assert.deepEqual(JSON.parse(JSON.stringify(h.openedPowerRefs)), [ref]);
 });
+
+test('queued bubble defers muting earlier segment bubbles until host flush succeeds and never mutes if dropped', () => {
+    // Part A: B is queued behind a blocker and eventually exhausts retries -> A stays unmuted.
+    const h1 = createAdapterHarness({ mergeMessages: false });
+    h1.window._nekoAssistantTurnId = 't_defer_drop';
+    h1.window.createGeminiBubble('Bubble A body', { turnId: 't_defer_drop' });
+    h1.window.appendMessage('Spoken A', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        tts_cutover: true,
+    });
+    assert.equal(h1.messages.length, 1);
+    assert.equal(h1.messages[0].spokenStreamText, 'Spoken A');
+
+    // Queue a standalone blocker while host is momentarily unavailable, then remount a host that rejects B permanently.
+    h1.window.reactChatWindowHost = null;
+    h1.window.commitReactTaskOutcome({
+        delivery_id: 'd_blocker_drop',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_blocker_drop' }),
+    });
+    let failBlockerOnce = true;
+    const origAppend1 = h1.host.appendMessage.bind(h1.host);
+    let queuedBId = '';
+    h1.host.appendMessage = (msg) => {
+        if (msg.id === 'task-outcome-d_blocker_drop' && failBlockerOnce) {
+            failBlockerOnce = false;
+            throw new Error('blocker transient fail');
+        }
+        if (queuedBId && msg.id === queuedBId) {
+            throw new Error('permanent fail for bubble B');
+        }
+        return origAppend1(msg);
+    };
+    h1.window.reactChatWindowHost = h1.host;
+
+    // Creating B triggers flush (blocker fails once), so B queues behind blocker with deferred mute [A].
+    const refB = h1.window.createGeminiBubble('Bubble B body', { turnId: 't_defer_drop' });
+    queuedBId = refB.dataset.reactChatMessageId;
+    assert.equal(h1.messages[0].spokenStreamText, 'Spoken A');
+
+    // A spoken-only delta patching queued B must still NOT mute A before B reaches host.
+    h1.window.appendMessage(' more', 'gemini', false, { ui_enabled: false, tts_enabled: true });
+    assert.equal(h1.messages[0].spokenStreamText, 'Spoken A');
+
+    // Exhaust retries for B (1: blocker succeeds & B fails #1; 2: B fails #2; 3: B fails #3; 4: B dropped).
+    h1.window._tryFlushPendingHostMessages();
+    h1.window._tryFlushPendingHostMessages();
+    h1.window._tryFlushPendingHostMessages();
+    h1.window._tryFlushPendingHostMessages();
+    assert.equal(h1.messages.some((m) => m.id === queuedBId), false);
+    assert.equal(h1.messages[0].spokenStreamText, 'Spoken A');
+
+    // Part B: B2 is queued in Segment 1, Segment 2 starts before B2 flushes -> flushing B2 only mutes Segment 1's A2.
+    const h2 = createAdapterHarness({ mergeMessages: false });
+    h2.window._nekoAssistantTurnId = 't_defer_ok';
+    const refA2 = h2.window.createGeminiBubble('Seg1 A2', { turnId: 't_defer_ok' });
+    h2.window.appendMessage('Seg1 spoken', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        tts_cutover: true,
+    });
+    h2.window.reactChatWindowHost = null;
+    const refB2 = h2.window.createGeminiBubble('Seg1 B2', { turnId: 't_defer_ok' });
+    // Still unmuted while B2 has not flushed yet.
+    assert.equal(h2.messages.find((m) => m.id === refA2.dataset.reactChatMessageId).spokenStreamText, 'Seg1 spoken');
+
+    // Start Segment 2 while B2 is still queued, then mount host and flush B2.
+    h2.window.reactChatWindowHost = h2.host;
+    let holdB2Once = true;
+    const origAppend2 = h2.host.appendMessage.bind(h2.host);
+    h2.host.appendMessage = (msg) => {
+        if (msg.id === refB2.dataset.reactChatMessageId && holdB2Once) {
+            holdB2Once = false;
+            throw new Error('hold B2 once');
+        }
+        return origAppend2(msg);
+    };
+    h2.window.appendMessage('Seg2 UI', 'gemini', true, { tts_enabled: false });
+    const refC = h2.window.createGeminiBubble('Seg2 C', { turnId: 't_defer_ok' });
+    h2.window.appendMessage('Seg2 spoken', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        tts_cutover: true,
+    });
+
+    // Now flush succeeds: B2 and C enter host; B2 mutes ONLY its captured Segment-1 bubble A2, leaving C untouched.
+    h2.window._tryFlushPendingHostMessages();
+    const msgA2 = h2.messages.find((m) => m.id === refA2.dataset.reactChatMessageId);
+    const msgB2 = h2.messages.find((m) => m.id === refB2.dataset.reactChatMessageId);
+    const msgC = h2.messages.find((m) => m.id === refC.dataset.reactChatMessageId);
+    assert.equal(msgA2.spokenStreamText, '');
+    assert.equal(msgB2.spokenStreamText, 'Seg1 spoken');
+    assert.equal(msgC.spokenStreamText, 'Seg2 spoken');
+});
+
+test('attach targets newer pending same-turn bubble over earlier host bubble and still falls back to host bubble', () => {
+    const h = createAdapterHarness({ mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_mixed_target';
+
+    // Bubble A is already in host.
+    const refA = h.window.createGeminiBubble('Bubble A in host', { turnId: 't_mixed_target' });
+    assert.equal(h.messages.length, 1);
+
+    // Put a newer same-turn Bubble B into the pending queue (host momentarily unavailable).
+    h.window.reactChatWindowHost = null;
+    const refB = h.window.createGeminiBubble('Bubble B in pending', { turnId: 't_mixed_target' });
+    h.window.reactChatWindowHost = h.host;
+
+    // Commit attach while B is still pending -> must attach to newer B, not older A in host.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_attach_newer_pending',
+        mode: 'attach',
+        turn_id: 't_mixed_target',
+        block: sampleOutcomeBlock({ commissionId: 'c_newer_b' }),
+    }), true);
+
+    assert.equal(h.messages[0].blocks.some((b) => b.type === 'task_outcome'), false);
+
+    // Flush pending queue: B enters host carrying the attached task_outcome.
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages[0].id, refA.dataset.reactChatMessageId);
+    assert.equal(h.messages[1].id, refB.dataset.reactChatMessageId);
+    assert.equal(
+        h.messages[1].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_newer_b'),
+        true,
+    );
+
+    // When no newer pending bubble exists, attach still targets the latest host bubble.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_attach_host_only',
+        mode: 'attach',
+        turn_id: 't_mixed_target',
+        block: sampleOutcomeBlock({ commissionId: 'c_host_only' }),
+    }), true);
+    assert.equal(
+        h.messages[1].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_host_only'),
+        true,
+    );
+});
+
+test('standalone task_outcome queues behind retrying backlog to preserve FIFO order and writes directly when clear', () => {
+    const h = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    // Queue standalone A while host is not ready.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_sa',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_sa' }),
+    }), true);
+
+    // Mount host where A fails twice before succeeding.
+    let failACount = 2;
+    const origAppend = h.host.appendMessage.bind(h.host);
+    h.host.appendMessage = (msg) => {
+        if (msg.id === 'task-outcome-d_sa' && failACount > 0) {
+            failACount -= 1;
+            throw new Error('transient fail on A');
+        }
+        return origAppend(msg);
+    };
+    h.window.reactChatWindowHost = h.host;
+
+    // First flush keeps A retrying in queue.
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 0);
+
+    // Standalone B arrives while A is still retrying -> flush fails A again, so B queues BEHIND A (never bypasses A).
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_sb',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_sb' }),
+    }), true);
+    assert.equal(h.messages.length, 0);
+
+    // Retry flush now succeeds: A and B appear in strict [A, B] order.
+    h.window._tryFlushPendingHostMessages();
+    assert.deepEqual(
+        h.messages.map((m) => m.id),
+        ['task-outcome-d_sa', 'task-outcome-d_sb'],
+    );
+
+    // With queue now clear, standalone C writes directly to host immediately.
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_sc',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_sc' }),
+    }), true);
+    assert.deepEqual(
+        h.messages.map((m) => m.id),
+        ['task-outcome-d_sa', 'task-outcome-d_sb', 'task-outcome-d_sc'],
+    );
+});

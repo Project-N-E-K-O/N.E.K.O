@@ -1984,10 +1984,7 @@ function CompactChatApp({
   }, [compactCaptionState, hiddenMessageIds]);
   // 小剧场演绎统一写入历史气泡，胶囊只保留玩家输入职责，不再承担旁白或对白预览。
   const compactPreferRichCompanionOverEndedCaption = !!compactMessagePreviewFromMessages?.isRichCompanion
-    && (!compactCaptionPreview || (
-      !compactCaptionPreview.isStreaming
-      && (!compactMessagePreviewFromMessages.turnId || compactMessagePreviewFromMessages.turnId !== compactCaptionPreview.turnId)
-    ));
+    && (!compactCaptionPreview || !compactCaptionPreview.isStreaming);
   const compactMessagePreview = theaterActive
     ? null
     : compactPreferRichCompanionOverEndedCaption
@@ -2007,8 +2004,7 @@ function CompactChatApp({
     && !!compactSpeechPreviewTurnIdRef.current
     && compactSpeechPreviewTurnIdRef.current === compactAssistantStreamingGap.turnId;
   const compactRichCompanionBypassesEndedGap = !!compactMessagePreview?.isRichCompanion
-    && !!compactAssistantStreamingGap?.turnEnded
-    && (!compactMessagePreview.turnId || compactMessagePreview.turnId !== compactAssistantStreamingGap.turnId);
+    && !!compactAssistantStreamingGap?.turnEnded;
   const compactSuppressAssistantFallback = !!compactAssistantStreamingGap
     && !compactPreviewMatchesStreamingGap
     && !compactPreservedSpeechMatchesEndingGap
@@ -2026,6 +2022,7 @@ function CompactChatApp({
     && !!compactMessagePreview?.isAssistant
     && !!compactMessagePreview?.messageId
     && !compactMessagePreview.isGuide
+    && !compactMessagePreview.isRichCompanion
     && (
       compactMessagePreview.isStreaming
       || compactSpeechPreviewIdRef.current === compactMessagePreview.messageId

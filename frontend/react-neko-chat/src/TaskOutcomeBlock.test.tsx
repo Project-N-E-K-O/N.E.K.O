@@ -386,7 +386,15 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
       key: 'turn:turn-split',
       text: 'Brief spoken summary only',
     });
-    expect(container.querySelector('.compact-chat-capsule-text')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(6000);
+    });
+    act(() => {
+      vi.advanceTimersByTime(6000);
+    });
+    const capsuleText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+    expect(capsuleText).toContain('Brief spoken summary only');
+    expect(capsuleText).not.toContain('Very long full markdown body');
   });
 
   it('surfaces latest standalone task_outcome summary in Compact capsule when not streaming', () => {
@@ -515,6 +523,65 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
       vi.advanceTimersByTime(500);
     });
     expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
+  });
+
+  it('lets a same-turn attached task_outcome replace the ended compact caption and ended streaming gap after turn-end', () => {
+    vi.useFakeTimers();
+    const sameTurnStreaming = parseChatMessage({
+      id: 'msg-same-turn',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:08',
+      turnId: 'turn-same',
+      status: 'streaming',
+      spokenStreamText: 'I finished checking the build.',
+      blocks: [
+        { type: 'text', text: 'Detailed markdown report omitted from compact caption' },
+        makeOutcomeBlock({ title: 'Same-turn build', highlights: ['Done cleanly'] }),
+      ],
+    });
+    const sameTurnFinished = parseChatMessage({
+      id: 'msg-same-turn',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:08',
+      turnId: 'turn-same',
+      status: 'sent',
+      spokenStreamText: 'I finished checking the build.',
+      blocks: [
+        { type: 'text', text: 'Detailed markdown report omitted from compact caption' },
+        makeOutcomeBlock({ title: 'Same-turn build', highlights: ['Done cleanly'] }),
+      ],
+    });
+
+    const ui = render(<App chatSurfaceMode="compact" messages={[sameTurnStreaming]} />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId: 'turn-same' } }));
+    });
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
+        detail: { turnId: 'turn-same', segmentId: 'seg-1', text: 'I finished checking the build.' },
+      }));
+      vi.advanceTimersByTime(100);
+    });
+
+    // While the caption is still active, it retains priority over the same-turn rich companion summary.
+    ui.rerender(<App chatSurfaceMode="compact" messages={[sameTurnFinished]} />);
+    expect(screen.queryByText(/Same-turn build/)).toBeNull();
+
+    // Once turn-end arrives for the same turnId, the attached task_outcome replaces the ended caption and bypasses the ended gap.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-same' } }));
+    });
+    const capsuleAfterEnd = ui.container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+    expect(capsuleAfterEnd).toContain('Same-turn build · Done cleanly');
+    expect(capsuleAfterEnd).not.toContain('Detailed markdown report');
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(ui.container.querySelector('.compact-chat-capsule-text')?.textContent ?? '')
+      .toContain('Same-turn build · Done cleanly');
   });
 
   it('merges spokenStreamText with non-text companion summaries while keeping muted text excluded', () => {

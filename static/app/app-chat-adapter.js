@@ -573,6 +573,15 @@
         for (var i = 0; i < batch.length; i++) {
             var pendingMsg = batch[i];
             if (appendHostMessageSafely(host, pendingMsg, 'flush_pending_host_message')) {
+                if (
+                    pendingMsg
+                    && Array.isArray(pendingMsg._nekoDeferredMuteBubbleIds)
+                    && pendingMsg._nekoDeferredMuteBubbleIds.length > 0
+                    && typeof _muteBubbleIdsSpokenText === 'function'
+                ) {
+                    _muteBubbleIdsSpokenText(pendingMsg._nekoDeferredMuteBubbleIds);
+                    pendingMsg._nekoDeferredMuteBubbleIds = null;
+                }
                 // Only the assistant actually speaking counts toward the
                 // dialogue achievement. A plugin post queued before the host
                 // mounted would otherwise unlock it here, which the direct
@@ -708,13 +717,13 @@
         var appendedToHost = false;
         if (msg && host && typeof host.appendMessage === 'function') {
             // host 就绪，先重放待发队列；若前序待发队列仍有写入失败项等待重试，
-            // 将新消息排在其后保持同轮顺序，否则直接追加到宿主
+            // 将新消息排在其后保持同轮顺序，并延迟到该气泡成功刷入宿主后再静音同段旧气泡
             _bindPowerDetailBridgeToHost(host);
             _tryFlushPendingHostMessages();
             if (_pendingHostMessages.length > 0) {
+                _attachDeferredMuteBubbleIds(msg, msgId);
                 _queuePendingHostMessage(msg);
                 _commitPreparedTaskOutcomes(preparedPendingOutcomes);
-                _muteEarlierSegmentBubblesSpokenText(msgId);
             } else {
                 appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
                 if (appendedToHost) {
@@ -723,11 +732,11 @@
                 }
             }
         } else if (msg) {
-            // host 尚未初始化，放入待重发队列而非静默丢弃
+            // host 尚未初始化，放入待重发队列而非静默丢弃；延迟到刷入宿主成功后再静音同段旧气泡
             console.warn('[ChatAdapter] host not ready, queuing message', msgId);
+            _attachDeferredMuteBubbleIds(msg, msgId);
             _queuePendingHostMessage(msg);
             _commitPreparedTaskOutcomes(preparedPendingOutcomes);
-            _muteEarlierSegmentBubblesSpokenText(msgId);
         }
 
         var ref = createVirtualBubbleRef(msgId);
@@ -1584,8 +1593,34 @@
         return null;
     }
 
+    function _extractMessageSeq(message) {
+        var id = message && typeof message.id === 'string' ? message.id : '';
+        var match = id.match(/-(\d+)$/);
+        return match ? Number(match[1]) : -1;
+    }
+
+    function _isPendingCandidateNewer(pendingMsg, hostMsg) {
+        if (!pendingMsg) return false;
+        if (!hostMsg) return true;
+        if (pendingMsg.id && hostMsg.id && pendingMsg.id === hostMsg.id) return false;
+        var pCreated = typeof pendingMsg.createdAt === 'number' && Number.isFinite(pendingMsg.createdAt)
+            ? pendingMsg.createdAt : null;
+        var hCreated = typeof hostMsg.createdAt === 'number' && Number.isFinite(hostMsg.createdAt)
+            ? hostMsg.createdAt : null;
+        if (pCreated !== null && hCreated !== null && pCreated !== hCreated) {
+            return pCreated > hCreated;
+        }
+        var pSeq = _extractMessageSeq(pendingMsg);
+        var hSeq = _extractMessageSeq(hostMsg);
+        if (pSeq >= 0 && hSeq >= 0 && pSeq !== hSeq) {
+            return pSeq > hSeq;
+        }
+        return true;
+    }
+
     function _findLatestAssistantMessageByTurnId(turnId) {
         if (!turnId) return null;
+        var hostCandidate = null;
         var host = getHost();
         if (host && typeof host.getState === 'function') {
             var snapshot = host.getState();
@@ -1593,17 +1628,25 @@
             for (var i = msgs.length - 1; i >= 0; i--) {
                 var m = msgs[i];
                 if (m && m.role === 'assistant' && String(m.turnId || '') === turnId) {
-                    return { source: 'host', message: m };
+                    hostCandidate = { source: 'host', message: m };
+                    break;
                 }
             }
         }
+        var pendingCandidate = null;
         for (var j = _pendingHostMessages.length - 1; j >= 0; j--) {
             var pm = _pendingHostMessages[j];
             if (pm && pm.role === 'assistant' && String(pm.turnId || '') === turnId) {
-                return { source: 'pending', message: pm };
+                pendingCandidate = { source: 'pending', message: pm };
+                break;
             }
         }
-        return null;
+        if (hostCandidate && pendingCandidate) {
+            return _isPendingCandidateNewer(pendingCandidate.message, hostCandidate.message)
+                ? pendingCandidate
+                : hostCandidate;
+        }
+        return pendingCandidate || hostCandidate;
     }
 
     function _blocksContainOutcome(blocks, block) {
@@ -1780,15 +1823,26 @@
 
     // 同一口播分流段内若产生了多个气泡（realistic 模式），只有最新气泡承载该段累计口播文本，
     // 同段早期气泡置 spokenStreamText='' 静音（不漏出原始界面正文，也不与跨段同前缀文本混淆）。
-    function _muteEarlierSegmentBubblesSpokenText(activeMessageId) {
-        if (!window._geminiTurnSpokenSplit) return;
+    function _collectEarlierSegmentBubbleIds(activeMessageId) {
+        if (!window._geminiTurnSpokenSplit) return [];
         var bubbles = window.currentTurnGeminiBubbles;
-        if (!Array.isArray(bubbles) || bubbles.length === 0) return;
-        var host = getHost();
+        if (!Array.isArray(bubbles) || bubbles.length === 0) return [];
+        var ids = [];
         for (var i = 0; i < bubbles.length; i++) {
             var b = bubbles[i];
             var bid = b && b.dataset && b.dataset.reactChatMessageId ? b.dataset.reactChatMessageId : '';
             if (!bid || bid === activeMessageId) continue;
+            if (ids.indexOf(bid) === -1) ids.push(bid);
+        }
+        return ids;
+    }
+
+    function _muteBubbleIdsSpokenText(bubbleIds) {
+        if (!Array.isArray(bubbleIds) || bubbleIds.length === 0) return;
+        var host = getHost();
+        for (var i = 0; i < bubbleIds.length; i++) {
+            var bid = bubbleIds[i];
+            if (!bid) continue;
             var patched = false;
             if (host && typeof host.updateMessage === 'function') {
                 patched = _updateHostMessageSafely(host, bid, { spokenStreamText: '' });
@@ -1797,6 +1851,32 @@
                 _patchPendingHostMessage(bid, { spokenStreamText: '' });
             }
         }
+    }
+
+    function _attachDeferredMuteBubbleIds(message, activeMessageId) {
+        if (!message || typeof message !== 'object') return;
+        var ids = _collectEarlierSegmentBubbleIds(activeMessageId);
+        if (ids.length === 0) return;
+        var existing = Array.isArray(message._nekoDeferredMuteBubbleIds)
+            ? message._nekoDeferredMuteBubbleIds.slice()
+            : [];
+        for (var i = 0; i < ids.length; i++) {
+            if (existing.indexOf(ids[i]) === -1) existing.push(ids[i]);
+        }
+        try {
+            Object.defineProperty(message, '_nekoDeferredMuteBubbleIds', {
+                value: existing,
+                writable: true,
+                configurable: true,
+                enumerable: false
+            });
+        } catch (_) {
+            message._nekoDeferredMuteBubbleIds = existing;
+        }
+    }
+
+    function _muteEarlierSegmentBubblesSpokenText(activeMessageId) {
+        _muteBubbleIdsSpokenText(_collectEarlierSegmentBubbleIds(activeMessageId));
     }
 
     function _syncSpokenStreamTextToActiveBubble(spokenText, turnId) {
@@ -1812,20 +1892,26 @@
         }
         if (!targetId) return;
         var host = getHost();
-        var delivered = false;
+        var updatedInHost = false;
         if (host && typeof host.updateMessage === 'function') {
             try {
-                delivered = Boolean(host.updateMessage(targetId, { spokenStreamText: spokenText }));
+                updatedInHost = Boolean(host.updateMessage(targetId, { spokenStreamText: spokenText }));
             } catch (error) {
                 console.warn('[ChatAdapter] host.updateMessage failed', targetId, error);
-                delivered = false;
+                updatedInHost = false;
             }
         }
-        if (!delivered) {
-            delivered = _patchPendingHostMessage(targetId, { spokenStreamText: spokenText });
-        }
-        if (delivered) {
+        if (updatedInHost) {
             _muteEarlierSegmentBubblesSpokenText(targetId);
+            return;
+        }
+        if (_patchPendingHostMessage(targetId, { spokenStreamText: spokenText })) {
+            for (var p = _pendingHostMessages.length - 1; p >= 0; p--) {
+                if (_pendingHostMessages[p] && _pendingHostMessages[p].id === targetId) {
+                    _attachDeferredMuteBubbleIds(_pendingHostMessages[p], targetId);
+                    break;
+                }
+            }
         }
     }
 
@@ -1930,7 +2016,9 @@
         if (host && typeof host.appendMessage === 'function') {
             _bindPowerDetailBridgeToHost(host);
             _tryFlushPendingHostMessages();
-            if (!appendHostMessageSafely(host, standaloneMessage, 'task_outcome_standalone')) {
+            if (_pendingHostMessages.length > 0) {
+                _queuePendingHostMessage(standaloneMessage);
+            } else if (!appendHostMessageSafely(host, standaloneMessage, 'task_outcome_standalone')) {
                 if (!staged) _storeStagedOutcome(deliveryId, block);
                 _scheduleStandaloneOutcomeRetry(deliveryId);
                 return false;

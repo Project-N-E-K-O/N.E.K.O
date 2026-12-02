@@ -20,23 +20,23 @@
     let hovering = false;
     let desktopRequested = false;
     let desktopPinned = false;
-    const previewShownTaskIds = new Set();
+    const previewShownTerminalKeys = new Set();
 
     function recordPreviewShownTasks(list) {
         if (!Array.isArray(list)) return;
         list.forEach(item => {
-            if (item && item.id != null && String(item.id)) {
-                previewShownTaskIds.add(String(item.id));
+            if (item && typeof item._terminalSeenKey === 'string' && item._terminalSeenKey) {
+                previewShownTerminalKeys.add(item._terminalSeenKey);
             }
         });
     }
 
     function flushPreviewShownTasksSeen() {
-        if (!previewShownTaskIds.size) return;
-        const seenIds = Array.from(previewShownTaskIds);
-        previewShownTaskIds.clear();
+        if (!previewShownTerminalKeys.size) return;
+        const seenKeys = Array.from(previewShownTerminalKeys);
+        previewShownTerminalKeys.clear();
         if (typeof I.markBallBadgeSeen === 'function') {
-            I.markBallBadgeSeen(seenIds);
+            I.markBallBadgeSeen(seenKeys);
         }
     }
 
@@ -123,7 +123,7 @@
         if (wasOpen) {
             flushPreviewShownTasksSeen();
         } else {
-            previewShownTaskIds.clear();
+            previewShownTerminalKeys.clear();
         }
     }
 

@@ -1056,6 +1056,41 @@ test('closing ball hover preview with >3 failed tasks only marks the 3 displayed
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), null);
 });
 
+test('a task shown as running in hover preview that later fails off-preview is not falsely marked read on preview close', () => {
+    const web = loadBallAndPreview({ electron: false });
+    const now = Date.now();
+    web.parts.syncMinimizedChatMessage();
+    web.parts.syncAgentTaskBadge([
+        { id: 't_race', type: 'task_agent', status: 'running', doing: '构建中', familiar: { title: '小码' } },
+    ]);
+
+    // User opens preview while t_race is still running (no terminal key recorded)
+    web.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = web.overlay.querySelector('.neko-minimized-message-frame');
+    assert.ok(frame && frame.hidden === false);
+
+    // Before preview closes, t_race fails AND 3 waiting tasks push t_race out of the 3-item preview
+    web.parts.syncAgentTaskBadge([
+        { id: 'w1', type: 'task_agent', status: 'waiting_user', question: { id: 'q1', kind: 'confirmation', question: 'Q1?' } },
+        { id: 'w2', type: 'task_agent', status: 'waiting_user', question: { id: 'q2', kind: 'confirmation', question: 'Q2?' } },
+        { id: 'w3', type: 'task_agent', status: 'waiting_user', question: { id: 'q3', kind: 'confirmation', question: 'Q3?' } },
+        { id: 't_race', type: 'task_agent', status: 'failed', terminal_at: now, outcome_brief: '编译失败', familiar: { title: '小码' } },
+    ]);
+    assert.equal(web.parts.getBallTasksPreview().some((item) => item.id === 't_race'), false, 't_race pushed out of top-3 preview');
+
+    // Closing preview must NOT mark t_race's unseen failure as read
+    frame.querySelector('.neko-minimized-message-close').click();
+    assert.equal(web.parts.ballBadgeState.counts.failed_unread, 1, 'unseen failure remains unread');
+
+    // Once waiting tasks finish, t_race immediately surfaces as red ! badge
+    web.parts.syncAgentTaskBadge([
+        { id: 't_race', type: 'task_agent', status: 'failed', terminal_at: now, outcome_brief: '编译失败', familiar: { title: '小码' } },
+    ]);
+    assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.parts.getBallTasksPreview()[0].id, 't_race');
+});
+
 test('app-agent.js stops polling timers when master switch is off and only sticky terminal cards remain, while keeping HUD visible', () => {
     const clearedIntervals = [];
     let intervalSeq = 1;
@@ -1123,14 +1158,64 @@ test('goodbye mode suppresses page-in HUD while still publishing task updates fo
     assert.equal(taskEvents[0].detail.tasks[0].id, 'c_cat');
 });
 
-test('ball badge CSS enforces 14px 4-color colors, 1px white inset border, legacy-full-ball support, and zero overflow glow', () => {
-    assert.match(INDEX_CSS, /\[data-neko-ball-badge-mode="waiting"\][\s\S]*?background:\s*#E8962A;/);
-    assert.match(INDEX_CSS, /\[data-neko-ball-badge-mode="failed"\][\s\S]*?background:\s*#DC3545;/);
-    assert.match(INDEX_CSS, /\[data-neko-ball-badge-mode="running"\][\s\S]*?background:\s*#2A7BC4;/);
-    assert.match(INDEX_CSS, /\[data-neko-ball-badge-mode="done"\][\s\S]*?background:\s*#1FA866;/);
-    assert.match(INDEX_CSS, /\.is-legacy-full-ball\[data-neko-ball-badge-mode\]\s+\.react-chat-minimized-ask-badge/);
-    assert.match(INDEX_CSS, /\.is-minimized\.is-collapsing\[data-neko-ball-badge-mode\]\s+\.react-chat-minimized-ask-badge/);
-    assert.match(INDEX_CSS, /\.is-minimized\.is-expanding\[data-neko-ball-badge-mode\]\s+\.react-chat-minimized-ask-badge/);
+test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colors, animation hiding, legacy-full-ball offset, and no glow', () => {
+    const cssRules = [];
+    const ruleRe = /([^{}@]+)\{([^}]*)\}/g;
+    let m;
+    while ((m = ruleRe.exec(INDEX_CSS)) !== null) {
+        const selectors = m[1]
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .split(',')
+            .map((s) => s.replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+        cssRules.push({ selectors, body: m[2] });
+    }
+    const assertNoOverflowGlow = (body, label) => {
+        const shadow = body.match(/\bbox-shadow:\s*([^;]+);/);
+        assert.ok(!shadow || shadow[1].trim() === 'none', `${label} must have no overflow box-shadow`);
+        assert.doesNotMatch(body, /\banimation\s*:/, `${label} must have no animation`);
+    };
+
+    const baseRule = cssRules.find((r) =>
+        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge')
+        && r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge')
+    );
+    assert.ok(baseRule, 'shared 14px badge base rule found');
+    assert.match(baseRule.body, /\bwidth:\s*14px;/);
+    assert.match(baseRule.body, /\bheight:\s*14px;/);
+    assert.match(baseRule.body, /\bbox-sizing:\s*border-box;/);
+    assert.match(baseRule.body, /\bborder:\s*1px solid #fff;/);
+    assert.match(baseRule.body, /\boverflow:\s*hidden;/);
+    assert.match(baseRule.body, /\btext-align:\s*center;/);
+    assertNoOverflowGlow(baseRule.body, 'base badge');
+
+    const modeColors = [
+        ['waiting', '#E8962A'],
+        ['failed', '#DC3545'],
+        ['running', '#2A7BC4'],
+        ['done', '#1FA866'],
+    ];
+    for (const [mode, color] of modeColors) {
+        const exactSelector = `body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="${mode}"] .react-chat-minimized-ask-badge`;
+        const modeRule = cssRules.find((r) => r.selectors.length === 1 && r.selectors[0] === exactSelector);
+        assert.ok(modeRule, `dedicated rule found for mode="${mode}"`);
+        assert.match(modeRule.body, new RegExp(`\\bbackground:\\s*${color};`));
+        assertNoOverflowGlow(modeRule.body, `${mode} badge`);
+    }
+
+    const legacyRule = cssRules.find((r) =>
+        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
+    );
+    assert.ok(legacyRule, 'legacy-full-ball badge offset rule found');
+    assert.match(legacyRule.body, /\btop:\s*0;/);
+    assert.match(legacyRule.body, /\bright:\s*0;/);
+
+    const hideRule = cssRules.find((r) =>
+        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
+        && r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
+    );
+    assert.ok(hideRule, 'high-specificity collapsing/expanding hide rule found');
+    assert.match(hideRule.body, /\bdisplay:\s*none;/);
 });
 
 // =========================================================================
