@@ -318,6 +318,7 @@ def openai_realtime_tts_worker(
 
         async def synthesize(text: str, speech_id: str) -> None:
             async with ws_lock:
+                _record_tts_telemetry(effective_model, len(text))
                 for attempt in range(2):
                     socket, reused = await ensure_connected()
                     resampler = soxr.ResampleStream(
@@ -342,7 +343,6 @@ def openai_realtime_tts_worker(
                             response_queue.put(resampled)
 
                     try:
-                        _record_tts_telemetry(effective_model, len(text))
                         await _stream_realtime_tts_response(
                             socket,
                             text,
@@ -354,7 +354,7 @@ def openai_realtime_tts_worker(
                         # into the next utterance.
                         await close_ws()
                         raise
-                    except _OpenAIRealtimeTtsError:
+                    except (_OpenAIRealtimeTtsError, TimeoutError, asyncio.TimeoutError):
                         await close_ws()
                         raise
                     except Exception as exc:

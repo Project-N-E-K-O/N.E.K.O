@@ -4,6 +4,7 @@ import io
 import json
 import queue
 import threading
+import time
 import wave
 from types import SimpleNamespace
 
@@ -95,9 +96,6 @@ def _pcm16_b64(num_samples: int = 240) -> str:
 
 def _drain_queue(q: queue.Queue, timeout: float = 3.0, stop_predicate=None) -> list:
     items = []
-    deadline = asyncio.get_event_loop().time() if False else None
-    import time
-
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         remaining = max(0.02, end - time.monotonic())
@@ -232,7 +230,10 @@ def test_openai_realtime_tts_payloads_normalize_voice_and_omit_temperature():
     assert resp["conversation"] == "none"
     assert resp["output_modalities"] == ["audio"]
     assert resp["audio"]["output"]["voice"] == "coral"
-    assert resp["input"][0]["content"][0] == {"type": "input_text", "text": "Hello world"}
+    assert resp["input"][0]["content"][0] == {
+        "type": "input_text",
+        "text": "Read aloud verbatim:\n<tts_text>Hello world</tts_text>",
+    }
     assert "temperature" not in resp
 
 
