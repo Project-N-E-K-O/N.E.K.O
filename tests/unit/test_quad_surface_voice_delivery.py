@@ -1118,3 +1118,62 @@ def test_is_spoken_callback_delivery_and_swap_prime_respect_explicit_target_use_
     # When target session's config has DISABLE_TTS=True, swap prime resolves to text-only (False).
     mgr._pending_tts_disabled = True
     assert LifecycleMixin._swap_prime_spoken_delivery(mgr) is False
+
+
+def test_call_select_callbacks_within_token_budget_supports_legacy_two_arg_stubs() -> None:
+    """call_select_callbacks_within_token_budget forwards role kwargs to native selector and stays compatible with 2-arg monkeypatches."""
+    from main_logic.core.callback_render import call_select_callbacks_within_token_budget
+
+    cb_a = {"origin": "task_result", "channel": "task_agent", "spoken_brief": "Alpha"}
+    cb_b = {"origin": "task_result", "channel": "task_agent", "spoken_brief": "Beta"}
+
+    # 1. Native fast path forwards lanlan_name / master_name.
+    sel_native, def_native = call_select_callbacks_within_token_budget(
+        _select_callbacks_within_token_budget,
+        [cb_a, cb_b],
+        1000,
+        lanlan_name="Neko",
+        master_name="Master",
+    )
+    assert sel_native == [cb_a, cb_b] and def_native == []
+
+    # 2. Legacy 2-argument lambda monkeypatch (as in test_hot_swap_cancellation.py).
+    sel_legacy, def_legacy = call_select_callbacks_within_token_budget(
+        lambda callbacks, budget: (callbacks[:1], list(callbacks[1:])),
+        [cb_a, cb_b],
+        1000,
+        lanlan_name="Neko",
+        master_name="Master",
+    )
+    assert sel_legacy == [cb_a] and def_legacy == [cb_b]
+
+    # 3. Partial-kw and **kwargs stubs receive only the keyword arguments they accept.
+    seen_partial: dict[str, Any] = {}
+
+    def _partial_stub(callbacks, budget, *, lanlan_name=""):
+        seen_partial["lanlan_name"] = lanlan_name
+        return callbacks, []
+
+    call_select_callbacks_within_token_budget(
+        _partial_stub,
+        [cb_a],
+        500,
+        lanlan_name="Neko",
+        master_name="Master",
+    )
+    assert seen_partial == {"lanlan_name": "Neko"}
+
+    seen_varkw: dict[str, Any] = {}
+
+    def _varkw_stub(callbacks, budget, **kwargs):
+        seen_varkw.update(kwargs)
+        return callbacks, []
+
+    call_select_callbacks_within_token_budget(
+        _varkw_stub,
+        [cb_a],
+        500,
+        lanlan_name="Neko",
+        master_name="Master",
+    )
+    assert seen_varkw == {"lanlan_name": "Neko", "master_name": "Master"}

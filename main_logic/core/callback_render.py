@@ -20,6 +20,7 @@ voice-mode ``pending_extra_replies`` into LLM prompt strings. The package
 ``main_logic.core.<name>`` imports keep working (plugins import
 ``apply_role_placeholders`` through that path).
 """
+import inspect
 import re
 
 from config.prompts.prompts_sys import (
@@ -724,6 +725,53 @@ def _select_callbacks_within_token_budget(
         selected.append(cb)
         used += t
     return selected, []
+
+
+def call_select_callbacks_within_token_budget(
+    selector,
+    callbacks,
+    total_budget,
+    *,
+    lanlan_name: str = "",
+    master_name: str = "",
+):
+    """Invoke a callback budget selector while staying compatible with 2-arg test stubs.
+
+    Fast path passes ``lanlan_name`` and ``master_name`` directly when calling
+    the native ``_select_callbacks_within_token_budget`` implementation. When a
+    test monkeypatches the module symbol with a legacy 2-argument callable
+    ``(callbacks, total_budget)``, inspect its signature and forward only the
+    keyword arguments it accepts.
+    """
+    if selector is _select_callbacks_within_token_budget:
+        return selector(
+            callbacks,
+            total_budget,
+            lanlan_name=lanlan_name,
+            master_name=master_name,
+        )
+    try:
+        sig = inspect.signature(selector)
+    except (TypeError, ValueError):
+        return selector(callbacks, total_budget)
+    params = sig.parameters
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    kw_kinds = (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+    kwargs = {}
+    if has_var_kw or (
+        "lanlan_name" in params and params["lanlan_name"].kind in kw_kinds
+    ):
+        kwargs["lanlan_name"] = lanlan_name
+    if has_var_kw or (
+        "master_name" in params and params["master_name"].kind in kw_kinds
+    ):
+        kwargs["master_name"] = master_name
+    return selector(callbacks, total_budget, **kwargs)
 
 
 def ws_supports_capability(ws, capability: str) -> bool:

@@ -542,8 +542,8 @@ class Reporter:
             if isinstance(commission_ref, dict) and commission_ref
             else build_commission_ref(
                 commission.id,
-                familiar=commission.session_id,
-                project=commission.project,
+                familiar=getattr(commission, "session_id", None),
+                project=getattr(commission, "project", None),
                 tab="overview",
             )
         )
@@ -720,8 +720,8 @@ class Reporter:
             "text": render_question(commission.title, question, commission.lang or "en"),
             "commission_ref": build_commission_ref(
                 commission.id,
-                familiar=commission.session_id,
-                project=commission.project,
+                familiar=getattr(commission, "session_id", None),
+                project=getattr(commission, "project", None),
                 tab="plan" if question.get("plan_approval") else "overview",
             ),
             "delivery_mode": "proactive",

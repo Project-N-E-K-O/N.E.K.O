@@ -67,6 +67,7 @@ from .callback_render import (
     _VOICE_OUTCOME_ATTACH_WAIT_S,
     _build_callback_instruction,
     _select_callbacks_within_token_budget,
+    call_select_callbacks_within_token_budget,
     ws_supports_capability,
 )
 
@@ -5293,7 +5294,8 @@ class ProactiveMixin:
             return []
         from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
 
-        callbacks_snapshot, _deferred = _select_callbacks_within_token_budget(
+        callbacks_snapshot, _deferred = call_select_callbacks_within_token_budget(
+            _select_callbacks_within_token_budget,
             active_callbacks,
             AGENT_CALLBACK_TOTAL_MAX_TOKENS,
             lanlan_name=getattr(self, "lanlan_name", "") or "",

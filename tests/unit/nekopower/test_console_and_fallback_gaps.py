@@ -252,11 +252,17 @@ async def test_plan_approval_localized_all_eight_languages_and_fail_closed(
 
         q = captured[0]
         assert q["plan_approval"] is True
-        assert q["plan_text"] == payload["plan_text"]
+        assert q["plan_text"] == payload["plan_text"].strip()
         assert q["plan_path"] == payload["plan_path"]
         assert q["questions"][0]["header"] == expected_texts["header"]
-        assert "Short summary" in q["questions"][0]["question"]
-        assert payload["plan_text"].strip() in q["questions"][0]["question"]
+        # Host-owned approval prompt uses title (+ step count when present) and omits
+        # agent-supplied summary / raw plan_text, which stay on q["plan_text"] and archive.
+        assert q["questions"][0]["question"] == expected_texts["title_only"].format(
+            header=expected_texts["header"],
+            title="Plan test",
+        )
+        assert "Short summary" not in q["questions"][0]["question"]
+        assert "Step detail" not in q["questions"][0]["question"]
         assert [o["label"] for o in q["questions"][0]["options"]] == [
             expected_texts["approve_keep_label"],
             expected_texts["approve_clear_label"],

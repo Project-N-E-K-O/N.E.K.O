@@ -68,6 +68,7 @@ from .callback_render import (
     _build_callback_instruction,
     _render_pending_extra_replies_by_origin,
     _select_callbacks_within_token_budget,
+    call_select_callbacks_within_token_budget,
 )
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -3276,7 +3277,8 @@ class LifecycleMixin:
                 return [], ""
             from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
             _extras = list(extras_selected or [])
-            selected_all, _ = _select_callbacks_within_token_budget(
+            selected_all, _ = call_select_callbacks_within_token_budget(
+                _select_callbacks_within_token_budget,
                 _extras + candidates,
                 AGENT_CALLBACK_TOTAL_MAX_TOKENS,
                 lanlan_name=getattr(self, "lanlan_name", "") or "",
@@ -3622,7 +3624,8 @@ class LifecycleMixin:
                 # Budget-aware selection (mirror of the text-mode drain): render
                 # only what fits, keep the rest for the next hot-swap rather than
                 # dropping it after clearing the queue.
-                _selected, _deferred = _select_callbacks_within_token_budget(
+                _selected, _deferred = call_select_callbacks_within_token_budget(
+                    _select_callbacks_within_token_budget,
                     list(self.pending_extra_replies),
                     AGENT_CALLBACK_TOTAL_MAX_TOKENS,
                     lanlan_name=getattr(self, "lanlan_name", "") or "",
