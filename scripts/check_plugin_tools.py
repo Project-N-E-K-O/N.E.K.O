@@ -196,8 +196,10 @@ def _outer_app_is_signed(app: Path) -> bool:
     """Tell an unsigned outer app apart from one that carries a bundle signature.
 
     Only a clear "no bundle signature" answer counts as unsigned: codesign
-    reports the bundle as unsigned (or only the linker-signed executable
-    without sealed resources) and there is no ``_CodeSignature`` directory.
+    reports the bundle as unsigned (or only an ad-hoc, linker-signed
+    executable without sealed resources) and there is no ``_CodeSignature``
+    directory. A real identity whose seal is missing also prints
+    ``Sealed Resources=none`` and must still be verified.
     Anything else, including a damaged signature, is treated as signed so the
     strict verification below reports it.
     """
@@ -211,7 +213,8 @@ def _outer_app_is_signed(app: Path) -> bool:
     details = f"{result.stdout}\n{result.stderr}"
     if result.returncode != 0:
         return "code object is not signed at all" not in details
-    return "Sealed Resources=none" not in details
+    linker_signed_only = "Signature=adhoc" in details and "Sealed Resources=none" in details
+    return not linker_signed_only
 
 
 def _verify_macos_signatures(app: Path, backend_app: Path) -> None:

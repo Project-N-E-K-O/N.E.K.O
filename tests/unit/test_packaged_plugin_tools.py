@@ -116,6 +116,8 @@ def test_portable_tar_preserves_backend_layout(
         (1, "code object is not signed at all", False, False),
         # Only the linker-signed executable, no bundle seal.
         (0, "Signature=adhoc\nSealed Resources=none\n", False, False),
+        # A real identity whose seal is missing is damaged, not unsigned.
+        (0, "Authority=Developer ID Application: Example\nSealed Resources=none\n", False, True),
         # A bundle signature without its seal directory is damaged, not unsigned.
         (0, "Signature size=9000\nSealed Resources version=2 rules=13 files=10\n", False, True),
         # Any other display failure must not be mistaken for "unsigned".
@@ -160,8 +162,10 @@ def test_macos_signature_failure_still_fails_the_check(tmp_path, monkeypatch):
     backend_app.mkdir(parents=True)
     (app / "Contents/_CodeSignature").mkdir()
 
-    def run(command, **kwargs):
-        raise subprocess.CalledProcessError(1, command)
+    def run(command, *, check=False, **kwargs):
+        if check:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 1)
 
     monkeypatch.setattr(check_plugin_tools.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
