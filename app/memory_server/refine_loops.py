@@ -124,6 +124,7 @@ async def _run_persona_refine_for_character(character: str) -> None:
     )
     from memory.facts import safe_int_field
     from memory.introspection import is_permanently_suppressed
+    from memory.scopes import is_legacy_private_entry
     from memory.temporal import cooldown_elapsed
     from memory.refine import (
         MemoryRefineEngine,
@@ -149,6 +150,7 @@ async def _run_persona_refine_for_character(character: str) -> None:
             annotate_entry(e, type_='persona', entity=entity)
             for e in section
             if isinstance(e, dict)
+            and is_legacy_private_entry(e)
             and not e.get('protected')
             # Retired by introspection: merging or splitting it would bring
             # the text back as a fresh, unflagged entry.
@@ -176,7 +178,7 @@ async def _run_persona_refine_for_character(character: str) -> None:
              if isinstance(e, dict) and e.get(REFINE_ENTITY_KEY)),
             'master',
         )
-        await pm.apply_refine_actions(character, ent, cluster, actions, cluster_hash)
+        return await pm.apply_refine_actions(character, ent, cluster, actions, cluster_hash)
 
     async def _failure(cluster, cluster_hash):
         await pm._abump_refine_attempts(character, cluster, cluster_hash)
@@ -285,6 +287,7 @@ async def _run_reflection_refine_for_character(
             if isinstance(r, dict)
             and r.get('entity') == entity
             and r.get('id')
+            and not r.get('protected')
             and not is_permanently_suppressed(r)
             and entry_matches_subject(r, subject)
             and (
@@ -315,7 +318,7 @@ async def _run_reflection_refine_for_character(
              if isinstance(e, dict) and e.get(REFINE_ENTITY_KEY)),
             'master',
         )
-        await engine_ref.apply_refine_actions(character, ent, cluster, actions, cluster_hash)
+        return await engine_ref.apply_refine_actions(character, ent, cluster, actions, cluster_hash)
 
     async def _failure(cluster, cluster_hash):
         await engine_ref._abump_refine_attempts(character, cluster, cluster_hash)

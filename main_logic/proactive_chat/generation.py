@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from itertools import zip_longest
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from config import (
     ANTI_REPEAT_DROP_THRESHOLD,
@@ -839,6 +839,9 @@ async def _run_phase2_generation(
     round_is_current: Callable[[], bool] | None = None,
     vision_consent_required: bool = False,
     on_model_reply: Callable[[], None] | None = None,
+    degraded_system_prompt: str | None = None,
+    privacy_mode_check: Callable[[], Awaitable[bool]] | None = None,
+    on_privacy_degraded: Callable[[], None] | None = None,
 ) -> Phase2GuardedOutput:
     """Own Phase 2 messages, model stream, and output guards.
 
@@ -889,11 +892,38 @@ async def _run_phase2_generation(
         vision_consent_epoch = getattr(mgr, "_proactive_vision_revocation_epoch", 0)
     live_consent_check = _proactive_vision_consent_checker(mgr, vision_consent_epoch)
 
-    make_llm = partial(
-        _make_proactive_llm, model_config, live_consent_check=live_consent_check,
+    base_make_llm = partial(
+        _make_proactive_llm,
+        model_config,
+        live_consent_check=live_consent_check,
         round_is_current=round_is_current,
         vision_consent_required=vision_consent_required,
     )
+    pending_degraded_system_prompt = degraded_system_prompt
+
+    async def make_llm(*args, **kwargs):
+        nonlocal pending_degraded_system_prompt
+        llm = await base_make_llm(*args, **kwargs)
+        if (
+            privacy_mode_check is not None
+            and pending_degraded_system_prompt is not None
+        ):
+            try:
+                if await privacy_mode_check():
+                    messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                    pending_degraded_system_prompt = None
+                    if on_privacy_degraded is not None:
+                        on_privacy_degraded()
+                # privacy_mode_check awaits the event loop; re-verify live consent before sending.
+                if (kwargs.get("use_vision") or vision_consent_required) and not live_consent_check():
+                    raise PermissionError("Proactive screenshot use declined by live consent")
+                if round_is_current is not None and not round_is_current():
+                    raise PermissionError("Proactive round retired")
+            except BaseException:
+                with suppress(Exception):
+                    await llm.aclose()
+                raise
+        return llm
     silence_since_before_generation = _proactive_silence_since(mgr)
     generated = await _generate_phase2_stream(
         mgr=mgr,
@@ -1733,10 +1763,6 @@ async def _guard_phase2_output(
             ]
         else:
             regen_human_content = regen_human_text
-        regen_messages = [
-            messages[0],
-            HumanMessage(content=regen_human_content),
-        ]
         regen_text = ""
         if mgr.state.is_proactive_preempted(proactive_sid):
             record_regen_effect("abandoned_user_interaction")
@@ -1760,6 +1786,10 @@ async def _guard_phase2_output(
                     use_vision=phase2_use_vision,
                     disable_thinking=phase2_disable_thinking,
                 ) as regen_llm:
+                    regen_messages = [
+                        messages[0],
+                        HumanMessage(content=regen_human_content),
+                    ]
                     regen_response = await regen_llm.ainvoke(regen_messages)
                     regen_text = (
                         regen_response.content

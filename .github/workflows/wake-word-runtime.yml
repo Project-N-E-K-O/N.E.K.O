@@ -49,7 +49,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Validate release tag before building
         # Fail fast on a bad or taken tag instead of after the long build.
         # The publish job re-checks with write access right before creating.
@@ -73,17 +73,17 @@ jobs:
             echo "::error::git ls-remote failed with status $status"
             exit 1
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
           architecture: x64
-      - uses: astral-sh/setup-uv@v4
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Build and test the pinned runtime
         shell: pwsh
         run: |
           ./scripts/wake_word/build_wake_word_runtime.ps1 -Python (Get-Command python).Source -OutputDirectory C:\kw
       - name: Preserve runtime and provenance
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wake-word-runtime-windows-py311-${{ github.sha }}
           path: |
@@ -110,7 +110,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Download build artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wake-word-runtime-windows-py311-${{ github.sha }}
           path: artifact

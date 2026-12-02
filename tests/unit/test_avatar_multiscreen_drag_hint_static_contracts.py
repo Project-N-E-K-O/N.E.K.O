@@ -41,9 +41,9 @@ def test_multiscreen_drag_hint_serializes_display_switch_miss_updates():
     assert "let missRecordQueue = Promise.resolve();" in source
     assert "function recordDisplaySwitchMiss(source) {" in source
     assert "const nextRecord = missRecordQueue.then(function () {" in source
-    assert "return recordDisplaySwitchMissNow(normalizedSource);" in source
+    assert "return recordDisplaySwitchMissNow(normalizedSource, revision);" in source
     assert "missRecordQueue = nextRecord.catch(function () {});" in source
-    assert "function recordDisplaySwitchMissNow(source)" in source
+    assert "function recordDisplaySwitchMissNow(source, revision)" in source
 
 
 def test_multiscreen_drag_hint_records_pointer_edge_release_intent():

@@ -82,6 +82,19 @@ def _failure(reason: str, status: int) -> JSONResponse:
     return JSONResponse({"ok": False, "reason": reason}, status_code=status)
 
 
+def _expire_rejected_market_user(credentials: dict) -> None:
+    """Make the next status check probe the Market again for this session."""
+    with account._OAUTH_STATE_FILE_LOCK:
+        current = account._current_oauth_token_for_same_session_snapshot(credentials)
+        if current and "market_user_verified_at" in current:
+            updated = dict(current)
+            del updated["market_user_verified_at"]
+            try:
+                account._write_oauth_token_if_matches(current, updated)
+            except OSError as exc:
+                account.logger.warning("Could not expire the cached Market user after a rejected publication: {}", exc)
+
+
 async def _payload(request: Request) -> dict:
     """Bound metadata before any account lookup or private artifact read."""
     raw = bytearray()
@@ -225,6 +238,7 @@ async def _publish_owned(data: dict):
             ):
                 async with market_client.stream("POST", base + "/api/v1/shares", content=upload, headers=headers) as response:
                     if response.status_code == 401:
+                        await _thread(_expire_rejected_market_user, credentials)
                         return _failure("market_auth_required", 401)
                     if not response.is_success:
                         return _failure("market_publication_failed", response.status_code)

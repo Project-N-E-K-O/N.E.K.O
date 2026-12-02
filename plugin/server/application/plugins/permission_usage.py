@@ -149,6 +149,7 @@ class Use:
             "outcome": self.outcome,
             "origin_kind": self.origin_kind,
             "target": self.target,
+            "count": self.count,
         }
 
     def last_used(self) -> dict:

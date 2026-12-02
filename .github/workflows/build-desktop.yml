@@ -38,6 +38,19 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      ELECTRON_REPO_TOKEN:
+        description: 'Token to check out the private Electron frontend repository'
+        required: false
+      WIN_CSC_LINK:
+        description: 'Windows code-signing certificate (base64 PFX/P12)'
+        required: false
+      WIN_CSC_KEY_PASSWORD:
+        description: 'Password for the Windows code-signing certificate'
+        required: false
+      PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY:
+        description: 'Ed25519 private key for signing Portable update manifests'
+        required: false
   schedule:
     - cron: '0 0 * * *'   # Daily at 8 AM Beijing time (00:00 UTC)
   workflow_dispatch:
@@ -76,6 +89,9 @@ concurrency:
   group: build-desktop-nightly-release
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   PYTHON_VERSION: '3.11'
   NODE_VERSION: '22'
@@ -97,7 +113,30 @@ jobs:
     outputs:
       version: ${{ steps.calc.outputs.VERSION }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate build inputs
+        env:
+          INPUT_ELECTRON_REPO: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
+          INPUT_ELECTRON_REF: ${{ inputs.electron_ref || 'main' }}
+          INPUT_SKIP_SIGNING: ${{ inputs.skip_signing || 'true' }}
+          INPUT_ALLOW_FORK_BUILD: ${{ inputs.allow_fork_build || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_ELECTRON_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid electron_repo format"
+            exit 1
+          fi
+          if [[ -z "$INPUT_ELECTRON_REF" || "$INPUT_ELECTRON_REF" == *$'\n'* || "$INPUT_ELECTRON_REF" == *$'\r'* || ! "$INPUT_ELECTRON_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "::error::Invalid electron_ref format"
+            exit 1
+          fi
+          if [[ "$INPUT_ELECTRON_REPO" != "Project-N-E-K-O/N.E.K.O.-PC" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$INPUT_SKIP_SIGNING" != "true" || "$INPUT_ALLOW_FORK_BUILD" != "true" ]]; then
+              echo "::error::Non-official electron_repo requires allow_fork_build=true and skip_signing=true"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
@@ -160,16 +199,16 @@ jobs:
     timeout-minutes: 300
     steps:
       - name: Checkout backend repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           architecture: ${{ matrix.python_arch || '' }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Create venv and install dependencies
         shell: bash
@@ -320,7 +359,7 @@ jobs:
       # that broke the Docker build can bite here too. Cache hit -> the next step
       # is a no-op ("keep existing"); only a cold cache actually downloads.
       - name: Cache embedding model weights
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/embedding_models
           key: embedding-model-${{ runner.os }}-${{ env.EMBEDDING_MODEL_REVISION }}-both
@@ -340,7 +379,7 @@ jobs:
             --variant both
 
       - name: Cache voice-turn model weights
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/endpointing/models/*.onnx
           key: voice-turn-models-v2-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/endpointing/models/manifest.json') }}
@@ -350,7 +389,7 @@ jobs:
         run: uv run --no-sync python scripts/prepare_voice_turn_assets.py
 
       - name: Cache CAM++ speaker model weight
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/speaker_shadow/models/*.onnx
           key: speaker-shadow-campplus-v1-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/speaker_shadow/models/manifest.json') }}
@@ -386,7 +425,7 @@ jobs:
           ls -la data/tiktoken_cache/
 
       - name: Set up Node.js for frontend builds
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -980,7 +1019,7 @@ jobs:
           ls -lh dist/python-backend.tar.gz
 
       - name: Upload Python backend artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ runner.os == 'Windows' && 'dist/Xiao8/' || 'dist/python-backend.tar.gz' }}
@@ -992,7 +1031,7 @@ jobs:
   # Step 2: Build Electron desktop app
   # ──────────────────────────────────────────────
   build-electron:
-    if: github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build
+    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && ((inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' || (inputs.skip_signing == 'true' && inputs.allow_fork_build))
     needs: [version, build-python]
     strategy:
       fail-fast: false
@@ -1005,32 +1044,56 @@ jobs:
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 180
     steps:
+      - name: Validate Electron source inputs
+        shell: bash
+        env:
+          INPUT_ELECTRON_REPO: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
+          INPUT_ELECTRON_REF: ${{ inputs.electron_ref || 'main' }}
+          INPUT_SKIP_SIGNING: ${{ inputs.skip_signing || 'true' }}
+          INPUT_ALLOW_FORK_BUILD: ${{ inputs.allow_fork_build || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_ELECTRON_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid electron_repo format"
+            exit 1
+          fi
+          if [[ -z "$INPUT_ELECTRON_REF" || "$INPUT_ELECTRON_REF" == *$'\n'* || "$INPUT_ELECTRON_REF" == *$'\r'* || ! "$INPUT_ELECTRON_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "::error::Invalid electron_ref format"
+            exit 1
+          fi
+          if [[ "$INPUT_ELECTRON_REPO" != "Project-N-E-K-O/N.E.K.O.-PC" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$INPUT_SKIP_SIGNING" != "true" || "$INPUT_ALLOW_FORK_BUILD" != "true" ]]; then
+              echo "::error::Non-official electron_repo requires allow_fork_build=true and skip_signing=true"
+              exit 1
+            fi
+          fi
+
       - name: Checkout Electron frontend
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
           ref: ${{ inputs.electron_ref || 'main' }}
-          token: ${{ secrets.ELECTRON_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' && (secrets.ELECTRON_REPO_TOKEN || secrets.GITHUB_TOKEN) || secrets.GITHUB_TOKEN }}
           path: electron-app
 
       - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
           cache-dependency-path: electron-app/package-lock.json
 
       - name: Check out workbench acceptance tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: backend-source
           persist-credentials: false
 
       - name: Install uv for workbench acceptance
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Download Python backend artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.python_artifact }}
           path: electron-app/bin
@@ -1055,7 +1118,7 @@ jobs:
 
       # --- Cache Electron binary to avoid download failures ---
       - name: Cache Electron binary
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/AppData/Local/electron/Cache
@@ -1180,14 +1243,14 @@ jobs:
         run: node scripts/build-electron-distribution.js ${{ matrix.builder_platform }} ${{ matrix.portable_arch_args }} ${{ matrix.builder_target_args }} --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true') && 'false' || 'true' }}
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true' || (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') != 'Project-N-E-K-O/N.E.K.O.-PC') && 'false' || 'true' }}
+          WIN_CSC_LINK: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          CSC_LINK: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_TEAM_ID || '' }}
 
       # Build a separate marked unpacked tree for the self-managed Portable
       # channel. On macOS the marker is added by afterPack before signing.
@@ -1204,12 +1267,12 @@ jobs:
         env:
           NEKO_PORTABLE_BUILD: '1'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true') && 'false' || 'true' }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true' || (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') != 'Project-N-E-K-O/N.E.K.O.-PC') && 'false' || 'true' }}
+          CSC_LINK: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_TEAM_ID || '' }}
 
       - name: Download previous Portable manifests
         if: (startsWith(github.ref, 'refs/tags/v') || inputs.previous_portable_release != '') && matrix.skip_portable_channel != true
@@ -1361,7 +1424,7 @@ jobs:
           ls -lahR . || true
 
       - name: Upload desktop artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact_name }}
           path: |
@@ -1381,7 +1444,7 @@ jobs:
   # Step 3: Publish Nightly Release
   # ──────────────────────────────────────────────
   nightly:
-    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && github.event_name != 'push' && always() && !cancelled() && needs.build-python.result == 'success' && needs.build-electron.result != 'failure'
+    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' && github.event_name != 'push' && always() && !cancelled() && needs.build-python.result == 'success' && needs.build-electron.result != 'failure'
     needs: [version, build-python, build-electron]
     runs-on: ubuntu-latest
     # Downloading and repacking every platform's artifacts takes 26-39 min on
@@ -1390,10 +1453,33 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate build inputs
+        env:
+          INPUT_ELECTRON_REPO: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
+          INPUT_ELECTRON_REF: ${{ inputs.electron_ref || 'main' }}
+          INPUT_SKIP_SIGNING: ${{ inputs.skip_signing || 'true' }}
+          INPUT_ALLOW_FORK_BUILD: ${{ inputs.allow_fork_build || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_ELECTRON_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid electron_repo format"
+            exit 1
+          fi
+          if [[ -z "$INPUT_ELECTRON_REF" || "$INPUT_ELECTRON_REF" == *$'\n'* || "$INPUT_ELECTRON_REF" == *$'\r'* || ! "$INPUT_ELECTRON_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "::error::Invalid electron_ref format"
+            exit 1
+          fi
+          if [[ "$INPUT_ELECTRON_REPO" != "Project-N-E-K-O/N.E.K.O.-PC" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$INPUT_SKIP_SIGNING" != "true" || "$INPUT_ALLOW_FORK_BUILD" != "true" ]]; then
+              echo "::error::Non-official electron_repo requires allow_fork_build=true and skip_signing=true"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 

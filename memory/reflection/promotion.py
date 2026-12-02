@@ -79,6 +79,8 @@ class PromotionMixin:
         for r in reflections:
             if r.get('status') != 'pending':
                 continue
+            if is_permanently_suppressed(r):
+                continue
             if evidence_score(r, now) < EVIDENCE_CONFIRMED_THRESHOLD:
                 continue
             if facts is None:
@@ -205,6 +207,8 @@ class PromotionMixin:
         for r in reflections:
             if r.get('status') != 'confirmed':
                 continue
+            if is_permanently_suppressed(r):
+                continue
             if not is_legacy_private_entry(r):
                 # Scoped reflections use simplified time-driven lifecycle, never score-driven
                 # promotion without evidence sources. Corrupt partial subject
@@ -254,6 +258,8 @@ class PromotionMixin:
 
         for r in reflections:
             if r.get('status') != 'pending':
+                continue
+            if is_permanently_suppressed(r):
                 continue
             if not is_legacy_private_entry(r):
                 # Scoped pending, normally absent because synthesis directly confirms but possible
@@ -401,6 +407,8 @@ class PromotionMixin:
             # Pass 1: pending → confirmed by created_at age
             for r in reflections:
                 if r.get('status') != 'pending':
+                    continue
+                if is_permanently_suppressed(r):
                     continue
                 subj = subject_from_entry(r)
                 if (scoped_only or not private_here) and subj is None:
@@ -706,6 +714,11 @@ class PromotionMixin:
         from config.prompts.prompts_memory import (
             MEMORY_RECHECK_REFLECTION_PROMPT,
         )
+        from memory.scopes import (
+            entry_matches_subject,
+            is_legacy_private_entry,
+            subject_from_entry,
+        )
         from memory.temporal import (
             normalize_event_when as _norm_when,
             compute_event_timestamps as _compute_ts,
@@ -717,8 +730,11 @@ class PromotionMixin:
         reflections = await self.aload_reflections(lanlan_name)
         candidates = [
             r for r in reflections
-            if (r.get('schema_version') or 1) < _SCHEMA_V
+            if isinstance(r, dict)
+            and (r.get('schema_version') or 1) < _SCHEMA_V
             and r.get('status') not in REFLECTION_TERMINAL_STATUSES
+            and not is_permanently_suppressed(r)
+            and (is_legacy_private_entry(r) or subject_from_entry(r) is not None)
             # Retry budgets: entries repeatedly returning invalid temporal_scope or raising
             # stop blocking queues after limits (Codex review PR #1316 P2).
             # Time healing permits one probe after _SELF_HEAL for capped entries.
@@ -754,13 +770,19 @@ class PromotionMixin:
         if target is None:
             return False
 
-        # Fetch source facts, at most five texts to bound prompts.
+        # Fetch source facts (active + archived), at most five texts matching target's scope.
         source_fact_ids = target.get('source_fact_ids') or []
         source_facts_text = ""
+        target_subject = subject_from_entry(target)
         if source_fact_ids:
             try:
-                all_facts = await self._fact_store.aload_facts(lanlan_name)
-                fact_by_id = {f.get('id'): f for f in all_facts}
+                all_facts = await self._fact_store.aload_facts_full(lanlan_name)
+                fact_by_id = {
+                    f.get('id'): f
+                    for f in all_facts
+                    if isinstance(f, dict)
+                    and entry_matches_subject(f, target_subject)
+                }
                 lines = []
                 for fid in source_fact_ids[:5]:
                     f = fact_by_id.get(fid)
@@ -845,8 +867,12 @@ class PromotionMixin:
             if found is None:
                 logger.debug(f"[Recheck-Reflection] {lanlan_name} {rid}: 锁内已不存在")
                 return False
-            # Recheck schema_version against concurrent duplicate processing.
+            # Recheck schema_version, suppression, and scope validity against concurrent changes.
             if (found.get('schema_version') or 1) >= _SCHEMA_V:
+                return False
+            if is_permanently_suppressed(found):
+                return False
+            if not (is_legacy_private_entry(found) or subject_from_entry(found) is not None):
                 return False
             found['temporal_scope'] = new_scope
             found['event_when_raw'] = event_when_raw
@@ -900,6 +926,8 @@ class PromotionMixin:
             count = 0
             for r in reflections:
                 if r.get('status') != 'confirmed':
+                    continue
+                if is_permanently_suppressed(r):
                     continue
                 if not is_legacy_private_entry(r):
                     # Scoped reflections gate on observation days, not

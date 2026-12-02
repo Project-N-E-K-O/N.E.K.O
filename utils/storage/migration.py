@@ -132,6 +132,11 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "plugin_shared",
     # Installed code and its source records live outside the plugin state tree.
     *_PLUGIN_INSTALLATION_ENTRIES,
+    # Screenshots saved by the web UI (utils/screenshot_store.py). They live
+    # beside the Live2D tree, so a storage move carries them into the new root
+    # where the seven-day cleanup watches them; any retained copy in the old
+    # root is deleted wholesale by the storage page cleanup flow.
+    "Pictures",
     "live2d",
     "vrm",
     "mmd",

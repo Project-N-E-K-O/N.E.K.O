@@ -23,6 +23,7 @@ builds all share the same on-disk layout.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -33,11 +34,54 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 DEFAULT_PROFILE_ID = "local-text-retrieval-v1"
 DEFAULT_OUTPUT_ROOT = Path("data") / "embedding_models"
 PREPARED_MARKER = ".prepared.json"
+CHECKSUMS_MARKER = ".checksums.json"
+
+# Pinned byte sizes and SHA-256 digests for upstream release artifacts.
+PINNED_ASSET_SPECS: dict[tuple[str, str], dict[str, tuple[int, str]]] = {
+    (
+        "jinaai/jina-embeddings-v5-text-nano-retrieval",
+        "ac5d898c8d382b17167c33e5c8af644a3519b47d",
+    ): {
+        "tokenizer.json": (
+            17210235,
+            "98d4a1d32152d6cedf85b5e88f3b205106dca1fe72aaab34e0ac13c238421069",
+        ),
+        "onnx/model.onnx": (
+            90982,
+            "ad8244eea593ae8488cfd821a7d573aa51a350bc817702d6da99f3bccab24f49",
+        ),
+        "onnx/model.onnx_data": (
+            849161216,
+            "7eeca7c5e63a9047991df400cdd57c3cf05fabc0168700a4ecee42d1eba8093d",
+        ),
+        "onnx/model_quantized.onnx": (
+            131365,
+            "ac93a7417c216e5076e37da2b3599f7ef16513934098a477680440c09f735a08",
+        ),
+        "onnx/model_quantized.onnx_data": (
+            247006208,
+            "ee7870eb143a7353be08b33f79992a51de3e32b41f684ccd82953a710c2f2f9c",
+        ),
+    },
+}
+
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_HTML_SNIFF_PREFIXES = (b"<!doctype", b"<html", b"<head", b"<body")
+_REJECTED_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+
+
+class ChecksumVerificationError(RuntimeError):
+    """Raised when a downloaded or cached file fails size/SHA-256 verification."""
+
+
+class UnverifiedSourceError(RuntimeError):
+    """Raised when a download URL or redirect violates HTTPS policy."""
 
 # Download resilience. huggingface.co rate-limits anonymous requests per source
 # IP by the hour, and CI runs from shared runner / proxy egress IPs that are
@@ -132,29 +176,209 @@ def _endpoints() -> list[str]:
     return list(DEFAULT_ENDPOINTS)
 
 
-def _download_one(url: str, dest: Path) -> None:
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
+def _file_matches_spec(path: Path, spec: tuple[int, str]) -> bool:
+    expected_size, expected_sha256 = spec
+    try:
+        if path.stat().st_size != expected_size:
+            return False
+        return _sha256_file(path) == expected_sha256.lower()
+    except OSError:
+        return False
+
+
+def _validate_https_url(url: str) -> None:
+    if urlsplit(url).scheme.lower() != "https":
+        raise UnverifiedSourceError(f"refusing non-HTTPS embedding model URL: {url}")
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject any redirect hop whose resolved target URL does not use HTTPS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            _validate_https_url(newurl)
+        except BaseException:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+
+
+def _open_url(request: urllib.request.Request, *, timeout: int = 120):
+    return _HTTPS_OPENER.open(request, timeout=timeout)
+
+
+def _validate_custom_tokenizer_file(path: Path) -> None:
+    """Reject malformed JSON when an unpinned custom tokenizer payload is JSON-formatted."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f"failed to read {path}: {exc}") from exc
+    stripped = raw.lstrip()
+    if stripped.lower().startswith(_HTML_SNIFF_PREFIXES):
+        raise RuntimeError(f"unexpected HTML content in {path}")
+    if stripped.startswith((b"{", b"[")):
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"invalid JSON in {path}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeError(f"expected JSON object in {path}, got {type(parsed).__name__}")
+
+
+def _load_manifest_specs(
+    manifest_path: Path,
+    *,
+    repo: str,
+    revision: str,
+) -> dict[str, tuple[int, str]]:
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"manifest must be a JSON object: {manifest_path}")
+    if "repo" in data and data["repo"] != repo:
+        raise ValueError(f"manifest repo {data['repo']!r} does not match --repo {repo!r}")
+    if "revision" in data and data["revision"] != revision:
+        raise ValueError(
+            f"manifest revision {data['revision']!r} does not match --revision {revision!r}"
+        )
+    entries = data.get("files", data)
+    if not isinstance(entries, dict):
+        raise ValueError(f"manifest files mapping must be a JSON object: {manifest_path}")
+    specs: dict[str, tuple[int, str]] = {}
+    for rel, entry in entries.items():
+        if rel in ("repo", "revision") and not isinstance(entry, dict):
+            continue
+        if not isinstance(entry, dict):
+            raise ValueError(f"manifest entry for {rel!r} must be an object")
+        size = entry.get("size")
+        sha256 = entry.get("sha256")
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            raise ValueError(f"manifest entry for {rel!r} has invalid size: {size!r}")
+        if not isinstance(sha256, str) or not _SHA256_RE.match(sha256):
+            raise ValueError(f"manifest entry for {rel!r} has invalid sha256: {sha256!r}")
+        specs[rel] = (size, sha256.lower())
+    return specs
+
+
+def _resolve_expected_specs(
+    repo: str,
+    revision: str,
+    manifest_path: Path | None,
+) -> dict[str, tuple[int, str]]:
+    if manifest_path is not None:
+        return _load_manifest_specs(manifest_path, repo=repo, revision=revision)
+    pinned = PINNED_ASSET_SPECS.get((repo, revision))
+    return dict(pinned) if pinned is not None else {}
+
+
+def _download_one(
+    url: str,
+    dest: Path,
+    *,
+    expected_size: int | None = None,
+    expected_sha256: str | None = None,
+) -> tuple[int, str]:
     """Fetch one URL into ``dest`` with bounded exponential-backoff retry.
 
     Raises ``RuntimeError`` when retries are exhausted or the server returns a
     non-retryable status (e.g. 404), so the caller can fall back to the next
-    mirror.
+    mirror. Raises ``ChecksumVerificationError`` or ``UnverifiedSourceError``
+    on integrity or TLS violations so callers fail closed without mirror shopping.
     """
+    _validate_https_url(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".tmp")
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
 
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with _open_url(request, timeout=120) as response:
+                actual_url = getattr(response, "geturl", lambda: None)()
+                if isinstance(actual_url, str) and actual_url:
+                    _validate_https_url(actual_url)
+
+                headers = getattr(response, "headers", None)
+                declared_length: int | None = None
+                if headers is not None:
+                    raw_ct = headers.get("Content-Type") or ""
+                    content_type = str(raw_ct).split(";", 1)[0].strip().lower()
+                    if content_type in _REJECTED_CONTENT_TYPES:
+                        raise RuntimeError(
+                            f"refusing HTML response (Content-Type: {content_type}) from {url}"
+                        )
+                    raw_cl = headers.get("Content-Length")
+                    if raw_cl is not None:
+                        cl_text = str(raw_cl).strip()
+                        if not cl_text.isdigit():
+                            raise RuntimeError(f"invalid Content-Length {raw_cl!r} from {url}")
+                        declared_length = int(cl_text)
+                        if declared_length <= 0:
+                            raise RuntimeError(f"invalid Content-Length {declared_length} from {url}")
+                        if expected_size is not None and declared_length != expected_size:
+                            raise ChecksumVerificationError(
+                                f"Content-Length mismatch for {url}: expected {expected_size}, got {declared_length}"
+                            )
+
+                digest = hashlib.sha256()
+                received = 0
+                first_chunk = True
                 with tmp.open("wb") as f:
                     while True:
                         chunk = response.read(1024 * 1024)
                         if not chunk:
                             break
+                        if first_chunk:
+                            first_chunk = False
+                            if chunk[:128].lstrip().lower().startswith(_HTML_SNIFF_PREFIXES):
+                                raise RuntimeError(f"refusing HTML response body from {url}")
+                        received += len(chunk)
+                        if expected_size is not None and received > expected_size:
+                            raise ChecksumVerificationError(
+                                f"download exceeded expected size ({expected_size} bytes) for {url}"
+                            )
+                        digest.update(chunk)
                         f.write(chunk)
+
+                if declared_length is not None and received < declared_length:
+                    raise http.client.IncompleteRead(b"", declared_length - received)
+                if declared_length is not None and received > declared_length:
+                    raise RuntimeError(
+                        f"Content-Length mismatch for {url}: declared {declared_length}, received {received}"
+                    )
+                if expected_size is not None and received < expected_size:
+                    raise http.client.IncompleteRead(b"", expected_size - received)
+                if expected_size is not None and received > expected_size:
+                    raise ChecksumVerificationError(
+                        f"size mismatch for {url}: expected {expected_size}, got {received}"
+                    )
+                if received == 0:
+                    raise RuntimeError(f"empty response body from {url}")
+                actual_sha256 = digest.hexdigest().lower()
+                if expected_sha256 is not None and actual_sha256 != expected_sha256.lower():
+                    raise ChecksumVerificationError(
+                        f"SHA-256 mismatch for {url}: expected {expected_sha256.lower()}, got {actual_sha256}"
+                    )
+                if expected_sha256 is None and dest.name == "tokenizer.json":
+                    _validate_custom_tokenizer_file(tmp)
+
             os.replace(tmp, dest)
-            print(f"[embedding-model] wrote {dest} ({dest.stat().st_size} bytes)")
-            return
+            print(f"[embedding-model] wrote {dest} ({received} bytes, sha256={actual_sha256[:12]}...)")
+            return received, actual_sha256
+        except (ChecksumVerificationError, UnverifiedSourceError):
+            if tmp.exists():
+                tmp.unlink()
+            raise
         except urllib.error.HTTPError as exc:
             # HTTPError is a subclass of URLError, so this branch must precede it.
             if tmp.exists():
@@ -186,12 +410,17 @@ def _download_one(url: str, dest: Path) -> None:
                 raise RuntimeError(f"failed to download {url}: {exc}") from exc
             delay = _backoff_seconds(attempt)
             reason = str(getattr(exc, "reason", exc)) or exc.__class__.__name__
+        except BaseException:
+            if tmp.exists():
+                tmp.unlink()
+            raise
 
         print(
             f"[embedding-model] attempt {attempt}/{_MAX_ATTEMPTS} for {url} "
             f"failed ({reason}); retrying in {delay:.0f}s"
         )
         time.sleep(delay)
+    raise RuntimeError(f"failed to download {url}")
 
 
 def _download(
@@ -202,25 +431,42 @@ def _download(
     revision: str,
     endpoints: list[str],
     force: bool,
-) -> None:
+    expected_spec: tuple[int, str] | None = None,
+) -> tuple[int, str]:
     """Download one repo file into ``dest``, trying each mirror in order.
 
     Each endpoint gets its own bounded backoff retry; a source that exhausts its
     retries (e.g. a persistent 429) or returns a non-retryable status falls
-    through to the next mirror. Only when every endpoint fails does this raise.
+    through to the next mirror. Integrity or HTTPS policy errors fail
+    immediately without falling through to mirrors.
     """
     if dest.exists() and dest.stat().st_size > 0 and not force:
-        print(f"[embedding-model] keep existing {dest}")
-        return
+        if expected_spec is None:
+            if dest.name == "tokenizer.json":
+                _validate_custom_tokenizer_file(dest)
+            print(f"[embedding-model] keep existing {dest}")
+            return dest.stat().st_size, _sha256_file(dest)
+        if _file_matches_spec(dest, expected_spec):
+            print(f"[embedding-model] keep verified existing {dest}")
+            return expected_spec
+        print(f"[embedding-model] cached {dest} failed integrity verification; re-downloading")
 
+    expected_size = expected_spec[0] if expected_spec is not None else None
+    expected_sha256 = expected_spec[1] if expected_spec is not None else None
     failures: list[str] = []
     for index, base in enumerate(endpoints, 1):
         url = f"{base}/{repo}/resolve/{revision}/{rel}"
         suffix = f" (source {index}/{len(endpoints)})" if len(endpoints) > 1 else ""
         print(f"[embedding-model] download {url}{suffix}")
         try:
-            _download_one(url, dest)
-            return
+            return _download_one(
+                url,
+                dest,
+                expected_size=expected_size,
+                expected_sha256=expected_sha256,
+            )
+        except (ChecksumVerificationError, UnverifiedSourceError):
+            raise
         except RuntimeError as exc:
             failures.append(str(exc))
             if index < len(endpoints):
@@ -232,7 +478,12 @@ def _download(
     )
 
 
-def _verify(profile_dir: Path, files: list[str]) -> None:
+def _verify(
+    profile_dir: Path,
+    files: list[str],
+    *,
+    expected_specs: dict[str, tuple[int, str]] | None = None,
+) -> None:
     missing = [
         str(profile_dir / rel)
         for rel in files
@@ -241,6 +492,57 @@ def _verify(profile_dir: Path, files: list[str]) -> None:
     if missing:
         raise RuntimeError("embedding model asset check failed; missing: " + ", ".join(missing))
 
+    specs = expected_specs or {}
+    mismatched: list[str] = []
+    for rel in files:
+        target = profile_dir / rel
+        if rel in specs:
+            if not _file_matches_spec(target, specs[rel]):
+                mismatched.append(str(target))
+        elif rel == "tokenizer.json":
+            _validate_custom_tokenizer_file(target)
+    if mismatched:
+        raise ChecksumVerificationError(
+            "embedding model checksum/size verification failed: " + ", ".join(mismatched)
+        )
+
+
+def _read_checksums(profile_dir: Path) -> dict[str, tuple[int, str]]:
+    marker = profile_dir / CHECKSUMS_MARKER
+    if not marker.exists():
+        return {}
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    specs: dict[str, tuple[int, str]] = {}
+    for rel, entry in data.items():
+        if not isinstance(entry, dict):
+            continue
+        size = entry.get("size")
+        sha256 = entry.get("sha256")
+        if (
+            not isinstance(size, bool)
+            and isinstance(size, int)
+            and size > 0
+            and isinstance(sha256, str)
+            and _SHA256_RE.match(sha256)
+        ):
+            specs[rel] = (size, sha256.lower())
+    return specs
+
+
+def _write_checksums(profile_dir: Path, checksums: dict[str, tuple[int, str]]) -> None:
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    marker = profile_dir / CHECKSUMS_MARKER
+    payload = {
+        rel: {"size": size, "sha256": sha256.lower()}
+        for rel, (size, sha256) in sorted(checksums.items())
+    }
+    marker.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
 
 def _read_marker(profile_dir: Path) -> dict | None:
     marker = profile_dir / PREPARED_MARKER
@@ -248,7 +550,7 @@ def _read_marker(profile_dir: Path) -> dict | None:
         return None
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -291,6 +593,12 @@ def main(argv: list[str] | None = None) -> int:
         default="both",
         help="Which ONNX weights to download.",
     )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional JSON manifest mapping relative file paths to {size, sha256}.",
+    )
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
 
@@ -303,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
 
     files = _iter_files(args.variant)
     profile_dir = Path(args.output_root) / args.profile_id
+    authoritative_specs = _resolve_expected_specs(args.repo, args.revision, args.manifest)
 
     # Force re-download whenever the (repo, revision) pair changed since the
     # last successful prepare for this profile. Without this, a second run
@@ -340,17 +649,36 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     force = args.force or revision_changed or unmarked_existing
+    has_checksums_marker = (profile_dir / CHECKSUMS_MARKER).exists()
+    cached_specs = {} if force else _read_checksums(profile_dir)
     endpoints = _endpoints()
+    recorded_checksums: dict[str, tuple[int, str]] = {}
     for rel in files:
-        _download(
+        expected_spec = authoritative_specs.get(rel) or cached_specs.get(rel)
+        file_force = force or (has_checksums_marker and expected_spec is None)
+        recorded_checksums[rel] = _download(
             rel,
             profile_dir / rel,
             repo=args.repo,
             revision=args.revision,
             endpoints=endpoints,
-            force=force,
+            force=file_force,
+            expected_spec=expected_spec,
         )
-    _verify(profile_dir, files)
+    verify_specs = dict(cached_specs)
+    verify_specs.update(recorded_checksums)
+    verify_specs.update(authoritative_specs)
+    _verify(profile_dir, files, expected_specs=verify_specs)
+    if revision_changed or existing is None:
+        current_files = set(files)
+        for stale_rel in _iter_files("both"):
+            if stale_rel not in current_files:
+                stale_path = profile_dir / stale_rel
+                if stale_path.exists() or stale_path.is_symlink():
+                    stale_path.unlink()
+    existing_checksums = {} if (revision_changed or existing is None) else _read_checksums(profile_dir)
+    merged_checksums = {**existing_checksums, **recorded_checksums}
+    _write_checksums(profile_dir, merged_checksums)
     _write_marker(profile_dir, args.repo, args.revision)
     print(f"[embedding-model] profile ready: {profile_dir}")
     return 0

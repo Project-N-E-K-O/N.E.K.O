@@ -6,6 +6,8 @@ on:
     - cron: "*/15 * * * *"
   workflow_dispatch: # 允许手动触发
 
+permissions: {}
+
 jobs:
   health-check:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O' && github.ref == 'refs/heads/main'

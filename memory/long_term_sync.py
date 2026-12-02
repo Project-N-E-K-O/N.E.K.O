@@ -15,6 +15,7 @@ from memory import cold_store
 from memory.evidence import count_fact_sources
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
 from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement
+from memory.scopes import is_legacy_private_entry
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head
 from utils.recent_memory_protocol import canonical
 
@@ -179,7 +180,7 @@ def merge_fact_source_evidence(previous, incoming):
 
 
 def private(entry):
-    return not isinstance(entry, dict) or not (entry.get('scope') or entry.get('subject_kind'))
+    return not isinstance(entry, dict) or is_legacy_private_entry(entry)
 
 
 def _entry_id(subject, native):

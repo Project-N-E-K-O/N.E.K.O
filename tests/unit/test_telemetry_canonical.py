@@ -344,3 +344,81 @@ def test_telemetry_setup_sh_references_live_admin_route_and_client_module():
     assert '"/api/v1/admin/stats"' in server_text
     assert "utils/token_tracker/reporting.py" in setup_text
     assert "_TELEMETRY_SERVER_URL" in reporting_text
+
+
+def test_denylist_redacts_events_payload_on_store_event(store):
+    """Denylisted Steam64 IDs must also be redacted from stored events.payload JSON."""
+    store.add_steam_id_to_denylist("76561198000000001")
+
+    # Direct denylisted steam_user_id in payload + argument.
+    store.store_event(
+        device_id="deviceREDACT1XXXXXX",
+        app_version="1.0",
+        payload_json=json.dumps(
+            {"device_id": "deviceREDACT1XXXXXX", "steam_user_id": "76561198000000001"}
+        ),
+        daily_stats={},
+        steam_user_id="76561198000000001",
+    )
+    # Leading-zero form in JSON while argument is empty.
+    store.store_event(
+        device_id="deviceREDACT2XXXXXX",
+        app_version="1.0",
+        payload_json=json.dumps(
+            {"device_id": "deviceREDACT2XXXXXX", "steam_user_id": "0076561198000000001"}
+        ),
+        daily_stats={},
+        steam_user_id="",
+    )
+    # Non-JSON payload tolerance when steam_user_id argument is denylisted.
+    store.store_event(
+        device_id="deviceREDACT3XXXXXX",
+        app_version="1.0",
+        payload_json="{not-valid-json",
+        daily_stats={},
+        steam_user_id="76561198000000001",
+    )
+
+    conn = store._get_conn()
+    rows = conn.execute(
+        "SELECT device_id, payload FROM events ORDER BY id"
+    ).fetchall()
+    by_dev = {r["device_id"]: r["payload"] for r in rows}
+    assert json.loads(by_dev["deviceREDACT1XXXXXX"])["steam_user_id"] == ""
+    assert json.loads(by_dev["deviceREDACT2XXXXXX"])["steam_user_id"] == ""
+    assert by_dev["deviceREDACT3XXXXXX"] == "{not-valid-json"
+
+
+def test_denylist_normalizes_steam_user_id_argument_in_store_event(store):
+    """Direct store_event callers passing leading-zero steam_user_id must still trigger denylist."""
+    store.add_steam_id_to_denylist("76561198000000001")
+
+    store.store_event(
+        device_id="deviceARGLEADZERO1",
+        app_version="1.0",
+        payload_json=json.dumps({"device_id": "deviceARGLEADZERO1"}),
+        daily_stats={},
+        steam_user_id="00076561198000000001",
+    )
+    store.store_event(
+        device_id="deviceARGLEADZERO2",
+        app_version="1.0",
+        payload_json=json.dumps(
+            {"device_id": "deviceARGLEADZERO2", "steam_user_id": "00076561198000000001"}
+        ),
+        daily_stats={},
+        steam_user_id="00076561198000000001",
+    )
+
+    conn = store._get_conn()
+    dev_rows = conn.execute(
+        "SELECT device_id, steam_user_id FROM devices WHERE device_id IN ('deviceARGLEADZERO1', 'deviceARGLEADZERO2')"
+    ).fetchall()
+    assert {r["device_id"]: r["steam_user_id"] for r in dev_rows} == {
+        "deviceARGLEADZERO1": "",
+        "deviceARGLEADZERO2": "",
+    }
+    ev_row = conn.execute(
+        "SELECT payload FROM events WHERE device_id = 'deviceARGLEADZERO2'"
+    ).fetchone()
+    assert json.loads(ev_row["payload"])["steam_user_id"] == ""
