@@ -33,6 +33,7 @@ from config.nekopower_settings import (
     PREFERENCE_INFERRED_THRESHOLD,
     PREFERENCE_TEXT_MAX_TOKENS,
     SPACE_SUPERSEDES_PER_COMMISSION,
+    SPACE_UPDATES_NOTICE_MAX_TOKENS,
 )
 from config.prompts import prompts_nekopower_space as space_texts
 from nekopower.host.ledger import Commission, Ledger, LedgerEvent
@@ -571,12 +572,7 @@ async def test_after_compaction_refreshes_space_brief_and_rereads_recent_files(t
         await session.close()
 
 
-async def test_reused_session_gets_space_update_notice_without_breaking_system_prompt(tmp_path, monkeypatch):
-    # Both notices quote absolute paths under tmp_path, so their token count
-    # depends on the machine: pytest's default Windows temp dir alone pushes
-    # the pair past the 200-token budget, and the index notice is held back.
-    # The budget split has its own test; here both notices must fit.
-    monkeypatch.setattr("config.nekopower_settings.SPACE_UPDATES_NOTICE_MAX_TOKENS", 10_000)
+async def test_reused_session_gets_space_update_notice_without_breaking_system_prompt(tmp_path):
     first = ScriptedLLM([[call("report", {"status": "ready", "summary": "done 1"}), finish("tool_calls")]])
     second = ScriptedLLM([[call("report", {"status": "ready", "summary": "done 2"}), finish("tool_calls")]])
     models = [first, second]
@@ -621,6 +617,97 @@ async def test_reused_session_gets_space_update_notice_without_breaking_system_p
         assert "<space_updates>" in second_opening
     finally:
         await host.shutdown()
+
+
+async def _notice_for_fresh_session(host: Any) -> tuple[str, dict[str, Any] | None]:
+    """Change the rules and file a note, then build the notice a reused session would get."""
+    await host.space.write_rules("Follow strict style.")
+    await host.space.file_entry(DEFAULT_PROJECT, title="Idx Note", content="Body.")
+    c_op, _ = await host.ledger.create(
+        lanlan_name="Lan", title="op", dispatch_text="op", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+    )
+    c_op, s_op = await host.ledger.give_session(c_op.id, kind="single", name="op", duty="op")
+    return await host.task_agents._space_updates_notice(c_op, s_op, rules_only=False, reused=True)
+
+
+def _long_root(tmp_path: Path) -> Path:
+    # A Windows-style profile under a synced documents folder.
+    return (
+        tmp_path
+        / "Users"
+        / ("a_rather_long_windows_user_name_" * 4)
+        / "OneDrive - Some Very Long Organisation Name Ltd"
+        / "Documents"
+        / ("deeply_nested_neko_data_directory_" * 4)
+        / "nekopower"
+    )
+
+
+async def test_space_update_notice_keeps_long_paths_out_of_the_token_budget(tmp_path):
+    from utils.tokenize import count_tokens
+
+    host = make_host(tmp_path, None, root=_long_root(tmp_path), decision_llm=FakeDecisionLLM(), task_agent_model=fake_model)
+    try:
+        space_paths = host.paths.space()
+        # Global rules and the project's note index are what change below.
+        paths = [space_paths.rules(None), space_paths.index(DEFAULT_PROJECT)]
+        # With its paths filled in, the pair is past the budget the old code
+        # counted them against (SQLite caps how much longer the root can get).
+        full = (
+            f"{space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=paths[0])}\n\n"
+            f"{space_texts.SPACE_UPDATES_NOTICE.format(paths=paths[1])}"
+        )
+        assert count_tokens(full) > SPACE_UPDATES_NOTICE_MAX_TOKENS
+
+        text, fp = await _notice_for_fresh_session(host)
+
+        # Both notices arrive, each with its paths whole.
+        assert "<space_rules_updated>" in text and "</space_rules_updated>" in text
+        assert "<space_updates>" in text and "</space_updates>" in text
+        assert text.endswith("</space_updates>")
+        for path in paths:
+            assert str(path) in text
+        # The index notice was delivered, so its mark advances.
+        assert fp is not None
+        assert fp.get("rules_mark")
+        assert fp.get("index_mark") is not None
+    finally:
+        await host.shutdown()
+
+
+async def test_space_update_notice_over_budget_text_still_defers_index_with_whole_paths(tmp_path, monkeypatch):
+    from nekopower.host.task_agents.opening import _notice_text_only
+    from utils.tokenize import count_tokens
+
+    rules_text = _notice_text_only(space_texts.SPACE_RULES_UPDATED_NOTICE)
+    index_text = _notice_text_only(space_texts.SPACE_UPDATES_NOTICE)
+    # The rules text fits on its own, rules and notes together do not.
+    budget = count_tokens(f"{rules_text}\n\n{index_text}") - 1
+    assert budget >= count_tokens(rules_text)
+    monkeypatch.setattr("config.nekopower_settings.SPACE_UPDATES_NOTICE_MAX_TOKENS", budget)
+    host = make_host(tmp_path, None, root=_long_root(tmp_path), decision_llm=FakeDecisionLLM(), task_agent_model=fake_model)
+    try:
+        text, fp = await _notice_for_fresh_session(host)
+
+        assert text.startswith("<space_rules_updated>") and text.endswith("</space_rules_updated>")
+        assert "<space_updates>" not in text
+        assert str(host.paths.space().rules(None)) in text
+        assert fp is not None and fp.get("rules_mark")
+        assert "index_mark" not in fp
+    finally:
+        await host.shutdown()
+
+
+def test_space_update_notice_cuts_only_the_text_never_the_paths():
+    from nekopower.host.task_agents.opening import _render_notice
+    from utils.tokenize import count_tokens
+
+    paths = "C:/Users/" + "x" * 600 + "/AGENTS.md"
+    rendered = _render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, 10)
+    assert paths in rendered
+    assert count_tokens(rendered.replace(paths, "")) <= 10
+    whole = _render_notice(space_texts.SPACE_RULES_UPDATED_NOTICE, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+    assert whole == space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=paths)
 
 
 # ---------------------------------------------------------------------------
