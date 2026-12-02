@@ -1641,7 +1641,9 @@ class NekoPowerHost:
             safe_segment(name, "project")
         except ValueError:
             raise ValueError("bad_name") from None
-        if not any(item["valid"] and item["name"] == preset for item in await self.templates(None)):
+        if preset == PRESET_OF_KIND["dialogue"] or not any(
+            item["valid"] and item["name"] == preset for item in await self.templates(None)
+        ):
             raise ValueError("bad_preset")
         wanted = await self._working_directory(workdir) if workdir else None
         # One at a time: of two asked for at once under one name, the second finds the name taken.
@@ -1702,7 +1704,7 @@ class NekoPowerHost:
         """
         if not isinstance(lanlan_name, str) or not lanlan_name.strip():
             raise ValueError("no_character")
-        if preset == PRESET_OF_KIND["project"] or not any(
+        if preset in (PRESET_OF_KIND["project"], PRESET_OF_KIND["dialogue"]) or not any(
             item["valid"] and item["name"] == preset for item in await self.templates(project)
         ):
             raise ValueError("bad_preset")
@@ -1905,8 +1907,11 @@ class NekoPowerHost:
             if kept.kind not in AGENT_KINDS or agent is None or agent.session_id != kept.id:
                 raise ValueError("not_recallable")
             leads = kept.kind == "project"
-            if leads and project is not None and project != kept.project:
-                # A leader leads its own project or none: what leads another is that one's to say.
+            is_dialogue = kept.kind == "dialogue"
+            if (leads and project is not None and project != kept.project) or (
+                is_dialogue and project is not None
+            ):
+                # A leader leads its own project and a dialogue agent stays on its own channel.
                 raise ValueError("not_recallable")
             if not await self.ledger.shelved(kept):
                 # It takes work as it stands: nothing to recall, wherever it was to go.
@@ -1979,7 +1984,7 @@ class NekoPowerHost:
                 if Path(found) != Path(kept.workdir):
                     workdir = str(found)
             into = (
-                {"kind": kept.kind if leads else "line" if member_of is not None else "single",
+                {"kind": kept.kind if (leads or is_dialogue) else "line" if member_of is not None else "single",
                  "project": member_of if member_of is not None else kept.project,
                  "workdir": workdir, "seat": seat, "parent_id": made_by}
                 if anew

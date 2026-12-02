@@ -1096,7 +1096,11 @@ async def nekopower_dialogue_capabilities(
                 channel_kind=clean_channel,
                 session_key=clean_key,
             )
-        return await probe_cold_dialogue_capabilities()
+        return await probe_cold_dialogue_capabilities(
+            lanlan_name=clean_name,
+            channel_kind=clean_channel,
+            session_key=clean_key,
+        )
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - fail closed on capability lookup error

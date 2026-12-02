@@ -1086,7 +1086,8 @@ async def _run_phase2_generation(
         except Exception:
             privacy_active = True
 
-        if privacy_active:
+        def _apply_privacy_degradation() -> None:
+            nonlocal pending_degraded_system_prompt, use_vision, screenshot_b64
             if prompt_context is not None and (
                 prompt_context.state_section
                 or prompt_context.screen_section
@@ -1130,12 +1131,24 @@ async def _run_phase2_generation(
                 screenshot_b64 = None
                 messages[1] = HumanMessage(content=human_text)
 
+        if privacy_active:
+            _apply_privacy_degradation()
+
         vision_declined = False
         if (not privacy_active) or vision_consent_required or screenshot_b64:
             try:
                 await _check_proactive_vision_consent(live_consent_check)
             except Exception:
                 vision_declined = True
+            # Re-read privacy status after awaiting vision consent so privacy toggled
+            # concurrently never leaves privacy_active stale (e.g. context_tier='activity').
+            if not privacy_active:
+                try:
+                    privacy_active = bool(await effective_privacy_checker())
+                except Exception:
+                    privacy_active = True
+                if privacy_active:
+                    _apply_privacy_degradation()
 
         if vision_consent_required and vision_declined:
             active_logger.info(

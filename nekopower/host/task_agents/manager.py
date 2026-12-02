@@ -1218,7 +1218,7 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - fail safe to fallback when quota check cannot complete
                 return False, "quota_exhausted"
             if not allowed:
-                self._note_quota(False)
+                self._note_quota(False, now=now)
                 return False, "quota_exhausted"
         return True, ""
 
@@ -1255,6 +1255,7 @@ class TaskAgentManager(
             logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
         if not free:
             return True
+        now = self._ledger._clock()
         still_allowed = True
         if count_request and self._meter is not None:
             try:
@@ -1279,7 +1280,7 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - treat token metering failure conservatively
                 still_allowed = False
         if not still_allowed:
-            self._note_quota(False)
+            self._note_quota(False, now=now)
         return still_allowed
 
     async def _pump_events(self) -> None:

@@ -189,6 +189,8 @@ def policy_tightened(previous: MemoryAccessPolicy, current: MemoryAccessPolicy) 
     curr = current.normalized()
     if _SCOPE_RANK[curr.scope] < _SCOPE_RANK[prev.scope]:
         return True
+    if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_MAIN:
+        return True
     if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_SCOPED:
         if not set(prev.subjects).issubset(set(curr.subjects)):
             return True

@@ -1399,3 +1399,43 @@ async def test_text_only_messenger_skips_screenshot_capture_and_omits_screen_sec
     assert payload["images"] == []
     assert "SecretEditorWindow" not in payload["prompt_text"]
     assert "SecretEditorWindow" not in payload["system_context"]
+
+
+@pytest.mark.asyncio
+async def test_privacy_toggled_during_vision_consent_rechecks_privacy_and_emits_private_tier(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """If privacy mode flips ON while awaiting vision consent, re-check privacy so context_tier is 'private'."""
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+    )
+
+    async def _settings_and_enable_privacy(**_kw):
+        # Simulate user turning on privacy mode concurrently while vision consent check runs.
+        harness.privacy_state["enabled"] = True
+        return {"proactiveVisionEnabled": False}
+
+    monkeypatch.setattr(
+        preferences,
+        "aload_global_conversation_settings",
+        AsyncMock(side_effect=_settings_and_enable_privacy),
+    )
+
+    result = await _invoke_proactive(harness, enabled_modes=["news"])
+
+    assert result.status_code == 200
+    assert result.body["action"] == "chat"
+    messenger_posts = [
+        c for c in harness.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])
+    ]
+    assert len(messenger_posts) == 1
+    payload = messenger_posts[0]["json"]
+    assert payload["context_tier"] == "private"
+    assert payload["images"] == []
+    assert "secret_ide_session" not in payload["prompt_text"]
+    assert "secret_ide_session" not in payload["system_context"]

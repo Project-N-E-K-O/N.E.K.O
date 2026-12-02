@@ -30,7 +30,7 @@ from config.prompts.prompts_nekopower_presets import (
     PRESET_DESCRIPTIONS,
     PRESET_MODEL_NAMES,
 )
-from nekopower.host.channel import validate_inbound_images
+import nekopower.host.channel as channel_mod
 from nekopower.host.families import Families
 from nekopower.host.ledger import (
     AGENT_KINDS,
@@ -100,6 +100,7 @@ class _FakeDialogueRuntime:
         delay_seconds: float = 0.0,
         emit_usage: tuple[int, int] = (120, 45),
         end_reason: str = "completed",
+        end_stop_reason: str | None = "stop",
     ) -> None:
         self.on_event = on_event
         self.reply_text = reply_text
@@ -107,6 +108,7 @@ class _FakeDialogueRuntime:
         self.delay_seconds = delay_seconds
         self.emit_usage = emit_usage
         self.end_reason = end_reason
+        self.end_stop_reason = end_stop_reason
         self.started_specs: list[Any] = []
         self.prompts: list[dict[str, Any]] = []
         self.aborted: list[str] = []
@@ -173,14 +175,15 @@ class _FakeDialogueRuntime:
                 )
             if self.reply_text:
                 self.on_event({"type": "text", "session_id": session_id, "delta": self.reply_text})
-            self.on_event(
-                {
-                    "type": "ended",
-                    "session_id": session_id,
-                    "reason": self.end_reason,
-                    "text": self.reply_text,
-                }
-            )
+            ended_payload: dict[str, Any] = {
+                "type": "ended",
+                "session_id": session_id,
+                "reason": self.end_reason,
+                "text": self.reply_text,
+            }
+            if self.end_stop_reason is not None:
+                ended_payload["stop_reason"] = self.end_stop_reason
+            self.on_event(ended_payload)
 
         self._tasks.append(asyncio.create_task(_run()))
 
@@ -718,7 +721,7 @@ async def test_dialogue_turn_timeout_and_cancellation_abort_cleanly(tmp_path: Pa
 
 def test_validate_inbound_images_enforces_bounds() -> None:
     good = base64.b64encode(b"hello-img").decode("ascii")
-    out = validate_inbound_images(
+    out = channel_mod.validate_inbound_images(
         [
             {"data": good, "mime_type": "image/jpeg"},
             {"data": good, "media_type": "IMAGE/PNG"},
@@ -792,9 +795,7 @@ async def test_proactive_turn_route_prechecks_and_fallback(monkeypatch: pytest.M
 
     class _StubHost:
         async def run_dialogue_turn(self, **kwargs: Any) -> Any:
-            from nekopower.host.channel import DialogueTurnResult
-
-            return DialogueTurnResult(
+            return channel_mod.DialogueTurnResult(
                 ok=True,
                 fallback=False,
                 text="Good afternoon!",
@@ -1219,16 +1220,36 @@ async def test_dialogue_turn_skips_dismissed_messenger_and_hides_from_board(tmp_
         board_before = await host.board()
         assert any(c["session_id"] == r1.session_id for c in board_before.get("channels", []))
 
-        # Dismiss the Messenger agent.
+        # Dismiss the Messenger agent -> hidden from board, listed in library, skipped on turns.
         await host.dismiss(r1.session_id)
         board_after = await host.board()
         assert not any(c["session_id"] == r1.session_id for c in board_after.get("channels", []))
+
+        loose_rows, loose_total = await host.ledger.library(loose=True)
+        all_rows, all_total = await host.ledger.library()
+        assert loose_total >= 1 and any(row.session.id == r1.session_id for row in loose_rows)
+        assert all_total >= 1 and any(row.session.id == r1.session_id for row in all_rows)
 
         starts_before = len(runtimes[0].started_specs)
         r2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Should not run")
         assert r2.ok is False and r2.fallback is True and r2.reason == "agent_dismissed"
         assert r2.session_id == r1.session_id
         assert len(runtimes[0].started_specs) == starts_before
+
+        # Messenger cannot be recalled into a coding project.
+        await host.space.touch_project("CodingProj")
+        with pytest.raises(ValueError, match="not_recallable"):
+            await host.recall(r1.session_id, project="CodingProj")
+
+        # Recalling back to its channel restores board.channels, removes from library, and resumes turns.
+        recalled = await host.recall(r1.session_id)
+        assert recalled["changed"] is True
+        board_restored = await host.board()
+        assert any(c["session_id"] == recalled["session_id"] for c in board_restored.get("channels", []))
+        loose_after, _ = await host.ledger.library(loose=True)
+        assert not any(row.session.id == recalled["session_id"] for row in loose_after)
+        r3 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Back online")
+        assert r3.ok is True and r3.session_id == recalled["session_id"]
     finally:
         await host.shutdown()
 
@@ -1314,7 +1335,8 @@ async def test_dialogue_turn_rotates_session_on_policy_and_privacy_tier_tighteni
         [
             [say("Noted your secret_project_window."), finish("stop")],
             [say("Clean private check-in."), finish("stop")],
-            [say("Clean scoped check-in."), finish("stop")],
+            [say("Clean scoped group_chat check-in."), finish("stop")],
+            [say("Clean main check-in after scoped."), finish("stop")],
         ]
     )
     host = NekoPowerHost(
@@ -1337,6 +1359,9 @@ async def test_dialogue_turn_rotates_session_on_policy_and_privacy_tier_tighteni
         )
         assert r1.ok is True and r1.session_id is not None
 
+        # User renames Messenger to "Mochi"; privacy rotation must preserve the exact name (not "Mochi-2").
+        await host.rename(r1.session_id, "Mochi")
+
         # Turn 2: privacy mode ON (context_tier="private") -> must rotate session so secret_project_window never enters LLM.
         r2 = await host.run_dialogue_turn(
             lanlan_name="Xiao8",
@@ -1347,18 +1372,31 @@ async def test_dialogue_turn_rotates_session_on_policy_and_privacy_tier_tighteni
         )
         assert r2.ok is True and r2.session_id is not None and r2.session_id != r1.session_id
         assert "secret_project_window" not in str(llm.requests[1])
+        rotated_sess = await host.ledger.get_session(r2.session_id)
+        assert rotated_sess is not None and rotated_sess.name == "Mochi"
 
         # Turn 3: memory scope tightened from main -> scoped -> must rotate session cleanly.
         r3 = await host.run_dialogue_turn(
             lanlan_name="Xiao8",
             session_key="main",
-            prompt_text="Scoped turn.",
+            prompt_text="Scoped group_chat turn.",
             memory_scope="scoped",
             subjects=(MemorySubjectSpec(subject_kind="participant", subject_id="u1"),),
             context_tier="private",
         )
         assert r3.ok is True and r3.session_id is not None and r3.session_id != r2.session_id
         assert "Clean private check-in" not in str(llm.requests[2])
+
+        # Turn 4: switching from scoped -> main must ALSO rotate so scoped group transcript never bleeds into main.
+        r4 = await host.run_dialogue_turn(
+            lanlan_name="Xiao8",
+            session_key="main",
+            prompt_text="Main turn after scoped.",
+            memory_scope="main",
+            context_tier="private",
+        )
+        assert r4.ok is True and r4.session_id is not None and r4.session_id != r3.session_id
+        assert "Scoped group_chat turn" not in str(llm.requests[3])
     finally:
         await host.shutdown()
 
@@ -1594,7 +1632,6 @@ async def test_dialogue_capabilities_and_images_unsupported_guard(
 
     import app.agent_server as agent_server_facade
     import app.agent_server.api_runtime as api_runtime
-    import nekopower.host.channel as channel_mod
     from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
     from tests.unit.nekopower.fakes import ScriptedLLM, finish, say
     from tests.unit.nekopower.host_fakes import scripted_runtime
@@ -1670,7 +1707,7 @@ async def test_dialogue_capabilities_and_images_unsupported_guard(
             ready_host_called = True
             raise AssertionError("ready_host must never be called by GET /nekopower/dialogue/capabilities")
 
-        async def _fake_cold_probe() -> dict[str, Any]:
+        async def _fake_cold_probe(**_kwargs: Any) -> dict[str, Any]:
             return {"ready": True, "supports_images": False, "reason": ""}
 
         monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
@@ -1686,5 +1723,175 @@ async def test_dialogue_capabilities_and_images_unsupported_guard(
         client = TestClient(api_runtime.app)
         unauth = client.get("/nekopower/dialogue/capabilities", params={"lanlan_name": "Xiao8"})
         assert unauth.status_code == 401
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_probe_cold_dialogue_capabilities_real_default_and_bound_session_model(tmp_path: Path) -> None:
+    """Real probe_cold_dialogue_capabilities must work with default callback and honor bound session model/dismiss."""
+    from types import SimpleNamespace
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+
+    class _MixedSlots:
+        def __init__(self) -> None:
+            self.by_id = {
+                "slot_vision_agent": SimpleNamespace(
+                    slot_id="slot_vision_agent",
+                    name="Vision Agent",
+                    source="host_follow",
+                    host_api="agent",
+                    model="vision-agent-model",
+                    base_url="http://127.0.0.1:9996/v1",
+                    api_key="sk-vis",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling", "image_input"),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+                "slot_text_only": SimpleNamespace(
+                    slot_id="slot_text_only",
+                    name="Text Only Manual",
+                    source="manual",
+                    host_api="",
+                    model="text-only-model",
+                    base_url="http://127.0.0.1:9995/v1",
+                    api_key="sk-txt",
+                    provider_type=None,
+                    protocol="openai",
+                    capabilities=("tool_calling",),
+                    timeout_seconds=60.0,
+                    configured=True,
+                    free=False,
+                    error_code="",
+                ),
+            }
+
+        async def list(self) -> list[Any]:
+            return list(self.by_id.values())
+
+        async def resolve(self, slot_id: str) -> Any:
+            if slot_id not in self.by_id:
+                raise SlotUnavailable(SLOT_NOT_FOUND)
+            return self.by_id[slot_id]
+
+        async def tier(self, _host_api: str) -> dict[str, Any]:
+            return {
+                "model": "vision-agent-model",
+                "base_url": "http://127.0.0.1:9996/v1",
+                "api_key": "sk-vis",
+            }
+
+    root = tmp_path / "cold_probe_real"
+    slots = _MixedSlots()
+
+    async def _agent_cfg() -> dict[str, Any]:
+        return {"model": "vision-agent-model", "base_url": "http://127.0.0.1:9996/v1", "api_key": "sk-vis"}
+
+    # 1. Cold probe with NO role_models override exercises the real async 2-arg _default_agent callback.
+    cold_default = await channel_mod.probe_cold_dialogue_capabilities(
+        root=root, lanlan_name="Xiao8", slots=slots, agent_config=_agent_cfg
+    )
+    assert cold_default == {"ready": True, "supports_images": True, "reason": ""}
+
+    # 2. Persist a channel binding overridden to text-only slot, shut down host, and re-probe cold.
+    host = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=_agent_cfg,
+        model_slots=slots,
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Hi!"),
+    )
+    try:
+        r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Init")
+        assert r1.ok is True and r1.session_id is not None
+        await host.set_model(r1.session_id, "slot_text_only")
+    finally:
+        await host.shutdown()
+
+    cold_bound_text = await channel_mod.probe_cold_dialogue_capabilities(
+        root=root, lanlan_name="Xiao8", slots=slots, agent_config=_agent_cfg
+    )
+    assert cold_bound_text == {"ready": True, "supports_images": False, "reason": ""}
+
+    # 3. Dismiss the bound Messenger, shut down host, and verify cold probe reports agent_dismissed.
+    host2 = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=_agent_cfg,
+        model_slots=slots,
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Hi!"),
+    )
+    try:
+        await host2.dismiss(r1.session_id)
+    finally:
+        await host2.shutdown()
+
+    cold_dismissed = await channel_mod.probe_cold_dialogue_capabilities(
+        root=root, lanlan_name="Xiao8", slots=slots, agent_config=_agent_cfg
+    )
+    assert cold_dismissed == {"ready": False, "supports_images": False, "reason": "agent_dismissed"}
+
+
+@pytest.mark.asyncio
+async def test_open_session_and_open_member_reject_messenger_preset(tmp_path: Path) -> None:
+    """Channel-only 'messenger' preset must be rejected by manual open_session and open_member."""
+    host = NekoPowerHost(
+        root=tmp_path / "reject_messenger_manual",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+    )
+    try:
+        with pytest.raises(ValueError, match="bad_preset"):
+            await host.open_session("Xiao8", "ManualMessengerProj", preset="messenger")
+        await host.space.touch_project("ExistingProj")
+        with pytest.raises(ValueError, match="bad_preset"):
+            await host.open_member("Xiao8", "ExistingProj", preset="messenger")
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_rejects_missing_stop_reason_and_enforces_prep_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ended events missing stop_reason='stop' must fall back; prep-phase hangs must honor shared deadline."""
+    host = NekoPowerHost(
+        root=tmp_path / "strict_stop_and_deadline",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(
+            on_ev, cb, reply_text="Non-empty without stop_reason", end_stop_reason=None
+        ),
+    )
+    try:
+        res_missing_stop = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello")
+        assert res_missing_stop.ok is False
+        assert res_missing_stop.fallback is True
+        assert res_missing_stop.reason == "empty_reply"
+        assert res_missing_stop.text == ""
+        assert res_missing_stop.session_id is not None
+
+        # Slow gateway.start() must be interrupted by the shared monotonic deadline.
+        async def _hang_gateway() -> str:
+            await asyncio.sleep(30.0)
+            return "http://127.0.0.1:1/mcp"
+
+        monkeypatch.setattr(host.gateway, "start", _hang_gateway)
+        res_timeout = await host.run_dialogue_turn(
+            lanlan_name="Xiao8", prompt_text="Hello slow gateway", timeout_seconds=1.0
+        )
+        assert res_timeout.ok is False
+        assert res_timeout.fallback is True
+        assert res_timeout.reason == "timeout"
+        sess_after = await host.ledger.get_session(res_missing_stop.session_id)
+        assert sess_after is not None and sess_after.status == "closed"
     finally:
         await host.shutdown()

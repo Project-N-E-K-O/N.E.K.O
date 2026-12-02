@@ -222,24 +222,105 @@ def _runtime_accepts_images(runtime: Any) -> bool:
     return False
 
 
-async def probe_cold_dialogue_capabilities(*, root: Path | None = None) -> dict[str, Any]:
+async def _await_with_deadline(awaitable: Any, deadline: float) -> Any:
+    """Await ``awaitable`` within the remaining budget before monotonic ``deadline``."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        if inspect.iscoroutine(awaitable):
+            awaitable.close()
+        raise asyncio.TimeoutError
+    return await asyncio.wait_for(awaitable, timeout=remaining)
+
+
+def _read_cold_channel_binding(
+    db_path: Path, lanlan_name: str, channel_kind: str, session_key: str
+) -> dict[str, Any] | None:
+    """Read a persisted channel binding and its session model columns read-only."""
+    import sqlite3
+
+    if not db_path.exists():
+        return None
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT s.preset, s.model_set, s.model_slot, s.model_ident, s.model_tier, a.dismissed_at "
+            "FROM channel_bindings cb "
+            "JOIN sessions s ON s.id = cb.session_id "
+            "LEFT JOIN agents a ON a.id = s.agent_id AND a.session_id = s.id "
+            "WHERE cb.lanlan_name = ? AND cb.channel_kind = ? AND cb.session_key = ?",
+            (lanlan_name, channel_kind, session_key),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
+async def _default_agent(_preset: str, _project: str | None) -> str:
+    return "agent"
+
+
+async def probe_cold_dialogue_capabilities(
+    *,
+    root: Path | None = None,
+    lanlan_name: str = "",
+    channel_kind: str = "main",
+    session_key: str = "main",
+    slots: Any = None,
+    agent_config: Any = None,
+) -> dict[str, Any]:
     """Check Messenger model readiness and image-input support without constructing NekoPowerHost."""
     from nekopower.host.model_capabilities import ModelCapabilityStore
-    from nekopower.host.role_models import PluginModelSlots, RoleModels, RoleModelStore
-    from nekopower.host.task_agents import configured_task_agent_model
+    from nekopower.host.role_models import PluginModelSlots, RoleModels, RoleModelStore, SlotUnavailable
+    from nekopower.host.service import configured_task_agent_model
 
     paths = HostPaths(root)
     role_models = RoleModels(
         store=RoleModelStore(paths.role_models_json),
-        slots=PluginModelSlots(),
-        agent_config=configured_task_agent_model,
-        default_of=lambda _preset: "agent",
+        slots=slots if slots is not None else PluginModelSlots(),
+        agent_config=agent_config if agent_config is not None else configured_task_agent_model,
+        default_of=_default_agent,
     )
 
     async def _nobody() -> Any:
         return None
 
-    choice = await role_models.choose("messenger", None, _nobody)
+    clean_name = str(lanlan_name or "").strip()
+    clean_channel = str(channel_kind or "main").strip() or "main"
+    clean_key = str(session_key or "main").strip() or "main"
+
+    bound_row: dict[str, Any] | None = None
+    if clean_name:
+        bound_row = await asyncio.to_thread(
+            _read_cold_channel_binding, paths.ledger_db(), clean_name, clean_channel, clean_key
+        )
+
+    if bound_row is not None:
+        if bound_row.get("dismissed_at") is not None:
+            return {"ready": False, "supports_images": False, "reason": "agent_dismissed"}
+        model_ident = str(bound_row.get("model_ident") or "")
+        model_slot = str(bound_row.get("model_slot") or "")
+        model_tier = str(bound_row.get("model_tier") or "")
+        model_set = str(bound_row.get("model_set") or "")
+        if model_ident:
+            try:
+                choice = await role_models.again(model_slot, model_ident, model_tier)
+            except SlotUnavailable:
+                # Never assume the preset's image capability when a bound session's settled slot is unreadable.
+                return {"ready": True, "supports_images": False, "reason": ""}
+        elif model_set:
+            try:
+                choice = await role_models.slot(model_set)
+            except SlotUnavailable:
+                return {"ready": True, "supports_images": False, "reason": ""}
+        else:
+            choice = await role_models.choose(str(bound_row.get("preset") or "messenger"), None, _nobody)
+    else:
+        choice = await role_models.choose("messenger", None, _nobody)
+
     if choice.config is None:
         return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
     if "supports_images" in choice.config:
@@ -515,37 +596,49 @@ class ChannelService:
             self._active_tasks.add(current_task)
         try:
             async with lock:
-                existing = await self._ledger.get_channel_binding(clean_name, clean_channel, clean_key)
-                rotate = False
-                stored_policy = policy
-                if existing is not None:
-                    bound = await self._ledger.get_session(existing.session_id)
-                    if bound is not None and not await self._ledger.session_alive(bound):
-                        return DialogueTurnResult(
-                            ok=False,
-                            fallback=True,
-                            session_id=bound.id,
-                            reason="agent_dismissed",
+                try:
+                    existing = await _await_with_deadline(
+                        self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), deadline
+                    )
+                    rotate = False
+                    stored_policy = policy
+                    if existing is not None:
+                        bound = await _await_with_deadline(
+                            self._ledger.get_session(existing.session_id), deadline
                         )
-                    prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
-                    if policy_tightened(prev_policy, policy):
-                        # Rotate to a fresh clean dialogue session so previously persisted
-                        # private memories or ambient window/screen cues cannot enter this turn.
-                        rotate = True
-                        stored_policy = policy
-                    else:
-                        stored_policy = merge_policy_high_water(prev_policy, policy)
+                        if bound is not None and not await _await_with_deadline(
+                            self._ledger.session_alive(bound), deadline
+                        ):
+                            return DialogueTurnResult(
+                                ok=False,
+                                fallback=True,
+                                session_id=bound.id,
+                                reason="agent_dismissed",
+                            )
+                        prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
+                        if policy_tightened(prev_policy, policy):
+                            # Rotate to a fresh clean dialogue session so previously persisted
+                            # private memories or ambient window/screen cues cannot enter this turn.
+                            rotate = True
+                            stored_policy = policy
+                        else:
+                            stored_policy = merge_policy_high_water(prev_policy, policy)
 
-                _binding, session, _created = await self._ledger.bind_channel_session(
-                    clean_name,
-                    clean_channel,
-                    clean_key,
-                    runtime_set="builtin",
-                    memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
-                    title=f"{clean_channel}:{clean_key}",
-                    duty="1:1 dialogue messenger session",
-                    rotate=rotate,
-                )
+                    _binding, session, _created = await _await_with_deadline(
+                        self._ledger.bind_channel_session(
+                            clean_name,
+                            clean_channel,
+                            clean_key,
+                            runtime_set="builtin",
+                            memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
+                            title=f"{clean_channel}:{clean_key}",
+                            duty="1:1 dialogue messenger session",
+                            rotate=rotate,
+                        ),
+                        deadline,
+                    )
+                except asyncio.TimeoutError:
+                    return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 return await self._execute_locked_turn(
                     session=session,
                     lanlan_name=clean_name,
@@ -587,7 +680,11 @@ class ChannelService:
 
         preset_name = session.preset or "messenger"
         try:
-            template = await asyncio.to_thread(self._task_agents.templates.resolve, preset_name, None)
+            template = await _await_with_deadline(
+                asyncio.to_thread(self._task_agents.templates.resolve, preset_name, None), deadline
+            )
+        except asyncio.TimeoutError:
+            return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
         except TemplateError as exc:
             # Built-in messenger security invariants must stay usable even if an upgraded
             # workspace contains a leftover custom ``messenger.md`` file.
@@ -603,46 +700,62 @@ class ChannelService:
                 logger.warning("[Dialogue] template resolve failed for session=%s (%s)", session.id, exc)
                 return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="runtime_error")
 
-        if time.monotonic() >= deadline:
+        remaining_for_model = deadline - time.monotonic()
+        if remaining_for_model <= 0:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
-
-        remaining_for_model = max(1.0, min(deadline - time.monotonic(), settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS))
-        model_cfg, is_free, _model_columns = await self._task_agents.resolve_dialogue_model(
-            session,
-            max_output_tokens=max_output_tokens,
-            request_timeout_seconds=remaining_for_model,
-        )
-        if model_cfg is None:
-            return DialogueTurnResult(
-                ok=False, fallback=True, session_id=session.id, reason="agent_api_not_ready"
+        try:
+            model_cfg, is_free, _model_columns = await _await_with_deadline(
+                self._task_agents.resolve_dialogue_model(
+                    session,
+                    max_output_tokens=max_output_tokens,
+                    request_timeout_seconds=max(
+                        1.0, min(remaining_for_model, settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+                    ),
+                ),
+                deadline,
             )
-        if images and not bool(getattr(model_cfg, "supports_images", False)):
-            return DialogueTurnResult(
-                ok=False, fallback=True, session_id=session.id, reason="images_unsupported"
+            if model_cfg is None:
+                return DialogueTurnResult(
+                    ok=False, fallback=True, session_id=session.id, reason="agent_api_not_ready"
+                )
+            if images and not bool(getattr(model_cfg, "supports_images", False)):
+                return DialogueTurnResult(
+                    ok=False, fallback=True, session_id=session.id, reason="images_unsupported"
+                )
+
+            quota_ok, quota_reason = await _await_with_deadline(
+                self._task_agents.check_dialogue_quota(session.id, free=is_free), deadline
             )
+            if not quota_ok:
+                return DialogueTurnResult(
+                    ok=False, fallback=True, session_id=session.id, reason=quota_reason or "quota_exhausted"
+                )
 
-        quota_ok, quota_reason = await self._task_agents.check_dialogue_quota(session.id, free=is_free)
-        if not quota_ok:
-            return DialogueTurnResult(
-                ok=False, fallback=True, session_id=session.id, reason=quota_reason or "quota_exhausted"
-            )
+            usage_limit_tokens = 0
+            if self._usage_limit_store is not None:
+                try:
+                    usage_limit_tokens = int(
+                        await _await_with_deadline(self._usage_limit_store.get(), deadline) or 0
+                    )
+                except asyncio.TimeoutError:
+                    raise
+                except Exception:  # noqa: BLE001 - default to no extra per-turn token stop if unreadable
+                    usage_limit_tokens = 0
 
-        usage_limit_tokens = 0
-        if self._usage_limit_store is not None:
-            try:
-                usage_limit_tokens = int(await self._usage_limit_store.get() or 0)
-            except Exception:  # noqa: BLE001 - default to no extra per-turn token stop if unreadable
-                usage_limit_tokens = 0
-
-        session_dir = session.session_dir
-        work_dir = session.workdir
-        if not session_dir or not work_dir:
-            session_dir, work_dir = await self._prepare_session_dirs(session.id)
-        else:
-            await asyncio.to_thread(lambda: Path(session_dir).mkdir(parents=True, exist_ok=True))
-            await asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True))
-
-        if time.monotonic() >= deadline:
+            session_dir = session.session_dir
+            work_dir = session.workdir
+            if not session_dir or not work_dir:
+                session_dir, work_dir = await _await_with_deadline(
+                    self._prepare_session_dirs(session.id), deadline
+                )
+            else:
+                await _await_with_deadline(
+                    asyncio.to_thread(lambda: Path(session_dir).mkdir(parents=True, exist_ok=True)), deadline
+                )
+                await _await_with_deadline(
+                    asyncio.to_thread(lambda: Path(work_dir).mkdir(parents=True, exist_ok=True)), deadline
+                )
+        except asyncio.TimeoutError:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
         capped_system_ctx = (
@@ -680,17 +793,30 @@ class ChannelService:
         error_reason = ""
 
         try:
-            await self._ledger.update_session(
-                session.id,
-                session_dir=session_dir,
-                workdir=work_dir,
-                runtime="builtin",
-                status="running",
-                last_active_at=time.time(),
+            running_write = asyncio.ensure_future(
+                self._ledger.update_session(
+                    session.id,
+                    session_dir=session_dir,
+                    workdir=work_dir,
+                    runtime="builtin",
+                    status="running",
+                    last_active_at=time.time(),
+                )
             )
-            ledger_marked_running = True
+            try:
+                await _await_with_deadline(asyncio.shield(running_write), deadline)
+                ledger_marked_running = True
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                # Wait for the in-flight SQLite worker write to settle so finally:
+                # always resets status='closed' if it committed before cancelling.
+                try:
+                    await running_write
+                    ledger_marked_running = True
+                except Exception:  # noqa: BLE001 - write did not commit
+                    pass
+                raise
 
-            gateway_url = await self._gateway.start()
+            gateway_url = await _await_with_deadline(self._gateway.start(), deadline)
             token = self._gateway.issue_custom(turn_id, custom_tools=custom_tools)
             token_issued = True
 
@@ -862,7 +988,7 @@ class ChannelService:
                 session_id=session.id,
                 reason="runtime_error",
             )
-        if ended_stop_reason is not None and ended_stop_reason != "stop":
+        if ended_stop_reason != "stop":
             return DialogueTurnResult(
                 ok=False,
                 fallback=True,

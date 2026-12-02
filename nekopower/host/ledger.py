@@ -2329,10 +2329,16 @@ class Ledger:
                     existing = updated
                 return existing, bound_session, False
             # Orphaned binding or policy-tightened rotation: create a clean dialogue session under the same UNIQUE key.
+            preserved_name = bound_session.name if (bound_session is not None and rotate) else None
+            if bound_session is not None and rotate:
+                # Release the user-visible display name on the rotated-out session so the new
+                # clean session keeps the exact name (matching recall_agent) while old transcript stays isolated.
+                conn.execute(
+                    "UPDATE sessions SET name = ? WHERE id = ?",
+                    (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
+                )
             session_values: dict[str, Any] = {
-                "name": (bound_session.name if bound_session is not None and rotate else None)
-                or name
-                or f"messenger-{channel_kind}-{session_key}",
+                "name": preserved_name or name or f"messenger-{channel_kind}-{session_key}",
                 "lanlan_name": lanlan_name,
                 "kind": SESSION_KIND_DIALOGUE,
                 "preset": PRESET_OF_KIND[SESSION_KIND_DIALOGUE],
@@ -5155,9 +5161,11 @@ class Ledger:
             if given is not None and (
                 (given.get("kind") == "project") != (session.kind == "project")
                 or (session.kind == "project" and given.get("project") != session.project)
+                or (given.get("kind") == SESSION_KIND_DIALOGUE) != (session.kind == SESSION_KIND_DIALOGUE)
+                or (session.kind == SESSION_KIND_DIALOGUE and given.get("project") is not None)
             ):
-                # A leader goes back to its project's lead and nowhere else, and no other task
-                # agent is made a leader by being recalled: said whether or not it is shelved.
+                # A leader goes back to its project's lead and a dialogue session goes back to its
+                # channel; neither can be moved across kinds or projects when recalled.
                 raise ValueError("not_recallable")
             if self._under_way_in(conn, session.id) or not agent.shelved(session, at, lifetime):
                 return session, agent, False
@@ -5215,6 +5223,11 @@ class Ledger:
             conn.execute(
                 "UPDATE agents SET session_id = ?, dismissed_at = NULL, recalled_at = ? WHERE id = ?", (made.id, at, agent.id)
             )
+            if session.kind == SESSION_KIND_DIALOGUE:
+                conn.execute(
+                    "UPDATE channel_bindings SET session_id = ?, updated_at = ? WHERE session_id = ?",
+                    (made.id, at, session.id),
+                )
             self._agent_event(conn, agent.id, made.id, "recalled", {**noted, "session": made.id, "project": made.project})
             self._event_of_session(
                 conn, session.id, "recalled", {"session": session.id, "to": made.id, "project": made.project, "by": by}
@@ -5287,9 +5300,9 @@ class Ledger:
             clauses.append("s.kind IN ('line', 'project') AND s.project = ?")
             params.append(project)
         elif loose:
-            clauses.append("s.kind = 'single'")
+            clauses.append("s.kind IN ('single', 'dialogue')")
         else:
-            clauses.append("s.kind IN ('line', 'single', 'project')")
+            clauses.append("s.kind IN ('line', 'single', 'project', 'dialogue')")
         marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
 
         def work(conn: sqlite3.Connection) -> tuple[list[ShelvedRow], int]:
@@ -5297,9 +5310,9 @@ class Ledger:
             source = (
                 "FROM agents a JOIN sessions s ON s.id = a.session_id WHERE " + " AND ".join(clauses) + " "
                 f"AND NOT EXISTS (SELECT 1 FROM commissions c WHERE c.session_id = s.id AND c.status IN ({marks})) "
-                # (A leader is there once it was dismissed, and never for being out of use.)
+                # (Leaders and dialogue channel sessions are listed only once explicitly dismissed, never for idleness.)
                 "AND (a.dismissed_at IS NOT NULL OR "
-                "(s.kind != 'project' AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?))"
+                "(s.kind NOT IN ('project', 'dialogue') AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?))"
             )
             given = [*params, *sorted(UNDER_WAY_STATUSES), at, lifetime]
             total = int(conn.execute(f"SELECT COUNT(*) AS found {source}", given).fetchone()["found"])

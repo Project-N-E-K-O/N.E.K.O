@@ -363,7 +363,7 @@ const kindsRead = ref(false)
 // Only one that works in a project or on its own is made another kind; a leader is no kind a member is made.
 const kindChanges = computed(() => opened.kind === 'line' || opened.kind === 'single')
 const kinds = computed(() => {
-  const offered = templates.value.filter(item => item.valid && item.name !== 'boss')
+  const offered = templates.value.filter(item => item.valid && item.name !== 'boss' && item.name !== 'messenger')
   // The kind it is stays among them, also while the list is not read or its template cannot be used.
   if (opened.preset && !offered.some(item => item.name === opened.preset)) {
     offered.unshift({ name: opened.preset, label: '', description: '', avatar: 'general', source: '', valid: true, error: '' })
