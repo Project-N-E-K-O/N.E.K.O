@@ -1864,3 +1864,566 @@ async def test_cards_persona_forbids_empty_diffs_and_answer_catches_unexpected_e
     assert len(mgr.callbacks) == 1
     assert "RuntimeError" in mgr.callbacks[0]["summary"]
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_persona_preset_sends_reload_page_persona_code_for_non_chinese_locales(isolated_env):
+    """Persona preset passes explicit RELOAD_PAGE_PERSONA code for all 6 non-Chinese locales and tolerates 2-arg stubs."""
+    import json
+    from utils.persona_presets import list_persona_presets
+
+    presets = list_persona_presets()
+    p1 = presets[0]["preset_id"]
+    p2 = presets[1]["preset_id"] if len(presets) > 1 else None
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+
+    recorded_notices: list[tuple[str, str, str | None]] = []
+
+    async def _spy_reload_3arg(_mgr, message: str, message_code: str | None = None) -> bool:
+        recorded_notices.append((message, type(message).__name__, message_code))
+        return True
+
+    async def _ok_init_one(_name, **_kwargs):
+        return None
+
+    async def _noop_clear(_cm, _name, *, expected_generation=None):
+        del expected_generation
+
+    class _ActiveMgr:
+        def __init__(self) -> None:
+            self.is_active = True
+            self.is_starting = False
+            self.session = object()
+            self.websocket = _FakeWebSocket()
+            self.websocket_lock = asyncio.Lock()
+            self._reload_pending = False
+
+        async def end_session(self, **_kwargs):
+            return None
+
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _ok_init_one,
+        clear_character_recent_history=_noop_clear,
+        send_reload_page_notice=_spy_reload_3arg,
+    )
+
+    for idx, locale in enumerate(("en", "ja", "ko", "ru", "es", "pt")):
+        sm["Lanlan"] = _ActiveMgr()
+        target = p1 if idx % 2 == 0 else p2
+        res = await service._apply_setting_mutation(
+            spec,
+            target,
+            lanlan_name="Lanlan",
+            lang=locale,
+            via="tool",
+            session_manager=sm,
+        )
+        assert res["success"] is True
+
+    assert len(recorded_notices) == 6
+    assert all(code == "RELOAD_PAGE_PERSONA" for _msg, _t, code in recorded_notices)
+
+    # 2-arg legacy stub hook continues working without TypeError.
+    stub_calls: list[str] = []
+
+    async def _stub_2arg(_mgr, message: str) -> bool:
+        stub_calls.append(message)
+        return True
+
+    sm["Lanlan"] = _ActiveMgr()
+    configure_host(send_reload_page_notice=_stub_2arg)
+    res_stub = await service._apply_setting_mutation(
+        spec,
+        None,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_stub["success"] is True
+    assert len(stub_calls) == 1
+
+    # Fallback direct send_json without hook also encodes RELOAD_PAGE_PERSONA.
+    old_ws = _FakeWebSocket()
+    fallback_mgr = _ActiveMgr()
+    fallback_mgr.websocket = old_ws
+    sm["Lanlan"] = fallback_mgr
+    configure_host(send_reload_page_notice=None)
+    res_fb = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="ja",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_fb["success"] is True
+    assert len(old_ws.sent) == 1
+    assert old_ws.sent[0]["type"] == "reload_page"
+    assert json.loads(old_ws.sent[0]["message"])["code"] == "RELOAD_PAGE_PERSONA"
+
+
+@pytest.mark.asyncio
+async def test_persona_preset_websocket_lock_and_fast_reconnect_preserved(isolated_env):
+    """persona_preset guards websocket/_reload_pending under websocket_lock and never wipes a fast reconnect."""
+    from utils.persona_presets import list_persona_presets
+
+    presets = list_persona_presets()
+    p1 = presets[0]["preset_id"]
+    p2 = presets[1]["preset_id"] if len(presets) > 1 else None
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+
+    class _SpyLock:
+        def __init__(self) -> None:
+            self._lock = asyncio.Lock()
+            self.enter_count = 0
+
+        async def __aenter__(self) -> None:
+            await self._lock.acquire()
+            self.enter_count += 1
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            self._lock.release()
+
+    async def _noop_clear(_cm, _name, *, expected_generation=None):
+        del expected_generation
+
+    async def _ok_reload(_mgr, _msg, message_code=None) -> bool:
+        del message_code
+        return True
+
+    # Case A: fast WS reconnect during end_session + in-place manager reuse.
+    old_ws_a = _FakeWebSocket()
+    new_ws_a = _FakeWebSocket()
+    lock_a = _SpyLock()
+    init_kwargs_a: list[dict[str, Any]] = []
+
+    class _MgrReconnectInEndSession:
+        def __init__(self) -> None:
+            self.is_active = True
+            self.is_starting = False
+            self.session = object()
+            self.websocket = old_ws_a
+            self.websocket_lock = lock_a
+            self._reload_pending = False
+
+        async def end_session(self, **_kwargs):
+            # Simulate a fast client reload reconnecting on /ws before end_session returns.
+            async with self.websocket_lock:
+                self.websocket = new_ws_a
+                self._reload_pending = False
+
+    mgr_a = _MgrReconnectInEndSession()
+    sm["Lanlan"] = mgr_a
+
+    async def _init_inplace_a(_name, **kwargs):
+        init_kwargs_a.append(dict(kwargs))
+        # In-place reuse: sm["Lanlan"] remains mgr_a.
+
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _init_inplace_a,
+        clear_character_recent_history=_noop_clear,
+        send_reload_page_notice=_ok_reload,
+    )
+    res_a = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_a["success"] is True
+    assert init_kwargs_a == [{"is_new": False}]
+    assert mgr_a.websocket is new_ws_a
+    assert mgr_a._reload_pending is False
+    assert lock_a.enter_count >= 3
+
+    # Case B: fast WS reconnect DURING init_one with in-place manager reuse.
+    old_ws_b = _FakeWebSocket()
+    new_ws_b = _FakeWebSocket()
+    lock_b = _SpyLock()
+    init_kwargs_b: list[dict[str, Any]] = []
+
+    class _MgrReconnectInInitOne:
+        def __init__(self) -> None:
+            self.is_active = True
+            self.is_starting = False
+            self.session = object()
+            self.websocket = old_ws_b
+            self.websocket_lock = lock_b
+            self._reload_pending = False
+
+        async def end_session(self, **_kwargs):
+            return None
+
+    mgr_b = _MgrReconnectInInitOne()
+    sm["Lanlan"] = mgr_b
+
+    async def _init_inplace_b(_name, **kwargs):
+        init_kwargs_b.append(dict(kwargs))
+        # Fresh WS reconnects during init_one on the reused manager.
+        async with mgr_b.websocket_lock:
+            mgr_b.websocket = new_ws_b
+            mgr_b._reload_pending = False
+
+    configure_host(get_init_one_catgirl=lambda: _init_inplace_b)
+    res_b = await service._apply_setting_mutation(
+        spec,
+        p2,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_b["success"] is True
+    assert init_kwargs_b == [{"is_new": False, "reload_pending": True}]
+    assert mgr_b.websocket is new_ws_b
+    assert mgr_b._reload_pending is False
+    assert lock_b.enter_count >= 4
+
+    # Case C: no reconnect occurred; stale old_ws still attached after init_one IS detached under lock.
+    old_ws_c = _FakeWebSocket()
+    lock_c = _SpyLock()
+
+    mgr_c = _MgrReconnectInInitOne()
+    mgr_c.websocket = old_ws_c
+    mgr_c.websocket_lock = lock_c
+    sm["Lanlan"] = mgr_c
+
+    async def _init_inplace_c(_name, **_kwargs):
+        return None
+
+    configure_host(get_init_one_catgirl=lambda: _init_inplace_c)
+    res_c = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+    )
+    assert res_c["success"] is True
+    assert mgr_c.websocket is None
+    assert mgr_c._reload_pending is True
+    assert lock_c.enter_count >= 4
+
+
+@pytest.mark.asyncio
+async def test_persona_preset_late_settlement_ownership_surgical_rollback_and_cancellation(isolated_env):
+    """Late settlement is skipped after newer preset commits, failure rollback is surgical, and cancellation is shielded."""
+    from utils.config_manager import get_reserved, set_reserved
+    from utils.persona_presets import list_persona_presets
+
+    presets = list_persona_presets()
+    p1 = presets[0]["preset_id"]
+    p2 = presets[1]["preset_id"] if len(presets) > 1 else None
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # (i) Late-settlement ownership: Change A captures cb_a, Change B commits, delayed cb_a must NOT wipe B's recent.json.
+    clear_events: list[str] = []
+    callbacks: list[Any] = []
+
+    class _ActiveMgr:
+        def __init__(self) -> None:
+            self.is_active = True
+            self.is_starting = False
+            self.session = object()
+            self.websocket = _FakeWebSocket()
+            self.websocket_lock = asyncio.Lock()
+            self._reload_pending = False
+
+        async def end_session(self, *, by_server=False, expected_session=None, after_memory_settlement=None):
+            del by_server, expected_session
+            callbacks.append(after_memory_settlement)
+
+    async def _ok_init_one(_name, **_kwargs):
+        return None
+
+    async def _spy_clear(_cm, name, *, expected_generation=None):
+        del expected_generation
+        clear_events.append(name)
+
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _ok_init_one,
+        clear_character_recent_history=_spy_clear,
+    )
+
+    sm["Lanlan"] = _ActiveMgr()
+    res_a = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_a["success"] is True
+    assert len(callbacks) == 1 and len(clear_events) == 1
+    cb_a = callbacks[0]
+
+    # Commit Preset Change B (different preset).
+    sm["Lanlan"] = _ActiveMgr()
+    res_b = await service._apply_setting_mutation(
+        spec,
+        p2,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_b["success"] is True
+    assert len(callbacks) == 2 and len(clear_events) == 2
+    cb_b = callbacks[1]
+
+    # Delayed callback from Change A MUST be ignored because Change B now owns the persona.
+    await cb_a()
+    assert len(clear_events) == 2
+
+    # External disk edit to persona_override (outside self_settings) also revokes cb_b's ownership.
+    set_reserved(
+        cm.characters["\u732b\u5a18"]["Lanlan"],
+        "persona_override",
+        {"preset_id": "external_override", "selected_at": "2099-01-01T00:00:00Z"},
+    )
+    await cb_b()
+    assert len(clear_events) == 2
+
+    # (ii) Surgical failure rollback preserves concurrent edits to unrelated character/user fields.
+    clear_events.clear()
+    before_override = copy.deepcopy(get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override"))
+
+    async def _concurrent_edit_then_fail_init_one(_name, **_kwargs):
+        # Concurrent writer edits user profile while persona_preset is unlocked during init_one.
+        cm.characters["\u4e3b\u4eba"]["hobby"] = "astronomy"
+        raise RuntimeError("init_one boom")
+
+    sm["Lanlan"] = _ActiveMgr()
+    configure_host(get_init_one_catgirl=lambda: _concurrent_edit_then_fail_init_one)
+    res_fail = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_fail["success"] is False
+    assert res_fail["error"] == "persona_preset_apply_failed"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override") == before_override
+    assert cm.characters["\u4e3b\u4eba"]["hobby"] == "astronomy"
+    assert clear_events == []
+
+    # (iii) Cancellation mid-persona_preset (after disk save) is shielded: completes init_one + clear + ledger.
+    clear_events.clear()
+    entered_init = asyncio.Event()
+    release_init = asyncio.Event()
+
+    async def _gated_init_one(_name, **_kwargs):
+        entered_init.set()
+        await release_init.wait()
+
+    sm["Lanlan"] = _ActiveMgr()
+    configure_host(get_init_one_catgirl=lambda: _gated_init_one)
+    before_changes = await ledger.list_changes(limit=50)
+    task = asyncio.create_task(
+        service._apply_setting_mutation(
+            spec,
+            p1,
+            lanlan_name="Lanlan",
+            lang="en",
+            via="tool",
+            session_manager=sm,
+            ledger=ledger,
+        )
+    )
+    await entered_init.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    release_init.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    after_changes = await ledger.list_changes(limit=50)
+    assert len(after_changes) == len(before_changes) + 1
+    assert after_changes[0]["setting_key"] == "character.persona_preset"
+    assert after_changes[0]["new_value"] == p1
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override")["preset_id"] == p1
+    assert len(clear_events) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser(isolated_env, monkeypatch):
+    """Racing force=True rollbacks serialize under lock and return 409 already_reverted without mutating disk."""
+    from utils.persona_presets import list_persona_presets
+
+    prefs = isolated_env["prefs"]
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    broadcasts = isolated_env["broadcasts"]
+
+    # (a) Conversation setting: racing force=True rollbacks write disk & broadcast exactly once.
+    res_conv = await service._apply_setting_mutation(
+        SETTING_SPECS["subtitleEnabled"],
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    cid_conv = res_conv["change"]["change_id"]
+    broadcasts.clear()
+
+    write_calls = 0
+    orig_save_conv = prefs.save_versioned
+    orig_record = ledger.record_change
+    entered_first_record = asyncio.Event()
+    release_first_record = asyncio.Event()
+
+    def _counting_save_conv(fields, expected_revision=None, audit_origin="user"):
+        nonlocal write_calls
+        write_calls += 1
+        return orig_save_conv(fields, expected_revision=expected_revision, audit_origin=audit_origin)
+
+    async def _gated_record(*args, **kwargs):
+        if kwargs.get("reverts_change_id") == cid_conv and not entered_first_record.is_set():
+            entered_first_record.set()
+            await release_first_record.wait()
+        return await orig_record(*args, **kwargs)
+
+    monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _counting_save_conv)
+    monkeypatch.setattr(ledger, "record_change", _gated_record)
+
+    t1 = asyncio.create_task(service.rollback_change(cid_conv, force=True, session_manager=sm, ledger=ledger))
+    await entered_first_record.wait()
+    t2 = asyncio.create_task(service.rollback_change(cid_conv, force=True, session_manager=sm, ledger=ledger))
+    await asyncio.sleep(0)
+    release_first_record.set()
+    r1, r2 = await asyncio.gather(t1, t2)
+
+    statuses = sorted([r1["status_code"], r2["status_code"]])
+    assert statuses == [200, 409]
+    loser = r1 if r1["status_code"] == 409 else r2
+    assert loser["code"] == "already_reverted"
+    assert write_calls == 1
+    assert len(broadcasts) == 1
+
+    # (b) character_language: racing force=True rollbacks invoke apply hook exactly once.
+    monkeypatch.setattr(ledger, "record_change", orig_record)
+    lang_apply_calls = 0
+    current_char_lang = {"value": "zh-CN"}
+    entered_lang_apply = asyncio.Event()
+    release_lang_apply = asyncio.Event()
+
+    async def _read_char_lang(_name: str) -> str:
+        return current_char_lang["value"]
+
+    async def _apply_char_lang(_name: str, target_lang: str) -> dict[str, Any]:
+        nonlocal lang_apply_calls
+        lang_apply_calls += 1
+        if lang_apply_calls == 2:
+            # First rollback call holds _CHARACTER_LANGUAGE_SETTING_LOCK while second queues behind it.
+            entered_lang_apply.set()
+            await release_lang_apply.wait()
+        prev = current_char_lang["value"]
+        current_char_lang["value"] = target_lang
+        return {"success": True, "language": target_lang, "previous_language": prev}
+
+    configure_host(
+        read_character_language_preference=_read_char_lang,
+        apply_character_language_preference=_apply_char_lang,
+    )
+    res_lang = await service._apply_setting_mutation(
+        SETTING_SPECS["character.language_preference"],
+        "ja-JP",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    cid_lang = res_lang["change"]["change_id"]
+    assert lang_apply_calls == 1
+
+    lt1 = asyncio.create_task(service.rollback_change(cid_lang, force=True, session_manager=sm, ledger=ledger))
+    await entered_lang_apply.wait()
+    lt2 = asyncio.create_task(service.rollback_change(cid_lang, force=True, session_manager=sm, ledger=ledger))
+    await asyncio.sleep(0)
+    release_lang_apply.set()
+    lr1, lr2 = await asyncio.gather(lt1, lt2)
+
+    assert sorted([lr1["status_code"], lr2["status_code"]]) == [200, 409]
+    assert (lr1 if lr1["status_code"] == 409 else lr2)["code"] == "already_reverted"
+    assert lang_apply_calls == 2  # 1 forward apply + 1 winning rollback (0 for loser!)
+
+    # (c) persona_preset: racing force=True rollbacks invoke asave_characters & init_one once for winner, 0 for loser.
+    p1 = list_persona_presets()[0]["preset_id"]
+    init_calls = 0
+    save_calls = 0
+    orig_asave = cm.asave_characters
+    entered_persona_init = asyncio.Event()
+    release_persona_init = asyncio.Event()
+
+    async def _counting_asave(data):
+        nonlocal save_calls
+        save_calls += 1
+        return await orig_asave(data)
+
+    async def _gated_persona_init(_name, **_kwargs):
+        nonlocal init_calls
+        init_calls += 1
+        if init_calls == 2:
+            entered_persona_init.set()
+            await release_persona_init.wait()
+
+    async def _noop_clear(_cm, _name, *, expected_generation=None):
+        del expected_generation
+
+    monkeypatch.setattr(cm, "asave_characters", _counting_asave)
+    configure_host(
+        get_init_one_catgirl=lambda: _gated_persona_init,
+        clear_character_recent_history=_noop_clear,
+    )
+    res_p = await service._apply_setting_mutation(
+        SETTING_SPECS["character.persona_preset"],
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    cid_p = res_p["change"]["change_id"]
+    assert save_calls == 1 and init_calls == 1
+
+    pt1 = asyncio.create_task(service.rollback_change(cid_p, force=True, session_manager=sm, ledger=ledger))
+    await entered_persona_init.wait()
+    pt2 = asyncio.create_task(service.rollback_change(cid_p, force=True, session_manager=sm, ledger=ledger))
+    await asyncio.sleep(0)
+    release_persona_init.set()
+    pr1, pr2 = await asyncio.gather(pt1, pt2)
+
+    assert sorted([pr1["status_code"], pr2["status_code"]]) == [200, 409]
+    assert (pr1 if pr1["status_code"] == 409 else pr2)["code"] == "already_reverted"
+    assert save_calls == 2 and init_calls == 2  # 1 forward + 1 winning rollback (0 for loser!)

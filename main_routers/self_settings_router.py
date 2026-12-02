@@ -106,10 +106,20 @@ def _install_self_settings_host_hooks() -> None:
             )
         )
 
-    async def _send_reload(mgr: Any, message: str) -> bool:
+    async def _send_reload(
+        mgr: Any,
+        message: str,
+        message_code: str | None = None,
+    ) -> bool:
         from main_routers.characters_router import notify as _char_notify
 
-        return bool(await _char_notify.send_reload_page_notice(mgr, message))
+        return bool(
+            await _char_notify.send_reload_page_notice(
+                mgr,
+                message,
+                message_code=message_code,
+            )
+        )
 
     async def _clear_recent(
         config_manager: Any,

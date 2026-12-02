@@ -93,6 +93,43 @@ def test_self_settings_router_installs_all_l3_host_hooks():
     assert expected <= set(service._HOST_HOOKS)
     clear_sig = inspect.signature(service._HOST_HOOKS["clear_character_recent_history"])
     assert "expected_generation" in clear_sig.parameters
+    reload_sig = inspect.signature(service._HOST_HOOKS["send_reload_page_notice"])
+    assert "message_code" in reload_sig.parameters
+
+
+@pytest.mark.asyncio
+async def test_self_settings_router_reload_hook_forwards_reload_page_persona_code():
+    """Installed send_reload_page_notice hook preserves RELOAD_PAGE_PERSONA on non-Chinese messages."""
+    import json
+
+    self_settings_router._install_self_settings_host_hooks()
+    hook = service._HOST_HOOKS["send_reload_page_notice"]
+
+    # Emulate starlette WebSocketState enum equality: ws.client_state == ws.client_state.CONNECTED
+    class _StateObj:
+        CONNECTED = None  # populated below
+
+    state_connected = _StateObj()
+    state_connected.CONNECTED = state_connected
+
+    class _ConnectedWs:
+        def __init__(self) -> None:
+            self.client_state = state_connected
+            self.sent_texts: list[str] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent_texts.append(text)
+
+    ws = _ConnectedWs()
+    mgr = SimpleNamespace(websocket=ws)
+    ok = await hook(mgr, "Persona updated; the page will reload shortly.", message_code="RELOAD_PAGE_PERSONA")
+    assert ok is True
+    assert len(ws.sent_texts) == 1
+    outer = json.loads(ws.sent_texts[0])
+    assert outer["type"] == "reload_page"
+    inner = json.loads(outer["message"])
+    assert inner["code"] == "RELOAD_PAGE_PERSONA"
+    assert inner["details"]["message"] == "Persona updated; the page will reload shortly."
 
 
 @pytest.mark.asyncio
