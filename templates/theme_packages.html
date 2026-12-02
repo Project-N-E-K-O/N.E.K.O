@@ -28,9 +28,10 @@
     <h1 data-i18n="themePackages.title">Theme packages</h1>
     <fieldset>
         <label for="theme-selection" data-i18n="themePackages.current">Installed themes</label>
-        <select id="theme-selection"></select>
+        <select id="theme-selection" disabled></select>
         <div class="theme-actions">
-            <button type="button" id="theme-apply" data-i18n="themePackages.apply">Apply</button>
+            <button type="button" id="theme-apply" data-i18n="themePackages.apply" disabled>Apply</button>
+            <button type="button" id="theme-retry" data-i18n="common.retry" hidden>Retry</button>
         </div>
     </fieldset>
     <fieldset>

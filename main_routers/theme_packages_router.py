@@ -103,9 +103,9 @@ async def install(request: Request, sha256: Annotated[str, Query(pattern=r"^[0-9
 
 
 @router.put(f"{_API}/active", dependencies=[Depends(_require_settings_request)])
-def select(selection: Selection):
+def set_active_package(selection: Selection):
     try:
-        _store().select(selection.sha256)
+        _store().set_active_package(selection.sha256)
     except (FileNotFoundError, ThemePackageError):
         raise HTTPException(404) from None
     return Response(status_code=204, headers=_NO_STORE)

@@ -193,6 +193,8 @@ def _color(value: str) -> bool:
     parts = [part.strip() for part in arguments.split(",")]
     if len(parts) != len(function):
         return False
+    if function.startswith("rgb") and len({part.endswith("%") for part in parts[:3]}) != 1:
+        return False
     for i, part in enumerate(parts):
         percent = part.endswith("%")
         number = part.removesuffix("%")
@@ -336,7 +338,7 @@ class ThemePackageStore:
         except (OSError, UnicodeError, ThemePackageError):
             return None
 
-    def select(self, digest: str | None) -> None:
+    def set_active_package(self, digest: str | None) -> None:
         with _store_lock:
             if digest is not None:
                 self.get(digest)

@@ -6,6 +6,7 @@
     const fileInput = byId('file');
     const preview = byId('preview');
     const apply = byId('apply');
+    const retry = byId('retry');
     const install = byId('install');
     const status = byId('status');
     const t = key => window.t?.('themePackages.' + key) ?? key;
@@ -43,7 +44,7 @@
     async function run(operation) {
         if (busy) return;
         busy = true;
-        selection.disabled = apply.disabled = install.disabled = fileInput.disabled = true;
+        selection.disabled = apply.disabled = install.disabled = fileInput.disabled = retry.disabled = true;
         updateStatus('');
         try {
             await operation();
@@ -52,6 +53,8 @@
         } finally {
             busy = false;
             selection.disabled = apply.disabled = !ready;
+            retry.hidden = ready;
+            retry.disabled = false;
             install.disabled = !candidate;
             fileInput.disabled = false;
         }
@@ -116,6 +119,7 @@
         else localStorage.setItem(channelName, String(Date.now()));
         updateStatus('applied');
     }));
+    retry.addEventListener('click', () => run(refresh));
     window.addEventListener('localechange', () => {
         if (selection.options.length) selection.options[0].text = t('default');
         updateStatus(statusKey);

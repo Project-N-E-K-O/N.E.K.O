@@ -8,8 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, Response
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from playwright.sync_api import BrowserContext, Page, expect
 
@@ -76,6 +77,15 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     page.clock.fast_forward(60_000)
     assert len(reads) == 1
     native_fill = page.locator(".chat-body").evaluate("el => getComputedStyle(el).backgroundColor")
+    page.evaluate("document.documentElement.style.setProperty('--neko-chat-opacity-factor', '0')")
+    transparent = page.locator(".chat-body").evaluate("""el => {
+        const canvas = document.createElement('canvas').getContext('2d');
+        canvas.fillStyle = getComputedStyle(el).backgroundColor;
+        canvas.fillRect(0, 0, 1, 1);
+        return canvas.getImageData(0, 0, 1, 1).data[3] === 0;
+    }""")
+    assert transparent
+    page.evaluate("document.documentElement.style.removeProperty('--neko-chat-opacity-factor')")
 
     sender = context.new_page()
     sender.goto(origin + "/settings/theme-packages")
@@ -100,12 +110,22 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     expect(page.locator(".chat-body")).to_have_css("background-color", native_fill)
 
 
-def test_host_settings_preview_install_apply_and_reset(page: Page, tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail_first_list_request", [False, True])
+def test_host_settings_preview_install_apply_and_reset(page: Page, tmp_path, monkeypatch, fail_first_list_request):
     monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
     templates = Jinja2Templates(directory=str(ROOT))
     monkeypatch.setattr(theme_packages_router, "get_templates", lambda: templates)
     app = FastAPI()
     app.include_router(theme_packages_router.router)
+    fail_read = fail_first_list_request
+
+    @app.middleware("http")
+    async def maybe_fail_list(request: Request, call_next):
+        nonlocal fail_read
+        if fail_read and request.method == "GET" and request.url.path == "/api/theme-packages":
+            fail_read = False
+            return JSONResponse({"error": "failed"}, status_code=503)
+        return await call_next(request)
 
     @app.get("/static/js/theme-packages-settings.js")
     def settings_script():
@@ -132,6 +152,15 @@ def test_host_settings_preview_install_apply_and_reset(page: Page, tmp_path, mon
     with _serve_app(app) as origin:
         api = origin + "/api/theme-packages"
         page.goto(origin + "/settings/theme-packages")
+        retry = page.locator("#theme-retry")
+        if fail_first_list_request:
+            expect(retry).to_be_visible()
+            expect(page.locator("#theme-selection")).to_be_disabled()
+            expect(page.locator("#theme-apply")).to_be_disabled()
+            retry.click()
+        expect(page.locator("#theme-selection")).to_be_enabled()
+        expect(page.locator("#theme-apply")).to_be_enabled()
+        expect(retry).to_be_hidden()
         with page.expect_response("**/api/theme-packages/preview") as result:
             page.locator("#theme-file").set_input_files({
                 "name": "theme.zip", "mimeType": "application/zip", "buffer": data.getvalue(),

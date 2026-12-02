@@ -42,10 +42,18 @@ def test_package_is_data_only_and_falls_back_per_mode():
     assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
 
 
-@pytest.mark.parametrize("value", ["#abc; color:red", "var(--x)", "rgb(255,0,1000)", "url(https://neko.test/a)"])
+@pytest.mark.parametrize("value", [
+    "#abc; color:red", "var(--x)", "rgb(255,0,1000)", "url(https://neko.test/a)",
+    "rgb(100%, 0, 0)", "rgba(255, 0%, 0, 0.5)",
+])
 def test_rejects_invalid_typed_tokens(value):
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(light={"--nts-accent": value}))
+
+
+@pytest.mark.parametrize("value", ["rgb(255, 0, 0)", "rgb(100%, 0%, 0%)", "rgba(100%, 0%, 0%, .5)", "rgba(255, 0, 0, 50%)"])
+def test_accepts_consistent_rgb_channels_and_independent_alpha(value):
+    assert parse_package(pack(light={"--nts-accent": value})).light["--nts-accent"] == value
 
 
 @pytest.mark.parametrize("path", ["../outside.png", "images/../outside.png", "images\\outside.png", "page.js", "theme.css"])
@@ -103,13 +111,13 @@ def test_install_select_switch_reset_and_detect_bad_integrity(tmp_path):
     store.install(first, first_id)
     store.install(second, second_id)
     assert store.active() is None
-    store.select(first_id)
+    store.set_active_package(first_id)
     assert ThemePackageStore(tmp_path).active().light == {"--nts-accent": "#123abc"}
-    store.select(second_id)
+    store.set_active_package(second_id)
     assert ThemePackageStore(tmp_path).active().light == {"--nts-accent": "#ffffff"}
     (tmp_path / f"{second_id}.zip").write_bytes(first)
     assert store.active() is None
-    store.select(None)
+    store.set_active_package(None)
     assert (tmp_path / "active").read_text() == ""
 
 
