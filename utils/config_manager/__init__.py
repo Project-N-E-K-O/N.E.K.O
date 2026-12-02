@@ -340,26 +340,36 @@ def get_runtime_config_path(filename):
     return get_config_manager().get_runtime_config_path(filename)
 
 
-def _manager_matches_selected_root_env(manager) -> bool:
-    """Whether ``manager`` still points at the root named by ``NEKO_STORAGE_SELECTED_ROOT``.
+def _manager_matches_storage_env(manager) -> bool:
+    """Whether ``manager`` still matches ``NEKO_STORAGE_SELECTED_ROOT`` / ``NEKO_STORAGE_ANCHOR_ROOT``.
 
-    Paths are compared after normalization, so re-exporting the same root in
+    When set, the selected root must equal ``app_docs_dir`` and the anchor root must
+    equal ``anchor_root`` (StorageRootsMixin.__init__ takes both verbatim after
+    normalization; without a selected root the anchor's storage policy decides
+    ``app_docs_dir``, so an anchor change alone can move the runtime root).
+    Paths are compared after normalization, so re-exporting the same roots in
     canonical form (as the plugin host does) does not count as a change.
     """
-    env_selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
-    if not env_selected_root:
-        return True
-    app_docs_dir = getattr(manager, "app_docs_dir", None)
-    if app_docs_dir is None:
-        return True
     from utils.storage_policy import paths_equal
 
-    try:
-        return paths_equal(env_selected_root, app_docs_dir)
-    except (OSError, RuntimeError, ValueError):
-        # Normalization can fail (e.g. RuntimeError on a symlink loop on 3.11). Treat it
-        # as a cache miss so ConfigManager.__init__'s own fallback resolution applies.
-        return False
+    for env_name, attr_name in (
+        ("NEKO_STORAGE_SELECTED_ROOT", "app_docs_dir"),
+        ("NEKO_STORAGE_ANCHOR_ROOT", "anchor_root"),
+    ):
+        env_value = os.environ.get(env_name, "").strip()
+        if not env_value:
+            continue
+        manager_value = getattr(manager, attr_name, None)
+        if not manager_value:
+            continue
+        try:
+            if not paths_equal(env_value, manager_value):
+                return False
+        except (OSError, RuntimeError, ValueError):
+            # Normalization can fail (e.g. RuntimeError on a symlink loop on 3.11). Treat it
+            # as a cache miss so ConfigManager.__init__'s own fallback resolution applies.
+            return False
+    return True
 
 
 def get_plugins_directory(app_name=None):
@@ -381,7 +391,7 @@ def get_plugins_directory(app_name=None):
         else:
             use_singleton = (
                 getattr(current, "app_name", None) == requested_app_name
-                and _manager_matches_selected_root_env(current)
+                and _manager_matches_storage_env(current)
             )
         if use_singleton:
             manager = get_config_manager(app_name, migrate=False)

@@ -307,6 +307,39 @@ def test_get_plugins_directory_treats_root_normalization_failure_as_miss(
     assert Path(singleton.plugins_dir) == singleton_plugins
 
 
+def test_get_plugins_directory_treats_anchor_env_change_as_miss(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a selected root, a different anchor root (whose policy may pick another
+    runtime root) bypasses the singleton instead of returning its stale plugins dir."""
+    tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
+    singleton = get_config_manager(migrate=False)
+    singleton_plugins = Path(get_plugins_directory())
+
+    fallback_plugins = tmp_path / "anchor_b_plugins"
+
+    class FallbackManager:
+        def __init__(self, app_name=None) -> None:
+            self.app_name = app_name
+            self.plugins_dir = fallback_plugins
+
+        def ensure_plugins_directory(self) -> bool:
+            fallback_plugins.mkdir(parents=True, exist_ok=True)
+            return True
+
+    monkeypatch.setattr(config_manager_module, "ConfigManager", FallbackManager)
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+
+    # Same anchor (re-exported in canonical form): still the singleton.
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(singleton.anchor_root))
+    assert Path(get_plugins_directory()) == singleton_plugins
+
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(tmp_path / "anchor_b" / "N.E.K.O"))
+    assert get_plugins_directory() == fallback_plugins
+    assert config_manager_module._config_manager is singleton
+
+
 def test_app_data_directory_log_is_deduplicated_per_path(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,
