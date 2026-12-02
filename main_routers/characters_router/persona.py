@@ -154,6 +154,7 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
             async with (ws_lock if ws_lock is not None else nullcontext()):
                 if getattr(mgr, "websocket", None) in (None, old_websocket):
                     mgr._reload_pending = True
+                    mgr._reload_generation = getattr(mgr, "_reload_generation", 0) + 1
         try:
             await mgr.end_session(by_server=True, expected_session=expected_session)
         except Exception as e:
@@ -169,9 +170,15 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
                 current_ws = getattr(refreshed_mgr, "websocket", None)
                 if old_websocket is not None and current_ws is old_websocket:
                     refreshed_mgr._reload_pending = True
+                    refreshed_mgr._reload_generation = (
+                        getattr(refreshed_mgr, "_reload_generation", 0) + 1
+                    )
                     refreshed_mgr.websocket = None
                 elif refreshed_mgr is mgr and current_ws is None:
                     refreshed_mgr._reload_pending = True
+                    refreshed_mgr._reload_generation = max(
+                        getattr(refreshed_mgr, "_reload_generation", 0), 1
+                    )
 
 
 @router.get('/persona-presets')

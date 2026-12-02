@@ -2787,6 +2787,15 @@ async def _init_character_resources(
         effective_reload_pending = bool(
             reload_pending or getattr(rs.session_manager, "_reload_pending", False)
         )
+        old_reload_generation = getattr(rs.session_manager, "_reload_generation", 0)
+        if (
+            reload_pending
+            and rs.session_manager is not None
+            and not getattr(rs.session_manager, "_reload_pending", False)
+        ):
+            rs.session_manager._reload_pending = True
+            old_reload_generation += 1
+            rs.session_manager._reload_generation = old_reload_generation
         # Preserve the websocket reference if a connection already exists and is not reloading.
         old_websocket = None
         if (
@@ -2898,11 +2907,14 @@ async def _init_character_resources(
             # Restore the websocket reference unless the page is in a reload_page countdown.
             if effective_reload_pending:
                 new_mgr._reload_pending = True
+                new_mgr._reload_generation = max(old_reload_generation, 1)
                 new_mgr.websocket = None
                 logger.info(f"{k} 正在等待页面刷新重连，新 session_manager 不继承旧 WebSocket 连接")
-            elif old_websocket:
-                new_mgr.websocket = old_websocket
-                logger.info(f"已恢复 {k} 的WebSocket连接")
+            else:
+                new_mgr._reload_generation = old_reload_generation
+                if old_websocket:
+                    new_mgr.websocket = old_websocket
+                    logger.info(f"已恢复 {k} 的WebSocket连接")
 
             rs.session_manager = new_mgr
 
