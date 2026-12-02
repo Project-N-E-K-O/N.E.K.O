@@ -170,8 +170,9 @@ PLUGIN_RUN = "plugin_run"
 # declares before a check installs them into ``vendor/``
 # (``nekopower.host.plugin_dev``). A start asks each time it installs; a
 # check does not ask again, within one commission, about a list of one plugin
-# the user already agreed to. The plugin server installs them as for any
-# plugin it is asked to start.
+# the user already agreed to, until the commission's session leaves the
+# runtime (``PluginDesk.forget``: then asked again). The plugin server
+# installs them as for any plugin it is asked to start.
 PLUGIN_DEPENDENCIES = "plugin_dependencies"
 
 # Not a category of the settings: asked each time it comes up, whatever the

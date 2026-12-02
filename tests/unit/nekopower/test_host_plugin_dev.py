@@ -1548,3 +1548,15 @@ async def test_a_plugin_id_two_workbench_projects_carry_is_not_touched(setup, to
         await _do(setup, tool, plugin_id="weather_now", **extra)
     assert setup.asker.asked == []
     assert [call[0] for call in setup.bench.calls] == ["list"]
+
+
+@pytest.mark.parametrize("tool", ["plugin_run", "plugin_check", "plugin_try", "plugin_dev_mode"])
+async def test_a_plugin_whose_id_another_installed_plugin_runs_under_is_not_touched(setup, tool):
+    # Its only workbench project, but the plugin server runs an installed plugin under the id (``id_taken``).
+    record = setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    record["problem"] = "id_taken"
+    extra = {"entry": "run"} if tool == "plugin_try" else {"on": False} if tool == "plugin_dev_mode" else {}
+    with pytest.raises(RuntimeError, match="another plugin installed with the id 'weather_now'"):
+        await _do(setup, tool, plugin_id="weather_now", **extra)
+    assert setup.asker.asked == []
+    assert [call[0] for call in setup.bench.calls] == ["list"]

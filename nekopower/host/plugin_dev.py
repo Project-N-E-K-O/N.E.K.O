@@ -502,6 +502,14 @@ class PluginDesk:
                 f"the binding of the plugin {plugin_id!r} is broken: its folder is not this project's folder or "
                 "one directly in it. Nothing is changed by itself; tell the user."
             )
+        if record.get("problem") == "id_taken":
+            # The plugin server runs another plugin under this id (installed, or another folder): what is
+            # done by the id would be done to that one.
+            raise RuntimeError(
+                f"another plugin installed with the id {plugin_id!r} is the one the plugin server runs under it, "
+                "not this project's: nothing is done with it from here. Tell the user to remove or rename one "
+                "of the two."
+            )
         return record
 
     # -- the tools ----------------------------------------------------------
