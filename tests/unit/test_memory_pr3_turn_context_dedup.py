@@ -628,8 +628,6 @@ async def test_cancelled_second_tool_still_records_persisted_recall_exclusions()
 async def test_turn_context_memory_ids_exclude_entries_dropped_by_render_budget(tmp_path, monkeypatch):
     """Passive ``memory_ids`` must only include entries that actually survived
     ``render_recall_block``'s total token budget."""
-    import config
-
     _calibrate()
     long_a = "露营看日出的回忆" * 60
     long_b = "海边看日落的回忆" * 60
@@ -641,7 +639,7 @@ async def test_turn_context_memory_ids_exclude_entries_dropped_by_render_budget(
     fact_store, reflection_engine, persona_manager = _stores(tmp_path, facts=facts)
 
     # Cap total render budget tight enough that only the first long memory fits.
-    monkeypatch.setattr(config, "RECALL_RENDER_TOTAL_MAX_TOKENS", 140)
+    monkeypatch.setattr("config.RECALL_RENDER_TOTAL_MAX_TOKENS", 140)
     with patch.object(emb, "get_embedding_service", MagicMock(return_value=_vectors([1, 0, 0, 0, 0, 0, 0, 0]))), \
          patch("memory.stop_names.collect_stop_names", return_value=[]):
         res = await mtc.amemory_turn_context(
@@ -659,6 +657,33 @@ async def test_turn_context_memory_ids_exclude_entries_dropped_by_render_budget(
     assert res["memory_ids"] == ["f_keep"]
     assert "f_drop" not in res["memory_ids"]
     assert "海边看日落" not in res["context"]
+
+
+async def test_passive_cooldown_is_not_starved_when_active_recalls_exceed_cap():
+    """Accumulating more than ``TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS`` explicit
+    ``recall_memory`` hits in a long session must not starve recently injected
+    passive cooldown entries out of ``excluded_turn_context_memory_ids``."""
+    client = _client("openai", handler=_ok_tool_handler())
+    client.script = [
+        [_text("先聊一句"), _text("", "stop")],
+        [_text("第二轮答复"), _text("", "stop")],
+    ]
+
+    await client.stream_text("第一轮")
+    total_active = TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS + 20
+    for idx in range(total_active):
+        client.record_recalled_memory_ids([f"active_{idx}"])
+
+    await client.stream_text(
+        "第二轮",
+        turn_context=_turn_ctx(memory_ids=("passive_1", "passive_2")),
+    )
+    excluded = client.excluded_turn_context_memory_ids()
+    assert len(excluded) == TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS
+    assert excluded[:2] == ["passive_1", "passive_2"]
+    # Remaining slots keep the newest explicit recalls.
+    assert excluded[2] == f"active_{total_active - 1}"
+    assert excluded[-1] == f"active_{total_active - (TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS - 2)}"
 
 
 async def test_tool_round_turn_counts_as_one_settled_turn(monkeypatch):

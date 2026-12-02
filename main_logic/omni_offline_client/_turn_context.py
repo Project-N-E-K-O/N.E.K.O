@@ -185,23 +185,25 @@ class _TurnContextMixin:
     def excluded_turn_context_memory_ids(self) -> list[str]:
         """Memory ids excluded from passive turn context for the next turn.
 
-        Includes memories returned by explicit ``recall_memory`` calls in this
-        session (kept until history clears) and passively injected memories
-        still within their sliding cooldown window (newest first, capped).
+        Prioritizes passively injected memories still within their sliding
+        cooldown window (bounded and most immediately relevant to the next
+        turn), then fills the remaining budget up to
+        ``TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS`` with explicitly recalled
+        memories from this session's current history (newest first).
         """
         ordered: list[str] = []
         seen: set[str] = set()
         cap = max(0, int(TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS))
         if cap == 0:
             return ordered
-        for entry in reversed(self._live_recalled_memory_entries()):
+        for entry in reversed(self._live_memory_cooldown_entries()):
             for memory_id in entry.ids:
                 if memory_id and memory_id not in seen:
                     seen.add(memory_id)
                     ordered.append(memory_id)
                     if len(ordered) >= cap:
                         return ordered
-        for entry in reversed(self._live_memory_cooldown_entries()):
+        for entry in reversed(self._live_recalled_memory_entries()):
             for memory_id in entry.ids:
                 if memory_id and memory_id not in seen:
                     seen.add(memory_id)

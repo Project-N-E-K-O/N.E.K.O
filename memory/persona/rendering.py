@@ -1859,10 +1859,12 @@ class RenderingMixin:
         ``arender_persona_markdown`` without composing any text. Refreshes
         expired temporary mention cooldowns first (matching
         ``arender_persona_markdown``) so entries whose cooldown elapsed during
-        a long session can re-enter recall. Note that when persona exceeds its
-        render budget and a cooldown expires mid-session, residency is
-        recomputed against the refreshed view rather than freezing the
-        session-start prompt snapshot. Returns the non-protected persona
+        a long session are no longer treated as suppressed. Because residency
+        is recomputed against the refreshed view rather than freezing the
+        session-start prompt snapshot, an un-suppressed entry enters
+        ``left_out`` only when persona exceeds its render budget; when under
+        budget it is treated as resident here (and surfaces in the system
+        prompt on the next session). Returns the non-protected persona
         entries that selection leaves out, each copied with its ``entity``
         section key, and the ids of the reflections it keeps. Left-out entries
         are not in the prompt, so recall may bring them back; kept reflections
