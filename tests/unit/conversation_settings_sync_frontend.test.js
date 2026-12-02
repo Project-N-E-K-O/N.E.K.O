@@ -11,6 +11,7 @@ const APP_SETTINGS_PATH = path.join(ROOT, 'static', 'app', 'app-settings.js');
 const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const POPUP_CONFIG_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup-config.js');
 const I18N_PATH = path.join(ROOT, 'static', 'i18n-i18next.js');
+const SUBTITLE_PATH = path.join(ROOT, 'static', 'subtitle', 'subtitle.js');
 
 function makeResponse(ok, status, etag, data) {
   return {
@@ -111,8 +112,8 @@ function createSettingsEnv(serverQueue) {
       setSubtitleEnabled(enabled, options) {
         subtitleCalls.push({ enabled, options });
       },
-      setUserLanguage(lang) {
-        userLangCalls.push(lang);
+      setUserLanguage(lang, options) {
+        userLangCalls.push({ lang, options });
       },
     },
     scheduleProactiveChat() {},
@@ -199,7 +200,9 @@ test('app-settings refreshFromServer deduplicates revisions, updates ETag, and r
   assert.deepEqual(JSON.parse(JSON.stringify(env.subtitleCalls)), [
     { enabled: true, options: { persist: false, source: 'server-settings-refresh' } },
   ]);
-  assert.deepEqual(env.userLangCalls, ['en']);
+  assert.deepEqual(JSON.parse(JSON.stringify(env.userLangCalls)), [
+    { lang: 'en', options: { persist: false, source: 'server-settings-refresh' } },
+  ]);
   assert.ok(env.events.includes('neko:conversation-settings-hydrated'));
   assert.equal(env.S.independentAsrAuthoritative, true);
   assert.equal(env.S.voiceInputResourceOptimizationAuthoritative, true);
@@ -880,4 +883,104 @@ test('i18n-i18next followCrossWindowLanguage reverts to pre-change language when
   assert.deepEqual(env.committedLoads, ['ja', 'zh-CN']);
   assert.equal(env.mockI18next.language, 'zh-CN');
   assert.equal(env.store.get('i18nextLng'), 'zh-CN');
+});
+
+test('app-settings refreshFromServer with updated userLanguage does not trigger saveSettings or POST via subtitleBridge.setUserLanguage', async () => {
+  const subtitleSource = fs.readFileSync(SUBTITLE_PATH, 'utf8');
+  const commitStart = subtitleSource.indexOf('function commitUserLanguage(lang, options)');
+  const commitEnd = subtitleSource.indexOf('// 用户语言（懒加载', commitStart);
+  assert.ok(commitStart >= 0 && commitEnd > commitStart);
+  const commitFnSource = subtitleSource.slice(commitStart, commitEnd);
+
+  const setLangStart = subtitleSource.indexOf('setUserLanguage: function(lang, options)');
+  const setLangEnd = subtitleSource.indexOf('/** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage', setLangStart);
+  assert.ok(setLangStart >= 0 && setLangEnd > setLangStart);
+  const setLangMethodSource = subtitleSource.slice(setLangStart, setLangEnd).replace(/,\s*$/, '');
+
+  const env = createSettingsEnv([
+    makeResponse(true, 200, '"conversation-settings-1"', {
+      success: true,
+      revision: 1,
+      settings: {
+        subtitleEnabled: false,
+        userLanguage: 'zh',
+        focusModeEnabled: false,
+      },
+      decisions: {},
+    }),
+    makeResponse(true, 200, '"conversation-settings-2"', {
+      success: true,
+      revision: 2,
+      settings: {
+        subtitleEnabled: false,
+        userLanguage: 'ja',
+        focusModeEnabled: false,
+      },
+      decisions: {},
+    }),
+  ]);
+
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.getCalls.length, 1);
+
+  const sharedCalls = [];
+  const renderSources = [];
+  let saveSettingsInvocations = 0;
+  const origSaveSettings = env.mod.saveSettings;
+  env.mod.saveSettings = function wrappedSaveSettings(...args) {
+    saveSettingsInvocations += 1;
+    return origSaveSettings.apply(this, args);
+  };
+
+  const subtitleSandbox = {
+    userLanguage: 'zh',
+    window: env.win,
+    normalizeLanguageCode(code) {
+      return String(code || 'zh').trim().toLowerCase();
+    },
+    applySharedSubtitleSettings(patch, opts) {
+      sharedCalls.push({ patch, opts });
+      return patch;
+    },
+    syncSettingsPanel() {},
+    retranslateCurrentSubtitle() {},
+    syncSubtitleRenderState(source) {
+      renderSources.push(source);
+    },
+  };
+  vm.createContext(subtitleSandbox);
+  const realBridge = vm.runInContext(
+    `${commitFnSource}\n({ ${setLangMethodSource} });`,
+    subtitleSandbox
+  );
+  env.win.subtitleBridge.setUserLanguage = realBridge.setUserLanguage;
+
+  env.postCalls.length = 0;
+  saveSettingsInvocations = 0;
+
+  // Server-hydrated refresh updating userLanguage from 'zh' -> 'ja' MUST NOT call saveSettings() or POST!
+  const refreshed = await env.mod.refreshFromServer({ revision: 2 });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(refreshed, true);
+  assert.equal(env.S.userLanguage, 'ja');
+  assert.equal(subtitleSandbox.userLanguage, 'ja');
+  assert.equal(saveSettingsInvocations, 0);
+  assert.equal(env.postCalls.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(sharedCalls)), [
+    { patch: { userLanguage: 'ja' }, opts: { source: 'server-settings-refresh', persist: false } },
+  ]);
+  assert.deepEqual(renderSources, ['server-settings-refresh']);
+
+  // Control: user-initiated call without options still persists and calls saveSettings().
+  sharedCalls.length = 0;
+  renderSources.length = 0;
+  env.win.subtitleBridge.setUserLanguage('en');
+  assert.equal(subtitleSandbox.userLanguage, 'en');
+  assert.equal(saveSettingsInvocations, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sharedCalls)), [
+    { patch: { userLanguage: 'en' }, opts: { source: 'subtitle-bridge-language', persist: true } },
+  ]);
+  assert.deepEqual(renderSources, ['subtitle-bridge-language']);
 });

@@ -1233,8 +1233,19 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
 
             if action == "start_session":
-                session_manager[lanlan_name].active_session_is_idle = False
-                session_manager[lanlan_name].set_goodbye_silent(False, "start_session")
+                current_mgr = session_manager[lanlan_name]
+                if getattr(current_mgr, "_reload_pending", False):
+                    # A reload_page notice was sent and the manager is waiting for the
+                    # reloaded page to reconnect (which clears _reload_pending under
+                    # websocket_lock before entering this receive loop). Drop start_session
+                    # from the dying socket so it cannot rebind mgr.websocket before unload.
+                    logger.info(
+                        "[%s] start_session dropped: reload_page pending on dying connection",
+                        lanlan_name,
+                    )
+                    continue
+                current_mgr.active_session_is_idle = False
+                current_mgr.set_goodbye_silent(False, "start_session")
                 raw_handshake_override = message.get("independent_asr_enabled")
                 request_handshake_override = (
                     raw_handshake_override

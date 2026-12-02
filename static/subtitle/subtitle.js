@@ -1486,16 +1486,24 @@ window.subtitleBridge = {
 
         return subtitleEnabled;
     },
-    setUserLanguage: function(lang) {
+    setUserLanguage: function(lang, options) {
+        var requestOptions = options || {};
         if (!lang || typeof lang !== 'string') {
             lang = 'zh';
         }
+        var shouldPersist = requestOptions.persist !== false;
+        var shouldSaveSettings = requestOptions.saveSettings !== undefined
+            ? requestOptions.saveSettings !== false
+            : shouldPersist;
+        var source = requestOptions.source || 'subtitle-bridge-language';
         userLanguage = commitUserLanguage(lang.trim().toLowerCase(), {
-            source: 'subtitle-bridge-language'
+            persist: shouldPersist,
+            saveSettings: shouldSaveSettings,
+            source: source
         });
         syncSettingsPanel();
         retranslateCurrentSubtitle();
-        syncSubtitleRenderState('subtitle-bridge-language');
+        syncSubtitleRenderState(source);
     },
     /** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage 分支首个 chunk 前调用 */
     beginTurn: beginSubtitleTurn,

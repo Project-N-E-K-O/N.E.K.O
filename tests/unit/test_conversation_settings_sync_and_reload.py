@@ -733,3 +733,108 @@ async def test_websocket_reconnect_handles_lock_replacement_and_deletion(monkeyp
 
     assert ws2.closed is True
     assert "LanDel" not in session_ids
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_websocket_drops_start_session_during_reload_pending_and_allows_reconnected_socket(monkeypatch):
+    """Dying socket start_session is dropped while _reload_pending=True; reconnected socket clears flag and starts."""
+    import main_routers.websocket_router as ws_router
+
+    shared_lock = asyncio.Lock()
+    old_mgr = SimpleNamespace(
+        websocket=None,
+        websocket_lock=shared_lock,
+        _reload_pending=False,
+        active_session_is_idle=False,
+        _starting_session_count=0,
+        pending_agent_callbacks=[],
+        set_goodbye_silent=lambda *_args, **_kwargs: None,
+        reset_session_start_circuit=lambda: None,
+        start_session=AsyncMock(),
+        cleanup=AsyncMock(),
+    )
+    new_mgr = SimpleNamespace(
+        websocket=None,
+        websocket_lock=shared_lock,
+        _reload_pending=True,
+        active_session_is_idle=False,
+        _starting_session_count=0,
+        pending_agent_callbacks=[],
+        set_goodbye_silent=lambda *_args, **_kwargs: None,
+        reset_session_start_circuit=lambda: None,
+        start_session=AsyncMock(),
+        cleanup=AsyncMock(),
+    )
+    sessions: dict = {"LanStart": old_mgr}
+    session_ids: dict = {}
+    scheduled: list[asyncio.Task] = []
+
+    def _fire(coro):
+        task = asyncio.create_task(coro)
+        scheduled.append(task)
+        return task
+
+    class _QueueWebSocket:
+        client = ("127.0.0.1", 22222)
+
+        def __init__(self) -> None:
+            self.inbox: asyncio.Queue[dict] = asyncio.Queue()
+            self.closed = False
+
+        async def accept(self) -> None:
+            return None
+
+        async def receive(self) -> dict:
+            return await self.inbox.get()
+
+        async def close(self, **_kwargs) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(ws_router, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(ws_router, "get_session_manager", lambda: sessions)
+    monkeypatch.setattr(ws_router, "get_session_id", lambda: session_ids)
+    monkeypatch.setattr(ws_router, "_show_waiting_enable_card", AsyncMock())
+    monkeypatch.setattr(ws_router, "register_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "unregister_chat_avatar_connection", lambda _ws: None)
+    monkeypatch.setattr(ws_router, "_fire_task", _fire)
+    monkeypatch.setattr(
+        ws_router,
+        "route_external_start_session",
+        AsyncMock(return_value=(ws_router.RouteClaim.UNCLAIMED, None)),
+    )
+
+    # 1. Old socket is open; persona reload installs new_mgr with _reload_pending=True and websocket=None.
+    old_ws = _QueueWebSocket()
+    old_task = asyncio.create_task(ws_router.websocket_endpoint(old_ws, "LanStart"))
+    await asyncio.sleep(0.02)
+    assert old_mgr.websocket is old_ws
+
+    sessions["LanStart"] = new_mgr
+    # Dying old socket sends start_session during 2.5s countdown -> MUST be dropped without rebinding websocket.
+    old_ws.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps({"action": "start_session", "input_type": "text"})})
+    await asyncio.sleep(0.02)
+    assert new_mgr.websocket is None
+    assert new_mgr._reload_pending is True
+    new_mgr.start_session.assert_not_awaited()
+
+    # 2. Reloaded page reconnects -> clears _reload_pending, binds new_mgr.websocket, and start_session succeeds.
+    new_ws = _QueueWebSocket()
+    new_task = asyncio.create_task(ws_router.websocket_endpoint(new_ws, "LanStart"))
+    await asyncio.sleep(0.02)
+    assert new_mgr.websocket is new_ws
+    assert new_mgr._reload_pending is False
+
+    new_ws.inbox.put_nowait({"type": "websocket.receive", "text": json.dumps({"action": "start_session", "input_type": "text"})})
+    await asyncio.sleep(0.02)
+    if scheduled:
+        await asyncio.gather(*scheduled)
+        scheduled.clear()
+    new_mgr.start_session.assert_awaited_once()
+    assert new_mgr.start_session.await_args.args[0] is new_ws
+
+    # Cleanly disconnect both sockets.
+    old_ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
+    new_ws.inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
+    await asyncio.wait_for(asyncio.gather(old_task, new_task), timeout=2.0)
+

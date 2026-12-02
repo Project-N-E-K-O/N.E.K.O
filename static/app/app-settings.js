@@ -500,7 +500,10 @@
             && S.userLanguage !== previousUserLanguage
             && window.subtitleBridge
             && typeof window.subtitleBridge.setUserLanguage === 'function') {
-            window.subtitleBridge.setUserLanguage(S.userLanguage);
+            window.subtitleBridge.setUserLanguage(S.userLanguage, {
+                persist: false,
+                source: 'server-settings-refresh'
+            });
         }
         if (changed) {
             if (typeof window.appProactive !== 'undefined'

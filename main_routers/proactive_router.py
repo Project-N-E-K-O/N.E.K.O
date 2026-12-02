@@ -215,12 +215,6 @@ def _compare_persisted(
     return applied, rejected
 
 
-async def _readback_persisted(payload: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Read back after saving and compare against requested fields."""
-    latest = await aload_global_conversation_settings()
-    return _compare_persisted(payload, latest)
-
-
 async def _broadcast_write_result(write_result: Any) -> None:
     """Notify connected windows when a proactive settings write mutated persisted fields."""
     try:

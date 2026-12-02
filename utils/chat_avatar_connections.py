@@ -62,6 +62,8 @@ async def notify_conversation_settings_changed(
     ui_language_revision: int | None = None,
 ) -> None:
     """Notify all connected chat windows to refresh conversation settings."""
+    # ui_language and ui_language_revision are part of the multi-window settings
+    # broadcast contract consumed by follow-up PR 2 (self_settings).
     body: dict[str, Any] = {
         "type": "conversation_settings_changed",
         "revision": revision,
