@@ -1440,6 +1440,7 @@ async def test_evicting_active_live_frame_turn_transfers_history_replacement_cle
 
         paused = asyncio.Event()
         release = asyncio.Event()
+        task_a: asyncio.Task | None = None
 
         async def _pause_turn_a(_transcript: str) -> None:
             paused.set()
@@ -1456,7 +1457,22 @@ async def test_evicting_active_live_frame_turn_transfers_history_replacement_cle
                 input_transcript_callback=_pause_turn_a,
             )
         )
-        await paused.wait()
+        paused_waiter = asyncio.create_task(paused.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {paused_waiter, task_a},
+                timeout=5.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if task_a in done:
+                task_a.result()
+                pytest.fail("task_a finished before reaching transcript checkpoint")
+            assert paused_waiter in done, "timed out waiting for task_a checkpoint"
+        finally:
+            if not paused_waiter.done():
+                paused_waiter.cancel()
+            await asyncio.gather(paused_waiter, return_exceptions=True)
+
         a_idx = 1
         original_a = client._conversation_history[a_idx]
         assert original_a.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY) is True
@@ -1497,6 +1513,11 @@ async def test_evicting_active_live_frame_turn_transfers_history_replacement_cle
         )
         assert "photo C" in bp2_texts
     finally:
+        release.set()
+        if task_a is not None:
+            if not task_a.done():
+                task_a.cancel()
+            await asyncio.gather(task_a, return_exceptions=True)
         real_llm.close()
         await client.close()
 
@@ -1585,6 +1606,92 @@ async def test_input_transcript_callback_failure_cleans_up_history_replacement_a
         assert explicit_msg.metadata.get(CACHE_EPHEMERAL_KEY) is True
     finally:
         real_llm.close()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_post_send_eviction_still_publishes_sent_user_photo_to_frame_bus(monkeypatch) -> None:
+    """User photo evicted after request snapshot is sent still publishes to frame bus on first chunk."""
+    from main_logic.omni_offline_client._media import _FRAME_SOURCE_USER
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.image_history import image_count
+
+    monkeypatch.setattr(
+        "main_logic.omni_offline_client._streaming.fit_images_to_turn_budget",
+        AsyncMock(side_effect=lambda imgs, _limit: (list(imgs), {})),
+    )
+
+    client = _client("openai")
+    photo_a = _png_b64(4, 4)
+    sending = asyncio.Event()
+    release_first_chunk = asyncio.Event()
+    task_a: asyncio.Task | None = None
+    try:
+        orig_astream = client.llm.astream
+
+        async def _gated_astream(messages, **overrides):
+            sending.set()
+            await release_first_chunk.wait()
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _gated_astream
+        client.script = [[_text("saw photo A"), _text("", "stop")]]
+
+        task_a = asyncio.create_task(
+            client.stream_text(
+                "photo A",
+                turn_images=[photo_a],
+                turn_image_user_flags=(True,),
+                turn_id="turn-a",
+            )
+        )
+        sending_waiter = asyncio.create_task(sending.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {sending_waiter, task_a},
+                timeout=5.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if task_a in done:
+                task_a.result()
+                pytest.fail("task_a finished before reaching provider stream")
+            assert sending_waiter in done, "timed out waiting for task_a provider call"
+        finally:
+            if not sending_waiter.done():
+                sending_waiter.cancel()
+            await asyncio.gather(sending_waiter, return_exceptions=True)
+
+        async def _fail_transcript(_transcript: str) -> None:
+            raise RuntimeError("abort before provider")
+
+        for label in ("photo B", "photo C"):
+            with pytest.raises(RuntimeError, match="abort before provider"):
+                await client.stream_text(
+                    label,
+                    turn_images=[_png_b64(4, 4)],
+                    turn_image_user_flags=(True,),
+                    input_transcript_callback=_fail_transcript,
+                )
+
+        # Turn A's history message has now been evicted to a pixel-less receipt before its first chunk arrives.
+        assert image_count(client._conversation_history[1].content) == 0
+
+        release_first_chunk.set()
+        await task_a
+
+        client._publish_provider_frames.assert_called_once_with(
+            [photo_a],
+            [_FRAME_SOURCE_USER],
+            turn_id="turn-a",
+        )
+    finally:
+        release_first_chunk.set()
+        if task_a is not None:
+            if not task_a.done():
+                task_a.cancel()
+            await asyncio.gather(task_a, return_exceptions=True)
         await client.close()
 
 

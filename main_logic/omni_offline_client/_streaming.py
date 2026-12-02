@@ -1862,7 +1862,14 @@ class _StreamingMixin:
                         # its user frames; ordinary text turns lack turn_id, so it is None there.
                         _focus_overrides["_tool_frames_turn_id"] = turn_id
                         cut_keeps_shown = True
-                        _withhold_revoked_proactive_image()
+                        _attempt_sent_message = user_message_ref[0]
+
+                        def _prepare_attempt_request() -> None:
+                            nonlocal _attempt_sent_message
+                            _withhold_revoked_proactive_image()
+                            _attempt_sent_message = user_message_ref[0]
+
+                        _prepare_attempt_request()
                         async for chunk in self._astream_visible_with_tools(
                             self._conversation_history,
                             _tool_image_slots=_turn_tool_image_slots,
@@ -1870,7 +1877,7 @@ class _StreamingMixin:
                             _tool_rounds=_turn_tool_rounds,
                             _response_generation=response_generation,
                             _instruction=_ephemeral_context,
-                            _before_fallback_request=_withhold_revoked_proactive_image,
+                            _before_fallback_request=_prepare_attempt_request,
                             **_focus_overrides,
                         ):
                             # The empty chunk a cancelled tool loop hands up is
@@ -1905,7 +1912,13 @@ class _StreamingMixin:
                                 # request, so plugins must not get them either.
                                 # Nothing was stripped since the snapshot in the common
                                 # case: skip building data URLs for every frame.
-                                _sent_message = user_message_ref[0]
+                                _sent_message = _attempt_sent_message
+                                if (
+                                    _sent_message is not user_message_ref[0]
+                                    and getattr(self, "_auto_capture_discard_epoch", 0)
+                                    != _auto_capture_epoch_at_snapshot
+                                ):
+                                    self._strip_auto_captures_missed_by_revocation(_sent_message)
                                 if (
                                     getattr(self, "_auto_capture_discard_epoch", 0)
                                     != _auto_capture_epoch_at_snapshot
