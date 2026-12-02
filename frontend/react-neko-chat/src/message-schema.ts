@@ -360,6 +360,7 @@ export const chatWindowPropsSchema = z.object({
   // 喵能力有没有问话在等回话（按屏幕上还看得见的消息算）：聊天窗缩成小球时宿主据此给小球加角标。
   // 小球不归 React 画，最小化后紧凑界面也卸载了，所以由根组件上报，宿主不看 DOM。
   onNekoPowerAskWaitingChange: hostCallback([z.boolean()]).optional(),
+  onMinimizedChatMessageChange: hostCallback([z.object({ key: z.string(), text: z.string() }).nullable()]).optional(),
   inputPlaceholder: z.string().optional(),
   sendButtonLabel: z.string().optional(),
 
