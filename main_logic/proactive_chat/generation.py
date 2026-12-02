@@ -878,6 +878,17 @@ async def _finalize_messenger_phase2_output(
         )
 
     response_text = _strip_proactive_intent_label_leak(cleaned.strip())
+    if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
+        if _proactive_turn_still_owned(mgr, proactive_sid):
+            await mgr.handle_new_message()
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_MODEL_PASS,
+                    message="Messenger cat returned PASS",
+                )
+            )
+        )
     if not response_text:
         if _proactive_turn_still_owned(mgr, proactive_sid):
             await mgr.handle_new_message()
@@ -1152,6 +1163,9 @@ async def _run_phase2_generation(
                     privacy_active = True
                 if privacy_active:
                     _apply_privacy_degradation()
+
+        if vision_consent_required and not live_consent_check():
+            vision_declined = True
 
         if vision_consent_required and vision_declined:
             active_logger.info(

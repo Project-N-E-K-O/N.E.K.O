@@ -310,6 +310,7 @@ async def probe_cold_dialogue_capabilities(
                 "custom_slot": False,
                 "reason": "agent_dismissed",
             }
+        preset_name = str(bound_row.get("preset") or "messenger")
         model_ident = str(bound_row.get("model_ident") or "")
         model_slot = str(bound_row.get("model_slot") or "")
         model_tier = str(bound_row.get("model_tier") or "")
@@ -317,16 +318,16 @@ async def probe_cold_dialogue_capabilities(
         if model_ident:
             try:
                 choice = await role_models.again(model_slot, model_ident, model_tier)
-            except SlotUnavailable:
-                # Never assume the preset's image capability when a bound session's settled slot is unreadable.
-                return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
+            except SlotUnavailable as exc:
+                # Mirror TaskAgentManager._session_model: fall back to the preset default.
+                choice = await role_models.choose(preset_name, None, _nobody, use_setting=False, fallback=exc.code)
         elif model_set:
             try:
                 choice = await role_models.slot(model_set)
-            except SlotUnavailable:
-                return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
+            except SlotUnavailable as exc:
+                choice = await role_models.choose(preset_name, None, _nobody, use_setting=False, fallback=exc.code)
         else:
-            choice = await role_models.choose(str(bound_row.get("preset") or "messenger"), None, _nobody)
+            choice = await role_models.choose(preset_name, None, _nobody)
     else:
         choice = await role_models.choose("messenger", None, _nobody)
 
@@ -382,6 +383,7 @@ class ChannelService:
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._cleanup_tasks: set[asyncio.Future[Any]] = set()
         self._session_turn_gen: dict[str, int] = {}
+        self._closing = False
         self._closed = False
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
@@ -434,18 +436,26 @@ class ChannelService:
         self._track_cleanup_task(task)
 
     async def close(self) -> None:
-        """Prevent new dialogue turns and cancel any active silent turns."""
-        self._closed = True
+        """Prevent new dialogue turns, cancel active turns, and drain deferred status cleanup."""
+        self._closing = True
         active = [task for task in list(self._active_tasks) if not task.done()]
         for task in active:
             task.cancel()
         if active:
             await asyncio.gather(*active, return_exceptions=True)
+        # Allow deferred status-settle tasks (e.g. an in-flight running_write that committed
+        # during shutdown cancellation) a short bounded window to write status='closed'
+        # before forcefully cancelling any truly hung cleanup futures.
         cleanup = [task for task in list(self._cleanup_tasks) if not task.done()]
-        for task in cleanup:
-            task.cancel()
         if cleanup:
-            await asyncio.gather(*cleanup, return_exceptions=True)
+            _done, pending = await asyncio.wait(cleanup, timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
+            self._closed = True
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        else:
+            self._closed = True
 
     def _build_dialogue_tools(
         self,
@@ -571,7 +581,7 @@ class ChannelService:
         session_key: str = "main",
     ) -> dict[str, Any]:
         """Return read-only readiness and image-input support for a channel's Messenger task agent."""
-        if self._closed:
+        if self._closing or self._closed:
             return {
                 "ready": False,
                 "supports_images": False,
@@ -626,7 +636,7 @@ class ChannelService:
         max_requests: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
-        if self._closed:
+        if self._closing or self._closed:
             return DialogueTurnResult(ok=False, fallback=True, reason="host_shutting_down")
         if self._enabled is not None and not self._enabled():
             return DialogueTurnResult(ok=False, fallback=True, reason="nekopower_disabled")
@@ -771,7 +781,7 @@ class ChannelService:
         from nekopower.runtime.protocol import GatewaySpec, RuntimeLimits, TaskAgentSpec
         from utils.tokenize import truncate_to_tokens
 
-        if self._closed:
+        if self._closing or self._closed:
             return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="host_shutting_down")
 
         preset_name = session.preset or "messenger"
@@ -874,6 +884,14 @@ class ChannelService:
             "tokens_used": 0,
             "quota_exhausted": False,
         }
+
+        try:
+            if not await _await_with_deadline(self._ledger.session_alive(session), deadline):
+                return DialogueTurnResult(
+                    ok=False, fallback=True, session_id=session.id, reason="agent_dismissed"
+                )
+        except asyncio.TimeoutError:
+            return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
 
         turn_gen = self._session_turn_gen.get(session.id, 0) + 1
         self._session_turn_gen[session.id] = turn_gen

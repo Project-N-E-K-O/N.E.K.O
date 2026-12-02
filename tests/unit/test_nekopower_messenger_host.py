@@ -772,12 +772,22 @@ async def test_proactive_turn_route_prechecks_and_fallback(monkeypatch: pytest.M
     # Pre-check 2: Agent API gate not ready -> fast fallback, zero host build.
     monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
     monkeypatch.setattr(agent_facade, "_check_agent_api_gate", lambda: {"ready": False, "reasons": ["no key"], "is_free_version": False})
+
+    async def _caps_unready(**_kw: Any) -> dict[str, Any]:
+        return {"ready": False, "supports_images": False, "free": False, "custom_slot": False, "reason": "agent_api_not_ready"}
+
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_unready)
     r2 = await api_runtime.nekopower_dialogue_proactive_turn({"lanlan_name": "Xiao8", "prompt_text": "hi"})
     assert r2["ok"] is False and r2["fallback"] is True and r2["reason"] == "agent_api_not_ready"
     assert ready_called is False
 
     # Pre-check 3: Free tier daily quota exhausted -> fast fallback, zero host build.
     monkeypatch.setattr(agent_facade, "_check_agent_api_gate", lambda: {"ready": True, "reasons": [], "is_free_version": True})
+
+    async def _caps_ready_free(**_kw: Any) -> dict[str, Any]:
+        return {"ready": True, "supports_images": False, "free": True, "custom_slot": False, "reason": ""}
+
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_ready_free)
 
     async def _quota_exhausted(_cid: str) -> bool:
         return False
@@ -887,6 +897,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
         return host
 
     monkeypatch.setattr(nekopower_mount, "_check_task_agent_quota", _quota_ok)
+    monkeypatch.setattr(api_runtime, "peek_host", lambda: host)
     monkeypatch.setattr(api_runtime, "ready_host", _ready_stub)
 
     try:
@@ -2126,14 +2137,21 @@ async def test_dialogue_turn_bounds_hung_status_write_and_busy_lookup_without_cl
         orig_update = host.ledger.update_session
         release_hung_write = asyncio.Event()
         hung_write_started = asyncio.Event()
+        hung_write_settled = asyncio.Event()
         first_running_blocked = {"done": False}
         closed_calls: list[str] = []
 
         async def _intercept_update(session_id: str, **kwargs: Any) -> Any:
             if kwargs.get("status") == "running" and not first_running_blocked["done"]:
                 first_running_blocked["done"] = True
+                # Commit in FIFO order (matching real single-threaded Ledger) then stall return to asyncio.
+                res = await orig_update(session_id, **kwargs)
                 hung_write_started.set()
-                await release_hung_write.wait()
+                try:
+                    await release_hung_write.wait()
+                finally:
+                    hung_write_settled.set()
+                return res
             if kwargs.get("status") == "closed":
                 closed_calls.append(session_id)
             return await orig_update(session_id, **kwargs)
@@ -2156,8 +2174,252 @@ async def test_dialogue_turn_bounds_hung_status_write_and_busy_lookup_without_cl
         assert closed_after_t2 == closed_before_t2 + 1
 
         release_hung_write.set()
-        await asyncio.sleep(0.1)
-        # Turn 1's deferred closer saw generation mismatch and did NOT issue a stale 'closed' write!
+        await asyncio.wait_for(hung_write_settled.wait(), timeout=2.0)
+        pending_cleanup = [t for t in list(host.channels._cleanup_tasks) if not t.done()]
+        if pending_cleanup:
+            await asyncio.wait_for(asyncio.gather(*pending_cleanup), timeout=2.0)
+        # Turn 1's deferred closer saw generation mismatch and did NOT issue a stale 'closed' write,
+        # and the persisted session status remains 'closed'.
         assert len(closed_calls) == closed_after_t2
+        persisted = await host.ledger.get_session(r0.session_id)
+        assert persisted is not None and persisted.status == "closed"
+
+        # 3. During shutdown (close()), an active turn cancelled while its running_write is in flight
+        #    must still settle status='closed' via bounded cleanup drain (no orphaned 'running' row).
+        release_shutdown_write = asyncio.Event()
+        shutdown_write_started = asyncio.Event()
+        shutdown_blocked = {"done": False}
+
+        async def _intercept_shutdown_update(session_id: str, **kwargs: Any) -> Any:
+            if kwargs.get("status") == "running" and not shutdown_blocked["done"]:
+                shutdown_blocked["done"] = True
+                res = await orig_update(session_id, **kwargs)
+                shutdown_write_started.set()
+                await release_shutdown_write.wait()
+                return res
+            return await orig_update(session_id, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "update_session", _intercept_shutdown_update)
+        monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.5)
+        turn_task = asyncio.create_task(
+            host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Shutdown during running write", timeout_seconds=5.0)
+        )
+        await asyncio.wait_for(shutdown_write_started.wait(), timeout=2.0)
+
+        async def _release_soon() -> None:
+            await asyncio.sleep(0.05)
+            release_shutdown_write.set()
+
+        releaser = asyncio.create_task(_release_soon())
+        await asyncio.wait_for(host.channels.close(), timeout=2.0)
+        await releaser
+        await asyncio.gather(turn_task, return_exceptions=True)
+        after_shutdown = await host.ledger.get_session(r0.session_id)
+        assert after_shutdown is not None and after_shutdown.status == "closed"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_privacy_rotation_preserves_agent_identity_card_authors_and_fresh_transcript(
+    tmp_path: Path,
+) -> None:
+    """Privacy rotation must preserve agent_id, agents.session_id, title_by/duty_by (including cleared duty), and use a fresh session_dir."""
+    host = NekoPowerHost(
+        root=tmp_path / "privacy_rotation_identity",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Rotated OK"),
+    )
+    try:
+        r1 = await host.run_dialogue_turn(
+            lanlan_name="Xiao8", prompt_text="Normal screen turn", context_tier="screen"
+        )
+        assert r1.ok is True and r1.session_id is not None
+        old_sess = await host.ledger.get_session(r1.session_id)
+        assert old_sess is not None and old_sess.agent_id is not None
+        assert old_sess.session_dir is not None
+
+        # User customizes title and explicitly clears duty (duty="" with duty_by="user").
+        await host.ledger.write_card(old_sess.id, by="user", title="My Messenger", duty="")
+        customized = await host.ledger.get_session(old_sess.id)
+        assert customized is not None
+        assert customized.title == "My Messenger" and customized.title_by == "user"
+        assert customized.duty == "" and customized.duty_by == "user"
+
+        # Trigger privacy rotation (screen -> private).
+        r2 = await host.run_dialogue_turn(
+            lanlan_name="Xiao8", prompt_text="Private turn", context_tier="private"
+        )
+        assert r2.ok is True and r2.session_id is not None
+        assert r2.session_id != old_sess.id
+
+        new_sess = await host.ledger.get_session(r2.session_id)
+        assert new_sess is not None
+        assert new_sess.agent_id == old_sess.agent_id
+        assert new_sess.session_dir is not None and new_sess.session_dir != old_sess.session_dir
+        assert new_sess.title == "My Messenger" and new_sess.title_by == "user"
+        assert new_sess.duty == "" and new_sess.duty_by == "user"
+
+        agent = await host.ledger.agent_of(new_sess.id)
+        assert agent is not None
+        assert agent.id == old_sess.agent_id
+        assert agent.session_id == new_sess.id
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cold_probe_unreadable_slot_falls_back_to_default_and_proactive_turn_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cold probe falls back to preset default on SlotUnavailable; proactive_turn fails closed without calling ready_host."""
+    import app.agent_server as agent_facade
+    import app.agent_server.api_runtime as api_runtime
+    from nekopower.host.role_models import SLOT_NOT_FOUND, SlotUnavailable
+
+    class _MissingSlotRepo:
+        def __init__(self, *, free_default: bool) -> None:
+            self.free_default = free_default
+
+        async def list(self) -> list[Any]:
+            return []
+
+        async def resolve(self, _slot_id: str) -> Any:
+            raise SlotUnavailable(SLOT_NOT_FOUND)
+
+        async def tier(self, _host_api: str) -> dict[str, Any] | None:
+            return None
+
+    root = tmp_path / "cold_unreadable_slot"
+    host = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Init"),
+    )
+    try:
+        r0 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Init")
+        assert r0.ok is True and r0.session_id is not None
+        # Point settled session to a deleted/unreadable slot.
+        await host.ledger.update_session(
+            r0.session_id, model_slot="slot_deleted", model_ident="deadbeef12345678", model_tier=""
+        )
+    finally:
+        await host.shutdown()
+
+    # 1a. Unreadable bound slot falls back to free default Agent model -> reports free=True, custom_slot=False.
+    async def _free_default() -> dict[str, Any]:
+        return {"model": "free-default", "base_url": "http://127.0.0.1:9994/v1", "api_key": "free-access"}
+
+    caps_free = await channel_mod.probe_cold_dialogue_capabilities(
+        root=root,
+        lanlan_name="Xiao8",
+        slots=_MissingSlotRepo(free_default=True),
+        agent_config=_free_default,
+    )
+    assert caps_free["ready"] is True
+    assert caps_free["free"] is True
+    assert caps_free["custom_slot"] is False
+
+    # 1b. Unreadable bound slot with unconfigured default Agent model -> ready=False, agent_api_not_ready.
+    async def _no_default() -> dict[str, Any] | None:
+        return None
+
+    caps_none = await channel_mod.probe_cold_dialogue_capabilities(
+        root=root,
+        lanlan_name="Xiao8",
+        slots=_MissingSlotRepo(free_default=False),
+        agent_config=_no_default,
+    )
+    assert caps_none == {
+        "ready": False,
+        "supports_images": False,
+        "free": False,
+        "custom_slot": False,
+        "reason": "agent_api_not_ready",
+    }
+
+    # 2. POST /nekopower/dialogue/proactive_turn fails closed on probe error or ready=False without ready_host().
+    ready_called = False
+
+    async def _fail_ready_host() -> Any:
+        nonlocal ready_called
+        ready_called = True
+        raise AssertionError("ready_host must not be built when capability preflight fails")
+
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(
+        agent_facade,
+        "_check_agent_api_gate",
+        lambda: {"ready": True, "reasons": [], "is_free_version": False},
+    )
+    monkeypatch.setattr(api_runtime, "ready_host", _fail_ready_host)
+
+    async def _raising_probe(**_kw: Any) -> dict[str, Any]:
+        raise RuntimeError("cold db read exploded")
+
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _raising_probe)
+    r_err = await api_runtime.nekopower_dialogue_proactive_turn({"lanlan_name": "Xiao8", "prompt_text": "hi"})
+    assert r_err["ok"] is False and r_err["fallback"] is True and r_err["reason"] == "runtime_error"
+    assert ready_called is False
+
+    async def _shutting_down_probe(**_kw: Any) -> dict[str, Any]:
+        return {
+            "ready": False,
+            "supports_images": False,
+            "free": False,
+            "custom_slot": False,
+            "reason": "host_shutting_down",
+        }
+
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _shutting_down_probe)
+    r_down = await api_runtime.nekopower_dialogue_proactive_turn({"lanlan_name": "Xiao8", "prompt_text": "hi"})
+    assert r_down["ok"] is False and r_down["fallback"] is True and r_down["reason"] == "host_shutting_down"
+    assert ready_called is False
+
+
+@pytest.mark.asyncio
+async def test_dialogue_turn_rechecks_session_alive_before_marking_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the Messenger agent is dismissed during prep, run_dialogue_turn must bail before writing status='running'."""
+    runtimes: list[_FakeDialogueRuntime] = []
+    host = NekoPowerHost(
+        root=tmp_path / "dismiss_mid_prep",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=lambda on_ev, cb: (runtimes.append(_FakeDialogueRuntime(on_ev, cb, reply_text="Nope")), runtimes[-1])[1],
+    )
+    try:
+        r0 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Init")
+        assert r0.ok is True and r0.session_id is not None
+
+        orig_resolve = host.task_agents.resolve_dialogue_model
+        running_updates: list[str] = []
+        orig_update = host.ledger.update_session
+
+        async def _dismiss_during_model_resolve(session: Any, **kwargs: Any) -> Any:
+            await host.ledger.dismiss_agent(session.id, by="user")
+            return await orig_resolve(session, **kwargs)
+
+        async def _watch_update(session_id: str, **kwargs: Any) -> Any:
+            if kwargs.get("status") == "running":
+                running_updates.append(session_id)
+            return await orig_update(session_id, **kwargs)
+
+        monkeypatch.setattr(host.task_agents, "resolve_dialogue_model", _dismiss_during_model_resolve)
+        monkeypatch.setattr(host.ledger, "update_session", _watch_update)
+
+        r1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Should abort before running")
+        assert r1.ok is False and r1.fallback is True and r1.reason == "agent_dismissed"
+        assert running_updates == []
+        assert len(runtimes[-1].started_specs) == 1  # Only r0 ever started runtime.
     finally:
         await host.shutdown()

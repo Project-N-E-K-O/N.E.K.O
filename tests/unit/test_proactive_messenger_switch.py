@@ -1527,3 +1527,107 @@ async def test_messenger_only_image_support_fallback_to_legacy_discards_screensh
         is None
     )
     assert result.body.get("screen_observation") is None
+
+
+@pytest.mark.asyncio
+async def test_vision_consent_revoked_during_privacy_recheck_passes_without_calling_messenger(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """If live vision consent flips False during privacy re-check on a vision round, PASS without calling Messenger."""
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+    harness = _build_service_harness(
+        monkeypatch,
+        tmp_path,
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "PrivateDoc", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+    # Use _run_phase2_generation directly to isolate the exact TOCTOU window cleanly.
+    post_calls: list[dict] = []
+
+    async def _fail_if_called(*_a, **_kw):
+        post_calls.append({"called": True})
+        raise AssertionError("Messenger must not be called once vision consent is revoked")
+
+    monkeypatch.setattr(generation, "request_messenger_proactive_turn", _fail_if_called)
+    check_calls = {"n": 0}
+
+    async def _privacy_check_flips_epoch():
+        check_calls["n"] += 1
+        # Second call is the post-consent privacy re-check; simulate consent revoked concurrently.
+        if check_calls["n"] >= 2:
+            harness.mgr._proactive_vision_revocation_epoch = 1
+        return False
+
+    monkeypatch.setattr(generation, "_check_proactive_vision_consent", AsyncMock(return_value=None))
+    output = await generation._run_phase2_generation(
+        mgr=harness.mgr,
+        vision_consent_epoch=0,
+        round_is_current=lambda: True,
+        vision_consent_required=True,
+        proactive_sid="sid-consent-toctou",
+        model_config=SimpleNamespace(
+            has_vision_model=True,
+            conversation_model="conv-model",
+            vision_model="vis-model",
+        ),
+        lanlan_name="Yui",
+        proactive_lang="en",
+        master_name="Master",
+        system_prompt="You are Yui.",
+        dynamic_context="Check in.",
+        screenshot_b64=jpeg_b64,
+        focus_thinking=False,
+        expects_source_tag=False,
+        active_channels=["vision"],
+        selected_music_link=None,
+        selected_meme_link=None,
+        music_content=None,
+        meme_content=None,
+        is_playing_music=False,
+        music_cooldown=False,
+        messenger_privacy_mode_check=_privacy_check_flips_epoch,
+    )
+    assert output.result is not None
+    assert output.result.body["action"] == "pass"
+    assert output.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_PRIVACY
+    assert post_calls == []
+
+
+@pytest.mark.asyncio
+async def test_finalize_messenger_output_catches_pass_after_intent_label_strip() -> None:
+    """Intent-label-prefixed PASS output must return MODEL_PASS while normal text still delivers."""
+    mgr = SimpleNamespace(
+        handle_new_message=AsyncMock(),
+        current_speech_id="sid-pass-strip",
+        state=SimpleNamespace(
+            proactive_sid="sid-pass-strip",
+            is_proactive_preempted=lambda _sid: False,
+        ),
+    )
+
+    res_pass = await generation._finalize_messenger_phase2_output(
+        mgr=mgr,
+        proactive_sid="sid-pass-strip",
+        lanlan_name="Yui",
+        raw_text="用户当前操作: PASS",
+    )
+    assert res_pass.result is not None
+    assert res_pass.result.body["action"] == "pass"
+    assert res_pass.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
+
+    res_normal = await generation._finalize_messenger_phase2_output(
+        mgr=mgr,
+        proactive_sid="sid-pass-strip",
+        lanlan_name="Yui",
+        raw_text="Pass me the jasmine tea when you take a break!",
+    )
+    assert res_normal.result is None
+    assert res_normal.response_text == "Pass me the jasmine tea when you take a break!"

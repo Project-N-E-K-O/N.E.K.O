@@ -2329,14 +2329,29 @@ class Ledger:
                     existing = updated
                 return existing, bound_session, False
             # Orphaned binding or policy-tightened rotation: create a clean dialogue session under the same UNIQUE key.
-            preserved_name = bound_session.name if (bound_session is not None and rotate) else None
+            reused_agent_id: str | None = None
+            preserved_name: str | None = None
             if bound_session is not None and rotate:
+                reused_agent_id = bound_session.agent_id
+                preserved_name = bound_session.name
+                if reused_agent_id:
+                    agent_row = _agent(
+                        conn.execute("SELECT * FROM agents WHERE id = ?", (reused_agent_id,)).fetchone()
+                    )
+                    if agent_row is not None and agent_row.name:
+                        preserved_name = agent_row.name
                 # Release the user-visible display name on the rotated-out session so the new
                 # clean session keeps the exact name (matching recall_agent) while old transcript stays isolated.
                 conn.execute(
                     "UPDATE sessions SET name = ? WHERE id = ?",
                     (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
                 )
+            keep_title = bound_session is not None and rotate and (
+                bool(bound_session.title) or bound_session.title_by == "user"
+            )
+            keep_duty = bound_session is not None and rotate and (
+                bool(bound_session.duty) or bound_session.duty_by == "user"
+            )
             session_values: dict[str, Any] = {
                 "name": preserved_name or name or f"messenger-{channel_kind}-{session_key}",
                 "lanlan_name": lanlan_name,
@@ -2345,14 +2360,25 @@ class Ledger:
                 "runtime": runtime_set or "builtin",
                 "workdir": workdir,
                 "session_dir": session_dir,
-                "title": (bound_session.title if bound_session is not None and rotate and bound_session.title else title),
-                "duty": (bound_session.duty if bound_session is not None and rotate and bound_session.duty else duty),
+                "title": bound_session.title if keep_title else title,
+                "duty": bound_session.duty if keep_duty else duty,
             }
+            if keep_title:
+                session_values["title_by"] = bound_session.title_by
+            if keep_duty:
+                session_values["duty_by"] = bound_session.duty_by
+            if reused_agent_id:
+                session_values["agent_id"] = reused_agent_id
             if bound_session is not None and rotate and bound_session.model_set:
                 session_values["model_set"] = bound_session.model_set
             if session_id and not rotate:
                 session_values["id"] = session_id
             recreated = self._insert_session(conn, session_values)
+            if reused_agent_id:
+                conn.execute(
+                    "UPDATE agents SET session_id = ? WHERE id = ?",
+                    (recreated.id, reused_agent_id),
+                )
             conn.execute(
                 "UPDATE channel_bindings SET session_id = ?, runtime_set = ?, memory_policy_json = ?, updated_at = ? "
                 "WHERE id = ?",

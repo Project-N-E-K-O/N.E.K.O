@@ -1113,14 +1113,14 @@ async def nekopower_dialogue_capabilities(
         return {"ready": False, "supports_images": False, "reason": "runtime_error"}
 
     custom_slot = bool(caps.get("custom_slot"))
-    if not gate_ready and not (caps.get("ready") and custom_slot):
-        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
     if not caps.get("ready"):
         return {
             "ready": False,
             "supports_images": False,
             "reason": str(caps.get("reason") or "agent_api_not_ready"),
         }
+    if not gate_ready and not custom_slot:
+        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
 
     needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
     if needs_free_quota:
@@ -1176,7 +1176,6 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
     gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
 
-    caps: Dict[str, Any] = {}
     try:
         caps = await _probe_dialogue_model_caps(
             lanlan_name=clean_name,
@@ -1185,20 +1184,16 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
         )
     except asyncio.CancelledError:
         raise
-    except Exception:  # noqa: BLE001 - fall back to global gate check when cold probe cannot read overrides
-        caps = {}
+    except Exception:  # noqa: BLE001 - fail closed without building NekoPowerHost on capability lookup error
+        return _dialogue_fallback("runtime_error")
 
     custom_slot = bool(caps.get("custom_slot"))
-    if not gate_ready and not (caps.get("ready") and custom_slot):
+    if not caps.get("ready"):
+        return _dialogue_fallback(str(caps.get("reason") or "agent_api_not_ready"))
+    if not gate_ready and not custom_slot:
         return _dialogue_fallback("agent_api_not_ready")
-    if caps.get("reason") == "agent_dismissed":
-        return _dialogue_fallback("agent_dismissed")
 
-    needs_free_quota = (
-        bool(caps.get("free"))
-        if (caps.get("ready") and custom_slot)
-        else bool(caps.get("free") or gate_is_free)
-    )
+    needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
     if needs_free_quota:
         try:
             quota_ok = await _check_task_agent_quota("dialogue:proactive")
