@@ -84,10 +84,15 @@ class FormattingMixin:
         """Serialize messages with per-message and total token caps.
 
         When ``numbered=True``, emits ``[SOURCE {index}] {type} ({role}) | {body}``
-        preserving every message's original 1-based index even when older entries
-        are dropped for the total budget so ``source_indices`` citations remain
-        aligned with ``source_messages``. Short conversations are returned
-        byte-for-byte identical to the uncapped renderer.
+        preserving every message's original 1-based index. When a batch exceeds
+        ``total_max_tokens``, distributes remaining content tokens across all
+        messages via water-filling fair share (mirroring ``_cap_speaker_message_bodies``)
+        instead of dropping earlier messages, so extraction progress checkpoints
+        and volatile ``/scoped_history`` callers never mark unseen messages as
+        extracted. Pass ``per_message_max_tokens=0`` and ``total_max_tokens=0``
+        to bypass capping (used by ``aimport_external_daily``, which manages its
+        own lossless chunking and split-in-half retries). Short conversations
+        are returned byte-for-byte identical to the uncapped renderer.
         """
         from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
@@ -105,11 +110,11 @@ class FormattingMixin:
         def _cap_body(body: str, limit: int) -> str:
             if limit <= 0 or not body:
                 return body
-            # Bound pathological megabyte runs before tokenizing.
-            char_guard = limit * 16
+            # Bound pathological megabyte runs before tokenizing while preserving single-line format.
+            char_guard = max(limit * 16, 4096)
             if len(body) > char_guard:
                 half_chars = char_guard // 2
-                body = f"{body[:half_chars]}\n...\n{body[-half_chars:]}"
+                body = f"{body[:half_chars]} ... {body[-half_chars:]}"
             if count_tokens(body) <= limit:
                 return body
             head = limit // 2
@@ -135,26 +140,38 @@ class FormattingMixin:
         if total_budget <= 0:
             return "\n".join(line for line, _, _ in rendered)
 
-        costs = [count_tokens(line) for line, _, _ in rendered]
-        if sum(costs) + max(0, len(costs) - 1) <= total_budget:
+        line_costs = [count_tokens(line) for line, _, _ in rendered]
+        if sum(line_costs) + max(0, len(line_costs) - 1) <= total_budget:
             return "\n".join(line for line, _, _ in rendered)
 
-        # Keep the newest messages that fit within total_budget, preserving original
-        # chronological order and original 1-based [SOURCE index] labels.
-        kept: list[str] = []
-        used = 0
-        for (line, prefix, body), cost in reversed(list(zip(rendered, costs))):
-            sep = 1 if kept else 0
-            if kept and used + sep + cost > total_budget:
-                break
-            if not kept and cost > total_budget:
-                avail = max(1, total_budget - count_tokens(prefix))
-                kept.append(f"{prefix}{_cap_body(body, avail)}")
-                break
-            kept.append(line)
-            used += sep + cost
-        kept.reverse()
-        return "\n".join(kept)
+        # Fair-share water-filling over body budgets so every message remains
+        # visible in the prompt (short messages pay their actual token cost and
+        # donate unused budget to longer messages; zero messages are dropped).
+        prefix_costs = [count_tokens(prefix) for _, prefix, _ in rendered]
+        body_costs = [count_tokens(body) for _, _, body in rendered]
+        overhead = sum(prefix_costs) + max(0, len(rendered) - 1)
+        remaining_budget = max(len(rendered), total_budget - overhead)
+        allocations = [0] * len(rendered)
+        active = list(range(len(rendered)))
+        while active:
+            fair_share = remaining_budget // len(active)
+            satisfied = [idx for idx in active if body_costs[idx] <= fair_share]
+            if satisfied:
+                for idx in satisfied:
+                    allocations[idx] = body_costs[idx]
+                    remaining_budget -= body_costs[idx]
+                satisfied_set = set(satisfied)
+                active = [idx for idx in active if idx not in satisfied_set]
+                continue
+            bonus_count = remaining_budget % len(active)
+            for pos, idx in enumerate(active):
+                allocations[idx] = max(1, fair_share + (pos < bonus_count))
+            break
+
+        return "\n".join(
+            f"{prefix}{_cap_body(body, alloc)}"
+            for (_, prefix, body), alloc in zip(rendered, allocations)
+        )
 
     @classmethod
     def _messages_locale_text(

@@ -518,6 +518,10 @@ class ExternalImportMixin:
                         # Parse failures only: network errors / 429 / 5xx still retry with full backoff,
                         # since a single-fragment batch cannot be split and one hiccup must not drop the whole day.
                         parse_max_retries=1,
+                        # Daily batches are already losslessly chunked to EXTERNAL_IMPORT_DAILY_INPUT_MAX_TOKENS
+                        # and halved on output truncation; bypass lossy per-message/window capping here.
+                        per_message_max_tokens=0,
+                        conversation_max_tokens=0,
                     )
                 has_malformed_elements = (
                     extracted is not None and any(not _persistable_element(f) for f in extracted)

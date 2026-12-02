@@ -56,7 +56,7 @@ def _make_cm(tmp_path: Path):
     cm.memory_dir = str(tmp_path)
     cm.app_docs_dir = tmp_path
     cm.local_state_dir = tmp_path / "local_state"
-    cm.local_state_dir.mkdir(exist_ok=True)
+    cm.local_state_dir.mkdir(parents=True, exist_ok=True)
     character_data = (
         "小明", "小天", {}, {}, {"human": "小明", "system": "SYS"}, {}, {}, {}, {},
     )
@@ -385,6 +385,94 @@ async def test_fact_dedup_merge_graduating_weak_clue_to_5_reopens_stage2(tmp_pat
     assert survivor["signal_processed"] is False
 
 
+@pytest.mark.asyncio
+async def test_fact_dedup_ai_disclosure_merge_does_not_bump_or_reopen_weak_user_fact(tmp_path):
+    """An AI paraphrase merging into a weak user_observation must neither bump importance nor reopen Stage-2."""
+    fs, _cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+
+    existing = _fact_row(
+        "e1", "偶尔听古典音乐", importance=4, source="user_observation",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    cand = _fact_row(
+        "c1", "似乎喜欢古典音乐", importance=6, source="ai_disclosure",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs._facts["小天"] = [existing, cand]
+    await fs.asave_facts("小天")
+
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "c1", "existing_id": "e1", "entity": "master", "cosine": 0.99,
+    }])
+    fake_llm = _make_llm_mock([{"index": 0, "action": "merge"}])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=fake_llm)):
+        resolved = await resolver.aresolve("小天")
+
+    assert resolved == 1
+    fs._facts.pop("小天", None)
+    survivor = (await fs.aload_facts("小天"))[0]
+    assert survivor["id"] == "e1"
+    assert survivor["source"] == "user_observation"
+    assert survivor["importance"] == 4
+    assert survivor["signal_processed"] is True
+
+
+@pytest.mark.asyncio
+async def test_fact_dedup_external_import_stays_signal_processed_true_on_merge_and_replace(tmp_path):
+    """External-import facts must keep signal_processed=True when dedup bumps importance to >= 5."""
+    ext_meta = {"format": "journal", "event_date": "2026-11-01"}
+
+    # Case 1: merge where existing is external_import (importance 4 -> 5).
+    fs_merge, _ = _make_fs(tmp_path / "merge")
+    resolver_merge = FactDedupResolver(fs_merge)
+    e_imp = _fact_row(
+        "e_imp", "偶尔去爬山", importance=4, source="user_observation",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    e_imp["external_import"] = dict(ext_meta)
+    c_live = _fact_row(
+        "c_live", "有时去爬山", importance=4, source="user_observation",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    fs_merge._facts["小天"] = [e_imp, c_live]
+    await fs_merge.asave_facts("小天")
+    await resolver_merge.aenqueue_candidates("小天", [{
+        "candidate_id": "c_live", "existing_id": "e_imp", "entity": "master", "cosine": 0.99,
+    }])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=_make_llm_mock([{"index": 0, "action": "merge"}]))):
+        assert await resolver_merge.aresolve("小天") == 1
+    fs_merge._facts.pop("小天", None)
+    merged_survivor = (await fs_merge.aload_facts("小天"))[0]
+    assert merged_survivor["importance"] == 5
+    assert merged_survivor["signal_processed"] is True
+
+    # Case 2: replace where candidate is external_import (importance 4 -> 7 via max).
+    fs_rep, _ = _make_fs(tmp_path / "replace")
+    resolver_rep = FactDedupResolver(fs_rep)
+    e_old = _fact_row(
+        "e_old", "经常去游泳", importance=7, source="user_observation",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    c_imp = _fact_row(
+        "c_imp", "改为每周去游泳两次", importance=4, source="user_observation",
+        signal_processed=True, embedding=[0.99, 0.05],
+    )
+    c_imp["external_import"] = dict(ext_meta)
+    fs_rep._facts["小天"] = [e_old, c_imp]
+    await fs_rep.asave_facts("小天")
+    await resolver_rep.aenqueue_candidates("小天", [{
+        "candidate_id": "c_imp", "existing_id": "e_old", "entity": "master", "cosine": 0.99,
+    }])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=_make_llm_mock([{"index": 0, "action": "replace"}]))):
+        assert await resolver_rep.aresolve("小天") == 1
+    fs_rep._facts.pop("小天", None)
+    rep_survivor = (await fs_rep.aload_facts("小天"))[0]
+    assert rep_survivor["id"] == "c_imp"
+    assert rep_survivor["importance"] == 7
+    assert rep_survivor["signal_processed"] is True
+
+
 # ── F-04: weak clues skip Stage-2 thinking + archive after 30 days ───
 
 
@@ -455,6 +543,7 @@ async def test_aarchive_stale_weak_facts_archives_aged_weak_clues_after_30_days(
 
 
 def test_retirement_source_prompt_caps_budget_and_preserves_original_source_indices(tmp_path):
+    """Fair-share capping bounds total tokens without dropping any message or shifting 1-based [SOURCE n]."""
     from memory.long_term_sync import fact_source_evidence, retirement_source_prompt
     from utils.tokenize import count_tokens
 
@@ -464,26 +553,93 @@ def test_retirement_source_prompt_caps_budget_and_preserves_original_source_indi
     ]
     with (
         patch("memory.facts.FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS", 60),
-        patch("memory.facts.FACT_EXTRACTION_CONVERSATION_MAX_TOKENS", 220),
+        patch("memory.facts.FACT_EXTRACTION_CONVERSATION_MAX_TOKENS", 450),
     ):
         rendered, _instr = retirement_source_prompt(
             str(tmp_path), msgs, "", {"human": "小明", "ai": "小天"},
         )
 
-    assert count_tokens(rendered) <= 230  # small tolerance for truncation marker
-    # Must retain the newest message with its ORIGINAL index [SOURCE 12], not [SOURCE 1].
-    assert "[SOURCE 12]" in rendered
-    assert "[SOURCE 1]" not in rendered
+    assert count_tokens(rendered) <= 465  # small tolerance for BPE boundary merges
+    lines = rendered.splitlines()
+    # Every single message stays visible on its own line with original [SOURCE i] (zero messages dropped).
+    assert len(lines) == 12
+    for idx in range(1, 13):
+        assert lines[idx - 1].startswith(f"[SOURCE {idx}] ")
 
-    proof = fact_source_evidence(
-        [],
-        {"text": "最新事实", "source_indices": [12]},
-        "master",
+    for idx in (1, 12):
+        proof = fact_source_evidence(
+            [],
+            {"text": f"事实{idx}", "source_indices": [idx]},
+            "master",
+            msgs,
+            source="user_observation",
+        )
+        assert proof is not None
+        assert proof["source_message_ids"] == [f"src_{idx}"]
+
+
+def test_budgeted_conversation_short_messages_keep_full_text_under_fair_share():
+    """Water-filling leaves short messages verbatim and concentrates compression on oversized turns."""
+    from utils.tokenize import count_tokens
+
+    msgs = [
+        _FakeMsg("我住在北京", "human"),
+        _FakeMsg("超长段落开头：" + ("非常冗长的背景铺垫内容 " * 80) + "超长段落结尾", "human"),
+        _FakeMsg("我对花生过敏", "human"),
+        _FakeMsg("明天要早起赶飞机", "human"),
+    ]
+    rendered = FactStore._format_budgeted_conversation(
         msgs,
-        source="user_observation",
+        {"human": "小明", "ai": "小天"},
+        numbered=False,
+        per_message_max_tokens=300,
+        total_max_tokens=160,
     )
-    assert proof is not None
-    assert proof["source_message_ids"] == ["src_12"]
+    assert count_tokens(rendered) <= 170
+    assert len(rendered.splitlines()) == 4
+    assert "我住在北京" in rendered
+    assert "我对花生过敏" in rendered
+    assert "明天要早起赶飞机" in rendered
+    assert "超长段落开头" in rendered
+
+
+@pytest.mark.asyncio
+async def test_external_daily_import_bypasses_per_message_and_window_truncation(tmp_path):
+    """aimport_external_daily manages its own lossless chunking and must not be head-tail truncated to 500 tokens."""
+    fs, _cm = _make_fs(tmp_path)
+    captured_prompts: list[str] = []
+
+    async def _fake_llm(prompt, *_a, **_kw):
+        captured_prompts.append(prompt)
+        return [{"text": "当天完成了长篇日记整理", "importance": 6, "entity": "master"}]
+
+    middle_marker = "UNIQUE_MID_JOURNAL_MARKER_94827"
+    long_journal = (
+        ("上午记录的日常观察和读书笔记段落 " * 60)
+        + f"\n{middle_marker}\n"
+        + ("下午复盘的工作细节和个人感想段落 " * 60)
+    )
+    candidates = [{
+        "text": long_journal,
+        "source_file": "memories/2026-11-01.md",
+        "source_section": "",
+        "event_date": "2026-11-01",
+    }]
+    with (
+        patch("memory.facts.EXTERNAL_IMPORT_DAILY_CALL_INTERVAL", 0),
+        patch("memory.facts.FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS", 120),
+        patch("memory.facts.FACT_EXTRACTION_CONVERSATION_MAX_TOKENS", 200),
+        patch.object(fs, "_allm_call_with_retries", new=AsyncMock(side_effect=_fake_llm)),
+    ):
+        result = await fs.aimport_external_daily(
+            "小天", candidates, "hermes", "2026-12-01T00:00:00",
+        )
+
+    assert result["added"] == 1
+    assert result["failed_days"] == 0
+    assert len(captured_prompts) == 1
+    # Middle marker would have been sliced away if 120/200-token lossy capping had fired.
+    assert middle_marker in captured_prompts[0]
 
 
 @pytest.mark.asyncio

@@ -914,13 +914,28 @@ def retirement_evidence(directory):
             for row in state.get('evidence', {}).get('retirements', [])]
 
 
-def retirement_source_prompt(directory, messages, formatted, names):
+def retirement_source_prompt(
+    directory,
+    messages,
+    formatted,
+    names,
+    *,
+    per_message_max_tokens: int | None = None,
+    total_max_tokens: int | None = None,
+):
     if not messages:
         return formatted, ''
     from memory.facts import FactStore
     # Exactly one source position per stored message, including multiline bodies;
-    # long bodies or oversized windows are token-capped while keeping original 1-based indices.
-    numbered = FactStore._format_budgeted_conversation(messages, names, numbered=True)
+    # long bodies or oversized windows use fair-share token capping (or stay uncapped
+    # when a caller such as aimport_external_daily passes 0/0 after its own lossless chunking).
+    numbered = FactStore._format_budgeted_conversation(
+        messages,
+        names,
+        numbered=True,
+        per_message_max_tokens=per_message_max_tokens,
+        total_max_tokens=total_max_tokens,
+    )
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '
                       'Resolve first-person statements using the SOURCE speaker, not names mentioned in the text. '

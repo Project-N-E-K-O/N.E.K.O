@@ -1548,7 +1548,12 @@ class FactDedupResolver:
                     merged.append(cand_id)
                 existing['merged_from_ids'] = merged
                 cur_imp = safe_importance(existing)
-                if preference != 'old' and not source_trust_protected:
+                ai_merges_into_user = (
+                    is_private_pair
+                    and exist_source == 'user_observation'
+                    and cand_source == 'ai_disclosure'
+                )
+                if preference != 'old' and not source_trust_protected and not ai_merges_into_user:
                     existing['importance'] = min(10, cur_imp + 1)
                 # A trust-arbitrated correction is replacement semantics even
                 # when the surviving side is represented by ``merge``.  The
@@ -1567,13 +1572,17 @@ class FactDedupResolver:
                             # User paraphrase corroborated an earlier AI disclosure:
                             # monotonically upgrade to user_observation, replace AI
                             # message citations with the user's proof (or clear if none),
-                            # and reopen Stage-2 when importance >= 5.
+                            # and reopen Stage-2 when importance >= 5 (excluding external imports).
                             existing['source'] = 'user_observation'
                             existing.pop('source_message_ids', None)
                             existing.pop('source_created_at', None)
                             if cand_proof.get('source_message_ids'):
                                 existing.update(merge_fact_source_evidence({}, cand_proof))
-                            if safe_importance(existing, 5) >= 5:
+                            if (
+                                safe_importance(existing, 5) >= 5
+                                and not isinstance(existing.get('external_import'), dict)
+                                and not isinstance(cand.get('external_import'), dict)
+                            ):
                                 existing['signal_processed'] = False
                         else:
                             if cand_proof.get('source_message_ids') and (
@@ -1583,12 +1592,15 @@ class FactDedupResolver:
                                 merged_proof = merge_fact_source_evidence(existing, cand_proof)
                                 existing.pop('source_created_at', None)
                                 existing.update(merged_proof)
-                            # Weak clue (importance < 5) graduated to >= 5 via corroboration:
-                            # reopen Stage-2 for private user_observation facts.
+                            # Weak clue (importance < 5) graduated to >= 5 via user corroboration:
+                            # reopen Stage-2 for private non-imported user_observation facts only.
                             if (
                                 exist_source == 'user_observation'
+                                and cand_source == 'user_observation'
                                 and cur_imp < 5
                                 and safe_importance(existing, 5) >= 5
+                                and not isinstance(existing.get('external_import'), dict)
+                                and not isinstance(cand.get('external_import'), dict)
                             ):
                                 existing['signal_processed'] = False
                 mutated_survivor_identities.add(exist_identity)
@@ -1621,6 +1633,7 @@ class FactDedupResolver:
                     and cand_source == 'user_observation'
                     and cur < 5
                     and safe_importance(cand, 5) >= 5
+                    and not isinstance(cand.get('external_import'), dict)
                 ):
                     cand['signal_processed'] = False
                 # ``replace`` selects the candidate assertion rather than
