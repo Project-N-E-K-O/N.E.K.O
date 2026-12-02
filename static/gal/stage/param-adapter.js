@@ -197,10 +197,11 @@
           // EyeBlink 组里按 L/R（或 左/右）挑一只眼
           var pick = gIds.filter(function (id) {
             var n = (names[id] || '') + ' ' + id;
-            // Only an explicit side word or a standalone L / R suffix counts
-            // ("Right Eye Open Control" ends in "l" but is not the left eye).
-            return spec.side === 'L' ? /(^|[^a-z])L($|[^a-z])|左|\bleft\b/i.test(n)
-                                     : /(^|[^a-z])R($|[^a-z])|右|\bright\b/i.test(n);
+            // A side word, or an uppercase L / R not inside an uppercase word and not
+            // starting a lowercase word: ParamEyeOpenL / EyeBlinkL / Eye_L count, while
+            // "Control" (lowercase l), "EYE_BLINK_R" (the L of BLINK) and "Rotation" do not.
+            return spec.side === 'L' ? (/(?:^|[^A-Z])L(?![a-z])/.test(n) || /左|left/i.test(n))
+                                     : (/(?:^|[^A-Z])R(?![a-z])/.test(n) || /右|right/i.test(n));
           });
           for (k = 0; k < pick.length; k++) if (take(ch, pick[k], 'group')) return;
         } else {

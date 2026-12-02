@@ -396,13 +396,18 @@ class SceneMediaMixin(object):
                       (root, getattr(self, 'root', None), os.path.join(os.path.expanduser('~'), 'Documents', 'N.E.K.O'))
                       if r]
         for path in candidates:
+            if not os.path.exists(path):
+                continue
+            # The first existing file decides: the custom-API switch and the image keys
+            # must come from the same core_config.json (no fallback to another root's keys),
+            # and a file being rewritten / corrupt counts as not configured.
             try:
                 with open(path, 'r', encoding='utf-8') as f:
-                    raw = json.load(f) or {}
+                    raw = json.load(f)
             except Exception:
-                continue
-            # The first readable file decides: the custom-API switch and the image keys
-            # must come from the same core_config.json (no fallback to another root's keys).
+                raise RuntimeError('image_not_configured')
+            if not isinstance(raw, dict):
+                raise RuntimeError('image_not_configured')
             return raw
         raise RuntimeError('image_not_configured')
 
@@ -612,6 +617,10 @@ class SceneCGMixin(object):
         payload = payload or {}
         cg = payload.get('cg') or {}
         heroine = str(payload.get('heroine') or '').strip()[:40]
+        if not heroine and hasattr(self, 'authoring_names'):
+            # Playback may send no name (snapshot without catgirlName); use the same identity
+            # pre-generation used, so both sides land on one cache key.
+            heroine = str(self.authoring_names().get('catgirl_name') or '').strip()[:40]
         kind = cg.get('kind')
         show = str(cg.get('show') or '').strip()
         because = str(cg.get('because') or '').strip()

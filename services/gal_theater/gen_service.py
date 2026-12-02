@@ -113,6 +113,21 @@ class _Reply(object):
         return self.content
 
 
+def _to_workshop_reply(reply):
+    """Convert a _Reply into the workshop SDK's ModelReply at the workshop callback boundary.
+
+    ModelAgent.call_llm only reads .content from SDK ModelReply instances; any other object is
+    treated as the content itself and rejected (workshop_model_response_invalid). This path
+    already runs inside the workshop, so the SDK is importable here.
+    """
+    if not isinstance(reply, _Reply):
+        return reply
+    out = _workshop('sdk').ModelReply(reply.content, reply.model, reply.usage)
+    if reply.finish_reason is not None:
+        object.__setattr__(out, 'finish_reason', reply.finish_reason)
+    return out
+
+
 def _workshop(sub):
     """M45: newer main app versions moved the story workshop from services/theater_workshop to top-level theater_workshop -- accept both layouts."""
     import importlib
@@ -1014,7 +1029,7 @@ class GenService(HerWorksMixin, SourcesMixin, TalkMixin, StoryGenMixin, SceneMed
 
         reply = self._call_real_model(messages, **options)
         self._accumulate_usage(job, reply)
-        return reply
+        return _to_workshop_reply(reply)
 
     def _accumulate_usage(self, job, reply):
         """Interface (2): add the token usage from a model reply to the job state.

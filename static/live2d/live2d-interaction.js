@@ -2520,6 +2520,8 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             }
             if (!hasMoved) return;
             // GAL show: her position follows the staging; a tap still plays her touch motion.
+            // Once blocked, the rest of this gesture stays blocked even if the show ends first.
+            if (galDragBlocked) return;
             if (document.body && document.body.classList.contains('neko-gal-curtain-on')) { galDragBlocked = true; return; }
             // The physical-crop host owns coordinate writes, but the local interaction still
             // commits the drag generation above when the shared pointer crosses the threshold.
