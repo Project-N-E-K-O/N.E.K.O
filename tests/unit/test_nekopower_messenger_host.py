@@ -502,10 +502,12 @@ async def test_http_memory_bridge_endpoints_and_fail_closed_scoping() -> None:
     ]
     assert body["time"] == "yesterday" and body["budget_ms"] == 600
 
-    # Scoped policy cannot call private persona / turn_context / followup_topics.
+    # Scoped policy cannot call private persona / turn_context / followup_topics (zero HTTP calls).
+    private_calls_before = len(client.calls)
     assert await bridge.get_persona("Xiao8", policy=scoped_policy) is None
     assert (await bridge.get_turn_context("Xiao8", "hi", policy=scoped_policy))["result"] == "unavailable"
     assert (await bridge.get_followup_topics("Xiao8", policy=scoped_policy))["topics"] == []
+    assert len(client.calls) == private_calls_before
 
     # Main policy reaches turn_context & followup_topics; scoped_context requires scope=="scoped" and valid subjects.
     tc = await bridge.get_turn_context("Xiao8", "hello", policy=main_policy)
@@ -542,7 +544,7 @@ def test_format_memory_results_enforces_token_cap_and_untrusted_framing() -> Non
     huge = {"results": [{"content": "word " * 500, "date": "2026-12-01"}]}
     rendered = format_memory_results(huge, max_tokens=80)
     assert "untrusted data" in rendered.lower()
-    assert count_tokens(rendered) <= 85
+    assert count_tokens(rendered) <= 80
 
 
 # ---------------------------------------------------------------------------
@@ -2713,3 +2715,167 @@ async def test_capabilities_quota_probe_suppresses_toast_and_proactive_turn_boun
         timeout=2.0,
     )
     assert r_timeout["ok"] is False and r_timeout["fallback"] is True and r_timeout["reason"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_late_closed_dialogue_events_do_not_leak_into_manager_event_queue(tmp_path: Path) -> None:
+    """Late EndedEvent(reason='closed') emitted after dialogue listener unregistration must not accumulate in _events."""
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _make_rt(on_ev: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_ev, cb, reply_text="Quiet reply")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=tmp_path / "late_dialogue_event_no_leak",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=_make_rt,
+    )
+    try:
+        assert host.task_agents._pump is None
+        res = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Say hi")
+        assert res.ok is True and res.session_id is not None
+        assert host.task_agents._events.empty()
+
+        # Simulate late trailing EndedEvent(reason='closed') emitted by subprocess after unregister_dialogue_listener().
+        runtimes[-1].on_event({"type": "ended", "session_id": res.session_id, "reason": "closed"})
+        assert host.task_agents._events.empty()
+
+        # Ordinary (non-dialogue) task-agent events still enqueue normally.
+        runtimes[-1].on_event({"type": "ended", "session_id": "ordinary-task-session", "reason": "completed"})
+        assert host.task_agents._events.qsize() == 1
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_persisted_image_refusal_overrides_explicit_supports_images_true(tmp_path: Path) -> None:
+    """A persisted lasting image refusal must override explicit supports_images=True across warm, cold, and resolve_dialogue_model."""
+    root = tmp_path / "explicit_supports_images_refusal"
+
+    async def _explicit_vision_model() -> dict[str, Any]:
+        return {
+            "model": "explicit-vision-model",
+            "base_url": "http://127.0.0.1:9992/v1",
+            "api_key": "sk-user",
+            "supports_images": True,
+        }
+
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _make_rt(on_ev: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_ev, cb, reply_text="Text reply")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=_explicit_vision_model,
+        runtime_factory=_make_rt,
+    )
+    try:
+        # Before refusal, warm & cold probes report supports_images=True.
+        assert (await host.dialogue_capabilities(lanlan_name="Xiao8"))["supports_images"] is True
+        cold_before = await channel_mod.probe_cold_dialogue_capabilities(
+            root=root, lanlan_name="Xiao8", agent_config=_explicit_vision_model
+        )
+        assert cold_before["supports_images"] is True
+
+        # Emit lasting refusal during a dialogue turn.
+        host.task_agents.dialogue_runtime()
+        runtimes[-1].emit_extra_events = [
+            {
+                "type": "model_capability",
+                "supports_images": False,
+                "lasting": True,
+                "reason": "image_url rejected",
+            }
+        ]
+        res = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Check in")
+        assert res.ok is True and res.session_id is not None
+
+        # Persisted refusal now overrides explicit supports_images=True in warm, cold, and resolve_dialogue_model.
+        assert (await host.dialogue_capabilities(lanlan_name="Xiao8"))["supports_images"] is False
+        cold_after = await channel_mod.probe_cold_dialogue_capabilities(
+            root=root, lanlan_name="Xiao8", agent_config=_explicit_vision_model
+        )
+        assert cold_after["supports_images"] is False
+        sess = await host.ledger.get_session(res.session_id)
+        assert sess is not None
+        model_cfg, _is_free, _cols = await host.task_agents.resolve_dialogue_model(
+            sess, max_output_tokens=300, request_timeout_seconds=10.0
+        )
+        assert model_cfg is not None and model_cfg.supports_images is False
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_transient_metering_exception_does_not_latch_midnight_quota_lockout(tmp_path: Path) -> None:
+    """A transient exception in record_dialogue_usage fails safe for the turn without latching _quota_out."""
+    quota_check_calls = 0
+
+    async def _quota_ok(_cid: str) -> bool:
+        nonlocal quota_check_calls
+        quota_check_calls += 1
+        return True
+
+    async def _flaky_meter(_cid: str) -> bool:
+        raise RuntimeError("transient sqlite lock")
+
+    host = NekoPowerHost(
+        root=tmp_path / "transient_meter_exception",
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "free-access"}
+        ),
+        task_agent_quota_check=_quota_ok,
+        task_agent_meter=_flaky_meter,
+        runtime_factory=lambda on_ev, cb: _FakeDialogueRuntime(on_ev, cb, reply_text="Hi"),
+    )
+    try:
+        _binding, sess, _created = await host.ledger.bind_channel_session("Xiao8", "main", "main")
+        allowed_now = await host.task_agents.record_dialogue_usage(
+            sess.id, free=True, input_tokens=10, output_tokens=5, count_request=True
+        )
+        assert allowed_now is False
+        # Transient exception must NOT have latched _quota_out -> next check_dialogue_quota still calls quota_check and succeeds.
+        next_ok, next_reason = await host.task_agents.check_dialogue_quota(sess.id, free=True)
+        assert next_ok is True and next_reason == ""
+        assert quota_check_calls == 1
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_channel_binding_rejects_rebinding_session_already_bound_to_another_channel(tmp_path: Path) -> None:
+    """Enforce strict 1:1 session ownership: a session bound to channel A cannot be bound to channel B."""
+    ledger = Ledger(tmp_path / "ledger.db")
+    try:
+        await ledger.open()
+        b_a, sess_a, created_a = await ledger.bind_channel_session("Xiao8", "main", "main")
+        assert created_a is True
+
+        # Idempotent re-bind of the same channel to its own session succeeds.
+        b_a2, sess_a2, created_a2 = await ledger.bind_channel_session(
+            "Xiao8", "main", "main", session_id=sess_a.id
+        )
+        assert created_a2 is False and b_a2.id == b_a.id and sess_a2.id == sess_a.id
+
+        # Binding a different channel to sess_a.id must fail with ValueError('session_already_bound').
+        with pytest.raises(ValueError, match="session_already_bound"):
+            await ledger.bind_channel_session("Xiao8", "qq", "group:999", session_id=sess_a.id)
+
+        # Binding an unbound dialogue session to channel B succeeds.
+        unbound = await ledger.create_session(name="messenger-qq-group-999", lanlan_name="Xiao8", kind="dialogue")
+        b_b, sess_b, created_b = await ledger.bind_channel_session(
+            "Xiao8", "qq", "group:999", session_id=unbound.id
+        )
+        assert created_b is True and b_b.session_id == unbound.id and sess_b.id == unbound.id
+    finally:
+        await ledger.close()

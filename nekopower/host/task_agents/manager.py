@@ -269,6 +269,7 @@ class TaskAgentManager(
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
         self._dialogue_budget: dict[str, dict[str, Any]] = {}
+        self._closed_dialogue_sessions: dict[str, None] = {}
         # Direct /runs may ask without starting a model runtime or taking a session slot.
         self._direct_questions: dict[str, _Session] = {}
         self._queue: deque[str] = deque()
@@ -1143,6 +1144,10 @@ class TaskAgentManager(
             if listener is not None:
                 listener(event)
                 return
+            if sid in self._closed_dialogue_sessions:
+                if event.get("type") == "ended":
+                    self._closed_dialogue_sessions.pop(sid, None)
+                return
         self._track_external_taint(event)
         self._events.put_nowait({**event, "_taint_tracked": True})
 
@@ -1154,6 +1159,7 @@ class TaskAgentManager(
         budget_state: dict[str, Any] | None = None,
     ) -> None:
         """Route built-in runtime events and pre-request budget checks for a silent dialogue session."""
+        self._closed_dialogue_sessions.pop(session_id, None)
         self._dialogue_listeners[session_id] = listener
         if budget_state is not None:
             self._dialogue_budget[session_id] = budget_state
@@ -1162,6 +1168,12 @@ class TaskAgentManager(
         """Stop routing runtime events and budget checks for ``session_id`` to a dialogue listener."""
         self._dialogue_listeners.pop(session_id, None)
         self._dialogue_budget.pop(session_id, None)
+        # Keep a bounded tombstone so late trailing events (e.g. EndedEvent(reason='closed'))
+        # emitted after runtime.close() do not accumulate unconsumed in self._events.
+        self._closed_dialogue_sessions.pop(session_id, None)
+        self._closed_dialogue_sessions[session_id] = None
+        while len(self._closed_dialogue_sessions) > 512:
+            self._closed_dialogue_sessions.pop(next(iter(self._closed_dialogue_sessions)), None)
 
     def dialogue_runtime(self) -> Any:
         """Return the built-in runtime shared with dialogue sessions (lazy-created on first use)."""
@@ -1191,6 +1203,8 @@ class TaskAgentManager(
             "request_timeout_seconds": float(request_timeout_seconds),
             "max_retries": 0,
         }
+        if cfg.get("supports_images", True) and not await self._sees_images(cfg):
+            cfg["supports_images"] = False
         model_cfg = await self._model_of(cfg, resolve_fallback=False)
         return model_cfg, bool(choice.free), choice.columns()
 
@@ -1208,9 +1222,8 @@ class TaskAgentManager(
                 "custom_slot": False,
                 "reason": "agent_api_not_ready",
             }
-        if "supports_images" in choice.config:
-            supports_images = bool(choice.config["supports_images"])
-        else:
+        supports_images = bool(choice.config.get("supports_images", True))
+        if supports_images:
             supports_images = await self._sees_images(choice.config)
         return {
             "ready": True,
@@ -1309,13 +1322,15 @@ class TaskAgentManager(
             return True
         now = self._ledger._clock()
         still_allowed = True
+        explicit_denial = False
         if count_request and self._meter is not None:
             try:
                 if not await self._meter(f"dialogue:{session_id}"):
                     still_allowed = False
+                    explicit_denial = True
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - treat metering failure as quota-exhausted for safety
+            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
                 still_allowed = False
         metered_input = max(0, int(input_tokens)) + max(0, int(cache_write))
         metered_output = max(0, int(output_tokens))
@@ -1327,11 +1342,12 @@ class TaskAgentManager(
                     metered_output,
                 ):
                     still_allowed = False
+                    explicit_denial = True
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - treat token metering failure conservatively
+            except Exception:  # noqa: BLE001 - fail safe for this turn without latching midnight lockout
                 still_allowed = False
-        if not still_allowed:
+        if explicit_denial:
             self._note_quota(False, now=now)
         return still_allowed
 

@@ -537,7 +537,7 @@ CREATE TABLE IF NOT EXISTS channel_bindings (
     updated_at REAL NOT NULL,
     UNIQUE (lanlan_name, channel_kind, session_key)
 );
-CREATE INDEX IF NOT EXISTS channel_bindings_by_session ON channel_bindings (session_id);
+CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_by_session ON channel_bindings (session_id);
 """
 
 
@@ -2453,6 +2453,16 @@ class Ledger:
                         f"session {session_id!r} belongs to {found.lanlan_name!r}, expected {lanlan_name!r}"
                     )
                 target_session = found
+            owner_row = conn.execute(
+                "SELECT lanlan_name, channel_kind, session_key FROM channel_bindings WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if owner_row is not None and (
+                owner_row["lanlan_name"],
+                owner_row["channel_kind"],
+                owner_row["session_key"],
+            ) != (lanlan_name, channel_kind, session_key):
+                raise ValueError("session_already_bound")
         if target_session is None:
             session_values = {
                 "name": name or f"messenger-{channel_kind}-{session_key}",

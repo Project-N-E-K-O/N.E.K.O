@@ -339,9 +339,8 @@ async def probe_cold_dialogue_capabilities(
             "custom_slot": False,
             "reason": "agent_api_not_ready",
         }
-    if "supports_images" in choice.config:
-        supports_images = bool(choice.config["supports_images"])
-    else:
+    supports_images = bool(choice.config.get("supports_images", True))
+    if supports_images:
         supports_images = bool(
             await ModelCapabilityStore(paths.model_capabilities_json).sees_images(
                 choice.config.get("base_url"), choice.config.get("model")
