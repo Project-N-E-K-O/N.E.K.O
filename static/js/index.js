@@ -407,7 +407,9 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             // A named revision-zero snapshot is local to this preview. If a
             // same-name switch is already mounting a positive revision, its
             // identity commit alone does not consume this preview's asset.
-            const originalPinnedModelAttempt = coldStart && !modelBoot && !expected && explicitPreview
+            const isPinnedColdBoot = (coldStart && !modelBoot && !expected)
+                || (!!modelBoot?.pinned && expected === modelBoot);
+            const originalPinnedModelAttempt = isPinnedColdBoot && explicitPreview
                 && data.lanlan_name === name && (!currentName || currentName === name)
                 && snapshotHasLocalModel
                 && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
@@ -416,11 +418,19 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 explicitPreview && data.lanlan_name === name);
             if (liveSwitch) {
                 const outcome = await liveSwitch;
-                // Ordinary web boot has no modelBoot to await a queued preview.
-                if (explicitPreview && (outcome.applied || (!modelBoot && outcome.queued))) {
+                // Ordinary web boot has no modelBoot to await a queued preview,
+                // and a pinned desktop IPC boot must also retain its validated
+                // snapshot asset across a same-name positive commit.
+                if (explicitPreview && (outcome.applied || (outcome.queued && (!modelBoot || originalPinnedModelAttempt != null)))) {
                     const ownsPreview = await waitForQueuedPageHandoff(name, switchRevision, modelBoot, true);
                     if (!ownsPreview || !pageSwitchIntentApplied(name, switchRevision)) {
-                        retirePageModelBootstrap(modelBoot);
+                        if (modelBoot && window.__nekoPageModelConfigPending === modelBoot
+                            && outcome.queued && !window.appCharacter?.hasOtherCommittedPageModel?.(name)) {
+                            modelBoot.retryHandoff = outcome.queued;
+                            modelBoot.retryable = true;
+                        } else {
+                            retirePageModelBootstrap(modelBoot);
+                        }
                         return false;
                     }
                     const committedRevision = validPageSwitchRevision(window.lanlan_config?.switch_revision);
@@ -428,12 +438,14 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                         && outcome.queued?.revision === 0 && committedRevision > 0
                         && (snapshotType !== 'live2d' || window.lanlan_config?.model_type === 'live2d')
                         && committedRevision === priorHighWater
-                        && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
+                        && !state.isSwitchingCatgirl
+                        && (!window.__nekoPageModelConfigPending || window.__nekoPageModelConfigPending === modelBoot)
                         && latestPageSwitchRevision() === priorHighWater
                         && window.appCharacter?.committedPageModelAttempt?.() === originalPinnedModelAttempt
                         && window.appCharacter?.hasCommittedPageModel?.(name, committedRevision);
                     if (!keepQueuedPinnedModelSnapshot) {
                         publishPinnedPreviewRevision(name, switchRevision);
+                        retirePageModelBootstrap(modelBoot);
                         return true;
                     }
                 } else if (outcome.applied) {

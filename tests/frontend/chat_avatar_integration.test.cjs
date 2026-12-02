@@ -7066,3 +7066,148 @@ for (const scenario of ['matching IPC portrait','stale identity','no replacement
         assert.equal(h.dom.chatAvatarPreviewStatus.textContent,keep?'chat.avatarPreviewReady · Live2D':'chat.avatarPreviewFailed');
     });
 }
+
+for (const result of ['rollback', 'commit', 'pagehide']) {
+    test('ordinary non-IPC Live2D cold boot waits for switch settlement: ' + result,
+        { timeout: 5000 }, async () => {
+            const h = setupReviewWindow('/'), w = h.window;
+            const barrier = deferred(), rolesRequested = deferred(), roles = deferred();
+            const pathA = '/static/fixtures/A-ordinary.model3.json';
+            const pathB = '/static/fixtures/B-ordinary.model3.json';
+            const profile = (name, revision, url) => ({
+                ...desktopAvatarConfig(name, 'live2d', revision, url),
+                _reserved: { character_uid: name === 'A' ? UID_A : UID_B },
+            });
+            let holdRoles = false;
+            const startup = startDesktopAvatarBootstrap(h, null, async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    // Pause the automatic pageConfigReady -> initLive2DModel boot
+                    // right before the settlement guard, after startPageConfigLoad
+                    // has already passed its own startup barriers.
+                    w.__nekoSevenDayTutorialStateReady = barrier.promise;
+                    return { ok: true, json: async () => profile('A', 82, pathA) };
+                }
+                if (url === '/api/characters' && holdRoles) {
+                    rolesRequested.resolve();
+                    return roles.promise;
+                }
+                if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                    return { ok: true, json: async () => ({ success: true, model_info: { path: pathB } }) };
+                }
+                return { ok: true, json: async () => ({}) };
+            }, true);
+            w.location = { pathname: '/', search: '', href: 'https://example.test/' };
+            w.__NEKO_MULTI_WINDOW__ = false;
+            assert.equal(await startup.ready, true);
+            assert.equal(w.lanlan_config.lanlan_name, 'A');
+            assert.equal(w.cubism4Model, pathA);
+            holdRoles = true;
+            const switching = w.handleCatgirlSwitch('B', 'A', { switchRevision: 83 });
+            await rolesRequested.promise;
+            barrier.resolve();
+            for (let i = 0; i < 6; i++) await new Promise(setImmediate);
+            for (const delay of [1500, 4000, 8000]) {
+                await advanceModelBootTimer(h, delay);
+            }
+            assert.deepEqual(startup.loads, [], 'ordinary boot must not load while B/83 owns the active switch');
+            if (result === 'pagehide') {
+                const pending = h.listeners.get('neko-character-switch-settled') || [];
+                assert.equal(pending.length, 1);
+                w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: false }));
+                await new Promise(setImmediate);
+                assert.deepEqual(h.listeners.get('neko-character-switch-settled'), []);
+            }
+            holdRoles = false;
+            const takeover = result === 'commit';
+            roles.resolve(takeover
+                ? { ok: true, json: async () => ({ '猫娘': { B: profile('B', 83, pathB) } }) }
+                : { ok: false, status: 503 });
+            assert.equal(await switching, takeover);
+            for (let i = 0; i < 8; i++) await new Promise(setImmediate);
+            assert.equal(w.lanlan_config.lanlan_name, takeover ? 'B' : 'A');
+            const expected = result === 'pagehide' ? null : takeover ? pathB : pathA;
+            assert.equal(w.live2dManager?.getCurrentModel()?.url || null, expected);
+            assert.deepEqual(startup.loads, expected ? [expected] : [], 'ordinary boot recovers on rollback and yields on takeover');
+            assert.equal((h.listeners.get('neko-character-switch-settled') || []).length, 0);
+            assert.equal((h.listeners.get('pagehide') || []).length, 0);
+        });
+}
+
+for (const variant of ['changed asset', 'same asset', 'newer owner']) {
+    test('desktop IPC named VRM preview retains queued saved asset across positive commit: ' + variant,
+        { timeout: 5000 }, async () => {
+            const h = setupReviewWindow('/A'), w = h.window;
+            w.__NEKO_MULTI_WINDOW__ = true;
+            w.__nekoRequestConfigInjection = () => {};
+            const reading = deferred(), page = deferred(), mountEntered = deferred(), mount = deferred();
+            const old = '/static/vrm/old.vrm';
+            const saved = variant === 'same asset' ? old : '/static/vrm/saved.vrm';
+            const b = '/static/vrm/B.vrm';
+            h.context.fetch = async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    assert.equal(new URL(String(url), w.location.href).searchParams.get('lanlan_name'), 'A');
+                    reading.resolve();
+                    await page.promise;
+                    return { ok: true, json: async () => desktopAvatarConfig('A', 'vrm', 0, saved) };
+                }
+                if (url === '/api/characters') return { ok: true, json: async () => ({ '猫娘': {
+                    A: { model_type: 'vrm', vrm: old, _reserved: { character_uid: UID_A } },
+                    B: { model_type: 'vrm', vrm: b, _reserved: { character_uid: UID_B } },
+                } }) };
+                return { ok: true, json: async () => ({}) };
+            };
+            const paths = reviewFbAttachVrm(h);
+            const m = w.vrmManager;
+            let waited = false;
+            m.initThreeJS = async () => {
+                if (w.appState.isSwitchingCatgirl && !waited) {
+                    waited = true;
+                    mountEntered.resolve();
+                    await mount.promise;
+                }
+            };
+            const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+            const positive = w.handleCatgirlSwitch('A', '', { switchRevision: 83 });
+            try {
+                await mountEntered.promise;
+                const originalAttempt = w.appState._currentSwitchAttemptId;
+                // Deliver desktop IPC after A/83 starts loading old.vrm.
+                w.dispatchEvent(new h.context.CustomEvent('neko:config-injected', {
+                    detail: { lanlan_name: 'A', switch_revision: 0, model_type: 'vrm' },
+                }));
+                await reading.promise;
+                assert.equal(w.__nekoPageModelConfigPending?.pinned, true);
+                page.resolve();
+                for (let i = 0; i < 8 && !w.appState._pendingCatgirlSwitch; i++) await new Promise(setImmediate);
+                assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl, 'A');
+                assert.equal(w.appState._pendingCatgirlSwitch?.switchRevision, 0);
+                assert.deepEqual(paths, [], 'the A/0 snapshot arrived before A/83 finished mounting');
+                if (variant === 'newer owner') {
+                    assert.equal(await w.handleCatgirlSwitch('B', 'A', { switchRevision: 84 }), false);
+                }
+                mount.resolve();
+                await positive;
+                for (let i = 0; i < 20; i++) {
+                    if ([...h.timers.values()].some(t => t.delay === 50)) await advanceModelBootTimer(h, 50);
+                    else await new Promise(setImmediate);
+                }
+                assert.equal(await ready, variant !== 'newer owner');
+                await boot;
+                if (variant === 'newer owner') {
+                    assert.deepEqual([w.lanlan_config.lanlan_name, w.lanlan_config.switch_revision], ['B', 84]);
+                    assert.deepEqual(paths, [old, b], 'superseded desktop preview may not load its saved path');
+                    assert.equal(m.currentModel.url, b);
+                } else {
+                    assert.equal(w.appCharacter.committedPageModelAttempt(), originalAttempt);
+                    assert.equal(w.getPageSwitchRevision(), 83, 'local revision zero does not lower authority');
+                    assert.deepEqual([w.lanlan_config.lanlan_name, w.lanlan_config.switch_revision], ['A', 0]);
+                    assert.equal(w.vrmModel, saved);
+                    assert.equal(m.currentModel.url, saved);
+                    assert.deepEqual(paths, variant === 'same asset' ? [old] : [old, saved]);
+                }
+            } finally {
+                page.resolve();
+                mount.resolve();
+            }
+        });
+}
