@@ -78,15 +78,58 @@ def _resp_with_finish_reason(reason: str):
 
 
 @pytest.mark.asyncio
-async def test_chat_openai_preserves_an_explicit_empty_api_key() -> None:
+async def test_chat_openai_preserves_an_explicit_empty_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-should-not-leak")
+    seen_auth_headers: list[str | None] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_auth_headers.append(request.headers.get("authorization"))
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "local-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
     client = llm_client_module.ChatOpenAI(
         model="local-model",
         base_url="http://127.0.0.1:11434/v1",
         api_key="",
+        use_shared_http_pool=False,
     )
     try:
+        assert client._aclient.api_key == ""
+        assert client._client.api_key == ""
         assert client._aclient.auth_headers == {}
         assert client._client.auth_headers == {}
+        assert callable(client._aclient._api_key_provider)
+        assert callable(client._client._api_key_provider)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as async_http:
+            aclient = client._aclient.with_options(http_client=async_http)
+            await aclient.chat.completions.create(
+                model="local-model",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+        with httpx.Client(transport=httpx.MockTransport(_handler)) as sync_http:
+            sclient = client._client.with_options(http_client=sync_http)
+            sclient.chat.completions.create(
+                model="local-model",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+        assert seen_auth_headers == [None, None]
     finally:
         await client.aclose()
 

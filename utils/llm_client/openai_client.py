@@ -123,6 +123,16 @@ def _merge_extra_content(old: dict | None, new: dict) -> dict:
     return merged
 
 
+def _empty_sync_api_key() -> str:
+    """Return an empty API key so openai >= 2.54 allows keyless local endpoints."""
+    return ""
+
+
+async def _empty_async_api_key() -> str:
+    """Return an empty API key so openai >= 2.54 allows keyless local endpoints."""
+    return ""
+
+
 class ChatOpenAI:
     """OpenAI-compatible chat client with streaming, invoke, and resource management."""
 
@@ -278,10 +288,24 @@ class ChatOpenAI:
             if keepalive_expiry is not None:
                 sync_http = install_stale_connection_retry(sync_http, label="LLM HTTP")
 
-            client_kw["http_client"] = async_http
-            created_aclient = AsyncOpenAI(**client_kw)
-            client_kw["http_client"] = sync_http
-            created_client = OpenAI(**client_kw)
+            # openai >= 2.54 rejects a literal empty string api_key with
+            # OpenAIError unless credentials come from a provider callable.
+            # Using a callable that returns "" keeps auth_headers empty (no
+            # Bearer header for keyless local endpoints) and ignores
+            # OPENAI_API_KEY across openai 2.x while keeping the string key
+            # above for HTTP pool keying.
+            async_client_kw = {
+                **client_kw,
+                "api_key": _empty_async_api_key if _api_key == "" else _api_key,
+                "http_client": async_http,
+            }
+            created_aclient = AsyncOpenAI(**async_client_kw)
+            sync_client_kw = {
+                **client_kw,
+                "api_key": _empty_sync_api_key if _api_key == "" else _api_key,
+                "http_client": sync_http,
+            }
+            created_client = OpenAI(**sync_client_kw)
         except BaseException:
             if release_borrowed is not None:
                 release_borrowed()
