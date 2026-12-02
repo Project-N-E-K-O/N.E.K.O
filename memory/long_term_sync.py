@@ -934,21 +934,40 @@ def retirement_source_prompt(
     formatted,
     names,
     *,
+    lang=None,
     per_message_max_tokens: int | None = None,
     total_max_tokens: int | None = None,
 ):
     if not messages:
         return formatted, ''
+    from config.prompts.prompts_memory import get_fact_source_context_tag
     from memory.facts import FactStore
+    from memory.message_sources import message_line_context
+
+    def mark(message):
+        # A line said while the screen was shared, or a reply relaying a system
+        # push, carries its mark after the speaker (see FACT_SOURCE_CONTEXT_TAG).
+        # Messages read back from the stored rows hold it in additional_kwargs.
+        # Per-turn extraction (strong memory off) hands over the turn's own
+        # messages, which still hold it where Main stamped it.
+        kwargs = getattr(message, 'additional_kwargs', None)
+        context = kwargs.get('memory_line_context') if isinstance(kwargs, dict) else None
+        if not context:
+            context = message_line_context(message, getattr(message, 'type', ''))
+        tag = get_fact_source_context_tag(context, lang)
+        return f' {tag}' if tag else ''
+
     # Exactly one source position per stored message, including multiline bodies;
     # long bodies or oversized windows use fair-share token capping (or stay uncapped
     # when a caller such as aimport_external_daily passes 0/0 after its own lossless chunking).
+    # The mark sits in the line's prefix, so capping a body never cuts it.
     numbered = FactStore._format_budgeted_conversation(
         messages,
         names,
         numbered=True,
         per_message_max_tokens=per_message_max_tokens,
         total_max_tokens=total_max_tokens,
+        speaker_mark=mark,
     )
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '

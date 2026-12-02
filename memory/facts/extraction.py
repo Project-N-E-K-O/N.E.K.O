@@ -198,21 +198,22 @@ class ExtractionMixin:
         name_mapping['ai'] = lanlan_name
         if speaker_label:
             name_mapping['human'] = speaker_label
-        from memory.long_term_sync import retirement_source_prompt
-        conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
-            messages,
-            "",
-            name_mapping,
-            per_message_max_tokens=per_message_max_tokens,
-            total_max_tokens=conversation_max_tokens,
-        )
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
                 roles=frozenset({'human', 'user'}),
             ),
             ui_language=_facts_facade.get_global_language_full(),
+        )
+        from memory.long_term_sync import retirement_source_prompt
+        conversation_text, source_instruction = retirement_source_prompt(
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
+            messages,
+            "",
+            name_mapping,
+            lang=prompt_lang,
+            per_message_max_tokens=per_message_max_tokens,
+            total_max_tokens=conversation_max_tokens,
         )
 
         template = _facts_facade.get_fact_extraction_prompt(prompt_lang)

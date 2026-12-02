@@ -183,9 +183,18 @@ async def watch(request: Request):
     try:
         if data.get("action") == "start":
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
+            # Read only now: two overlapping starts both waited above, and the
+            # one that resumes second replaces what the first one set, not
+            # what was there when both began.
+            previous = state.get("watch_together_id")
+            # Both set before anything else can run: an event of the new video
+            # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
+            if isinstance(previous, str) and previous:
+                # Switching to another video ends the previous one as an experience.
+                _schedule_watch_experience(previous, data)
             return {"id": identifier}
         identifier = data["id"]
         if state.get("watch_together_id") != identifier:
@@ -201,9 +210,150 @@ async def watch(request: Request):
         safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
         await asyncio.to_thread(_library_call, "record_watch", identifier, position, safe)
         _count_watch_event(state, identifier, safe["type"])
+        # Asked again, with nothing awaited between this and the scheduling:
+        # another video may have started while the record was being saved.
+        # The switch already asked for this viewing's last write; one more now
+        # could land after a write of the viewing that replaced it and, when
+        # both are the same video, put the older progress back on their card.
+        if safe["type"] in _EXPERIENCE_EVENTS and state.get("watch_together_id") == identifier:
+            _schedule_watch_experience(identifier, data)
         return {"ok": True}
     except (KeyError, ValueError, TypeError):
         raise HTTPException(400, "Invalid viewing record")
+
+
+# Events after which a viewing is written down as a shared experience: the end
+# of the video, leaving the scene, and a pause (the last thing the scene
+# reports when its window is simply closed).
+_EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
+
+
+# Card writes in flight, one per viewing, and the viewings that reported
+# another event while theirs was running (with that event's request fields).
+_watch_card_tasks: dict[str, asyncio.Task] = {}
+_watch_card_dirty: dict[str, dict] = {}
+# The write scheduled last, whatever viewing it belongs to: the next one waits
+# for it, so writes reach memory_server in the order they were asked for.
+_watch_card_tail: list[asyncio.Task] = []
+
+
+def _schedule_watch_experience(identifier: str, data: dict) -> None:
+    """Write the viewing's card in the background; the request does not wait for memory_server.
+
+    The viewing record is already saved when this is called, and the page
+    is waiting for its answer (a new video cannot start until ``start``
+    returns). One write per viewing runs at a time. It reads the viewing
+    record when it runs, so an event that arrives meanwhile only asks for
+    one more pass (sent with the latest event's request fields): the last
+    pass always sees the latest record, and an earlier slow request can
+    never land after a later one.
+
+    Writes of different viewings run one after another in the order they
+    were scheduled. Two viewings of the same video share one card
+    (``watch:<job>``); without the order, the write of the viewing that was
+    just left could land after the write of the one that replaced it and
+    put its older progress back.
+    """
+    running = _watch_card_tasks.get(identifier)
+    if running is not None and not running.done() and running.get_loop() is asyncio.get_running_loop():
+        _watch_card_dirty[identifier] = dict(data)
+        return
+    # No write of this viewing is running on this loop (a task left behind by
+    # a loop that has since stopped will never finish and counts as none).
+    request_fields = dict(data)
+    loop = asyncio.get_running_loop()
+    before = _watch_card_tail[-1] if _watch_card_tail else None
+    if before is not None and (before.done() or before.get_loop() is not loop):
+        before = None
+
+    async def run() -> None:
+        try:
+            if before is not None:
+                # Its outcome is its own; only the order matters here.
+                await asyncio.wait({before})
+            fields = request_fields
+            while True:
+                # An event that arrived while this was waiting its turn is covered by this pass.
+                fields = _watch_card_dirty.pop(identifier, fields)
+                await _record_watch_experience(identifier, fields)
+                if identifier not in _watch_card_dirty:
+                    return
+        finally:
+            if _watch_card_tasks.get(identifier) is asyncio.current_task():
+                del _watch_card_tasks[identifier]
+                _watch_card_dirty.pop(identifier, None)
+
+    task = asyncio.create_task(run())
+    _watch_card_tasks[identifier] = task
+    _watch_card_tail[:] = [task]
+
+
+def _clock(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+async def _record_watch_experience(identifier: str, data: dict) -> None:
+    """Keep a video that was actually played as a shared-experience card (``watch:<job>``).
+
+    The card says which video, how far it was played and whether it reached
+    its end: what the local viewing history holds, nothing from inside the
+    video. Opening or selecting a video without playing it writes nothing.
+    The viewing history has no delete, and neither has this card. Never
+    raises: the viewing record itself is already saved.
+    """
+    try:
+        from config.prompts.prompts_memory import (
+            EXPERIENCE_WATCH_COMPLETED,
+            EXPERIENCE_WATCH_PROGRESS,
+            EXPERIENCE_WATCH_PROGRESS_NO_DURATION,
+            EXPERIENCE_WATCH_SUMMARY,
+            get_experience_wording,
+        )
+        from main_logic.watch_together.preparation import session_language
+        from main_routers.game_router.char_info import _extract_request_render_language_full
+        from main_routers.shared_state import get_session_manager
+        from utils.shared_experience_client import upsert_shared_experience
+
+        def read():
+            library = application_library()
+            brief = library.watch_brief(identifier)
+            if brief is None or not brief["played"]:
+                return None
+            brief["title"] = library.title(brief["job"], brief["version"]) or brief["job"]
+            brief["duration"] = library.duration(brief["job"], brief["version"])
+            return brief
+
+        brief = await asyncio.to_thread(read)
+        if brief is None:
+            return
+        manager = get_session_manager().get(brief["character"])
+        language = session_language(manager, _extract_request_render_language_full(data))
+        progress = ""
+        if not brief["completed"] and brief["progress"] is not None:
+            if brief["duration"]:
+                progress = get_experience_wording(EXPERIENCE_WATCH_PROGRESS, language).format(
+                    position=_clock(brief["progress"]), duration=_clock(brief["duration"]))
+            else:
+                progress = get_experience_wording(EXPERIENCE_WATCH_PROGRESS_NO_DURATION, language).format(
+                    position=_clock(brief["progress"]))
+        await upsert_shared_experience(
+            brief["character"],
+            key=f"watch:{brief['job']}",
+            kind="video",
+            source="watch_together",
+            title=brief["title"],
+            status="completed" if brief["completed"] else "ongoing",
+            progress=progress,
+            summary=get_experience_wording(EXPERIENCE_WATCH_SUMMARY, language),
+            outcome=get_experience_wording(EXPERIENCE_WATCH_COMPLETED, language) if brief["completed"] else "",
+            event_start_at=brief["first_played"],
+            event_end_at=brief["last_played"],
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"Watch shared experience failed: {type(exc).__name__}")
 
 
 def _count_watch_event(state: dict, identifier: str, kind: str) -> None:

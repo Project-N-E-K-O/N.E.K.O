@@ -80,6 +80,7 @@ class FormattingMixin:
         numbered: bool = False,
         per_message_max_tokens: int | None = None,
         total_max_tokens: int | None = None,
+        speaker_mark=None,
     ) -> str:
         """Serialize messages with per-message and total token caps.
 
@@ -93,6 +94,11 @@ class FormattingMixin:
         to bypass capping (used by ``aimport_external_daily``, which manages its
         own lossless chunking and split-in-half retries). Short conversations
         are returned byte-for-byte identical to the uncapped renderer.
+
+        ``speaker_mark``: optional callable taking a message and returning text
+        placed right after its speaker, before the ``|`` (for example a note that
+        the line was said while the screen was shared). It is part of the line's
+        prefix: its tokens count as overhead and capping a body never cuts it.
         """
         from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
@@ -127,10 +133,11 @@ class FormattingMixin:
             content = getattr(msg, 'content', '')
             if not numbered and not isinstance(content, (str, list)):
                 continue
+            mark = speaker_mark(msg) if speaker_mark is not None else ''
             prefix = (
-                f"[SOURCE {index}] {msg_type} ({role}) | "
+                f"[SOURCE {index}] {msg_type} ({role}){mark} | "
                 if numbered
-                else f"{role} | "
+                else f"{role}{mark} | "
             )
             raw_body = cls._flatten_message_content(content)
             body = _cap_body(raw_body, per_msg)

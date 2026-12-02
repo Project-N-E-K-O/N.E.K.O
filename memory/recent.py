@@ -20,6 +20,15 @@ from memory.thinking_llm import (
     output_cap_rejected,
     response_hit_output_limit,
 )
+from memory.experiences import (
+    SUMMARY_EXPERIENCES_KEY,
+    has_keyed_visit_diary,
+    has_user_participation,
+    parse_experience_ops,
+    render_catalog_line,
+    span_event_window,
+    span_fingerprint,
+)
 from memory.message_sources import (
     is_theater_episode_summary,
     is_theater_memory_message,
@@ -50,7 +59,7 @@ from contextlib import suppress
 from config.prompts.prompts_memory import (
     get_recent_history_manager_prompt, get_detailed_recent_history_manager_prompt,
     get_further_summarize_prompt, get_history_review_prompt,
-    get_summary_stale_hint,
+    get_summary_stale_hint, render_summary_experience_addendum,
 )
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.language_utils import (
@@ -67,6 +76,7 @@ from config import (
     RECENT_COMPRESS_THRESHOLD_ITEMS,
     RECENT_SUMMARY_MAX_TOKENS,
     RECENT_PER_MESSAGE_MAX_TOKENS,
+    RECENT_MEMO_INPUT_MAX_TOKENS,
     RECENT_SUMMARY_STALE_HOURS,
     RECENT_COMPRESS_INPUT_BUDGET_TOKENS,
     RECENT_HARD_CAP_TOKENS,
@@ -94,6 +104,98 @@ def _safe_print(*args, **kwargs):
         kwargs.pop("file", None)
         kwargs.pop("flush", None)
         print(safe, **kwargs)
+
+
+class CompressionResult(tuple):
+    """What ``compress_history`` returns: ``(memo message, summary text)``.
+
+    Still a pair, so existing callers keep unpacking it. ``experience_ops``
+    carries the shared-experience changes the adopted summary answer asked
+    for (``memory.experiences.parse_experience_ops``); it is empty when the
+    answer had none, when they were malformed, or when nobody but the
+    character spoke in the compressed span.
+    """
+
+    experience_ops: list
+
+    def __new__(cls, memo, summary, experience_ops=()):
+        result = super().__new__(cls, (memo, summary))
+        result.experience_ops = list(experience_ops)
+        return result
+
+
+_MEMO_PREFIXES: tuple[str, ...] = ()
+
+
+def _is_memo_message(message) -> bool:
+    """Whether a message is the memo a previous compression left at the head of the history."""
+    global _MEMO_PREFIXES
+    if not isinstance(message, SystemMessage) or not isinstance(message.content, str):
+        return False
+    if not _MEMO_PREFIXES:
+        from config.prompts.prompts_sys import MEMORY_MEMO_WITH_SUMMARY
+
+        _MEMO_PREFIXES = tuple(
+            prefix for prefix in (
+                template.split("{summary}", 1)[0].strip() for template in MEMORY_MEMO_WITH_SUMMARY.values()
+            ) if prefix
+        )
+    return message.content.lstrip().startswith(_MEMO_PREFIXES)
+
+
+# The line that sets a memo's older content apart: a divider on a line of its own.
+_MEMO_DIVIDER_RE = re.compile(r"\n[ \t]*---[ \t]*(?:\n|$)")
+
+
+def _memo_for_refeed(content: str) -> str:
+    """The previous memo as the next compression reads it.
+
+    The memo is the previous summary, up to RECENT_SUMMARY_MAX_TOKENS + 100
+    long. Cut like an ordinary message it lost its middle paragraphs every
+    time it was fed back in; within RECENT_MEMO_INPUT_MAX_TOKENS it goes in
+    whole. A memo past that (a history review may write one) keeps its start
+    and, in two sevenths of the budget, its end: the older content sits
+    there, and a request of the user's kept in it must still reach the
+    model. With a divider, the older content is cut on its own and the
+    divider stays in front of it, so what follows is still read as older.
+    """
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens
+
+    cap = RECENT_MEMO_INPUT_MAX_TOKENS
+    if not isinstance(content, str) or count_tokens(content) <= cap:
+        return content
+    older_budget = cap * 2 // 7
+    divider = _MEMO_DIVIDER_RE.search(content)
+    if divider is None:
+        return truncate_head_tail_tokens(content, cap - older_budget, older_budget)
+    older = truncate_head_tail_tokens(
+        content[divider.end():].strip(), older_budget // 2, older_budget - older_budget // 2,
+    )
+    # Start and end of the newer part as well: what the summary was told to
+    # keep word for word may be the last thing written before the divider.
+    newer_budget = cap - min(count_tokens(older), older_budget) - 8
+    newer = truncate_head_tail_tokens(
+        content[:divider.start()].rstrip(), newer_budget * 2 // 3, newer_budget - newer_budget * 2 // 3,
+    )
+    return f"{newer}\n\n---\n\n{older}"
+
+
+def _with_memo_prefix(original, revised):
+    """``revised`` as the memo it replaces: with the memo prefix ``original`` had, if it lost it.
+
+    A review may rewrite the memo and is only told to keep the entry, not
+    its opening words. The memo is recognized by those words, so one saved
+    without them would be cut like an ordinary message from then on.
+    """
+    if not _is_memo_message(original) or _is_memo_message(revised):
+        return revised
+    if not isinstance(revised, SystemMessage) or not isinstance(revised.content, str):
+        return revised
+    content = original.content.lstrip()
+    prefix = next((item for item in _MEMO_PREFIXES if content.startswith(item)), "")
+    if not prefix:
+        return revised
+    return SystemMessage(content=f"{prefix} {revised.content.strip()}")
 
 
 def _detect_recent_prompt_language(text: str) -> str:
@@ -933,6 +1035,10 @@ class CompressedRecentHistoryManager:
         # A successful write from another producer invalidates the cached disk
         # baseline even when the next physical read is transiently unavailable.
         self._cached_disk_versions = {}
+        # memory.experiences.ExperienceStore, set by whoever builds the memory
+        # components. None: summaries are not asked for shared experiences and
+        # none are written.
+        self.experience_store = None
 
     # ── Unpersisted-batch ledger ────────────────────────────────────────────────
     def _pending_batches(self, lanlan_name: str) -> list:
@@ -1959,6 +2065,11 @@ class CompressedRecentHistoryManager:
                         detailed,
                         admission_generation,
                     )
+                    if splice_status == 'merged':
+                        # The memo is on disk and the file lock is released.
+                        await self.acommit_compression_experiences(
+                            lanlan_name, snapshot, compressed_result, admission_generation,
+                        )
         except (MaintenanceModeError, recent_file.RecentFileDeletedError):
             raise
         except Exception as e:
@@ -2029,9 +2140,11 @@ class CompressedRecentHistoryManager:
             logger.debug(f"[RecentHistory] {lanlan_name}: 写 recent_meta 失败: {e}")
 
     def _render_message_content(self, msg):
-        from utils.tokenize import truncate_head_tail_tokens
+        from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
 
         content = getattr(msg, 'content', '')
+        if _is_memo_message(msg):
+            return _memo_for_refeed(content)
         half_cap = self._summary_message_half_cap()
         if isinstance(content, str):
             return truncate_head_tail_tokens(content, half_cap, half_cap)
@@ -2110,11 +2223,16 @@ class CompressedRecentHistoryManager:
             .replace("{MASTER_NAME}", master_name)
         )
 
-    async def _invoke_summary_llm(self, prompt):
+    async def _invoke_summary_llm(self, prompt, *, extras=None):
         """Call summary LLM (3 retries + exponential network/429 backoff); return summary string on success,
         None on failure. Excludes further_compress / memo wrapping / stale anchors, handled by
         compress_history after receiving summary. Single Stage-1 compression and segmented map
         share this method.
+
+        ``extras``: a dict that receives the answer's optional
+        ``experiences`` value as the model wrote it (unvalidated), when the
+        answer carried one. Whether an answer counts as a summary is decided
+        by its ``summary`` key alone, exactly as without ``extras``.
         """
         retries = 0
         max_retries = 3
@@ -2142,6 +2260,10 @@ class CompressedRecentHistoryManager:
                         else json.dumps(raw_summary, ensure_ascii=False)
                     )
                     _safe_print(f"💗摘要结果：{summary}")
+                    if extras is not None and isinstance(summary_json, dict):
+                        extras.pop(SUMMARY_EXPERIENCES_KEY, None)
+                        if SUMMARY_EXPERIENCES_KEY in summary_json:
+                            extras[SUMMARY_EXPERIENCES_KEY] = summary_json[SUMMARY_EXPERIENCES_KEY]
                     return summary
                 else:
                     _safe_print('💥 摘要failed: ', response_content)
@@ -2267,6 +2389,18 @@ class CompressedRecentHistoryManager:
             detailed,
             locale_text=locale_text,
         )
+        # Shared experiences ride this call: only the final Stage-1 prompt asks
+        # for them (never a segment or a reduce step), and only when the user
+        # took part in what is being compressed. A span holding a visit diary
+        # is not asked either: the diary has its own card, erased with the
+        # person it is about, and a card written from its text would not be.
+        wants_experiences = (
+            getattr(self, "experience_store", None) is not None
+            and has_user_participation(messages)
+            and not has_keyed_visit_diary(messages)
+        )
+        if wants_experiences:
+            prompt += "\n\n" + await self._experience_addendum(lanlan_name, lang)
 
         # Past-block time decay: if time since last actual past-block update exceeds
         # RECENT_SUMMARY_STALE_HOURS, prepend hint asking LLM to move clearly
@@ -2295,18 +2429,32 @@ class CompressedRecentHistoryManager:
         # avoiding stage-2). Use bounded counter loop to reproduce behavior while avoiding original `continue`
         # potentially looping forever without count increments.
         summary = None
+        experience_ops = []
         for _ in range(3):
-            s = await self._invoke_summary_llm(prompt)
+            # One dict per attempt: the experiences kept are those of the
+            # Stage-1 answer that ends up adopted, never of a discarded one.
+            extras = {} if wants_experiences else None
+            # Without experiences the call is made exactly as before.
+            s = await (
+                self._invoke_summary_llm(prompt, extras=extras) if wants_experiences
+                else self._invoke_summary_llm(prompt)
+            )
             if s is None:
                 # Repeated stage-1 failure: never generate empty memo, protecting existing memo/uncompressed originals.
                 logger.warning(f"[RecentHistory] {lanlan_name} 摘要连续失败，跳过本轮压缩")
                 return None
             if await acount_tokens(s) <= MAX_SUMMARY_TOKENS:
                 summary = s
-                break
-            reduced = await self.further_compress(s)
-            if reduced is not None:
-                summary = reduced if isinstance(reduced, str) else json.dumps(reduced, ensure_ascii=False)
+            else:
+                reduced = await self.further_compress(s)
+                if reduced is not None:
+                    summary = reduced if isinstance(reduced, str) else json.dumps(reduced, ensure_ascii=False)
+            if summary is not None:
+                if extras:
+                    # A malformed list costs the cards only; the summary stands.
+                    experience_ops = await asyncio.to_thread(
+                        parse_experience_ops, extras.get(SUMMARY_EXPERIENCES_KEY),
+                    )
                 break
             # Stage-2 failure → retry stage-1 (up to 3 rounds).
         if summary is None:
@@ -2326,7 +2474,77 @@ class CompressedRecentHistoryManager:
             MEMORY_MEMO_WITH_SUMMARY,
             lang,
         ).format(summary=summary)
-        return SystemMessage(content=memo_text), summary
+        return CompressionResult(SystemMessage(content=memo_text), summary, experience_ops)
+
+    async def _experience_addendum(self, lanlan_name, lang):
+        """The prompt block asking a summary for shared experiences, with the cards it may update."""
+        try:
+            catalog = await self.experience_store.aactive_catalog(lanlan_name)
+            lines = await asyncio.to_thread(lambda: [render_catalog_line(card) for card in catalog])
+        except Exception as e:
+            # Without a catalog the model can still create cards; duplicates are caught by title.
+            logger.warning(f"[RecentHistory] {lanlan_name} 读取共同经历目录失败: {type(e).__name__}")
+            lines = []
+        return render_summary_experience_addendum(
+            lang, lines, master_name=self.name_mapping['human'], lanlan_name=lanlan_name,
+        )
+
+    async def acommit_compression_experiences(
+        self, lanlan_name, snapshot, compressed, admission_generation=None,
+    ):
+        """Write the shared-experience cards of a compression whose memo was just committed.
+
+        Both commit paths call this, and only after their commit returned
+        ``'merged'``: the foreground splice in ``update_history`` and the
+        background ``merge_backup_memo``. A compression that was preempted,
+        failed or found the history changed writes nothing, so no card
+        describes a summary that never landed. Runs after the recent file's
+        critical section; the store has its own lock and nothing here nests
+        the two. Never raises: losing the cards must not undo the commit.
+
+        ``snapshot`` is the compressed span (theater capsules are skipped):
+        its fingerprint makes a replay a no-op, and its message times date
+        the cards.
+
+        ``admission_generation`` is the recent file's generation the
+        compression was admitted under. A character released or deleted
+        since then gets no cards: both callers reach this after awaits, and
+        the write would otherwise bring the directory back. The store also
+        refuses to create that directory for a compression write, which
+        covers a deletion landing after this check.
+        """
+        store = getattr(self, "experience_store", None)
+        ops = getattr(compressed, "experience_ops", None)
+        if store is None or not ops:
+            return
+        try:
+            if (
+                admission_generation is not None
+                and recent_file.capture_recent_generation(admission_generation[0]) != admission_generation
+            ):
+                logger.info(f"[RecentHistory] {lanlan_name} 角色已释放或删除，本轮共同经历不写入")
+                return
+            span = [message for message in snapshot if not is_theater_memory_message(message)]
+            fingerprint, window = await asyncio.to_thread(
+                lambda: (span_fingerprint(span), span_event_window(span)),
+            )
+            # A cancellation (the character being renamed or deleted cancels
+            # its background tasks and then moves the directory) waits for a
+            # write already handed to a worker thread: the cancel is only
+            # reported once nothing can still touch the directory.
+            outcome = await _await_recent_mutation_to_completion(
+                lambda: store.apply_compression(
+                    lanlan_name, ops, fingerprint=fingerprint, event_window=window,
+                ),
+            )
+            logger.info(
+                f"[RecentHistory] {lanlan_name} 共同经历：新建 {outcome['created']}，"
+                f"更新 {outcome['updated']}{'（重放，跳过）' if outcome['skipped'] else ''}"
+            )
+        except MaintenanceModeError:
+            logger.info(f"[RecentHistory] {lanlan_name} 云存档维护中，本轮共同经历未写入")
+        except Exception as e:
+            logger.warning(f"[RecentHistory] {lanlan_name} 写入共同经历失败: {type(e).__name__}: {e}")
 
     async def _compress_unless_preempted(self, messages, lanlan_name, detailed, preempted):
         """Run compress_history, returning None if ``preempted`` resolves first."""
@@ -2758,25 +2976,53 @@ class CompressedRecentHistoryManager:
                 )
                 return ('failed', None, 'ambiguous_review_sources')
             first_source = len(snapshot) - capacity
+            # A visit diary is known by its idempotency key. The rewritten
+            # message has to keep it: later compressions skip a span with a
+            # diary when they ask for shared experiences, because a card
+            # written from the diary's text would not be erased with the
+            # person it is about.
+            diary_keys = {
+                slot: message_metadata(current[slot]).get(recent_file.RECENT_IDEMPOTENCY_META_KEY)
+                for slot in review_slots if has_keyed_visit_diary([current[slot]])
+            }
+            range_holds_a_diary = bool(diary_keys)
             retained = []
+            retained_sources = []
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
                     if source_index < first_source:
                         continue
-                    source = message_metadata(current[review_slots[source_index - first_source]])
+                    source_slot = review_slots[source_index - first_source]
+                    source = message_metadata(current[source_slot])
                     previous = message_metadata(snapshot[source_index])
                     if any(key in previous and previous[key] != source.get(key) for key in sync_keys):
                         return ('failed', None, 'review_source_changed')
                     sync_metadata = {key: source[key] for key in sync_keys if key in source}
+                    diary_key = diary_keys.pop(source_slot, None)
+                    if diary_key is not None:
+                        sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
                     if sync_metadata:
                         replacement = _copy_message_metadata(
                             replacement, {**message_metadata(replacement), **sync_metadata},
                         )
                 retained.append(replacement)
+                retained_sources.append(source_index)
             take_count = min(capacity, len(retained))
             if take_count == 0:
                 return ('white', None, 'review sources no longer present')
+            if range_holds_a_diary and any(source is None for source in retained_sources[-take_count:]):
+                # Judged on what would actually be written, after the cut to
+                # capacity. A message of unknown source in a range that held a
+                # diary may be the diary, or a copy of it, without its key
+                # (the keyed one may even be among those the cut dropped).
+                # There is no telling, so nothing of this review is written.
+                # Reported as a failure, not as a wasted review: a wasted one
+                # may be retried at once, and the same history would get the
+                # same answer and pay for the model again on every trigger.
+                # A failure backs off and gives up on unchanged input.
+                logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里有来源不明的消息，范围内又有串门日记，放弃本次审阅")
+                return ('failed', None, 'visit diary not traceable through review')
 
             # Keep the existing splice layout, but carry each retained message's own provenance.
             review_slot_set = set(review_slots)
@@ -3081,6 +3327,7 @@ class CompressedRecentHistoryManager:
                         source_indexes = []
                     else:
                         head = sys_msgs[0] if sys_msgs else (snapshot[0], 0)
+                        head = (_with_memo_prefix(snapshot[0], head[0]), head[1])
                         corrected_messages = [message for message, _ in [head, *others]]
                         source_indexes = [source for _, source in [head, *others]]
 
