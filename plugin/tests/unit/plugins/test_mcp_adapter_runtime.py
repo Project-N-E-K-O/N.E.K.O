@@ -1650,9 +1650,14 @@ async def test_confirm_never_moves_a_mapping_without_a_local_handler(monkeypatch
         lambda **kwargs: original(transport=httpx.MockTransport(respond)),
     )
 
+    warnings = []
+    monkeypatch.setattr(plugin.ctx.logger, "warning", lambda message, *a, **k: warnings.append(message))
+
     assert await plugin._confirm_pending_chat_tools_locked("srv") == 0
     assert "mcp_srv_tool" not in plugin._chat_tools
     assert "mcp_srv_tool" in plugin._pending_chat_tools
+    assert len(warnings) == 1
+    assert "rolled back 0" in warnings[0] and "kept 1 pending" in warnings[0]
 
 
 @pytest.mark.asyncio

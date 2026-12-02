@@ -1811,6 +1811,8 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             return 0
 
         confirmed_count = 0
+        rolled_back_count = 0
+        kept_pending_count = 0
         for tid in pending_ids:
             info = self._pending_chat_tools.pop(tid, None)
             if info is None:
@@ -1820,15 +1822,18 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                 # No local handler (released by a removal that then failed): never
                 # confirm it; keep it pending so a later disable retries the removal.
                 self._pending_chat_tools[tid] = info
+                kept_pending_count += 1
             elif llm_name in confirmed_names:
                 self._chat_tools[tid] = info
                 confirmed_count += 1
             else:
                 _rollback(llm_name)
-        if confirmed_count < len(pending_ids):
+                rolled_back_count += 1
+        if rolled_back_count or kept_pending_count:
             self.ctx.logger.warning(
                 f"Remote registration confirmed for {confirmed_count}/{len(pending_ids)} "
-                f"chat tool(s) of server '{server_name}'; unconfirmed ones rolled back"
+                f"chat tool(s) of server '{server_name}'; rolled back {rolled_back_count}, "
+                f"kept {kept_pending_count} pending for a later removal retry"
             )
         return confirmed_count
 
