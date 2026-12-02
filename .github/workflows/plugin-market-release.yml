@@ -418,7 +418,7 @@ jobs:
           --select E4,E7,E9,F,I --exclude vendor "plugin-repo/${MARKET_PLUGIN_DIRECTORY}"
 
       - name: Download exact release build output
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.release.outputs.artifact-id }}
           path: release-build-output
@@ -617,7 +617,7 @@ jobs:
       # Evidence is written by workflow-owned code only: no checkout, install,
       # or execution of plugin-controlled code can touch it before signing.
       - name: Download exact build output
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.release.outputs.artifact-id }}
           path: build-output
@@ -714,7 +714,7 @@ jobs:
     steps:
       # No checkout, install, or execution of plugin-controlled code in this job.
       - name: Download exact signing input
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.evidence.outputs.artifact-id }}
           path: signed-output

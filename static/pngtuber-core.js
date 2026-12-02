@@ -27,6 +27,7 @@
     const PNGTUBER_LAYERED_CANVAS_MAX_RENDER_EDGE = 1024;
     const PNGTUBER_EDGE_SNAP_MIN_VISIBLE_PX = 200;
     const PNGTUBER_EDGE_SNAP_DURATION_MS = 260;
+    const PNGTUBER_DISPLAY_RESIZE_SETTLE_MS = 120;
     const REMIX_MESH_DEFORM_STRENGTH = 0.28;
     const PNGTUBER_PLUS_VISIBLE_VALUES = new Set([0, 10, 20, 30, 1, 21, 12, 32, 3, 13, 4, 15, 26, 36, 27, 38]);
     // 空闲低频驱动（对齐 live2d-core.js round-2 模式）：呼吸是 0.32Hz 正弦、
@@ -4462,13 +4463,77 @@
             return true;
         }
 
+        setupViewportRecovery() {
+            if (this._teardownViewportRecovery || window.pngtuberManager !== this || isModelManagerPage()) return;
+
+            let timer = null;
+            let recoveryPending = false;
+            const recoverPlacement = () => {
+                timer = null;
+                if (this._dragState || this._touchZoomState || this._viewportRecoveryLoadGeneration
+                    || this._goodbyeClicked || this._isInReturnState
+                    || window.isNekoModelCatTransitionActive?.() || window._nekoModelReturnEnterPromise) return;
+                recoveryPending = false;
+                if (window.pngtuberManager !== this || !canInteractWithAvatar() || !this.image
+                    || this.container?.style.display === 'none' || this._edgeSnapAnimationFrame !== null) return;
+
+                this.applyTransform();
+                const target = this.getEdgeSnapTarget({ rect: this.getStableAnchorRect() });
+                if (target) this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
+            };
+            const scheduleRecovery = () => {
+                recoveryPending = true;
+                clearTimeout(timer);
+                timer = setTimeout(recoverPlacement, PNGTUBER_DISPLAY_RESIZE_SETTLE_MS);
+            };
+            const retryRecovery = () => {
+                if (recoveryPending && timer === null) scheduleRecovery();
+            };
+            this._retryViewportRecovery = retryRecovery;
+            const onResize = () => {
+                // Electron 也会为宠物裁剪或回归球调整窗口大小。只有显示器变化时才检查整屏摆放。
+                if (!window.electronScreen || timer !== null) scheduleRecovery();
+            };
+            const onDisplayChanged = (event) => {
+                // 主进程仅在拖拽主动换屏时传 previousScaleFactor，落点由拖拽链路结算。
+                if (event.detail?.previousScaleFactor != null) {
+                    recoveryPending = false;
+                    clearTimeout(timer);
+                    timer = null;
+                    return;
+                }
+                scheduleRecovery();
+            };
+
+            window.addEventListener('resize', onResize);
+            window.addEventListener('electron-display-changed', onDisplayChanged);
+            // 回归完成和动画收尾可以先后到达，等两边的守卫均解除再量模型。
+            window.addEventListener('neko:cat-return-complete', retryRecovery);
+            window.addEventListener('neko:model-transition-end', retryRecovery);
+            // 首次显示时也检查已有摆放。图片尚未加载时，在尺寸可读后再检查一次。
+            const pendingImage = this.image && this.image === this.imageElement && !this.imageElement.complete
+                ? this.imageElement : null;
+            pendingImage?.addEventListener('load', scheduleRecovery, { once: true });
+            scheduleRecovery();
+
+            this._teardownViewportRecovery = () => {
+                clearTimeout(timer);
+                pendingImage?.removeEventListener('load', scheduleRecovery);
+                window.removeEventListener('resize', onResize);
+                window.removeEventListener('electron-display-changed', onDisplayChanged);
+                window.removeEventListener('neko:cat-return-complete', retryRecovery);
+                window.removeEventListener('neko:model-transition-end', retryRecovery);
+                this._retryViewportRecovery = null;
+                this._teardownViewportRecovery = null;
+            };
+        }
+
         getEdgeSnapTarget({
+            rect = this.image?.getBoundingClientRect?.(),
             minVisiblePixels = PNGTUBER_EDGE_SNAP_MIN_VISIBLE_PX,
             horizontalDirection = 0,
             verticalDirection = 0
         } = {}) {
-            if (!this.image || typeof this.image.getBoundingClientRect !== 'function') return null;
-            const rect = this.image.getBoundingClientRect();
             const left = Number(rect?.left);
             const top = Number(rect?.top);
             const width = Number(rect?.width);
@@ -4899,6 +4964,7 @@
                 if (!this.isDragCompletionCurrent(state)) return;
                 await this.saveOrStageCurrentConfig();
             }
+            this._retryViewportRecovery?.();
         }
 
         handleClick(event) {
@@ -5073,6 +5139,7 @@
                 if (!this.isDragCompletionCurrent(state)) return;
                 await this.saveOrStageCurrentConfig();
             }
+            this._retryViewportRecovery?.();
         }
 
         setupHTMLLockIcon() {
@@ -5398,6 +5465,8 @@
                 this.config = {};
                 this._inFlightLoadGeneration = 0;
             }
+            this._viewportRecoveryLoadGeneration = 0;
+            this._retryViewportRecovery?.();
         }
 
         async load(config, options = {}) {
@@ -5419,14 +5488,24 @@
             this._lastSavedPositionKey = '';
             const normalizedConfig = normalizeConfig(config || {});
             this.config = normalizedConfig;
-            window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
-                detail: { loadToken }
-            }));
-            await this.setupLayeredAdapter({ config: normalizedConfig, isCurrentLoad });
+            // 保留已显示模型的监听，加载期间等摆放稳定后再检查。
+            this._viewportRecoveryLoadGeneration = loadGeneration;
+            try {
+                window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
+                    detail: { loadToken }
+                }));
+                await this.setupLayeredAdapter({ config: normalizedConfig, isCurrentLoad });
+            } finally {
+                if (this._viewportRecoveryLoadGeneration === loadGeneration) {
+                    this._viewportRecoveryLoadGeneration = 0;
+                    this._retryViewportRecovery?.();
+                }
+            }
             // 唯一挂起点已过，本次加载不再「在途」。抛错的加载保留标记：其半写状态
             // 的 config 应随下一次取消一并丢弃。
             if (this._inFlightLoadGeneration === loadGeneration) this._inFlightLoadGeneration = 0;
             if (!isCurrentLoad()) return false;
+            this._teardownViewportRecovery?.();
             this.ensureContainer();
             this.preloadImages();
             this.attachSpeechListeners();
@@ -6447,9 +6526,11 @@
                 this.attachLayeredPlayEvent();
                 this.attachLayeredPointerTracking();
             }
+            this.setupViewportRecovery();
         }
 
         hide() {
+            this._teardownViewportRecovery?.();
             this.freezeReviewedBodyClock();
             if (!this._reviewedHidden && !this._renderingPaused && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
             this._reviewedHidden = true;
