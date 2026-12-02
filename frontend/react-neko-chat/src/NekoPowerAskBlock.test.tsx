@@ -121,6 +121,17 @@ describe('what a NekoPower commission asks, as a card of the chat', () => {
     expect(given[0]).toMatchObject({ choice: 'always' });
   });
 
+  it('shows the packages a plugin locks whole from the start, as "once" installs every one of them', () => {
+    const packages = Array.from({ length: 60 }, (_, index) => `pkg${index} 1.0`).join(', ');
+    const deps = { kind: 'permission', id: 'q6', category: 'plugin_dependencies', options: ['once', 'deny'],
+      detail: { tool: 'plugin_run', title: `weather_now: ${packages}` }, line: 'install these Python packages … pkg59 1.0', line_cut: true };
+    const { at } = show(ask(deps));
+    expect(at('.nekopower-ask-whole').textContent).toBe(`weather_now: ${packages}`);
+    // Any other approval whose line is cut stays folded until it is opened.
+    const other = show(ask({ ...permission, id: 'q7', detail: { command: LONG }, line: 'run the command cd D:/blog … --flag', line_cut: true }));
+    expect(other.at('.nekopower-ask-whole')).toBeNull();
+  });
+
   it('asks for the command to be opened above the composer, where its line is clamped, though it is whole on the card', () => {
     const uncut = { ...permission, detail: { command: LONG }, line: `run the command ${LONG}`, line_cut: false };
     const choices = (view: ReturnType<typeof show>) => [...view.container.querySelectorAll('[data-choice]')].map(node => node.getAttribute('data-choice'));

@@ -379,10 +379,19 @@ async def _periodic_rebuttal_loop():
             multiple ticks with bounded LLM prompt size per tick; no messages are lost
             (the cursor advances strictly by processed position).
             """
+            from memory.introspection import is_permanently_suppressed
+
             if not review.is_character_periodic_write_admitted(name):
                 return
             try:
-                confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+                raw_confirmed = await runtime.reflection_engine.aget_confirmed_reflections(name)
+                confirmed = [
+                    r for r in (raw_confirmed or [])
+                    if isinstance(r, dict)
+                    and r.get('id')
+                    and not r.get('protected')
+                    and not is_permanently_suppressed(r)
+                ]
                 if not confirmed:
                     # Advance the cursor even without confirmed reflections: otherwise the first new confirmed
                     # reflection causes all user messages accumulated between cursor and now to reach
@@ -392,6 +401,7 @@ async def _periodic_rebuttal_loop():
                     )
                     _rebuttal_clear_failures(name)
                     return
+                confirmed_by_id = {r['id']: r for r in confirmed}
 
                 start_time = await _resolve_rebuttal_start_time(name, now)
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
@@ -514,8 +524,21 @@ async def _periodic_rebuttal_loop():
                 for fb in feedbacks:
                     if isinstance(fb, dict) and fb.get('feedback') == 'denied':
                         rid = fb.get('reflection_id')
-                        if rid:
-                            await runtime.reflection_engine.areject_promotion(name, rid)
+                        target = (
+                            confirmed_by_id.get(rid)
+                            if isinstance(rid, str) and rid else None
+                        )
+                        if (
+                            target is None
+                            or target.get('protected')
+                            or is_permanently_suppressed(target)
+                        ):
+                            logger.debug(
+                                f"[Rebuttal] {name}: 跳过未在白名单或受保护/已压制的反思: {rid!r}"
+                            )
+                            continue
+                        rejected = await runtime.reflection_engine.areject_promotion(name, rid)
+                        if rejected:
                             logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
             except Exception as e:
                 logger.debug(f"[Rebuttal] {name}: 处理失败，跳过: {e}")

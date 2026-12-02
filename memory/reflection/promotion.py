@@ -465,8 +465,9 @@ class PromotionMixin:
                         # scoped persona entry afterwards, so none is written.
                         continue
                     # Seen in others' words on enough days, the first long
-                    # enough ago. A merge resets confirmed_at but keeps the
-                    # days, so it does not restart the wait.
+                    # enough ago. Scoped promotion gates on observed_days
+                    # (preserved across merges) rather than confirmed_at, so
+                    # a merge does not restart the wait.
                     if not scoped_promotion_ready(r, now):
                         continue
                     # For the log: days since it was first seen.
@@ -599,11 +600,37 @@ class PromotionMixin:
             # promoted_ids loses denied changes for pure FACT_REJECTED_CARD batches.
             if transitions:
                 await self.asave_reflections(lanlan_name, reflections)
-                handled_ids = confirmed_ids + promoted_ids + denied_ids
-                if handled_ids:
-                    await self._abatch_mark_surfaced_handled(
-                        lanlan_name, handled_ids, 'confirmed',
-                    )
+                confirmed_or_promoted = confirmed_ids + promoted_ids
+                if confirmed_or_promoted or denied_ids:
+                    aload_surfaced = getattr(self, 'aload_surfaced', None)
+                    apply_batch_mark = getattr(self, '_apply_batch_mark', None)
+                    asave_surfaced = getattr(self, 'asave_surfaced', None)
+                    if (
+                        aload_surfaced is not None
+                        and apply_batch_mark is not None
+                        and asave_surfaced is not None
+                    ):
+                        surfaced = await aload_surfaced(lanlan_name)
+                        surfaced_changed = False
+                        if confirmed_or_promoted and apply_batch_mark(
+                            surfaced, confirmed_or_promoted, 'confirmed',
+                        ):
+                            surfaced_changed = True
+                        if denied_ids and apply_batch_mark(
+                            surfaced, denied_ids, 'denied',
+                        ):
+                            surfaced_changed = True
+                        if surfaced_changed:
+                            await asave_surfaced(lanlan_name, surfaced)
+                    else:
+                        if confirmed_or_promoted:
+                            await self._abatch_mark_surfaced_handled(
+                                lanlan_name, confirmed_or_promoted, 'confirmed',
+                            )
+                        if denied_ids:
+                            await self._abatch_mark_surfaced_handled(
+                                lanlan_name, denied_ids, 'denied',
+                            )
 
         return transitions
 

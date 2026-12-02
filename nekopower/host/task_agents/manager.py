@@ -170,6 +170,7 @@ class TaskAgentManager(
         conversation: Any = None,
         switched_on: Callable[[], bool] | None = None,
         model_slots: Any = None,
+        workbench: Any = None,
     ) -> None:
         self._meter = meter
         self._token_meter = token_meter
@@ -235,6 +236,17 @@ class TaskAgentManager(
             default_of=self.model_default_of,
         )
         self._gateway = gateway
+        # The plugins a project writes in the plugin workbench (the group ``plugins``).
+        from nekopower.host.plugin_dev import PluginDesk, Workbench
+
+        self.plugin_desk = PluginDesk(
+            workbench if workbench is not None else Workbench(),
+            permissions=permissions,
+            ledger=ledger,
+            runner=runner,
+            registry=registry,
+            host_root=paths.root,
+        )
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)
@@ -777,6 +789,7 @@ class TaskAgentManager(
             session_cron=self._session_action("cron", self._cb_session_cron),
             hand_over=self._cb_hand_over,
             staff=self._cb_staff,
+            plugins=self._cb_plugins,
             start_team=self._cb_start_team,
             budget=self._cb_budget,
             refresh_space_brief=self._cb_refresh_space_brief,
@@ -2208,6 +2221,8 @@ class TaskAgentManager(
                     # does a session whose preset is without the tool that calls.
                     reads_only=kept.kind == "fork" or template.calls_nothing,
                     first_turn_groups=groups,
+                    # As the host filed it: a plugin in development is served to its own project alone.
+                    project=commission.project,
                 )
                 gateway_spec = GatewaySpec(
                     url=url, token=token, opening_browser_context=browser_context if groups else None,
@@ -3265,6 +3280,10 @@ class TaskAgentManager(
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
         self._staff_rulings.pop(commission_id, None)
+        desk = getattr(self, "plugin_desk", None)
+        if desk is not None:
+            # Not the checks it has yet to take up: it may only be waiting for the user (dropped once it is over).
+            desk.forget(commission_id, checks=False)
         getattr(self, "_cron_rulings", {}).pop(commission_id, None)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
@@ -3379,6 +3398,11 @@ class TaskAgentManager(
             if commission.id not in self._sessions:
                 self._notes.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
+            desk = getattr(self, "plugin_desk", None)
+            if desk is not None:
+                # The checks it did not take up are for nobody now. (One blocked or failed may be
+                # taken up again when the user says more: its checks are kept for that.)
+                desk.forget(commission.id)
             self._tainted_commissions.discard(commission.id)
             self._voice_dispatched.discard(commission.id)
             self._pending_input_taint.pop(commission.id, None)
@@ -6279,6 +6303,8 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
+        also_new: str = "",
+        user_text: str | None = None,
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
 
@@ -6321,14 +6347,16 @@ class TaskAgentManager(
                 # With nothing awaited between this and the answer being
                 # in: whoever asked gets to go on only later.
                 session.at_answer()
-            session.question.set_result(
-                {
-                    "text": text,
-                    "choice": choice,
-                    "selected": selected,
-                    "replied_in_chat": replied_in_chat,
-                }
-            )
+            answer_payload: dict[str, Any] = {
+                "text": text,
+                "choice": choice,
+                "selected": selected,
+                "replied_in_chat": replied_in_chat,
+                "also_new": also_new,
+            }
+            if user_text is not None:
+                answer_payload["user_text"] = user_text
+            session.question.set_result(answer_payload)
             return True
         if session.awaiting_prompt and self._runtime_of(session) is not None:
             if not session.run_ended:
@@ -7026,6 +7054,9 @@ class TaskAgentManager(
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
         self._voice_dispatched.clear()
+        desk = getattr(self, "plugin_desk", None)
+        if desk is not None:
+            desk.forget_all()
         unused_copies, self._unused_ask_copies = self._unused_ask_copies, {}
         for copy in unused_copies.values():
             settling.add(self._spawn(recorded("unused question copy " + copy.id, lambda copy=copy: self._discard_copy(copy))))

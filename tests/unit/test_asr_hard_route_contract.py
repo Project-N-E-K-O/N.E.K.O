@@ -6,6 +6,7 @@ import pytest
 
 import main_logic.core as core_module
 
+from main_logic.asr_client import AsrConfigRead
 from main_logic.core.asr_runtime import AsrRuntimeMixin
 from main_logic.asr_client.endpointing.detector_runtime import DetectorFeedResult
 from main_logic.asr_client.lifecycle import VoiceLifecycleState
@@ -75,6 +76,12 @@ async def test_disabled_independent_asr_preserves_omni_native_audio(
         core_module,
         "aload_global_conversation_settings",
         AsyncMock(return_value={"independentAsrEnabled": False}),
+    )
+    # No speech-recognition slot: an active slot forces independent ASR
+    # whatever the toggle says. Pinned here because the real read goes to
+    # the session-wide test config dir, which other tests write to.
+    monkeypatch.setattr(
+        runtime, "_read_asr_config", lambda: AsrConfigRead(config={})
     )
 
     await runtime._start_independent_asr_if_enabled("audio")

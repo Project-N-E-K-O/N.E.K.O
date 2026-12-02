@@ -3407,7 +3407,7 @@
             var target = findDebriefMessages(function (requestId) { return requestId === frame.request_id; });
             var choice = frame.choice;
             var text = '';
-            if (choice === 'diary') text = t('visit.debrief.savedDiary', '已记成日记');
+            if (choice === 'diary') text = t('visit.debrief.savedDiary', '已记成日记，并留下了一条共同经历');
             else if (choice === 'forget') text = t('visit.debrief.forgot', '好的，这次不记');
             else if (choice === 'abandoned') {
                 var parsed = parseDebriefRequestId(frame.request_id);
@@ -3499,7 +3499,7 @@
                 return;
             }
             if (body.applied === 'diary') {
-                patchDebriefMessage(message, 'all', t('visit.debrief.savedDiary', '已记成日记'), 'success');
+                patchDebriefMessage(message, 'all', t('visit.debrief.savedDiary', '已记成日记，并留下了一条共同经历'), 'success');
                 return;
             }
             if (body.applied === 'forget') {

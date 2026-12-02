@@ -176,6 +176,12 @@ Each of these five is there when its callback is, reached through
     reached through it: of this group, of the two above, or of the runtime's
     own (the goal tools, which need no callback).
 
+``plugins``  (tool ``more_tools``, the group ``plugins``)
+    Payload and result as ``staff``: one of the tools of the group, which
+    reach the plugin workbench for the plugins the session's project
+    writes (``nekopower.host.plugin_dev``). What is refused (not a plugin
+    of this project, the user declined) raises with the reason.
+
 ``budget``  (no tool)
     Asked before every model request of a run, between two steps: whether
     what the session works on may use more. Payload: ``{}``. Result:
@@ -256,6 +262,7 @@ HOST_CALLS: tuple[str, ...] = (
     "hand_over",
     "start_team",
     "staff",
+    "plugins",
     "budget",
     "task_control_begin",
     "refresh_space_brief",
@@ -301,6 +308,7 @@ class HostCallbacks:
     hand_over: HostCallback | None = None
     start_team: HostCallback | None = None
     staff: HostCallback | None = None
+    plugins: HostCallback | None = None
     budget: HostCallback | None = None
     execution_action: HostCallback | None = None
     native_execution_action: HostCallback | None = None

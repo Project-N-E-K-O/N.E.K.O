@@ -610,15 +610,22 @@ class WritePipelineMixin:
             if on_disk and not self._facts.get(lanlan_name):
                 self._facts.pop(lanlan_name, None)
         existing_facts = await self.aload_facts(lanlan_name)
-        existing_hashes = {f.get('hash') for f in existing_facts if f.get('hash')}
+        existing_hashes = {
+            h for f in existing_facts
+            if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
+        }
         # hash → fact lookup (upgrade path only). aload_facts already caches the list in place;
         # read without copying here.
         hash_to_existing = {
-            f.get('hash'): f for f in existing_facts if f.get('hash')
+            h: f for f in existing_facts
+            if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
         }
         # id → fact lookup: after Stage-2 semantic match, find existing fact by ID and compare daily
         # event_date for exemptions (repeated events on different dates are not duplicates, CodeRabbit).
-        facts_by_id = {f.get('id'): f for f in existing_facts if f.get('id')}
+        facts_by_id = {
+            fid: f for f in existing_facts
+            if isinstance(f, dict) and (fid := _readable_fact_id(f)) is not None
+        }
 
         if semantic_dedup and self._time_indexed is not None:
             # Check once per batch, not per fact; no process cache needed outside loop.
@@ -1090,7 +1097,16 @@ class WritePipelineMixin:
                         near_dup_pairs.append((fact_entry, hit, overlap))
 
                 if self._time_indexed is not None:
-                    await self._time_indexed.aindex_fact(lanlan_name, fact_entry['id'], text)
+                    indexed = await self._time_indexed.aindex_fact(
+                        lanlan_name, fact_entry['id'], text,
+                    )
+                    if indexed is False:
+                        _facts_facade.logger.warning(
+                            "[FactStore] %s: FTS 索引事实失败 (fact_id=%s entity=%s)",
+                            lanlan_name,
+                            fact_entry['id'],
+                            fact_entry.get('entity', '?'),
+                        )
 
             # Save additions, source upgrades and reconciled evidence. Without
             # upgrade persistence, B after A hits hash but
@@ -1137,8 +1153,10 @@ class WritePipelineMixin:
                         f"len={len(nf.get('text','') or '')}"
                     )
                 else:
+                    # Never log private fact plaintext via logger: metadata and length only.
                     _facts_facade.logger.debug(
-                        f"   - [{nf.get('entity','?')}/{nf.get('source','?')}] {nf.get('text','')[:80]}"
+                        f"   - [{nf.get('entity','?')}/{nf.get('source','?')}] "
+                        f"len={len(nf.get('text','') or '')}"
                     )
         if upgraded_count:
             _facts_facade.logger.info(

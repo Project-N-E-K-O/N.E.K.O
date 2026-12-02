@@ -292,6 +292,7 @@ const messages: PowerMessages = {
         other: 'dsh 플러그인이 가져온 도구',
         open_session: '사역마가 새 사역마 소환',
         open_beside: '냥파워가 사역마를 하나 더 부르기',
+        plugin_run: '사역마가 작성한 플러그인의 코드 실행',
       },
       notes: {
         browser: '한 번 허용하면 작업 전체(이어서 실행과 같은 팀 사역마 포함)에 적용돼요. 자동 모드에서는 열려 있는 창을 다시 쓸 때 묻지 않아요. 직접 닫은 뒤 다시 열 때는 다시 묻고, 창 없는 모드에서는 작업마다 물어요.',
@@ -301,6 +302,7 @@ const messages: PowerMessages = {
         other: '묻지 않고 허용해요. 매번 묻기나 금지로 바꿀 수 있어요.',
         open_session: '대장 고양이나 멤버가 오래 일할 새 멤버를 소환하기 전, 또는 팀을 꾸리기 전에 한 번 물어요. 사역마가 잠깐 부르는 하위 사역마는 묻지 않아요.',
         open_beside: '대장 고양이가 없는 프로젝트에서 멤버가 바쁠 때 상관없는 일이 와서 하나 더 불러 동시에 하기 전. 금지: 부르지 않아요. 항상 허용: 묻지 않고 불러요.',
+        plugin_run: '사역마가 플러그인 제작 작업대에서 작성 중인 플러그인을 검사·시작·다시 로드하기 전(검사는 테스트를 실행하고, 실행 중인 플러그인의 개발 중을 바꾸면 다시 로드돼요). 자기 프로젝트의 플러그인만; 잠긴 Python 패키지 설치는 매번 물어봐요. 항상 허용은 사역마가 작성하는 모든 플러그인에 적용돼요.',
       },
     },
     window: {
@@ -843,7 +845,8 @@ const messages: PowerMessages = {
         busy: '맡을 사역마에게 이미 여러 일이 대기 중이에요.',
       },
     },
-    tools: { hand_over: '다른 사역마에게 넘기기', start_team: '팀 꾸리기' },
+    tools: { hand_over: '다른 사역마에게 넘기기', start_team: '팀 꾸리기', plugin_run: '플러그인 시작·다시 로드', plugin_check: '플러그인 검사', plugin_dev_mode: '플러그인 개발 중 전환', plugin_try: '플러그인 입구 시험' },
+    permissionsMore: '{n}개 더 있어요. 플러그인 관리에서 확인하세요',
     beside: {
       heading: '냥파워가 물어봐요',
       question: '바쁜 사역마는 다른 일을 하고 있고, 새로 온 일은 그것과 상관없어 보여요. 사역마를 하나 더 불러서 자기 사본에서 동시에 하게 할까요?',
@@ -865,9 +868,12 @@ const messages: PowerMessages = {
       enable_plugins: '사용자 플러그인 켜기',
       session_action: '다른 사역마에 대한 동작',
       staffing: '프로젝트의 사역마 구성 바꾸기',
+      plugin_dependencies: '플러그인의 Python 패키지 설치',
       cron_schedule: '예약 작업 관리',
     },
     facts: {
+      permissions: '아직 정하지 않은 권한',
+      project: '프로젝트',
       cwd: '디렉터리', title: '할 일', capability: '기능', content_to: '보낼 곳', used: '지금까지 사용', more: '추가 요청', key: '서버',
       preset: '역할',
       why: '이유', by: '소환하는 쪽',

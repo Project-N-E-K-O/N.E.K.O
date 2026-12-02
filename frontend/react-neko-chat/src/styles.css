@@ -3573,11 +3573,12 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
   --compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));
   --compact-input-tool-gutter: 62px;
   --compact-input-tool-center-inset: 31px;
+  --compact-input-tool-center-bottom: 26px;
+  --compact-input-tool-size: 42px;
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
+  display: grid;
+  grid-template: auto / minmax(0, 1fr);
+  justify-items: center;
   padding-top: 4px;
   width: var(--compact-surface-active-width);
   overflow: visible;
@@ -3593,11 +3594,12 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
 body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: fixed;
   left: var(--desktop-compact-surface-left, var(--compact-surface-left, 0px));
-  top: var(--desktop-compact-surface-top, var(--compact-surface-top, 0px));
+  bottom: calc(100% - var(--desktop-compact-surface-top, var(--compact-surface-top, 0px)) - var(--desktop-compact-surface-height, var(--compact-surface-height, 58px)));
   margin: 0;
 }
 
 .compact-chat-surface-frame {
+  --compact-input-line-height: 22px;
   --compact-chat-minimize-ball-size: 46px;
   --compact-chat-minimize-ball-inset: 2px;
   --compact-chat-minimize-ball-gap: 8px;
@@ -3645,7 +3647,6 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   min-width: 0;
   height: 54px;
   min-height: 54px;
-  max-height: 54px;
   box-sizing: border-box;
   padding: 0 20px 0 var(--compact-chat-minimize-ball-slot);
   border-style: solid;
@@ -3655,16 +3656,28 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
     var(--compact-chat-surface-edge-right)
     var(--compact-chat-surface-edge-bottom)
     var(--compact-chat-surface-edge-left);
-  border-radius: 999px;
+  border-radius: 27px;
   background-color: rgba(255, 255, 255, calc(0.035 * var(--neko-chat-opacity-factor, 1)));
   box-shadow: var(--compact-chat-surface-shadow);
   backdrop-filter: blur(36px) saturate(0.9) contrast(0.78) brightness(1.08);
   -webkit-backdrop-filter: blur(36px) saturate(0.9) contrast(0.78) brightness(1.08);
+  transition: height 180ms cubic-bezier(0.22, 0.78, 0.2, 1), border-radius 180ms cubic-bezier(0.22, 0.78, 0.2, 1);
 }
 
 .compact-chat-surface-frame[data-compact-chat-state="input"] {
+  height: calc(54px + (var(--compact-input-rows, 1) - 1) * var(--compact-input-line-height));
   gap: 0;
   padding: 5px var(--compact-input-tool-gutter, 62px) 5px var(--compact-chat-minimize-ball-slot);
+}
+
+.compact-chat-surface-frame[data-compact-input-multiline="true"] {
+  border-radius: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-chat-surface-frame {
+    transition: none;
+  }
 }
 
 /* compact 输入框/胶囊左侧毛绒球（minimize 折叠入口）：点按=折叠为 minimized 毛绒球小窗口，
@@ -3855,9 +3868,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-surface-frame .compact-chat-minimize-ball {
   position: absolute;
   left: var(--compact-chat-minimize-ball-inset);
-  top: 50%;
+  top: 3px;
   z-index: 5;
-  transform: translateY(-50%);
 }
 
 .compact-chat-capsule-button {
@@ -4913,14 +4925,15 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
 }
 
-/* The animated mask promotes the backdrop-filter layer during reveal. Chromium
-   can briefly rasterize that promoted layer as a square texture, so enforce a
-   pill clip only while the wipe is active. The class is removed after the wipe,
-   restoring the unclipped exterior shadow and Focus halo in steady state. */
+/* Clip the promoted backdrop to the frame's current corners while the mask animates. */
 .compact-chat-surface-shell.neko-compact-collapsing > .compact-chat-surface-frame,
 .compact-chat-surface-shell.neko-compact-expanding > .compact-chat-surface-frame {
-  -webkit-clip-path: inset(0 round 999px);
-  clip-path: inset(0 round 999px);
+  -webkit-clip-path: border-box;
+  clip-path: border-box;
+}
+
+.compact-chat-surface-shell.neko-compact-collapsing .audio-message-composer {
+  pointer-events: none;
 }
 
 .compact-chat-surface-shell.neko-compact-collapsing {
@@ -5406,16 +5419,16 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   flex: 1 1 auto;
   width: auto;
   min-width: 0;
-  height: 42px;
+  height: calc(100% + 1px);
   min-height: 42px;
-  max-height: 42px;
+  max-height: none;
   padding: 10px 8px 10px 0;
   border: 0;
   background: transparent;
   color: #2f526b;
   caret-color: #167fbd;
   font-weight: 500;
-  line-height: 22px;
+  line-height: var(--compact-input-line-height);
   text-shadow:
     0 1px 1px rgba(255, 255, 255, 0.94),
     0 0 4px rgba(255, 255, 255, 0.72);
@@ -5424,11 +5437,16 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 .compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input::placeholder {
   font-size: 1em;
-  line-height: 22px;
+  line-height: var(--compact-input-line-height);
   color: rgba(70, 96, 122, 0.66);
   text-shadow:
     0 1px 1px rgba(255, 255, 255, 0.88),
     0 0 4px rgba(255, 255, 255, 0.58);
+}
+
+.compact-chat-surface-frame[data-compact-chat-state="input"] > .audio-message-composer:not([data-audio-message-active="true"]) {
+  align-self: flex-end;
+  margin-bottom: 4px;
 }
 
 .compact-chat-surface-shell[data-compact-chat-state="input"] .composer-bottom-bar {
@@ -5436,8 +5454,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 }
 
 .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .send-button-circle {
-  width: 42px;
-  height: 42px;
+  width: var(--compact-input-tool-size);
+  height: var(--compact-input-tool-size);
   border-radius: 999px;
   background: transparent;
   box-shadow: none;
@@ -5451,8 +5469,11 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle {
   --compact-tool-toggle-hover-outset: 14px;
+  --compact-tool-toggle-shrink-duration: 85ms;
+  --compact-tool-toggle-grow-duration: 120ms;
   position: absolute;
-  top: 5px;
+  /* Absolute offsets start inside the frame's 1px bottom border. */
+  bottom: calc(var(--compact-input-tool-center-bottom) - var(--compact-input-tool-size) / 2 - 1px);
   right: 9px;
   z-index: 5;
   isolation: isolate;
@@ -5467,36 +5488,55 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   transform: none;
 }
 
-.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle::before {
-  content: "";
+.compact-input-tool-toggle-face {
   position: absolute;
-  inset: calc(var(--compact-tool-toggle-hover-outset) * -1);
-  z-index: -1;
-  border-radius: 999px;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  border-radius: inherit;
   pointer-events: none;
-  opacity: 0;
-  background:
-    radial-gradient(circle at 50% 50%,
-      rgba(68, 183, 254, 0.24) 0%,
-      rgba(68, 183, 254, 0.16) 42%,
-      rgba(68, 183, 254, 0) 72%);
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  transform: scale(0);
+  transition: transform var(--compact-tool-toggle-shrink-duration) ease-in;
 }
 
-.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle[aria-haspopup="true"] {
+.compact-input-tool-toggle[type="button"] > .compact-input-tool-toggle-face-tools,
+.compact-input-tool-toggle[type="submit"] > .compact-input-tool-toggle-face-send {
+  transform: scale(1);
+  transition: transform var(--compact-tool-toggle-grow-duration) ease-out var(--compact-tool-toggle-shrink-duration);
+}
+
+.compact-input-tool-toggle-face-tools {
   background: rgba(160, 220, 255, 0.26);
   box-shadow:
     0 0 0 1px rgba(193, 236, 255, 0.48),
     inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
-.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle[aria-haspopup="true"]::before {
-  opacity: 1;
+.compact-input-tool-toggle-face-tools::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--compact-tool-toggle-hover-outset) * -1);
+  z-index: -1;
+  border-radius: 999px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 50% 50%,
+      rgba(68, 183, 254, 0.24) 0%,
+      rgba(68, 183, 254, 0.16) 42%,
+      rgba(68, 183, 254, 0) 72%);
+  transition: transform 0.15s ease;
 }
 
-.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle[aria-haspopup="true"]:hover::before,
-.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle[aria-haspopup="true"].is-open::before {
+.compact-input-tool-toggle[aria-haspopup="true"]:hover > .compact-input-tool-toggle-face-tools::before,
+.compact-input-tool-toggle[aria-haspopup="true"].is-open > .compact-input-tool-toggle-face-tools::before {
   transform: scale(1.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle {
+    --compact-tool-toggle-shrink-duration: 0ms;
+    --compact-tool-toggle-grow-duration: 0ms;
+  }
 }
 
 .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .compact-input-tool-toggle-icon {
@@ -5530,7 +5570,6 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   --compact-tool-wheel-center-x: var(--compact-tool-wheel-hover-radius);
   --compact-tool-wheel-center-y: var(--compact-tool-wheel-hover-radius);
   --compact-tool-toggle-center-x: calc(100% - var(--compact-input-tool-center-inset, 31px));
-  --compact-tool-toggle-center-y: 31px;
   --compact-tool-button-fill: rgba(255, 255, 255, 0.9);
   --compact-tool-button-hover-fill: rgba(232, 246, 255, 0.96);
   --compact-tool-button-shadow:
@@ -5555,8 +5594,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   --compact-tool-preview-fade-left: linear-gradient(99deg, rgba(0, 0, 0, 0.04) 0%, rgba(0, 0, 0, 0.52) 46%, #000 100%);
   --compact-tool-preview-fade-right: linear-gradient(172deg, rgba(0, 0, 0, 0.04) 0%, rgba(0, 0, 0, 0.52) 46%, #000 100%);
   position: absolute;
+  /* Use the frame's row as the containing block even when attachments add a second row. */
+  grid-area: 1 / 1 / 2 / 2;
   left: calc(var(--compact-tool-toggle-center-x) - var(--compact-tool-fan-focus-x));
-  top: calc(var(--compact-tool-toggle-center-y) - var(--compact-tool-fan-focus-y));
+  bottom: calc(var(--compact-input-tool-center-bottom) - var(--compact-tool-fan-focus-y));
   width: calc(var(--compact-tool-wheel-hover-radius) * 2);
   height: calc(var(--compact-tool-wheel-hover-radius) * 2);
   pointer-events: none;
@@ -10646,7 +10687,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
 }
 
-[data-theme="dark"] .compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] .send-button-circle {
+[data-theme="dark"] .compact-input-tool-toggle-face-tools {
   background: transparent;
   box-shadow: none;
 }

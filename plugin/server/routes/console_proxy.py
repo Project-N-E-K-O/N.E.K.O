@@ -206,6 +206,33 @@ async def set_switch(request: Request) -> JSONResponse:
     return JSONResponse({"success": True})
 
 
+async def archive_familiar_project(project: str) -> tuple[bool, str]:
+    """Archive a project of the task agent space, as the console's archive button does; returns (archived, why not).
+
+    For the plugin workbench, when the last plugin bound to that project is
+    removed from it (``routes/plugin_projects.py``). The same route of the
+    agent process as the button (``/console/space/projects/archive``),
+    with this launch's token; what is in the project stays (it is put
+    away, not removed), and a project something is at work in is left as
+    it is (``project_busy``). Never raises.
+    """
+    if _remote():
+        return False, "remote_backend"
+    try:
+        answer = await _http().post(
+            _console_url("space/projects/archive"), json={"project": project}, headers={TOKEN_HEADER: csrf_token()}
+        )
+        content = answer.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("the agent process did not answer archiving a project (exc_type=%s)", type(exc).__name__)
+        return False, "agent_unreachable"
+    if answer.is_success and isinstance(content, dict) and content.get("success") is True:
+        return True, ""
+    detail = content.get("detail") if isinstance(content, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return False, str(code or f"http_{answer.status_code}")
+
+
 @router.get("/{path:path}", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 async def read_console(request: Request, path: str) -> JSONResponse:
     """Read something of the task agents for a console page."""

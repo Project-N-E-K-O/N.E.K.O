@@ -616,7 +616,7 @@ async def test_agent_router_redirect_ask_ephemeral_and_browser_close_proxies(mon
     monkeypatch.setattr(agent_router, "_get_http_client", lambda: mock_client)
     monkeypatch.setattr(agent_router, "_remote_backend_block", lambda: None)
 
-    from config import AUTOSTART_CSRF_TOKEN
+    from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
 
     app = FastAPI()
     app.include_router(agent_router.router)

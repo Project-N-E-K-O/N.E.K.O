@@ -1008,11 +1008,17 @@ async def nekopower_query(payload: Dict[str, Any]):
     if not isinstance(lanlan_name, str) or not lanlan_name:
         raise HTTPException(400, "lanlan_name required")
     text = (payload or {}).get("text")
+    task_id = (payload or {}).get("id")
     lang = _resolve_session_language((payload or {}).get("language"))
     if not nekopower_on():
         return {"success": True, "text": _disabled_receipt(lang)["text"], "can_do": False}
     host = await ready_host()
-    answer = await host.query(text if isinstance(text, str) else "", lanlan_name=lanlan_name, lang=lang)
+    answer = await host.query(
+        text if isinstance(text, str) else "",
+        lanlan_name=lanlan_name,
+        lang=lang,
+        commission_id=task_id if isinstance(task_id, str) else "",
+    )
     return {"success": True, "text": answer.text, "can_do": answer.can_do}
 
 

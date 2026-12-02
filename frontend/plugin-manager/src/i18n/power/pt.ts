@@ -292,6 +292,7 @@ const messages: PowerMessages = {
         other: 'Ferramentas trazidas por plugins do dsh',
         open_session: 'Um familiar invoca um novo familiar',
         open_beside: 'NekoPower chama outro familiar',
+        plugin_run: 'Executar o código de um plugin que um familiar escreve',
       },
       notes: {
         browser: 'Uma aprovação cobre toda a tarefa (incluindo continuações e familiares da mesma equipe). No modo automático, uma janela já aberta é reutilizada sem perguntar de novo; se você fechar o navegador, pergunta antes de abrir novamente, e sem janela pergunta a cada tarefa.',
@@ -301,6 +302,7 @@ const messages: PowerMessages = {
         other: 'Permitido sem perguntar; você pode mudar para perguntar sempre ou para negar.',
         open_session: 'Pergunta-se uma vez antes de um gato chefe ou um membro invocar um novo membro duradouro ou formar uma equipe. Não se pergunta sobre os ajudantes que um familiar chama para um único trabalho.',
         open_beside: 'Num projeto sem gato chefe, antes de chamar outro para algo sem relação que chegou enquanto um membro está ocupado. Proibir: nenhum é chamado; Permitir sempre: chamado sem perguntar.',
+        plugin_run: 'Antes de um familiar verificar, iniciar ou recarregar um plugin que escreve na bancada de plugins (a verificação executa os testes, e mudar o modo de desenvolvimento de um em execução o recarrega). Só plugins do próprio projeto; instalar os pacotes Python bloqueados é perguntado sempre. Permitir sempre vale para todos os plugins que os familiares escrevem.',
       },
     },
     window: {
@@ -843,7 +845,8 @@ const messages: PowerMessages = {
         busy: 'O familiar que ficaria com isto já tem várias coisas em espera.',
       },
     },
-    tools: { hand_over: 'Passar para outro familiar', start_team: 'Formar uma equipe' },
+    tools: { hand_over: 'Passar para outro familiar', start_team: 'Formar uma equipe', plugin_run: 'Iniciar ou recarregar o plugin', plugin_check: 'Verificar o plugin', plugin_dev_mode: 'Mudar o modo de desenvolvimento do plugin', plugin_try: 'Testar uma entrada do plugin' },
+    permissionsMore: 'Mais {n}; veja no gerenciador de plugins',
     beside: {
       heading: 'O NekoPower pergunta',
       question: 'O que está ocupado faz outra coisa, e o que chegou não parece ter relação com isso. Chamar outro familiar para fazer ao mesmo tempo, numa cópia própria?',
@@ -865,9 +868,12 @@ const messages: PowerMessages = {
       enable_plugins: 'Ativar os plugins de usuário',
       session_action: 'Agir sobre outro familiar',
       staffing: 'Mudar quem trabalha num projeto',
+      plugin_dependencies: 'Instalar os pacotes Python de um plugin',
       cron_schedule: 'Gerenciar tarefas agendadas',
     },
     facts: {
+      permissions: 'Permissões ainda não decididas',
+      project: 'Projeto',
       cwd: 'Na pasta', title: 'O quê', capability: 'Recurso', content_to: 'Destinatário', used: 'Usado até agora', more: 'Pede mais', key: 'Servidor',
       preset: 'Função',
       why: 'Por quê', by: 'Quem invoca',

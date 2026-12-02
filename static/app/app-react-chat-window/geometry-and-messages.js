@@ -125,7 +125,8 @@
             ? I.compactSurfaceResizeSession.anchorRightScreen - windowX - width
             : I.compactSurfaceResizeSession.anchorLeftScreen - windowX;
         var appliedRect = I.applyCompactSurfaceRect(left, currentRect.top, width, currentRect.height, {
-            persist: phase === 'end'
+            persist: phase === 'end',
+            preserveBottom: I.compactSurfaceAnchorLocked
         });
         if (appliedRect && detail && typeof detail === 'object') {
             try {
@@ -143,12 +144,13 @@
     I.getCompactSurfaceTarget = function getCompactSurfaceTarget(layoutOverride) {
         layoutOverride = layoutOverride || I.getElectronCompactLayoutOverride();
         if (layoutOverride && layoutOverride.surface) {
+            var surface = layoutOverride.surface;
             var overrideMetrics = I.getCompactSurfaceMetrics();
             return {
-                width: layoutOverride.surface.width,
+                width: surface.width,
                 height: overrideMetrics.height,
-                left: layoutOverride.surface.left,
-                top: layoutOverride.surface.top
+                left: surface.left,
+                top: surface.top + surface.height - overrideMetrics.height
             };
         }
 
@@ -191,10 +193,11 @@
         var avatarBounds = I.getCompactMinimizeBallAvatarBounds();
         if (!I.isMobileWidth() && avatarBounds) {
             var avatarLeft = avatarBounds.left + avatarBounds.width / 2 - metrics.width / 2;
-            var avatarTop = avatarBounds.top + avatarBounds.height * I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO - metrics.height / 2;
+            var avatarBottom = avatarBounds.top + avatarBounds.height * I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO
+                + I.COMPACT_SURFACE_SINGLE_LINE_HEIGHT / 2;
             var avatarClamped = I.clampCompactSurfacePosition(
                 Math.round(avatarLeft),
-                Math.round(avatarTop),
+                Math.round(avatarBottom - metrics.height),
                 metrics
             );
             return {
@@ -927,6 +930,8 @@
         document.documentElement.style.removeProperty('--compact-desktop-workarea-height');
         I.compactSurfaceAnchorSnapshot = '';
         I.compactSurfaceAnchorLocked = false;
+        I.compactSurfaceBottom = null;
+        I.compactSurfaceLegacyBottom = null;
         I.dispatchCompactSurfaceLayoutChange(null);
         I.syncCompactInteractionGeometry();
     }
@@ -1642,6 +1647,7 @@
             onAudioMessageActiveChange: I.handleAudioMessageActiveChange,
             // 喵能力有没有问话在等回话：小球态据此挂角标（minimize-and-idle-dock.js）
             onNekoPowerAskWaitingChange: I.handleNekoPowerAskWaitingChange,
+            onMinimizedChatMessageChange: I.handleMinimizedChatMessageChange,
             onTheaterSubmit: typeof I.state.onTheaterSubmit === 'function'
                 ? I.handleTheaterSubmit : undefined,
             onAvatarInteraction: I.handleAvatarInteraction,

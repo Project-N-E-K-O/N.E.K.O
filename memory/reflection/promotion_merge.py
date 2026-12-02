@@ -1018,9 +1018,10 @@ class PromotionMergeMixin:
                 absorbed_into=target_entry_id,
             )
             # Surface tracking: treat merge as a confirm-equivalent terminal
-            await self._abatch_mark_surfaced_handled(
-                lanlan_name, [R['id']], 'confirmed',
-            )
+            async with self._get_alock(lanlan_name):
+                await self._abatch_mark_surfaced_handled(
+                    lanlan_name, [R['id']], 'confirmed',
+                )
             return 'merge_into'
 
         if action == 'reject':

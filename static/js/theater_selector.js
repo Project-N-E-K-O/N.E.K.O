@@ -810,7 +810,7 @@
         var targetCharacterEpoch = characterEpoch;
         var confirmed = await showModal({
             title: t('theater.forgetStoryMemoryTitle', '忘记该剧本？'),
-            body: t('theater.forgetStoryMemoryBody', '这会删除当前猫娘对该剧本的摘要、时间索引和完整演绎档案，但不会删除剧本或当前进度。'),
+            body: t('theater.forgetStoryMemoryBody', '这会删除当前猫娘对该剧本的摘要、共同经历、时间索引和完整演绎档案，但不会删除剧本或当前进度。'),
             cancelLabel: t('common.cancel', '取消'),
             confirmLabel: t('theater.forgetStoryMemory', '忘记该剧本'),
             danger: true
@@ -858,7 +858,7 @@
             while (state.pendingEnd === receipt) {
                 var remember = await showModal({
                     title: t('theater.rememberPerformanceTitle', '是否让 N.E.K.O 记下本次演绎内容？'),
-                    body: t('theater.rememberPerformanceRetentionBody', '猫娘的日常记忆只保留公开摘要，完整公开演绎保存在小剧场档案中；隐藏数值与路线条件不会写入。'),
+                    body: t('theater.rememberPerformanceRetentionBody', '猫娘的日常记忆只保留公开摘要，这份摘要也会作为你们的共同经历长期保留，以后聊天时她可能会想起；完整公开演绎保存在小剧场档案中。隐藏数值与路线条件不会写入。选择暂不记录则不会写入；之后忘记该剧本时，这些内容会一并清除。'),
                     cancelLabel: t('theater.skipMemory', '暂不记录'), confirmLabel: t('theater.saveMemory', '记下本次演绎'),
                     persistent: true, keepError: archiveFailed
                 });

@@ -690,14 +690,16 @@ BeforeToolCall = Callable[[ToolCall], Awaitable[tuple[bool, "str | None"]]]
 
 # What is locked while plan mode is active, besides what writes files and runs commands:
 # what calls a capability, hands work out, writes to another session or to a task agent,
-# sets a wake, or changes who works on a project. By the tool's own name, whether it is
-# offered by that name or reached through ``more_tools``. Local planning tools
+# sets a wake, changes who works on a project, or makes, changes, starts or calls a plugin
+# a project writes (the group ``plugins``). By the tool's own name, whether it is offered
+# by that name or reached through ``more_tools``. Local planning tools
 # (``todo_write`` and the ``tasks`` group: ``task_list``, ``task_get``, ``task_create``,
 # ``task_update``) remain available during plan mode, matching ``todo_write``.
 _LOCKED_IN_PLAN_MODE: frozenset[str] = frozenset(
     {
         "capability_call", "hand_over", "start_team", "send_message", "message_session", "schedule_wake",
         "hand", "open", "merge", "retire", "duty", "leader", "project",
+        "plugin_create", "plugin_adopt", "plugin_check", "plugin_run", "plugin_try", "plugin_dev_mode",
     }
 )
 
