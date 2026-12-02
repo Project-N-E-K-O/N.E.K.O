@@ -407,9 +407,9 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             // A named revision-zero snapshot is local to this preview. If a
             // same-name switch is already mounting a positive revision, its
             // identity commit alone does not consume this preview's asset.
-            const originalPinned3dAttempt = coldStart && !modelBoot && !expected && explicitPreview
+            const originalPinnedModelAttempt = coldStart && !modelBoot && !expected && explicitPreview
                 && data.lanlan_name === name && (!currentName || currentName === name)
-                && (snapshotType === 'vrm' || (snapshotType === 'live3d' && ['vrm', 'mmd'].includes(snapshotSubType)))
+                && snapshotHasLocalModel
                 && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
                 && state?.isSwitchingCatgirl ? state._currentSwitchAttemptId : null;
             const liveSwitch = handoffPageSnapshotToSwitch(name, switchRevision, modelBoot,
@@ -424,14 +424,15 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                         return false;
                     }
                     const committedRevision = validPageSwitchRevision(window.lanlan_config?.switch_revision);
-                    const keepQueuedPinned3dSnapshot = originalPinned3dAttempt != null
+                    const keepQueuedPinnedModelSnapshot = originalPinnedModelAttempt != null
                         && outcome.queued?.revision === 0 && committedRevision > 0
+                        && (snapshotType !== 'live2d' || window.lanlan_config?.model_type === 'live2d')
                         && committedRevision === priorHighWater
                         && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
                         && latestPageSwitchRevision() === priorHighWater
-                        && window.appCharacter?.committedPageModelAttempt?.() === originalPinned3dAttempt
+                        && window.appCharacter?.committedPageModelAttempt?.() === originalPinnedModelAttempt
                         && window.appCharacter?.hasCommittedPageModel?.(name, committedRevision);
-                    if (!keepQueuedPinned3dSnapshot) {
+                    if (!keepQueuedPinnedModelSnapshot) {
                         publishPinnedPreviewRevision(name, switchRevision);
                         return true;
                     }

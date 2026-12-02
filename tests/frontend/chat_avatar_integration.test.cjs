@@ -6745,6 +6745,104 @@ for (const variant of ['changed asset', 'same asset', 'newer owner']) {
     });
 }
 
+
+for (const scenario of ['changed asset', 'same asset', 'newer queued owner']) {
+    test('queued named Live2D snapshot survives its positive commit: ' + scenario, { timeout: 5000 }, async () => {
+        const h = setupReviewWindow('/A'), w = h.window, c = h.context;
+        const reading = deferred(), snapshot = deferred(), downloading = deferred(), mount = deferred();
+        const old = '/static/mao_pro/old.model3.json';
+        const saved = scenario === 'same asset' ? old : '/static/mao_pro/saved.model3.json';
+        const other = '/static/mao_pro/B.model3.json';
+        const loads = [], domReady = [];
+        w.__NEKO_MULTI_WINDOW__ = false;
+        w.requestAnimationFrame = () => 0;
+        c.document.querySelector = () => null;
+        c.document.getElementById = id => id === 'live2d-canvas' ? { style: {} } : null;
+        c.document.addEventListener = (name, fn) => { if (name === 'DOMContentLoaded') domReady.push(fn); };
+        c.Live2DManager = class {
+            currentModel = null; pixi_app = { renderer: {} }; _activeLoadToken = 0;
+            getCurrentModel() { return this.currentModel; }
+            removeModel() { this.currentModel = null; this._lastLoadedModelPath = null; }
+            async ensurePIXIReady() {}
+            async loadUserPreferences() { return []; }
+            getEmotionMapping() { return {}; }
+            setupUnloadCleanup() {}
+            async loadModel(input, options) {
+                ++this._activeLoadToken;
+                const path = typeof input === 'string' ? input : input.url;
+                loads.push(path);
+                if (loads.length === 1) {
+                    downloading.resolve();
+                    await mount.promise;
+                } else if (path === saved && saved !== old) {
+                    assert.ok(options.preservePreviousUntilLoaded, 'replacing a visible model keeps it until the saved asset is ready');
+                }
+                this._lastLoadedModelPath = path;
+                return (this.currentModel = { url: path });
+            }
+        };
+        c.fetch = async input => {
+            const url = new URL(String(input), w.location.href);
+            if (url.pathname === '/api/config/page_config') {
+                assert.equal(url.searchParams.get('lanlan_name'), 'A');
+                reading.resolve();
+                await snapshot.promise;
+                return { ok: true, json: async () => desktopAvatarConfig('A', 'live2d', 0, saved) };
+            }
+            if (url.pathname === '/api/characters') return { ok: true, json: async () => ({ '猫娘': {
+                A: { model_type: 'live2d', _reserved: { character_uid: UID_A } },
+                B: { model_type: 'live2d', _reserved: { character_uid: UID_B } },
+            } }) };
+            if (url.pathname === '/api/characters/current_live2d_model') return { ok: true, json: async () => ({
+                success: true, model_info: { path: url.searchParams.get('catgirl_name') === 'B' ? other : old },
+            }) };
+            return { ok: true, json: async () => ({}) };
+        };
+        // Use index.html's order; the real initializer consumes pageConfigReady.
+        h.load('static/live2d/live2d-init.js');
+        h.load('static/js/index.js');
+        h.load('static/app/app-character.js');
+        const ready = w.startPageConfigLoad();
+        for (const fn of domReady) fn();
+        await reading.promise;
+        const positive = w.handleCatgirlSwitch('A', '', { switchRevision: 83 });
+        try {
+            await downloading.promise;
+            const attempt = w.appState._currentSwitchAttemptId;
+            snapshot.resolve();
+            for (let i = 0; i < 8 && !w.appState._pendingCatgirlSwitch; i++) await new Promise(setImmediate);
+            assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl, 'A');
+            assert.equal(w.appState._pendingCatgirlSwitch?.switchRevision, 0);
+            assert.ok(!w.live2dManager.currentModel, 'page config arrives before the old model is mounted');
+            const newer = scenario === 'newer queued owner';
+            if (newer) assert.equal(await w.handleCatgirlSwitch('B', 'A', { switchRevision: 84 }), false);
+            mount.resolve();
+            await positive;
+            for (let i = 0; i < 24; i++) {
+                if ([...h.timers.values()].some(timer => timer.delay === 50)) await advanceModelBootTimer(h, 50);
+                else await new Promise(setImmediate);
+            }
+            assert.equal(await ready, !newer);
+            if (newer) {
+                assert.equal(w.lanlan_config.lanlan_name, 'B');
+                assert.equal(w.lanlan_config.switch_revision, 84);
+                assert.equal(w.getPageSwitchRevision(), 84);
+                assert.equal(w.live2dManager.currentModel?.url, other);
+                assert.deepEqual(loads, [old, other]);
+            } else {
+                assert.equal(w.lanlan_config.lanlan_name, 'A');
+                assert.equal(w.live2dManager.currentModel?.url, saved, 'the saved preview model is actually mounted');
+                assert.equal(w.lanlan_config.switch_revision, 0);
+                assert.equal(w.getPageSwitchRevision(), 83, 'the projected preview cannot lower global ordering');
+                assert.equal(w.appCharacter.committedPageModelAttempt(), attempt);
+                assert.equal(w.cubism4Model, saved);
+                assert.ok(w.appCharacter.hasCommittedPageModel('A', 0, { pinnedPreview: true, allowPositivePreviewOwner: true }));
+                assert.deepEqual(loads, saved === old ? [old] : [old, saved]);
+            }
+        } finally { snapshot.resolve(); mount.resolve(); }
+    });
+}
+
 for (const variant of ['after pngtuber commit', 'before pngtuber commit', 'rollback', 'vrm successor']) {
     test('pinned VRM download observes the committed renderer boundary: ' + variant, {timeout: 5000}, async () => {
         const h = setupReviewWindow('/A'), w = h.window;
