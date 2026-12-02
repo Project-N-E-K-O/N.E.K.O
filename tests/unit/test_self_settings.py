@@ -19,7 +19,6 @@ from config.prompts import prompts_self_settings as pss
 from main_logic.self_settings import (
     ConflictChecker,
     ExtractedIntent,
-    PROACTIVE_PRESETS,
     PROACTIVE_WRITABLE_FIELDS,
     RiskTier,
     SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS,
@@ -1869,7 +1868,6 @@ async def test_cards_persona_forbids_empty_diffs_and_answer_catches_unexpected_e
 @pytest.mark.asyncio
 async def test_persona_preset_sends_reload_page_persona_code_for_non_chinese_locales(isolated_env):
     """Persona preset passes explicit RELOAD_PAGE_PERSONA code for all 6 non-Chinese locales and tolerates 2-arg stubs."""
-    import json
     from utils.persona_presets import list_persona_presets
 
     presets = list_persona_presets()
@@ -2427,3 +2425,309 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     assert sorted([pr1["status_code"], pr2["status_code"]]) == [200, 409]
     assert (pr1 if pr1["status_code"] == 409 else pr2)["code"] == "already_reverted"
     assert save_calls == 2 and init_calls == 2  # 1 forward + 1 winning rollback (0 for loser!)
+
+
+@pytest.mark.asyncio
+async def test_codex_p2_1_cancellation_completes_post_lock_noise_reduction_and_broadcast(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Mid-commit cancellation still completes post-lock nr_hook and WS broadcast before propagating CancelledError."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    broadcasts = isolated_env["broadcasts"]
+    broadcasts.clear()
+
+    entered_ledger = asyncio.Event()
+    release_ledger = asyncio.Event()
+    orig_record = ledger.record_change
+
+    async def _gated_record(*args, **kwargs):
+        entered_ledger.set()
+        await release_ledger.wait()
+        return await orig_record(*args, **kwargs)
+
+    nr_events: list[tuple[bool, bool]] = []
+    broadcast_lock_states: list[bool] = []
+
+    async def _spy_nr(enabled: bool) -> None:
+        nr_events.append((enabled, service._GLOBAL_CONVERSATION_SETTINGS_LOCK.locked()))
+
+    import inspect
+    from utils import chat_avatar_connections
+
+    orig_notify = getattr(chat_avatar_connections, "notify_conversation_settings_changed", None)
+
+    async def _spy_notify(revision: int, changed_keys: list[str], **kwargs: Any) -> None:
+        broadcast_lock_states.append(service._GLOBAL_CONVERSATION_SETTINGS_LOCK.locked())
+        if callable(orig_notify):
+            res = orig_notify(revision, changed_keys, **kwargs)
+            if inspect.isawaitable(res):
+                await res
+
+    monkeypatch.setattr(chat_avatar_connections, "notify_conversation_settings_changed", _spy_notify, raising=False)
+    monkeypatch.setattr(ledger, "record_change", _gated_record)
+    configure_host(apply_noise_reduction_if_current=_spy_nr)
+
+    task = asyncio.create_task(
+        service._apply_setting_mutation(
+            SETTING_SPECS["noiseReductionEnabled"],
+            True,
+            lanlan_name="Lanlan",
+            lang="en",
+            via="tool",
+            session_manager=sm,
+            ledger=ledger,
+        )
+    )
+    await entered_ledger.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    release_ledger.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert prefs.settings["noiseReductionEnabled"] is True
+    rows = await ledger.list_changes(limit=10)
+    assert len(rows) == 1 and rows[0]["setting_key"] == "noiseReductionEnabled" and rows[0]["new_value"] is True
+    assert nr_events == [(True, False)]
+    assert broadcast_lock_states == [False]
+    assert len(broadcasts) == 1
+    assert broadcasts[0]["changed_keys"] == ["noiseReductionEnabled"]
+
+
+@pytest.mark.asyncio
+async def test_codex_p2_2_character_language_atomic_cas_against_racing_endpoint_put(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """character.language_preference CAS verifies durable locale atomically inside character_config_mutation_lock."""
+    from main_routers.characters_router import language_preference as lang_pref
+
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    spec = SETTING_SPECS["character.language_preference"]
+
+    durable_state: dict[str, Any] = {"language": "zh-CN", "order": 1}
+    put_calls: list[str] = []
+    clear_calls: list[str] = []
+
+    fake_cm = SimpleNamespace(memory_dir=tmp_path)
+    (tmp_path / "Lanlan").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "Lanlan" / "recent.json").write_text("[]", encoding="utf-8")
+
+    async def _fake_load_existing(name: str):
+        return fake_cm, {"\u732b\u5a18": {name: {}}}
+
+    async def _fake_memory_locale(method: str, _name: str, *, language: str | None = None) -> dict[str, Any]:
+        if method == "GET":
+            return {
+                "success": True,
+                "language": durable_state["language"],
+                "order": durable_state["order"],
+            }
+        prev = durable_state["language"]
+        durable_state["order"] += 1
+        durable_state["language"] = language
+        put_calls.append(str(language))
+        return {
+            "success": True,
+            "language": language,
+            "previous_language": prev,
+            "changed": prev != language,
+            "order": durable_state["order"],
+        }
+
+    async def _spy_clear(_cm, name: str, *, expected_generation=None):
+        del expected_generation
+        clear_calls.append(name)
+
+    monkeypatch.setattr(lang_pref, "_load_existing_character", _fake_load_existing)
+    monkeypatch.setattr(lang_pref, "_request_memory_prompt_locale", _fake_memory_locale)
+    monkeypatch.setattr(lang_pref, "_clear_character_recent_history", _spy_clear)
+    monkeypatch.setattr(lang_pref, "get_session_manager", lambda: {})
+
+    async def _read_durable(name: str) -> str | None:
+        lang_val, _order = await lang_pref._read_durable_locale(name)
+        return lang_val
+
+    # Inject a racing REST endpoint PUT strictly between self_settings' pre-lock read and apply_character_language_preference.
+    raced = {"done": False}
+
+    async def _apply_with_race(name: str, language: str, *, expected_language: object = lang_pref._UNSET_EXPECTED_LANGUAGE):
+        if not raced["done"]:
+            raced["done"] = True
+            # Racing REST PUT commits "ko-KR" under character_config_mutation_lock right before self_settings enters.
+            rest_res = await lang_pref.apply_character_language_preference(name, "ko-KR")
+            assert rest_res["success"] is True
+        return await lang_pref.apply_character_language_preference(
+            name,
+            language,
+            expected_language=expected_language,
+        )
+
+    configure_host(
+        read_character_language_preference=_read_durable,
+        apply_character_language_preference=_apply_with_race,
+    )
+
+    state_before = await service._read_current_setting_state(spec, "Lanlan", session_manager=sm)
+    assert state_before["value"] == "zh-CN"
+
+    # (a) CAS mutation with stale expected "zh-CN" detects the racing REST PUT to "ko-KR" atomically under lock.
+    res_drifted = await service._apply_setting_mutation(
+        spec,
+        "ja-JP",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        cas_hash=state_before["cas_hash"],
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_drifted["success"] is False
+    assert res_drifted["drifted"] is True
+    assert res_drifted["current_value"] == "ko"
+    assert durable_state["language"] == "ko"
+    assert put_calls == ["ko"]  # self_settings did NOT overwrite "ko" with "ja"
+    assert await ledger.list_changes(limit=10) == []
+
+    # (b) Non-CAS apply (force / direct) records authoritative previous_language read inside the lock ("ko").
+    res_force = await service._apply_setting_mutation(
+        spec,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        cas_hash=None,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_force["success"] is True
+    assert res_force["old_value"] == "ko"
+    assert res_force["change"]["old_value"] == "ko"
+    assert res_force["change"]["new_value"] == "ja"
+    assert durable_state["language"] == "ja"
+
+
+@pytest.mark.asyncio
+async def test_codex_p2_3_persona_preset_rejects_when_session_is_starting(isolated_env, monkeypatch: pytest.MonkeyPatch):
+    """persona_preset rejects cleanly with retryable session_starting when mgr.is_starting is True (zero disk/history mutation)."""
+    from utils.config_manager import get_reserved
+    from utils.persona_presets import list_persona_presets
+
+    presets = list_persona_presets()
+    p1 = presets[0]["preset_id"]
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    save_calls = 0
+    init_calls = 0
+    clear_calls = 0
+    orig_asave = cm.asave_characters
+
+    async def _counting_asave(data):
+        nonlocal save_calls
+        save_calls += 1
+        return await orig_asave(data)
+
+    async def _counting_init(_name, **_kwargs):
+        nonlocal init_calls
+        init_calls += 1
+
+    async def _counting_clear(_cm, _name, *, expected_generation=None):
+        nonlocal clear_calls
+        del expected_generation
+        clear_calls += 1
+
+    monkeypatch.setattr(cm, "asave_characters", _counting_asave)
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _counting_init,
+        clear_character_recent_history=_counting_clear,
+    )
+
+    class _StartingMgr:
+        def __init__(self, *, starting: bool) -> None:
+            self.is_active = False
+            self.is_starting = starting
+            self.session = None
+            self.websocket = _FakeWebSocket()
+            self.websocket_lock = asyncio.Lock()
+            self.callbacks: list[dict[str, Any]] = []
+
+        def submit_proactive_callback(self, payload: dict[str, Any]) -> None:
+            self.callbacks.append(copy.deepcopy(payload))
+
+    # (a) Direct apply while is_starting=True: rejected before disk save, init_one, clear, or ledger write.
+    sm["Lanlan"] = _StartingMgr(starting=True)
+    res_busy = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_busy == {"success": False, "error": "session_starting"}
+    assert save_calls == 0 and init_calls == 0 and clear_calls == 0
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None
+    assert await ledger.list_changes(limit=10) == []
+
+    # (b) Card approval while is_starting=True cleanly reports FAILED/session_starting and delivers callback.
+    _, card = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="en",
+        setting_key="character.persona_preset",
+        risk="persona",
+        via="tool",
+        target_name="Lanlan",
+        target_value=p1,
+        old_value=None,
+        restarts_session=True,
+        clears_recent_history=True,
+        conflict_warnings=[],
+        diffs=[{"field": "character.persona_preset", "before": "default", "after": p1}],
+        short_summary=f"persona preset: default -> {p1}",
+    )
+    ans = await cards.answer_card(
+        card.task_id,
+        question_id=card.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans["success"] is True and ans["outcome"] == cards.FAILED and ans["error"] == "session_starting"
+    assert len(sm["Lanlan"].callbacks) == 1
+    assert "session_starting" in sm["Lanlan"].callbacks[0]["summary"]
+    assert save_calls == 0 and init_calls == 0 and clear_calls == 0
+
+    # (c) Commit while idle, then attempt rollback while is_starting=True -> 409 session_starting, ledger stays applied.
+    sm["Lanlan"] = _StartingMgr(starting=False)
+    res_ok = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_ok["success"] is True
+    cid = res_ok["change"]["change_id"]
+    assert save_calls == 1 and init_calls == 1 and clear_calls == 1
+
+    sm["Lanlan"] = _StartingMgr(starting=True)
+    rb_busy = await service.rollback_change(cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_busy == {"success": False, "status_code": 409, "code": "session_starting"}
+    assert save_calls == 1 and init_calls == 1 and clear_calls == 1
+    assert (await ledger.get_change(cid))["status"] == "applied"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override")["preset_id"] == p1
+    cards.reset_for_tests()

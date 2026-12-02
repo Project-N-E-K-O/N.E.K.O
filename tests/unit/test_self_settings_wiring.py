@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -95,6 +94,8 @@ def test_self_settings_router_installs_all_l3_host_hooks():
     assert "expected_generation" in clear_sig.parameters
     reload_sig = inspect.signature(service._HOST_HOOKS["send_reload_page_notice"])
     assert "message_code" in reload_sig.parameters
+    lang_sig = inspect.signature(service._HOST_HOOKS["apply_character_language_preference"])
+    assert "expected_language" in lang_sig.parameters
 
 
 @pytest.mark.asyncio

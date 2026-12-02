@@ -540,22 +540,34 @@ async def _read_current_setting_state(
 
     if spec.storage == "character_language":
         read_hook = _HOST_HOOKS.get("read_character_language_preference")
-        current_lang: str | None = None
+        durable_lang: str | None = None
+        durable_available = False
         if callable(read_hook):
             try:
-                current_lang = await read_hook(lanlan_name)
+                raw_durable = await read_hook(lanlan_name)
+                durable_available = True
+                if isinstance(raw_durable, str) and is_supported_language_code(raw_durable):
+                    durable_lang = normalize_language_code(raw_durable, format="full")
+                elif raw_durable is None or raw_durable == "":
+                    durable_lang = None
+                else:
+                    durable_lang = str(raw_durable)
             except Exception:
-                current_lang = None
+                durable_lang = None
+        current_lang = durable_lang
         if not current_lang:
             mgr = sm.get(lanlan_name)
             mgr_lang = getattr(mgr, "user_language", None) if mgr is not None else None
             if isinstance(mgr_lang, str) and is_supported_language_code(mgr_lang):
                 current_lang = normalize_language_code(mgr_lang, format="full")
+        cas_basis = durable_lang if durable_available else current_lang
         return {
             "value": current_lang,
+            "durable_value": durable_lang,
+            "durable_available": durable_available,
             "conversation_settings": conv,
             "cas_revision": None,
-            "cas_hash": _json_hash(current_lang),
+            "cas_hash": _json_hash(cas_basis),
             "target_scope": f"character:{lanlan_name}",
             "target_name": lanlan_name,
         }
@@ -748,48 +760,35 @@ async def _apply_setting_mutation(
                 )
                 if ledger_err:
                     return {"success": False, "error": ledger_err}
-                return {
-                    "success": True,
-                    "write_result": write_result,
-                    "next_settings": next_settings,
-                    "old_val": old_val,
-                    "new_val": new_val,
-                    "change": change,
-                }
 
-        committed = await _run_cancellation_shielded(_commit_conversation_unit())
-        if not committed.get("success"):
-            return committed
-        write_result = committed["write_result"]
-        next_settings = committed["next_settings"]
-        old_val = committed["old_val"]
-        new_val = committed["new_val"]
-        change = committed["change"]
+            # Post-commit runtime hooks and WS broadcast run strictly AFTER releasing
+            # _GLOBAL_CONVERSATION_SETTINGS_LOCK, while still inside the cancellation-shielded
+            # unit so active audio pipelines and live windows stay in sync with disk + ledger.
+            if (
+                isinstance(fields_payload.get("noiseReductionEnabled"), bool)
+                and next_settings.get("noiseReductionEnabled") == fields_payload["noiseReductionEnabled"]
+            ):
+                nr_hook = _HOST_HOOKS.get("apply_noise_reduction_if_current")
+                if callable(nr_hook):
+                    try:
+                        await nr_hook(fields_payload["noiseReductionEnabled"])
+                    except Exception as exc:
+                        logger.warning("self_settings noise reduction sync failed: %s", exc)
 
-        # Post-commit runtime hooks and WS broadcast strictly AFTER releasing lock.
-        if (
-            isinstance(fields_payload.get("noiseReductionEnabled"), bool)
-            and next_settings.get("noiseReductionEnabled") == fields_payload["noiseReductionEnabled"]
-        ):
-            nr_hook = _HOST_HOOKS.get("apply_noise_reduction_if_current")
-            if callable(nr_hook):
-                try:
-                    await nr_hook(fields_payload["noiseReductionEnabled"])
-                except Exception as exc:
-                    logger.warning("self_settings noise reduction sync failed: %s", exc)
+            await _notify_settings_changed(
+                write_result.snapshot.revision,
+                list(fields_payload.keys()),
+            )
 
-        await _notify_settings_changed(
-            write_result.snapshot.revision,
-            list(fields_payload.keys()),
-        )
+            return {
+                "success": True,
+                "change": change,
+                "old_value": old_val,
+                "new_value": new_val,
+                "summary": f"{_format_value_display(spec, old_val, lang)} -> {_format_value_display(spec, new_val, lang)}",
+            }
 
-        return {
-            "success": True,
-            "change": change,
-            "old_value": old_val,
-            "new_value": new_val,
-            "summary": f"{_format_value_display(spec, old_val, lang)} -> {_format_value_display(spec, new_val, lang)}",
-        }
+        return await _run_cancellation_shielded(_commit_conversation_unit())
 
     # 2. Local screenshot save toggle.
     if spec.storage == "screenshot":
@@ -933,39 +932,24 @@ async def _apply_setting_mutation(
                 global _UI_LANGUAGE_BROADCAST_REVISION
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
                 ui_lang_rev = _UI_LANGUAGE_BROADCAST_REVISION
-                return {
-                    "success": True,
-                    "change": change,
-                    "prev_override": prev_override,
-                    "old_display": old_display,
-                    "effective_after": effective_after,
-                    "ui_lang_rev": ui_lang_rev,
-                }
 
-        committed_ui = await _run_cancellation_shielded(_commit_ui_language_unit())
-        if not committed_ui.get("success"):
-            return committed_ui
-        change = committed_ui["change"]
-        prev_override = committed_ui["prev_override"]
-        old_display = committed_ui["old_display"]
-        effective_after = committed_ui["effective_after"]
-        ui_lang_rev = committed_ui["ui_lang_rev"]
+            snap = await aload_global_conversation_settings_snapshot()
+            await _notify_settings_changed(
+                snap.revision,
+                ["ui.language"],
+                ui_language=effective_after,
+                ui_language_revision=ui_lang_rev,
+            )
+            new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
+            return {
+                "success": True,
+                "change": change,
+                "old_value": prev_override,
+                "new_value": target_value,
+                "summary": f"{old_display} -> {new_display}",
+            }
 
-        snap = await aload_global_conversation_settings_snapshot()
-        await _notify_settings_changed(
-            snap.revision,
-            ["ui.language"],
-            ui_language=effective_after,
-            ui_language_revision=ui_lang_rev,
-        )
-        new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
-        return {
-            "success": True,
-            "change": change,
-            "old_value": prev_override,
-            "new_value": target_value,
-            "summary": f"{old_display} -> {new_display}",
-        }
+        return await _run_cancellation_shielded(_commit_ui_language_unit())
 
     # 4. Character language preference.
     if spec.storage == "character_language":
@@ -976,21 +960,58 @@ async def _apply_setting_mutation(
                     return {"success": False, "error": rb_err}
                 state_now = await _read_current_setting_state(spec, lanlan_name, session_manager=sm)
                 if cas_hash is not None and state_now.get("cas_hash") != cas_hash:
-                    return {"success": False, "drifted": True}
+                    return {
+                        "success": False,
+                        "drifted": True,
+                        "current_value": state_now.get("value"),
+                    }
                 old_lang = state_now.get("value")
                 effective_target = target_value or get_global_language_full()
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
                 if callable(apply_hook):
+                    apply_kwargs: dict[str, Any] = {}
+                    if cas_hash is not None:
+                        try:
+                            apply_sig = inspect.signature(apply_hook)
+                            accepts_expected = (
+                                "expected_language" in apply_sig.parameters
+                                or any(
+                                    p.kind == inspect.Parameter.VAR_KEYWORD
+                                    for p in apply_sig.parameters.values()
+                                )
+                            )
+                        except (TypeError, ValueError):
+                            accepts_expected = False
+                        if accepts_expected:
+                            apply_kwargs["expected_language"] = (
+                                state_now.get("durable_value")
+                                if state_now.get("durable_available")
+                                else state_now.get("value")
+                            )
                     try:
-                        res = await apply_hook(lanlan_name, effective_target)
+                        res = await apply_hook(lanlan_name, effective_target, **apply_kwargs)
                     except Exception as exc:
                         if type(exc).__name__ == "LanguagePreferenceConflictError":
                             return {"success": False, "drifted": True}
                         return {"success": False, "error": str(exc)}
+                    if isinstance(res, dict) and (res.get("drifted") is True or res.get("conflict") is True):
+                        return {
+                            "success": False,
+                            "drifted": True,
+                            "current_value": res.get("current_value"),
+                        }
                     if not isinstance(res, dict) or (res.get("success") is not True and not res.get("partial_success")):
                         return {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")}
-                    if old_lang is None:
-                        old_lang = res.get("previous_language") or get_global_language_full()
+                    if "previous_language" in res:
+                        prev_from_lock = res.get("previous_language")
+                        if isinstance(prev_from_lock, str) and is_supported_language_code(prev_from_lock):
+                            old_lang = normalize_language_code(prev_from_lock, format="full")
+                        elif prev_from_lock is not None:
+                            old_lang = prev_from_lock
+                        elif old_lang is None:
+                            old_lang = get_global_language_full()
+                    elif old_lang is None:
+                        old_lang = get_global_language_full()
                 else:
                     if old_lang is None:
                         old_lang = get_global_language_full()
@@ -1081,50 +1102,39 @@ async def _apply_setting_mutation(
                 )
                 if ledger_err:
                     return {"success": False, "error": ledger_err}
-                return {
-                    "success": True,
-                    "old_voice": old_voice,
-                    "is_current": is_current,
-                    "change": change,
-                }
 
-        committed_voice = await _run_cancellation_shielded(_commit_voice_unit())
-        if not committed_voice.get("success"):
-            return committed_voice
-        old_voice = committed_voice["old_voice"]
-        is_current = committed_voice["is_current"]
-        change = committed_voice["change"]
+            refresh_hook = _HOST_HOOKS.get("refresh_character_voice")
+            if callable(refresh_hook):
+                await refresh_hook(
+                    lanlan_name,
+                    sm,
+                    is_current,
+                    old_voice,
+                    voice_str,
+                    cleared=clearing_voice,
+                )
+            else:
+                mgr = sm.get(lanlan_name)
+                if is_current and mgr is not None and getattr(mgr, "is_active", False):
+                    notify_ended = getattr(mgr, "send_session_ended_by_server", None)
+                    if callable(notify_ended):
+                        await notify_ended()
+                    await mgr.end_session(by_server=True)
+                init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
+                if callable(init_one_hook):
+                    init_one = init_one_hook()
+                    if callable(init_one):
+                        await init_one(lanlan_name, is_new=False)
 
-        refresh_hook = _HOST_HOOKS.get("refresh_character_voice")
-        if callable(refresh_hook):
-            await refresh_hook(
-                lanlan_name,
-                sm,
-                is_current,
-                old_voice,
-                voice_str,
-                cleared=clearing_voice,
-            )
-        else:
-            mgr = sm.get(lanlan_name)
-            if is_current and mgr is not None and getattr(mgr, "is_active", False):
-                notify_ended = getattr(mgr, "send_session_ended_by_server", None)
-                if callable(notify_ended):
-                    await notify_ended()
-                await mgr.end_session(by_server=True)
-            init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
-            if callable(init_one_hook):
-                init_one = init_one_hook()
-                if callable(init_one):
-                    await init_one(lanlan_name, is_new=False)
+            return {
+                "success": True,
+                "change": change,
+                "old_value": old_voice,
+                "new_value": voice_str,
+                "summary": f"{old_voice or '-'} -> {voice_str or '-'}",
+            }
 
-        return {
-            "success": True,
-            "change": change,
-            "old_value": old_voice,
-            "new_value": voice_str,
-            "summary": f"{old_voice or '-'} -> {voice_str or '-'}",
-        }
+        return await _run_cancellation_shielded(_commit_voice_unit())
 
     # 6. User profile (read-merge-CAS under character_config_mutation_lock).
     if spec.storage == "user_profile":
@@ -1168,34 +1178,23 @@ async def _apply_setting_mutation(
                 )
                 if ledger_err:
                     return {"success": False, "error": ledger_err}
-                return {
-                    "success": True,
-                    "change": change,
-                    "old_subset": old_subset,
-                    "new_subset": new_subset,
-                }
 
-        committed_profile = await _run_cancellation_shielded(_commit_user_profile_unit())
-        if not committed_profile.get("success"):
-            return committed_profile
-        old_subset = committed_profile["old_subset"]
-        new_subset = committed_profile["new_subset"]
-        change = committed_profile["change"]
+            reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
+            if callable(reload_hook):
+                reloader = reload_hook()
+                if callable(reloader):
+                    await reloader()
 
-        reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
-        if callable(reload_hook):
-            reloader = reload_hook()
-            if callable(reloader):
-                await reloader()
+            summary_parts = [f"{k}: {old_subset[k] or '-'} -> {new_subset[k] or '-'}" for k in new_subset]
+            return {
+                "success": True,
+                "change": change,
+                "old_value": old_subset,
+                "new_value": new_subset,
+                "summary": "; ".join(summary_parts),
+            }
 
-        summary_parts = [f"{k}: {old_subset[k] or '-'} -> {new_subset[k] or '-'}" for k in new_subset]
-        return {
-            "success": True,
-            "change": change,
-            "old_value": old_subset,
-            "new_value": new_subset,
-            "summary": "; ".join(summary_parts),
-        }
+        return await _run_cancellation_shielded(_commit_user_profile_unit())
 
     # 7. User rename (under _ugc_sync_lock + rename event).
     if spec.storage == "user_rename":
@@ -1236,31 +1235,22 @@ async def _apply_setting_mutation(
                 )
                 if ledger_err:
                     return {"success": False, "error": ledger_err}
-                return {
-                    "success": True,
-                    "change": change,
-                    "old_name": old_name,
-                }
 
-        committed_rename = await _run_cancellation_shielded(_commit_user_rename_unit())
-        if not committed_rename.get("success"):
-            return committed_rename
-        old_name = committed_rename["old_name"]
-        change = committed_rename["change"]
+            reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
+            if callable(reload_hook):
+                reloader = reload_hook()
+                if callable(reloader):
+                    await reloader()
 
-        reload_hook = _HOST_HOOKS.get("get_initialize_character_data")
-        if callable(reload_hook):
-            reloader = reload_hook()
-            if callable(reloader):
-                await reloader()
+            return {
+                "success": True,
+                "change": change,
+                "old_value": old_name,
+                "new_value": new_name,
+                "summary": f"{old_name or '-'} -> {new_name}",
+            }
 
-        return {
-            "success": True,
-            "change": change,
-            "old_value": old_name,
-            "new_value": new_name,
-            "summary": f"{old_name or '-'} -> {new_name}",
-        }
+        return await _run_cancellation_shielded(_commit_user_rename_unit())
 
     # 8. Character persona preset (memory-settlement barrier + init_one success gate).
     if spec.storage == "persona_preset":
@@ -1270,6 +1260,9 @@ async def _apply_setting_mutation(
                     rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                     if rb_err:
                         return {"success": False, "error": rb_err}
+                    target_mgr = sm.get(lanlan_name)
+                    if target_mgr is not None and getattr(target_mgr, "is_starting", False):
+                        return {"success": False, "error": "session_starting"}
                     characters = await cm.aload_characters()
                     char_payload = (characters.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
                     if not isinstance(char_payload, dict):
@@ -1523,7 +1516,10 @@ async def _apply_setting_mutation(
                                 ):
                                     end_kwargs["after_memory_settlement"] = _on_memory_settled
                             except (TypeError, ValueError):
-                                pass
+                                logger.debug(
+                                    "self_settings could not inspect mgr.end_session signature; "
+                                    "skipping after_memory_settlement"
+                                )
                             await mgr.end_session(**end_kwargs)
                         except Exception as exc:
                             logger.warning("self_settings persona end_session error: %s", exc)
@@ -1535,6 +1531,12 @@ async def _apply_setting_mutation(
                                 getattr(mgr, "_reload_pending", False)
                                 and getattr(mgr, "websocket", None) in (None, old_ws)
                             )
+
+                    if expected_session is None:
+                        live_mgr = sm.get(lanlan_name) or mgr
+                        if live_mgr is not None and getattr(live_mgr, "is_starting", False):
+                            await _rollback_persona_override_surgically()
+                            return {"success": False, "error": "session_starting"}
 
                     init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
                     init_one = init_one_hook() if callable(init_one_hook) else None
@@ -1584,7 +1586,7 @@ async def _apply_setting_mutation(
                             await _do_clear_recent()
                     else:
                         await _do_clear_recent()
-                except BaseException as exc:
+                except (Exception, asyncio.CancelledError) as exc:
                     init_one_succeeded = False
                     logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
                     await _rollback_persona_override_surgically()
@@ -1893,8 +1895,11 @@ async def rollback_change(
         rollback_change_id=change_id,
     )
     if apply_res.get("drifted"):
-        fresh_state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
-        fresh_current = _extract_comparable_current_value(spec, fresh_state, expected_value)
+        if apply_res.get("current_value") is not None:
+            fresh_current = apply_res["current_value"]
+        else:
+            fresh_state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
+            fresh_current = _extract_comparable_current_value(spec, fresh_state, expected_value)
         return {
             "success": False,
             "status_code": 409,
@@ -1906,7 +1911,11 @@ async def rollback_change(
         err_code = str(apply_res.get("error") or "rollback_failed")
         return {
             "success": False,
-            "status_code": 409 if err_code == "already_reverted" else 500,
+            "status_code": (
+                409
+                if err_code in ("already_reverted", "session_starting", "voice_session_starting")
+                else 500
+            ),
             "code": err_code,
         }
 
