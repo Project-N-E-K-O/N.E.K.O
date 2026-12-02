@@ -1295,6 +1295,76 @@ async def test_weak_clue_dequeue_skips_fact_promoted_concurrently_by_dedup(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_exact_hash_ai_disclosure_upgrade_adopts_user_importance_and_reopens_stage2(tmp_path):
+    """Exact-hash user confirmation of a weak ai_disclosure must promote importance, reopen Stage-2, and roll back cleanly."""
+    fs, _cm = _make_fs(tmp_path)
+    weak_ai = _fact_row(
+        "f_ai_weak",
+        "用户对花生严重过敏",
+        importance=3,
+        source="ai_disclosure",
+        signal_processed=True,
+    )
+    fs._facts["小天"] = [weak_ai]
+    await fs.asave_facts("小天")
+
+    src_msg = _FakeMsg("我对花生严重过敏", "human", source_id="m_confirm")
+    # 1) Save failure must roll back importance, source, and signal_processed cleanly.
+    with patch.object(fs, "asave_facts", new=AsyncMock(side_effect=OSError("disk full"))):
+        with pytest.raises(OSError, match="disk full"):
+            await fs._apersist_new_facts(
+                "小天",
+                [{"text": "用户对花生严重过敏", "importance": 7, "entity": "master", "source_indices": [1]}],
+                source_messages=[src_msg],
+            )
+    assert weak_ai["source"] == "ai_disclosure"
+    assert weak_ai["importance"] == 3
+    assert weak_ai["signal_processed"] is True
+
+    # 2) Successful persist promotes importance 3 -> 7 and reopens Stage-2 (signal_processed=False).
+    created = await fs._apersist_new_facts(
+        "小天",
+        [{"text": "用户对花生严重过敏", "importance": 7, "entity": "master", "source_indices": [1]}],
+        source_messages=[src_msg],
+    )
+    assert created == []
+    fs._facts.pop("小天", None)
+    reloaded = next(r for r in await fs.aload_facts("小天") if r["id"] == "f_ai_weak")
+    assert reloaded["source"] == "user_observation"
+    assert reloaded["importance"] == 7
+    assert reloaded["signal_processed"] is False
+
+
+@pytest.mark.asyncio
+async def test_fact_dedup_defers_chained_merge_without_dropping_pair_from_queue(tmp_path):
+    """A chained merge whose candidate was mutated as a survivor earlier in the batch stays queued for the next round."""
+    fs, _cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+    row_a = _fact_row("fa", "喜欢喝燕麦拿铁", importance=6)
+    row_b = _fact_row("fb", "早上习惯喝燕麦拿铁", importance=6)
+    row_c = _fact_row("fc", "咖啡只喝燕麦拿铁", importance=6)
+    fs._facts["小天"] = [row_a, row_b, row_c]
+    await fs.asave_facts("小天")
+
+    batch = [
+        {"candidate_id": "fc", "existing_id": "fb", "candidate_text": row_c["text"], "existing_text": row_b["text"]},
+        {"candidate_id": "fb", "existing_id": "fa", "candidate_text": row_b["text"], "existing_text": row_a["text"]},
+    ]
+    applied, processed_keys = await resolver._aapply_decisions(
+        "小天",
+        batch,
+        [{"index": 0, "action": "merge"}, {"index": 1, "action": "merge"}],
+    )
+    assert applied == 1
+    assert len(processed_keys) == 1
+    # Pair 2 (fb -> fa) must NOT be marked processed so the next tick can still arbitrate it.
+    assert ("fb", "fa", (None, None)) not in processed_keys
+    fs._facts.pop("小天", None)
+    live_ids = {r["id"] for r in await fs.aload_facts("小天")}
+    assert live_ids == {"fa", "fb"}
+
+
+@pytest.mark.asyncio
 async def test_negative_keyword_hook_deduplicates_repeated_targets():
     from app.memory_server import signal_extraction
 

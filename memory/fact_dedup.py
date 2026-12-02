@@ -1530,7 +1530,6 @@ class FactDedupResolver:
             if (
                 cand_identity in identities_to_remove
                 or exist_identity in identities_to_remove
-                or (action == 'merge' and cand_identity in mutated_survivor_identities)
             ):
                 logger.info(
                     "[FactDedup] %s: 跳过冲突决策 cand=%s exist=%s (一方已被前一决策处理)",
@@ -1538,6 +1537,12 @@ class FactDedupResolver:
                 )
                 processed_pairs.add(pair_key)
                 applied += 1
+                continue
+            if action == 'merge' and cand_identity in mutated_survivor_identities:
+                logger.info(
+                    "[FactDedup] %s: 延后链式合并 cand=%s exist=%s (候选项在本批已作为存活方被更新，留待下轮仲裁)",
+                    name, cand_id, exist_id,
+                )
                 continue
             if action == 'merge':
                 # Bump importance and record provenance on the existing

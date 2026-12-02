@@ -779,6 +779,7 @@ class WritePipelineMixin:
                             'external_import',
                             'tags',
                             'event_start_at',
+                            'importance',
                         )
                         extra_snapshot = {
                             k: (
@@ -796,6 +797,10 @@ class WritePipelineMixin:
                             extra_snapshot,
                         ))
                         existing['source'] = 'user_observation'
+                        if memory_subject is None:
+                            existing['importance'] = max(
+                                safe_importance(existing, 5), importance,
+                            )
                         existing['signal_processed'] = (
                             memory_subject is not None
                             or safe_importance(existing, 5) < 5
