@@ -148,6 +148,8 @@ async def test_collect_proactive_candidates_filters_commissions_and_space_strict
     entries = [
         _entry(id="ok-verified", updated="2026-12-01", confidence="verified"),
         _entry(id="ok-fallback-created", updated="not-a-date", created="2026-12-01", confidence="verified"),
+        _entry(id="ok-future-fallback", updated="2099-01-01", created="2026-12-01", confidence="verified"),
+        _entry(id="bad-future-both", updated="2099-01-01", created="2099-01-01", confidence="verified"),
         _entry(id="bad-unparseable-both", updated="bad", created="also-bad", confidence="verified"),
         _entry(id="bad-tainted", updated="2026-12-01", tainted=True),
         _entry(id="bad-pending", updated="2026-12-01", status=ENTRY_PENDING),
@@ -184,6 +186,7 @@ async def test_collect_proactive_candidates_filters_commissions_and_space_strict
     assert set(item["entry_id"] for item in result["space_notes"]) == {
         "ok-verified",
         "ok-fallback-created",
+        "ok-future-fallback",
     }
     fake_space.list_projects.assert_awaited_once_with(include_archived=False)
 
@@ -862,7 +865,11 @@ async def test_direct_reply_records_history_and_anti_repeat():
     msg = session._conversation_history[0]
     assert isinstance(msg, AIMessage)
     assert msg.content == "哥哥，定时提醒到了！"
-    assert msg.additional_kwargs.get("dialog_source") == "plugin_direct_reply"
+    assert msg.additional_kwargs.get("dialog_source") == "proactive"
+    assert msg.additional_kwargs.get("proactive_origin") == "plugin_direct_reply"
+    # Verify _cancelled_turn_end treats plugin direct replies as independent turn boundaries.
+    from main_logic.omni_offline_client._shared import _cancelled_turn_end
+    assert _cancelled_turn_end([SystemMessage(content="sys"), msg], 0, generation=1) == 1
     assert cleared_shots == [None]
     fake_corpus.stage_output.assert_called_once_with("小八", "哥哥，定时提醒到了！", is_proactive=True)
     fake_corpus.flush_staged_detached.assert_called_once_with("staged-direct")
@@ -1042,9 +1049,11 @@ def test_build_nekopower_candidates_prompt_respects_newline_inclusive_budget():
             space_notes=notes,
             max_total_tokens=budget,
         )
+        if budget >= 140:
+            assert prompt, f"expected rendered candidates at budget={budget}"
+            assert len(kept_tasks) + len(kept_notes) >= 1
         if prompt:
             assert count_tokens(prompt) <= budget
-        assert len(kept_tasks) + len(kept_notes) >= 0
 
 
 @pytest.mark.unit
@@ -1334,11 +1343,11 @@ async def test_phase2_rejects_swapped_plugin_tool_and_final_round_tool_calls():
     assert "not allowed" in gen.tool_rounds[1]["content"]
 
     # Final tool-disabled round (tool_round_idx == max_tool_rounds) ignores tool_call_deltas.
-    final_round_called = False
+    handler_calls = 0
 
     async def _counting_handler(_args: dict) -> str:
-        nonlocal final_round_called
-        final_round_called = True
+        nonlocal handler_calls
+        handler_calls += 1
         return "ok"
 
     registry2 = ToolRegistry()
@@ -1358,11 +1367,14 @@ async def test_phase2_rejects_swapped_plugin_tool_and_final_round_tool_calls():
         _only_looks_up=lambda _name: True,
         handle_new_message=AsyncMock(),
     )
-    # 2 tool rounds + 1 final round where provider erroneously emits another tool call.
+    # 2 tool rounds + 1 final round where provider erroneously emits spoken text AND another tool call.
     cap_chunks = [
         [_FakeChunk(tool_call_deltas=[{"index": 0, "id": "c1", "function": {"name": QUERY_TOOL_NAME, "arguments": "{}"}}])],
         [_FakeChunk(tool_call_deltas=[{"index": 0, "id": "c2", "function": {"name": QUERY_TOOL_NAME, "arguments": "{}"}}])],
-        [_FakeChunk(tool_call_deltas=[{"index": 0, "id": "c3_illegal", "function": {"name": QUERY_TOOL_NAME, "arguments": "{}"}}])],
+        [
+            _FakeChunk(content="我已经安排好备份任务啦！"),
+            _FakeChunk(tool_call_deltas=[{"index": 0, "id": "c3_illegal", "function": {"name": QUERY_TOOL_NAME, "arguments": "{}"}}]),
+        ],
     ]
 
     async def _fake_make_llm_cap(**_kwargs):
@@ -1387,13 +1399,14 @@ async def test_phase2_rejects_swapped_plugin_tool_and_final_round_tool_calls():
             allowed_tool_names=frozenset({QUERY_TOOL_NAME}),
             allowed_tool_defs={QUERY_TOOL_NAME: def2},
         )
-    assert final_round_called is True
+    assert handler_calls == 2
     # Only c1 and c2 were executed; c3_illegal on final round was ignored!
     executed_ids = [
         m["tool_call_id"] for m in gen2.tool_rounds if m.get("role") == "tool"
     ]
     assert executed_ids == ["c1", "c2"]
     assert gen2.result is not None
+    assert gen2.response_text == ""
 
 
 @pytest.mark.unit
@@ -1737,21 +1750,180 @@ async def test_prompt_ephemeral_flushes_anti_repeat_on_callback_error_and_uses_p
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_service_post_generation_preempt_and_vision_revoke_persist_acted_tool_rounds():
-    """Verify service.py persists acted tool_rounds before returning on both
-    post-generation early-exit branches (_round_preempted and vision consent
-    revoked before delivery)."""
-    import inspect
-    from main_logic.proactive_chat import service
+@pytest.mark.parametrize("scenario", ["preempt", "vision_revoked", "cancelled_offer"])
+async def test_service_post_generation_preempt_and_vision_revoke_persist_acted_tool_rounds(
+    monkeypatch, scenario
+):
+    """Execute handle_proactive_chat through post-generation preemption, vision
+    consent revocation, and cancellation during commitment recording, verifying
+    acted tool_rounds are persisted and delivery is skipped."""
+    import asyncio
+    from main_logic.proactive_chat import contracts, service
+    from utils import internal_http_client, preferences
 
-    source = inspect.getsource(service.handle_proactive_chat)
-    phase2_idx = source.index("_run_phase2_generation(")
-    preempt_idx = source.index('body=_proactive_preempted_json("phase2_post_generation")')
-    vision_idx = source.index('message="vision consent revoked before delivery"')
-    commit_idx = source.index("_commit_proactive_delivery(")
-    assert phase2_idx < preempt_idx < vision_idx < commit_idx
-    assert "_persist_guarded_acted_tool_rounds()" in source[phase2_idx:preempt_idx]
-    assert "_persist_guarded_acted_tool_rounds()" in source[preempt_idx:vision_idx]
+    sample_tool_rounds = (
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"call_svc_{scenario}",
+                    "type": "function",
+                    "function": {"name": DISPATCH_TOOL_NAME, "arguments": '{"task": "x"}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": f"call_svc_{scenario}",
+            "name": DISPATCH_TOOL_NAME,
+            "content": '{"output": "已受理"}',
+        },
+    )
+    recorded_rounds: list[list] = []
+    preempted = {"value": False}
+    vision_allowed = {"value": True}
+
+    state = SimpleNamespace(
+        try_start_proactive=AsyncMock(return_value=True),
+        fire=AsyncMock(),
+        is_proactive_preempted=lambda *_a, **_kw: preempted["value"],
+        snapshot=lambda: {"focus_episode_id": 0, "focus_turn_count": 0},
+    )
+    mgr = SimpleNamespace(
+        is_active=True,
+        session=SimpleNamespace(is_active=True),
+        is_goodbye_silent=lambda: False,
+        last_user_message_time=None,
+        user_language="en",
+        _user_language_explicit=True,
+        _conversation_render_language="en",
+        _proactive_vision_enabled=True,
+        _proactive_vision_revocation_epoch=0,
+        _proactive_screenshot_request_id=None,
+        current_speech_id="speech-svc",
+        state=state,
+        _activity_tracker=SimpleNamespace(
+            get_snapshot=AsyncMock(return_value=None),
+            kickoff_open_threads_compute=lambda **_kw: None,
+        ),
+        prepare_proactive_delivery=AsyncMock(return_value=True),
+        request_fresh_screenshot=AsyncMock(return_value=SimpleNamespace(b64="YWJj", reason="")),
+        _focus_idle_thinking=lambda: False,
+        record_proactive_tool_rounds=lambda rounds: recorded_rounds.append(list(rounds)),
+    )
+    config_manager = SimpleNamespace(
+        aget_core_config=AsyncMock(return_value={}),
+        aget_model_api_config=AsyncMock(
+            return_value={"model": "gpt-test", "api_key": "sk-test"}
+        ),
+    )
+
+    async def fake_http_get(url, **_kwargs):
+        if "/followup_topics/" in url:
+            return SimpleNamespace(status_code=200, json=lambda: {"topics": []})
+        return SimpleNamespace(status_code=200, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(
+        internal_http_client,
+        "get_internal_http_client",
+        lambda: SimpleNamespace(get=AsyncMock(side_effect=fake_http_get)),
+    )
+    monkeypatch.setattr(
+        preferences,
+        "aload_global_conversation_settings",
+        AsyncMock(return_value={"proactiveVisionEnabled": True}),
+    )
+    monkeypatch.setattr(service, "_ensure_source_history_loaded", AsyncMock())
+    monkeypatch.setattr(
+        service,
+        "_collect_sources_under_vision_consent",
+        AsyncMock(
+            return_value=(
+                ["vision"] if scenario == "vision_revoked" else ["news"],
+                (
+                    {"vision": {"screenshot_b64": "YWJj", "formatted_content": "screen"}}
+                    if scenario == "vision_revoked"
+                    else {
+                        "news": {
+                            "formatted_content": "1. Headline | https://example.com",
+                            "links": [{"title": "Headline", "url": "https://example.com", "source": "news"}],
+                        }
+                    }
+                ),
+                False,
+            )
+        ),
+    )
+    monkeypatch.setattr(service, "_select_weighted_sources", lambda *_a, **_kw: SimpleNamespace(weights={}, suppressed=[]))
+    monkeypatch.setattr(service, "_should_skip_source", lambda *_a, **_kw: False)
+    monkeypatch.setattr(service, "_record_source_used", AsyncMock())
+    monkeypatch.setattr(service, "get_global_language_full", lambda: "en")
+    monkeypatch.setattr(service, "_format_recent_proactive_chats", lambda *_a, **_kw: "")
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        service,
+        "prepare_selected_web_candidate",
+        AsyncMock(return_value=("news topic", {"title": "Headline", "url": "https://example.com"})),
+    )
+    monkeypatch.setattr(service, "_run_unified_phase1", AsyncMock(return_value={"web": {"title": "Headline", "source": "news"}}))
+    monkeypatch.setattr(service, "_enter_proactive_phase2", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        service,
+        "_vision_consent_declined",
+        AsyncMock(side_effect=lambda _chk: not vision_allowed["value"]),
+    )
+
+    async def fake_phase2_generation(**_kwargs):
+        if scenario == "preempt":
+            preempted["value"] = True
+        elif scenario == "vision_revoked":
+            vision_allowed["value"] = False
+        return SimpleNamespace(
+            result=None,
+            response_text="Hello there",
+            source_tag="CHAT",
+            selected_music_link=None,
+            music_content=None,
+            is_music_used=False,
+            tool_rounds=sample_tool_rounds,
+            acted_through_tools=True,
+        )
+
+    monkeypatch.setattr(service, "_run_phase2_generation", AsyncMock(side_effect=fake_phase2_generation))
+    commit_mock = AsyncMock()
+    monkeypatch.setattr(service, "_commit_proactive_delivery", commit_mock)
+    if scenario == "cancelled_offer":
+        monkeypatch.setattr(
+            service.CommitmentOffer,
+            "record_if_offered",
+            AsyncMock(side_effect=asyncio.CancelledError()),
+        )
+
+    coro = service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(
+            lanlan_name="Yui",
+            enabled_modes=["vision"] if scenario == "vision_revoked" else ["news"],
+            enabled_modes_provided=True,
+        ),
+        config_manager=config_manager,
+        session_manager=SimpleNamespace(get=lambda _name: mgr),
+        character_data=("博士", "Yui", None, None, None, {}, None, None, None),
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(return_value=None),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=AsyncMock(),
+    )
+    if scenario == "cancelled_offer":
+        with pytest.raises(asyncio.CancelledError):
+            await coro
+    else:
+        result = await coro
+        assert result.body.get("action") != "speak"
+    commit_mock.assert_not_awaited()
+    assert len(recorded_rounds) == 1
+    assert recorded_rounds[0][0]["tool_calls"][0]["id"] == f"call_svc_{scenario}"
 
 
 @pytest.mark.unit
@@ -1900,3 +2072,323 @@ async def test_phase2_tools_refusal_retries_without_tools_and_sets_session_flags
     )
     assert names2_vision == frozenset()
     assert names2_text == frozenset({"recall_memory"})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_phase2_fallback_call_ids_unique_and_bm25_regen_keeps_provider_fields():
+    """1) Omitted provider call IDs generate unique per-generation fallback IDs
+    so consecutive proactive turns do not collide during idempotent dedupe.
+    2) live_tool_rounds preserves extra_content/reasoning_content for BM25 regen
+    while persisted tool_rounds strips them."""
+
+    class _CaptureLLM(_FakeLLM):
+        def __init__(self, chunks, *, invoke_reply="", invoke_seen):
+            super().__init__(chunks, received_messages=[])
+            self._invoke_reply = invoke_reply
+            self._invoke_seen = invoke_seen
+
+        async def ainvoke(self, messages):
+            self._invoke_seen.append(list(messages))
+            return SimpleNamespace(content=self._invoke_reply)
+
+    registry = ToolRegistry()
+    defn = ToolDefinition(
+        name=QUERY_TOOL_NAME,
+        description="q",
+        parameters={"type": "object", "properties": {}},
+        handler=AsyncMock(return_value="进行中"),
+        metadata={"source": "builtin"},
+    )
+    registry.register(defn)
+    mgr = SimpleNamespace(
+        lanlan_name="小八",
+        current_speech_id="sid-uid",
+        tool_registry=registry,
+        state=SimpleNamespace(is_proactive_preempted=lambda _sid=None: False),
+        _only_looks_up=lambda _n: True,
+        handle_new_message=AsyncMock(),
+    )
+
+    generated_ids: list[str] = []
+    gens = []
+    for _ in range(2):
+        rounds = [
+            [
+                _FakeChunk(
+                    reasoning_content="keep-reasoning-for-regen",
+                    tool_call_deltas=[
+                        {
+                            "index": 0,
+                            "id": "",
+                            "function": {"name": QUERY_TOOL_NAME, "arguments": "{}"},
+                            "extra_content": {"google": {"thought_signature": "sig-live"}},
+                        }
+                    ],
+                )
+            ],
+            [_FakeChunk(content="查完啦")],
+        ]
+
+        async def _mk(**_kw):
+            return _CaptureLLM(rounds.pop(0), invoke_seen=[])
+
+        g = await _generate_phase2_stream(
+            mgr=mgr,
+            proactive_sid="sid-uid",
+            lanlan_name="小八",
+            messages=[SystemMessage(content="sys"), HumanMessage(content="hi")],
+            make_llm=_mk,
+            phase2_use_vision=False,
+            phase2_disable_thinking=True,
+            conversation_model="gemini-2.5-pro",
+            expects_source_tag=False,
+            proactive_lang="zh",
+            master_name="哥哥",
+            human_text="hi",
+            screenshot_b64=None,
+            proactive_tools=[defn.to_openai_chat()],
+            allowed_tool_names=frozenset({QUERY_TOOL_NAME}),
+            allowed_tool_defs={QUERY_TOOL_NAME: defn},
+        )
+        gens.append(g)
+        generated_ids.append(g.tool_rounds[0]["tool_calls"][0]["id"])
+
+    assert generated_ids[0] != generated_ids[1]
+    assert "extra_content" not in gens[0].tool_rounds[0]["tool_calls"][0]
+    assert "reasoning_content" not in gens[0].tool_rounds[0]
+    assert gens[0].live_tool_rounds[0]["reasoning_content"] == "keep-reasoning-for-regen"
+    assert gens[0].live_tool_rounds[0]["tool_calls"][0]["extra_content"] == {
+        "google": {"thought_signature": "sig-live"}
+    }
+
+    # Verify BM25 regen receives live_tool_rounds (with extra_content + reasoning_content).
+    from main_logic.proactive_chat.state import ProactiveSimilarityMatch
+
+    regen_seen: list[list] = []
+
+    async def _mk_regen(**_kw):
+        return _CaptureLLM([], invoke_reply="换个说法：查完了", invoke_seen=regen_seen)
+
+    fake_corpus = MagicMock()
+    fake_corpus.apreload = AsyncMock()
+    fake_corpus.score_draft.side_effect = [(99.0, {"重复词": 99.0}), (0.0, {})]
+    fake_corpus.score_unanswered_proactive_draft.return_value = SimpleNamespace(
+        triggered=False, repeated_terms=(),
+    )
+    with (
+        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
+        patch("main_logic.proactive_chat.generation._find_verbatim_recent_proactive_chat", return_value=ProactiveSimilarityMatch()),
+        patch("main_logic.proactive_chat.generation._find_similar_recent_proactive_chat", return_value=ProactiveSimilarityMatch()),
+        patch("main_logic.proactive_chat.generation.record_anti_repeat_decision"),
+    ):
+        guarded = await _guard_phase2_output(
+            mgr=mgr,
+            proactive_sid="sid-uid",
+            lanlan_name="小八",
+            response_text="重复词重复词",
+            full_text="重复词重复词",
+            source_tag="CHAT",
+            active_channels=[],
+            selected_music_link=None,
+            selected_meme_link=None,
+            music_content=None,
+            meme_content=None,
+            is_playing_music=False,
+            music_cooldown=False,
+            expects_source_tag=False,
+            make_llm=_mk_regen,
+            messages=[SystemMessage(content="sys"), HumanMessage(content="hi")],
+            human_text="hi",
+            screenshot_b64=None,
+            phase2_use_vision=False,
+            phase2_disable_thinking=True,
+            proactive_lang="zh",
+            master_name="哥哥",
+            tool_rounds=gens[0].tool_rounds,
+            live_tool_rounds=gens[0].live_tool_rounds,
+            acted_through_tools=False,
+        )
+    assert guarded.result is None
+    assert len(regen_seen) == 1
+    regen_assistant = next(m for m in regen_seen[0] if isinstance(m, dict) and m.get("role") == "assistant")
+    assert regen_assistant["reasoning_content"] == "keep-reasoning-for-regen"
+    assert regen_assistant["tool_calls"][0]["extra_content"] == {
+        "google": {"thought_signature": "sig-live"}
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_host_proactive_candidates_does_not_open_unopened_ledger(tmp_path):
+    """When NekoPowerHost exists but its ledger is not yet open (_conn is None),
+    proactive_candidates must not call ledger.open()."""
+    from nekopower.host.ledger import Ledger
+    from nekopower.host.paths import HostPaths
+    from nekopower.host.service import NekoPowerHost
+
+    paths = HostPaths(tmp_path)
+    # Seed a DB on disk, then instantiate a brand-new unopened Ledger pointing to it.
+    seed = Ledger(paths.ledger_db())
+    await seed.open()
+    try:
+        await seed.create(
+            id="c-unopened",
+            lanlan_name="小八",
+            title="未开账本测试",
+            dispatch_text="测试",
+            source="cron",
+            route="task_agent",
+            status="done",
+            status_reason="completed",
+            result_summary="已完成",
+            delivery="passive",
+        )
+    finally:
+        await seed.close()
+
+    unopened_ledger = Ledger(paths.ledger_db())
+    unopened_ledger.open = AsyncMock(side_effect=AssertionError("must not open writable ledger"))
+    fake_space = MagicMock()
+    fake_space.list_projects = AsyncMock(return_value=[])
+    fake_space.list_entries = AsyncMock(return_value=[])
+
+    host = NekoPowerHost.__new__(NekoPowerHost)
+    host.ledger = unopened_ledger
+    host.space = fake_space
+    host.paths = paths
+
+    res = await host.proactive_candidates(lanlan_name="小八")
+    assert [item["commission_id"] for item in res["task_results"]] == ["c-unopened"]
+    unopened_ledger.open.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_prompt_ephemeral_stages_published_prefix_on_stream_error_and_flushes_on_reasoning_cancel():
+    """1) Even if stream fails mid-reply (clearing assistant_message_total so
+    content_committed=False), published_chunks already shown to user still stage
+    into anti_repeat.
+    2) Cancellation during _notify_reasoning_done still triggers detached flush."""
+    import asyncio
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+
+    fake_corpus = MagicMock()
+    fake_corpus.stage_output.return_value = "staged-err"
+
+    class _PartialFailStream:
+        def __aiter__(self):
+            return self
+
+        def __init__(self):
+            self._step = 0
+
+        async def __anext__(self):
+            self._step += 1
+            if self._step == 1:
+                return _text("已经发给用户的前半句")
+            raise RuntimeError("mid-stream fatal error")
+
+    with patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus):
+        # Case 1: stream fails after first chunk was published -> still stages published prefix!
+        published: list[str] = []
+
+        async def _cb(chunk: str, _first: bool = False) -> None:
+            published.append(chunk)
+
+        client = _client("openai")
+        client.lanlan_name = "小八"
+        client.on_text_delta = _cb
+        client.on_proactive_done = AsyncMock()
+        client.llm.astream = lambda *_a, **_kw: _PartialFailStream()
+        pub_tok = _ephemeral_published_text_chunks.set(published)
+        try:
+            await client.prompt_ephemeral("汇报", completion_mode="proactive")
+        finally:
+            _ephemeral_published_text_chunks.reset(pub_tok)
+        fake_corpus.stage_output.assert_called_once_with(
+            "小八", "已经发给用户的前半句", is_proactive=True,
+        )
+        fake_corpus.flush_staged_detached.assert_called_once_with("staged-err")
+
+        # Case 2: cancellation during _notify_reasoning_done still flushes staged anti_repeat!
+        fake_corpus.reset_mock()
+        fake_corpus.stage_output.return_value = "staged-cancel-reasoning"
+        client2 = _client("openai")
+        client2.script = [[_text("正常说完")]]
+        client2.lanlan_name = "小八"
+        client2.on_proactive_done = AsyncMock()
+        client2._notify_reasoning_done = AsyncMock(side_effect=asyncio.CancelledError())
+        with pytest.raises(asyncio.CancelledError):
+            await client2.prompt_ephemeral("汇报", completion_mode="proactive")
+        fake_corpus.stage_output.assert_called_once_with("小八", "正常说完", is_proactive=True)
+        fake_corpus.flush_staged_detached.assert_called_once_with("staged-cancel-reasoning")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_run_phase2_persists_acted_tool_rounds_when_cancelled_during_guard_setup():
+    """If cancellation hits while _guard_phase2_output awaits anti_repeat
+    preload, _run_phase2_generation still persists acted tool rounds."""
+    import asyncio
+
+    recorded: list[list] = []
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name=DISPATCH_TOOL_NAME,
+            description="dispatch",
+            parameters={"type": "object", "properties": {"task": {"type": "string"}}},
+            handler=AsyncMock(return_value="已受理"),
+            metadata={"source": "builtin"},
+        )
+    )
+    mgr = SimpleNamespace(
+        lanlan_name="小八",
+        current_speech_id="sid-guard-cancel",
+        tool_registry=registry,
+        _is_agent_enabled=lambda: True,
+        _only_looks_up=lambda name: name != DISPATCH_TOOL_NAME,
+        _proactive_vision_revocation_epoch=0,
+        _proactive_vision_enabled=True,
+        state=SimpleNamespace(is_proactive_preempted=lambda _sid=None: False),
+        handle_new_message=AsyncMock(),
+        record_proactive_tool_rounds=lambda rounds: recorded.append(list(rounds)),
+    )
+    round_chunks = [
+        [_FakeChunk(tool_call_deltas=[{"index": 0, "id": "call_gc", "function": {"name": DISPATCH_TOOL_NAME, "arguments": '{"task": "巡检"}'}}])],
+        [_FakeChunk(content="已经帮你安排巡检啦")],
+    ]
+
+    async def _fake_mk(*_a, **_kw):
+        return _FakeLLM(round_chunks.pop(0), received_messages=[])
+
+    fake_corpus = MagicMock()
+    fake_corpus.apreload = AsyncMock(side_effect=asyncio.CancelledError())
+    with (
+        patch("main_logic.proactive_chat.generation._make_proactive_llm", side_effect=_fake_mk),
+        patch("memory.anti_repeat.get_anti_repeat_corpus", return_value=fake_corpus),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await _run_phase2_generation(
+                mgr=mgr,
+                proactive_sid="sid-guard-cancel",
+                model_config=ProactiveModelConfig("gpt-4o", None, "k", None),
+                lanlan_name="小八",
+                proactive_lang="zh",
+                master_name="哥哥",
+                system_prompt="sys",
+                dynamic_context="",
+                screenshot_b64=None,
+                focus_thinking=False,
+                expects_source_tag=False,
+                active_channels=[],
+                selected_music_link=None,
+                selected_meme_link=None,
+                music_content=None,
+                meme_content=None,
+                is_playing_music=False,
+                music_cooldown=False,
+            )
+    assert len(recorded) == 1
+    assert recorded[0][0]["tool_calls"][0]["id"] == "call_gc"

@@ -1345,16 +1345,17 @@ class _LifecycleMixin:
             # Opposing requirements can coexist only after splitting.
             staged_anti_repeat = None
             anti_repeat_text = ""
-            if content_committed and persist_response:
+            if persist_response:
                 if completion_mode == "response":
-                    anti_repeat_text = committed_text
+                    if content_committed:
+                        anti_repeat_text = committed_text
                 elif not _ephemeral_anti_repeat_handled_by_caller.get():
                     published_chunks = _ephemeral_published_text_chunks.get()
                     if published_chunks is not None:
                         anti_repeat_text = _strip_nonverbal_directives(
                             "".join(published_chunks)
                         ).strip()
-                    elif not response_cancelled and not interrupter_owned:
+                    elif content_committed and not response_cancelled and not interrupter_owned:
                         anti_repeat_text = committed_text
             if anti_repeat_text:
                 try:
@@ -1366,55 +1367,7 @@ class _LifecycleMixin:
                     )
                 except Exception as _exc:  # pragma: no cover
                     logger.debug("[AntiRepeat] stage reply skipped: %s", _exc)
-            # Everything above is synchronous commit-point bookkeeping.  Keep it
-            # before the first cleanup await so cancellation cannot make visible
-            # text disappear from callbacks/history while still reaching the user.
-            # Passing the owner seq suppresses the reasoning-bubble clear when a
-            # newer user turn interleaved and re-pulsed; the call is otherwise
-            # idempotent when nothing pulsed or the first token already cleared it.
-            # The cleanup await is the window in which an interruption (or a
-            # displacing user reply) can claim this finished turn's
-            # completion: mark it only for that window and always take the
-            # mark back, even if the await raises. A turn taken over mid-reply
-            # never marks, so its take reports it as taken over too.
-            if not interrupter_owned:
-                self._mark_completion_pending(
-                    response_generation,
-                    _completion_kind,
-                    finished=not response_cancelled,
-                    owner=reply_owner,
-                )
-            try:
-                await self._notify_reasoning_done(_reasoning_owner_seq)
-            finally:
-                completion_taken_over = not self._take_completion(response_generation)
-            # The callback below is skipped exactly when someone else took the
-            # close over: an interrupter (cancel_response mid-reply, or a claim
-            # during the cleanup await) or a user reply that displaced this
-            # one; that owner closes the turn. A close() cancels without
-            # taking anything over, so the callback still runs, as on main.
-            #
-            # The return value says what happened to the reply, not whether the
-            # callback ran: a reply that was fully delivered stays True even if
-            # its completion was skipped. Only a cancellation mid-reply makes a
-            # response-mode turn report False. Callers that hand state to the
-            # completion (the avatar path's turn meta) check it themselves.
-            # Error paths fall through to here too, their text dropped: a tool
-            # round that already ran still makes the turn count as delivered.
-            reported_committed = (content_committed or tool_round_kept) and not (
-                completion_mode == "response" and response_cancelled
-            )
-            if task_cancelled or response_cancelled:
-                observation_reason = "unknown"
-            elif observation_failed:
-                observation_reason = "failed"
-            elif observation_completed:
-                observation_reason = "completed"
-            else:
-                observation_reason = "unknown"
-            if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
-                if reply_owner.observation_close_reason == "unknown":
-                    reply_owner.observation_close_reason = observation_reason
+
             def _flush_staged_anti_repeat() -> None:
                 if staged_anti_repeat is None:
                     return
@@ -1426,7 +1379,56 @@ class _LifecycleMixin:
                         "[AntiRepeat] flush reply skipped: %s", _exc,
                     )
 
+            # Everything above is synchronous commit-point bookkeeping.  Keep it
+            # before the first cleanup await so cancellation cannot make visible
+            # text disappear from callbacks/history while still reaching the user.
+            # Passing the owner seq suppresses the reasoning-bubble clear when a
+            # newer user turn interleaved and re-pulsed; the call is otherwise
+            # idempotent when nothing pulsed or the first token already cleared it.
+            # The cleanup await is the window in which an interruption (or a
+            # displacing user reply) can claim this finished turn's
+            # completion: mark it only for that window and always take the
+            # mark back, even if the await raises. A turn taken over mid-reply
+            # never marks, so its take reports it as taken over too.
             try:
+                if not interrupter_owned:
+                    self._mark_completion_pending(
+                        response_generation,
+                        _completion_kind,
+                        finished=not response_cancelled,
+                        owner=reply_owner,
+                    )
+                try:
+                    await self._notify_reasoning_done(_reasoning_owner_seq)
+                finally:
+                    completion_taken_over = not self._take_completion(response_generation)
+                # The callback below is skipped exactly when someone else took the
+                # close over: an interrupter (cancel_response mid-reply, or a claim
+                # during the cleanup await) or a user reply that displaced this
+                # one; that owner closes the turn. A close() cancels without
+                # taking anything over, so the callback still runs, as on main.
+                #
+                # The return value says what happened to the reply, not whether the
+                # callback ran: a reply that was fully delivered stays True even if
+                # its completion was skipped. Only a cancellation mid-reply makes a
+                # response-mode turn report False. Callers that hand state to the
+                # completion (the avatar path's turn meta) check it themselves.
+                # Error paths fall through to here too, their text dropped: a tool
+                # round that already ran still makes the turn count as delivered.
+                reported_committed = (content_committed or tool_round_kept) and not (
+                    completion_mode == "response" and response_cancelled
+                )
+                if task_cancelled or response_cancelled:
+                    observation_reason = "unknown"
+                elif observation_failed:
+                    observation_reason = "failed"
+                elif observation_completed:
+                    observation_reason = "completed"
+                else:
+                    observation_reason = "unknown"
+                if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
+                    if reply_owner.observation_close_reason == "unknown":
+                        reply_owner.observation_close_reason = observation_reason
                 if completion_mode == "response":
                     done_callback = response_done_callback or self.on_response_done
                     if not completion_taken_over and done_callback:
@@ -1439,8 +1441,8 @@ class _LifecycleMixin:
                         await self.on_response_done()
             finally:
                 # Always schedule the detached flush when in-memory staging
-                # already succeeded, even if the completion callback raises or
-                # is cancelled (never awaits, preserves original exception).
+                # already succeeded, even if the cleanup await or completion
+                # callback raises or is cancelled (never awaits, preserves original exception).
                 _flush_staged_anti_repeat()
             # Conversation bus's second record: actual spoken text. Unlike instructions, which ask whether
             # providers received it at first chunk, this asks whether she **spoke**

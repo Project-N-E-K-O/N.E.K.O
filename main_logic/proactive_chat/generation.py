@@ -638,6 +638,7 @@ class Phase2Generation:
     response_text: str = ""
     source_tag: str = ""
     tool_rounds: tuple[dict[str, Any], ...] = ()
+    live_tool_rounds: tuple[dict[str, Any], ...] = ()
     acted_through_tools: bool = False
 
 
@@ -1131,34 +1132,40 @@ async def _run_phase2_generation(
     guard_tool_kwargs: dict[str, Any] = {}
     if generated.tool_rounds:
         guard_tool_kwargs["tool_rounds"] = generated.tool_rounds
+    if generated.live_tool_rounds:
+        guard_tool_kwargs["live_tool_rounds"] = generated.live_tool_rounds
     if generated.acted_through_tools:
         guard_tool_kwargs["acted_through_tools"] = True
-    guarded = await _guard_phase2_output(
-        mgr=mgr,
-        proactive_sid=proactive_sid,
-        lanlan_name=lanlan_name,
-        response_text=generated.response_text,
-        full_text=generated.full_text,
-        source_tag=generated.source_tag,
-        active_channels=active_channels,
-        selected_music_link=selected_music_link,
-        selected_meme_link=selected_meme_link,
-        music_content=music_content,
-        meme_content=meme_content,
-        is_playing_music=is_playing_music,
-        music_cooldown=music_cooldown,
-        expects_source_tag=expects_source_tag,
-        make_llm=make_llm,
-        messages=messages,
-        human_text=human_text,
-        screenshot_b64=screenshot_b64,
-        phase2_use_vision=use_vision,
-        phase2_disable_thinking=disable_thinking,
-        proactive_lang=proactive_lang,
-        master_name=master_name,
-        log=active_logger,
-        **guard_tool_kwargs,
-    )
+    try:
+        guarded = await _guard_phase2_output(
+            mgr=mgr,
+            proactive_sid=proactive_sid,
+            lanlan_name=lanlan_name,
+            response_text=generated.response_text,
+            full_text=generated.full_text,
+            source_tag=generated.source_tag,
+            active_channels=active_channels,
+            selected_music_link=selected_music_link,
+            selected_meme_link=selected_meme_link,
+            music_content=music_content,
+            meme_content=meme_content,
+            is_playing_music=is_playing_music,
+            music_cooldown=music_cooldown,
+            expects_source_tag=expects_source_tag,
+            make_llm=make_llm,
+            messages=messages,
+            human_text=human_text,
+            screenshot_b64=screenshot_b64,
+            phase2_use_vision=use_vision,
+            phase2_disable_thinking=disable_thinking,
+            proactive_lang=proactive_lang,
+            master_name=master_name,
+            log=active_logger,
+            **guard_tool_kwargs,
+        )
+    except asyncio.CancelledError:
+        _persist_abandoned_acted_rounds()
+        raise
     if guarded.result is not None:
         _persist_abandoned_acted_rounds()
     return guarded
@@ -1262,8 +1269,12 @@ async def _generate_phase2_stream(
     pass_probe = ""
     pass_probe_len = 5  # len("[PASS]") - 1
     loop_messages: list[Any] = list(messages)
+    base_message_count = len(loop_messages)
     persisted_tool_messages: list[dict[str, Any]] = []
     acted_through_tools = False
+    from uuid import uuid4
+
+    fallback_call_prefix = f"proactive_{uuid4().hex[:8]}"
     max_tool_rounds = (
         max(0, int(PROACTIVE_PHASE2_MAX_TOOL_ROUNDS))
         if proactive_tools
@@ -1500,12 +1511,16 @@ async def _generate_phase2_stream(
                     break
                 if not round_tools:
                     active_logger.warning(
-                        "[%s] Phase 2 model emitted %d tool call(s) on final tool-disabled round; ignoring",
+                        "[%s] Phase 2 model emitted %d tool call(s) on final tool-disabled round; ignoring and aborting draft",
                         lanlan_name,
                         len(collected_calls),
                     )
-                    if not full_text.strip() and not buffer.strip():
-                        _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
+                    # Discard any draft accumulated before stray final-round tool
+                    # deltas so spoken text cannot claim unexecuted tool effects.
+                    buffer = ""
+                    full_text = ""
+                    pass_probe = ""
+                    _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
                     break
 
                 # Intermediate tool-call round: discard any partial spoken draft
@@ -1560,7 +1575,7 @@ async def _generate_phase2_stream(
                         ):
                             preempted_during_tools = True
                             break
-                        call_id = call_agg.id or f"proactive_call_{tool_round_idx}_{idx}"
+                        call_id = call_agg.id or f"{fallback_call_prefix}_{tool_round_idx}_{idx}"
                         tool_name = (call_agg.name or "").strip()
                         raw_args = call_agg.arguments or "{}"
                         if not _is_offered_builtin_tool(tool_name):
@@ -1821,6 +1836,7 @@ async def _generate_phase2_stream(
                 )
             ),
             tool_rounds=tuple(persisted_tool_messages),
+            live_tool_rounds=tuple(loop_messages[base_message_count:]),
             acted_through_tools=acted_through_tools,
         )
 
@@ -1845,6 +1861,7 @@ async def _generate_phase2_stream(
                 )
             ),
             tool_rounds=tuple(persisted_tool_messages),
+            live_tool_rounds=tuple(loop_messages[base_message_count:]),
             acted_through_tools=acted_through_tools,
         )
     active_logger.debug(
@@ -1863,6 +1880,7 @@ async def _generate_phase2_stream(
         response_text=response_text,
         source_tag=source_tag,
         tool_rounds=tuple(persisted_tool_messages),
+        live_tool_rounds=tuple(loop_messages[base_message_count:]),
         acted_through_tools=acted_through_tools,
     )
 
@@ -1893,6 +1911,7 @@ async def _guard_phase2_output(
     master_name: str,
     log: logging.Logger | None = None,
     tool_rounds: tuple[dict[str, Any], ...] = (),
+    live_tool_rounds: tuple[dict[str, Any], ...] = (),
     acted_through_tools: bool = False,
 ) -> Phase2GuardedOutput:
     """Apply Phase 2 dedup and data guards in their established order."""
@@ -2265,11 +2284,12 @@ async def _guard_phase2_output(
                     use_vision=phase2_use_vision,
                     disable_thinking=phase2_disable_thinking,
                 ) as regen_llm:
-                    if tool_rounds and len(messages) >= 2:
+                    regen_tool_rounds = live_tool_rounds or tool_rounds
+                    if regen_tool_rounds and len(messages) >= 2:
                         regen_messages: list[Any] = [
                             messages[0],
                             messages[1],
-                            *tool_rounds,
+                            *regen_tool_rounds,
                             HumanMessage(content=avoid_message),
                         ]
                     else:

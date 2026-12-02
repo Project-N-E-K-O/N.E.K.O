@@ -2809,8 +2809,6 @@ async def handle_proactive_chat(
             music_cooldown=music_cooldown,
             log=logger,
         )
-        await commitment_offer.record_if_offered()
-
         def _persist_guarded_acted_tool_rounds() -> None:
             if getattr(guarded_output, "acted_through_tools", False):
                 acted_rounds = list(getattr(guarded_output, "tool_rounds", ()) or ())
@@ -2819,21 +2817,26 @@ async def handle_proactive_chat(
                     if callable(recorder):
                         recorder(acted_rounds)
 
-        if _round_preempted():
+        try:
+            await commitment_offer.record_if_offered()
+            if _round_preempted():
+                _persist_guarded_acted_tool_rounds()
+                return await _end_proactive(ProactiveChatResult(
+                    body=_proactive_preempted_json("phase2_post_generation"),
+                ))
+            # Consent was revoked during generation: the response uses screen/window content, and the screenshot would persist into the next round; do not commit it.
+            if round_uses_vision_material and await _vision_consent_declined(vision_consent_check):
+                logger.info("[%s] 视觉授权在生成期间撤回，放弃本轮投递", lanlan_name)
+                _persist_guarded_acted_tool_rounds()
+                return await _end_proactive(ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_PASS_PRIVACY,
+                        message="vision consent revoked before delivery",
+                    ),
+                ))
+        except asyncio.CancelledError:
             _persist_guarded_acted_tool_rounds()
-            return await _end_proactive(ProactiveChatResult(
-                body=_proactive_preempted_json("phase2_post_generation"),
-            ))
-        # Consent was revoked during generation: the response uses screen/window content, and the screenshot would persist into the next round; do not commit it.
-        if round_uses_vision_material and await _vision_consent_declined(vision_consent_check):
-            logger.info("[%s] 视觉授权在生成期间撤回，放弃本轮投递", lanlan_name)
-            _persist_guarded_acted_tool_rounds()
-            return await _end_proactive(ProactiveChatResult(
-                body=_proactive_pass_body(
-                    PROACTIVE_REASON_PASS_PRIVACY,
-                    message="vision consent revoked before delivery",
-                ),
-            ))
+            raise
         if guarded_output.result is not None:
             return await _end_proactive(
                 ProactiveChatResult(body=guarded_output.result.body)

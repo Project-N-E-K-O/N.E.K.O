@@ -1713,7 +1713,10 @@ async def _handle_agent_event(event: dict):
                                 history.append(
                                     AIMessage(
                                         content=detail_text,
-                                        additional_kwargs={"dialog_source": "plugin_direct_reply"},
+                                        additional_kwargs={
+                                            "dialog_source": "proactive",
+                                            "proactive_origin": "plugin_direct_reply",
+                                        },
                                     )
                                 )
                             clear_shot = getattr(session, "set_proactive_screenshot", None)

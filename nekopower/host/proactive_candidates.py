@@ -89,13 +89,20 @@ def _parse_entry_date_epoch(date_text: str) -> float | None:
     return None
 
 
-def _resolve_entry_epoch(entry: Entry) -> float | None:
+_FUTURE_TIMESTAMP_SLACK_SECONDS = 86400.0
+
+
+def _resolve_entry_epoch(entry: Entry, *, now: float | None = None) -> float | None:
     """Resolve the authoritative timestamp of ``entry``, falling back to ``created``
-    only when ``updated`` is absent or unparseable."""
+    when ``updated`` is absent, unparseable, or implausibly far in the future."""
+    max_epoch = (now + _FUTURE_TIMESTAMP_SLACK_SECONDS) if now is not None else None
     updated_epoch = _parse_entry_date_epoch(entry.updated)
-    if updated_epoch is not None:
+    if updated_epoch is not None and (max_epoch is None or updated_epoch <= max_epoch):
         return updated_epoch
-    return _parse_entry_date_epoch(entry.created)
+    created_epoch = _parse_entry_date_epoch(entry.created)
+    if created_epoch is not None and (max_epoch is None or created_epoch <= max_epoch):
+        return created_epoch
+    return None
 
 
 def _is_vetted_space_entry(entry: Entry, *, now: float, max_age_seconds: float) -> bool:
@@ -103,14 +110,15 @@ def _is_vetted_space_entry(entry: Entry, *, now: float, max_age_seconds: float) 
 
     External-web tainted entries, pending/expired/retired notes, outdated
     entries, entries flagged as contradicting user rules, and entries lacking
-    a parseable timestamp are strictly excluded so unverified, stale, or
-    injected material never enters proactive chat.
+    a valid recent timestamp (neither expired nor implausibly in the future)
+    are strictly excluded so unverified, stale, or injected material never
+    enters proactive chat.
     """
     if entry.status != ENTRY_ACTIVE:
         return False
     if entry.retired or entry.outdated or entry.rule_conflict or entry.tainted:
         return False
-    entry_epoch = _resolve_entry_epoch(entry)
+    entry_epoch = _resolve_entry_epoch(entry, now=now)
     if entry_epoch is None:
         return False
     if (now - entry_epoch) > max_age_seconds:
@@ -118,8 +126,8 @@ def _is_vetted_space_entry(entry: Entry, *, now: float, max_age_seconds: float) 
     return True
 
 
-def _space_entry_sort_key(entry: Entry) -> tuple[float, int, int, int]:
-    updated_epoch = _resolve_entry_epoch(entry) or 0.0
+def _space_entry_sort_key(entry: Entry, *, now: float | None = None) -> tuple[float, int, int, int]:
+    updated_epoch = _resolve_entry_epoch(entry, now=now) or 0.0
     return (
         updated_epoch,
         _ENTRY_TYPE_RANK.get(entry.type, 0),
@@ -260,7 +268,7 @@ async def _collect_space_notes(
     if not vetted:
         return []
 
-    vetted.sort(key=_space_entry_sort_key, reverse=True)
+    vetted.sort(key=lambda entry: _space_entry_sort_key(entry, now=now), reverse=True)
     fetch_cap = max_items * 2
     notes: list[dict[str, Any]] = []
     for stub in vetted[:fetch_cap]:
@@ -327,11 +335,13 @@ async def collect_proactive_candidates(
 
 
 class _ReadOnlyLedger(Ledger):
-    """Pure read-only ``Ledger`` facade for disk inspection without host startup.
+    """Non-mutating ``Ledger`` facade for disk inspection without host startup.
 
     Overrides ``run`` to open SQLite with ``mode=ro`` and ``PRAGMA query_only``
     on demand, avoiding ``Ledger._open()`` schema migrations, reconciliation,
-    or background task startup.
+    or background task startup. Note that SQLite in WAL mode may still open
+    ``-wal``/``-shm`` sidecar files in a writable data directory; the guarantee
+    here is that ledger rows are never modified and the host is never started.
     """
 
     def __init__(self, path: Path) -> None:
