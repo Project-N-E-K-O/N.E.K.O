@@ -90,6 +90,7 @@ class PendingSettingCard:
     short_summary: str
     cas_revision: int | None = None
     cas_hash: str | None = None
+    character_uid: str | None = None
     rollback_change_id: str | None = None
     ledger: Any = field(default=None, repr=False)
     created_at: float = field(default_factory=time.time)
@@ -199,6 +200,7 @@ def create_card(
     short_summary: str,
     cas_revision: int | None = None,
     cas_hash: str | None = None,
+    character_uid: str | None = None,
     rollback_change_id: str | None = None,
     ledger: Any = None,
     now: float | None = None,
@@ -219,6 +221,7 @@ def create_card(
                 value_matches(existing.target_value, target_value)
                 and existing.cas_revision == cas_revision
                 and existing.cas_hash == cas_hash
+                and existing.character_uid == character_uid
                 and existing.rollback_change_id == rollback_change_id
                 and existing.ledger is ledger
             ):
@@ -260,6 +263,7 @@ def create_card(
         short_summary=short_summary,
         cas_revision=cas_revision,
         cas_hash=cas_hash,
+        character_uid=character_uid,
         rollback_change_id=rollback_change_id,
         ledger=ledger,
         created_at=current_time,
