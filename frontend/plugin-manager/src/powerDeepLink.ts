@@ -14,6 +14,7 @@ export interface PowerDetailRef {
 const OPENER_ORIGIN_QUERY_PARAM = 'yui_opener_origin'
 const NAVIGATE_POWER_MESSAGE_TYPE = 'neko:navigate_power'
 const DASHBOARD_READY_MESSAGE_TYPE = 'neko:power_dashboard_ready'
+const DASHBOARD_UNLOADING_MESSAGE_TYPE = 'neko:power_dashboard_unloading'
 const SAFE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
 const COMMISSION_TABS = new Set<string>(['overview', 'trace', 'diff', 'plan', 'artifacts'])
@@ -170,17 +171,34 @@ export function initPowerDeepLinkBridge(router: Router): () => void {
     void router.push(target)
   }
 
-  window.addEventListener('message', handleMessage)
-
-  if (window.opener && !window.opener.closed && latchedOrigin) {
+  const notifyOpener = (type: string) => {
+    if (!window.opener || window.opener.closed || !latchedOrigin) return
     try {
-      window.opener.postMessage({ type: DASHBOARD_READY_MESSAGE_TYPE }, latchedOrigin)
+      window.opener.postMessage({ type }, latchedOrigin)
     } catch {
       // Best-effort handshake; opener falls back to navigation when unreachable.
     }
   }
 
+  const handlePageHide = () => {
+    notifyOpener(DASHBOARD_UNLOADING_MESSAGE_TYPE)
+  }
+
+  const handlePageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      notifyOpener(DASHBOARD_READY_MESSAGE_TYPE)
+    }
+  }
+
+  window.addEventListener('message', handleMessage)
+  window.addEventListener('pagehide', handlePageHide)
+  window.addEventListener('pageshow', handlePageShow)
+
+  notifyOpener(DASHBOARD_READY_MESSAGE_TYPE)
+
   return () => {
     window.removeEventListener('message', handleMessage)
+    window.removeEventListener('pagehide', handlePageHide)
+    window.removeEventListener('pageshow', handlePageShow)
   }
 }

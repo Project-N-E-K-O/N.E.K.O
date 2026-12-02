@@ -320,7 +320,17 @@ function resolvePowerDashboardOrigin(existingWindow) {
 
 window.addEventListener('message', function (event) {
     try {
-        if (!event || !event.data || event.data.type !== 'neko:power_dashboard_ready') return;
+        if (!event || !event.data) return;
+        const msgType = event.data.type;
+        if (msgType === 'neko:power_dashboard_unloading') {
+            if (_powerDashboardReadyWindow
+                && event.source === _powerDashboardReadyWindow
+                && event.origin === _powerDashboardReadyOrigin) {
+                invalidatePowerDashboardHandshake(event.source);
+            }
+            return;
+        }
+        if (msgType !== 'neko:power_dashboard_ready') return;
         const opened = window._openedWindows && window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME];
         if (!opened || opened.closed || event.source !== opened) return;
         if (typeof event.origin === 'string' && event.origin && event.origin !== 'null') {

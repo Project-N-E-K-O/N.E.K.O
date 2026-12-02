@@ -153,4 +153,39 @@ describe('powerDeepLink', () => {
     })
     teardown()
   })
+
+  it('announces unloading to trusted opener on pagehide and cleans up listeners on teardown', () => {
+    const postMessage = vi.fn()
+    const fakeOpener = { closed: false, postMessage } as unknown as Window
+    Object.defineProperty(window, 'opener', { configurable: true, value: fakeOpener })
+
+    const router = { push: vi.fn().mockResolvedValue(undefined) } as unknown as Router
+    const teardown = initPowerDeepLinkBridge(router)
+
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://127.0.0.1:48911',
+    )
+
+    window.dispatchEvent(new Event('pagehide'))
+    expect(postMessage).toHaveBeenCalledTimes(2)
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: 'neko:power_dashboard_unloading' },
+      'http://127.0.0.1:48911',
+    )
+
+    const bfcacheRestore = new Event('pageshow')
+    Object.defineProperty(bfcacheRestore, 'persisted', { value: true })
+    window.dispatchEvent(bfcacheRestore)
+    expect(postMessage).toHaveBeenCalledTimes(3)
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://127.0.0.1:48911',
+    )
+
+    teardown()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(postMessage).toHaveBeenCalledTimes(3)
+  })
 })

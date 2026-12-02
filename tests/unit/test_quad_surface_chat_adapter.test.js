@@ -733,3 +733,110 @@ test('standalone task_outcome queues behind retrying backlog to preserve FIFO or
         ['task-outcome-d_sa', 'task-outcome-d_sb', 'task-outcome-d_sc'],
     );
 });
+
+test('spoken-only first frame after turn_end starts a fresh segment without overwriting prior segment spokenStreamText', () => {
+    const h = createAdapterHarness({ mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_post_seal';
+
+    // Segment 1 completes with its own spoken summary.
+    h.window.createGeminiBubble('Segment 1 UI body.', { turnId: 't_post_seal' });
+    h.window.appendMessage('Seg1 spoken', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        tts_cutover: true,
+    });
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].spokenStreamText, 'Seg1 spoken');
+
+    // Seal Segment 1 (simulating turn_end), then arrive Segment 2 starting with spoken-only frames first.
+    h.window._geminiTurnEndSealed = true;
+    h.window.appendMessage('Seg2 spoken part1', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        turn_id: 't_post_seal',
+    });
+    h.window.appendMessage(' part2', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        turn_id: 't_post_seal',
+    });
+
+    // Segment 1 bubble must NOT be overwritten; Segment 2 keeps its own spoken buffer.
+    assert.equal(h.messages[0].spokenStreamText, 'Seg1 spoken');
+    assert.equal(h.window.getGeminiTurnSpokenText(), 'Seg2 spoken part1 part2');
+
+    // When Segment 2 creates its UI bubble, it carries Segment 2's spoken summary while Segment 1 stays intact.
+    h.window.createGeminiBubble('Segment 2 UI body.', { turnId: 't_post_seal' });
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages[0].spokenStreamText, 'Seg1 spoken');
+    assert.equal(h.messages[1].spokenStreamText, 'Seg2 spoken part1 part2');
+});
+
+test('dropping a queued message after 4 consecutive flush failures un-commits its task_outcome so retry recovers cleanly', () => {
+    // Part 1: Queued assistant bubble with attached task_outcome fails 4 times and is dropped, then recovers.
+    const h1 = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    h1.window._nekoAssistantTurnId = 't_drop_recover';
+    const attachBlock = sampleOutcomeBlock({ commissionId: 'c_drop_attach' });
+    h1.window.stageReactTaskOutcome({ delivery_id: 'd_drop_attach', block: attachBlock });
+    assert.equal(h1.window.commitReactTaskOutcome({
+        delivery_id: 'd_drop_attach',
+        mode: 'attach',
+        turn_id: 't_drop_recover',
+    }), true);
+    h1.window.createGeminiBubble('Queued bubble that fails 4 times', { turnId: 't_drop_recover' });
+
+    let shouldFail = true;
+    const origAppend1 = h1.host.appendMessage.bind(h1.host);
+    h1.host.appendMessage = (msg) => {
+        if (shouldFail) throw new Error('persistent host error');
+        return origAppend1(msg);
+    };
+    h1.window.reactChatWindowHost = h1.host;
+
+    // 4 consecutive failures exhaust retry budget (3) and drop the queued bubble.
+    h1.window._tryFlushPendingHostMessages();
+    h1.window._tryFlushPendingHostMessages();
+    h1.window._tryFlushPendingHostMessages();
+    h1.window._tryFlushPendingHostMessages();
+    assert.equal(h1.messages.length, 0);
+
+    // Host recovers: pending attach was restored and _committedDeliveryIds was cleared, so next bubble or retry succeeds.
+    shouldFail = false;
+    h1.window.createGeminiBubble('Recovered bubble', { turnId: 't_drop_recover' });
+    assert.equal(h1.messages.length, 1);
+    assert.equal(
+        h1.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_drop_attach'),
+        true,
+    );
+
+    // Part 2: Queued standalone card fails 4 times and is dropped, then subsequent commit recovers using restored staged block.
+    const h2 = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    assert.equal(h2.window.commitReactTaskOutcome({
+        delivery_id: 'd_drop_solo',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_drop_solo' }),
+    }), true);
+
+    let failSolo = true;
+    const origAppend2 = h2.host.appendMessage.bind(h2.host);
+    h2.host.appendMessage = (msg) => {
+        if (failSolo) throw new Error('persistent standalone error');
+        return origAppend2(msg);
+    };
+    h2.window.reactChatWindowHost = h2.host;
+
+    h2.window._tryFlushPendingHostMessages();
+    h2.window._tryFlushPendingHostMessages();
+    h2.window._tryFlushPendingHostMessages();
+    h2.window._tryFlushPendingHostMessages();
+    assert.equal(h2.messages.length, 0);
+
+    // Host recovers: retry commit by delivery_id alone succeeds and is NOT blocked as already committed.
+    failSolo = false;
+    assert.equal(h2.window.commitReactTaskOutcome({
+        delivery_id: 'd_drop_solo',
+        mode: 'standalone',
+    }), true);
+    assert.equal(h2.messages.length, 1);
+    assert.equal(h2.messages[0].id, 'task-outcome-d_drop_solo');
+});

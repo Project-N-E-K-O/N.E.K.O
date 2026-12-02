@@ -667,6 +667,46 @@ test('AgentHUD invalidates dashboard ready handshake on forceReloadOnReuse and r
     }]);
 });
 
+test('AgentHUD invalidates dashboard ready handshake on authentic neko:power_dashboard_unloading and replays pending detail ref after reload ready', () => {
+    const { win, openedCalls, windowListeners } = loadHudAndAsk();
+
+    // 1. Open dashboard and complete initial ready handshake
+    const handle = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_init', tab: 'overview' });
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: handle, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.equal(handle.posted.length, 1);
+
+    // 2. Spoofed unloading message (wrong source or wrong origin) is ignored -> ready handle still reuses postMessage
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: {}, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_unloading' } });
+        fn({ source: handle, origin: 'http://evil.invalid', data: { type: 'neko:power_dashboard_unloading' } });
+    }
+    win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_still_ready', tab: 'trace' });
+    assert.equal(handle.posted.length, 2, 'spoofed unloading did not clear verified handshake');
+
+    // 3. Authentic unloading message (console self-refresh / pagehide) clears verified handshake
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: handle, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_unloading' } });
+    }
+
+    // 4. Click detail link before new ready arrives -> must NOT postMessage against stale handshake, caches pending ref
+    const openedBefore = openedCalls.length;
+    const postedBefore = handle.posted.length;
+    const reloaded = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_self_reloaded', tab: 'plan' });
+    assert.equal(handle.posted.length, postedBefore, 'no stale postMessage during console self-refresh');
+    assert.equal(openedCalls.length, openedBefore + 1, 'navigates and caches pending detail ref');
+
+    // 5. Fresh ready arrives after reload -> pending detail ref is immediately replayed
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: reloaded, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(reloaded.posted)), [{
+        msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_self_reloaded', tab: 'plan' } },
+        origin: 'http://127.0.0.1:48916',
+    }]);
+});
+
 test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
     const { win, body } = loadHudAndAsk();
     const openedRefs = [];
@@ -1172,11 +1212,14 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
     }
     const assertNoOverflowGlow = (body, label) => {
         const cleanBody = body.replace(/\/\*[\s\S]*?\*\//g, '');
-        for (const shadow of cleanBody.matchAll(/\bbox-shadow\s*:\s*([^;}\r\n]+)(?:;|$)/gi)) {
+        for (const shadow of cleanBody.matchAll(/\bbox-shadow\s*:\s*([^;}]+)(?:;|$)/gi)) {
             assert.equal(shadow[1].trim().toLowerCase(), 'none', `${label} must have no overflow box-shadow`);
         }
         assert.doesNotMatch(cleanBody, /\banimation\s*:/i, `${label} must have no animation`);
     };
+    assert.throws(() => assertNoOverflowGlow('box-shadow: 0 0 4px red\n', 'unterminated shadow'));
+    assert.throws(() => assertNoOverflowGlow('box-shadow:\n  0 0 4px red\n', 'multiline shadow'));
+    assert.doesNotThrow(() => assertNoOverflowGlow('box-shadow:\n  none\n', 'multiline none shadow'));
 
     const baseRule = cssRules.find((r) =>
         r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge')
