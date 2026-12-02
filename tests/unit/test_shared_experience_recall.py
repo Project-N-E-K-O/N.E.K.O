@@ -257,6 +257,21 @@ def test_a_fact_that_only_names_the_shown_work_gives_way_to_the_card():
     assert [d["id"] for d in mtc._pick([status, other, card])] == ["f1", "f2"]
 
 
+def test_an_archived_status_fact_gives_way_to_the_card_too():
+    """Archived facts reach recall as a projection; the date marker the rule reads has to survive it."""
+    from memory.hybrid_recall import _project_archive_row
+
+    stored = {"id": "a1", "text": "用户最近在追《沙丘》", "event_when_raw": DATED, "hash": "0" * 32, "importance": 3}
+    archived = {**_project_archive_row(stored), "_tier": "fact_archive"}
+    assert archived["event_when_raw"] == DATED and "hash" not in archived
+    card = _doc("c1", "experience", "《沙丘》（第二部）：两人一起看完了", "《沙丘》")
+    other = _doc("f2", "fact", "用户喜欢喝茶")
+    assert [d["id"] for d in mtc._pick([archived, card, other])] == ["c1", "f2"]
+    # An archived fact without the marker is about the person and stays.
+    undated = {**_project_archive_row({"id": "a2", "text": "用户最喜欢的电影是《沙丘》"}), "_tier": "fact_archive"}
+    assert [d["id"] for d in mtc._pick([undated, card])] == ["a2", "c1"]
+
+
 def test_a_fact_about_the_person_stays_next_to_the_card_of_the_same_work():
     """The card says they watched it; that it is the user's favourite film is nowhere in the card."""
     card = _doc("c1", "experience", "《沙丘》：两人一起看完了", "《沙丘》")

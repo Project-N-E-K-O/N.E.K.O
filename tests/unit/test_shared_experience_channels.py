@@ -1061,6 +1061,25 @@ def test_the_fact_prompt_shows_the_mark_and_still_reads_the_line(lang, screen, p
     assert third == "[SOURCE 3] human (小明) | 好的"
 
 
+def test_a_turns_own_messages_keep_the_mark_in_the_fact_prompt():
+    """Per-turn extraction (strong memory off) reads the turn's messages, not the stored rows."""
+    from memory.long_term_sync import retirement_source_prompt
+    from utils.llm_client import convert_to_messages
+
+    messages = convert_to_messages([
+        {"type": "human", "data": {"content": "这个主角好帅", "metadata": {"line_context": "live_vision"}}},
+        {"type": "human", "data": {"content": "好的"}},
+        {"type": "ai", "data": {"content": "嗯", "metadata": {"line_context": "live_vision"}}},     # not a user line
+    ])
+    assert all(not getattr(message, "additional_kwargs", None) for message in messages)
+    rendered, _ = retirement_source_prompt(None, messages, "", {"human": "小明", "ai": "悠怡"}, lang="zh")
+    assert rendered.split("\n") == [
+        "[SOURCE 1] human (小明) 〔看屏幕时〕 | 这个主角好帅",
+        "[SOURCE 2] human (小明) | 好的",
+        "[SOURCE 3] ai (悠怡) | 嗯",
+    ]
+
+
 def test_the_mark_survives_when_long_lines_are_cut_to_the_budget():
     from app.memory_server import rows
     from memory.long_term_sync import retirement_source_prompt

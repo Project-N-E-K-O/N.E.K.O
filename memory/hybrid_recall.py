@@ -985,9 +985,12 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 #   entity                               result rendering
 #   created_at / event_start_at /
 #     event_end_at                       _entry_event_window, rendering
+#   event_when_raw                       memory.turn_context._same_thing (a dated
+#                                        "following <title> lately" fact gives
+#                                        its slot to the card of that work)
 #
 # Deliberately NOT carried over: embedding (archive never enters the vector
-# pool), plus importance / hash / event_when_raw / schema_version / absorbed /
+# pool), plus importance / hash / schema_version / absorbed /
 # signal_processed / tags / source / speaker_id — all write-path or
 # reflection-synthesis concerns that no recall consumer touches.
 #
@@ -1004,6 +1007,7 @@ _ARCHIVE_RECALL_KEYS = frozenset({
     'subject_kind', 'subject_id', 'scope',
     'entity',
     'created_at', 'event_start_at', 'event_end_at',
+    'event_when_raw',
 })
 
 

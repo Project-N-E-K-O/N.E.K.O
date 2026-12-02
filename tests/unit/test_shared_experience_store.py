@@ -922,16 +922,19 @@ def test_an_erase_deletes_an_active_file_it_cannot_search(store, content):
     """It cannot be searched for the cards being erased, so all of it goes; a forget does not wait for a write."""
     subject = "group_chat:neko_visit:pair-1"
     Path(store.path(NAME)).write_text(content, encoding="utf-8")
-    assert store.remove(NAME, keys=["visit:v1"]) == 0
+    removed = store.remove(NAME, keys=["visit:v1"])
+    assert removed == 0
     assert not Path(store.path(NAME)).exists()
     assert not (Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME).exists()
 
     Path(store.path(NAME)).write_text(content, encoding="utf-8")
-    assert store.remove(NAME, forget_keys=[subject]) == 0
+    removed = store.remove(NAME, forget_keys=[subject])
+    assert removed == 0
     # The forget is on record in a fresh card file: a write that was on its way is refused.
     assert _cards(store) == []
     late = dict(kind="visit", source="visit", title="A visit", summary="diary", forget_keys=[subject], now=NOW)
-    assert store.upsert_keyed(NAME, "visit:v1", **late) == ("fenced", "")
+    outcome = store.upsert_keyed(NAME, "visit:v1", **late)
+    assert outcome == ("fenced", "")
     assert not (Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME).exists()
 
 

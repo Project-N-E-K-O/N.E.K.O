@@ -942,12 +942,19 @@ def retirement_source_prompt(
         return formatted, ''
     from config.prompts.prompts_memory import get_fact_source_context_tag
     from memory.facts import FactStore
+    from memory.message_sources import message_line_context
 
     def mark(message):
         # A line said while the screen was shared, or a reply relaying a system
         # push, carries its mark after the speaker (see FACT_SOURCE_CONTEXT_TAG).
+        # Messages read back from the stored rows hold it in additional_kwargs.
+        # Per-turn extraction (strong memory off) hands over the turn's own
+        # messages, which still hold it where Main stamped it.
         kwargs = getattr(message, 'additional_kwargs', None)
-        tag = get_fact_source_context_tag(kwargs.get('memory_line_context'), lang) if isinstance(kwargs, dict) else ''
+        context = kwargs.get('memory_line_context') if isinstance(kwargs, dict) else None
+        if not context:
+            context = message_line_context(message, getattr(message, 'type', ''))
+        tag = get_fact_source_context_tag(context, lang)
         return f' {tag}' if tag else ''
 
     # Exactly one source position per stored message, including multiline bodies;
