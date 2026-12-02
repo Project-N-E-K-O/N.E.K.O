@@ -110,6 +110,8 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
     """
     if commission.parent_id is not None:
         return None
+    from nekopower.host.commission_archive import build_commission_ref, extract_outcome_brief
+
     status = _HUD_STATUS.get(commission.status, "queued")
     params: Dict[str, Any] = {"description": commission.title, "instruction": commission.dispatch_text}
     if commission.route == "plugin":
@@ -121,6 +123,8 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
     else:
         # Filed, not yet decided who gets it done.
         task_type = "task"
+    question = _page_question(commission) if status == "waiting_user" else None
+    is_plan_wait = bool(isinstance(question, dict) and question.get("plan_approval"))
     task: Dict[str, Any] = {
         "id": commission.id,
         "status": status,
@@ -128,15 +132,27 @@ def hud_task(commission: Any) -> Optional[Dict[str, Any]]:
         "start_time": _iso(commission.started_at or commission.created_at),
         "params": params,
         "lanlan_name": commission.lanlan_name,
+        "commission_ref": build_commission_ref(
+            commission.id,
+            familiar=getattr(commission, "session_id", None),
+            project=getattr(commission, "project", None),
+            tab="plan" if is_plan_wait else "overview",
+        ),
     }
     if status in _HUD_ENDED:
         task["end_time"] = _iso(commission.ended_at or commission.updated_at)
+        brief_source = getattr(commission, "result_summary", None) or commission.status_reason or ""
+        outcome_brief = extract_outcome_brief(brief_source)
+        if outcome_brief:
+            task["outcome_brief"] = outcome_brief
     if status in ("failed", "blocked", "cancelled"):
         task["error"] = commission.status_reason or None
+    if is_plan_wait:
+        task["has_plan"] = True
     # What it asks while it waits for the user, with the answers on offer.
     # Said as None otherwise: the page merges what it is sent into what it
     # has, and a question left out would stay on the card once answered.
-    task["question"] = _page_question(commission) if status == "waiting_user" else None
+    task["question"] = question
     return task
 
 
@@ -200,7 +216,20 @@ class HudTasks:
         asked = self._asked_below.get(top, {})
         question = _page_question(commission) if commission.status == "waiting_user" else None
         if question is not None:
-            entry = {"id": commission.id, "name": commission.name or "", "title": commission.title or "", "question": question}
+            from nekopower.host.commission_archive import build_commission_ref
+
+            entry = {
+                "id": commission.id,
+                "name": commission.name or "",
+                "title": commission.title or "",
+                "question": question,
+                "commission_ref": build_commission_ref(
+                    commission.id,
+                    familiar=getattr(commission, "session_id", None),
+                    project=getattr(commission, "project", None),
+                    tab="plan" if question.get("plan_approval") else "overview",
+                ),
+            }
             if asked.get(commission.id) == entry:
                 return None
             asked[commission.id] = entry
@@ -234,12 +263,29 @@ class HudTasks:
             if "familiar" in previous and task["type"] == "task_agent":
                 # Who works on it, as it was last read: read anew before it is sent.
                 task["familiar"] = previous["familiar"]
+            if task["status"] == "running" and previous.get("doing"):
+                task["doing"] = previous["doing"]
+            if "has_artifacts" in previous:
+                task["has_artifacts"] = bool(previous["has_artifacts"])
+            if "has_plan" in previous and not task.get("has_plan"):
+                task["has_plan"] = bool(previous["has_plan"])
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())
         else:
             self._ended_at.pop(task["id"], None)
         self._prune()
+        return task
+
+    def doing(self, commission_id: str, doing_text: str) -> Optional[Dict[str, Any]]:
+        """Update the current ``doing`` line for a running task; returns the task when changed."""
+        task = self._tasks.get(commission_id)
+        if task is None or task.get("status") != "running":
+            return None
+        text = str(doing_text or "").strip()
+        if task.get("doing", "") == text:
+            return None
+        task["doing"] = text
         return task
 
     def progress(self, commission_id: str, update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -292,6 +338,7 @@ async def _send_updates() -> None:
     while True:
         task = await _updates.get()
         try:
+            doing_only = bool(task.pop("_doing_only", False))
             if task.get("type") == _QUESTION_CLOSED:
                 await _emit_main_event(
                     "nekopower_question",
@@ -313,24 +360,36 @@ async def _send_updates() -> None:
                     if kept is not None:
                         kept.setdefault("params", {})["plugin_name"] = name
             if task.get("type") == "task_agent":
-                # Which familiar works on it and what level that has: counted from the
-                # ledger. Said as None where none does, the page merging what it is sent.
-                found = await _familiar_of(str(task["id"]))
-                if str(task["id"]) in _familiar_unread:
-                    # The reading failed: who was read to work on it before stands, and a card
-                    # that named its familiar goes on naming it. What the view holds now, not
-                    # what this task carried when it was queued: a reading that came in since
-                    # is the later one.
-                    current = hud._tasks.get(task["id"])
-                    if current is not None:
-                        task["familiar"] = current.get("familiar")
-                    else:
-                        task.setdefault("familiar", None)
+                task_id_str = str(task["id"])
+                # High-frequency doing ticks reuse cached familiar/archive metadata once populated.
+                if doing_only and task.get("familiar") is not None and task_id_str not in _familiar_unread:
+                    pass
                 else:
-                    task["familiar"] = found
-                kept = hud._tasks.get(task["id"])
-                if kept is not None:
-                    kept["familiar"] = task["familiar"]
+                    # Which familiar works on it and what level that has: counted from the
+                    # ledger. Said as None where none does, the page merging what it is sent.
+                    found = await _familiar_of(task_id_str)
+                    if task_id_str in _familiar_unread:
+                        # The reading failed: who was read to work on it before stands, and a card
+                        # that named its familiar goes on naming it. What the view holds now, not
+                        # what this task carried when it was queued: a reading that came in since
+                        # is the later one.
+                        current = hud._tasks.get(task["id"])
+                        if current is not None:
+                            task["familiar"] = current.get("familiar")
+                        else:
+                            task.setdefault("familiar", None)
+                    else:
+                        task["familiar"] = found
+                    flags = await _archive_flags_of(task_id_str)
+                    if flags is not None:
+                        task["has_artifacts"] = bool(flags.get("has_artifacts"))
+                        task["has_plan"] = bool(flags.get("has_plan") or task.get("has_plan"))
+                    kept = hud._tasks.get(task["id"])
+                    if kept is not None:
+                        kept["familiar"] = task["familiar"]
+                        if flags is not None:
+                            kept["has_artifacts"] = task["has_artifacts"]
+                            kept["has_plan"] = task["has_plan"]
             await _emit_main_event("task_update", task.get("lanlan_name"), task=task)
         except asyncio.CancelledError:
             raise
@@ -366,6 +425,25 @@ async def _familiar_of(commission_id: str) -> Optional[Dict[str, Any]]:
     return found
 
 
+async def _archive_flags_of(commission_id: str) -> Optional[Dict[str, bool]]:
+    """Return ``{has_plan, has_diff, has_artifacts}`` for one commission; None if unreadable."""
+    host = peek_host()
+    if host is None:
+        return None
+    ledger = getattr(host, "ledger", None)
+    reader = getattr(ledger, "get_commission_archive_flags", None)
+    if not callable(reader):
+        return None
+    try:
+        rows = await reader([commission_id])
+        return rows.get(commission_id, {"has_plan": False, "has_diff": False, "has_artifacts": False})
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("[Agent] reading archive flags of task %s failed", commission_id, exc_info=True)
+        return None
+
+
 async def _read_familiars_again() -> None:
     """Read who works on each task whose reading failed before; one that fails again waits for the next time."""
     for task_id in sorted(_familiar_unread):
@@ -380,7 +458,7 @@ async def _read_familiars_again() -> None:
             kept["familiar"] = found
 
 
-def _queue_update(task: Dict[str, Any]) -> None:
+def _queue_update(task: Dict[str, Any], *, doing_only: bool = False) -> None:
     global _updates, _updates_worker
     try:
         loop = asyncio.get_running_loop()
@@ -392,7 +470,10 @@ def _queue_update(task: Dict[str, Any]) -> None:
         _updates_worker = loop.create_task(_send_updates())
         _shared.Modules._persistent_tasks.add(_updates_worker)
         _updates_worker.add_done_callback(_shared.Modules._persistent_tasks.discard)
-    _updates.put_nowait(dict(task, params=dict(task.get("params") or {})))
+    queued = dict(task, params=dict(task.get("params") or {}))
+    if doing_only:
+        queued["_doing_only"] = True
+    _updates.put_nowait(queued)
 
 
 def _on_commission_change(commission: Any, previous: Optional[str]) -> None:
@@ -426,10 +507,25 @@ def _on_progress(commission: Any, update: Dict[str, Any]) -> None:
         _queue_update(task)
 
 
+def _on_doing(commission_id: str, doing_text: str) -> None:
+    """A running task agent switched tools: push the throttled ``doing`` line to the HUD."""
+    task = hud.doing(commission_id, doing_text)
+    if task is not None:
+        _queue_update(task, doing_only=True)
+
+
 async def send_report(item: Any) -> bool:
     """Deliver one outbox row to the main server. True once the bridge has taken it."""
     payload = dict(item.payload or {})
     if item.kind == "task_result":
+        if (
+            str(payload.get("channel") or "") == "task_agent"
+            and payload.get("task_id")
+            and "familiar" not in payload
+        ):
+            found = await _familiar_of(str(payload["task_id"]))
+            if found is not None:
+                payload["familiar"] = found
         return await _send_main_event({"event_type": "task_result", **payload, "timestamp": _now_iso()})
     text = str(payload.get("text") or "").strip()
     if not text:
@@ -471,6 +567,8 @@ async def send_report(item: Any) -> bool:
         event["title"] = str(payload.get("title") or "")
         # Who does the work: a plugin called directly takes no sentence added to an approval.
         event["route"] = payload.get("route")
+        if isinstance(payload.get("commission_ref"), dict):
+            event["commission_ref"] = payload["commission_ref"]
     return await _send_main_event(event)
 
 
@@ -752,6 +850,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             send_report=send_report,
             on_progress=_on_progress,
             on_commission=_on_commission_change,
+            on_doing=_on_doing,
             task_agent_meter=_count_task_agent_request,
             task_agent_token_meter=_record_task_agent_tokens,
             task_agent_quota_check=_check_task_agent_quota,

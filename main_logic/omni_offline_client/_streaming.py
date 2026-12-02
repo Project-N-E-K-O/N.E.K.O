@@ -129,6 +129,46 @@ def _strip_route_bound_tool_call_extras(history) -> int:
 
 
 class _StreamingMixin:
+    async def _emit_text_delta(
+        self,
+        text: str,
+        is_first: bool,
+        *,
+        ui_enabled: bool = True,
+        tts_enabled: bool = True,
+        tts_cutover: bool = False,
+    ) -> None:
+        """Invoke ``on_text_delta`` with optional UI/TTS split and cutover flags.
+
+        Normal chunks omit keyword flags to preserve compatibility with
+        two-argument callback stubs; ``tts_cutover=True`` degrades cleanly when
+        a test double only accepts ``ui_enabled`` / ``tts_enabled``.
+        """
+        if not self.on_text_delta:
+            return
+        if ui_enabled and tts_enabled and not tts_cutover:
+            await self.on_text_delta(text, is_first)
+            return
+        if tts_cutover:
+            try:
+                await self.on_text_delta(
+                    text,
+                    is_first,
+                    ui_enabled=ui_enabled,
+                    tts_enabled=tts_enabled,
+                    tts_cutover=True,
+                )
+                return
+            except TypeError as exc:
+                if "tts_cutover" not in str(exc):
+                    raise
+        await self.on_text_delta(
+            text,
+            is_first,
+            ui_enabled=ui_enabled,
+            tts_enabled=tts_enabled,
+        )
+
     def update_max_response_length(self, max_length: int) -> None:
         """Update the response token cap (the user may change settings mid-conversation).
         Same unit as ``self.max_response_length``: tiktoken token count.
@@ -2389,9 +2429,10 @@ class _StreamingMixin:
                                         len(summary_tail_buffer), len(summary_text),
                                     )
                                     if self.on_text_delta:
-                                        await self.on_text_delta(
+                                        await self._emit_text_delta(
                                             summary_text, False,
                                             ui_enabled=False, tts_enabled=True,
+                                            tts_cutover=True,
                                         )
                                     # history = prefix + summary, matching TTS output.
                                     # Only once the send has returned: a cut while
