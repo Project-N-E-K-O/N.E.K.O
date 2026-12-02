@@ -253,7 +253,10 @@ async def ainvoke_thinking(
         llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
             try:
-                response = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
+                response = await asyncio.wait_for(
+                    llm.ainvoke(prompt),  # noqa: LLM_INPUT_BUDGET  # caller passes an already budgeted prompt.
+                    timeout=call_timeout,
+                )
             finally:
                 await aclose_quietly(llm, call_label)
         except Exception as exc:

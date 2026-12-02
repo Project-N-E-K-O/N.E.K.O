@@ -758,86 +758,80 @@ async def test_resolve_corrections_enforces_token_budget_and_updates_allowed_ind
 
 
 @pytest.mark.asyncio
-async def test_resolve_corrections_truncated_single_pair_fallback_refuses_lossy_verdicts(tmp_path, monkeypatch):
+async def test_resolve_corrections_truncated_single_pair_fallback_downgrades_lossy_verdicts(tmp_path, monkeypatch):
     """When the very first single correction pair alone exceeds
     PERSONA_MERGE_POOL_MAX_TOKENS, resolve_corrections truncates it to fit the
-    token budget AND refuses lossy keep_old / merge verdicts while still
-    allowing lossless keep_both (preserving full untruncated old and new texts)."""
+    token budget AND downgrades any lossy verdict (keep_old, merge, keep_new)
+    to lossless keep_both so full untruncated old and new texts are preserved
+    without dead-lettering or head-of-line blocking later queue items."""
     from config.prompts import prompts_memory
 
-    env = _install(str(tmp_path))
     pool_limit = 70
     monkeypatch.setattr(config, "PERSONA_MERGE_POOL_MAX_TOKENS", pool_limit)
 
     shared_prefix = " ".join(f"word{i}" for i in range(80))
     full_old = f"{shared_prefix} UNIQUE_OLD_TAIL"
     full_new = f"{shared_prefix} UNIQUE_NEW_TAIL"
-    queue = [{
-        "correction_id": "cid_huge",
-        "entity": "master",
-        "old_text": full_old,
-        "new_text": full_new,
-        "created_at": "2026-01-01T00:00:00",
-    }]
-    await env.pm.asave_persona(NAME, {
-        "master": {"facts": [env.pm._normalize_entry(full_old)]},
-    })
-    corr_path = env.pm._corrections_path(NAME)
-    with open(corr_path, "w", encoding="utf-8") as fh:
-        json.dump(queue, fh, ensure_ascii=False)
 
-    # Capture the formatted batch via template markers to verify the packed line fits pool_limit.
     monkeypatch.setattr(
         prompts_memory,
         "get_persona_correction_prompt",
         lambda _lang: "<<<PAIRS>>>\n{pairs}\n<<<END>>> count={count}",
     )
 
-    def _run_with_action(action_payload: dict):
+    for idx_case, action_payload in enumerate((
+        {"index": 0, "action": "keep_old"},
+        {"index": 0, "action": "merge", "text": "Truncated lossy summary"},
+        {"index": 0, "action": "keep_new"},
+    )):
+        case_dir = tmp_path / f"case_{idx_case}"
+        case_dir.mkdir()
+        env = _install(str(case_dir))
+        queue = [
+            {
+                "correction_id": f"cid_huge_{idx_case}",
+                "entity": "master",
+                "old_text": full_old,
+                "new_text": full_new,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": f"cid_next_{idx_case}",
+                "entity": "master",
+                "old_text": "Short old",
+                "new_text": "Short new",
+                "created_at": "2026-01-01T00:01:00",
+            },
+        ]
+        await env.pm.asave_persona(NAME, {
+            "master": {"facts": [env.pm._normalize_entry(full_old)]},
+        })
+        corr_path = env.pm._corrections_path(NAME)
+        with open(corr_path, "w", encoding="utf-8") as fh:
+            json.dump(queue, fh, ensure_ascii=False)
+
         captured: list[str] = []
 
-        async def _fake(_cfg, prompt, **_kw):
-            captured.append(prompt)
+        async def _fake(_cfg, prompt, _payload=action_payload, _cap=captured, **_kw):
+            _cap.append(prompt)
             resp = MagicMock()
-            resp.content = json.dumps([action_payload])
+            resp.content = json.dumps([_payload])
             return resp, None
 
-        return captured, _fake
+        with patch("memory.thinking_llm.ainvoke_thinking", side_effect=_fake):
+            resolved = await env.pm.resolve_corrections(NAME)
 
-    # 1. keep_old on truncated input must be refused: old stays intact, item remains queued.
-    cap_old, fake_old = _run_with_action({"index": 0, "action": "keep_old"})
-    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=fake_old):
-        res_old = await env.pm.resolve_corrections(NAME)
-    assert res_old == 0
-    assert len(cap_old) == 1
-    pairs_section = cap_old[0].split("<<<PAIRS>>>\n", 1)[1].split("\n<<<END>>>", 1)[0]
-    assert count_tokens(pairs_section) <= pool_limit
-    assert "UNIQUE_OLD_TAIL" not in pairs_section
-    assert "UNIQUE_NEW_TAIL" not in pairs_section
-    persona_after_old = await env.pm.aensure_persona(NAME)
-    assert [f["text"] for f in persona_after_old["master"]["facts"]] == [full_old]
-    pending_after_old = await env.pm.aload_pending_corrections(NAME)
-    assert len(pending_after_old) == 1
-    assert pending_after_old[0]["correction_id"] == "cid_huge"
-
-    # 2. merge on truncated input must also be refused: full_old is NOT overwritten by truncated summary.
-    _, fake_merge = _run_with_action({
-        "index": 0, "action": "merge", "text": "Truncated lossy summary",
-    })
-    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=fake_merge):
-        res_merge = await env.pm.resolve_corrections(NAME)
-    assert res_merge == 0
-    persona_after_merge = await env.pm.aensure_persona(NAME)
-    assert [f["text"] for f in persona_after_merge["master"]["facts"]] == [full_old]
-
-    # 3. keep_both on truncated input is lossless and succeeds with both FULL texts stored.
-    _, fake_both = _run_with_action({"index": 0, "action": "keep_both"})
-    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=fake_both):
-        res_both = await env.pm.resolve_corrections(NAME)
-    assert res_both == 1
-    persona_after_both = await env.pm.aensure_persona(NAME)
-    assert [f["text"] for f in persona_after_both["master"]["facts"]] == [full_old, full_new]
-    assert await env.pm.aload_pending_corrections(NAME) == []
+        assert resolved == 1
+        assert len(captured) == 1
+        pairs_section = captured[0].split("<<<PAIRS>>>\n", 1)[1].split("\n<<<END>>>", 1)[0]
+        assert count_tokens(pairs_section) <= pool_limit
+        assert "UNIQUE_OLD_TAIL" not in pairs_section
+        assert "UNIQUE_NEW_TAIL" not in pairs_section
+        persona_after = await env.pm.aensure_persona(NAME)
+        assert [f["text"] for f in persona_after["master"]["facts"]] == [full_old, full_new]
+        remaining = await env.pm.aload_pending_corrections(NAME)
+        assert [c["correction_id"] for c in remaining] == [f"cid_next_{idx_case}"]
+        assert remaining[0].get("resolve_attempts", 0) == 0
 
 
 # ── R-17: Denied status in aauto_promote_time_driven ──────────────────────

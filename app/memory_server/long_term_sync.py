@@ -530,7 +530,11 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                 if resolved_uid is None or verify_uid:
                     fresh_uid = await _auid(name)
                     if fresh_uid is None:
-                        _capture_requests.pop(name, None)
+                        resolved_uid = None
+                        resolved[0] = None
+                        if name in _capture_requests:
+                            delay = 0.2
+                            continue
                         return
                     if fresh_uid != resolved_uid:
                         prev_force = (
@@ -628,7 +632,7 @@ def _spawn_extraction_capture(name, uid=None):
         finally:
             _extraction_captures.pop(name, None)
         if uid is not None:
-            _queue_capture_with_uid(name, uid)
+            _queue_capture_with_uid(name, uid, verify_uid=True)
         else:
             await aqueue_capture(name)
 

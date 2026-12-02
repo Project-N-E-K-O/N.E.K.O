@@ -1134,13 +1134,13 @@ class CorrectionsMixin:
             if (
                 truncated_indices
                 and idx in truncated_indices
-                and action in ('keep_old', 'merge')
+                and action != 'keep_both'
             ):
                 logger.warning(
-                    f"[Persona] {name}: 跳过截断矛盾条目的 {action!r} 决策 "
-                    f"(index={idx}, entity={entity})，避免丢失未展示的尾部信息"
+                    f"[Persona] {name}: 截断矛盾条目的 {action!r} 决策降级为 'keep_both' "
+                    f"(index={idx}, entity={entity})，保留完整新旧原文且避免阻塞队列"
                 )
-                continue
+                action = 'keep_both'
             if action == 'merge':
                 if not isinstance(merged_text, str) or not merged_text.strip():
                     continue

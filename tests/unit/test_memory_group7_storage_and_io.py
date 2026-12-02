@@ -761,6 +761,81 @@ def test_long_term_sync_warm_cache_reverify_switches_to_fresh_uid_on_recreate(
     assert fresh_uid not in lts._capture_intents
 
 
+def test_long_term_sync_extraction_capture_rechecks_uid_and_preserves_mid_await_requests(
+    tmp_path: Path, monkeypatch
+):
+    """Delayed extraction captures re-verify UID after sleeping, and a new request
+    arriving while _auid yields None is not dropped."""
+    import app.memory_server.long_term_sync as lts
+
+    stale_uid = "3" * 32
+    fresh_uid = "4" * 32
+    cm = _make_cached_cm(tmp_path, stale_uid, warm=True)
+    auid_stage = 0
+
+    async def staged_aload():
+        nonlocal auid_stage
+        auid_stage += 1
+        if auid_stage == 1:
+            # Simulate a concurrent recreate + new queue_capture arriving mid-await.
+            lts._capture_requests["Neko"] = True
+            return {"猫娘": {}}
+        return {"猫娘": {"Neko": {"_reserved": {"character_uid": fresh_uid}}}}
+
+    cm.aload_characters = staged_aload
+    monkeypatch.setattr(lts.runtime, "_config_manager", cm)
+    monkeypatch.setattr(lts, "_publishable", lambda target_uid: target_uid == fresh_uid)
+
+    captured_calls: list[tuple[str, bool, str]] = []
+
+    async def fake_consume(_uid):
+        return False
+
+    @lts.asynccontextmanager
+    async def fake_views_locked(_name):
+        yield
+
+    async def fake_complete(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    def fake_capture(name, force, target_uid, publish):
+        captured_calls.append((name, force, target_uid))
+        return "captured"
+
+    monkeypatch.setattr(lts, "consume", fake_consume)
+    monkeypatch.setattr(lts, "_views_locked", fake_views_locked)
+    monkeypatch.setattr(lts, "_complete_file_commit", fake_complete)
+    monkeypatch.setattr(lts, "_capture", fake_capture)
+
+    async def _run():
+        lts._capture_tasks.clear()
+        lts._capture_requests.clear()
+        lts._capture_intents.clear()
+        lts._extraction_captures.clear()
+        orig_sleep = asyncio.sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0)
+
+        monkeypatch.setattr(lts.asyncio, "sleep", fast_sleep)
+        monkeypatch.setattr(lts.runtime, "_spawn_background_task", asyncio.create_task)
+
+        lts._spawn_extraction_capture("Neko", stale_uid)
+        ext_task = lts._extraction_captures.get("Neko")
+        assert ext_task is not None
+        await ext_task
+        cap_task = lts._capture_tasks.get("Neko")
+        assert cap_task is not None
+        await cap_task
+        monkeypatch.setattr(lts.asyncio, "sleep", orig_sleep)
+
+    asyncio.run(_run())
+    assert auid_stage == 2
+    assert captured_calls == [("Neko", True, fresh_uid)]
+    assert "Neko" not in lts._capture_requests
+    assert fresh_uid not in lts._capture_intents
+
+
 # ---------------------------------------------------------------------------
 # 6. UserDirectivesManager + NotifyMixin async offloading & dir/fence safety
 # ---------------------------------------------------------------------------

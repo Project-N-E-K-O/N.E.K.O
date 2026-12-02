@@ -314,6 +314,33 @@ async def test_ainvoke_thinking_never_retries_connection_error_caused_by_timeout
 
 
 @pytest.mark.asyncio
+async def test_ainvoke_thinking_enforces_wall_clock_timeout_and_closes_client():
+    from memory import thinking_llm
+
+    closed = False
+    llm = MagicMock()
+
+    async def _hang(_prompt):
+        await asyncio.sleep(5.0)
+
+    async def _close():
+        nonlocal closed
+        closed = True
+
+    llm.ainvoke = AsyncMock(side_effect=_hang)
+    llm.aclose = AsyncMock(side_effect=_close)
+
+    with patch("utils.llm_client.create_chat_llm", return_value=llm) as factory:
+        with pytest.raises(asyncio.TimeoutError):
+            await thinking_llm.ainvoke_thinking(
+                _api_config(), "prompt", timeout=0.05, call_label="wall-clock",
+            )
+
+    assert factory.call_count == 1
+    assert closed is True
+
+
+@pytest.mark.asyncio
 async def test_ainvoke_thinking_honors_retry_after_numeric_http_date_and_cap(monkeypatch):
     from memory import thinking_llm
 
