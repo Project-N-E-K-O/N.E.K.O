@@ -252,7 +252,9 @@ _LONG = re.compile(r'^/theater-gen/(talk|edit|expand|script|compose|story)$')
 
 
 async def _forward(method, url, body, headers, timeout):
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5.0), trust_env=False) as client:
+    from utils.internal_http_client import internal_service_event_hooks
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5.0), trust_env=False,
+                                 event_hooks=internal_service_event_hooks()) as client:
         return await client.request(method, url, content=body, headers=headers)
 
 
