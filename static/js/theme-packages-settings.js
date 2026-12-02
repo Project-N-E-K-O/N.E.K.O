@@ -26,9 +26,15 @@
     let ready = false;
     let active = '';
     let activeEffects = false;
+    let installedDigest = null;
+    let refreshQueued = false;
+
+    function hasPendingChanges() {
+        return selection.value !== active || effects.checked !== activeEffects;
+    }
 
     function syncControls() {
-        const pending = ready && (selection.value !== active || effects.checked !== activeEffects);
+        const pending = ready && hasPendingChanges();
         const canSelectTheme = ready && selection.options.length > 1;
         byId('controls').hidden = !canSelectTheme;
         byId('apply-footer').hidden = !canSelectTheme && !status.dataset.message;
@@ -51,7 +57,7 @@
     function updateActiveLabel() {
         const option = Array.from(selection.options).find(item => item.value === active);
         byId('active-name').textContent = option?.text ?? '';
-        byId('active').hidden = !option;
+        byId('active').hidden = !ready || !option;
     }
 
     async function request(path, options = {}) {
@@ -76,31 +82,55 @@
     async function run(operation, target = status) {
         if (busy) return;
         busy = true;
-        updateStatus(target, '');
+        if (target) updateStatus(target, '');
         syncControls();
         try {
             await operation();
         } catch (error) {
             const key = ['invalid', 'tooLarge', 'newer', 'changed'].includes(error.message) ? error.message : 'failed';
-            updateStatus(target, key);
+            updateStatus(target ?? status, key);
         } finally {
             busy = false;
-            syncControls();
+            if (refreshQueued) await refreshSettings();
+            else syncControls();
         }
     }
 
-    async function refresh(preferred = null) {
-        const state = await request('');
+    async function refresh() {
+        refreshQueued = false;
+        let state;
+        try {
+            state = await request('');
+            if (!Array.isArray(state?.packages)) throw Error('failed');
+        } catch {
+            ready = false;
+            updateActiveLabel();
+            updateStatus(status, 'failed');
+            return;
+        }
+        const previous = selection.value;
+        const previousEffects = effects.checked;
+        const hasOption = value => value === '' || state.packages.some(item => item.sha256 === value);
+        const selectInstalled = installedDigest !== null && hasOption(installedDigest);
+        const keepPending = !selectInstalled && hasPendingChanges() && hasOption(previous);
         selection.replaceChildren(new Option(t('default'), ''));
         for (const item of state.packages) {
             selection.add(new Option(item.author ? item.name + ' · ' + item.author : item.name, item.sha256));
         }
         active = state.active ?? '';
         activeEffects = state.effects_enabled;
-        selection.value = preferred ?? active;
-        effects.checked = selection.value !== '' && selection.value === active && activeEffects;
+        const currentChoice = keepPending ? previous : active;
+        selection.value = selectInstalled ? installedDigest : currentChoice;
+        effects.checked = selection.value !== '' && (keepPending ? previousEffects : selection.value === active && activeEffects);
+        installedDigest = null;
+        if (!ready && status.dataset.message === 'failed') updateStatus(status, '');
         ready = true;
         updateActiveLabel();
+    }
+
+    function refreshSettings() {
+        if (busy) refreshQueued = true;
+        else return run(refresh, null);
     }
 
     function updateSample(mode, colors) {
@@ -156,11 +186,15 @@
             await request('/install?sha256=' + encodeURIComponent(sha256), {
                 method: 'POST', type: 'application/zip', body: file,
             });
+            installedDigest = sha256;
             closePreview();
-            await refresh(sha256);
             updateStatus(importStatus, 'installed');
+            await refresh();
         }, importStatus);
-        if (!candidate) (apply.disabled ? fileInput : apply).focus();
+        if (!candidate) {
+            const target = apply.disabled ? fileInput : apply;
+            (ready ? target : retry).focus();
+        }
     });
     function selectionEdited() {
         updateStatus(status, '');
@@ -184,11 +218,20 @@
         else localStorage.setItem(channelName, String(Date.now()));
         updateStatus(status, 'applied');
     }));
-    retry.addEventListener('click', () => run(refresh));
+    retry.addEventListener('click', refreshSettings);
+    if (channel) {
+        channel.addEventListener('message', event => {
+            if (event.data === 'selected') refreshSettings();
+        });
+    } else {
+        window.addEventListener('storage', event => {
+            if (event.key === channelName) refreshSettings();
+        });
+    }
     window.addEventListener('localechange', () => {
         if (selection.options.length) selection.options[0].text = t('default');
         updateActiveLabel();
         for (const target of [status, importStatus]) updateStatus(target, target.dataset.message || '');
     });
-    run(refresh);
+    refreshSettings();
 })();

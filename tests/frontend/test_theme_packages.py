@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import re
@@ -224,27 +225,46 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     expect(page.locator(".chat-body")).to_have_css("background-color", native_fill)
 
 
-@pytest.mark.parametrize(("format_version", "fail_first_list_request"), [
-    (1, False), (1, True), (2, False), ("workshop", False),
-])
-def test_host_settings_preview_install_apply_and_reset(
-    page: Page, tmp_path, monkeypatch, format_version, fail_first_list_request,
-):
-    monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
+@pytest.mark.parametrize(("theme_opacity", "expected_alpha"), [(None, 0), ("0.5", 128)])
+def test_themed_backgrounds_use_effective_chat_opacity(page: Page, theme_opacity, expected_alpha):
+    colors = {"--nts-chat-bg": "#112233", "--nts-topbar-bg": "#223344"}
+    if theme_opacity is not None:
+        colors["--nts-chat-opacity"] = theme_opacity
+    stylesheet = ThemePackage(info={}, images={}, light=colors, dark=colors).stylesheet()
+    page.set_content("""
+        <html style="--neko-chat-opacity-factor:0">
+          <div class="chat-window">
+            <header class="window-topbar">Chat</header>
+            <div class="chat-body"></div>
+            <div class="compact-chat-surface-frame" data-compact-chat-state="default"></div>
+          </div>
+        </html>
+    """)
+    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    page.add_style_tag(content=stylesheet)
+    for mode in ("light", "dark"):
+        page.evaluate("mode => document.documentElement.dataset.theme = mode", mode)
+        assert page.evaluate("""() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            return [
+                ['.chat-body'], ['.window-topbar'], ['.compact-chat-surface-frame', '::before'],
+            ].map(([selector, pseudo]) => {
+                ctx.clearRect(0, 0, 1, 1);
+                ctx.fillStyle = getComputedStyle(document.querySelector(selector), pseudo).backgroundColor;
+                ctx.fillRect(0, 0, 1, 1);
+                return ctx.getImageData(0, 0, 1, 1).data[3];
+            });
+        }""") == [expected_alpha] * 3
+
+
+@pytest.fixture
+def theme_settings_app(tmp_path, monkeypatch):
+    store = ThemePackageStore(tmp_path)
+    monkeypatch.setattr(theme_packages_router, "_store", lambda: store)
     templates = Jinja2Templates(directory=str(ROOT))
     monkeypatch.setattr(theme_packages_router, "get_templates", lambda: templates)
     app = FastAPI()
     app.include_router(theme_packages_router.router)
-    fail_read = fail_first_list_request
-
-    @app.middleware("http")
-    async def maybe_fail_list(request: Request, call_next):
-        nonlocal fail_read
-        if fail_read and request.method == "GET" and request.url.path == "/api/theme-packages":
-            fail_read = False
-            return JSONResponse({"error": "failed"}, status_code=503)
-        return await call_next(request)
-
     app.mount("/static/js", StaticFiles(directory=ROOT / "static/js"))
     app.mount("/static/css", StaticFiles(directory=ROOT / "static/css"))
     app.mount("/static/icons", StaticFiles(directory=ROOT / "static/icons"))
@@ -256,6 +276,112 @@ def test_host_settings_preview_install_apply_and_reset(
     @app.get("/api/config/page_config")
     def page_config():
         return {"autostart_csrf_token": AUTOSTART_CSRF_TOKEN}
+
+    return app, store
+
+
+@pytest.mark.parametrize("use_broadcast_channel", [True, False], ids=["broadcast", "storage"])
+def test_theme_settings_sync_active_state_without_discarding_pending_changes(
+    page: Page, context: BrowserContext, theme_settings_app, use_broadcast_channel,
+):
+    app, store = theme_settings_app
+    digests = []
+    for name in ("First", "Second"):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({
+                "format_version": 1, "id": name.lower(), "name": name, "version": "1.0.0",
+                "author": "", "description": "",
+            }))
+            archive.writestr("theme.json", json.dumps({"vars": {"--nts-accent": "#112233"}, "dark_vars": {}}))
+        package = data.getvalue()
+        digest = hashlib.sha256(package).hexdigest()
+        store.install(package, digest)
+        digests.append(digest)
+    first, second = digests
+    if not use_broadcast_channel:
+        context.add_init_script("window.BroadcastChannel = undefined")
+
+    with _serve_app(app) as origin:
+        settings_url = origin + "/settings/theme-packages"
+        page.goto(settings_url)
+        peer = context.new_page()
+        peer.goto(settings_url)
+        selection = page.locator("#theme-selection")
+        active_name = page.locator("#theme-active-name")
+        effects = page.locator("#theme-effects")
+        apply = page.locator("#theme-apply")
+        expect(selection).to_be_enabled()
+        peer.locator("#theme-selection").select_option(first)
+        peer.locator("#theme-effects-label").click()
+        peer.locator("#theme-apply").click()
+        expect(active_name).to_have_text("First")
+        expect(selection).to_have_value(first)
+        expect(effects).to_be_checked()
+        expect(apply).to_be_disabled()
+
+        page.locator("#theme-effects-label").click()
+        expect(effects).not_to_be_checked()
+        held_requests = []
+        page.route("**/api/theme-packages/preview", lambda route: held_requests.append(route))
+        with page.expect_request("**/api/theme-packages/preview"):
+            page.locator("#theme-file").set_input_files({
+                "name": "second.zip", "mimeType": "application/zip", "buffer": package,
+            })
+        expect(page.locator("#theme-file")).to_be_disabled()
+        page.evaluate("""broadcast => {
+            const mark = () => { document.body.dataset.peerChanged = 'true'; };
+            if (broadcast) {
+                const observer = new BroadcastChannel('neko:theme-package');
+                observer.addEventListener('message', () => { mark(); observer.close(); });
+            } else {
+                window.addEventListener('storage', event => {
+                    if (event.key === 'neko:theme-package') mark();
+                });
+            }
+        }""", use_broadcast_channel)
+        peer.locator("#theme-selection").select_option(second)
+        peer.locator("#theme-effects-label").click()
+        peer.locator("#theme-apply").click()
+        expect(page.locator("body")).to_have_attribute("data-peer-changed", "true")
+        assert len(held_requests) == 1
+        held_requests.pop().continue_()
+        expect(active_name).to_have_text("Second")
+        expect(page.locator("#theme-preview")).to_be_visible()
+        expect(selection).to_have_value(first)
+        expect(effects).not_to_be_checked()
+        expect(page.locator("#theme-pending")).to_be_visible()
+        expect(apply).to_be_enabled()
+
+        apply.click()
+        expect(peer.locator("#theme-active-name")).to_have_text("First")
+        expect(peer.locator("#theme-selection")).to_have_value(first)
+        expect(peer.locator("#theme-effects")).not_to_be_checked()
+        expect(peer.locator("#theme-apply")).to_be_disabled()
+        peer.close()
+
+
+@pytest.mark.parametrize(("format_version", "fail_list_at"), [
+    (1, None), (1, "initial"), (1, "after_install"), (2, None), ("workshop", None),
+])
+def test_host_settings_preview_install_apply_and_reset(
+    page: Page, theme_settings_app, format_version, fail_list_at,
+):
+    app, _ = theme_settings_app
+    fail_read = fail_list_at == "initial"
+    installs = 0
+
+    @app.middleware("http")
+    async def maybe_fail_list(request: Request, call_next):
+        nonlocal fail_read, installs
+        if fail_read and request.method == "GET" and request.url.path == "/api/theme-packages":
+            fail_read = False
+            return JSONResponse({"error": "failed"}, status_code=503)
+        response = await call_next(request)
+        if request.method == "POST" and request.url.path == "/api/theme-packages/install":
+            installs += 1
+            fail_read = fail_list_at == "after_install" and response.status_code == 200
+        return response
 
     @app.get("/chat-styles.css")
     def chat_styles():
@@ -367,7 +493,7 @@ def test_host_settings_preview_install_apply_and_reset(
             script = page.locator(f'script[src^="{path}"]')
             expect(script).to_have_attribute("src", re.compile(r"\?v=[^&]+$"))
         retry = page.locator("#theme-retry")
-        if fail_first_list_request:
+        if fail_list_at == "initial":
             expect(retry).to_be_visible()
             expect(page.locator("#theme-selection")).to_be_disabled()
             expect(page.locator("#theme-apply")).to_be_disabled()
@@ -425,6 +551,20 @@ def test_host_settings_preview_install_apply_and_reset(
             assert page.request.get(api).json()["packages"] == []
             file_input.set_input_files(package_file)
         page.locator("#theme-install").click()
+        if fail_list_at == "after_install":
+            expect(retry).to_be_visible()
+            expect(page.locator("#theme-preview")).to_be_hidden()
+            expect(page.locator("#theme-selection option")).to_have_count(1)
+            expect(page.locator("#theme-selection")).to_be_disabled()
+            expect(page.locator("#theme-import-status")).to_have_text("installed")
+            expect(page.locator("#theme-status")).to_have_text("failed")
+            assert installs == 1
+            assert page.request.get(api).json()["active"] is None
+            retry.click()
+            expect(retry).to_be_hidden()
+            expect(page.locator("#theme-status")).to_be_empty()
+            expect(page.locator("#theme-selection")).to_have_value(result.value.json()["sha256"])
+            assert installs == 1
         label = "Local test" if format_version == "workshop" else "Local test · Neko"
         expect(page.locator("#theme-selection option").last).to_have_text(label)
         expect(page.locator("#theme-pending")).to_be_visible()

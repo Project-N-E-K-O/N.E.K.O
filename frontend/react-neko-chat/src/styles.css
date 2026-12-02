@@ -694,8 +694,8 @@ svg {
   box-shadow: var(--nts-shadow, none);
   --chat-theme-blur: var(--nts-glass-filter, var(--nts-chat-blur, none));
   --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
-  --chat-theme-body-fill: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
-  --chat-theme-topbar-fill: color-mix(in srgb, var(--nts-topbar-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
+  --chat-theme-body-fill: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  --chat-theme-topbar-fill: color-mix(in srgb, var(--nts-topbar-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
 }
 
 /* Focus 凝神: 极隐"思考微光". A faint, slow-breathing inset glow on the chat
@@ -3961,7 +3961,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-surface-frame[data-compact-chat-state="default"]::before,
 .compact-chat-surface-frame[data-compact-chat-state="options"]::before,
 .compact-chat-surface-frame[data-compact-chat-state="input"]::before {
-  --chat-theme-compact-background: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
+  --chat-theme-compact-background: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
   --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
   background:
     var(--chat-theme-tint, none),
