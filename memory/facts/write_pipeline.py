@@ -1340,18 +1340,24 @@ class WritePipelineMixin:
                         stale.add((row.get('id'), pending.get('existing_id'), row_domain))
                     else:
                         pairs.append((row, target, pending.get('text_overlap', 0.0)))
+            malformed_ok = True
             if malformed:
                 async def _persist_malformed_cleanup():
+                    nonlocal malformed_ok
                     try:
                         await self.asave_facts(name)
-                    except Exception:
+                    except Exception as e:
                         for row, prev_pending in malformed:
                             row['_near_dup_pending'] = prev_pending
-                        raise
+                        malformed_ok = False
+                        _facts_facade.logger.warning(
+                            f"[FactStore] {name}: 清理无效近重复标记失败: {e}"
+                        )
                 await await_retirement(_persist_malformed_cleanup())
         if stale:
             await self._aack_near_dup_pairs(name, stale)
-        return await self._aenqueue_near_dup_pairs(name, pairs, durable=True) if pairs else True
+        enqueued_ok = await self._aenqueue_near_dup_pairs(name, pairs, durable=True) if pairs else True
+        return enqueued_ok and malformed_ok
 
     async def _aenqueue_near_dup_pairs(
         self, lanlan_name: str,

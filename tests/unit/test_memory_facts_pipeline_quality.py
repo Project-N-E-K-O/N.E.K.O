@@ -304,6 +304,24 @@ async def test_aretry_pending_near_dups_clears_malformed_marker(tmp_path):
     assert all("_near_dup_pending" not in r for r in reloaded)
 
 
+@pytest.mark.asyncio
+async def test_malformed_near_dup_cleanup_save_error_does_not_fail_persist(tmp_path):
+    """A transient save error while cleaning a malformed marker must restore the marker and not break _apersist_new_facts."""
+    fs, _cm = _make_fs(tmp_path)
+    row = _fact_row("bad_dict", "坏标记事实")
+    original_marker = {"text_overlap": 0.5}
+    row["_near_dup_pending"] = dict(original_marker)
+    fs._facts["小天"] = [row]
+    await fs.asave_facts("小天")
+
+    with patch.object(fs, "asave_facts", new=AsyncMock(side_effect=OSError("disk busy"))):
+        assert await fs.aretry_pending_near_dups("小天") is False
+        assert row["_near_dup_pending"] == original_marker
+        created = await fs._apersist_new_facts("小天", [])
+    assert created == []
+    assert row["_near_dup_pending"] == original_marker
+
+
 # ── F-07: private-chat source trust guard and monotonic upgrade ──────
 
 
