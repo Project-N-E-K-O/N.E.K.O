@@ -409,6 +409,9 @@ class Grant:
 
     commission_id: str
     token: str
+    # The task agent project the commission is filed under, as the host filed it (None for none,
+    # and for ``_daily``): a plugin in development is served to its own project's task agents alone.
+    project: str | None = None
     # Plugins whose entries the commission's opening message tells of.
     candidate_plugin_ids: tuple[str, ...] = ()
     # Whether the model of this commission's task agent can see pictures.
@@ -789,6 +792,7 @@ class CapabilityGateway:
         supports_images: bool = False,
         reads_only: bool = False,
         first_turn_groups: tuple[str, ...] = (),
+        project: str | None = None,
     ) -> str:
         """Return a new token for a commission, replacing any earlier one.
 
@@ -798,9 +802,13 @@ class CapabilityGateway:
         for a session that is not to change anything (``Grant.reads_only``).
         """
         self.revoke(commission_id)
+        from nekopower.host.paths import DEFAULT_PROJECT
+        from nekopower.host.space import normalize_name
+
         grant = Grant(
             commission_id=commission_id,
             token=secrets.token_urlsafe(32),
+            project=project if project and normalize_name(project) != normalize_name(DEFAULT_PROJECT) else None,
             candidate_plugin_ids=tuple(str(item) for item in candidate_plugin_ids),
             supports_images=bool(supports_images),
             reads_only=bool(reads_only),
@@ -1258,7 +1266,8 @@ class CapabilityGateway:
 
     @staticmethod
     def _offered(grant: Grant, capabilities: list[Capability]) -> list[Capability]:
-        """Leave out the tools this commission's model can make nothing of."""
+        """Leave out the tools this commission's model can make nothing of, and other projects' plugins in development."""
+        capabilities = [item for item in capabilities if _serves(grant, item)]
         if grant.supports_images:
             return capabilities
         return [item for item in capabilities if not item.needs_images]
@@ -1313,6 +1322,25 @@ class CapabilityGateway:
         callable_now = await self._registry.callable_by_task_agents()
         capability = next((item for item in self._offered(grant, callable_now) if item.tool_name == name), None)
         if capability is None:
+            hidden = next((item for item in callable_now if item.tool_name == name and not _serves(grant, item)), None)
+            if hidden is not None:
+                # A plugin in development of another project (or of one, for a commission of none):
+                # refused as the plugin tools refuse another project's plugin.
+                if hidden.development_project is None:
+                    # Not known whose it is (its binding does not hold, or the workbench did not say).
+                    return _text(
+                        f"{name} belongs to the plugin {hidden.plugin_id}, which is in development, and it cannot be "
+                        "told now which project it belongs to (the workbench did not answer, its binding no longer holds, or "
+                        "two workbench projects with its id are bound differently, and the user is to remove or rename "
+                        "one of them): "
+                        "it is not used meanwhile.",
+                        error=True,
+                    )
+                return _text(
+                    f"{name} belongs to the plugin {hidden.plugin_id}, which is in development and belongs to another "
+                    "project; only the task agents of that project use it.",
+                    error=True,
+                )
             if any(item.tool_name == name for item in callable_now):
                 # Left out by ``_offered``: it works from pictures.
                 return _text(
@@ -1968,7 +1996,9 @@ class CapabilityGateway:
             _hand_over(grant, target.builtin_group, reply)
             return _text(f"The {target.display} is on now.\n\n{_group_text(target.builtin_group, offered)}")
         self._registry.invalidate()
-        plugins = await self._registry.plugins()
+        # (Those in development of another project are not named: they are not this commission's.)
+        served = {item.plugin_id for item in self._offered(grant, await self._registry.callable_by_task_agents())}
+        plugins = [plugin for plugin in await self._registry.plugins() if plugin.get("id") in served]
         if not plugins:
             return _text("The plugins are on, but there is no plugin with an entry to call.")
         listed = "\n".join(
@@ -2207,6 +2237,37 @@ class CapabilityGateway:
                 return f"{kept}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
         return truncate_to_tokens(text, max_tokens)
 
+    async def _refuse_if_not_served(self, commission: Commission, capability: Capability) -> dict[str, Any] | None:
+        """Refuse a plugin entry this commission is not served now (``_serves``, as it stands); None when it is."""
+        grant = self._by_commission.get(commission.id)
+        # Whose it is, read anew: what was read before the user was asked may be old, also of one
+        # put in development meanwhile. (Read only while a plugin is in development.)
+        self._registry.forget_owners()
+        current = next((item for item in await self._registry.callable_by_task_agents() if item.id == capability.id), None)
+        if current is None or grant is None or _serves(grant, current):
+            # (One gone meanwhile is answered by the run, as before.)
+            return None
+        if current.development_project is None:
+            # Not known whose it is now (the binding does not hold, or the workbench did not answer).
+            await self._ledger.append_event(
+                commission.id, "capability_denied", {"capability": capability.id, "reason": "owner_unknown"}
+            )
+            return _text(
+                f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development, and it "
+                "cannot be told now which project it belongs to (the workbench did not answer, its binding no longer "
+                "holds, or two workbench projects with its id are bound differently, and the user is to remove or "
+                "rename one of them); it was not called.",
+                error=True,
+            )
+        await self._ledger.append_event(
+            commission.id, "capability_denied", {"capability": capability.id, "reason": "another_project"}
+        )
+        return _text(
+            f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development and "
+            "belongs to another project now; it was not called.",
+            error=True,
+        )
+
     async def _run_permitted(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
         record: call_audit.Call, permitted: _Cleared,
@@ -2229,6 +2290,13 @@ class CapabilityGateway:
         if permitted.refusal is not None:
             record.status, record.reason = "denied", permitted.reason
             return permitted.refusal
+        if capability.kind != KIND_BUILTIN:
+            # Looked at again once the user answered: a plugin in development may have been bound
+            # to another project meanwhile (or put in development), and is then not this one's.
+            refused = await self._refuse_if_not_served(commission, capability)
+            if refused is not None:
+                record.status, record.reason = "denied", "settings"
+                return refused
         if permitted.reused_open_browser:
             closed = await self._refuse_if_browser_closed(commission, capability, record)
             if closed is not None:
@@ -2592,3 +2660,25 @@ async def _wait_disconnect(receive: Callable[..., Any]) -> None:
         message = await receive()
         if message["type"] == "http.disconnect":
             return
+
+
+def _serves(grant: Grant, capability: Capability) -> bool:
+    """Whether a capability is served to this commission: a plugin in development only to its own project's.
+
+    Its project is what the workbench binds the plugin to; the
+    commission's is what the host filed it under (``Grant.project``),
+    compared as the task agent space compares names. One of no project
+    (``_daily``, or none) is served none of them, nor is anyone when it is
+    not known whose the plugin is. One bound to no project is served to
+    every commission, as before there were projects of plugins
+    (``NO_PROJECT``).
+    """
+    if not capability.in_development:
+        return True
+    from nekopower.host.capabilities import NO_PROJECT
+    from nekopower.host.space import normalize_name
+
+    owner = capability.development_project
+    if owner == NO_PROJECT:
+        return True
+    return bool(grant.project and owner and normalize_name(owner) == normalize_name(grant.project))

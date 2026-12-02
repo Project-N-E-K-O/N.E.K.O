@@ -292,6 +292,7 @@ const messages: PowerMessages = {
         other: 'dsh 插件带来的工具',
         open_session: '使魔召唤新使魔',
         open_beside: '喵能力另开一只使魔',
+        plugin_run: '运行使魔写的插件的代码',
       },
       notes: {
         browser: '批准一次覆盖整件委托（含续跑与同队子使魔）。自动模式下，已打开的可见窗口直接复用不重问；手动关掉浏览器后重开仍会询问，不开窗口模式按每件委托询问。',
@@ -301,6 +302,7 @@ const messages: PowerMessages = {
         other: '直接放行；可以改成每次都问或禁止。',
         open_session: '猫老大或成员要新召唤一只长期成员、或者组一支队伍之前，问一次。使魔临时起的子使魔不问。',
         open_beside: '没有猫老大的项目里，成员正忙又来了不相干的事，另开一只同时干之前。禁止：一律不另开；始终允许：不问就另开。',
+        plugin_run: '使魔在插件制作工作台里写的插件，检查、启动或重载之前（检查会跑它的测试；运行中的插件切换开发中会重载）。只能是它自己项目的插件；安装锁定的 Python 依赖每次都会问。「始终允许」对使魔写的所有插件都生效。',
       },
     },
     window: {
@@ -843,7 +845,8 @@ const messages: PowerMessages = {
         busy: '接手的那只使魔手上已经排了好几件事。',
       },
     },
-    tools: { hand_over: '交给另一只使魔', start_team: '组队' },
+    tools: { hand_over: '交给另一只使魔', start_team: '组队', plugin_run: '启动或重载插件', plugin_check: '检查插件', plugin_dev_mode: '切换插件的开发中', plugin_try: '试跑插件的入口' },
+    permissionsMore: '还有 {n} 项，详见插件管理',
     beside: {
       heading: '喵能力在问你',
       question: '正忙的那只手上有活，新来的这件事看起来和它不相干。要不要另开一只使魔，在自己的副本里同时干？',
@@ -865,9 +868,12 @@ const messages: PowerMessages = {
       enable_plugins: '开启用户插件',
       session_action: '对别的使魔做事',
       staffing: '调整项目里的使魔',
+      plugin_dependencies: '安装插件的 Python 依赖',
       cron_schedule: '管理定时任务',
     },
     facts: {
+      permissions: '还没决定的权限',
+      project: '项目',
       cwd: '在目录', title: '做什么', capability: '能力', content_to: '发给', used: '已经用了', more: '想再用', key: '服务',
       preset: '职能',
       why: '为什么', by: '谁要召唤',

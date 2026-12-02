@@ -2025,6 +2025,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
            "open_session": "「{by}」想召唤一只{role}来办这件事：{detail}",
            "open_beside": "接手的那只正忙，再召唤一只{role}同时办这件事：{detail}",
+           "plugin_run": "运行使魔写的插件 {detail} 的代码（检查、启动或重载）",
+           "plugin_dependencies": "为使魔写的插件安装这些 Python 依赖：{detail}",
            "open_session_team": "「{by}」想组一支 {count} 只使魔的队伍来办这件事（{detail}）",
            "staffing_merge": "「{by}」提议把「{member}」并进「{into}」，由后者接手它的全部：{detail}",
            "staffing_retire": "「{by}」提议让「{member}」退下，进使魔库：{detail}",
@@ -2044,6 +2046,8 @@ PERMISSION_CATEGORY_TEXTS = {
               "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
               "open_session": "「{by}」想召喚一隻{role}來辦這件事：{detail}",
               "open_beside": "接手的那隻正忙，再召喚一隻{role}同時辦這件事：{detail}",
+              "plugin_run": "執行使魔寫的外掛 {detail} 的程式碼（檢查、啟動或重新載入）",
+              "plugin_dependencies": "為使魔寫的外掛安裝這些 Python 相依套件：{detail}",
               "open_session_team": "「{by}」想組一支 {count} 隻使魔的隊伍來辦這件事（{detail}）",
               "staffing_merge": "「{by}」提議把「{member}」併進「{into}」，由後者接手它的全部：{detail}",
               "staffing_retire": "「{by}」提議讓「{member}」退下，進使魔庫：{detail}",
@@ -2066,6 +2070,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
            "open_session": "let {by} summon a {role} for this task: {detail}",
            "open_beside": "summon another {role} for this task beside the one that is busy: {detail}",
+           "plugin_run": "run the code of the plugin {detail} a familiar is writing (check, start or reload it)",
+           "plugin_dependencies": "install these Python packages for a plugin a familiar is writing: {detail}",
            "open_session_team": "let {by} form a team of {count} familiars for this task ({detail})",
            "staffing_merge": "merge {member} into {into}, which takes over all it did and had, as {by} proposes: {detail}",
            "staffing_retire": "retire {member} to the library, as {by} proposes: {detail}",
@@ -2086,6 +2092,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
            "open_session": "「{by}」が{role}をもう一体呼んでこの件を任せること：{detail}",
            "open_beside": "担当の使い魔が作業中のため、{role}をもう一体呼んで並行して任せること：{detail}",
+           "plugin_run": "使い魔が書いているプラグイン {detail} のコードの実行（チェック、起動または再読み込み）",
+           "plugin_dependencies": "使い魔が書いているプラグインにこれらの Python パッケージをインストールすること：{detail}",
            "open_session_team": "「{by}」が使い魔 {count} 体のチームを組んでこの件に当たること（{detail}）",
            "staffing_merge": "「{by}」の提案：「{member}」を「{into}」に統合し、すべてを引き継がせること：{detail}",
            "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔の書庫に入れること：{detail}",
@@ -2106,6 +2114,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
            "open_session": "'{by}'가 {role}를 하나 더 불러 이 일을 맡기기: {detail}",
            "open_beside": "맡은 사역마가 바빠서 {role}를 하나 더 불러 동시에 맡기기: {detail}",
+           "plugin_run": "사역마가 작성 중인 플러그인 {detail}의 코드 실행(검사, 시작 또는 다시 로드)",
+           "plugin_dependencies": "사역마가 작성 중인 플러그인에 이 Python 패키지 설치: {detail}",
            "open_session_team": "'{by}'가 사역마 {count}마리로 팀을 꾸려 이 일을 하기({detail})",
            "staffing_merge": "'{by}'의 제안: '{member}'를 '{into}'에 합치고 모든 것을 넘겨받게 하기: {detail}",
            "staffing_retire": "'{by}'의 제안: '{member}'를 물러나게 해 사역마 보관함에 넣기: {detail}",
@@ -2128,6 +2138,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
            "open_session": "разрешить «{by}» призвать ещё одного фамильяра ({role}) для этой задачи: {detail}",
            "open_beside": "призвать ещё одного фамильяра ({role}) для этой задачи параллельно с занятым: {detail}",
+           "plugin_run": "выполнить код плагина {detail}, который пишет фамильяр (проверить, запустить или перезагрузить)",
+           "plugin_dependencies": "установить эти пакеты Python для плагина, который пишет фамильяр: {detail}",
            "open_session_team": "разрешить «{by}» собрать команду из {count} фамильяров для этой задачи ({detail})",
            "staffing_merge": "по предложению «{by}» объединить «{member}» с «{into}», который забирает всё, что тот сделал: {detail}",
            "staffing_retire": "по предложению «{by}» отправить «{member}» в библиотеку фамильяров: {detail}",
@@ -2151,6 +2163,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
            "open_session": "dejar que «{by}» invoque otro familiar ({role}) para esta tarea: {detail}",
            "open_beside": "invocar otro familiar ({role}) para esta tarea junto al que está ocupado: {detail}",
+           "plugin_run": "ejecutar el código del plugin {detail} que escribe un familiar (comprobarlo, iniciarlo o recargarlo)",
+           "plugin_dependencies": "instalar estos paquetes de Python para un plugin que escribe un familiar: {detail}",
            "open_session_team": "dejar que «{by}» forme un equipo de {count} familiares para esta tarea ({detail})",
            "staffing_merge": "a propuesta de «{by}», fusionar «{member}» en «{into}», que se queda con todo lo que hizo: {detail}",
            "staffing_retire": "a propuesta de «{by}», retirar «{member}» a la biblioteca de familiares: {detail}",
@@ -2174,6 +2188,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
            "open_session": "deixar «{by}» invocar outro familiar ({role}) para esta tarefa: {detail}",
            "open_beside": "invocar outro familiar ({role}) para esta tarefa junto ao que está ocupado: {detail}",
+           "plugin_run": "executar o código do plugin {detail} que um familiar está escrevendo (verificar, iniciar ou recarregar)",
+           "plugin_dependencies": "instalar estes pacotes Python para um plugin que um familiar está escrevendo: {detail}",
            "open_session_team": "deixar «{by}» formar uma equipe de {count} familiares para esta tarefa ({detail})",
            "staffing_merge": "por proposta de «{by}», fundir «{member}» em «{into}», que fica com tudo o que ele fez: {detail}",
            "staffing_retire": "por proposta de «{by}», aposentar «{member}» na biblioteca de familiares: {detail}",
@@ -2927,6 +2943,15 @@ STAFF_LEADER_MADE = (
 STAFF_PROJECT_MADE = (
     "The project {project} is made, and you are its first member; the commission you are at is the "
     "project's. Go on with it."
+)
+# A project made for plugins (``plugin`` of the staff tool ``project``): the caller stays in its own
+# folder, so what is written in the project's is handed to a member that works there.
+STAFF_PROJECT_MADE_FOR_PLUGINS = (
+    "The project {project} is made, and you are its first member; the commission you are at is the "
+    "project's. Its folder {folder} is for plugins, and you do not work in it: every file you wrote "
+    "there would be asked of the user. Hand the commission over now with the staff tool hand, to a new "
+    "member: it starts in that folder and has the plugin tools. Tell it what the plugin is to do, and to "
+    "make it with plugin_create (or take the one named), then check, run and try it."
 )
 STAFF_PROJECT_NOT_MADE = "the project could not be made; go on as you were"
 # What a tool that would go on with a commission is refused with once the
