@@ -429,6 +429,96 @@ test('a held drag clears pending contact once the pushed yarn rebounds off a wal
     'holding the cat stationary must not swallow deformation when the yarn bounces off the wall and hits the cat again');
 });
 
+test('repeated light taps with sub-24px pullback retrigger collision deformation after a brief pause', async () => {
+  const r = runtime();
+  const yarn = settleYarn(r, r.state.bodies.get('yarn').wallRight);
+  settleCat(r, yarn.x - 120);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element, payload) => {
+    if (element === yarn.element && payload && payload.direction === 'left') {
+      yarnDeformations += 1;
+    }
+    return true;
+  };
+  grab(r, r.body);
+  const pointerY = r.body.y + 48;
+  // Enter real dragging state first so drag-art collision insets are active.
+  assert.equal(movePointer(r, r.body.x + 48 - 10, pointerY), true);
+  assert.equal(r.body.dragging, true);
+  const pullbacks = [10, 12, 16, 14];
+  for (let round = 0; round < pullbacks.length; round += 1) {
+    const yarnRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(yarn);
+    const catRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+    const gapToTouch = yarnRect.left - catRect.right;
+    // Tap 4px into the wall-pinned yarn.
+    const tapX = r.body.x + 48 + gapToTouch + 4;
+    assert.equal(movePointer(r, tapX, pointerY), true);
+    assert.equal(yarnDeformations, round + 1,
+      `light tap #${round + 1} must trigger yarn deformation`);
+    // Pull back strictly inside (1px, 24px) from the yarn's current left edge.
+    const yarnRectAfterTap = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(yarn);
+    const catRectAfterTap = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+    const pullDelta = (catRectAfterTap.right - yarnRectAfterTap.left) + pullbacks[round];
+    assert.equal(movePointer(r, r.body.x + 48 - pullDelta, pointerY), true);
+    const gapAfterPull = -overlapOf(r.context, r.body, yarn).x;
+    assert.ok(gapAfterPull > 1 && gapAfterPull < 24,
+      `pullback #${round + 1} must stay strictly inside (1px, 24px) (got ${gapAfterPull.toFixed(1)})`);
+    // Pause 4 frames (64ms > 56ms) while separated < 24px.
+    for (let f = 0; f < 4; f += 1) {
+      await r.frame(16);
+    }
+    assert.equal(r.state.pendingDragSweepContacts.size, 0,
+      `pending contact must expire after pausing 4 frames while separated by ${gapAfterPull.toFixed(1)}px`);
+  }
+});
+
+test('non-sweep RAF contact against a held dragged body uses the 1px separation threshold on pointermove', async () => {
+  const r = runtime();
+  settleCat(r, 400);
+  const yarn = settleYarn(r, 600);
+  r.body.mass = 2; r.body.inverseMass = 0.5;
+  yarn.mass = 0.65; yarn.inverseMass = 1 / 0.65;
+  yarn.collisionDeformationProfile = { strength: 0.5 };
+  yarn.collisionDeformationElement = yarn.element;
+  let yarnDeformations = 0;
+  r.window.NekoCollisionDeformation.beginCollisionDeformation = (element, payload) => {
+    if (element === yarn.element && payload && payload.direction === 'left') {
+      yarnDeformations += 1;
+    }
+    return true;
+  };
+  grab(r, r.body);
+  const pointerY = r.body.y + 48;
+  // Cross the drag threshold so the cat is actively dragged and RAF is running.
+  assert.equal(movePointer(r, r.body.x + 48 + 8, pointerY), true);
+  assert.equal(r.body.dragging, true);
+  const catRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(r.body);
+  const yarnRect = r.context._getNekoIdleCat1PlaygroundBodyCollisionRect(yarn);
+  const yarnLeftInset = yarnRect.left - yarn.x;
+  // Place the yarn 6px to the right of the held cat and launch it left into the cat.
+  settleYarn(r, catRect.right - yarnLeftInset + 6);
+  yarn.vx = -220;
+  for (let f = 0; f < 10 && yarnDeformations === 0; f += 1) {
+    await r.frame(16);
+  }
+  assert.equal(yarnDeformations, 1, 'RAF collision with the held cat triggers deformation #1');
+  assert.equal(r.state.pendingDragSweepContacts.size, 0,
+    'RAF-only contact must not be registered in pendingDragSweepContacts');
+  // Immediately (within 16ms < 56ms) pull the cat left by 10px (< 24px) so
+  // separation is > 1px, then strike again right away: deformation must fire.
+  yarn.vx = 0;
+  assert.equal(movePointer(r, r.body.x + 48 - 10, pointerY), true);
+  assert.equal(r.state.bodyCollisionContacts.size, 0,
+    'non-sweep contact must clear immediately once gap exceeds 1px');
+  assert.equal(movePointer(r, r.body.x + 48 + 30, pointerY), true);
+  assert.equal(yarnDeformations, 2,
+    'striking again after a 10px separation from a RAF-only contact must retrigger deformation');
+});
+
 test('first drag impact from settled state stamps deformation with current time so next RAF keeps it active', async () => {
   const r = runtime();
   vm.runInContext(deformationSource, r.context, { filename: 'collision-deformation.js' });

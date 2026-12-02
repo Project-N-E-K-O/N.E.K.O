@@ -156,7 +156,7 @@ function _getNekoIdleCat1PlaygroundDropState(button) {
             lastTickAt: 0,
             bodies: new Map(),
             bodyCollisionContacts: new Set(),
-            pendingDragSweepContacts: new Set(),
+            pendingDragSweepContacts: new Map(),
             draggingBodyId: '',
             lastPointerSamples: [],
             pointerSampleSession: null,
@@ -240,7 +240,7 @@ function _acquireNekoIdleCat1PlaygroundDropLifecycle(button, entryDetail) {
     state.end = null;
     state.bodies = new Map();
     state.bodyCollisionContacts = new Set();
-    state.pendingDragSweepContacts = new Set();
+    state.pendingDragSweepContacts = new Map();
     state.draggingBodyId = '';
     state.pendingYarnActivationId = '';
     state.pendingYarnActivationGeneration = 0;
@@ -380,7 +380,7 @@ function _disposeNekoIdleCat1PlaygroundBody(state, body) {
     }
     if (state && state.pendingDragSweepContacts) {
         const bodyId = String(body.id || '');
-        state.pendingDragSweepContacts.forEach((contactKey) => {
+        state.pendingDragSweepContacts.forEach((_confirmedAt, contactKey) => {
             if (String(contactKey).split('\u0000').includes(bodyId)) {
                 state.pendingDragSweepContacts.delete(contactKey);
             }
@@ -1939,11 +1939,13 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisions(state, options = {}) {
         if (!state.bodyCollisionContacts) state.bodyCollisionContacts = new Set();
         contacts.forEach((contactKey) => state.bodyCollisionContacts.add(contactKey));
     } else {
-        if (state.pendingDragSweepContacts && state.pendingDragSweepContacts.size > 0) {
-            const retainGapPx = typeof _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX === 'number'
-                ? _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX * 1.5
-                : 24;
-            state.pendingDragSweepContacts.forEach((contactKey) => {
+        if (state.pendingDragSweepContacts instanceof Map && state.pendingDragSweepContacts.size > 0) {
+            const currentNow = Number.isFinite(resolveOptions.impactAt)
+                ? resolveOptions.impactAt
+                : (Number.isFinite(state.lastTickAt) && state.lastTickAt > 0
+                    ? state.lastTickAt
+                    : performance.now());
+            state.pendingDragSweepContacts.forEach((confirmedAt, contactKey) => {
                 const ids = String(contactKey || '').split('\u0000');
                 const first = ids.length === 2 ? state.bodies.get(ids[0]) : null;
                 const second = ids.length === 2 ? state.bodies.get(ids[1]) : null;
@@ -1960,7 +1962,12 @@ function _resolveNekoIdleCat1PlaygroundBodyCollisions(state, options = {}) {
                 }
                 const overlapX = Math.min(firstRect.right, secondRect.right) - Math.max(firstRect.left, secondRect.left);
                 const overlapY = Math.min(firstRect.bottom, secondRect.bottom) - Math.max(firstRect.top, secondRect.top);
-                if (overlapX >= -retainGapPx && overlapY >= -retainGapPx) {
+                const stillTouching = overlapX >= -1 && overlapY >= -1;
+                const withinRetainGap = overlapX >= -_NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX &&
+                    overlapY >= -_NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX;
+                const withinRetainWindow = Number.isFinite(confirmedAt) &&
+                    (currentNow - confirmedAt) <= _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS;
+                if (stillTouching || (withinRetainGap && withinRetainWindow)) {
                     contacts.add(contactKey);
                 } else {
                     state.pendingDragSweepContacts.delete(contactKey);
@@ -2753,12 +2760,13 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     const touchedBodies = new Set();
     const sweepContacts = new Set();
     const pushedCat = body.id === 'cat' ? null : (state.bodies.get('cat') || null);
+    const sweepNow = performance.now();
     const sweepResolveOptions = {
         publish: false,
         preserveContacts: true,
         contacts: sweepContacts,
         touchedBodies,
-        impactAt: performance.now()
+        impactAt: sweepNow
     };
     const resolveSweepPass = () => {
         const catBefore = pushedCat && !pushedCat.dragging
@@ -2775,10 +2783,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         }
         return resolved;
     };
-    const dragContactRetainGapPx = typeof _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX === 'number'
-        ? _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX * 1.5
-        : 24;
-    const isContactStillTouching = (contactKey) => {
+    const isContactStillTouching = (contactKey, maxGapPx = 1) => {
         const separator = String.fromCharCode(0);
         const ids = String(contactKey || '').split(separator);
         if (ids.length !== 2) return false;
@@ -2790,10 +2795,21 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         if (!firstRect || !secondRect) return false;
         const overlapX = Math.min(firstRect.right, secondRect.right) - Math.max(firstRect.left, secondRect.left);
         const overlapY = Math.min(firstRect.bottom, secondRect.bottom) - Math.max(firstRect.top, secondRect.top);
-        const gapPx = (first.dragging || second.dragging) ? dragContactRetainGapPx : 1;
-        return overlapX >= -gapPx && overlapY >= -gapPx;
+        return overlapX >= -maxGapPx && overlapY >= -maxGapPx;
     };
     if (hasOtherBodies) {
+        if (state.pendingDragSweepContacts instanceof Map && state.pendingDragSweepContacts.size > 0) {
+            state.pendingDragSweepContacts.forEach((confirmedAt, contactKey) => {
+                if (isContactStillTouching(contactKey, 1)) return;
+                const expired = !Number.isFinite(confirmedAt) ||
+                    (sweepNow - confirmedAt) > _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS ||
+                    !isContactStillTouching(contactKey, _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX);
+                if (expired) {
+                    state.pendingDragSweepContacts.delete(contactKey);
+                    if (state.bodyCollisionContacts) state.bodyCollisionContacts.delete(contactKey);
+                }
+            });
+        }
         const sweepFromX = body.x;
         const sweepFromY = body.y;
         const sweepDistance = Math.hypot(clampedX - sweepFromX, clampedY - sweepFromY);
@@ -2847,23 +2863,42 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     }
     if (state.bodies.size >= 2 && (hasOtherBodies || touchedBodies.size > 0 || sweepContacts.size > 0)) {
         const nextContacts = new Set();
+        const pendingMap = state.pendingDragSweepContacts instanceof Map
+            ? state.pendingDragSweepContacts
+            : (state.pendingDragSweepContacts = new Map());
         sweepContacts.forEach((contactKey) => {
-            if (isContactStillTouching(contactKey)) nextContacts.add(contactKey);
+            if (isContactStillTouching(contactKey, _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX)) {
+                nextContacts.add(contactKey);
+            }
         });
         if (state.bodyCollisionContacts && state.bodyCollisionContacts.size > 0) {
             state.bodyCollisionContacts.forEach((contactKey) => {
-                if (!nextContacts.has(contactKey) && isContactStillTouching(contactKey)) {
+                if (nextContacts.has(contactKey)) return;
+                if (isContactStillTouching(contactKey, 1)) {
                     nextContacts.add(contactKey);
+                    return;
+                }
+                if (pendingMap.has(contactKey)) {
+                    const confirmedAt = pendingMap.get(contactKey);
+                    const withinWindow = Number.isFinite(confirmedAt) &&
+                        (sweepNow - confirmedAt) <= _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS;
+                    if (withinWindow &&
+                        isContactStillTouching(contactKey, _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX)) {
+                        nextContacts.add(contactKey);
+                    }
                 }
             });
         }
         state.bodyCollisionContacts = nextContacts;
-        if (!state.pendingDragSweepContacts) state.pendingDragSweepContacts = new Set();
-        state.pendingDragSweepContacts.forEach((contactKey) => {
-            if (!nextContacts.has(contactKey)) state.pendingDragSweepContacts.delete(contactKey);
+        pendingMap.forEach((_confirmedAt, contactKey) => {
+            if (!nextContacts.has(contactKey)) {
+                pendingMap.delete(contactKey);
+            } else if (isContactStillTouching(contactKey, 1)) {
+                pendingMap.set(contactKey, sweepNow);
+            }
         });
         sweepContacts.forEach((contactKey) => {
-            if (nextContacts.has(contactKey)) state.pendingDragSweepContacts.add(contactKey);
+            if (nextContacts.has(contactKey)) pendingMap.set(contactKey, sweepNow);
         });
         touchedBodies.forEach((touchedBody) => {
             if (!touchedBody || touchedBody === body || touchedBody.dragging) return;
