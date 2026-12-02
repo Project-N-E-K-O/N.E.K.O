@@ -120,7 +120,7 @@ class FormattingMixin:
             head = limit // 2
             return truncate_head_tail_tokens(body, head, limit - head)
 
-        rendered: list[tuple[str, str, str]] = []
+        rendered: list[tuple[str, str, str, str]] = []
         for index, msg in enumerate(messages, 1):
             msg_type = getattr(msg, 'type', '')
             role = name_mapping.get(msg_type, msg_type)
@@ -132,23 +132,24 @@ class FormattingMixin:
                 if numbered
                 else f"{role} | "
             )
-            body = _cap_body(cls._flatten_message_content(content), per_msg)
-            rendered.append((f"{prefix}{body}", prefix, body))
+            raw_body = cls._flatten_message_content(content)
+            body = _cap_body(raw_body, per_msg)
+            rendered.append((f"{prefix}{body}", prefix, body, raw_body))
 
         if not rendered:
             return ""
         if total_budget <= 0:
-            return "\n".join(line for line, _, _ in rendered)
+            return "\n".join(line for line, _, _, _ in rendered)
 
-        line_costs = [count_tokens(line) for line, _, _ in rendered]
+        line_costs = [count_tokens(line) for line, _, _, _ in rendered]
         if sum(line_costs) + max(0, len(line_costs) - 1) <= total_budget:
-            return "\n".join(line for line, _, _ in rendered)
+            return "\n".join(line for line, _, _, _ in rendered)
 
         # Fair-share water-filling over body budgets so every message remains
         # visible in the prompt (short messages pay their actual token cost and
         # donate unused budget to longer messages; zero messages are dropped).
-        prefix_costs = [count_tokens(prefix) for _, prefix, _ in rendered]
-        body_costs = [count_tokens(body) for _, _, body in rendered]
+        prefix_costs = [count_tokens(prefix) for _, prefix, _, _ in rendered]
+        body_costs = [count_tokens(body) for _, _, body, _ in rendered]
         overhead = sum(prefix_costs) + max(0, len(rendered) - 1)
         remaining_budget = max(len(rendered), total_budget - overhead)
         allocations = [0] * len(rendered)
@@ -169,8 +170,8 @@ class FormattingMixin:
             break
 
         return "\n".join(
-            f"{prefix}{_cap_body(body, alloc)}"
-            for (_, prefix, body), alloc in zip(rendered, allocations)
+            f"{prefix}{body if alloc >= body_cost else _cap_body(raw_body, alloc)}"
+            for (_, prefix, body, raw_body), body_cost, alloc in zip(rendered, body_costs, allocations)
         )
 
     @classmethod

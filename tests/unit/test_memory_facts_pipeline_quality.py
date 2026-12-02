@@ -42,13 +42,20 @@ from memory.timeindex import (
 
 
 class _FakeMsg:
-    def __init__(self, content: str, msg_type: str = "human", *, source_id: str | None = None):
+    def __init__(
+        self,
+        content: str,
+        msg_type: str = "human",
+        *,
+        source_id: str | None = None,
+        source_created_at: str = "2026-12-01T10:00:00",
+    ):
         self.content = content
         self.type = msg_type
         self.additional_kwargs = {}
         if source_id is not None:
             self.additional_kwargs["memory_source_id"] = source_id
-            self.additional_kwargs["memory_source_created_at"] = "2026-12-01T10:00:00"
+            self.additional_kwargs["memory_source_created_at"] = source_created_at
 
 
 def _make_cm(tmp_path: Path):
@@ -614,6 +621,35 @@ async def test_fact_dedup_merge_does_not_reopen_stage2_when_user_candidate_alrea
     assert surv_c["signal_processed"] is False
 
 
+@pytest.mark.asyncio
+async def test_fact_dedup_merge_high_importance_user_into_weak_clue_preserves_importance_and_reopens_stage2(tmp_path):
+    """Merging a high-importance user paraphrase into a weak clue must preserve importance >= 5 and reopen Stage-2."""
+    fs, _cm = _make_fs(tmp_path)
+    resolver = FactDedupResolver(fs)
+
+    existing = _fact_row(
+        "e_weak3", "喜欢吃日料", importance=3, source="user_observation",
+        signal_processed=True, embedding=[1.0, 0.0],
+    )
+    cand = _fact_row(
+        "c_imp8", "特别喜欢吃寿司和拉面等日料", importance=8, source="user_observation",
+        signal_processed=False, embedding=[0.99, 0.05],
+    )
+    fs._facts["小天"] = [existing, cand]
+    await fs.asave_facts("小天")
+
+    await resolver.aenqueue_candidates("小天", [{
+        "candidate_id": "c_imp8", "existing_id": "e_weak3", "entity": "master", "cosine": 0.99,
+    }])
+    with patch("utils.llm_client.create_chat_llm_async", AsyncMock(return_value=_make_llm_mock([{"index": 0, "action": "merge"}]))):
+        assert await resolver.aresolve("小天") == 1
+    fs._facts.pop("小天", None)
+    survivor = (await fs.aload_facts("小天"))[0]
+    assert survivor["id"] == "e_weak3"
+    assert survivor["importance"] == 8
+    assert survivor["signal_processed"] is False
+
+
 # ── F-04: weak clues skip Stage-2 thinking + archive after 30 days ───
 
 
@@ -717,6 +753,58 @@ async def test_weak_fact_archive_does_not_starve_save_facts_absorbed_archival(tm
         r["id"] for r in json.loads(Path(fs._facts_archive_path("小天")).read_text(encoding="utf-8"))
     }
     assert archived_ids == {"w_old_1", "w_old_2", "abs_old"}
+
+
+@pytest.mark.asyncio
+async def test_aarchive_stale_weak_facts_tolerates_absorbed_flush_errors(tmp_path):
+    """Errors during the follow-up absorbed flush must not raise NameError or skip FTS cleanup."""
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    for idx, exc in enumerate((MaintenanceModeError("maint"), OSError("disk full"))):
+        time_idx = MagicMock()
+        time_idx.adelete_fact_from_index = AsyncMock(return_value=None)
+        fs, _ = _make_fs(tmp_path / f"case_{idx}", time_indexed=time_idx)
+        old_ts = (datetime.now() - timedelta(days=35)).isoformat()
+        fs._facts["小天"] = [
+            _fact_row("w_old", "超龄弱线索", importance=3, signal_processed=True, created_at=old_ts),
+        ]
+        await fs.asave_facts("小天")
+
+        with patch.object(fs, "_archive_absorbed", side_effect=exc):
+            moved = await fs.aarchive_stale_weak_facts("小天")
+
+        assert moved == 1
+        time_idx.adelete_fact_from_index.assert_awaited_once_with("小天", "w_old")
+
+
+@pytest.mark.asyncio
+async def test_verbatim_repeat_refreshes_weak_clue_freshness_via_source_created_at(tmp_path):
+    """A weak clue repeated verbatim recently updates source_created_at and must not be archived at 30 days."""
+    fs, _cm = _make_fs(tmp_path)
+    now = datetime.now()
+    aged_weak = _fact_row(
+        "w_tea", "喜欢茉莉花茶", importance=3, absorbed=False,
+        signal_processed=True,
+        created_at=(now - timedelta(days=35)).isoformat(),
+        source_message_ids=["msg_day0"],
+    )
+    aged_weak["source_created_at"] = (now - timedelta(days=35)).isoformat()
+    fs._facts["小天"] = [aged_weak]
+    await fs.asave_facts("小天")
+
+    recent_msg = _FakeMsg(
+        "我真的很喜欢茉莉花茶",
+        "human",
+        source_id="msg_day33",
+        source_created_at=int((now - timedelta(days=2)).timestamp() * 1000),
+    )
+    await fs._apersist_new_facts(
+        "小天",
+        [{"text": "喜欢茉莉花茶", "importance": 3, "entity": "master", "source_indices": [1]}],
+        source_messages=[recent_msg],
+    )
+    assert await fs.aarchive_stale_weak_facts("小天") == 0
+    assert [r["id"] for r in await fs.aload_facts("小天")] == ["w_tea"]
 
 
 @pytest.mark.asyncio
@@ -904,6 +992,23 @@ def test_budgeted_conversation_short_messages_keep_full_text_under_fair_share():
     assert "我对花生过敏" in rendered
     assert "明天要早起赶飞机" in rendered
     assert "超长段落开头" in rendered
+
+
+def test_budgeted_conversation_second_pass_does_not_emit_duplicate_ellipsis_markers():
+    """Second-pass fair-share capping must truncate raw text rather than re-truncating a capped body."""
+    msgs = [
+        _FakeMsg("第一段开头 " + ("非常冗长的重复描述内容 " * 90) + " 第一段结尾", "human"),
+        _FakeMsg("第二段开头 " + ("非常冗长的重复描述内容 " * 90) + " 第二段结尾", "human"),
+    ]
+    rendered = FactStore._format_budgeted_conversation(
+        msgs,
+        {"human": "小明", "ai": "小天"},
+        numbered=True,
+        per_message_max_tokens=120,
+        total_max_tokens=100,
+    )
+    for line in rendered.splitlines():
+        assert line.count("…[省略中段]…") <= 1
 
 
 @pytest.mark.asyncio

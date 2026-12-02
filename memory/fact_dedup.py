@@ -1530,6 +1530,7 @@ class FactDedupResolver:
             if (
                 cand_identity in identities_to_remove
                 or exist_identity in identities_to_remove
+                or (action == 'merge' and cand_identity in mutated_survivor_identities)
             ):
                 logger.info(
                     "[FactDedup] %s: 跳过冲突决策 cand=%s exist=%s (一方已被前一决策处理)",
@@ -1554,7 +1555,17 @@ class FactDedupResolver:
                     and cand_source == 'ai_disclosure'
                 )
                 if preference != 'old' and not source_trust_protected and not ai_merges_into_user:
-                    existing['importance'] = min(10, cur_imp + 1)
+                    bumped = min(10, cur_imp + 1)
+                    if (
+                        is_private_pair
+                        and cand_source == 'user_observation'
+                        and bumped < 5
+                        and safe_importance(cand, 5) >= 5
+                    ):
+                        # A user statement with importance >= 5 merged into a weak clue (< 4)
+                        # must graduate the survivor out of the weak-clue / skip-Stage-2 band.
+                        bumped = safe_importance(cand, 5)
+                    existing['importance'] = min(10, bumped)
                 # A trust-arbitrated correction is replacement semantics even
                 # when the surviving side is represented by ``merge``.  The
                 # rejected contradiction is not corroborating provenance;

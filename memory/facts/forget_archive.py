@@ -24,6 +24,7 @@ from datetime import datetime
 from memory.temporal import to_naive_local
 from memory import cold_store
 from memory.scopes import MemorySubject, entry_matches_subject, subject_from_entry
+from utils.cloudsave_runtime import MaintenanceModeError
 
 from memory import facts as _facts_facade
 from ._shared import (
@@ -902,12 +903,24 @@ class ForgetArchiveMixin:
                         ):
                             return False
                         try:
-                            created = to_naive_local(
+                            latest_seen = to_naive_local(
                                 datetime.fromisoformat(f.get('created_at', ''))
                             )
                         except (ValueError, TypeError):
                             return False
-                        return created < cutoff
+                        # A verbatim repeat or near-dup merge refreshes source_created_at
+                        # (and/or updated_at), extending the 30-day inactivity window.
+                        for ts_key in ('updated_at', 'source_created_at'):
+                            raw_ts = f.get(ts_key)
+                            if not isinstance(raw_ts, str) or not raw_ts:
+                                continue
+                            try:
+                                parsed = to_naive_local(datetime.fromisoformat(raw_ts))
+                            except (ValueError, TypeError):
+                                continue
+                            if parsed > latest_seen:
+                                latest_seen = parsed
+                        return latest_seen < cutoff
 
                     moved = self._archive_matching_facts_locked(
                         name,
