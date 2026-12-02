@@ -83,7 +83,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from config import (
     USER_DIRECTIVE_MAX_ACTIVE,
@@ -296,6 +296,15 @@ class UserDirectivesManager:
             self._cache.pop(name, None)
             self._cache_stat.pop(name, None)
 
+    def evict_character(self, name: str) -> None:
+        """Forget a live identity whose file changed underneath us, lifting retirement."""
+        if not name:
+            return
+        with self._get_lock(name):
+            self._retired.discard(name)
+            self._cache.pop(name, None)
+            self._cache_stat.pop(name, None)
+
     def retire_character(self, name: str) -> None:
         """Drop cache and mark ``name`` retired so late writes do not recreate a deleted dir."""
         if not name:
@@ -308,13 +317,11 @@ class UserDirectivesManager:
             self._pending_injection.discard(name)
 
     def revive_character(self, name: str) -> None:
-        """Lift retirement and drop cache for a live character."""
+        """Lift retirement for a live character without touching its live cache."""
         if not name:
             return
         with self._get_lock(name):
             self._retired.discard(name)
-            self._cache.pop(name, None)
-            self._cache_stat.pop(name, None)
 
     # -- Load/save under caller-held locks --
 
@@ -631,6 +638,19 @@ class UserDirectivesManager:
         """Active terms only, newest-first — the shape output-side filters want."""
         return [e["term"] for e in self.get_active(name, now=now) if e.get("term")]
 
+    def render_prompt_block_with_terms(
+        self,
+        name: str,
+        lang: str = "zh",
+        *,
+        now: Optional[float] = None,
+    ) -> tuple[List[str], str]:
+        """Return ``(active_terms, rendered_block)`` from a single locked snapshot."""
+        terms = self.get_active_terms(name, now=now)
+        if not terms:
+            return [], ""
+        return terms, render_directives_block(terms, lang)
+
     def render_prompt_block(
         self,
         name: str,
@@ -639,10 +659,8 @@ class UserDirectivesManager:
         now: Optional[float] = None,
     ) -> str:
         """Render active terms into a system-prompt fragment. Returns "" when empty."""
-        terms = self.get_active_terms(name, now=now)
-        if not terms:
-            return ""
-        return render_directives_block(terms, lang)
+        _, block = self.render_prompt_block_with_terms(name, lang, now=now)
+        return block
 
     def clear(self, name: str) -> None:
         """Entry point for tests / manual user clearing."""
@@ -716,6 +734,19 @@ class UserDirectivesManager:
         import asyncio
         return await asyncio.to_thread(self.render_prompt_block, name, lang, now=now)
 
+    async def arender_prompt_block_with_terms(
+        self,
+        name: str,
+        lang: str = "zh",
+        *,
+        now: Optional[float] = None,
+    ) -> tuple[List[str], str]:
+        """Async twin of ``render_prompt_block_with_terms``; keeps file IO off the event loop."""
+        import asyncio
+        return await asyncio.to_thread(
+            self.render_prompt_block_with_terms, name, lang, now=now,
+        )
+
     async def arecord(
         self,
         name: str,
@@ -750,8 +781,56 @@ class UserDirectivesManager:
 
 
 # -- Process singleton and registration --
+# Mirror anti_repeat / startup_greeting_history: retirements recorded before
+# the global manager is constructed must survive lazy singleton creation.
+_PENDING_RETIREMENTS: set[str] = set()
 _GLOBAL_MANAGER: Optional[UserDirectivesManager] = None
 _GLOBAL_MANAGER_LOCK = threading.Lock()
+
+
+def _record_pending_retirement(
+    character_names: Iterable[str], *, retired: bool,
+) -> Optional[UserDirectivesManager]:
+    """Update the pending retirement set and return the singleton under one lock."""
+    with _GLOBAL_MANAGER_LOCK:
+        for character_name in character_names:
+            if not character_name:
+                continue
+            if retired:
+                _PENDING_RETIREMENTS.add(character_name)
+            else:
+                _PENDING_RETIREMENTS.discard(character_name)
+        return _GLOBAL_MANAGER
+
+
+def evict_cached_user_directives(*character_names: str) -> None:
+    """Evict loaded identities and lift retirement without creating the global manager."""
+    names = list(dict.fromkeys(character_names))
+    manager = _record_pending_retirement(names, retired=False)
+    if manager is None:
+        return
+    for character_name in names:
+        manager.evict_character(character_name)
+
+
+def revive_cached_user_directives(*character_names: str) -> None:
+    """Lift retirement for live identities without creating the global manager."""
+    names = list(dict.fromkeys(character_names))
+    manager = _record_pending_retirement(names, retired=False)
+    if manager is None:
+        return
+    for character_name in names:
+        manager.revive_character(character_name)
+
+
+def retire_cached_user_directives(*character_names: str) -> None:
+    """Retire removed identities without creating the global manager."""
+    names = list(dict.fromkeys(character_names))
+    manager = _record_pending_retirement(names, retired=True)
+    if manager is None:
+        return
+    for character_name in names:
+        manager.retire_character(character_name)
 
 
 def get_user_directives_manager() -> UserDirectivesManager:
@@ -759,7 +838,9 @@ def get_user_directives_manager() -> UserDirectivesManager:
     if _GLOBAL_MANAGER is None:
         with _GLOBAL_MANAGER_LOCK:
             if _GLOBAL_MANAGER is None:
-                _GLOBAL_MANAGER = UserDirectivesManager()
+                built = UserDirectivesManager()
+                built._retired.update(_PENDING_RETIREMENTS)
+                _GLOBAL_MANAGER = built
     return _GLOBAL_MANAGER
 
 

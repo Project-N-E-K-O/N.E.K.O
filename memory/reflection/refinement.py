@@ -455,6 +455,7 @@ class RefinementMixin:
                     # cannot pass merge validation or double-count evidence.
                     unique_ids = list(dict.fromkeys(src_ids_raw))
                     if len(unique_ids) < 2:
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
                         continue
                     # Every source_id must identify a reflection; a fact ID rejects the entire action
                     if any(sid in cluster_fact_ids for sid in unique_ids):

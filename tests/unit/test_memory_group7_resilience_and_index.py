@@ -155,7 +155,7 @@ async def test_ainvoke_thinking_steps_down_on_422_via_response_status():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504])
+@pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504, 529])
 async def test_ainvoke_thinking_retries_once_on_transient_status_codes(
     monkeypatch, status_code,
 ):
@@ -423,6 +423,63 @@ async def test_ainvoke_thinking_respects_deadline_and_hard_timeout_cap(monkeypat
     assert sleeps == []
 
 
+@pytest.mark.asyncio
+async def test_ainvoke_thinking_cap_stepdown_honors_remaining_deadline(monkeypatch):
+    """Cap step-down must pass exact sub-second remaining budget and re-raise when <= 0."""
+    from config import LLM_OUTPUT_GUARD_MAX_TOKENS
+    from memory import thinking_llm
+
+    clock = [3000.0]
+    patch_module_clock(monkeypatch, thinking_llm, monotonic=lambda: clock[0])
+
+    cap_err = _StatusError("max_tokens must be <= 4096", status_code=400)
+
+    # 1) Sub-second remaining budget (0.4s) is passed as-is without inflating to 1.0.
+    class _SubSecondCapRejectLLM:
+        async def ainvoke(self, _prompt):
+            clock[0] += 9.6
+            raise cap_err
+
+        async def aclose(self):
+            return None
+
+    ok_resp = _response()
+    with patch(
+        "utils.llm_client.create_chat_llm",
+        side_effect=[_SubSecondCapRejectLLM(), _fake_llm(ok_resp)],
+    ) as factory:
+        got, cap = await thinking_llm.ainvoke_thinking(
+            _api_config(), "prompt", timeout=10.0, call_label="cap-subsec",
+        )
+
+    assert got is ok_resp
+    assert cap == LLM_OUTPUT_GUARD_MAX_TOKENS
+    assert factory.call_count == 2
+    assert factory.call_args_list[1].kwargs["timeout"] == pytest.approx(0.4)
+
+    # 2) Exhausted budget (<= 0s remaining) re-raises without building a fallback client.
+    clock[0] = 4000.0
+
+    class _ExhaustedCapRejectLLM:
+        async def ainvoke(self, _prompt):
+            clock[0] += 10.5
+            raise cap_err
+
+        async def aclose(self):
+            return None
+
+    with patch(
+        "utils.llm_client.create_chat_llm",
+        return_value=_ExhaustedCapRejectLLM(),
+    ) as factory:
+        with pytest.raises(_StatusError, match="max_tokens must be <= 4096"):
+            await thinking_llm.ainvoke_thinking(
+                _api_config(), "prompt", timeout=10.0, call_label="cap-exhausted",
+            )
+
+    assert factory.call_count == 1
+
+
 # ── F-15 part 1: memory/timeindex.py per-character engine locking ───
 
 
@@ -502,7 +559,7 @@ def test_timeindex_six_methods_hold_engine_lock_against_concurrent_disposal(
         entered = threading.Event()
         release = threading.Event()
         disposed = threading.Event()
-        errors: list[BaseException] = []
+        errors: list[Exception] = []
         result_box: list[object] = []
 
         orig_ensure = mgr._ensure_engine_exists
@@ -537,7 +594,7 @@ def test_timeindex_six_methods_hold_engine_lock_against_concurrent_disposal(
                     result_box.append(
                         mgr.rebuild_fact_index("cat", [{"id": "rb_1", "text": "Alice likes cycling"}])
                     )
-            except BaseException as exc:  # noqa: BLE001 - captured for assertion
+            except Exception as exc:  # noqa: BLE001 - captured for assertion
                 errors.append(exc)
 
         def disposer():
@@ -728,3 +785,48 @@ async def test_write_pipeline_redacts_private_fact_plaintext_and_warns_on_fts_fa
         )
     assert len(persisted2) == 1
     assert warn_msgs == []
+
+
+@pytest.mark.asyncio
+async def test_write_pipeline_survives_dirty_non_dict_rows_in_existing_facts(tmp_path):
+    """Dirty non-dict rows in facts.json must not break dedup lookups or get stripped."""
+    import hashlib
+
+    dup_text = "Alice loves espresso"
+    dup_hash = hashlib.sha256(dup_text.encode()).hexdigest()[:16]
+    dirty_rows = [
+        None,
+        "corrupted-string-row",
+        {"id": ["unhashable-id"], "hash": ["unhashable-hash"], "text": "weird"},
+        {
+            "id": "f_existing",
+            "text": dup_text,
+            "hash": dup_hash,
+            "entity": "master",
+            "importance": 8,
+            "source": "user_observation",
+            "absorbed": True,
+        },
+    ]
+    path = _write_facts_json(tmp_path, "小天", dirty_rows)
+    store, _cm = _make_fact_store(tmp_path)
+
+    persisted = await store._apersist_new_facts(
+        "小天",
+        [
+            {"text": dup_text, "importance": 8, "entity": "master"},
+            {"text": "Alice bikes to work", "importance": 7, "entity": "master"},
+        ],
+        default_source="user_observation",
+        semantic_dedup=False,
+    )
+
+    assert [f["text"] for f in persisted] == ["Alice bikes to work"]
+    with open(path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    # Dirty rows are preserved intact; valid existing row stayed deduplicated; new row appended.
+    assert None in saved
+    assert "corrupted-string-row" in saved
+    saved_texts = [r["text"] for r in saved if isinstance(r, dict) and isinstance(r.get("text"), str)]
+    assert saved_texts.count(dup_text) == 1
+    assert "Alice bikes to work" in saved_texts

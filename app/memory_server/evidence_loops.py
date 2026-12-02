@@ -524,7 +524,10 @@ async def _periodic_rebuttal_loop():
                 for fb in feedbacks:
                     if isinstance(fb, dict) and fb.get('feedback') == 'denied':
                         rid = fb.get('reflection_id')
-                        target = confirmed_by_id.get(rid) if rid else None
+                        target = (
+                            confirmed_by_id.get(rid)
+                            if isinstance(rid, str) and rid else None
+                        )
                         if (
                             target is None
                             or target.get('protected')
@@ -534,8 +537,9 @@ async def _periodic_rebuttal_loop():
                                 f"[Rebuttal] {name}: 跳过未在白名单或受保护/已压制的反思: {rid!r}"
                             )
                             continue
-                        await runtime.reflection_engine.areject_promotion(name, rid)
-                        logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
+                        rejected = await runtime.reflection_engine.areject_promotion(name, rid)
+                        if rejected:
+                            logger.info(f"[Rebuttal] {name}: confirmed 反思被反驳: {rid}")
             except Exception as e:
                 logger.debug(f"[Rebuttal] {name}: 处理失败，跳过: {e}")
 

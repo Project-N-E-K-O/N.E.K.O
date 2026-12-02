@@ -49,7 +49,6 @@ logger = get_module_logger(__name__, "Memory")
 
 _TOKEN_FIELDS = ('max_tokens', 'max_completion_tokens', 'max_output_tokens')
 _OUTPUT_CAP_REJECTED_STATUS_CODES = frozenset({400, 422})
-_TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _TRANSIENT_MAX_RETRIES = 1
 _TRANSIENT_BASE_BACKOFF_SECONDS = 1.0
 _TRANSIENT_JITTER_MAX_SECONDS = 0.5
@@ -93,7 +92,7 @@ def _is_transient_error(exc: BaseException) -> bool:
         return False
     status = _extract_status_code(exc)
     if status is not None:
-        return status in _TRANSIENT_STATUS_CODES
+        return status == 429 or 500 <= status < 600
     if isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError, ConnectionError)):
         return True
     # OpenAI and Anthropic SDKs wrap connect/protocol drops in APIConnectionError
@@ -246,17 +245,11 @@ async def ainvoke_thinking(
     effective_timeout = min(timeout, MEMORY_LLM_HARD_TIMEOUT_SECONDS)
     deadline = time.monotonic() + effective_timeout
     transient_retries_used = 0
-    attempt_index = 0
     step = 0
+    call_timeout: float = effective_timeout
 
     while True:
         output_cap = caps[step]
-        call_timeout = (
-            effective_timeout
-            if attempt_index == 0
-            else max(1.0, deadline - time.monotonic())
-        )
-        attempt_index += 1
         llm = await _acreate(api_config, timeout=call_timeout, output_cap=output_cap)
         try:
             try:
@@ -265,11 +258,19 @@ async def ainvoke_thinking(
                 await aclose_quietly(llm, call_label)
         except Exception as exc:
             if step + 1 < len(caps) and output_cap_rejected(exc):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
+                        f"但剩余超时预算已耗尽，跳过降档重试"
+                    )
+                    raise
                 logger.info(
                     f"[MemoryThinking] {call_label}: 模型拒绝 {output_cap} 输出额度，"
                     f"改用 {caps[step + 1]} 重试"
                 )
                 step += 1
+                call_timeout = remaining
                 continue
             if transient_retries_used < _TRANSIENT_MAX_RETRIES and _is_transient_error(exc):
                 delay = _compute_transient_backoff(exc)
@@ -288,8 +289,10 @@ async def ainvoke_thinking(
                     f"{delay:.2f}s 后重试一次"
                 )
                 await asyncio.sleep(delay)
-                if deadline - time.monotonic() < _MIN_RETRY_REMAINING_SECONDS:
+                remaining_after_sleep = deadline - time.monotonic()
+                if remaining_after_sleep < _MIN_RETRY_REMAINING_SECONDS:
                     raise
+                call_timeout = remaining_after_sleep
                 continue
             raise
         break

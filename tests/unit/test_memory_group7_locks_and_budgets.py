@@ -23,11 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from config import (
-    EVIDENCE_PROMOTED_THRESHOLD,
-    WEAK_MEMORY_AUTO_CONFIRM_DAYS,
-    WEAK_MEMORY_AUTO_PROMOTE_DAYS,
-)
+import config
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, build_permanent_suppression
 from memory.persona import PersonaManager
 from utils.tokenize import count_tokens
@@ -178,7 +174,7 @@ async def test_promotion_merge_holds_character_lock_for_abatch_mark_surfaced_han
         "status": "confirmed",
         "source_fact_ids": [],
         "created_at": now_iso,
-        "reinforcement": float(EVIDENCE_PROMOTED_THRESHOLD) + 2.0,
+        "reinforcement": float(config.EVIDENCE_PROMOTED_THRESHOLD) + 2.0,
         "disputation": 0.0,
         "rein_last_signal_at": now_iso,
         "disp_last_signal_at": None,
@@ -321,7 +317,7 @@ async def test_rebuttal_loop_enforces_whitelist_and_skips_protected_or_suppresse
     # Only the whitelisted normal ID reached areject_promotion.
     assert [call.args for call in fake_refl.areject_promotion.await_args_list] == [(NAME, "r_normal")]
 
-    # Direct under-lock check on ReflectionEngine.areject_promotion (TOCTOU defense).
+    # Direct under-lock check on ReflectionEngine.areject_promotion (TOCTOU defense + bool return).
     env = _install(str(tmp_path))
     now_iso = now.isoformat(timespec="seconds")
     await env.engine.asave_reflections(NAME, [
@@ -329,13 +325,103 @@ async def test_rebuttal_loop_enforces_whitelist_and_skips_protected_or_suppresse
         {"id": "r_prot", "text": "Protected", "status": "confirmed", "created_at": now_iso, "protected": True},
         {"id": "r_sup", "text": "Suppressed", "status": "confirmed", "created_at": now_iso, **_retired()},
     ])
-    await env.engine.areject_promotion(NAME, "r_prot")
-    await env.engine.areject_promotion(NAME, "r_sup")
-    await env.engine.areject_promotion(NAME, "r_ok")
+    assert await env.engine.areject_promotion(NAME, "r_missing") is False
+    assert await env.engine.areject_promotion(NAME, "r_prot") is False
+    assert await env.engine.areject_promotion(NAME, "r_sup") is False
+    assert await env.engine.areject_promotion(NAME, "r_ok") is True
     by_id = {r["id"]: r for r in await env.engine._aload_reflections_full(NAME)}
     assert by_id["r_prot"]["status"] == "confirmed"
     assert by_id["r_sup"]["status"] == "confirmed"
     assert by_id["r_ok"]["status"] == "denied"
+
+    # Rebuttal loop must NOT log "confirmed 反思被反驳" when areject_promotion returns False (e.g. TOCTOU skip).
+    fake_refl_skip = SimpleNamespace(
+        aget_confirmed_reflections=AsyncMock(return_value=[r_normal]),
+        areject_promotion=AsyncMock(return_value=False),
+    )
+    sleep_calls_2 = 0
+
+    async def _fake_sleep_2(_seconds):
+        nonlocal sleep_calls_2
+        sleep_calls_2 += 1
+        if sleep_calls_2 >= 2:
+            raise _StopLoop()
+
+    with patch.object(evidence_loops.runtime, "_config_manager", fake_cm), \
+         patch.object(evidence_loops.runtime, "reflection_engine", fake_refl_skip), \
+         patch.object(evidence_loops.runtime, "cursor_store", fake_cursor), \
+         patch.object(evidence_loops.runtime, "time_manager", fake_time), \
+         patch.object(evidence_loops.gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True)), \
+         patch.object(evidence_loops.review, "is_character_periodic_write_admitted", return_value=True), \
+         patch.object(
+             evidence_loops,
+             "_check_feedback_for_confirmed",
+             AsyncMock(return_value=[{"reflection_id": "r_normal", "feedback": "denied"}]),
+         ), \
+         patch.object(evidence_loops.logger, "info") as mock_info, \
+         patch.object(evidence_loops.asyncio, "sleep", side_effect=_fake_sleep_2):
+        with pytest.raises(_StopLoop):
+            await evidence_loops._periodic_rebuttal_loop()
+
+    fake_refl_skip.areject_promotion.assert_awaited_once_with(NAME, "r_normal")
+    assert not any(
+        "confirmed 反思被反驳" in str(call.args[0])
+        for call in mock_info.call_args_list
+        if call.args
+    )
+
+
+@pytest.mark.asyncio
+async def test_surfacing_skips_unhashable_llm_verdicts_without_aborting_valid_siblings(tmp_path):
+    """Malformed LLM dicts with unhashable reflection_id/feedback (e.g. lists/dicts)
+    must be skipped cleanly in both check_feedback and check_feedback_for_confirmed
+    without raising TypeError or dropping valid sibling verdicts."""
+    env = _install(str(tmp_path))
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    await env.engine.asave_surfaced(NAME, [
+        {"reflection_id": "r1", "text": "Likes tea", "surfaced_at": now_iso, "feedback": None},
+        {"reflection_id": "r2", "text": "Likes books", "surfaced_at": now_iso, "feedback": None},
+    ])
+
+    class _MixedMalformedLLM:
+        async def ainvoke(self, _prompt):
+            resp = MagicMock()
+            resp.content = json.dumps([
+                {"reflection_id": "r1", "feedback": []},
+                {"reflection_id": ["r2"], "feedback": "denied"},
+                {"reflection_id": {"nested": "r1"}, "feedback": "confirmed"},
+                {"reflection_id": "r2", "feedback": "confirmed"},
+            ])
+            return resp
+
+        async def aclose(self):
+            return None
+
+    async def _create_llm(*_a, **_kw):
+        return _MixedMalformedLLM()
+
+    with patch("utils.llm_client.create_chat_llm_async", _create_llm):
+        applied = await env.engine.check_feedback(NAME, ["Yes, I love books"])
+
+    assert applied == [{"reflection_id": "r2", "feedback": "confirmed"}]
+
+    confirmed = [
+        {"id": "c1", "text": "Likes coffee"},
+        {"id": "c2", "text": "Likes running"},
+    ]
+    fake_resp = MagicMock()
+    fake_resp.content = json.dumps([
+        {"reflection_id": "c1", "feedback": []},
+        {"reflection_id": ["c2"], "feedback": "denied"},
+        {"reflection_id": "c1", "feedback": {"bad": True}},
+        {"reflection_id": "c2", "feedback": "denied"},
+    ])
+    with patch("memory.thinking_llm.ainvoke_thinking", AsyncMock(return_value=(fake_resp, None))):
+        rebutted = await env.engine.check_feedback_for_confirmed(
+            NAME, confirmed, ["I stopped running"],
+        )
+
+    assert rebutted == [{"reflection_id": "c2", "feedback": "denied"}]
 
 
 # ── R-16: Real input token budgets in surfacing and corrections ───────────
@@ -343,9 +429,12 @@ async def test_rebuttal_loop_enforces_whitelist_and_skips_protected_or_suppresse
 
 @pytest.mark.asyncio
 async def test_surfacing_feedback_and_rebuttal_enforce_real_token_budgets(tmp_path, monkeypatch):
-    """Both check_feedback and check_feedback_for_confirmed must truncate
-    oversized reflection texts and user messages and cap total section tokens."""
-    import config
+    """Both check_feedback and check_feedback_for_confirmed must enforce real
+    token limits on rendered reflections and messages (verified directly via
+    count_tokens), keep the latest user messages in chronological order for
+    check_feedback, chunk oversized pending_surfaced without starving tail
+    items, and reject out-of-chunk reflection IDs."""
+    from config.prompts import prompts_memory
     from memory.reflection import surfacing as surfacing_mod
 
     env = _install(str(tmp_path))
@@ -353,6 +442,14 @@ async def test_surfacing_feedback_and_rebuttal_enforce_real_token_budgets(tmp_pa
     monkeypatch.setattr(config, "REFLECTION_RENDER_MAX_TOKENS", 45)
     monkeypatch.setattr(config, "RECENT_PER_MESSAGE_MAX_TOKENS", 15)
     monkeypatch.setattr(surfacing_mod, "_FEEDBACK_MESSAGES_MAX_TOKENS", 40)
+
+    template = "<<<REFL>>>\n{reflections}\n<<<MSG>>>\n{messages}\n<<<END>>>"
+    monkeypatch.setattr(prompts_memory, "get_reflection_feedback_prompt", lambda _lang: template)
+
+    def _extract_sections(prompt: str) -> tuple[str, str]:
+        refl = prompt.split("<<<REFL>>>\n", 1)[1].split("\n<<<MSG>>>\n", 1)[0]
+        msg = prompt.split("\n<<<MSG>>>\n", 1)[1].split("\n<<<END>>>", 1)[0]
+        return refl, msg
 
     long_tail = " ".join(f"word{i}" for i in range(60))
     surfaced_rows = [
@@ -372,11 +469,15 @@ async def test_surfacing_feedback_and_rebuttal_enforce_real_token_budgets(tmp_pa
         async def ainvoke(self, prompt):
             captured_fb_prompts.append(prompt)
             resp = MagicMock()
-            # Include both an in-budget ID (r0) and an out-of-budget dropped ID (r5).
-            resp.content = json.dumps([
-                {"reflection_id": "r0", "feedback": "confirmed"},
-                {"reflection_id": "r5", "feedback": "denied"},
-            ])
+            out = []
+            # On chunk containing r0, return r0 + hallucinated out-of-chunk r5 -> r5 must be ignored here.
+            if "[r0]" in prompt:
+                out.append({"reflection_id": "r0", "feedback": "confirmed"})
+                out.append({"reflection_id": "r5", "feedback": "denied"})
+            # On tail chunk containing r5, return r5 as engaged -> tail record must NOT be starved.
+            if "[r5]" in prompt:
+                out.append({"reflection_id": "r5", "feedback": "engaged"})
+            resp.content = json.dumps(out)
             return resp
 
         async def aclose(self):
@@ -388,61 +489,231 @@ async def test_surfacing_feedback_and_rebuttal_enforce_real_token_budgets(tmp_pa
     with patch("utils.llm_client.create_chat_llm_async", _create_llm):
         fb_res = await env.engine.check_feedback(NAME, messages)
 
-    assert len(captured_fb_prompts) == 1
-    assert "word55" not in captured_fb_prompts[0]
-    assert "[r0]" in captured_fb_prompts[0]
-    assert "[r5]" not in captured_fb_prompts[0]
-    assert "Msg5" not in captured_fb_prompts[0]
-    # Verdict on dropped reflection r5 must not be applied.
-    assert fb_res == [{"reflection_id": "r0", "feedback": "confirmed"}]
+    assert len(captured_fb_prompts) > 1
+    for p in captured_fb_prompts:
+        refl_sec, msg_sec = _extract_sections(p)
+        assert count_tokens(refl_sec) <= 45
+        assert count_tokens(msg_sec) <= 40
+        for line in msg_sec.splitlines():
+            assert count_tokens(line) <= 15
+        assert "word55" not in p
+        # Latest messages are retained in chronological order; oldest Msg0 is dropped.
+        assert "Msg5" in msg_sec
+        assert "Msg0" not in msg_sec
+        if "Msg4" in msg_sec:
+            assert msg_sec.index("Msg4") < msg_sec.index("Msg5")
+        assert not ("[r0]" in refl_sec and "[r5]" in refl_sec)
+    # Chunk 0's out-of-chunk 'denied' for r5 was rejected; r5's own tail chunk applied 'engaged'.
+    assert {r["reflection_id"]: r["feedback"] for r in fb_res} == {
+        "r0": "confirmed",
+        "r5": "engaged",
+    }
+
+    # Partial chunk failure in check_feedback returns None without mutating surfaced.json.
+    await env.engine.asave_surfaced(NAME, surfaced_rows)
+    fb_fail_calls = 0
+
+    class _FailSecondChunkLLM:
+        async def ainvoke(self, _prompt):
+            nonlocal fb_fail_calls
+            fb_fail_calls += 1
+            if fb_fail_calls >= 2:
+                raise RuntimeError("transient chunk error")
+            resp = MagicMock()
+            resp.content = json.dumps([{"reflection_id": "r0", "feedback": "confirmed"}])
+            return resp
+
+        async def aclose(self):
+            return None
+
+    async def _create_fail_llm(*_a, **_kw):
+        return _FailSecondChunkLLM()
+
+    with patch("utils.llm_client.create_chat_llm_async", _create_fail_llm):
+        failed_fb = await env.engine.check_feedback(NAME, messages)
+    assert failed_fb is None
+    assert all(row["feedback"] is None for row in await env.engine.aload_surfaced(NAME))
 
     captured_reb_prompts: list[str] = []
 
     async def _fake_thinking(_cfg, prompt, **_kw):
         captured_reb_prompts.append(prompt)
         resp = MagicMock()
-        # Return verdicts for kept c0 and budget-dropped c5.
-        resp.content = json.dumps([
-            {"reflection_id": "c0", "feedback": "denied"},
-            {"reflection_id": "c5", "feedback": "denied"},
-        ])
+        # Return verdicts only when the reflection actually appears in the prompt;
+        # also inject an out-of-chunk ID on the first chunk to confirm per-chunk whitelisting.
+        out = []
+        if "[c0]" in prompt and "Msg0" in prompt:
+            out.append({"reflection_id": "c0", "feedback": "denied"})
+            out.append({"reflection_id": "c5", "feedback": "denied"})  # not in chunk 0 -> ignored
+        if "[c5]" in prompt and "Msg5" in prompt:
+            out.append({"reflection_id": "c5", "feedback": "ignored"})
+        resp.content = json.dumps(out)
         return resp, None
 
     with patch("memory.thinking_llm.ainvoke_thinking", side_effect=_fake_thinking):
         reb_res = await env.engine.check_feedback_for_confirmed(NAME, confirmed_rows, messages)
 
-    assert len(captured_reb_prompts) == 1
-    assert "word55" not in captured_reb_prompts[0]
-    assert "[c0]" in captured_reb_prompts[0]
-    assert "[c5]" not in captured_reb_prompts[0]
-    assert "Msg5" not in captured_reb_prompts[0]
-    # Budget-dropped c5 is excluded from allowed_ids and cannot be denied.
-    assert reb_res == [{"reflection_id": "c0", "feedback": "denied"}]
+    # Every individual chunk stays within per-line and per-chunk token bounds,
+    # while chunking covers both early (c0/Msg0) and tail (c5/Msg5) items.
+    assert len(captured_reb_prompts) > 1
+    for p in captured_reb_prompts:
+        refl_sec, msg_sec = _extract_sections(p)
+        assert count_tokens(refl_sec) <= 45
+        assert count_tokens(msg_sec) <= 40
+        for line in msg_sec.splitlines():
+            assert count_tokens(line) <= 15
+        assert "word55" not in p
+        assert not ("[c0]" in refl_sec and "[c5]" in refl_sec)
+        assert not ("Msg0" in msg_sec and "Msg5" in msg_sec)
+    # Chunk 0's out-of-chunk denial for c5 was ignored; c5's own chunk returned 'ignored'.
+    assert {r["reflection_id"]: r["feedback"] for r in reb_res} == {
+        "c0": "denied",
+        "c5": "ignored",
+    }
+
+
+@pytest.mark.asyncio
+async def test_check_feedback_for_confirmed_chunks_oversized_messages_and_aborts_on_partial_failure(
+    tmp_path, monkeypatch,
+):
+    """Oversized user_messages (> _FEEDBACK_MESSAGES_MAX_TOKENS) must be
+    partitioned into bounded chunks so late messages are checked, 'denied'
+    overrides 'ignored', and a failure in a later chunk returns None."""
+    from memory.reflection import surfacing as surfacing_mod
+
+    env = _install(str(tmp_path))
+    monkeypatch.setattr(config, "RECENT_PER_MESSAGE_MAX_TOKENS", 20)
+    monkeypatch.setattr(surfacing_mod, "_FEEDBACK_MESSAGES_MAX_TOKENS", 35)
+
+    confirmed = [{"id": "r_tea", "text": "User loves green tea"}]
+    pad = " ".join(f"filler{i}" for i in range(15))
+    messages = [
+        f"EarlyMsg0 {pad}",
+        f"MidMsg1 {pad}",
+        f"LateRebuttal2 Actually I stopped drinking tea {pad}",
+    ]
+
+    # Case 1: early chunk returns 'ignored', late chunk catches 'denied' -> 'denied' wins.
+    prompts: list[str] = []
+
+    async def _thinking_catch_late(_cfg, prompt, **_kw):
+        prompts.append(prompt)
+        resp = MagicMock()
+        if "LateRebuttal2" in prompt:
+            resp.content = json.dumps([{"reflection_id": "r_tea", "feedback": "denied"}])
+        else:
+            resp.content = json.dumps([{"reflection_id": "r_tea", "feedback": "ignored"}])
+        return resp, None
+
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=_thinking_catch_late):
+        verdicts = await env.engine.check_feedback_for_confirmed(NAME, confirmed, messages)
+
+    assert len(prompts) >= 2
+    assert any("LateRebuttal2" in p for p in prompts)
+    assert verdicts == [{"reflection_id": "r_tea", "feedback": "denied"}]
+
+    # Case 2: chunk 2 raises -> entire call returns None so cursor does not advance.
+    call_idx = 0
+
+    async def _thinking_fail_second(_cfg, _prompt, **_kw):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx >= 2:
+            raise RuntimeError("transient error on chunk 2")
+        resp = MagicMock()
+        resp.content = json.dumps([])
+        return resp, None
+
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=_thinking_fail_second):
+        failed = await env.engine.check_feedback_for_confirmed(NAME, confirmed, messages)
+    assert failed is None
+    assert call_idx == 2
+
+
+@pytest.mark.asyncio
+async def test_check_feedback_for_confirmed_chunks_oversized_reflections_and_uses_single_call_for_small_batch(
+    tmp_path, monkeypatch,
+):
+    """Oversized confirmed pools (> REFLECTION_RENDER_MAX_TOKENS) must check
+    tail reflections in subsequent bounded chunks, while normal small batches
+    make exactly 1 LLM call."""
+
+    env = _install(str(tmp_path))
+
+    # Normal small batch -> exactly 1 LLM call.
+    small_calls = 0
+
+    async def _thinking_small(_cfg, _prompt, **_kw):
+        nonlocal small_calls
+        small_calls += 1
+        resp = MagicMock()
+        resp.content = json.dumps([{"reflection_id": "r_small", "feedback": "denied"}])
+        return resp, None
+
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=_thinking_small):
+        small_res = await env.engine.check_feedback_for_confirmed(
+            NAME, [{"id": "r_small", "text": "Likes coffee"}], ["No coffee for me"],
+        )
+    assert small_calls == 1
+    assert small_res == [{"reflection_id": "r_small", "feedback": "denied"}]
+
+    # Oversized confirmed pool -> multiple bounded chunks, catches denial on tail reflection.
+    monkeypatch.setattr(config, "REFLECTION_TEXT_MAX_TOKENS", 20)
+    monkeypatch.setattr(config, "REFLECTION_RENDER_MAX_TOKENS", 45)
+    pad = " ".join(f"trait{i}" for i in range(15))
+    confirmed_many = [
+        {"id": f"r_{i}", "text": f"Habit{i} {pad}"}
+        for i in range(5)
+    ]
+
+    tail_prompts: list[str] = []
+
+    async def _thinking_tail(_cfg, prompt, **_kw):
+        tail_prompts.append(prompt)
+        resp = MagicMock()
+        if "[r_4]" in prompt:
+            resp.content = json.dumps([{"reflection_id": "r_4", "feedback": "denied"}])
+        else:
+            resp.content = json.dumps([])
+        return resp, None
+
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=_thinking_tail):
+        tail_res = await env.engine.check_feedback_for_confirmed(
+            NAME, confirmed_many, ["I never do Habit4 anymore"],
+        )
+
+    assert len(tail_prompts) >= 2
+    assert any("[r_4]" in p for p in tail_prompts)
+    assert tail_res == [{"reflection_id": "r_4", "feedback": "denied"}]
 
 
 @pytest.mark.asyncio
 async def test_resolve_corrections_enforces_token_budget_and_updates_allowed_indices(tmp_path, monkeypatch):
-    """resolve_corrections must cap each old/new text and trim batch lines to
-    PERSONA_MERGE_POOL_MAX_TOKENS, shrinking allowed_indices and failure bumps
-    to only the items actually sent in the prompt."""
-    import config
-    from memory.persona import corrections as corr_mod
+    """resolve_corrections must keep normal pairs completely untruncated (even
+    above 250 tokens per side) while packing into PERSONA_MERGE_POOL_MAX_TOKENS,
+    leaving overflow tail pairs queued and shrinking allowed_indices + failure
+    bumps to only the pairs actually sent."""
 
     env = _install(str(tmp_path))
-    monkeypatch.setattr(corr_mod, "_CORRECTION_SIDE_MAX_TOKENS", 12)
-    monkeypatch.setattr(config, "PERSONA_MERGE_POOL_MAX_TOKENS", 65)
+    # Each pair is ~620 tokens (> 250 tokens per side), pool fits 1 full pair cleanly
+    # and pushes pairs 1..3 out of budget for subsequent batches.
+    monkeypatch.setattr(config, "PERSONA_MERGE_POOL_MAX_TOKENS", 900)
 
-    long_blob = " ".join(f"tok{i}" for i in range(60))
+    shared_prefix = " ".join(f"tok{i}" for i in range(140))
     queue = [
         {
             "correction_id": f"cid_{i}",
             "entity": "master",
-            "old_text": f"Old{i} {long_blob}",
-            "new_text": f"New{i} {long_blob}",
+            "old_text": f"Old{i} {shared_prefix} OLD_TAIL_MARKER_{i}",
+            "new_text": f"New{i} {shared_prefix} NEW_TAIL_MARKER_{i}",
             "created_at": "2026-01-01T00:00:00",
         }
         for i in range(4)
     ]
+    # Sanity check: each side exceeds the old 250-token cap so we truly verify full-text delivery.
+    assert count_tokens(queue[0]["old_text"]) > 250
+    assert count_tokens(queue[0]["new_text"]) > 250
+
     await env.pm.asave_persona(NAME, {
         "master": {"facts": [env.pm._normalize_entry(q["old_text"]) for q in queue]},
     })
@@ -458,8 +729,8 @@ async def test_resolve_corrections_enforces_token_budget_and_updates_allowed_ind
     assert after_fail[0].get("resolve_attempts", 0) == 1
     assert after_fail[-1].get("resolve_attempts", 0) == 0
 
-    # Second check: LLM sees truncated texts + budget-trimmed batch, and hallucinated
-    # action on dropped index 3 is ignored by allowed_indices.
+    # Second check: pair 0 is sent with BOTH full tails untruncated; tail pair 3 stays queued
+    # and a hallucinated verdict on index 3 is ignored by allowed_indices.
     captured_prompts: list[str] = []
 
     async def _fake_thinking(_cfg, prompt, **_kw):
@@ -475,17 +746,98 @@ async def test_resolve_corrections_enforces_token_budget_and_updates_allowed_ind
         resolved = await env.pm.resolve_corrections(NAME)
 
     assert len(captured_prompts) == 1
-    assert "tok55" not in captured_prompts[0]
     assert "[0]" in captured_prompts[0]
+    assert "OLD_TAIL_MARKER_0" in captured_prompts[0]
+    assert "NEW_TAIL_MARKER_0" in captured_prompts[0]
     assert "[3]" not in captured_prompts[0]
-    # Bounded prompt size stays well below the raw uncapped input.
-    assert count_tokens(captured_prompts[0]) < count_tokens(long_blob) * 6
-    # Only index 0 was resolved; dropped index 3 remains queued.
     assert resolved == 1
     remaining = await env.pm.aload_pending_corrections(NAME)
     remaining_cids = [c["correction_id"] for c in remaining]
     assert "cid_0" not in remaining_cids
     assert "cid_3" in remaining_cids
+
+
+@pytest.mark.asyncio
+async def test_resolve_corrections_truncated_single_pair_fallback_refuses_lossy_verdicts(tmp_path, monkeypatch):
+    """When the very first single correction pair alone exceeds
+    PERSONA_MERGE_POOL_MAX_TOKENS, resolve_corrections truncates it to fit the
+    token budget AND refuses lossy keep_old / merge verdicts while still
+    allowing lossless keep_both (preserving full untruncated old and new texts)."""
+    from config.prompts import prompts_memory
+
+    env = _install(str(tmp_path))
+    pool_limit = 70
+    monkeypatch.setattr(config, "PERSONA_MERGE_POOL_MAX_TOKENS", pool_limit)
+
+    shared_prefix = " ".join(f"word{i}" for i in range(80))
+    full_old = f"{shared_prefix} UNIQUE_OLD_TAIL"
+    full_new = f"{shared_prefix} UNIQUE_NEW_TAIL"
+    queue = [{
+        "correction_id": "cid_huge",
+        "entity": "master",
+        "old_text": full_old,
+        "new_text": full_new,
+        "created_at": "2026-01-01T00:00:00",
+    }]
+    await env.pm.asave_persona(NAME, {
+        "master": {"facts": [env.pm._normalize_entry(full_old)]},
+    })
+    corr_path = env.pm._corrections_path(NAME)
+    with open(corr_path, "w", encoding="utf-8") as fh:
+        json.dump(queue, fh, ensure_ascii=False)
+
+    # Capture the formatted batch via template markers to verify the packed line fits pool_limit.
+    monkeypatch.setattr(
+        prompts_memory,
+        "get_persona_correction_prompt",
+        lambda _lang: "<<<PAIRS>>>\n{pairs}\n<<<END>>> count={count}",
+    )
+
+    def _run_with_action(action_payload: dict):
+        captured: list[str] = []
+
+        async def _fake(_cfg, prompt, **_kw):
+            captured.append(prompt)
+            resp = MagicMock()
+            resp.content = json.dumps([action_payload])
+            return resp, None
+
+        return captured, _fake
+
+    # 1. keep_old on truncated input must be refused: old stays intact, item remains queued.
+    cap_old, fake_old = _run_with_action({"index": 0, "action": "keep_old"})
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=fake_old):
+        res_old = await env.pm.resolve_corrections(NAME)
+    assert res_old == 0
+    assert len(cap_old) == 1
+    pairs_section = cap_old[0].split("<<<PAIRS>>>\n", 1)[1].split("\n<<<END>>>", 1)[0]
+    assert count_tokens(pairs_section) <= pool_limit
+    assert "UNIQUE_OLD_TAIL" not in pairs_section
+    assert "UNIQUE_NEW_TAIL" not in pairs_section
+    persona_after_old = await env.pm.aensure_persona(NAME)
+    assert [f["text"] for f in persona_after_old["master"]["facts"]] == [full_old]
+    pending_after_old = await env.pm.aload_pending_corrections(NAME)
+    assert len(pending_after_old) == 1
+    assert pending_after_old[0]["correction_id"] == "cid_huge"
+
+    # 2. merge on truncated input must also be refused: full_old is NOT overwritten by truncated summary.
+    _, fake_merge = _run_with_action({
+        "index": 0, "action": "merge", "text": "Truncated lossy summary",
+    })
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=fake_merge):
+        res_merge = await env.pm.resolve_corrections(NAME)
+    assert res_merge == 0
+    persona_after_merge = await env.pm.aensure_persona(NAME)
+    assert [f["text"] for f in persona_after_merge["master"]["facts"]] == [full_old]
+
+    # 3. keep_both on truncated input is lossless and succeeds with both FULL texts stored.
+    _, fake_both = _run_with_action({"index": 0, "action": "keep_both"})
+    with patch("memory.thinking_llm.ainvoke_thinking", side_effect=fake_both):
+        res_both = await env.pm.resolve_corrections(NAME)
+    assert res_both == 1
+    persona_after_both = await env.pm.aensure_persona(NAME)
+    assert [f["text"] for f in persona_after_both["master"]["facts"]] == [full_old, full_new]
+    assert await env.pm.aload_pending_corrections(NAME) == []
 
 
 # ── R-17: Denied status in aauto_promote_time_driven ──────────────────────
@@ -494,13 +846,14 @@ async def test_resolve_corrections_enforces_token_budget_and_updates_allowed_ind
 @pytest.mark.asyncio
 async def test_time_driven_promotion_marks_denied_surfaced_as_denied_not_confirmed(tmp_path):
     """aauto_promote_time_driven must mark confirmed/promoted IDs as 'confirmed'
-    and card-rejected denied IDs as 'denied' in surfaced.json."""
+    and card-rejected denied IDs as 'denied' in surfaced.json in a single
+    atomic aload_surfaced + asave_surfaced round-trip."""
     env = _install(str(tmp_path))
     old_created = (
-        datetime.now() - timedelta(days=WEAK_MEMORY_AUTO_CONFIRM_DAYS + 5)
+        datetime.now() - timedelta(days=config.WEAK_MEMORY_AUTO_CONFIRM_DAYS + 5)
     ).isoformat(timespec="seconds")
     old_confirmed = (
-        datetime.now() - timedelta(days=WEAK_MEMORY_AUTO_PROMOTE_DAYS + 5)
+        datetime.now() - timedelta(days=config.WEAK_MEMORY_AUTO_PROMOTE_DAYS + 5)
     ).isoformat(timespec="seconds")
 
     reflections = [
@@ -548,10 +901,29 @@ async def test_time_driven_promotion_marks_denied_surfaced_as_denied_not_confirm
             return PersonaManager.FACT_REJECTED_CARD
         return PersonaManager.FACT_ADDED
 
-    with patch.object(env.pm, "aadd_fact", side_effect=_fake_add_fact):
+    load_count = 0
+    save_count = 0
+    real_aload = env.engine.aload_surfaced
+    real_asave = env.engine.asave_surfaced
+
+    async def _spied_load(name):
+        nonlocal load_count
+        load_count += 1
+        return await real_aload(name)
+
+    async def _spied_save(name, rows):
+        nonlocal save_count
+        save_count += 1
+        return await real_asave(name, rows)
+
+    with patch.object(env.pm, "aadd_fact", side_effect=_fake_add_fact), \
+         patch.object(env.engine, "aload_surfaced", side_effect=_spied_load), \
+         patch.object(env.engine, "asave_surfaced", side_effect=_spied_save):
         transitions = await env.engine.aauto_promote_time_driven(NAME)
 
     assert transitions == 3
+    assert load_count == 1
+    assert save_count == 1
     surfaced = {s["reflection_id"]: s for s in await env.engine.aload_surfaced(NAME)}
     assert surfaced["r_pend"]["feedback"] == "confirmed"
     assert surfaced["r_prom"]["feedback"] == "confirmed"

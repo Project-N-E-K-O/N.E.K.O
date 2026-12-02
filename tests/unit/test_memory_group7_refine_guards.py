@@ -758,3 +758,105 @@ async def test_reflection_apply_refine_validates_ontology_end_to_end(tmp_path):
     assert by_text["爱喝美式"]["temporal_scope"] == "pattern"
     assert by_text["每天早起"]["relation_type"] == "preference"
     assert by_text["每天早起"]["temporal_scope"] == "state"
+
+
+def test_dst_fallback_aware_timestamps_order_by_utc_in_window_and_latest_source():
+    from datetime import timezone
+    from memory._reflection.refine import (
+        _latest_temporal_source,
+        _merged_event_window,
+        _temporal_sort_key,
+        build_merge_reflection,
+    )
+
+    earlier_iso = "2026-11-01T01:50:00-04:00"  # 05:50 UTC (before DST fall-back)
+    later_iso = "2026-11-01T01:10:00-05:00"    # 06:10 UTC (after DST fall-back)
+    assert _temporal_sort_key(earlier_iso) == datetime(2026, 11, 1, 5, 50, tzinfo=timezone.utc)
+    assert _temporal_sort_key(later_iso) == datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc)
+
+    earlier_src = {
+        "id": "r_dst_early", "text": "early", "status": "pending",
+        "event_start_at": earlier_iso, "event_end_at": earlier_iso,
+        "event_when_raw": {"start": {"offset": -2, "unit": "hour"}, "end": None},
+    }
+    later_src = {
+        "id": "r_dst_late", "text": "late", "status": "pending",
+        "event_start_at": later_iso, "event_end_at": later_iso,
+        "event_when_raw": {"start": {"offset": -1, "unit": "hour"}, "end": None},
+    }
+
+    assert _merged_event_window([later_src, earlier_src]) == (earlier_iso, later_iso)
+    assert _latest_temporal_source([earlier_src, later_src]) is later_src
+    assert _latest_temporal_source([later_src, earlier_src]) is later_src
+
+    merged = build_merge_reflection(
+        [earlier_src, later_src], [], {"text": "dst_merged"}, "master",
+        datetime(2026, 11, 2, 0, 0, 0),
+        id_factory=lambda t: f"ref_{t}",
+        normalizer=lambda e: e,
+    )
+    assert merged["event_start_at"] == earlier_iso
+    assert merged["event_end_at"] == later_iso
+    assert merged["event_when_raw"] == later_src["event_when_raw"]
+
+
+def test_merged_event_window_preserves_end_only_explicit_window():
+    from memory._reflection.refine import _merged_event_window, build_merge_reflection
+
+    end_only = {
+        "id": "r_end_only", "text": "二月前完成", "status": "pending",
+        "event_start_at": None,
+        "event_end_at": "2026-02-01T00:00:00",
+    }
+    later = {
+        "id": "r_later", "text": "六月复盘", "status": "pending",
+        "event_start_at": "2026-06-01T00:00:00",
+        "event_end_at": "2026-06-15T00:00:00",
+    }
+
+    assert _merged_event_window([later, end_only]) == (
+        "2026-02-01T00:00:00",
+        "2026-06-15T00:00:00",
+    )
+    merged = build_merge_reflection(
+        [later, end_only], [], {"text": "含截止窗口的合并"}, "master",
+        datetime(2026, 7, 1, 0, 0, 0),
+        id_factory=lambda t: f"ref_{t}",
+        normalizer=lambda e: e,
+    )
+    assert merged["event_start_at"] == "2026-02-01T00:00:00"
+    assert merged["event_end_at"] == "2026-06-15T00:00:00"
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_degenerate_self_merge_leaves_target_unstamped_persona_and_reflection(tmp_path):
+    pm = _install_persona(str(tmp_path / "persona"))
+    pa = await _seed_persona(pm, "小天", "条A", id="A")
+    pb = await _seed_persona(pm, "小天", "条B", id="B")
+    pc = await _seed_persona(pm, "小天", "条C", id="C")
+    p_cluster = [_annot_persona(pa), _annot_persona(pb), _annot_persona(pc)]
+    actions = [
+        {"action": "merge", "source_ids": ["A", "A"], "produce": {"text": "自合并"}},
+        {"action": "discard", "source_id": "C", "reason": "drop"},
+    ]
+    assert await pm.apply_refine_actions("小天", "master", p_cluster, actions, "h_deg_p") == 1
+    p_by_id = {
+        e["id"]: e
+        for e in pm._get_section_facts(await pm.aensure_persona("小天"), "master")
+    }
+    assert set(p_by_id) == {"A", "B"}
+    assert p_by_id["A"].get("last_refine_cluster_hash") is None
+    assert p_by_id["A"].get("last_refine_at") is None
+    assert p_by_id["B"]["last_refine_cluster_hash"] == "h_deg_p"
+
+    engine = _install_reflection(str(tmp_path / "refl"))
+    ra = await _seed_refl(engine, "小天", id="A", text="反A")
+    rb = await _seed_refl(engine, "小天", id="B", text="反B")
+    rc = await _seed_refl(engine, "小天", id="C", text="反C")
+    r_cluster = [_annot_refl(ra), _annot_refl(rb), _annot_refl(rc)]
+    assert await engine.apply_refine_actions("小天", "master", r_cluster, actions, "h_deg_r") == 1
+    r_by_id = {r["id"]: r for r in await engine.aload_reflections("小天")}
+    assert set(r_by_id) == {"A", "B"}
+    assert r_by_id["A"].get("last_refine_cluster_hash") is None
+    assert r_by_id["A"].get("last_refine_at") is None
+    assert r_by_id["B"]["last_refine_cluster_hash"] == "h_deg_r"

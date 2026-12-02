@@ -404,6 +404,7 @@ class RefinementMixin:
                     # cannot pass merge validation or duplicate version_history.
                     unique_ids = list(dict.fromkeys(src_ids_raw))
                     if len(unique_ids) < 2:
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_ids)
                         continue
                     # All-or-nothing merge: the merged text was authored for the
                     # complete source set. Any out-of-cluster, missing, consumed,

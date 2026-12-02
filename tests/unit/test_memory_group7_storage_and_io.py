@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from memory.archive_shards import ensure_entry_in_named_shard_sync
-from memory.event_log import EventLog, Reconciler, SentinelConflictError
+from memory import event_log as event_log_mod
 from memory.evidence_handlers import make_reflection_state_changed_handler
 from memory.outbox import Outbox
 from memory.user_directives import UserDirectivesManager
@@ -40,8 +40,8 @@ def _make_cm(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(memory_dir=str(tmp_path))
 
 
-def _make_event_log(tmp_path: Path) -> EventLog:
-    log = EventLog()
+def _make_event_log(tmp_path: Path) -> event_log_mod.EventLog:
+    log = event_log_mod.EventLog()
     log._config_manager = _make_cm(tmp_path)
     return log
 
@@ -129,8 +129,6 @@ def test_read_sentinel_persistent_oserror_propagates_without_false_conflict_or_r
     tmp_path: Path, monkeypatch
 ):
     """Persistent non-missing OSError propagates instead of looking like an absent sentinel."""
-    import memory.event_log as event_log_mod
-
     log = _make_event_log(tmp_path)
     ev1 = log.record_and_save(
         "Neko",
@@ -163,10 +161,10 @@ def test_read_sentinel_persistent_oserror_propagates_without_false_conflict_or_r
             lambda: called.append("ran") or True,
             expected_sentinel=ev1,
         )
-    assert not isinstance(exc_info.value, SentinelConflictError)
+    assert not isinstance(exc_info.value, event_log_mod.SentinelConflictError)
     assert called == []
 
-    reconciler = Reconciler(log)
+    reconciler = event_log_mod.Reconciler(log)
     reconciler.register(
         "reflection.state_changed",
         lambda _n, _p: called.append("replayed") or True,
@@ -374,6 +372,22 @@ def test_outbox_readonly_and_compact_never_create_character_dir(tmp_path: Path):
     assert not ghost_dir.exists()
 
 
+def test_outbox_write_path_preserves_custom_filename_in_default_character_dir(
+    tmp_path: Path, monkeypatch
+):
+    """_write_outbox_path preserves a custom filename overridden inside the default character dir."""
+    ob = _make_outbox(tmp_path)
+    custom_path = os.path.join(str(tmp_path), "Neko", "custom_outbox.ndjson")
+    monkeypatch.setattr(ob, "_outbox_path", lambda _name: custom_path)
+
+    op_id = ob.append_pending("Neko", "test.op", {"k": 7})
+    assert Path(custom_path).is_file()
+    assert not (tmp_path / "Neko" / "outbox.ndjson").exists()
+    pending = ob.pending_ops("Neko")
+    assert len(pending) == 1
+    assert pending[0]["op_id"] == op_id
+
+
 def test_outbox_write_and_compact_respect_character_write_fence(tmp_path: Path):
     """Write fencing blocks outbox appends (without creating dirs) and skips compaction rewrites."""
     ob = _make_outbox(tmp_path)
@@ -567,6 +581,186 @@ def test_long_term_sync_aqueue_capture_after_extraction_offloads_uid_and_owed_ma
     assert lts.DesktopLongTermAdapter(cm).owed_path(uid).is_file()
 
 
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        None,
+        [],
+        {"猫娘": ["Neko"]},
+        {"猫娘": "corrupt"},
+        {"猫娘": {"Neko": "not-a-dict"}},
+    ],
+)
+def test_long_term_sync_uid_helpers_handle_malformed_characters_payload(
+    tmp_path: Path, monkeypatch, bad_payload
+):
+    """_uid, _cached_uid, and _auid return None on non-dict payloads or non-dict character maps."""
+    import app.memory_server.long_term_sync as lts
+
+    class _MalformedCM:
+        def __init__(self):
+            self.memory_dir = str(tmp_path / "memory")
+            self._characters_cache_lock = threading.Lock()
+            self._characters_cache = bad_payload
+
+        def load_characters(self):
+            return bad_payload
+
+        async def aload_characters(self):
+            return bad_payload
+
+    monkeypatch.setattr(lts.runtime, "_config_manager", _MalformedCM())
+    assert lts._uid("Neko") is None
+    assert lts._cached_uid("Neko") == (True, None)
+    assert asyncio.run(lts._auid("Neko")) is None
+
+
+def test_long_term_sync_cold_cache_auid_error_backs_off_and_preserves_force(
+    tmp_path: Path, monkeypatch
+):
+    """Transient _auid errors on cold-cache queue_capture back off inside run() and preserve force."""
+    import app.memory_server.long_term_sync as lts
+
+    uid = "e" * 32
+    cm = _make_cached_cm(tmp_path, uid, warm=False)
+    auid_attempts = 0
+
+    async def flaky_aload():
+        nonlocal auid_attempts
+        auid_attempts += 1
+        if auid_attempts == 1:
+            raise OSError("temporary characters.json lock")
+        return {"猫娘": {"Neko": {"_reserved": {"character_uid": uid}}}}
+
+    cm.aload_characters = flaky_aload
+    monkeypatch.setattr(lts.runtime, "_config_manager", cm)
+    monkeypatch.setattr(lts, "_publishable", lambda _uid: True)
+
+    captured_calls: list[tuple[str, bool, str]] = []
+    sleep_delays: list[float] = []
+    spawn_count = 0
+
+    async def fake_consume(_uid):
+        return False
+
+    @lts.asynccontextmanager
+    async def fake_views_locked(_name):
+        yield
+
+    async def fake_complete(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    def fake_capture(name, force, target_uid, publish):
+        captured_calls.append((name, force, target_uid))
+        return "captured"
+
+    monkeypatch.setattr(lts, "consume", fake_consume)
+    monkeypatch.setattr(lts, "_views_locked", fake_views_locked)
+    monkeypatch.setattr(lts, "_complete_file_commit", fake_complete)
+    monkeypatch.setattr(lts, "_capture", fake_capture)
+
+    async def _run():
+        nonlocal spawn_count
+        lts._capture_tasks.clear()
+        lts._capture_requests.clear()
+        lts._capture_intents.clear()
+        orig_sleep = asyncio.sleep
+
+        async def record_sleep(delay):
+            sleep_delays.append(delay)
+            await orig_sleep(0)
+
+        def count_spawn(coro):
+            nonlocal spawn_count
+            spawn_count += 1
+            return asyncio.create_task(coro)
+
+        monkeypatch.setattr(lts.asyncio, "sleep", record_sleep)
+        monkeypatch.setattr(lts.runtime, "_spawn_background_task", count_spawn)
+
+        lts.queue_capture("Neko", force=True)
+        task = lts._capture_tasks.get("Neko")
+        assert task is not None
+        await task
+        # Let done callbacks settle and verify no extra respawn occurred.
+        await orig_sleep(0)
+        # Restore asyncio.sleep before asyncio.run() teardown calls sleep(0).
+        monkeypatch.setattr(lts.asyncio, "sleep", orig_sleep)
+
+    asyncio.run(_run())
+    assert spawn_count == 1
+    assert auid_attempts == 2
+    assert sleep_delays == [0.2, 0.4]
+    assert captured_calls == [("Neko", True, uid)]
+    assert "Neko" not in lts._capture_requests
+    assert uid not in lts._capture_intents
+
+
+def test_long_term_sync_warm_cache_reverify_switches_to_fresh_uid_on_recreate(
+    tmp_path: Path, monkeypatch
+):
+    """Warm-cache queue_capture re-verifies UID via _auid and switches cleanly on recreate."""
+    import app.memory_server.long_term_sync as lts
+
+    stale_uid = "1" * 32
+    fresh_uid = "2" * 32
+    cm = _make_cached_cm(tmp_path, stale_uid, warm=True)
+
+    async def fresh_aload():
+        cm.aload_calls += 1
+        return {"猫娘": {"Neko": {"_reserved": {"character_uid": fresh_uid}}}}
+
+    cm.aload_characters = fresh_aload
+    monkeypatch.setattr(lts.runtime, "_config_manager", cm)
+    monkeypatch.setattr(lts, "_publishable", lambda target_uid: target_uid == fresh_uid)
+
+    captured_calls: list[tuple[str, bool, str]] = []
+
+    async def fake_consume(_uid):
+        return False
+
+    @lts.asynccontextmanager
+    async def fake_views_locked(_name):
+        yield
+
+    async def fake_complete(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    def fake_capture(name, force, target_uid, publish):
+        captured_calls.append((name, force, target_uid))
+        return "captured"
+
+    monkeypatch.setattr(lts, "consume", fake_consume)
+    monkeypatch.setattr(lts, "_views_locked", fake_views_locked)
+    monkeypatch.setattr(lts, "_complete_file_commit", fake_complete)
+    monkeypatch.setattr(lts, "_capture", fake_capture)
+
+    async def _run():
+        lts._capture_tasks.clear()
+        lts._capture_requests.clear()
+        lts._capture_intents.clear()
+        orig_sleep = asyncio.sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0)
+
+        monkeypatch.setattr(lts.asyncio, "sleep", fast_sleep)
+        monkeypatch.setattr(lts.runtime, "_spawn_background_task", asyncio.create_task)
+
+        lts.queue_capture("Neko", force=True)
+        assert lts._capture_intents.get(stale_uid) is True
+        task = lts._capture_tasks.get("Neko")
+        assert task is not None
+        await task
+        monkeypatch.setattr(lts.asyncio, "sleep", orig_sleep)
+
+    asyncio.run(_run())
+    assert cm.aload_calls == 1
+    assert captured_calls == [("Neko", True, fresh_uid)]
+    assert stale_uid not in lts._capture_intents
+    assert fresh_uid not in lts._capture_intents
+
+
 # ---------------------------------------------------------------------------
 # 6. UserDirectivesManager + NotifyMixin async offloading & dir/fence safety
 # ---------------------------------------------------------------------------
@@ -604,9 +798,12 @@ def test_user_directives_write_fence_and_retire_block_writes_and_rollback_cache(
     fenced_dir = tmp_path / "FencedChar"
 
     with _write_fence("FencedChar"):
-        assert mgr.record("FencedChar", locale="zh", kind="ban_topic", term="相亲") == {}
-        assert mgr.record_from_text("FencedChar", "别再提相亲了") == [{}]
-        assert mgr.take_pending_injection("FencedChar") is False
+        fenced_rec = mgr.record("FencedChar", locale="zh", kind="ban_topic", term="相亲")
+        assert fenced_rec == {}
+        fenced_from_text = mgr.record_from_text("FencedChar", "别再提相亲了")
+        assert fenced_from_text == [{}]
+        pending_taken = mgr.take_pending_injection("FencedChar")
+        assert pending_taken is False
         assert mgr.get_active_terms("FencedChar") == []
         with pytest.raises(PermissionError):
             asyncio.run(mgr.arecord("FencedChar", locale="zh", kind="ban_topic", term="相亲"))
@@ -621,8 +818,10 @@ def test_user_directives_write_fence_and_retire_block_writes_and_rollback_cache(
 
     # Fenced purge_expired and remove must leave disk/cache intact and report 0 / False.
     with _write_fence("Mimi"):
-        assert mgr.purge_expired("Mimi", now=10**12) == 0
-        assert mgr.remove("Mimi", "加班") is False
+        purged = mgr.purge_expired("Mimi", now=10**12)
+        assert purged == 0
+        removed = mgr.remove("Mimi", "加班")
+        assert removed is False
         with pytest.raises(PermissionError):
             asyncio.run(mgr.aremove("Mimi", "加班"))
         assert mgr.get_active_terms("Mimi", now=1001.0) == ["加班"]
@@ -630,7 +829,8 @@ def test_user_directives_write_fence_and_retire_block_writes_and_rollback_cache(
     # Delete directory and retire character: late writes must not resurrect the directory.
     shutil.rmtree(mimi_dir)
     mgr.retire_character("Mimi")
-    assert mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1005.0) == {}
+    retired_rec = mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1005.0)
+    assert retired_rec == {}
     with pytest.raises(PermissionError):
         asyncio.run(mgr.arecord("Mimi", locale="zh", kind="ban_topic", term="加班", now=1005.0))
     assert not mimi_dir.exists()
@@ -720,3 +920,125 @@ def test_user_directives_async_helpers_and_notify_wrappers_run_off_event_loop(
     assert mock_block == "MOCK BLOCK"
     mock_mgr.get_active_terms.assert_called_once_with("Neko")
     mock_mgr.render_prompt_block.assert_called_once_with("Neko", "en")
+
+
+def test_notify_directives_snapshot_uses_single_read_and_preserves_mock_fallback(
+    tmp_path: Path, monkeypatch
+):
+    """_arender_directives_snapshot reads terms once so terms and block never drift apart."""
+    from main_logic.core.notify import NotifyMixin
+
+    mgr = _make_directives_manager(tmp_path)
+    mgr.record("Neko", locale="en", kind="ban_topic", term="spoilers")
+
+    # 1. Real UserDirectivesManager reads once even if directive is deleted immediately after.
+    read_threads: list[int] = []
+    real_get_terms = mgr.get_active_terms
+
+    def read_then_delete(name, *, now=None):
+        read_threads.append(threading.get_ident())
+        terms = real_get_terms(name, now=now)
+        mgr.remove(name, "spoilers")
+        return terms
+
+    monkeypatch.setattr(mgr, "get_active_terms", read_then_delete)
+
+    async def _run_real():
+        main_tid = threading.get_ident()
+        t, b = await NotifyMixin._arender_directives_snapshot(mgr, "Neko", "en")
+        return main_tid, t, b
+
+    main_tid, snap_terms, snap_block = asyncio.run(_run_real())
+    assert len(read_threads) == 1
+    assert read_threads[0] != main_tid
+    assert snap_terms == ["spoilers"]
+    assert "spoilers" in snap_block
+
+    # 2. Sync-only snapshot helper offloads via asyncio.to_thread.
+    sync_threads: list[int] = []
+
+    class _SyncSnapshotStub:
+        def render_prompt_block_with_terms(self, _key, _lang):
+            sync_threads.append(threading.get_ident())
+            return ["sync-term"], "SYNC SNAPSHOT"
+
+    async def _run_sync():
+        main_tid_local = threading.get_ident()
+        t, b = await NotifyMixin._arender_directives_snapshot(_SyncSnapshotStub(), "Neko", "en")
+        return main_tid_local, t, b
+
+    sync_main_tid, sync_terms, sync_block = asyncio.run(_run_sync())
+    assert sync_terms == ["sync-term"]
+    assert sync_block == "SYNC SNAPSHOT"
+    assert len(sync_threads) == 1
+    assert sync_threads[0] != sync_main_tid
+
+    # 3. Unconfigured MagicMock falls back cleanly to get_active_terms + render_prompt_block.
+    mock_mgr = MagicMock()
+    mock_mgr.get_active_terms.return_value = ["mock-term"]
+    mock_mgr.render_prompt_block.return_value = "MOCK BLOCK"
+
+    async def _run_mock():
+        return await NotifyMixin._arender_directives_snapshot(mock_mgr, "Neko", "en")
+
+    mock_terms, mock_block = asyncio.run(_run_mock())
+    assert mock_terms == ["mock-term"]
+    assert mock_block == "MOCK BLOCK"
+    mock_mgr.get_active_terms.assert_called_once_with("Neko")
+    mock_mgr.render_prompt_block.assert_called_once_with("Neko", "en")
+
+
+def test_character_memory_runtime_cache_hooks_retire_revive_and_evict_user_directives(
+    tmp_path: Path, monkeypatch
+):
+    """character_memory retire/revive/evict hooks drive user_directives singleton and pending set."""
+    import memory.user_directives as ud_mod
+    from utils.character_memory import (
+        evict_character_runtime_caches,
+        retire_character_runtime_caches,
+        revive_character_runtime_caches,
+    )
+
+    # 1. Existing singleton path.
+    mgr = _make_directives_manager(tmp_path)
+    monkeypatch.setattr(ud_mod, "_GLOBAL_MANAGER", mgr)
+    monkeypatch.setattr(ud_mod, "_PENDING_RETIREMENTS", set())
+
+    saved = mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1000.0)
+    assert saved["term"] == "加班"
+    mimi_dir = tmp_path / "Mimi"
+    shutil.rmtree(mimi_dir)
+
+    retire_character_runtime_caches("Mimi")
+    assert mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1005.0) == {}
+    assert not mimi_dir.exists()
+
+    revive_character_runtime_caches("Mimi")
+    revived = mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1010.0)
+    assert revived["term"] == "加班"
+    assert (mimi_dir / "user_directives.json").is_file()
+
+    shutil.rmtree(mimi_dir)
+    retire_character_runtime_caches("Mimi")
+    assert mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1015.0) == {}
+    assert not mimi_dir.exists()
+
+    evict_character_runtime_caches("Mimi")
+    recreated = mgr.record("Mimi", locale="zh", kind="ban_topic", term="加班", now=1020.0)
+    assert recreated["term"] == "加班"
+    assert (mimi_dir / "user_directives.json").is_file()
+
+    # 2. Pre-construction pending retirement survives lazy singleton creation.
+    monkeypatch.setattr(ud_mod, "_GLOBAL_MANAGER", None)
+    monkeypatch.setattr(ud_mod, "_PENDING_RETIREMENTS", set())
+
+    retire_character_runtime_caches("BeforeBoot")
+    assert ud_mod._GLOBAL_MANAGER is None
+    lazy_mgr = ud_mod.get_user_directives_manager()
+    lazy_mgr._config_manager = _make_cm(tmp_path)
+    assert lazy_mgr.record("BeforeBoot", locale="zh", kind="ban_topic", term="加班") == {}
+    assert not (tmp_path / "BeforeBoot").exists()
+
+    revive_character_runtime_caches("BeforeBoot")
+    assert lazy_mgr.record("BeforeBoot", locale="zh", kind="ban_topic", term="加班")["term"] == "加班"
+    assert (tmp_path / "BeforeBoot" / "user_directives.json").is_file()

@@ -61,9 +61,19 @@ def _authority():
     return registered_writer(directory) or ChatSyncWriter(directory, witness)
 
 
-def _uid(name):
-    profile = runtime._config_manager.load_characters().get('猫娘', {}).get(name)
+def _extract_uid(data, name):
+    """Extract character UID safely from a characters payload dict."""
+    if not isinstance(data, dict):
+        return None
+    characters = data.get('猫娘')
+    if not isinstance(characters, dict):
+        return None
+    profile = characters.get(name)
     return get_character_uid(profile) if isinstance(profile, dict) else None
+
+
+def _uid(name):
+    return _extract_uid(runtime._config_manager.load_characters(), name)
 
 
 def _cached_uid(name):
@@ -82,15 +92,14 @@ def _cached_uid(name):
         cache = getattr(cm, '_characters_cache', None)
         if not isinstance(cache, dict):
             return True, None
-        profile = (cache.get('猫娘') or {}).get(name)
-    return True, (get_character_uid(profile) if isinstance(profile, dict) else None)
+        uid = _extract_uid(cache, name)
+    return True, uid
 
 
 async def _auid(name):
     """Resolve character UID asynchronously via ``aload_characters``."""
     data = await runtime._config_manager.aload_characters()
-    profile = data.get('猫娘', {}).get(name)
-    return get_character_uid(profile) if isinstance(profile, dict) else None
+    return _extract_uid(data, name)
 
 
 def _binding(uid):
@@ -494,9 +503,14 @@ def _raise_lineage(name):
     atomic_write_json(path, state, ensure_ascii=False, indent=2)
 
 
-def _queue_capture_with_uid(name, uid, *, force=False):
+def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
     """Enqueue a local snapshot capture using a known ``uid``, or ``None`` to
-    resolve ``uid`` asynchronously inside the worker task."""
+    resolve ``uid`` asynchronously inside the worker task.
+
+    When ``verify_uid`` is True (callers that read an unvalidated in-memory
+    character cache), ``run()`` re-verifies the UID via ``_auid`` before
+    publishing so cross-process delete+recreate picks up the new UID.
+    """
     if uid is not None:
         _capture_intents[uid] = force or _capture_intents.get(uid, False)
         _capture_requests[name] = _capture_intents[uid] or _capture_requests.get(name, False)
@@ -508,22 +522,31 @@ def _queue_capture_with_uid(name, uid, *, force=False):
 
     async def run():
         resolved_uid = resolved[0]
-        if resolved_uid is None:
-            resolved_uid = await _auid(name)
-            if resolved_uid is None:
-                _capture_requests.pop(name, None)
-                return
-            resolved[0] = resolved_uid
-            _capture_intents[resolved_uid] = (
-                _capture_requests.get(name, False)
-                or _capture_intents.get(resolved_uid, False)
-            )
-            _capture_requests[name] = _capture_intents[resolved_uid]
         delay = 0.2
         while name in _capture_requests:
             await asyncio.sleep(delay)
             requested = _capture_requests.pop(name)
             try:
+                if resolved_uid is None or verify_uid:
+                    fresh_uid = await _auid(name)
+                    if fresh_uid is None:
+                        _capture_requests.pop(name, None)
+                        return
+                    if fresh_uid != resolved_uid:
+                        prev_force = (
+                            _capture_intents.pop(resolved_uid, False)
+                            if resolved_uid is not None
+                            else False
+                        )
+                        resolved_uid = fresh_uid
+                        resolved[0] = fresh_uid
+                        _capture_intents[resolved_uid] = (
+                            requested
+                            or prev_force
+                            or _capture_requests.get(name, False)
+                            or _capture_intents.get(resolved_uid, False)
+                        )
+                        requested = _capture_intents[resolved_uid]
                 if not await asyncio.to_thread(_publishable, resolved_uid):
                     # Unsynced characters must not queue behind the owner locks;
                     # _capture would reach the same verdict after taking them.
@@ -541,7 +564,7 @@ def _queue_capture_with_uid(name, uid, *, force=False):
             except LongTermMemoryCapacityExceeded:
                 # The same unchanged views cannot succeed on a timer. A later
                 # memory update queues a fresh capture without trimming history.
-                if name not in _capture_requests:
+                if resolved_uid is not None and name not in _capture_requests:
                     _capture_intents.pop(resolved_uid, None)
                 delay = 0.2
             except Exception:
@@ -554,8 +577,11 @@ def _queue_capture_with_uid(name, uid, *, force=False):
             _capture_tasks.pop(name, None)
             if task.cancelled():
                 _capture_requests.pop(name, None)
+            elif task.exception() is not None:
+                _capture_requests.pop(name, None)
+                logger.warning('[LongTermSync] capture task stopped after unhandled error')
             elif name in _capture_requests:
-                _queue_capture_with_uid(name, resolved[0])
+                _queue_capture_with_uid(name, resolved[0], verify_uid=verify_uid)
     task = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
     _capture_tasks[name] = task
     task.add_done_callback(finished)
@@ -568,7 +594,7 @@ def queue_capture(name, *, force=False):
         uid = _uid(name)
         if uid is None:
             return
-    _queue_capture_with_uid(name, uid, force=force)
+    _queue_capture_with_uid(name, uid, force=force, verify_uid=has_cache)
 
 
 async def aqueue_capture(name, *, force=False):

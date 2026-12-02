@@ -108,6 +108,30 @@ class NotifyMixin:
             return await async_get(key)
         return await asyncio.to_thread(manager.get_active_terms, key)
 
+    @staticmethod
+    async def _arender_directives_snapshot(
+        manager, key: str, lang: str,
+    ) -> tuple[list[str], str]:
+        """Return ``(active_terms, rendered_block)`` from one snapshot off the event loop.
+
+        Prefers ``arender_prompt_block_with_terms`` or
+        ``render_prompt_block_with_terms`` (detected via ``inspect.getattr_static``
+        so unconfigured ``MagicMock`` stubs are not tripped), falling back to
+        ``_aget_active_directive_terms`` + ``_arender_directives_block`` for
+        lightweight test doubles that only define the two separate methods.
+        """
+        if inspect.getattr_static(manager, "arender_prompt_block_with_terms", None) is not None:
+            async_snapshot = getattr(manager, "arender_prompt_block_with_terms", None)
+            if inspect.iscoroutinefunction(async_snapshot):
+                return await async_snapshot(key, lang)
+        if inspect.getattr_static(manager, "render_prompt_block_with_terms", None) is not None:
+            sync_snapshot = getattr(manager, "render_prompt_block_with_terms", None)
+            if callable(sync_snapshot):
+                return await asyncio.to_thread(sync_snapshot, key, lang)
+        terms = await NotifyMixin._aget_active_directive_terms(manager, key)
+        block = await NotifyMixin._arender_directives_block(manager, key, lang)
+        return terms, block
+
     def _has_connected_websocket(self) -> bool:
         websocket = self.websocket
         if not websocket or not hasattr(websocket, "client_state"):
@@ -413,8 +437,9 @@ class NotifyMixin:
             # _build_initial_prompt injection. Incremental-only injection makes session bans depend on
             # which were just uttered, differing from
             # rebuilt-session ban sets.
-            active_terms = await NotifyMixin._aget_active_directive_terms(manager, key)
-            block = await NotifyMixin._arender_directives_block(manager, key, _lang)
+            active_terms, block = await NotifyMixin._arender_directives_snapshot(
+                manager, key, _lang,
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] mid-session render failed: %s", exc)
             return

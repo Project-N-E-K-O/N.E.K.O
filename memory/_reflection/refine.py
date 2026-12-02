@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 
 from memory._reflection.ontology import validate_reflection_ontology
 from memory.evidence import (
@@ -134,13 +134,38 @@ def _resolve_ontology_metadata(
     return relation_type, temporal_scope
 
 
+def _temporal_sort_key(value: object) -> datetime | None:
+    """Return a UTC-aware ``datetime`` sort key for ``value``, or ``None``.
+
+    Aware timestamps convert directly to ``timezone.utc`` so DST fall-back
+    instants (such as ``01:50-04:00`` vs ``01:10-05:00``) retain true
+    chronological order. Naive timestamps are interpreted in local time and
+    converted to UTC (falling back to tagging as UTC on boundary dates where
+    ``astimezone()`` overflows on OS limits).
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    parsed = _parse_iso_safe(value)
+    if parsed is None:
+        return None
+    try:
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc)
+        return parsed.astimezone().astimezone(timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        # Boundary dates (e.g. year 0001 / 9999 where local astimezone() raises
+        # OSError/OverflowError) fall back to UTC tagging so all keys stay
+        # aware-comparable without crashing.
+        return parsed.replace(tzinfo=timezone.utc)
+
+
 def _pick_temporal_boundary(values: list[str], *, latest: bool) -> str | None:
-    """Pick an original ISO boundary after ordering represented instants."""
+    """Pick an original ISO boundary after ordering represented UTC instants."""
     parsed: list[tuple[datetime, str]] = []
     for value in values:
-        item = _parse_oldest_at(value)
-        if item is not None:
-            parsed.append(item)
+        instant = _temporal_sort_key(value)
+        if instant is not None:
+            parsed.append((instant, value))
     if parsed:
         pick = max if latest else min
         return pick(parsed, key=lambda item: item[0])[1]
@@ -154,11 +179,11 @@ def _latest_temporal_source(srcs: list[dict]) -> dict:
         if not isinstance(source, dict):
             continue
         start_iso, end_iso = explicit_event_window(source)
-        represented = _parse_oldest_at(start_iso)
+        represented = _temporal_sort_key(start_iso)
         if represented is None:
-            represented = _parse_oldest_at(end_iso)
+            represented = _temporal_sort_key(end_iso)
         if represented is not None:
-            dated.append((represented[0], source))
+            dated.append((represented, source))
     if dated:
         return max(dated, key=lambda item: item[0])[1]
     return srcs[0] if srcs else {}
@@ -167,10 +192,11 @@ def _latest_temporal_source(srcs: list[dict]) -> dict:
 def _merged_event_window(srcs: list[dict]) -> tuple[str | None, str | None]:
     """Compute the event time-window union across all merged sources.
 
-    Mirrors ``memory/scoped_refine.py``: uses explicit event windows (excluding
-    synthesis-time ``created_at`` fallbacks), picks the earliest valid
-    ``event_start_at``, and leaves ``event_end_at`` open (``None``) when any
-    explicitly windowed source is open-ended; otherwise picks the latest valid
+    Uses explicit event windows (excluding synthesis-time ``created_at``
+    fallbacks), picks the earliest valid boundary as ``event_start_at`` (using
+    ``end`` for end-only explicit windows so they are not clipped by later
+    windows), and leaves ``event_end_at`` open (``None``) when any explicitly
+    windowed source is open-ended; otherwise picks the latest valid
     ``event_end_at``.
     """
     explicit_windows = [
@@ -183,7 +209,7 @@ def _merged_event_window(srcs: list[dict]) -> tuple[str | None, str | None]:
     ]
     if not explicit_windows:
         return None, None
-    starts = [start for start, _ in explicit_windows if start]
+    starts = [start or end for start, end in explicit_windows]
     ends = [end for _, end in explicit_windows]
     merged_start = _pick_temporal_boundary(starts, latest=False)
     merged_end = (

@@ -608,15 +608,22 @@ class WritePipelineMixin:
             if on_disk and not self._facts.get(lanlan_name):
                 self._facts.pop(lanlan_name, None)
         existing_facts = await self.aload_facts(lanlan_name)
-        existing_hashes = {f.get('hash') for f in existing_facts if f.get('hash')}
+        existing_hashes = {
+            h for f in existing_facts
+            if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
+        }
         # hash → fact lookup (upgrade path only). aload_facts already caches the list in place;
         # read without copying here.
         hash_to_existing = {
-            f.get('hash'): f for f in existing_facts if f.get('hash')
+            h: f for f in existing_facts
+            if isinstance(f, dict) and isinstance(h := f.get('hash'), str) and h
         }
         # id → fact lookup: after Stage-2 semantic match, find existing fact by ID and compare daily
         # event_date for exemptions (repeated events on different dates are not duplicates, CodeRabbit).
-        facts_by_id = {f.get('id'): f for f in existing_facts if f.get('id')}
+        facts_by_id = {
+            fid: f for f in existing_facts
+            if isinstance(f, dict) and (fid := _readable_fact_id(f)) is not None
+        }
 
         if semantic_dedup and self._time_indexed is not None:
             # Check once per batch, not per fact; no process cache needed outside loop.

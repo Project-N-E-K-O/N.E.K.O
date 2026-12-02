@@ -116,10 +116,8 @@ class Outbox:
         path = self._outbox_path(name)
         default_dir = os.path.join(str(self._config_manager.memory_dir), name)
         if os.path.dirname(path) == default_dir:
-            return os.path.join(
-                ensure_character_dir(self._config_manager.memory_dir, name),
-                'outbox.ndjson',
-            )
+            ensure_character_dir(self._config_manager.memory_dir, name)
+            return path
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
