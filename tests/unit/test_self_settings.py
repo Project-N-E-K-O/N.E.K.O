@@ -5129,7 +5129,23 @@ async def test_round5_low_write_waiting_on_lock_aborts_cleanly_when_turn_turns_s
     monkeypatch.setattr(service, "extract_self_settings_intent", _extract_sub)
 
     is_stale = False
-    await service._GLOBAL_CONVERSATION_SETTINGS_LOCK.acquire()
+    base_lock = asyncio.Lock()
+    acquire_entered = asyncio.Event()
+    await base_lock.acquire()
+
+    class _ObservedLock:
+        async def acquire(self) -> bool:
+            acquire_entered.set()
+            return await base_lock.acquire()
+
+        def release(self) -> None:
+            base_lock.release()
+
+        def locked(self) -> bool:
+            return base_lock.locked()
+
+    monkeypatch.setattr(service, "_GLOBAL_CONVERSATION_SETTINGS_LOCK", _ObservedLock())
+
     write_task: asyncio.Task[Any] | None = None
     try:
         write_task = asyncio.create_task(
@@ -5144,15 +5160,14 @@ async def test_round5_low_write_waiting_on_lock_aborts_cleanly_when_turn_turns_s
                 abort_if_stale=lambda: is_stale,
             )
         )
-        # Yield a few turns so write_task completes extraction + pre-check and queues on the lock.
-        for _ in range(5):
-            await asyncio.sleep(0)
+        # Deterministically wait until write_task has entered acquire() and blocked on base_lock.
+        await asyncio.wait_for(acquire_entered.wait(), timeout=1.0)
         assert not write_task.done()
 
         # Newer turn arrives while write_task is blocked waiting for the lock!
         is_stale = True
     finally:
-        service._GLOBAL_CONVERSATION_SETTINGS_LOCK.release()
+        base_lock.release()
 
     assert write_task is not None
     res = await asyncio.wait_for(write_task, timeout=2.0)
@@ -5160,7 +5175,7 @@ async def test_round5_low_write_waiting_on_lock_aborts_cleanly_when_turn_turns_s
     assert res["acted"] is False
     assert prefs.settings["subtitleEnabled"] is False
     assert await ledger.list_changes(limit=10) == []
-    assert not service._GLOBAL_CONVERSATION_SETTINGS_LOCK.locked()
+    assert not base_lock.locked()
 
 
 @pytest.mark.asyncio
@@ -5404,4 +5419,705 @@ async def test_round5_char_language_partial_success_and_low_tool_undo_runtime_sy
     assert undo_ok["acted"] is True
     assert "runtime_sync_failed" not in undo_ok
     assert loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, "en") not in undo_ok["text"]
+    cards.reset_for_tests()
+
+
+# ---------------------------------------------------------------------------
+# 16. Round 6 regressions (Codex P2s + CodeRabbit R5)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_round6_ui_language_partial_sync_propagates_runtime_sync_failed_forward_and_rollback(
+    isolated_env,
+):
+    """ui.language partial character sync sets runtime_sync_failed=True on both forward card approval and rollback."""
+    from config.prompts.prompts_self_settings import CARD_REPORT_RUNTIME_SYNC_WARNING, loc_self_settings
+
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+    prefs.ui_language = "zh-CN"
+
+    char_lang = {"Lanlan": "en"}
+    sync_mode = {"partial": True}
+
+    async def _read_char_lang(name: str) -> str | None:
+        return char_lang.get(name)
+
+    async def _apply_char_lang(
+        name: str,
+        language: str,
+        *,
+        expected_language: object = service._UNSET_EXPECTED,
+        expected_character_uid: str | None = None,
+    ) -> dict[str, Any]:
+        del expected_language, expected_character_uid
+        prev = char_lang.get(name)
+        char_lang[name] = language
+        if sync_mode["partial"]:
+            return {
+                "success": False,
+                "partial_success": True,
+                "language": language,
+                "previous_language": prev,
+                "error": "session reset incomplete",
+            }
+        return {"success": True, "language": language, "previous_language": prev}
+
+    async def _persist_ui_and_sync(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        conv_sync = await _apply_char_lang("Lanlan", normalized)
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "Lanlan",
+            "partial_success": bool(conv_sync.get("partial_success")),
+            "conversation_sync": conv_sync,
+        }
+
+    configure_host(
+        read_character_language_preference=_read_char_lang,
+        apply_character_language_preference=_apply_char_lang,
+        persist_ui_language_and_sync=_persist_ui_and_sync,
+    )
+
+    # 1. Forward apply via confirmation card with partial character sync warning -> runtime_sync_failed=True.
+    spec_ui = resolve_setting_spec("ui.language")
+    assert spec_ui is not None
+    state = await service._read_current_setting_state(spec_ui, "Lanlan", session_manager=sm)
+    _txt, emitted, card = await service._emit_confirmation_card(
+        spec=spec_ui,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        target_value="ja",
+        state=state,
+        conflict_warnings=[],
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert emitted is True and card is not None
+
+    ans = await cards.answer_card(
+        card.task_id,
+        question_id=card.question_id,
+        choice="once",
+        session_manager=sm,
+    )
+    assert ans["success"] is True and ans["outcome"] == cards.ACCEPTED
+    assert ans["runtime_sync_failed"] is True
+    assert loc_self_settings(CARD_REPORT_RUNTIME_SYNC_WARNING, "en") in mgr.callbacks[-1]["summary"]
+    fwd_cid = ans["change"]["change_id"]
+    assert (await ledger.get_change(fwd_cid))["status"] == "applied"
+
+    # 2. Rollback with partial character sync warning -> runtime_sync_failed=True while ledger commits cleanly.
+    rb_partial = await service.rollback_change(fwd_cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_partial["success"] is True and rb_partial["status_code"] == 200
+    assert rb_partial["runtime_sync_failed"] is True
+    assert (await ledger.get_change(fwd_cid))["status"] == "reverted"
+    assert prefs.ui_language == "zh-CN"
+    assert char_lang["Lanlan"] == "en"
+
+    # 3. Clean sync omits runtime_sync_failed on both forward and rollback.
+    sync_mode["partial"] = False
+    fwd_clean = await service._apply_setting_mutation(
+        spec_ui,
+        "ko",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert fwd_clean["success"] is True
+    assert "runtime_sync_failed" not in fwd_clean
+    rb_clean = await service.rollback_change(
+        fwd_clean["change"]["change_id"],
+        force=False,
+        lang="en",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert rb_clean["success"] is True
+    assert "runtime_sync_failed" not in rb_clean
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round6_persona_preset_rollback_detects_full_override_payload_drift_under_same_preset_id(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Non-forced persona_preset rollback detects chat_sync edits to prompt_guidance/source under the same preset_id."""
+    from utils.config_manager import get_reserved, set_reserved
+    from utils.persona_presets import list_persona_presets
+
+    presets = list_persona_presets()
+    p1 = presets[0]["preset_id"]
+    spec_p = resolve_setting_spec("character.persona_preset")
+    assert spec_p is not None
+
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "character_uid", "uid-p1")
+    initial_override = {
+        "preset_id": p1,
+        "source": "chat_sync",
+        "prompt_guidance": "Original user-tuned guidance",
+    }
+    set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", copy.deepcopy(initial_override))
+
+    init_calls: list[str] = []
+    clear_calls: list[str] = []
+
+    async def _spy_init(name: str, **_kw: Any) -> None:
+        init_calls.append(name)
+
+    async def _spy_clear(_cm: Any, name: str, **_kw: Any) -> None:
+        clear_calls.append(name)
+
+    configure_host(
+        get_init_one_catgirl=lambda: _spy_init,
+        clear_character_recent_history=_spy_clear,
+    )
+
+    fwd = await service._apply_setting_mutation(
+        spec_p,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert fwd["success"] is True
+    cid = fwd["change"]["change_id"]
+    row = await ledger.get_change(cid)
+    assert row is not None
+    committed_override = get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None)
+    assert row["metadata"]["committed_persona_override"] == committed_override
+    assert row["metadata"]["previous_persona_override"] == initial_override
+
+    # Simulate an out-of-band chat_sync edit that keeps preset_id == p1 but alters source & prompt_guidance.
+    drifted_override = copy.deepcopy(committed_override)
+    drifted_override["source"] = "chat_sync"
+    drifted_override["prompt_guidance"] = "Updated guidance from chat_sync"
+    set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", copy.deepcopy(drifted_override))
+
+    init_calls.clear()
+    clear_calls.clear()
+
+    # 1. Non-forced REST rollback MUST reject 409 setting_drifted without overwriting or clearing recent history.
+    rb_drifted = await service.rollback_change(cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_drifted["success"] is False
+    assert rb_drifted["status_code"] == 409
+    assert rb_drifted["code"] == "setting_drifted"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) == drifted_override
+    assert init_calls == [] and clear_calls == []
+
+    # 2. Tool-initiated undo MUST also reject as drifted before emitting a confirmation card.
+    async def _extract_undo_p(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="undo",
+            key="character.persona_preset",
+            value=None,
+            user_requested_this_change=True,
+            used_llm=True,
+            value_provided=False,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_p)
+    undo_res = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="undo persona preset",
+        raw_user_text="undo persona preset",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert undo_res["status"] == "drifted"
+    assert undo_res["acted"] is False
+    assert cards.waiting_rows() == []
+
+    # 3. Direct non-forced rollback even without explicit cas_hash still verifies committed_persona_override under lock.
+    direct_drifted = await service._apply_setting_mutation(
+        spec_p,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="rollback",
+        cas_hash=None,
+        rollback_change_id=cid,
+        force=False,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert direct_drifted["success"] is False and direct_drifted.get("drifted") is True
+    assert init_calls == [] and clear_calls == []
+
+    # 4. force=True overrides payload drift and restores original previous_persona_override verbatim.
+    rb_forced = await service.rollback_change(cid, force=True, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_forced["success"] is True and rb_forced["status_code"] == 200
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) == initial_override
+    assert init_calls == ["Lanlan"] and clear_calls == ["Lanlan"]
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round6_explicit_json_null_resets_writable_bool_settings_to_default_while_omitted_value_rejected(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Explicit JSON null resets writable bool settings to default, while omitted value or int null stays rejected."""
+    from utils import llm_client as llm_client_mod
+
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    queued: list[dict[str, Any]] = []
+
+    class _FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def ainvoke(self, _messages):
+            return SimpleNamespace(content=json.dumps(queued.pop(0)))
+
+    async def _fake_create_llm(*_a, **_kw):
+        return _FakeLLM()
+
+    monkeypatch.setattr(llm_client_mod, "create_chat_llm_async", _fake_create_llm)
+
+    # 1. Omitted "value" key for writable bool -> rejected (never silently resets).
+    prefs.settings["subtitleEnabled"] = True
+    queued.append(
+        {
+            "action": "set",
+            "key": "subtitleEnabled",
+            "user_requested_this_change": True,
+            "confidence": 0.9,
+        }
+    )
+    res_missing = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="change subtitles",
+        raw_user_text="change subtitles",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_missing["status"] == "invalid"
+    assert res_missing["acted"] is False
+    assert prefs.settings["subtitleEnabled"] is True
+
+    # 2. Explicit JSON null for LOW bool subtitleEnabled (default=False) resets True -> False.
+    queued.append(
+        {
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": None,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    res_reset_sub = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="reset subtitles to default",
+        raw_user_text="reset subtitles to default",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_reset_sub["status"] == "applied"
+    assert res_reset_sub["acted"] is True
+    assert prefs.settings["subtitleEnabled"] is False
+
+    # 3. Explicit JSON null when already at default -> universal no-op ("unchanged").
+    queued.append(
+        {
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": None,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    res_noop_sub = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="reset subtitles to default",
+        raw_user_text="reset subtitles to default",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_noop_sub["status"] == "unchanged"
+    assert res_noop_sub["acted"] is False
+
+    # 4. Explicit JSON null for MEDIUM bool autoMemoryRecallEnabled (default=True) emits confirmation card targeting True.
+    prefs.settings["autoMemoryRecallEnabled"] = False
+    queued.append(
+        {
+            "action": "set",
+            "key": "autoMemoryRecallEnabled",
+            "value": None,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    res_med_card = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="reset memory recall to default",
+        raw_user_text="reset memory recall to default",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_med_card["status"] == "card_sent"
+    assert res_med_card["card"].target_value is True
+    assert prefs.settings["autoMemoryRecallEnabled"] is False
+
+    # 5. Explicit JSON null for screenshot.local_save_enabled (default=False) resets True -> False.
+    prefs.screenshot_local_save = True
+    queued.append(
+        {
+            "action": "set",
+            "key": "screenshot.local_save_enabled",
+            "value": None,
+            "user_requested_this_change": True,
+            "confidence": 0.95,
+        }
+    )
+    res_shot = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="reset screenshot local save to default",
+        raw_user_text="reset screenshot local save to default",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_shot["status"] == "applied"
+    assert res_shot["acted"] is True
+    assert prefs.screenshot_local_save is False
+
+    # 6. Explicit JSON null for int setting proactiveChatInterval MUST stay rejected (invalid-unit guard).
+    prefs.settings["proactiveChatInterval"] = 60
+    queued.append(
+        {
+            "action": "set",
+            "key": "proactiveChatInterval",
+            "value": None,
+            "user_requested_this_change": True,
+            "confidence": 0.9,
+        }
+    )
+    res_int_null = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="set",
+        request="set proactive interval to 5 lightyears",
+        raw_user_text="set proactive interval to 5 lightyears",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_int_null["status"] == "invalid"
+    assert res_int_null["acted"] is False
+    assert prefs.settings["proactiveChatInterval"] == 60
+    cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round6_stale_turn_rechecked_inside_shielded_commit_units_before_disk_write(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Turning stale during the shielded create_task handoff aborts conversation, screenshot, and character_language writes."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # Helper flips is_stale=True when _check_rollback_target_still_applied runs inside the shielded unit.
+    stale_box = {"stale": False}
+    orig_check_rb = service._check_rollback_target_still_applied
+
+    async def _flip_stale_after_lock(*args: Any, **kwargs: Any) -> str | None:
+        stale_box["stale"] = True
+        return await orig_check_rb(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_check_rollback_target_still_applied", _flip_stale_after_lock)
+
+    # 1. Conversation setting unit aborts with zero disk write and releases lock.
+    prefs.settings["subtitleEnabled"] = False
+    stale_box["stale"] = False
+    spec_sub = resolve_setting_spec("subtitleEnabled")
+    assert spec_sub is not None
+    res_conv = await service._apply_setting_mutation(
+        spec_sub,
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+        abort_if_stale=lambda: stale_box["stale"],
+    )
+    assert res_conv["success"] is False and res_conv.get("stale") is True
+    assert prefs.settings["subtitleEnabled"] is False
+    assert not service._GLOBAL_CONVERSATION_SETTINGS_LOCK.locked()
+
+    # 2. Screenshot unit aborts with zero disk write and releases lock.
+    prefs.screenshot_local_save = False
+    stale_box["stale"] = False
+    spec_shot = resolve_setting_spec("screenshot.local_save_enabled")
+    assert spec_shot is not None
+    res_shot = await service._apply_setting_mutation(
+        spec_shot,
+        True,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+        abort_if_stale=lambda: stale_box["stale"],
+    )
+    assert res_shot["success"] is False and res_shot.get("stale") is True
+    assert prefs.screenshot_local_save is False
+    assert not service._SCREENSHOT_SETTING_LOCK.locked()
+
+    # 3. Character language unit aborts with zero apply_hook call and releases lock.
+    apply_calls: list[tuple[str, str]] = []
+
+    async def _spy_apply(name: str, language: str, **_kw: Any) -> dict[str, Any]:
+        apply_calls.append((name, language))
+        return {"success": True, "language": language}
+
+    configure_host(apply_character_language_preference=_spy_apply)
+    stale_box["stale"] = False
+    spec_lang = resolve_setting_spec("character.language_preference")
+    assert spec_lang is not None
+    res_lang = await service._apply_setting_mutation(
+        spec_lang,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+        abort_if_stale=lambda: stale_box["stale"],
+    )
+    assert res_lang["success"] is False and res_lang.get("stale") is True
+    assert apply_calls == []
+    assert not service._CHARACTER_LANGUAGE_SETTING_LOCK.locked()
+    assert await ledger.list_changes(limit=10) == []
+
+
+@pytest.mark.asyncio
+async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compensation_and_ui_lang_rollback(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """expected_character_uid guards character.language_preference writes/compensation and ui.language rollbacks."""
+    from utils.config_manager import set_reserved
+
+    cm = isolated_env["cm"]
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+    ledger = isolated_env["ledger"]
+    cards.reset_for_tests()
+
+    set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "character_uid", "uid-1")
+    prefs.ui_language = "zh-CN"
+    char_lang = {"Lanlan": "en"}
+    apply_invocations: list[dict[str, Any]] = []
+    race_uid_mismatch = {"enabled": False}
+
+    async def _read_char_lang(name: str) -> str | None:
+        return char_lang.get(name)
+
+    async def _apply_char_lang(
+        name: str,
+        language: str,
+        *,
+        expected_language: object = service._UNSET_EXPECTED,
+        expected_character_uid: str | None = None,
+    ) -> dict[str, Any]:
+        live_uid = service._read_character_uid(cm.characters["\u732b\u5a18"].get(name))
+        apply_invocations.append(
+            {
+                "name": name,
+                "language": language,
+                "expected_language": expected_language,
+                "expected_character_uid": expected_character_uid,
+                "live_uid": live_uid,
+            }
+        )
+        if race_uid_mismatch["enabled"]:
+            return {
+                "success": False,
+                "conflict": True,
+                "drifted": True,
+                "current_value": char_lang.get(name),
+                "previous_language": char_lang.get(name),
+                "character_uid": "uid-raced",
+            }
+        if expected_character_uid is not None and live_uid != expected_character_uid:
+            return {
+                "success": False,
+                "conflict": True,
+                "drifted": True,
+                "current_value": char_lang.get(name),
+                "previous_language": char_lang.get(name),
+                "character_uid": live_uid,
+            }
+        prev = char_lang.get(name)
+        char_lang[name] = language
+        return {
+            "success": True,
+            "language": language,
+            "previous_language": prev,
+            "character_uid": live_uid,
+        }
+
+    async def _persist_ui_and_sync(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        conv_sync = await _apply_char_lang("Lanlan", normalized)
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "Lanlan",
+            "conversation_sync": conv_sync,
+        }
+
+    configure_host(
+        read_character_language_preference=_read_char_lang,
+        apply_character_language_preference=_apply_char_lang,
+        persist_ui_language_and_sync=_persist_ui_and_sync,
+    )
+
+    # 1. character.language_preference write forwards expected_character_uid="uid-1", and ledger-failure
+    #    compensation forwards BOTH expected_language="ja" AND expected_character_uid="uid-1".
+    spec_lang = resolve_setting_spec("character.language_preference")
+    assert spec_lang is not None
+    orig_record = ledger.record_change
+
+    async def _fail_record_once(*_a: Any, **_kw: Any):
+        raise RuntimeError("sqlite disk full")
+
+    monkeypatch.setattr(ledger, "record_change", _fail_record_once)
+    fail_res = await service._apply_setting_mutation(
+        spec_lang,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert fail_res["success"] is False and fail_res["error"] == "ledger_write_failed"
+    assert len(apply_invocations) == 2
+    assert apply_invocations[0]["language"] == "ja"
+    assert apply_invocations[0]["expected_character_uid"] == "uid-1"
+    assert apply_invocations[1]["language"] == "en"
+    assert apply_invocations[1]["expected_language"] == "ja"
+    assert apply_invocations[1]["expected_character_uid"] == "uid-1"
+    assert char_lang["Lanlan"] == "en"
+    monkeypatch.setattr(ledger, "record_change", orig_record)
+
+    # 2. ui.language forward apply records synced_character_uid="uid-1".
+    spec_ui = resolve_setting_spec("ui.language")
+    assert spec_ui is not None
+    apply_invocations.clear()
+    ui_fwd = await service._apply_setting_mutation(
+        spec_ui,
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert ui_fwd["success"] is True
+    ui_cid = ui_fwd["change"]["change_id"]
+    ui_row = await ledger.get_change(ui_cid)
+    assert ui_row is not None
+    assert ui_row["metadata"]["synced_character_uid"] == "uid-1"
+    assert prefs.ui_language == "ja" and char_lang["Lanlan"] == "ja"
+
+    # 3. Racing UID drift inside apply_character_language_preference during ui.language rollback:
+    #    apply_hook receives expected_character_uid="uid-1", rejects drift, UI override is compensated back to "ja".
+    apply_invocations.clear()
+    race_uid_mismatch["enabled"] = True
+    rb_raced = await service.rollback_change(ui_cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    race_uid_mismatch["enabled"] = False
+    assert rb_raced["success"] is False
+    assert rb_raced["status_code"] == 409 and rb_raced["code"] == "setting_drifted"
+    assert apply_invocations[-1]["expected_character_uid"] == "uid-1"
+    assert prefs.ui_language == "ja"
+    assert char_lang["Lanlan"] == "ja"
+
+    # 4. Pre-sync UID drift: Lanlan deleted and recreated with uid-2 -> both REST rollback & tool undo reject drifted.
+    set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "character_uid", "uid-2")
+    apply_invocations.clear()
+    rb_pre = await service.rollback_change(ui_cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_pre["success"] is False
+    assert rb_pre["status_code"] == 409 and rb_pre["code"] == "setting_drifted"
+    assert apply_invocations == []
+    assert prefs.ui_language == "ja" and char_lang["Lanlan"] == "ja"
+
+    async def _extract_undo_ui(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="undo",
+            key="ui.language",
+            value=None,
+            user_requested_this_change=True,
+            used_llm=True,
+            value_provided=False,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo_ui)
+    undo_ui = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="undo ui language",
+        raw_user_text="undo ui language",
+        websocket=mgr.websocket,
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert undo_ui["status"] == "drifted" and undo_ui["acted"] is False
+    assert cards.waiting_rows() == []
+
+    # 5. force=True overrides UID drift and proceeds without expected_character_uid.
+    rb_forced = await service.rollback_change(ui_cid, force=True, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_forced["success"] is True and rb_forced["status_code"] == 200
+    assert apply_invocations[-1]["expected_character_uid"] is None
+    assert prefs.ui_language == "zh-CN" and char_lang["Lanlan"] == "en"
     cards.reset_for_tests()

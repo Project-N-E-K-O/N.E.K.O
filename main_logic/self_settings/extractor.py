@@ -66,6 +66,7 @@ class ExtractedIntent:
     confidence: float = 1.0
     raw_request: str = ""
     used_llm: bool = False
+    value_provided: bool = True
 
 
 def extract_fast_path(
@@ -89,6 +90,7 @@ def extract_fast_path(
             confidence=1.0,
             raw_request=clean_req,
             used_llm=False,
+            value_provided=False,
         )
 
     if norm_action == "undo" and not clean_req:
@@ -103,6 +105,7 @@ def extract_fast_path(
             confidence=1.0,
             raw_request="",
             used_llm=False,
+            value_provided=False,
         )
 
     if norm_action == "get" and clean_req:
@@ -116,6 +119,7 @@ def extract_fast_path(
                 confidence=1.0,
                 raw_request=clean_req,
                 used_llm=False,
+                value_provided=False,
             )
 
     return None
@@ -237,6 +241,7 @@ async def extract_intent_with_llm(
             confidence=conf,
             raw_request=clean_req,
             used_llm=True,
+            value_provided=False,
         )
 
     # Hard code lock 2: targeted action="undo" with unrecognized key NEVER degrades to latest rollback.
@@ -256,6 +261,7 @@ async def extract_intent_with_llm(
             confidence=conf,
             raw_request=clean_req,
             used_llm=True,
+            value_provided=False,
         )
 
     # Hard code lock 3: action="set" requires a resolved key (writable, guided, or denied),
@@ -281,6 +287,7 @@ async def extract_intent_with_llm(
         confidence=conf,
         raw_request=clean_req,
         used_llm=True,
+        value_provided=has_value_key,
     )
 
 

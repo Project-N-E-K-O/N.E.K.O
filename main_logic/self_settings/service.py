@@ -725,11 +725,11 @@ def _hook_accepts_kwarg(hook: Any, kwarg_name: str) -> bool:
 
 def _extract_ui_sync_rollback_meta(
     record: dict[str, Any] | None,
-) -> tuple[str, str | None, str | None]:
-    """Return ``(synced_char_name, synced_char_from, synced_char_to)`` from ledger metadata."""
+) -> tuple[str, str | None, str | None, str | None]:
+    """Return ``(synced_char_name, synced_char_from, synced_char_to, synced_char_uid)`` from ledger metadata."""
     rb_meta = record.get("metadata") if isinstance(record, dict) else None
     if not isinstance(rb_meta, dict):
-        return "", None, None
+        return "", None, None, None
     char_name = str(rb_meta.get("synced_character_name") or "").strip()
     from_raw = rb_meta.get("synced_character_language_from")
     char_from = (
@@ -743,7 +743,9 @@ def _extract_ui_sync_rollback_meta(
         if isinstance(to_raw, str) and is_supported_language_code(to_raw)
         else None
     )
-    return char_name, char_from, char_to
+    uid_raw = rb_meta.get("synced_character_uid")
+    char_uid = uid_raw.strip() if isinstance(uid_raw, str) and uid_raw.strip() else None
+    return char_name, char_from, char_to, char_uid
 
 
 async def _apply_setting_mutation(
@@ -812,6 +814,8 @@ async def _apply_setting_mutation(
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
                     return {"success": False, "error": rb_err}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
                 write_result = await asyncio.to_thread(
                     save_global_conversation_settings_versioned,
                     fields_payload,
@@ -943,9 +947,13 @@ async def _apply_setting_mutation(
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
                     return {"success": False, "error": rb_err}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
                 current_enabled = await asyncio.to_thread(is_local_save_enabled)
                 if cas_hash is not None and _json_hash(current_enabled) != cas_hash:
                     return {"success": False, "drifted": True}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
                 await asyncio.to_thread(set_local_save_enabled, new_bool)
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
@@ -985,6 +993,7 @@ async def _apply_setting_mutation(
         lock = _get_ui_language_lock()
 
         async def _commit_ui_language_unit() -> dict[str, Any]:
+            partial_sync_failed = False
             async with lock:
                 rollback_record: dict[str, Any] | None = None
                 if rollback_change_id:
@@ -997,7 +1006,9 @@ async def _apply_setting_mutation(
                 old_display = prev_override or get_global_language_full()
                 effective_after = target_value if target_value is not None else get_global_language_full()
 
-                rb_char_name, rb_char_from, rb_char_to = _extract_ui_sync_rollback_meta(rollback_record)
+                rb_char_name, rb_char_from, rb_char_to, rb_char_uid = _extract_ui_sync_rollback_meta(
+                    rollback_record
+                )
                 # Whenever rollback metadata names the character synced during forward apply,
                 # restore that recorded character directly instead of delegating to
                 # persist_ui_language_and_sync (which would overwrite a different current
@@ -1007,10 +1018,12 @@ async def _apply_setting_mutation(
                 is_rollback = bool(rollback_change_id)
                 use_recorded_rb_char_restore = bool(is_rollback and rb_char_name)
                 check_rb_char_drift = bool(not force and use_recorded_rb_char_restore and rb_char_to)
+                check_rb_char_uid = bool(not force and use_recorded_rb_char_restore and rb_char_uid)
 
                 synced_char_name: str | None = None
                 synced_char_from: str | None = None
                 synced_char_to: str | None = None
+                synced_char_uid: str | None = None
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
                 read_char_hook = _HOST_HOOKS.get("read_character_language_preference")
 
@@ -1019,12 +1032,17 @@ async def _apply_setting_mutation(
                     char_target_lang: str,
                     *,
                     expected_language: object = _UNSET_EXPECTED,
+                    expected_character_uid: str | None = None,
                 ) -> tuple[bool, dict[str, Any] | None, str, bool]:
                     apply_kwargs: dict[str, Any] = {}
                     if expected_language is not _UNSET_EXPECTED and _hook_accepts_kwarg(
                         apply_hook, "expected_language"
                     ):
                         apply_kwargs["expected_language"] = expected_language
+                    if expected_character_uid is not None and _hook_accepts_kwarg(
+                        apply_hook, "expected_character_uid"
+                    ):
+                        apply_kwargs["expected_character_uid"] = expected_character_uid
                     sync_drifted = False
                     try:
                         sync_res = await apply_hook(char_name, char_target_lang, **apply_kwargs)
@@ -1102,6 +1120,7 @@ async def _apply_setting_mutation(
                 if target_value is None or is_rollback:
                     target_char = ""
                     target_char_lang = ""
+                    target_char_uid: str | None = None
                     prev_char_lang: str | None = None
                     if callable(apply_hook) and (not is_rollback or use_recorded_rb_char_restore):
                         characters = await cm.aload_characters()
@@ -1119,6 +1138,13 @@ async def _apply_setting_mutation(
                         if candidate_char and candidate_char in catgirls and candidate_lang:
                             target_char = candidate_char
                             target_char_lang = candidate_lang
+                            target_char_uid = _read_character_uid(catgirls.get(target_char))
+                            if check_rb_char_uid and target_char_uid != rb_char_uid:
+                                return {
+                                    "success": False,
+                                    "drifted": True,
+                                    "drifted_character": target_char,
+                                }
                             if callable(read_char_hook):
                                 pre_read_ok = False
                                 raw_prev_char: Any = None
@@ -1156,14 +1182,16 @@ async def _apply_setting_mutation(
                             target_char,
                             target_char_lang,
                             expected_language=rb_char_to if check_rb_char_drift else _UNSET_EXPECTED,
+                            expected_character_uid=rb_char_uid if check_rb_char_uid else None,
                         )
                         if sync_drifted:
                             drift_resp: dict[str, Any] = {
                                 "success": False,
                                 "drifted": True,
-                                "expected_value": rb_char_to,
                                 "drifted_character": target_char,
                             }
+                            if rb_char_to is not None:
+                                drift_resp["expected_value"] = rb_char_to
                             if isinstance(sync_res, dict) and "current_value" in sync_res:
                                 drift_resp["current_value"] = sync_res["current_value"]
                             elif callable(read_char_hook):
@@ -1180,6 +1208,11 @@ async def _apply_setting_mutation(
                             return drift_resp
                         if not ok:
                             return {"success": False, "error": err_msg}
+                        if isinstance(sync_res, dict) and (
+                            sync_res.get("partial_success") is True
+                            or sync_res.get("success") is not True
+                        ):
+                            partial_sync_failed = True
                         synced_char_name = target_char
                         synced_char_from = (
                             sync_res.get("previous_language")
@@ -1187,6 +1220,12 @@ async def _apply_setting_mutation(
                             else prev_char_lang
                         )
                         synced_char_to = target_char_lang
+                        res_uid = (
+                            str(sync_res.get("character_uid") or "").strip() or None
+                            if isinstance(sync_res, dict)
+                            else None
+                        )
+                        synced_char_uid = res_uid if res_uid is not None else target_char_uid
                 else:
                     persist_hook = _HOST_HOOKS.get("persist_ui_language_and_sync")
                     if callable(persist_hook):
@@ -1215,6 +1254,17 @@ async def _apply_setting_mutation(
                         if not ok:
                             return {"success": False, "error": err_msg}
                         conv_sync = res.get("conversation_sync") if isinstance(res, dict) else None
+                        if isinstance(res, dict) and (
+                            res.get("partial_success") is True
+                            or (
+                                isinstance(conv_sync, dict)
+                                and (
+                                    conv_sync.get("partial_success") is True
+                                    or conv_sync.get("success") is False
+                                )
+                            )
+                        ):
+                            partial_sync_failed = True
                         reported_char = (
                             str(res.get("character_name") or "").strip()
                             if isinstance(res, dict)
@@ -1232,6 +1282,15 @@ async def _apply_setting_mutation(
                                 if isinstance(conv_sync, dict) and conv_sync.get("language")
                                 else target_value
                             )
+                            conv_uid = (
+                                str(conv_sync.get("character_uid") or "").strip() or None
+                                if isinstance(conv_sync, dict)
+                                else None
+                            )
+                            if conv_uid is not None:
+                                synced_char_uid = conv_uid
+                            elif resolved_char in catgirls:
+                                synced_char_uid = _read_character_uid(catgirls.get(resolved_char))
                     else:
                         saved = await asave_ui_language_override(target_value)
                         if not saved:
@@ -1244,6 +1303,8 @@ async def _apply_setting_mutation(
                         "synced_character_language_from": synced_char_from,
                         "synced_character_language_to": synced_char_to,
                     }
+                    if synced_char_uid is not None:
+                        ledger_metadata["synced_character_uid"] = synced_char_uid
 
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
@@ -1274,10 +1335,25 @@ async def _apply_setting_mutation(
                             and callable(apply_hook)
                             and is_supported_language_code(synced_char_from)
                         ):
-                            comp_sync = await apply_hook(synced_char_name, synced_char_from)
+                            comp_sync_kwargs: dict[str, Any] = {}
+                            if synced_char_to and _hook_accepts_kwarg(apply_hook, "expected_language"):
+                                comp_sync_kwargs["expected_language"] = synced_char_to
+                            if synced_char_uid is not None and _hook_accepts_kwarg(
+                                apply_hook, "expected_character_uid"
+                            ):
+                                comp_sync_kwargs["expected_character_uid"] = synced_char_uid
+                            comp_sync = await apply_hook(
+                                synced_char_name,
+                                synced_char_from,
+                                **comp_sync_kwargs,
+                            )
                             if not isinstance(comp_sync, dict) or (
-                                comp_sync.get("success") is not True
-                                and not comp_sync.get("partial_success")
+                                comp_sync.get("drifted") is True
+                                or comp_sync.get("conflict") is True
+                                or (
+                                    comp_sync.get("success") is not True
+                                    and not comp_sync.get("partial_success")
+                                )
                             ):
                                 logger.error(
                                     "[%s] self_settings ui_language ledger-failure character compensation incomplete: %r",
@@ -1294,7 +1370,7 @@ async def _apply_setting_mutation(
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
                 ui_lang_rev = _UI_LANGUAGE_BROADCAST_REVISION
 
-            runtime_sync_failed = False
+            runtime_sync_failed = partial_sync_failed
             try:
                 snap = await aload_global_conversation_settings_snapshot()
                 await _notify_settings_changed(
@@ -1338,6 +1414,8 @@ async def _apply_setting_mutation(
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
                     return {"success": False, "error": rb_err}
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
                 async with character_config_mutation_lock:
                     chars_now = await cm.aload_characters()
                     char_now = (chars_now.get(_CHARACTER_CATGIRL_KEY) or {}).get(lanlan_name)
@@ -1355,6 +1433,8 @@ async def _apply_setting_mutation(
                         "drifted": True,
                         "current_value": state_now.get("value"),
                     }
+                if callable(abort_if_stale) and abort_if_stale():
+                    return {"success": False, "stale": True, "error": "stale"}
                 old_lang = state_now.get("value")
                 previous_explicit_durable: str | None = (
                     state_now.get("durable_value") if state_now.get("durable_available") else None
@@ -1362,6 +1442,7 @@ async def _apply_setting_mutation(
                 effective_target = target_value or get_global_language_full()
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
                 runtime_sync_failed = False
+                written_uid = current_uid
                 if callable(apply_hook):
                     apply_kwargs: dict[str, Any] = {}
                     if cas_hash is not None and _hook_accepts_kwarg(apply_hook, "expected_language"):
@@ -1370,6 +1451,13 @@ async def _apply_setting_mutation(
                             if state_now.get("durable_available")
                             else state_now.get("value")
                         )
+                    atomic_expected_uid = (
+                        expected_character_uid if expected_character_uid is not None else current_uid
+                    )
+                    if atomic_expected_uid is not None and _hook_accepts_kwarg(
+                        apply_hook, "expected_character_uid"
+                    ):
+                        apply_kwargs["expected_character_uid"] = atomic_expected_uid
                     try:
                         res = await apply_hook(lanlan_name, effective_target, **apply_kwargs)
                     except Exception as exc:
@@ -1386,6 +1474,9 @@ async def _apply_setting_mutation(
                         return {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")}
                     if res.get("success") is not True and res.get("partial_success") is True:
                         runtime_sync_failed = True
+                    res_uid = str(res.get("character_uid") or "").strip() or None
+                    if res_uid is not None:
+                        written_uid = res_uid
                     if "previous_language" in res:
                         prev_from_lock = res.get("previous_language")
                         if isinstance(prev_from_lock, str) and is_supported_language_code(prev_from_lock):
@@ -1409,7 +1500,7 @@ async def _apply_setting_mutation(
                     if callable(setter):
                         setter(effective_target)
 
-                char_lang_metadata = {"character_uid": current_uid} if current_uid is not None else None
+                char_lang_metadata = {"character_uid": written_uid} if written_uid is not None else None
                 change, ledger_err = await _record_ledger_change_shielded(
                     active_ledger,
                     lanlan_name=lanlan_name,
@@ -1447,6 +1538,10 @@ async def _apply_setting_mutation(
                                 comp_kwargs: dict[str, Any] = {}
                                 if _hook_accepts_kwarg(apply_hook, "expected_language"):
                                     comp_kwargs["expected_language"] = effective_target
+                                if written_uid is not None and _hook_accepts_kwarg(
+                                    apply_hook, "expected_character_uid"
+                                ):
+                                    comp_kwargs["expected_character_uid"] = written_uid
                                 comp_res = await apply_hook(lanlan_name, previous_explicit_durable, **comp_kwargs)
                                 if not isinstance(comp_res, dict) or (
                                     comp_res.get("drifted") is True
@@ -1775,6 +1870,20 @@ async def _apply_setting_mutation(
                     prev_override = None if prev_override_raw is _MISSING else prev_override_raw
                     if cas_hash is not None and _character_cas_hash(current_uid, prev_override) != cas_hash:
                         return {"success": False, "drifted": True}
+                    rb_meta = rollback_record.get("metadata") if isinstance(rollback_record, dict) else None
+                    if (
+                        rollback_change_id
+                        and not force
+                        and isinstance(rb_meta, dict)
+                        and "committed_persona_override" in rb_meta
+                    ):
+                        rb_uid = str(rb_meta.get("character_uid") or "").strip() or None
+                        expected_committed_hash = _character_cas_hash(
+                            rb_uid,
+                            rb_meta.get("committed_persona_override"),
+                        )
+                        if _character_cas_hash(current_uid, prev_override) != expected_committed_hash:
+                            return {"success": False, "drifted": True}
                     old_preset_id = (
                         str(prev_override.get("preset_id") or "").strip() or None
                         if isinstance(prev_override, dict)
@@ -1797,7 +1906,6 @@ async def _apply_setting_mutation(
                     system_prompt_modified = False
                     expected_system_prompt_after: Any = _MISSING
 
-                    rb_meta = rollback_record.get("metadata") if isinstance(rollback_record, dict) else None
                     has_recorded_prev_override = (
                         isinstance(rb_meta, dict) and "previous_persona_override" in rb_meta
                     )
@@ -1846,9 +1954,13 @@ async def _apply_setting_mutation(
                             default=_MISSING,
                         )
 
-                    expected_override_hash = _json_hash(
-                        get_reserved(char_payload, "persona_override", default=None)
+                    written_override_raw = get_reserved(char_payload, "persona_override", default=None)
+                    written_override = (
+                        copy.deepcopy(written_override_raw)
+                        if isinstance(written_override_raw, dict)
+                        else None
                     )
+                    expected_override_hash = _json_hash(written_override)
                     recent_path = Path(cm.memory_dir) / lanlan_name / "recent.json"
                     admission_generation = capture_recent_generation(recent_path)
                     is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
@@ -2121,6 +2233,9 @@ async def _apply_setting_mutation(
                 persona_metadata: dict[str, Any] = {
                     "previous_persona_override": (
                         copy.deepcopy(prev_override) if isinstance(prev_override, dict) else None
+                    ),
+                    "committed_persona_override": (
+                        copy.deepcopy(written_override) if isinstance(written_override, dict) else None
                     ),
                 }
                 if current_uid is not None:
@@ -2517,6 +2632,27 @@ async def rollback_change(
             "expected_value": expected_value,
         }
 
+    rollback_cas_hash = state.get("cas_hash") if not force else None
+    if (
+        spec.storage == "persona_preset"
+        and not force
+        and isinstance(rec_meta, dict)
+        and "committed_persona_override" in rec_meta
+    ):
+        expected_cas_hash = _character_cas_hash(
+            recorded_uid,
+            rec_meta.get("committed_persona_override"),
+        )
+        if state.get("cas_hash") != expected_cas_hash:
+            return {
+                "success": False,
+                "status_code": 409,
+                "code": "setting_drifted",
+                "current_value": drift_current,
+                "expected_value": expected_value,
+            }
+        rollback_cas_hash = expected_cas_hash
+
     if callable(abort_if_stale) and abort_if_stale():
         return {"success": False, "status_code": 409, "code": "stale"}
 
@@ -2527,7 +2663,7 @@ async def rollback_change(
         lang=lang,
         via="rollback",
         cas_revision=state.get("cas_revision") if not force else None,
-        cas_hash=state.get("cas_hash") if not force else None,
+        cas_hash=rollback_cas_hash,
         expected_character_uid=recorded_uid if not force else None,
         session_manager=session_manager,
         ledger=active_ledger,
@@ -2716,29 +2852,53 @@ async def handle_self_settings_action(
                     "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                     "acted": False,
                 }
+            if (
+                spec.storage == "persona_preset"
+                and isinstance(latest_meta, dict)
+                and "committed_persona_override" in latest_meta
+            ):
+                expected_persona_cas = _character_cas_hash(
+                    recorded_uid,
+                    latest_meta.get("committed_persona_override"),
+                )
+                if state.get("cas_hash") != expected_persona_cas:
+                    return {
+                        "status": "drifted",
+                        "code": "setting_drifted",
+                        "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                        "acted": False,
+                    }
         if spec.key == "ui.language":
-            rb_char_name, _rb_char_from, rb_char_to = _extract_ui_sync_rollback_meta(latest)
-            read_char_hook = _HOST_HOOKS.get("read_character_language_preference")
-            if rb_char_name and rb_char_to and callable(read_char_hook):
+            rb_char_name, _rb_char_from, rb_char_to, rb_char_uid = _extract_ui_sync_rollback_meta(latest)
+            if rb_char_name and (rb_char_to or rb_char_uid):
                 characters = await cm.aload_characters()
                 catgirls = characters.get(_CHARACTER_CATGIRL_KEY) or {}
                 if rb_char_name in catgirls:
-                    try:
-                        raw_cur_char = await read_char_hook(rb_char_name)
-                        cur_char_lang = (
-                            normalize_language_code(raw_cur_char, format="full")
-                            if isinstance(raw_cur_char, str) and is_supported_language_code(raw_cur_char)
-                            else raw_cur_char
-                        )
-                    except Exception:
-                        cur_char_lang = rb_char_to
-                    if cur_char_lang != rb_char_to:
+                    if rb_char_uid and _read_character_uid(catgirls.get(rb_char_name)) != rb_char_uid:
                         return {
                             "status": "drifted",
                             "code": "setting_drifted",
                             "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
                             "acted": False,
                         }
+                    read_char_hook = _HOST_HOOKS.get("read_character_language_preference")
+                    if rb_char_to and callable(read_char_hook):
+                        try:
+                            raw_cur_char = await read_char_hook(rb_char_name)
+                            cur_char_lang = (
+                                normalize_language_code(raw_cur_char, format="full")
+                                if isinstance(raw_cur_char, str) and is_supported_language_code(raw_cur_char)
+                                else raw_cur_char
+                            )
+                        except Exception:
+                            cur_char_lang = rb_char_to
+                        if cur_char_lang != rb_char_to:
+                            return {
+                                "status": "drifted",
+                                "code": "setting_drifted",
+                                "text": loc_self_settings(CONFLICT_DRIFT, norm_lang),
+                                "acted": False,
+                            }
 
         if callable(abort_if_stale) and abort_if_stale():
             return {"status": "stale", "text": "", "acted": False}
@@ -2875,7 +3035,16 @@ async def handle_self_settings_action(
             "acted": False,
         }
 
-    ok, target_value, _err = validate_and_coerce_value(spec, parsed.value)
+    raw_target_value = parsed.value
+    if (
+        raw_target_value is None
+        and getattr(parsed, "value_provided", True)
+        and spec.value_type == "bool"
+        and spec.default_value is not None
+    ):
+        raw_target_value = spec.default_value
+
+    ok, target_value, _err = validate_and_coerce_value(spec, raw_target_value)
     if not ok:
         return {
             "status": "invalid",

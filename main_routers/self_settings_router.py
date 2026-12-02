@@ -73,15 +73,19 @@ def _install_self_settings_host_hooks() -> None:
         language: str,
         *,
         expected_language: object = _unset_expected,
+        expected_character_uid: str | None = None,
     ) -> dict[str, Any]:
         from main_routers.characters_router import language_preference as _char_lang
 
-        if expected_language is _unset_expected:
-            return await _char_lang.apply_character_language_preference(name, language)
+        kwargs: dict[str, Any] = {}
+        if expected_language is not _unset_expected:
+            kwargs["expected_language"] = expected_language
+        if expected_character_uid is not None:
+            kwargs["expected_character_uid"] = expected_character_uid
         return await _char_lang.apply_character_language_preference(
             name,
             language,
-            expected_language=expected_language,
+            **kwargs,
         )
 
     async def _read_char_language(name: str) -> str | None:

@@ -96,6 +96,7 @@ def test_self_settings_router_installs_all_l3_host_hooks():
     assert "message_code" in reload_sig.parameters
     lang_sig = inspect.signature(service._HOST_HOOKS["apply_character_language_preference"])
     assert "expected_language" in lang_sig.parameters
+    assert "expected_character_uid" in lang_sig.parameters
 
 
 @pytest.mark.asyncio

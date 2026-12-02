@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import json
 import re
@@ -30,6 +30,7 @@ from utils.conversation_settings_constants import (
     INDEPENDENT_ASR_PROVIDER_PREFERENCES,
 )
 from utils.language_utils import is_supported_language_code, normalize_language_code
+from utils.screenshot_store import DEFAULT_SAVE_ENABLED
 
 
 class RiskTier(str, Enum):
@@ -237,6 +238,7 @@ class SettingSpec:
     clears_recent_history: bool = False
     enum_values: tuple[str, ...] = ()
     int_range: tuple[int, int] | None = None
+    default_value: Any = None
     aliases: tuple[str, ...] = ()
 
     @property
@@ -425,6 +427,7 @@ def _build_specs() -> dict[str, SettingSpec]:
             storage="screenshot",
             value_type="bool",
             scope="global",
+            default_value=DEFAULT_SAVE_ENABLED,
             aliases=("screenshot_local_save", "local_screenshot_save", "截屏本地保存", "截图本地保存"),
         ),
         # --- MEDIUM: always confirmation card ---
@@ -791,10 +794,15 @@ def _build_specs() -> dict[str, SettingSpec]:
             aliases=("switch_character", "active_character", "切换角色", "当前角色"),
         ),
     ]
-    by_key = {spec.key: spec for spec in specs}
-    for spec in by_key.values():
+    by_key: dict[str, SettingSpec] = {}
+    for spec in specs:
+        if spec.value_type == "bool" and spec.default_value is None and spec.key in CONVERSATION_SETTING_DEFAULTS:
+            spec = replace(spec, default_value=CONVERSATION_SETTING_DEFAULTS[spec.key])
         if spec.ui_location_id is not None and spec.ui_location_id not in UI_LOCATIONS:
             raise RuntimeError(f"Unverified ui_location_id {spec.ui_location_id!r} on {spec.key!r}")
+        if spec.is_writable and spec.value_type == "bool" and not isinstance(spec.default_value, bool):
+            raise RuntimeError(f"Writable bool setting {spec.key!r} must define a bool default_value")
+        by_key[spec.key] = spec
     return by_key
 
 
