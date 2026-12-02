@@ -1306,7 +1306,9 @@ class NekoPowerHost:
         artifacts = await self._commission_artifact_entries(commission_id, archive)
         pending_question = commission.question() if commission.status == "waiting_user" else None
         has_plan = bool(archive is not None and archive.plan_copy is not None) or bool(
-            isinstance(pending_question, dict) and str(pending_question.get("plan_text") or "").strip()
+            isinstance(pending_question, dict)
+            and pending_question.get("plan_approval")
+            and str(pending_question.get("plan_text") or "").strip()
         )
         has_diff = bool(archive is not None and archive.diff_relpath)
         full_result = (
@@ -1494,24 +1496,16 @@ class NekoPowerHost:
         }
 
     async def commission_plan(self, commission_id: str) -> dict[str, Any] | None:
-        """Return archived plan copy for ``commission_id``, falling back to ``pending_question.plan_text``."""
+        """Return active plan-approval ``pending_question.plan_text`` when waiting, else archived plan copy."""
         from config.nekopower_settings import COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
         from nekopower.host.commission_archive import truncate_utf8_bytes
 
         commission = await self.ledger.get(commission_id)
         if commission is None:
             return None
-        archive = await self.ledger.get_commission_archive(commission_id)
-        if archive is not None and archive.plan_copy is not None:
-            return {
-                "available": True,
-                "content": archive.plan_copy,
-                "truncated": bool(archive.plan_truncated),
-                "approved_at": archive.plan_approved_at,
-            }
         if commission.status == "waiting_user":
             question = commission.question()
-            if isinstance(question, dict):
+            if isinstance(question, dict) and question.get("plan_approval"):
                 raw_plan = question.get("plan_text")
                 if isinstance(raw_plan, str) and raw_plan.strip():
                     bounded, cut = truncate_utf8_bytes(raw_plan, COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES)
@@ -1521,6 +1515,14 @@ class NekoPowerHost:
                         "truncated": cut,
                         "approved_at": None,
                     }
+        archive = await self.ledger.get_commission_archive(commission_id)
+        if archive is not None and archive.plan_copy is not None:
+            return {
+                "available": True,
+                "content": archive.plan_copy,
+                "truncated": bool(archive.plan_truncated),
+                "approved_at": archive.plan_approved_at,
+            }
         return {"available": False, "content": "", "truncated": False, "approved_at": None}
 
     async def commission_artifacts(self, commission_id: str) -> dict[str, Any] | None:

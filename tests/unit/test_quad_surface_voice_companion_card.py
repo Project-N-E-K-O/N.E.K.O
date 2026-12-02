@@ -1807,12 +1807,19 @@ async def test_direct_reply_discards_stale_card_if_chat_clears_before_or_during_
         "commission_ref": {"page": "commission", "commission": "comm-direct-clear-before", "tab": "diff"},
     }
     await character_runtime._handle_agent_event(event_before)
-    assert commit_calls == []
+    staged_frames_before = [f for f in ws_before.sent if f.get("type") == "task_outcome_stage"]
+    assert len(staged_frames_before) == 1
+    staged_id_before = staged_frames_before[0]["delivery_id"]
+    assert len(commit_calls) == 1
+    assert commit_calls[0]["delivery_id"] == staged_id_before
+    assert commit_calls[0]["mode"] == "withdraw"
+    assert not any(c.get("mode") in ("attach", "standalone") for c in commit_calls)
     assert getattr(mgr_before, "_pending_task_outcome_commits", {}) == {}
 
-    # 2. Chat clears while commit_task_outcome is failing -> must NOT buffer under new generation.
+    # 2. Chat clears while commit_task_outcome is failing -> withdraws staged card and never buffers under new gen.
     ws_during = _ConnectedWS()
     mgr_during = _OutcomeManager(ws_during)
+    commit_calls_during: list[dict[str, Any]] = []
 
     async def _rotate_during() -> None:
         mgr_during.current_speech_id = "sid-stale-during"
@@ -1824,8 +1831,11 @@ async def test_direct_reply_discards_stale_card_if_chat_clears_before_or_during_
         return None
 
     async def _commit_resets_and_fails(delivery_id: str, **kwargs: Any) -> bool:
-        mgr_during.invalidate_staged_task_outcomes_for_reset()
-        return False
+        commit_calls_during.append({"delivery_id": delivery_id, **kwargs})
+        if kwargs.get("mode") != "withdraw":
+            mgr_during.invalidate_staged_task_outcomes_for_reset()
+            return False
+        return True
 
     mgr_during.rotate_speech_id_for_response_done = _rotate_during  # type: ignore[method-assign]
     mgr_during.send_lanlan_response = _send_during  # type: ignore[method-assign]
@@ -1839,6 +1849,11 @@ async def test_direct_reply_discards_stale_card_if_chat_clears_before_or_during_
 
     event_during = {**event_before, "task_id": "comm-direct-clear-during"}
     await character_runtime._handle_agent_event(event_during)
+    staged_frames_during = [f for f in ws_during.sent if f.get("type") == "task_outcome_stage"]
+    assert len(staged_frames_during) == 1
+    staged_id_during = staged_frames_during[0]["delivery_id"]
+    assert [c["mode"] for c in commit_calls_during] == ["attach", "withdraw"]
+    assert all(c["delivery_id"] == staged_id_during for c in commit_calls_during)
     assert getattr(mgr_during, "_pending_task_outcome_commits", {}) == {}
 
 
@@ -2449,3 +2464,168 @@ async def test_stage_task_outcome_aborts_if_generation_bumps_during_pending_flus
         ("task_outcome_commit", "del-stage-ok-a"),
         ("task_outcome_stage", "del-stage-ok-b"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_start_session_new_true_bumps_generation_once_and_preserves_new_dialog_pending_cards() -> None:
+    """Same start_session(new=True) skips duplicate invalidation in _start_session_reset_state_for_new while standalone reset still invalidates."""
+    start_op = SimpleNamespace(task=asyncio.current_task(), children=set())
+
+    class _TwoPhaseStartHarness(_OutcomeManager):
+        def __init__(self, ws: Any = None) -> None:
+            super().__init__(ws)
+            self.input_cache_lock = asyncio.Lock()
+            self.pending_input_data: list[Any] = []
+            self._active_op: Any = start_op
+
+        def _current_start_request(self) -> Any:
+            return self._active_op
+
+        async def _cleanup_pending_session_resources(self) -> None:
+            return None
+
+        def _check_start_operation(self) -> None:
+            return None
+
+        async def _reset_preparation_state(self, *, clear_main_cache: bool = False) -> None:
+            return None
+
+        def _reset_voice_echo_suppression_cache(self) -> None:
+            return None
+
+        async def _maybe_kick_activity_loop_for_context_prompt(self) -> None:
+            return None
+
+        def _clear_pending_context_appends(self, **_kw: Any) -> None:
+            return None
+
+        async def send_session_preparing(self, _input_mode: str) -> None:
+            raise RuntimeError("prepare-done-for-test")
+
+    mgr = _TwoPhaseStartHarness(ws=None)
+    mgr._remember_pending_task_outcome_commit(
+        "del-old-gen0", _sample_outcome_block("comm-old-gen0"), generation=0
+    )
+    ws = _ConnectedWS()
+    with pytest.raises(RuntimeError, match="prepare-done-for-test"):
+        await LifecycleMixin._start_session_prepare_runtime(mgr, ws, "text", True, time.time())
+    assert mgr._get_task_outcome_generation() == 1
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+    # A new-dialog card buffered at gen=1 during startup must survive phase 2 of the SAME start_session(new=True).
+    mgr._remember_pending_task_outcome_commit(
+        "del-new-gen1", _sample_outcome_block("comm-new-gen1"), generation=1
+    )
+    await LifecycleMixin._start_session_reset_state_for_new(mgr)
+    assert mgr._get_task_outcome_generation() == 1
+    assert "del-new-gen1" in getattr(mgr, "_pending_task_outcome_commits", {})
+
+    # A subsequent standalone reset (no prior prepare_runtime for it) still bumps generation and clears pending!
+    mgr._active_op = None
+    await LifecycleMixin._start_session_reset_state_for_new(mgr)
+    assert mgr._get_task_outcome_generation() == 2
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_reset_clears_card_output_hint_for_already_committed_queued_callbacks_while_keeping_dedup_and_question_hints() -> None:
+    """invalidate_staged_task_outcomes_for_reset strips card-bound output_hint even when _task_outcome_committed is True."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    card_hint = "Full details and artifacts are displayed in the chat card."
+    question_hint = "A question card is visible for the user."
+
+    cb_committed_card = {
+        "_callback_delivery_id": "del-passive-committed",
+        "_task_outcome_block": _sample_outcome_block("comm-passive-committed"),
+        "_task_outcome_staged": False,
+        "_task_outcome_committed": True,
+        "output_hint": card_hint,
+        "_task_outcome_output_hint": card_hint,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Passive committed before reset",
+    }
+    cb_question = {
+        "_callback_delivery_id": "del-q-keep",
+        "origin": "event",
+        "channel": "task_agent",
+        "question": {"id": "q-keep", "prompt": "Continue?"},
+        "output_hint": question_hint,
+        "status": "blocked",
+        "summary": "Waiting for user",
+    }
+    mgr.enqueue_agent_callback(cb_committed_card)
+    mgr.enqueue_agent_callback(cb_question)
+    # Also seed a matching pending_extra_replies mirror to cover hot-swap path.
+    mgr.pending_extra_replies.append(
+        {
+            "_callback_delivery_id": "del-passive-committed",
+            "origin": "task_result",
+            "summary": "Passive committed before reset",
+            "output_hint": card_hint,
+        }
+    )
+
+    withdrawn_ids = mgr.invalidate_staged_task_outcomes_for_reset()
+    assert withdrawn_ids == []
+    # Card visibility hint cleared on both callback and mirror, while committed dedup state is preserved!
+    assert "output_hint" not in cb_committed_card
+    assert cb_committed_card["_task_outcome_committed"] is True
+    committed_mirrors = [
+        e for e in mgr.pending_extra_replies if e.get("_callback_delivery_id") == "del-passive-committed"
+    ]
+    assert committed_mirrors and "output_hint" not in committed_mirrors[0]
+    # Non-card question hint stays intact.
+    assert cb_question.get("output_hint") == question_hint
+
+
+@pytest.mark.asyncio
+async def test_flush_pending_retains_entry_and_reflushes_if_ws_switches_mid_send() -> None:
+    """If self.websocket switches to ws_new while flush writes to ws_old, keep entry pending and re-deliver to ws_new."""
+    send_entered = asyncio.Event()
+    send_release = asyncio.Event()
+
+    class _SlowSuccessOldWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            send_entered.set()
+            await send_release.wait()
+            await super().send_json(payload)
+
+    ws_old = _SlowSuccessOldWS()
+    mgr = _OutcomeManager(ws=None)
+    cb = {
+        "_callback_delivery_id": "del-mid-flush-swap",
+        "_task_outcome_block": _sample_outcome_block("comm-mid-flush-swap"),
+        "_task_outcome_staged": False,
+        "_task_outcome_generation": 0,
+        "origin": "task_result",
+        "channel": "task_agent",
+    }
+    mgr._remember_pending_task_outcome_commit(
+        "del-mid-flush-swap", cb["_task_outcome_block"], cb=cb, generation=0
+    )
+    mgr._websocket_slot = ws_old
+
+    flush_task = asyncio.create_task(mgr.flush_pending_task_outcome_commits())
+    await asyncio.wait_for(send_entered.wait(), timeout=1.0)
+    # Client reconnects to ws_new while old socket's send_json is still in-flight!
+    ws_new = _ConnectedWS()
+    mgr.websocket = ws_new
+    send_release.set()
+
+    flushed_old = await asyncio.wait_for(flush_task, timeout=1.0)
+    assert flushed_old == 0
+    await mgr.flush_bg()
+
+    new_commits = [
+        f
+        for f in ws_new.sent
+        if f.get("type") == "task_outcome_commit"
+        and f.get("delivery_id") == "del-mid-flush-swap"
+        and f.get("mode") == "standalone"
+    ]
+    assert len(new_commits) == 1
+    assert cb["_task_outcome_committed"] is True
+    assert getattr(mgr, "_pending_task_outcome_commits", {}) == {}

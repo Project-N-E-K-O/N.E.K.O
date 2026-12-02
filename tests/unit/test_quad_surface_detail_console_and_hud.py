@@ -450,6 +450,49 @@ async def test_console_plan_falls_back_to_waiting_user_question_and_default_memb
             assert plan["content"] == "# Live Plan\n1. A\n"
             assert plan["approved_at"] is None
 
+            # Pending plan-approval text takes precedence over a stale archived plan (e.g. failed archive update on revision).
+            await host.ledger.save_commission_plan_copy(comm.id, "# Archived Plan A\n1. Old\n", approved=True)
+            live_over_stale = (await client.get(f"/console/commissions/{comm.id}/plan", headers=headers)).json()
+            assert live_over_stale["available"] is True
+            assert live_over_stale["content"] == "# Live Plan\n1. A\n"
+            assert live_over_stale["truncated"] is False
+            assert live_over_stale["approved_at"] is None
+
+            # Oversized pending plan-approval text still enforces COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES.
+            from config.nekopower_settings import COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
+
+            oversized_live = "# Revised Plan B\n" + ("x" * (COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES + 256))
+            await host.ledger.transition(comm.id, "working")
+            await host.ledger.transition(
+                comm.id,
+                "waiting_user",
+                pending_question=json.dumps({"kind": "questions", "plan_approval": True, "plan_text": oversized_live}),
+            )
+            bounded_live = (await client.get(f"/console/commissions/{comm.id}/plan", headers=headers)).json()
+            assert bounded_live["available"] is True
+            assert bounded_live["truncated"] is True
+            assert bounded_live["approved_at"] is None
+            assert len(bounded_live["content"].encode("utf-8")) <= COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
+            assert bounded_live["content"].startswith("# Revised Plan B\n")
+
+            # Non-plan-approval questions and non-waiting states fall back to the archived plan.
+            await host.ledger.transition(comm.id, "working")
+            await host.ledger.transition(
+                comm.id,
+                "waiting_user",
+                pending_question=json.dumps({"kind": "questions", "plan_approval": False, "plan_text": "ignored"}),
+            )
+            archived_during_other_q = (await client.get(f"/console/commissions/{comm.id}/plan", headers=headers)).json()
+            assert archived_during_other_q["available"] is True
+            assert archived_during_other_q["content"] == "# Archived Plan A\n1. Old\n"
+            assert archived_during_other_q["approved_at"] is not None
+
+            await host.ledger.transition(comm.id, "working")
+            archived_working = (await client.get(f"/console/commissions/{comm.id}/plan", headers=headers)).json()
+            assert archived_working["available"] is True
+            assert archived_working["content"] == "# Archived Plan A\n1. Old\n"
+            assert archived_working["approved_at"] is not None
+
             diff = (await client.get(f"/console/commissions/{comm.id}/diff", headers=headers)).json()
             assert diff["available"] is False
             assert diff["reason"] == "no_worktree_baseline"

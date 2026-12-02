@@ -1388,12 +1388,14 @@ class LifecycleMixin:
 
         logger.info(f"[语音会话诊断] 开始 start_session: input_mode={input_mode}, new={new}")
         logger.info(f"启动新session: input_mode={input_mode}, new={new}")
+        cur_start_op = self._current_start_request()
         if new:
             # Invalidate prior-conversation task_outcome state BEFORE binding
             # ``self.websocket`` so the websocket setter cannot flush stale
             # buffered cards from the cleared chat during the config/prepare
-            # awaits below. Non-blocking; later ``_start_session_reset_state_for_new``
-            # stays idempotent and emits no duplicate withdraws.
+            # awaits below. Mark this start operation so the later
+            # ``_start_session_reset_state_for_new`` phase skips repeating the
+            # generation bump / pending clear within the same ``new=True`` start.
             schedule_withdraw = getattr(
                 self, "schedule_withdraw_task_outcomes_after_reset", None
             )
@@ -1405,6 +1407,11 @@ class LifecycleMixin:
                 )
                 if callable(invalidate):
                     invalidate()
+            self._task_outcome_reset_done_for_start_op = (
+                cur_start_op if cur_start_op is not None else "standalone"
+            )
+        else:
+            self._task_outcome_reset_done_for_start_op = None
         self.websocket = websocket
         if not new:
             schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)
@@ -2567,14 +2574,25 @@ class LifecycleMixin:
             self._clear_pending_context_appends(release_durable_cached=True)
         # Synchronously bump conversation generation and revoke old staged card
         # eligibility before dispatching bounded-timeout withdraw frames in the
-        # background so slow WebSockets never stall new-dialog startup.
-        schedule_withdraw = getattr(self, "schedule_withdraw_task_outcomes_after_reset", None)
-        if callable(schedule_withdraw):
-            schedule_withdraw()
-        else:
-            invalidate = getattr(self, "invalidate_staged_task_outcomes_for_reset", None)
-            if callable(invalidate):
-                invalidate()
+        # background so slow WebSockets never stall new-dialog startup. Skip if
+        # ``_start_session_prepare_runtime`` already completed invalidation for
+        # this exact ``start_session(new=True)`` operation.
+        cur_start_op = self._current_start_request()
+        reset_marker = getattr(self, "_task_outcome_reset_done_for_start_op", None)
+        self._task_outcome_reset_done_for_start_op = None
+        already_invalidated = (
+            reset_marker is cur_start_op
+            if cur_start_op is not None
+            else reset_marker == "standalone"
+        )
+        if not already_invalidated:
+            schedule_withdraw = getattr(self, "schedule_withdraw_task_outcomes_after_reset", None)
+            if callable(schedule_withdraw):
+                schedule_withdraw()
+            else:
+                invalidate = getattr(self, "invalidate_staged_task_outcomes_for_reset", None)
+                if callable(invalidate):
+                    invalidate()
 
     @start_phase
     async def _start_session_activate(

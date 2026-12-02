@@ -292,6 +292,7 @@ class ProactiveMixin:
                     if cb.get("_task_outcome_committing"):
                         continue
                     cb["_task_outcome_committing"] = True
+                ws_before = getattr(self, "websocket", None)
                 try:
                     sent = await self.commit_task_outcome(
                         delivery_id,
@@ -302,7 +303,7 @@ class ProactiveMixin:
                 finally:
                     if isinstance(cb, dict):
                         cb["_task_outcome_committing"] = False
-                if sent:
+                if sent and getattr(self, "websocket", None) is ws_before:
                     if pending.get(delivery_id) is entry:
                         pending.pop(delivery_id, None)
                     post_gen = self._get_task_outcome_generation()
@@ -316,7 +317,11 @@ class ProactiveMixin:
                         self._untrack_task_outcome_delivery(delivery_id)
                     flushed += 1
                 else:
-                    # Stop early if WS dropped mid-flush; retain remaining items.
+                    # Stop early if WS dropped or switched mid-flush; retain
+                    # the entry so the reconnect flush delivers it to the new
+                    # socket (frontend deduplicates by delivery_id).
+                    if sent and getattr(self, "websocket", None) is not ws_before:
+                        self._pending_task_outcome_reflush_requested = True
                     break
         finally:
             self._flushing_pending_task_outcomes = False
@@ -815,8 +820,9 @@ class ProactiveMixin:
             cb["_task_outcome_staged"] = False
             if not was_committed:
                 cb["_task_outcome_generation"] = new_gen
-            if delivery_id and was_staged and not was_committed:
+            if was_staged or was_committed:
                 self._clear_withdrawn_card_output_hint(cb, delivery_id)
+            if delivery_id and was_staged and not was_committed:
                 if delivery_id not in seen_ids:
                     seen_ids.add(delivery_id)
                     delivery_ids.append(delivery_id)

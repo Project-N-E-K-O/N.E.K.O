@@ -907,6 +907,95 @@ async def test_capture_diff_entries_handles_deleted_surrogateescape_path_alongsi
     assert loaded_by_path[sanitized_bad]["size_bytes"] == len(b"old bad content\n")
 
 
+async def test_capture_diff_entries_marks_failed_git_diff_truncated_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import os
+    import shutil
+
+    from nekopower.host.worktrees import _Run
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    empty_cfg = tmp_path / "empty-gitconfig"
+    empty_cfg.write_text("[core]\n\tfscache = true\n\tautocrlf = false\n", encoding="utf-8")
+    tpl_dir = tmp_path / "git-template"
+    tpl_dir.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_cfg))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_ATTR_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(tpl_dir))
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
+
+    repo = tmp_path / "repo_diff_fail"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", *args],
+            cwd=str(repo),
+            env=git_env,
+            stdin=subprocess.DEVNULL,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    _git("init")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test")
+    (repo / "ok.py").write_bytes(b"ok = 1\n")
+    (repo / "broken.py").write_bytes(b"b = 1\n")
+    _git("add", ".")
+    _git("commit", "-m", "initial")
+
+    mgr = WorktreeManager()
+    wt = await mgr.create(repo, tmp_path / "wt" / "w_fail")
+    try:
+        (wt.path / "ok.py").write_bytes(b"ok = 1\nok = 2\n")
+        (wt.path / "broken.py").write_bytes(b"b = 1\nb = 2\n")
+        merged = await mgr.merge_back(wt)
+        assert merged.status == "landed"
+
+        orig_git = mgr._git
+
+        async def _flaky_git(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args and args[0] == "diff" and args[-1] == ":(literal,top)broken.py":
+                return _Run(returncode=128, stdout=b"", stderr=b"fatal: bad object")
+            return await orig_git(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(mgr, "_git", _flaky_git)
+        with caplog.at_level(logging.WARNING, logger="nekopower.host.worktrees"):
+            entries = await mgr.capture_diff_entries(wt, merged)
+
+        by_path = {item["path"]: item for item in entries}
+        assert set(by_path) == {"ok.py", "broken.py"}
+        assert "+ok = 2" in by_path["ok.py"]["patch"]
+        assert by_path["ok.py"]["truncated"] is False
+        assert by_path["broken.py"]["patch"] == ""
+        assert by_path["broken.py"]["truncated"] is True
+        assert by_path["broken.py"]["omitted_by_budget"] is False
+        assert by_path["broken.py"]["size_bytes"] == len(b"b = 1\nb = 2\n")
+        assert any("broken.py" in rec.message and "rc=128" in rec.message for rec in caplog.records)
+
+        snap = build_bounded_diff_snapshot("c_diff_fail", entries)
+        assert snap["truncated"] is True
+        assert snap["patches"]["broken.py"]["patch"] == ""
+        assert snap["patches"]["broken.py"]["truncated"] is True
+        assert snap["patches"]["ok.py"]["truncated"] is False
+        assert "+ok = 2" in snap["patches"]["ok.py"]["patch"]
+    finally:
+        await mgr.remove(wt)
+
+
 def test_extract_doing_step_strips_duplicate_commission_title_prefix() -> None:
     class _Comm:
         title = "Fix login validation"

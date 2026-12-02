@@ -2261,13 +2261,36 @@ async def _handle_agent_event(event: dict):
                                         e,
                                     )
                                 if not sent_direct_outcome:
-                                    _remember_pending_task_outcome_checked(
-                                        mgr,
+                                    if _task_outcome_generation_matches(mgr, outcome_gen):
+                                        _remember_pending_task_outcome_checked(
+                                            mgr,
+                                            outcome_delivery_id,
+                                            outcome_block,
+                                            expected_generation=outcome_gen,
+                                            failed_ws=failed_ws,
+                                            check_ws_switch=True,
+                                        )
+                                    elif outcome_ready:
+                                        try:
+                                            await mgr.commit_task_outcome(
+                                                outcome_delivery_id,
+                                                mode="withdraw",
+                                            )
+                                        except Exception as e:
+                                            logger.debug(
+                                                "[EventBus] stale direct task_result card withdraw failed: %s",
+                                                e,
+                                            )
+                            elif outcome_ready:
+                                try:
+                                    await mgr.commit_task_outcome(
                                         outcome_delivery_id,
-                                        outcome_block,
-                                        expected_generation=outcome_gen,
-                                        failed_ws=failed_ws,
-                                        check_ws_switch=True,
+                                        mode="withdraw",
+                                    )
+                                except Exception as e:
+                                    logger.debug(
+                                        "[EventBus] stale direct task_result card withdraw failed: %s",
+                                        e,
                                     )
                         # detail_text is a user-facing response; do not write it to logger.
                         logger.info(

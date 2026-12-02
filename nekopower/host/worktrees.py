@@ -4648,7 +4648,14 @@ class WorktreeManager:
                         check=False,
                         timeout=settings.WORKTREE_GIT_WORK_SECONDS,
                     )
-                    if diff_run.ok and diff_run.stdout:
+                    if not diff_run.ok:
+                        patch_truncated = True
+                        logger.warning(
+                            "worktree diff capture failed for %r (rc=%s)",
+                            change.path,
+                            diff_run.returncode,
+                        )
+                    elif diff_run.stdout:
                         raw_stdout = diff_run.stdout
                         if (
                             b"\x00" in raw_stdout
