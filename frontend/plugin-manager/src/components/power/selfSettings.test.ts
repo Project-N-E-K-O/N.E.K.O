@@ -253,7 +253,7 @@ describe('AskBox.vue setting_change rendering and safety guards', () => {
       kind: 'permission',
       category: 'self_persona',
       question: 'Switch persona preset to Tsundere?',
-      options: ['always', 'once', 'deny'],
+      options: ['always', 'session', 'once', 'deny'],
       detail: {
         setting_change: {
           setting_key: 'character.persona_preset',

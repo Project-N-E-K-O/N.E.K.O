@@ -1264,3 +1264,335 @@ async def test_conversational_undo_and_rest_router_rollback_and_drift(isolated_e
     resp_q = client.get("/api/self-settings/questions")
     assert resp_q.status_code == 200
     assert resp_q.json() == {"success": True, "questions": []}
+
+
+# ---------------------------------------------------------------------------
+# Verifier regression tests (findings #1-#6)
+# ---------------------------------------------------------------------------
+
+
+def test_parser_deterministic_multi_setting_subitems_and_persona_preset_regressions():
+    """Verify scoped request parsing, proactive sub-item precedence, and persona preset exclusion."""
+    # 1. Multi-setting utterances: scoped `request` must not be hijacked by sibling clauses in `raw_user_text`.
+    intent_sub = parser.parse_deterministic(
+        action="set",
+        request="把字幕打开",
+        key=None,
+        value=None,
+        raw_user_text="把字幕打开，顺便把主动搭话调成专注模式",
+    )
+    assert intent_sub is not None and intent_sub.key == "subtitleEnabled" and intent_sub.value is True
+
+    intent_mode = parser.parse_deterministic(
+        action="set",
+        request="把主动搭话调成专注模式",
+        key=None,
+        value=None,
+        raw_user_text="把字幕打开，顺便把主动搭话调成专注模式",
+    )
+    assert intent_mode is not None and intent_mode.key == "proactive.mode" and intent_mode.value == "focus"
+
+    intent_not_denied = parser.parse_deterministic(
+        action="set",
+        request="打开字幕",
+        key=None,
+        value=None,
+        raw_user_text="打开字幕，别碰隐私模式",
+    )
+    assert intent_not_denied is not None and intent_not_denied.key == "subtitleEnabled" and intent_not_denied.value is True
+
+    intent_not_rename = parser.parse_deterministic(
+        action="set",
+        request="把字幕打开",
+        key=None,
+        value=None,
+        raw_user_text="以后叫我阿明，顺便把字幕打开",
+    )
+    assert intent_not_rename is not None and intent_not_rename.key == "subtitleEnabled" and intent_not_rename.value is True
+
+    intent_not_cancelled = parser.parse_deterministic(
+        action="set",
+        request="把字幕打开",
+        key=None,
+        value=None,
+        raw_user_text="关掉降噪，把字幕打开",
+    )
+    assert intent_not_cancelled is not None and intent_not_cancelled.key == "subtitleEnabled" and intent_not_cancelled.value is True
+
+    # 2. Proactive sub-item toggles must not be hijacked into proactive.mode="off".
+    intent_vis = parser.parse_deterministic(
+        action="set",
+        request="关掉看屏幕主动搭话",
+        key=None,
+        value=None,
+    )
+    assert intent_vis is not None and intent_vis.key == "proactiveVisionChatEnabled" and intent_vis.value is False
+
+    intent_news = parser.parse_deterministic(
+        action="set",
+        request="关闭新闻主动搭话",
+        key=None,
+        value=None,
+    )
+    assert intent_news is not None and intent_news.key == "proactiveNewsChatEnabled" and intent_news.value is False
+
+    intent_all_off = parser.parse_deterministic(
+        action="set",
+        request="把主动搭话关掉",
+        key=None,
+        value=None,
+    )
+    assert intent_all_off is not None and intent_all_off.key == "proactive.mode" and intent_all_off.value == "off"
+
+    # 3. Persona preset phrasing must not be misclassified as GUIDED character.persona_text.
+    intent_preset = parser.parse_deterministic(
+        action="set",
+        request="帮我修改性格预设",
+        key=None,
+        value=None,
+    )
+    assert intent_preset is None
+
+    intent_freetext = parser.parse_deterministic(
+        action="set",
+        request="帮我把性格改成高冷",
+        key=None,
+        value=None,
+    )
+    assert intent_freetext is not None and intent_freetext.key == "character.persona_text"
+
+
+@pytest.mark.asyncio
+async def test_parser_hints_loaded_lazily_with_voices_only_on_llm_fallback(isolated_env, monkeypatch):
+    """Ensure deterministic hits skip voice/preset lookups and LLM fallback receives voices_hint."""
+    voice_lookups = 0
+    preset_lookups = 0
+    captured_hints: list[tuple[str, str]] = []
+
+    orig_collect = service._collect_available_voices
+    orig_presets = service.list_persona_presets
+
+    async def _spy_collect(cm):
+        nonlocal voice_lookups
+        voice_lookups += 1
+        return await orig_collect(cm)
+
+    def _spy_presets(*args, **kwargs):
+        nonlocal preset_lookups
+        preset_lookups += 1
+        return orig_presets(*args, **kwargs)
+
+    async def _fake_extract(**kwargs):
+        captured_hints.append((kwargs.get("voices_hint", ""), kwargs.get("presets_hint", "")))
+        return parser.ParsedIntent(action="set", key="character.voice_id", value="yui", used_llm=True)
+
+    monkeypatch.setattr(service, "_collect_available_voices", _spy_collect)
+    monkeypatch.setattr(service, "list_persona_presets", _spy_presets)
+    monkeypatch.setattr(parser, "extract_intent_with_llm", _fake_extract)
+
+    # Deterministic hit: zero voice or preset lookups.
+    await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "request": "把字幕打开"},
+        raw_user_text="把字幕打开",
+        session_manager=isolated_env["sm"],
+    )
+    assert voice_lookups == 0
+    assert preset_lookups == 0
+    assert captured_hints == []
+
+    # Ambiguous free-text voice request: LLM fallback gets populated voices_hint + presets_hint.
+    await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "request": "换一个温柔一点的声音"},
+        raw_user_text="换一个温柔一点的声音",
+        websocket=isolated_env["mgr"].websocket,
+        session_manager=isolated_env["sm"],
+    )
+    assert voice_lookups == 1
+    assert preset_lookups == 1
+    assert len(captured_hints) == 1
+    voices_hint, presets_hint = captured_hints[0]
+    assert "yui" in voices_hint and "温柔女声" in voices_hint
+    assert presets_hint
+
+
+@pytest.mark.asyncio
+async def test_sidecar_blocked_and_remote_preserve_reason_and_false_refusal_fallback(isolated_env, monkeypatch):
+    """Verify sidecar preserves C4/remote reasons and falls back cleanly on false_refusal."""
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # 1. C4 voice_session_starting (blocked, ui_location_id=None): must NOT say Desktop Tray -> Settings.
+    configure_host(is_voice_session_starting=lambda _n, _c, _s: True)
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "promised",
+            "action": "set",
+            "key": "character.voice_id",
+            "value": "voice_warm",
+            "request": "换个声音",
+        }),
+    )
+    handled = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我换个音色",
+        reply_text="好的，马上换",
+        session_manager=sm,
+    )
+    assert handled is True
+    assert len(mgr.callbacks) == 1
+    assert "语音会话正在启动中" in mgr.callbacks[-1]["summary"]
+    assert "系统托盘" not in mgr.callbacks[-1]["summary"]
+
+    # 2. Remote backend screenshot.local_save_enabled: must report remote-only reason, not Desktop Tray.
+    mgr.callbacks.clear()
+    monkeypatch.setattr(service, "is_remote_backend_deployment", lambda: True)
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "promised",
+            "action": "set",
+            "key": "screenshot.local_save_enabled",
+            "value": True,
+            "request": "打开截屏本地保存",
+        }),
+    )
+    handled_remote = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我打开截屏本地保存",
+        reply_text="好的，这就打开",
+        session_manager=sm,
+    )
+    assert handled_remote is True
+    assert len(mgr.callbacks) == 1
+    assert "远程后台" in mgr.callbacks[-1]["summary"]
+    assert "系统托盘" not in mgr.callbacks[-1]["summary"]
+
+    # 3. false_refusal with missing key resolves via deterministic fallback and delivers reminder.
+    mgr.callbacks.clear()
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "false_refusal",
+            "action": "set",
+            "key": None,
+            "value": None,
+            "request": "字幕",
+        }),
+    )
+    handled_fr = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我把字幕打开",
+        reply_text="抱歉我改不了这个设置",
+        session_manager=sm,
+    )
+    assert handled_fr is True
+    assert len(mgr.callbacks) == 1
+    assert "字幕" in mgr.callbacks[-1]["summary"]
+
+    # 4. false_refusal with completely unresolvable key/request returns False (does not suppress TaskBrain).
+    mgr.callbacks.clear()
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "false_refusal",
+            "action": "set",
+            "key": None,
+            "value": None,
+            "request": "某个未知项",
+        }),
+    )
+    handled_unknown = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我改一下这个设置",
+        reply_text="抱歉我改不了这个设置",
+        session_manager=sm,
+    )
+    assert handled_unknown is False
+    assert mgr.callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_diff_field_uses_canonical_setting_key_except_user_profile(isolated_env):
+    """Verify non-profile diffs emit canonical spec.key so frontends localize in UI locale."""
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "ui.language", "value": "en"},
+        raw_user_text="把界面语言改成英文",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    row = cards.waiting_rows()[0]
+    assert row["question"]["detail"]["setting_change"]["diffs"][0]["field"] == "ui.language"
+
+
+@pytest.mark.asyncio
+async def test_card_expiry_uses_live_host_manager_and_persona_failure_rolls_back(isolated_env):
+    """Verify expiry routes to reconnected host manager and persona_preset apply errors return structured failure."""
+    old_mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    cm = isolated_env["cm"]
+
+    # 1. Card expiry prefers live host manager/websocket over stale captured ones.
+    _, card = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "开启", "after": "关闭"}],
+        short_summary="记忆自动召回: 开启 -> 关闭",
+        now=time.time() - cards.CARD_SECONDS + 0.02,
+    )
+    fresh_mgr = _FakeManager("Lanlan", active=True)
+    sm["Lanlan"] = fresh_mgr
+    task = cards.schedule_expiry(card, session_manager={"Lanlan": old_mgr}, websocket=old_mgr.websocket)
+    assert task is not None
+    await task
+    assert fresh_mgr.websocket.frames and fresh_mgr.websocket.frames[-1]["question"] is None
+    assert len(fresh_mgr.callbacks) == 1
+    assert old_mgr.callbacks == []
+
+    # 2. Persona preset failure restores characters.json and returns structured failure (no unhandled raise).
+    async def _boom(_cm, _name):
+        raise RuntimeError("disk locked")
+
+    configure_host(clear_character_recent_history=_boom)
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.persona_preset", "value": "frail_younger_sister"},
+        raw_user_text="换成病弱妹妹人设预设",
+        websocket=fresh_mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    prow = cards.waiting_rows()[0]
+    ans = await answer_card(prow["task_id"], question_id=prow["question"]["id"], choice="once", session_manager=sm)
+    assert ans["success"] is True
+    assert ans["outcome"] == cards.FAILED
+    assert ans["error"] == "persona_preset_apply_failed"
+    chars = await cm.aload_characters()
+    assert "persona_override" not in (chars["猫娘"]["Lanlan"].get("_reserved") or {})

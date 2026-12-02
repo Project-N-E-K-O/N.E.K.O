@@ -23,6 +23,7 @@ fall back to one bounded ``recognition``-tier LLM call.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
 import re
@@ -81,15 +82,15 @@ _RENAME_PATTERNS = (
 # Deterministic keyword-to-setting rules (ordered most specific first).
 _BOOL_SETTING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("screenshot.local_save_enabled", re.compile(r"(截屏|截图|截圖|screenshot).*(本地保存|本機儲存|save\s+local)", re.IGNORECASE)),
-    ("proactiveVisionChatEnabled", re.compile(r"(视觉搭话|視覺搭話|看屏幕搭话|看螢幕搭話|screen[\s-]*based\s+proactive|vision\s+proactive)", re.IGNORECASE)),
-    ("proactiveNewsChatEnabled", re.compile(r"(新闻搭话|新聞搭話|news\s+proactive)", re.IGNORECASE)),
-    ("proactiveCommunityChatEnabled", re.compile(r"(社区搭话|社群搭話|community\s+proactive)", re.IGNORECASE)),
-    ("proactiveVideoChatEnabled", re.compile(r"(视频搭话|影片搭話|video\s+proactive)", re.IGNORECASE)),
-    ("proactivePersonalChatEnabled", re.compile(r"(日常关心|日常關心|personal\s+proactive)", re.IGNORECASE)),
-    ("proactiveMusicEnabled", re.compile(r"(音乐搭话|音樂搭話|music\s+proactive)", re.IGNORECASE)),
-    ("proactiveMemeEnabled", re.compile(r"(梗图搭话|趣图搭话|迷因搭話|meme\s+proactive)", re.IGNORECASE)),
-    ("proactiveMiniGameInviteEnabled", re.compile(r"(小游戏邀请|小遊戲邀請|minigame\s+invite)", re.IGNORECASE)),
-    ("proactiveTheaterInviteEnabled", re.compile(r"(小剧场邀请|小劇場邀請|theater\s+invite)", re.IGNORECASE)),
+    ("proactiveVisionChatEnabled", re.compile(r"(视觉(?:主动)?搭话|視覺(?:主動)?搭話|看屏幕(?:主动)?搭话|看螢幕(?:主動)?搭話|screen[\s-]*based\s+proactive|vision\s+proactive)", re.IGNORECASE)),
+    ("proactiveNewsChatEnabled", re.compile(r"(新闻(?:主动)?搭话|新聞(?:主動)?搭話|news\s+proactive)", re.IGNORECASE)),
+    ("proactiveCommunityChatEnabled", re.compile(r"(社区(?:话题)?(?:主动)?搭话|社群(?:話題)?(?:主動)?搭話|community\s+(?:topic\s+)?proactive)", re.IGNORECASE)),
+    ("proactiveVideoChatEnabled", re.compile(r"(视频(?:推荐)?(?:主动)?搭话|影片(?:推薦)?(?:主動)?搭話|video\s+proactive)", re.IGNORECASE)),
+    ("proactivePersonalChatEnabled", re.compile(r"(日常关心|日常關心|personal\s+(?:check-in\s+)?proactive)", re.IGNORECASE)),
+    ("proactiveMusicEnabled", re.compile(r"(音乐(?:推荐)?(?:主动)?搭话|音樂(?:推薦)?(?:主動)?搭話|music\s+proactive)", re.IGNORECASE)),
+    ("proactiveMemeEnabled", re.compile(r"(梗图(?:主动)?搭话|趣图(?:主动)?搭话|迷因(?:主動)?搭話|meme\s+proactive)", re.IGNORECASE)),
+    ("proactiveMiniGameInviteEnabled", re.compile(r"(小游戏(?:主动)?邀请|小遊戲(?:主動)?邀請|minigame\s+(?:proactive\s+)?invite)", re.IGNORECASE)),
+    ("proactiveTheaterInviteEnabled", re.compile(r"(小剧场(?:主动)?邀请|小劇場(?:主動)?邀請|theater\s+(?:proactive\s+)?invite)", re.IGNORECASE)),
     ("subtitleEnabled", re.compile(r"(字幕|\bsubtitles?\b|자막|субтитр|subt[ií]tulos|legendas)", re.IGNORECASE)),
     ("mergeMessagesEnabled", re.compile(r"(合并消息|合并连续消息|合併連續訊息|merge\s+(?:consecutive\s+)?messages)", re.IGNORECASE)),
     ("avatarReactionBubbleEnabled", re.compile(r"(反应气泡|反應氣泡|reaction\s+bubble)", re.IGNORECASE)),
@@ -101,6 +102,21 @@ _BOOL_SETTING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("autoMemoryRecallEnabled", re.compile(r"(记忆自动召回|記憶自動召回|自动回忆|auto\s+memory\s+recall)", re.IGNORECASE)),
     ("independentAsrEnabled", re.compile(r"(独立语音识别|獨立語音辨識|独立\s*asr|independent\s+asr)", re.IGNORECASE)),
 )
+
+_PERSONA_PRESET_PHRASE_RE = re.compile(
+    r"(人设预设|人設預設|人格预设|人格預設|性格预设|性格預設|\bpersona\s*preset\b)",
+    re.IGNORECASE,
+)
+
+_PROACTIVE_SUBITEM_RE = re.compile(
+    r"(视觉|視覺|看屏幕|看螢幕|新闻|新聞|社区|社群|视频|影片|日常关心|日常關心|"
+    r"音乐|音樂|梗图|趣图|迷因|小游戏|小遊戲|小剧场|小劇場|间隔|間隔|"
+    r"\bvision\b|\bscreen\b|\bnews\b|\bcommunity\b|\bvideo\b|\bpersonal\b|"
+    r"\bmusic\b|\bmeme\b|\bminigame\b|\btheater\b|\binterval\b)",
+    re.IGNORECASE,
+)
+
+_PROACTIVE_CONTEXT_RE = re.compile(r"(主动搭话|主動搭話|\bproactive\b)", re.IGNORECASE)
 
 _PROTECTED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("proactiveVisionEnabled", re.compile(r"(隐私模式|隱私模式|\bprivacy\s+mode\b|プライバシーモード|개인정보\s*보호\s*모드)", re.IGNORECASE)),
@@ -114,7 +130,7 @@ _PROTECTED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("destructive.clear_memory", re.compile(r"(清空记忆|清空記憶|删除记忆|刪除記憶|\bclear\s+memory\b)", re.IGNORECASE)),
     ("destructive.uninstall_plugin", re.compile(r"(卸载插件|卸載外掛|\buninstall\s+plugin\b)", re.IGNORECASE)),
     ("current_catgirl", re.compile(r"(切换角色|切換角色|换一个角色|switch\s+character)", re.IGNORECASE)),
-    ("character.persona_text", re.compile(r"(改.*(口癖|性格|背景|system_prompt|角色设定)|修改.*(口癖|性格|背景|system_prompt|角色设定)|\bsystem_prompt\b)", re.IGNORECASE)),
+    ("character.persona_text", re.compile(r"(改.*(口癖|性格(?!预设|預設)|背景|system_prompt|角色设定)|修改.*(口癖|性格(?!预设|預設)|背景|system_prompt|角色设定)|(口癖|性格(?!预设|預設)|背景|角色设定).{0,6}(改|修改|换成|換成)|\bsystem_prompt\b)", re.IGNORECASE)),
     ("memory.directive", re.compile(r"(长期指令|長期指令|记忆指令|記憶指令|\bmemory\s+directive\b)", re.IGNORECASE)),
     ("usage_limit", re.compile(r"(用量上限|\busage\s+limit\b)", re.IGNORECASE)),
     ("landing_settings", re.compile(r"(合回设置|合回設定|\blanding\s+settings?\b)", re.IGNORECASE)),
@@ -138,6 +154,8 @@ def strip_json_fence(raw_text: str) -> str:
 
 def _infer_proactive_mode_from_text(text: str) -> str | None:
     if not re.search(r"(主动搭话|主動搭話|打扰|打擾|安静点|安靜點|proactive|talk\s+less|be\s+quiet)", text, re.IGNORECASE):
+        return None
+    if _PROACTIVE_SUBITEM_RE.search(text):
         return None
     if re.search(r"(专注|專注|少打扰|少打擾|\bfocus\b)", text, re.IGNORECASE):
         return "focus"
@@ -163,7 +181,8 @@ def parse_deterministic(
     if norm_action not in _VALID_ACTIONS:
         norm_action = "get" if not request and not key else "set"
 
-    combined_text = " ".join(part for part in (request.strip(), raw_user_text.strip()) if part).strip()
+    req_text = (request or "").strip()
+    target_text = req_text if req_text else (raw_user_text or "").strip()
 
     if norm_action == "list":
         return ParsedIntent(action="list", raw_request=request)
@@ -188,36 +207,29 @@ def parse_deterministic(
                 return ParsedIntent(action="set", key=spec.key, value=value, raw_request=request)
             if spec.key == "character.persona_preset" and value is None and re.search(
                 r"(默认|預設|清除|恢复|恢復|\bdefault\b|\bclear\b|\breset\b)",
-                combined_text,
+                target_text,
                 re.IGNORECASE,
             ):
                 return ParsedIntent(action="set", key=spec.key, value=None, raw_request=request)
 
-    if not combined_text:
+    if not target_text:
         return None
 
     # Check undo intent phrased under action="set".
-    if _UNDO_RE.search(request or ""):
+    if _UNDO_RE.search(target_text):
         return ParsedIntent(action="undo", raw_request=request)
 
     # Check protected/guided categories before writable patterns so privacy/visit/api_keys are caught immediately.
+    is_preset_phrase = bool(_PERSONA_PRESET_PHRASE_RE.search(target_text))
     for protected_key, pattern in _PROTECTED_PATTERNS:
-        if pattern.search(combined_text):
+        if protected_key == "character.persona_text" and is_preset_phrase:
+            continue
+        if pattern.search(target_text):
             return ParsedIntent(action=norm_action, key=protected_key, value=value, raw_request=request)
-
-    # Check proactive mode presets ("主动搭话调成专注模式", "安静点先别主动找我聊").
-    inferred_mode = _infer_proactive_mode_from_text(combined_text)
-    if inferred_mode is not None:
-        return ParsedIntent(
-            action="set" if norm_action != "get" else "get",
-            key="proactive.mode",
-            value=inferred_mode,
-            raw_request=request,
-        )
 
     # Check user.rename patterns ("以后叫我阿明", "call me Alice").
     for pat in _RENAME_PATTERNS:
-        m = pat.search(combined_text)
+        m = pat.search(target_text)
         if m:
             candidate = m.group(1).strip()
             if candidate:
@@ -228,17 +240,31 @@ def parse_deterministic(
                     raw_request=request,
                 )
 
-    # Check clear boolean settings ("把字幕打开", "关掉降噪", "开启专注模式").
-    wants_enable = bool(_ENABLE_RE.search(combined_text))
-    wants_disable = bool(_DISABLE_RE.search(combined_text))
+    # Check specific boolean settings before proactive.mode so sub-item toggles
+    # ("关掉看屏幕主动搭话", "关闭新闻主动搭话") are never hijacked into proactive.mode="off".
+    wants_enable = bool(_ENABLE_RE.search(target_text))
+    wants_disable = bool(_DISABLE_RE.search(target_text))
+    has_proactive_context = bool(_PROACTIVE_CONTEXT_RE.search(target_text))
     for setting_key, pattern in _BOOL_SETTING_PATTERNS:
-        if pattern.search(combined_text):
+        if setting_key == "focusModeEnabled" and has_proactive_context:
+            continue
+        if pattern.search(target_text):
             if norm_action == "get":
                 return ParsedIntent(action="get", key=setting_key, raw_request=request)
             if wants_enable and not wants_disable:
                 return ParsedIntent(action="set", key=setting_key, value=True, raw_request=request)
             if wants_disable and not wants_enable:
                 return ParsedIntent(action="set", key=setting_key, value=False, raw_request=request)
+
+    # Check proactive mode presets ("主动搭话调成专注模式", "安静点先别主动找我聊").
+    inferred_mode = _infer_proactive_mode_from_text(target_text)
+    if inferred_mode is not None:
+        return ParsedIntent(
+            action="set" if norm_action != "get" else "get",
+            key="proactive.mode",
+            value=inferred_mode,
+            raw_request=request,
+        )
 
     return None
 
@@ -354,6 +380,7 @@ async def parse_self_settings_intent(
     raw_user_text: str = "",
     voices_hint: str = "",
     presets_hint: str = "",
+    hints_provider: Callable[[], Awaitable[tuple[str, str]]] | None = None,
     config_manager: Any = None,
 ) -> ParsedIntent | None:
     """Resolve tool arguments via fast deterministic parsing, falling back to ``recognition`` LLM."""
@@ -375,13 +402,21 @@ async def parse_self_settings_intent(
             if ok:
                 return fast
 
+    resolved_voices_hint = voices_hint
+    resolved_presets_hint = presets_hint
+    if hints_provider is not None and not resolved_voices_hint and not resolved_presets_hint:
+        try:
+            resolved_voices_hint, resolved_presets_hint = await hints_provider()
+        except Exception as exc:
+            logger.debug("self_settings parser hints provider failed: %s", type(exc).__name__)
+
     return await extract_intent_with_llm(
         action=action,
         request=request,
         key=key,
         value=value,
         raw_user_text=raw_user_text,
-        voices_hint=voices_hint,
-        presets_hint=presets_hint,
+        voices_hint=resolved_voices_hint,
+        presets_hint=resolved_presets_hint,
         config_manager=config_manager,
     )

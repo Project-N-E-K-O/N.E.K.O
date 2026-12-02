@@ -449,6 +449,26 @@ async def test_agent_router_merges_self_settings_questions_and_routes_answers(mo
         assert local_only == {"questions": [ss_row]}
         assert client.gets == 1
 
+        # When tool_server is down or returns 502 while local cards wait, /questions still returns local cards.
+        class _DownClient:
+            async def get(self, *_args, **_kwargs):
+                raise httpx.ConnectError("agent_server down")
+
+        class _ErrorClient:
+            async def get(self, *_args, **_kwargs):
+                return SimpleNamespace(is_success=False, status_code=503)
+
+        monkeypatch.setattr(agent_router, "_get_http_client", lambda: _DownClient())
+        assert await agent_router.proxy_questions() == {"questions": [ss_row]}
+        monkeypatch.setattr(agent_router, "_get_http_client", lambda: _ErrorClient())
+        assert await agent_router.proxy_questions() == {"questions": [ss_row]}
+        # With no waiting local cards, tool_server outage still surfaces 502.
+        cards_mod.waiting_rows = lambda: []
+        down_empty = await agent_router.proxy_questions()
+        assert down_empty.status_code == 502
+        cards_mod.waiting_rows = lambda: [ss_row]
+        monkeypatch.setattr(agent_router, "_get_http_client", lambda: client)
+
         # Answer accepted -> HTTP 200 dict (status_code stripped).
         ok = await agent_router.proxy_commission_answer(
             "self-settings:Lan:q-42",

@@ -315,19 +315,24 @@ async def _collect_available_voices(cm: Any) -> dict[str, dict[str, Any]]:
     return catalog
 
 
-async def _resolve_voice_candidate(cm: Any, raw_voice: str) -> tuple[str, bool]:
+async def _resolve_voice_candidate(
+    cm: Any,
+    raw_voice: str,
+    *,
+    catalog: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, bool]:
     """Match a user voice id or display name against active voices and validate compatibility."""
     cleaned = str(raw_voice or "").strip()
     if not cleaned:
         return "", False
 
-    catalog = await _collect_available_voices(cm)
+    available = catalog if catalog is not None else await _collect_available_voices(cm)
     resolved = cleaned
-    if cleaned in catalog:
+    if cleaned in available:
         resolved = cleaned
     else:
         lowered = cleaned.lower()
-        for vid, meta in catalog.items():
+        for vid, meta in available.items():
             if vid.lower() == lowered:
                 resolved = vid
                 break
@@ -344,7 +349,7 @@ async def _resolve_voice_candidate(cm: Any, raw_voice: str) -> tuple[str, bool]:
             # Substring match on display names when unique.
             matches = [
                 vid
-                for vid, meta in catalog.items()
+                for vid, meta in available.items()
                 if any(
                     isinstance(meta.get(field), str) and lowered in meta[field].strip().lower()
                     for field in ("name", "display_name", "title", "voice_name")
@@ -1062,9 +1067,13 @@ async def _apply_setting_mutation(
                         ):
                             new_mgr._reload_pending = True
                             new_mgr.websocket = None
-            except Exception:
-                await cm.asave_characters(previous_characters)
-                raise
+            except Exception as exc:
+                logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
+                try:
+                    await cm.asave_characters(previous_characters)
+                except Exception as rb_exc:
+                    logger.error("[%s] self_settings persona_preset rollback save failed: %s", lanlan_name, rb_exc)
+                return {"success": False, "error": "persona_preset_apply_failed"}
 
         change = await active_ledger.record_change(
             lanlan_name=lanlan_name,
@@ -1105,10 +1114,9 @@ def _build_diffs(spec: SettingSpec, old_value: Any, new_value: Any, lang: str) -
                 diffs.append({"field": field_name, "before": prev_str, "after": next_str})
         return diffs
 
-    label = setting_human_label(spec.key, lang)
     return [
         {
-            "field": label,
+            "field": spec.key,
             "before": _format_value_display(spec, old_value, lang),
             "after": _format_value_display(spec, new_value, lang),
         }
@@ -1362,15 +1370,38 @@ async def handle_self_settings_action(
     active_ledger = ledger or get_default_ledger()
     has_user_utterance = bool((raw_user_text or "").strip())
 
-    # Prepare optional voice/preset hints only if free-text parsing needs LLM fallback.
-    voices_hint = ""
-    presets_hint = ""
-    if not key and action in ("set", "get"):
+    # Lazily collect available voices and persona presets only when LLM fallback runs.
+    cached_voice_catalog: dict[str, dict[str, Any]] | None = None
+
+    async def _load_parser_hints() -> tuple[str, str]:
+        nonlocal cached_voice_catalog
+        if action not in ("set", "get"):
+            return "", ""
+        voices_text = ""
+        presets_text = ""
+        try:
+            cached_voice_catalog = await _collect_available_voices(cm)
+            entries: list[str] = []
+            for vid, meta in list(cached_voice_catalog.items())[:20]:
+                display = ""
+                if isinstance(meta, dict):
+                    display = str(
+                        meta.get("display_name")
+                        or meta.get("name")
+                        or meta.get("title")
+                        or meta.get("voice_name")
+                        or ""
+                    ).strip()
+                entries.append(f"{vid}({display})" if display and display != vid else vid)
+            voices_text = ", ".join(entries)
+        except Exception:
+            voices_text = ""
         try:
             presets = list_persona_presets(lang=normalize_language_code(norm_lang, format="full"))
-            presets_hint = ", ".join(f"{p.get('preset_id')}({p.get('display_name')})" for p in presets[:12])
+            presets_text = ", ".join(f"{p.get('preset_id')}({p.get('display_name')})" for p in presets[:12])
         except Exception:
-            presets_hint = ""
+            presets_text = ""
+        return voices_text, presets_text
 
     parsed = await parse_self_settings_intent(
         action=action,
@@ -1378,8 +1409,7 @@ async def handle_self_settings_action(
         key=key,
         value=value,
         raw_user_text=raw_user_text,
-        voices_hint=voices_hint,
-        presets_hint=presets_hint,
+        hints_provider=_load_parser_hints,
         config_manager=cm,
     )
     if parsed is None:
@@ -1549,7 +1579,11 @@ async def handle_self_settings_action(
     state = await _read_current_setting_state(spec, lanlan_name, session_manager=session_manager)
     voice_valid: bool | None = None
     if spec.key == "character.voice_id":
-        resolved_voice, voice_valid = await _resolve_voice_candidate(cm, str(target_value))
+        resolved_voice, voice_valid = await _resolve_voice_candidate(
+            cm,
+            str(target_value),
+            catalog=cached_voice_catalog,
+        )
         target_value = resolved_voice
     elif spec.key == "character.persona_preset":
         preset_ok, resolved_preset = _resolve_persona_preset_candidate(target_value, norm_lang)

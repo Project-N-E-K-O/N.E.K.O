@@ -756,9 +756,13 @@ async def proxy_questions(local_only: bool = False):
             timeout=httpx.Timeout(5.0, connect=1.0),
         )
         if not r.is_success:
+            if local_rows:
+                return {"questions": local_rows}
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
         return {"questions": (r.json().get("questions") or []) + local_rows}
     except Exception as e:
+        if local_rows:
+            return {"questions": local_rows}
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
 
 

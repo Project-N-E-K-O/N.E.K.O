@@ -424,8 +424,13 @@ def schedule_expiry(
         removed = withdraw(card.lanlan_name, card.question_id)
         if removed is None:
             return
-        mgr = _resolve_manager(card.lanlan_name, session_manager)
-        ws = websocket if websocket is not None else getattr(mgr, "websocket", None)
+        from main_logic.self_settings import service as _service
+
+        host_sm = _service.resolve_session_manager(None)
+        live_mgr = host_sm.get(card.lanlan_name) if isinstance(host_sm, Mapping) else None
+        mgr = live_mgr if live_mgr is not None else _resolve_manager(card.lanlan_name, session_manager)
+        live_ws = getattr(mgr, "websocket", None) if mgr is not None else None
+        ws = live_ws if live_ws is not None else websocket
         await _send_ws_frame(ws, closed_frame(card.lanlan_name, card.question_id))
         label = setting_human_label(card.setting_key, card.lang)
         msg = loc_self_settings(CARD_REPORT_EXPIRED, card.lang).format(label=label)
@@ -434,7 +439,7 @@ def schedule_expiry(
             msg,
             lang=card.lang,
             task_id=card.task_id,
-            session_manager=session_manager,
+            session_manager=host_sm if live_mgr is not None else session_manager,
         )
 
     task = loop.create_task(_expire(), name=f"self-settings-expire-{card.question_id}")

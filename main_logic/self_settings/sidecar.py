@@ -41,7 +41,7 @@ from config.prompts.prompts_self_settings import (
     ui_location_label,
 )
 from main_logic.self_settings import cards
-from main_logic.self_settings.parser import strip_json_fence
+from main_logic.self_settings.parser import parse_deterministic, strip_json_fence
 from main_logic.self_settings.registry import resolve_setting_spec
 from main_logic.self_settings import service
 from utils.logger_config import get_module_logger
@@ -266,7 +266,11 @@ async def check_turn_sidecar(
                     notice=notes,
                 )
                 _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
-        elif status in ("guided", "denied", "blocked"):
+        elif status == "blocked" or res.get("code") == "remote_backend_unsupported":
+            msg = str(res.get("text") or "").strip()
+            if msg:
+                _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
+        elif status in ("guided", "denied"):
             label = setting_human_label(str(res.get("setting_key") or key_str or ""), norm_lang)
             loc_id = str(res.get("ui_location_id") or "desktop_settings")
             msg = loc_self_settings(SIDECAR_REMIND_GUIDED_OR_DENIED, norm_lang).format(
@@ -278,7 +282,22 @@ async def check_turn_sidecar(
 
     if verdict == "false_refusal":
         spec = resolve_setting_spec(key_str)
-        if spec is not None and spec.is_writable:
+        if spec is None:
+            for probe_action in ("set", "get"):
+                det = parse_deterministic(
+                    action=probe_action,
+                    request=req_text,
+                    key=key_str,
+                    value=None,
+                    raw_user_text=user_text,
+                )
+                if det is not None and det.key:
+                    spec = resolve_setting_spec(det.key)
+                    if spec is not None:
+                        break
+        if spec is None:
+            return False
+        if spec.is_writable:
             label = setting_human_label(spec.key, norm_lang)
             msg = loc_self_settings(SIDECAR_REMIND_FALSE_REFUSAL, norm_lang).format(label=label)
             _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)

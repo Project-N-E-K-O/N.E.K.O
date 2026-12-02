@@ -235,9 +235,10 @@ const settingChange = computed(() => settingChangeOf(props.ask.detail))
 const isSelfSetting = computed(() => isSelfSettingAsk(props.ask))
 const isSelfPersona = computed(() => isSelfPersonaAsk(props.ask))
 const personaDiffMissing = computed(() => isSelfPersona.value && (!settingChange.value || settingChange.value.diffs.length === 0))
+const SELF_SETTING_ALLOWED_CHOICES = new Set(['once', 'deny'])
 const permissionOptions = computed(() => {
   const options = askOptions(props.ask)
-  return isSelfSetting.value ? options.filter(option => option !== 'always') : options
+  return isSelfSetting.value ? options.filter(option => SELF_SETTING_ALLOWED_CHOICES.has(option)) : options
 })
 const cronPayloadMissing = computed(() => {
   const command = props.ask.detail?.command
@@ -285,7 +286,7 @@ function pick(item: AskQuestion, label: string, allowWhenPlanBlocked = false) {
 }
 function choose(option: string) {
   if (held.value) return
-  if (isSelfSetting.value && option === 'always') return
+  if (isSelfSetting.value && !SELF_SETTING_ALLOWED_CHOICES.has(option)) return
   if ((cronPayloadMissing.value || personaDiffMissing.value) && option !== 'deny') return
   emit('answer', { choice: option, note: reply.value.trim() || undefined })
 }
