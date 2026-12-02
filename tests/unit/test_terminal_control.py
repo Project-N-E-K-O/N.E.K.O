@@ -472,19 +472,46 @@ async def test_busy_or_declined_controller_keeps_control(monkeypatch, answer) ->
 
 @pytest.mark.asyncio
 async def test_confirming_controller_is_waited_for_without_a_time_limit(monkeypatch) -> None:
-    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.5)  # room for the "confirming" reply to arrive first
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
 
     _request(b)
     await _until(lambda: a.control("check"))
     _answer(a, "confirming", a.control("check")[-1])
     await _until(lambda: b.control("queue") and b.control("queue")[-1]["state"] == "confirming")
-    await asyncio.sleep(0.1)
+    await asyncio.sleep(0.7)  # past the reply timeout
     assert manager.websocket is a
     assert not a.control("handover_pending")
 
     _answer(a, "ok", a.control("check")[-1])
     await _until(lambda: a.control("handover_pending"))
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["busy", "confirming"])
+async def test_take_now_cannot_skip_a_busy_or_confirming_controller(monkeypatch, answer) -> None:
+    # "Take now" only skips waiting for the turn to finish. A controller that
+    # is busy (e.g. saving) or still asking its user keeps control.
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.5)  # room for the reply to arrive first
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b, "take_now")
+    await _until(lambda: a.control("check"))
+    _answer(a, answer, a.control("check")[-1])
+    if answer == "busy":
+        await _until(lambda: b.control("denied"))
+        assert b.control("denied")[-1]["reason"] == "busy"
+    else:
+        await _until(lambda: b.control("queue") and b.control("queue")[-1]["state"] == "confirming")
+        await asyncio.sleep(0.7)  # past the reply timeout
+
+    assert manager.websocket is a
+    assert len(a.control("check")) == 1
+    assert not a.control("handover_pending")
+    assert not [r for r in b.control("role") if r["role"] == "controller"]
     await _close((a, a_task), (b, b_task))
 
 
@@ -651,6 +678,83 @@ async def test_duplicated_tab_comes_back_readonly_with_a_new_terminal_id(monkeyp
     assert role["tid"] and role["tid"] != "tid-a"
     assert manager.websocket is duplicate
     await _close((original, original_task), (duplicate, duplicate_task), (returning, returning_task))
+
+
+@pytest.mark.asyncio
+async def test_config_reload_gives_control_back_to_the_same_tab(monkeypatch) -> None:
+    # Saving settings sends reload_page and every page reloads (new pid, same
+    # tid). Whichever page comes back first, the tab that had control gets
+    # it back and the other stays read-only.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
+    await _close((a, a_task), (b, b_task))
+
+    # Strict reservation: even a brand-new tab opened while the pages reload
+    # does not take control ahead of the tab that had it.
+    reservation = terminal_control._rosters["Lan"].reservation
+    assert reservation is not None and reservation.kind == "tid" and reservation.value == "tid-a"
+    assert reservation.strict
+    fresh = _LiveSocket("tid-new", "pid-new")
+    fresh_task = _connect(fresh)
+    await _until(lambda: fresh.control("role"))
+    assert fresh.control("role")[-1]["role"] == "readonly"
+
+    b2 = _LiveSocket("tid-b", "pid-b2")
+    b2_task = _connect(b2)
+    await _until(lambda: b2.control("role"))
+    assert b2.control("role")[-1]["role"] == "readonly"
+    assert manager.websocket is None
+
+    a2 = _LiveSocket("tid-a", "pid-a2")
+    a2_task = _connect(a2)
+    await _until(lambda: manager.websocket is a2)
+    assert a2.control() == []
+    assert [r["role"] for r in b2.control("role")] == ["readonly"]
+    assert [r["role"] for r in fresh.control("role")] == ["readonly"]
+    await _close((a2, a2_task), (b2, b2_task), (fresh, fresh_task))
+
+
+@pytest.mark.asyncio
+async def test_disconnected_readonly_terminal_reconnects_readonly(monkeypatch) -> None:
+    # A read-only page that was cut off (here: it stopped draining its copy)
+    # reconnects as the same page: it is read-only again and the controller
+    # never notices.
+    monkeypatch.setattr(terminal_control, "QUEUE_MAX", 2)
+    manager, session_ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    a_id = session_ids["Lan"]
+    await _settle()
+    stuck = asyncio.Event()
+
+    async def never_sends(_payload):
+        await stuck.wait()
+
+    b.send_text = never_sends
+    for index in range(6):
+        await manager.websocket.send_json({"type": "gemini_response", "text": str(index)})
+    await _until(lambda: b.closed)
+    stuck.set()
+    await asyncio.wait_for(b_task, 2)
+
+    again = _LiveSocket("tid-b", "pid-b")
+    again_task = _connect(again)
+    await _until(lambda: again.control("role"))
+    assert again.control("role")[-1]["role"] == "readonly"
+    assert terminal_control.readonly_count("Lan") == 1
+
+    assert manager.websocket is a
+    assert session_ids["Lan"] == a_id
+    assert a.control() == []
+    again.push({"action": "stream_data", "input_type": "text", "data": "read-only"})
+    a.push({"action": "stream_data", "input_type": "text", "data": "controller"})
+    await _until(lambda: [c for c in manager.calls if c[0] == "stream_data"])
+    await _settle()
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["controller"]
+
+    await manager.websocket.send_json({"type": "gemini_response", "text": "after"})
+    await _until(lambda: [m for m in again.frames() if m.get("text") == "after"])
+    await _close((a, a_task), (again, again_task))
 
 
 @pytest.mark.asyncio
