@@ -1708,6 +1708,10 @@
     }
 
     I._handleIdleCat1PlaygroundYarnRequest = function _handleIdleCat1PlaygroundYarnRequest(event) {
+        // The desktop Pet already sends this request through main to the compact
+        // preload, which waits for the native transition to unlock.
+        var detail = event && event.detail;
+        if (window.__NEKO_DESKTOP_RUNTIME__ && detail?.via === 'broadcast-channel') return;
         if (I.getCurrentChatSurfaceMode() === 'minimized') return;
         if (I.isMinimizeTransitioning && I.pendingChatSurfaceMode
             && I.pendingChatSurfaceMode.mode === 'minimized'
@@ -2272,6 +2276,7 @@
             shell.setAttribute('data-compact-chat-state', I.getCurrentCompactChatState());
         }
         I.syncNekoPowerAskBadge();
+        I.syncMinimizedChatMessage?.();
         I.scheduleCompactMinimizeBallTracking();
     }
 

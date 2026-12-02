@@ -1113,6 +1113,9 @@ async def _periodic_archive_sweep_loop():
     it runs at the INTERVAL cadence).
     """
     from memory.evidence import maybe_mark_sub_zero
+    from memory.introspection import is_permanently_suppressed
+    from memory.reflection import REFLECTION_TERMINAL_STATUSES
+    from memory.scopes import SCOPED_PERSONA_PREFIX, is_legacy_private_entry
     await asyncio.sleep(_INITIAL_DELAY_ARCHIVE)
     while True:
         try:
@@ -1126,9 +1129,14 @@ async def _periodic_archive_sweep_loop():
         now = datetime.now()
 
         async def _sweep_one(name: str):
-            """Scan one character's reflections + persona entries.
+            """Scan one character's legacy-private reflections + persona entries.
 
-            For each non-protected entry:
+            Skips protected, user-pinned, permanently suppressed (tombstones),
+            terminal reflections, and non-legacy-private (scoped / malformed)
+            entries — scoped subjects are archived by age via
+            ``_amaybe_sweep_subject_archive``.
+
+            For each eligible entry:
               1. Snapshot-test `maybe_mark_sub_zero` (mutates a COPY so
                  we don't dirty the cache; the real increment + event
                  happen inside `aincrement_sub_zero` under the per-char
@@ -1156,7 +1164,12 @@ async def _periodic_archive_sweep_loop():
                 for r in refls:
                     if not isinstance(r, dict):
                         continue
-                    if r.get('protected'):
+                    if (
+                        r.get('protected')
+                        or is_permanently_suppressed(r)
+                        or r.get('status') in REFLECTION_TERMINAL_STATUSES
+                        or not is_legacy_private_entry(r)
+                    ):
                         continue
                     rid = r.get('id')
                     if not rid:
@@ -1191,10 +1204,17 @@ async def _periodic_archive_sweep_loop():
                 for entity_key, section in list(persona.items()):
                     if not isinstance(section, dict):
                         continue
+                    if isinstance(entity_key, str) and entity_key.startswith(SCOPED_PERSONA_PREFIX):
+                        continue
                     for entry in section.get('facts', []):
                         if not isinstance(entry, dict):
                             continue
-                        if entry.get('protected') or entry.get('user_pinned'):
+                        if (
+                            entry.get('protected')
+                            or entry.get('user_pinned')
+                            or is_permanently_suppressed(entry)
+                            or not is_legacy_private_entry(entry)
+                        ):
                             continue
                         eid = entry.get('id')
                         if not eid:

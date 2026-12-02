@@ -171,6 +171,15 @@ when it was added, so a line says as much of its commission as before."""
 QUERY_RECENT_SECONDS = 24 * 3600.0
 """How far back finished commissions are still listed by a query."""
 
+QUERY_DETAIL_MAX_TOKENS = 1200
+"""Cap on the text of a single-commission detail view looked up by id."""
+
+QUERY_DETAIL_RESULT_MAX_TOKENS = 900
+"""Cap on the result summary or status reason inside a single-commission detail view."""
+
+QUERY_DETAIL_REQUEST_MAX_TOKENS = 200
+"""Cap on the original dispatch text shown inside a single-commission detail view."""
+
 FOLLOW_UP_RECENT_SECONDS = 24 * 3600.0
 """How long after a commission a task agent worked on is over a sentence that
 adds to it still goes on with it, in its session: those that ended within
@@ -272,10 +281,11 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 64
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
 """What that model may write: one line of JSON (what the sentence does, the
-numbers of the items, a choice), with room for a code fence around it and a
-stop of a dozen items."""
+numbers of the items, a choice, and an optional short ``also_new`` unrelated
+task tacked onto an answer), with headroom for a code fence, a longer CJK
+``also_new`` phrase, or a stop of a dozen items."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one
@@ -479,6 +489,13 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 
 TASK_AGENT_MAX_CONCURRENT = 10
 """Task agents at work at the same time; further commissions wait in the queue."""
+
+TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
+"""Maximum number of tool calls executed from a single assistant reply.
+
+Calls beyond this limit are skipped without executing and receive error tool
+results matching their ``tool_call_id`` so the conversation stays
+protocol-valid and the model can continue in smaller batches on the next turn."""
 
 TASK_AGENT_CONTEXT_WINDOW = 200_000
 """Preset context window a task agent's session is managed for, in tokens,
@@ -1576,13 +1593,6 @@ once these are used up is the end given up on, or does the commission end
 as one that asked for nothing: ended on the first failure, a time it had
 set would be dropped with it. Short, since the events of every other
 session wait meanwhile."""
-
-DSH_ANSWER_SETTLE_SECONDS = 2.0
-"""How long the end of a turn of a dsh session waits to learn whether the
-answers of its ``wait_agent`` calls reached dsh, where one is still on its
-way as the turn ends. Whoever serves the call says so a moment after the
-answer is written; a text whose answer is not known to have got there by
-then is not told of as taken."""
 
 TURNS_OWED_CLOSE_WAIT_SECONDS = 1.0
 """How long shutting down gives what turns that are over still owe (word to

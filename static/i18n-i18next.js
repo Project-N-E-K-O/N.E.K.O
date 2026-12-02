@@ -29,7 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    const LOCALE_VERSION = '2026-12-01-private-appearance-screenshot-merge';
+    const LOCALE_VERSION = '2026-12-02-private-appearance-chat-preview-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1057,6 +1057,36 @@
     }
 
     /**
+     * Write a plain-text translation into a [data-i18n] element.
+     *
+     * Assigning textContent drops every child element, so markup such as the
+     * Steam Workshop agreement link would turn into plain text. When the
+     * element has child elements and its own (direct) non-blank text node,
+     * only that first text node is replaced and the children are kept.
+     * Elements without children, or whose text lives only inside children,
+     * keep the previous textContent behaviour. Only the first own text node
+     * is translated, so markup must not split one key's sentence across
+     * several text nodes. Keys used on elements with children must not have
+     * an empty translation or one with <br>/<img> (the HTML branch rewrites
+     * innerHTML) in any locale, or the children are lost again.
+     */
+    function setI18nPlainText(element, text) {
+        if (element.children && element.children.length > 0) {
+            const ownTextNode = Array.from(element.childNodes).find(node => (
+                node.nodeType === 3 && node.nodeValue.trim() !== ''
+            ));
+            if (ownTextNode) {
+                const original = ownTextNode.nodeValue;
+                const leading = original.match(/^\s*/)[0];
+                const trailing = original.slice(leading.length).match(/\s*$/)[0];
+                ownTextNode.nodeValue = leading + text + trailing;
+                return;
+            }
+        }
+        element.textContent = text;
+    }
+
+    /**
      * 更新页面文本的函数
      */
     function updatePageTexts() {
@@ -1161,7 +1191,7 @@
                 sanitize(tempDiv);
                 element.innerHTML = tempDiv.innerHTML;
             } else {
-                element.textContent = text;
+                setI18nPlainText(element, text);
             }
         });
 

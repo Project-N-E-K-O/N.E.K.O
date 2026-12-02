@@ -692,6 +692,246 @@ test('full stationary pointer down/up/click preserves tracked idle and emotion p
     }
 });
 
+function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) {
+    const window = Object.assign(new EventTarget(), {
+        location: { pathname: '/' },
+        innerWidth: 1920,
+        innerHeight: 1080,
+        electronScreen: electron ? {} : undefined,
+        __LANLAN_IS_ELECTRON_PET__: electron,
+        lanlan_config: { model_type: 'pngtuber' },
+    });
+    const timers = new Map();
+    let nextTimerId = 0;
+    const context = vm.createContext({
+        window,
+        CustomEvent,
+        document: { getElementById: () => null, querySelector: () => null },
+        performance: { now: () => 0 },
+        setTimeout(callback) {
+            const id = ++nextTimerId;
+            timers.set(id, callback);
+            return id;
+        },
+        clearTimeout: (id) => timers.delete(id),
+    });
+    vm.runInContext(source, context);
+
+    const manager = window.pngtuberManager = new window.PNGTuberManager();
+    manager.container = { classList: { add() {}, remove() {} }, style: {} };
+    manager.ensureContainer = () => manager.container;
+    const image = manager.image = manager.imageElement = Object.assign(new EventTarget(), {
+        complete: imageLoaded,
+        style: {},
+        classList: { toggle() {} },
+        getAttribute(name) { return this[name] ?? null; },
+        setAttribute(name, value) { this[name] = value; },
+        removeAttribute(name) { delete this[name]; },
+        getBoundingClientRect() {
+            if (!this.complete) return { left: 0, top: 0, width: 0, height: 0 };
+            const { offsetX, offsetY } = manager.getActivePlacement();
+            return {
+                left: window.innerWidth / 2 + offsetX - 130,
+                top: window.innerHeight / 2 + offsetY - 160,
+                width: 260,
+                height: 320,
+            };
+        },
+    });
+    Object.assign(manager.config, { offset_x: 800, offset_y: 350 });
+    manager.show();
+
+    return {
+        manager,
+        image,
+        window,
+        context,
+        offsets: () => [manager.config.offset_x, manager.config.offset_y],
+        resize(width, height) {
+            window.innerWidth = width;
+            window.innerHeight = height;
+            window.dispatchEvent(new Event('resize'));
+        },
+        displayChanged(detail) {
+            window.dispatchEvent(Object.assign(new Event('electron-display-changed'), { detail }));
+        },
+        settle() {
+            const callbacks = [...timers.values()];
+            timers.clear();
+            callbacks.forEach((callback) => callback());
+        },
+    };
+}
+
+test('browser resize recovers off-screen placement and keeps reachable offsets', () => {
+    const fixture = viewportRecoveryFixture();
+    fixture.settle();
+    fixture.resize(1600, 920);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [730, 350]);
+
+    fixture.resize(1280, 720);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+    assert.equal(fixture.manager.getEdgeSnapTarget(), null);
+
+    fixture.resize(1920, 1080);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+});
+
+test('Electron recovers after system scaling settles and leaves drag and crop placement alone', () => {
+    const fixture = viewportRecoveryFixture({ electron: true });
+    fixture.settle();
+
+    fixture.resize(640, 480);
+    fixture.settle();
+    assert.ok(fixture.manager.getEdgeSnapTarget(), 'desktop placement would need recovery at the cropped size');
+    assert.deepEqual(fixture.offsets(), [800, 350], 'native crop');
+    fixture.displayChanged({ displayId: 1, scaleFactor: 1.25 });
+    fixture.displayChanged({ displayId: 2, scaleFactor: 1.5, previousScaleFactor: 1 });
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [800, 350], 'explicit drag to another display');
+
+    fixture.displayChanged({ displayId: 2, scaleFactor: 1.25 });
+    fixture.resize(1280, 720);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+
+    fixture.manager._isInReturnState = true;
+    fixture.displayChanged({ displayId: 2, scaleFactor: 1.5 });
+    fixture.resize(160, 160);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320], 'return ball');
+});
+
+test('late image load recovers saved placement and hide cancels pending recovery', () => {
+    const fixture = viewportRecoveryFixture({ imageLoaded: false });
+    fixture.resize(1280, 720);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [800, 350]);
+
+    fixture.image.complete = true;
+    fixture.image.dispatchEvent(new Event('load'));
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+
+    fixture.resize(1024, 640);
+    fixture.manager.hide();
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+    fixture.manager.show();
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [442, 280]);
+});
+
+for (const phase of ['away', 'cat transition', 'model entrance']) {
+    test(`return completion retries viewport recovery blocked during ${phase}`, () => {
+        const fixture = viewportRecoveryFixture({ electron: true });
+        const { manager, window } = fixture;
+        fixture.settle();
+        manager._isInReturnState = phase === 'away';
+        window.isNekoModelCatTransitionActive = () => phase === 'cat transition';
+        if (phase === 'model entrance') window._nekoModelReturnEnterPromise = Promise.resolve();
+
+        fixture.displayChanged({ displayId: 1, scaleFactor: 1.5 });
+        fixture.resize(1280, 720);
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [800, 350]);
+
+        manager._isInReturnState = false;
+        window.isNekoModelCatTransitionActive = () => false;
+        window._nekoModelReturnEnterPromise = null;
+        window.dispatchEvent(new Event('neko:cat-return-complete'));
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [570, 320]);
+    });
+}
+
+test('model transition release retries viewport recovery after an earlier cat return completion', () => {
+    const fixture = viewportRecoveryFixture({ electron: true });
+    const { context, window } = fixture;
+    window.__appUiParts = { nekoModelCatTransitionToken: 0 };
+    const returnTransitionsSource = fs.readFileSync(
+        path.join(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8'
+    );
+    vm.runInContext(returnTransitionsSource, context);
+    window.__appUiParts.scheduleIdleReturnBallDesktopBridge = () => {};
+    fixture.settle();
+
+    const transition = window.__appUiParts.reserveNekoModelCatTransition('cat-to-model');
+    window.dispatchEvent(new Event('neko:cat-return-complete'));
+    fixture.displayChanged({ displayId: 1, scaleFactor: 1.5 });
+    fixture.resize(1280, 720);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [800, 350]);
+
+    window.__appUiParts.releaseNekoModelCatTransition(transition + 1);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [800, 350]);
+
+    window.__appUiParts.releaseNekoModelCatTransition(transition);
+    fixture.settle();
+    assert.deepEqual(fixture.offsets(), [570, 320]);
+});
+
+for (const gesture of ['pointer', 'touch']) {
+    test(`viewport recovery waits for a stationary ${gesture} gesture to finish`, async () => {
+        const fixture = viewportRecoveryFixture();
+        const { manager } = fixture;
+        manager.saveOrStageCurrentConfig = () => assert.fail('automatic recovery must not save the position');
+        fixture.settle();
+        const event = {
+            button: 0, pointerId: 1, clientX: 1700, clientY: 850,
+            touches: [{ clientX: 1700, clientY: 850 }, { clientX: 1740, clientY: 850 }],
+            preventDefault() {}, stopPropagation() {},
+        };
+        if (gesture === 'pointer') manager.startDrag(event);
+        else manager.startTouchZoom(event);
+
+        fixture.resize(1280, 720);
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [800, 350]);
+        if (gesture === 'pointer') await manager.endDrag(event);
+        else await manager.endTouchZoom();
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [570, 320]);
+    });
+}
+
+for (const outcome of ['failed', 'stale']) {
+    test(`viewport recovery survives a ${outcome} reload while the model remains visible`, async () => {
+        const fixture = viewportRecoveryFixture();
+        const { manager } = fixture;
+        fixture.settle();
+        let current = true;
+        let finishAdapter;
+        let failAdapter;
+        manager.setupLayeredAdapter = () => new Promise((resolve, reject) => {
+            finishAdapter = resolve;
+            failAdapter = reject;
+        });
+        const loading = manager.load(manager.config, { isCurrent: () => current });
+        fixture.resize(1280, 720);
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [800, 350]);
+
+        if (outcome === 'failed') {
+            failAdapter(new Error('adapter load failed'));
+            await assert.rejects(loading, /adapter load failed/);
+        } else {
+            current = false;
+            finishAdapter();
+            assert.equal(await loading, false);
+        }
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [570, 320]);
+        fixture.resize(1024, 640);
+        fixture.settle();
+        assert.deepEqual(fixture.offsets(), [442, 280]);
+    });
+}
+
 test('pointer release keeps legacy restoration and dedicated tracked drag completion', async () => {
     for(const tracked of [true,false]) {
         const {manager:m,restarts}=pointerClickFixture();

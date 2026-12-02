@@ -1080,9 +1080,11 @@ class FactsMixin:
 
         When ``skip_pinned=True`` (used by automatic archive sweep), also skips
         entries marked ``user_pinned`` under the persona lock so concurrent pin
-        actions are never overwritten by an in-flight sweep.
+        actions are never overwritten by an in-flight sweep. Permanently
+        suppressed tombstones are always skipped under the lock as well.
 
-        Returns True if archived; False if not found / protected / skipped.
+        Returns True if archived; False if not found / protected / permanently
+        suppressed / skipped.
         """
         from memory.archive_shards import aappend_to_shard, apick_today_shard_path
         from memory.event_log import EVT_PERSONA_FACT_ADDED
@@ -1109,10 +1111,14 @@ class FactsMixin:
                     f"entry_id={entry_id}"
                 )
                 return False
-            if entry.get('protected') or (skip_pinned and entry.get('user_pinned')):
+            if (
+                entry.get('protected')
+                or is_permanently_suppressed(entry)
+                or (skip_pinned and entry.get('user_pinned'))
+            ):
                 logger.debug(
-                    f"[Persona] {name}: aarchive_persona_entry 跳过 protected/pinned "
-                    f"entry_id={entry_id}"
+                    f"[Persona] {name}: aarchive_persona_entry 跳过 "
+                    f"protected/permanently_suppressed/pinned entry_id={entry_id}"
                 )
                 return False
 
