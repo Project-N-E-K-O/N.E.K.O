@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tarfile
 from io import BytesIO
 from zipfile import ZipFile
@@ -52,6 +53,12 @@ def test_windows_zip_preserves_backend_layout(tmp_path):
             "Contents/Resources/bin/projectneko_server.app/Contents/Resources/plugin-tools",
             True,
         ),
+        (
+            "darwin", "Contents/MacOS/N.E.K.O",
+            "Contents/Resources/bin/projectneko_server.app/Contents/MacOS/projectneko_server",
+            "Contents/Resources/bin/projectneko_server.app/Contents/Resources/plugin-tools",
+            False,
+        ),
     ],
 )
 def test_portable_tar_preserves_backend_layout(
@@ -78,7 +85,11 @@ def test_portable_tar_preserves_backend_layout(
 
     calls = []
     monkeypatch.setattr(check_plugin_tools.sys, "platform", platform)
-    monkeypatch.setattr(check_plugin_tools.subprocess, "run", lambda command, **kwargs: calls.append(command))
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, "", f"{command[-1]}: code object is not signed at all\n")
+
+    monkeypatch.setattr(check_plugin_tools.subprocess, "run", run)
     with check_plugin_tools._packaged_backend(archive) as backend:
         assert backend.as_posix().endswith(f"/{backend_path}")
         assert plugin_tool_resources_dir(backend).as_posix().endswith(f"/{resources}")
@@ -86,12 +97,73 @@ def test_portable_tar_preserves_backend_layout(
         if os.name == "posix":
             assert backend.stat().st_mode & 0o100
             assert backend.with_name("backend-link").resolve() == backend
-        if platform == "darwin":
+        if platform == "darwin" and outer_signed:
             verify = ["codesign", "--verify", "--deep", "--strict"]
             assert calls == [[*verify, str(backend.parents[2])], [*verify, str(backend.parents[6])]]
+        elif platform == "darwin":
+            assert calls == [["codesign", "--display", "--verbose=2", str(backend.parents[6])]]
         else:
             assert calls == []
     assert not backend.exists()
+
+
+@pytest.mark.parametrize(
+    ("returncode", "display", "seal_dir", "verified"),
+    [
+        # Electron signing skipped: neither the bundle nor its executable is signed.
+        (1, "code object is not signed at all", False, False),
+        # Only the linker-signed executable, no bundle seal.
+        (0, "Signature=adhoc\nSealed Resources=none\n", False, False),
+        # A bundle signature without its seal directory is damaged, not unsigned.
+        (0, "Signature size=9000\nSealed Resources version=2 rules=13 files=10\n", False, True),
+        # Any other display failure must not be mistaken for "unsigned".
+        (1, "invalid signature (code or signature have been modified)", False, True),
+        # A seal directory always means the app claims to be signed.
+        (1, "code object is not signed at all", True, True),
+    ],
+)
+def test_macos_signature_check_only_skips_clearly_unsigned_apps(
+    tmp_path, monkeypatch, capsys, returncode, display, seal_dir, verified,
+):
+    app = tmp_path / "N.E.K.O.app"
+    backend_app = app / "Contents/Resources/bin/projectneko_server.app"
+    backend_app.mkdir(parents=True)
+    if seal_dir:
+        (app / "Contents/_CodeSignature").mkdir()
+
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if "--display" in command:
+            return subprocess.CompletedProcess(command, returncode, "", f"{app}: {display}")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(check_plugin_tools.subprocess, "run", run)
+    check_plugin_tools._verify_macos_signatures(app, backend_app)
+
+    verify = ["codesign", "--verify", "--deep", "--strict"]
+    verify_calls = [command for command in calls if "--verify" in command]
+    if verified:
+        assert verify_calls == [[*verify, str(backend_app)], [*verify, str(app)]]
+        assert "Skipping codesign verification" not in capsys.readouterr().out
+    else:
+        assert verify_calls == []
+        assert "Skipping codesign verification" in capsys.readouterr().out
+
+
+def test_macos_signature_failure_still_fails_the_check(tmp_path, monkeypatch):
+    app = tmp_path / "N.E.K.O.app"
+    backend_app = app / "Contents/Resources/bin/projectneko_server.app"
+    backend_app.mkdir(parents=True)
+    (app / "Contents/_CodeSignature").mkdir()
+
+    def run(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(check_plugin_tools.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        check_plugin_tools._verify_macos_signatures(app, backend_app)
 
 
 def test_appimage_resolves_the_extracted_backend(tmp_path, monkeypatch):
