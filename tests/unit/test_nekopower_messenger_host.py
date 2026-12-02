@@ -161,16 +161,23 @@ class _FakeDialogueRuntime:
                     {
                         "type": "usage",
                         "session_id": session_id,
-                        "input_tokens": self.emit_usage[0],
-                        "output_tokens": self.emit_usage[1],
-                        "cache_read_tokens": 0,
-                        "cache_write_tokens": 0,
+                        "input": self.emit_usage[0],
+                        "output": self.emit_usage[1],
+                        "cache_read": 0,
+                        "cache_write": 0,
                         "context_tokens": sum(self.emit_usage),
                     }
                 )
             if self.reply_text:
-                self.on_event({"type": "text", "session_id": session_id, "text": self.reply_text})
-            self.on_event({"type": "ended", "session_id": session_id, "reason": self.end_reason})
+                self.on_event({"type": "text", "session_id": session_id, "delta": self.reply_text})
+            self.on_event(
+                {
+                    "type": "ended",
+                    "session_id": session_id,
+                    "reason": self.end_reason,
+                    "text": self.reply_text,
+                }
+            )
 
         self._tasks.append(asyncio.create_task(_run()))
 
@@ -755,3 +762,145 @@ async def test_proactive_turn_route_prechecks_and_fallback(monkeypatch: pytest.M
         "session_id": "sess-dialogue-1",
         "reason": "",
     }
+
+
+@pytest.mark.asyncio
+async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Drive the full stack: proactive payload -> HTTP route -> ChannelService -> real InProcessRuntime & MCP gateway."""
+    import app.agent_server as agent_facade
+    from app.agent_server import api_runtime, nekopower_mount
+    from main_logic.proactive_chat.messenger import build_messenger_turn_payload
+    from nekopower.runtime.prompt import DIALOGUE_AGENT_IDENTITY
+    from nekopower.runtime.session import TRANSCRIPT_FILE
+    from nekopower.runtime.snapshot import read_snapshot
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+
+    bridge = _FakeMemoryBridge(results=[{"content": "User loves jasmine oolong tea in the afternoon.", "date": "2026-12-01"}])
+    llm = ScriptedLLM(
+        [
+            [
+                call("recall_memory", {"query": "afternoon tea"}),
+                usage(120, 25),
+                finish("tool_calls"),
+            ],
+            [
+                say("Hey, it's late afternoon — want to brew some jasmine oolong tea and stretch?"),
+                usage(180, 30),
+                finish("stop"),
+            ],
+            [
+                say("Second check-in keeping our warm thread."),
+                usage(210, 20),
+                finish("stop"),
+            ],
+        ]
+    )
+
+    async def _fake_model() -> dict[str, Any]:
+        return {
+            "model": "fake-dialogue-model",
+            "base_url": "http://127.0.0.1:9/v1",
+            "api_key": "sk-user",
+            "supports_images": True,
+        }
+
+    host = NekoPowerHost(
+        root=tmp_path / "nekopower",
+        enabled=lambda: True,
+        task_agent_model=_fake_model,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        memory_bridge=bridge,
+    )
+
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(
+        agent_facade,
+        "_check_agent_api_gate",
+        lambda: {"ready": True, "reasons": [], "is_free_version": False},
+    )
+
+    async def _quota_ok(_cid: str) -> bool:
+        return True
+
+    async def _ready_stub() -> NekoPowerHost:
+        return host
+
+    monkeypatch.setattr(nekopower_mount, "_check_task_agent_quota", _quota_ok)
+    monkeypatch.setattr(api_runtime, "ready_host", _ready_stub)
+
+    try:
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-screen-bytes").decode("ascii")
+        payload1 = build_messenger_turn_payload(
+            lanlan_name="Xiao8",
+            master_name="User",
+            proactive_lang="en",
+            full_locale="en-US",
+            prompt_context=None,
+            fallback_system_prompt="Persona: Xiao8, warm and playful.",
+            human_text="Check in gently if the moment feels right.",
+            screenshot_b64=png_b64,
+            privacy_mode=False,
+            vision_allowed=True,
+        )
+        # Ensure stable persona framing passes through system_context.
+        payload1["system_context"] = "Persona: Xiao8, warm and playful."
+        resp1 = await api_runtime.nekopower_dialogue_proactive_turn(payload1)
+        assert resp1["ok"] is True and resp1["fallback"] is False, resp1
+        assert "jasmine oolong" in resp1["text"]
+        assert resp1["tool_used"] is True
+        assert resp1["tools_called"] == ["recall_memory"]
+        session_id = resp1["session_id"]
+        assert isinstance(session_id, str) and session_id
+
+        # Inspect real LLM wire request 1: dialogue identity, ONLY the 3 read-only gateway tools, and inbound image.
+        def _sys_text(msgs: list[dict[str, Any]]) -> str:
+            parts: list[str] = []
+            for m in msgs:
+                if m.get("role") != "system":
+                    continue
+                content = m.get("content")
+                if isinstance(content, str):
+                    parts.append(content)
+                elif isinstance(content, list):
+                    parts.extend(str(b.get("text") or "") for b in content if isinstance(b, dict))
+            return "\n".join(parts)
+
+        req1_sys = _sys_text(llm.requests[0])
+        assert DIALOGUE_AGENT_IDENTITY.splitlines()[0] in req1_sys
+        offered_tool_names = {
+            t["function"]["name"] for t in llm.overrides[0].get("tools", []) if isinstance(t, dict)
+        }
+        assert offered_tool_names == {"recall_memory", "recent_tasks", "space_notes"}
+        assert any(
+            m.get("role") == "user"
+            and isinstance(m.get("content"), list)
+            and any(isinstance(b, dict) and b.get("type") == "image_url" for b in m["content"])
+            for m in llm.requests[0]
+        )
+        assert bridge.calls and bridge.calls[0]["op"] == "query_memory"
+        assert bridge.calls[0]["query"] == "afternoon tea"
+
+        # Verify persisted transcript has NO raw base64 image payload and system.json records dialogue prompt_profile.
+        sess_dir = host.paths.dialogue_session_dir(session_id)
+        transcript_text = (sess_dir / TRANSCRIPT_FILE).read_text(encoding="utf-8")
+        assert png_b64 not in transcript_text
+        assert "jasmine oolong" in transcript_text
+        snap = read_snapshot(sess_dir)
+        assert snap is not None and snap.prompt_profile == "dialogue"
+
+        # Turn 2 reuses the exact same 1:1 dialogue session and keeps identical system prompt prefix.
+        payload2 = dict(payload1)
+        payload2["prompt_text"] = "Check in once more."
+        payload2["images"] = []
+        resp2 = await api_runtime.nekopower_dialogue_proactive_turn(payload2)
+        assert resp2["ok"] is True and resp2["session_id"] == session_id
+        assert "Second check-in" in resp2["text"]
+        assert len(llm.requests) == 3
+        assert _sys_text(llm.requests[2]) == req1_sys
+        persisted = await host.ledger.get_session(session_id)
+        assert persisted is not None and persisted.requests == 3 and persisted.tokens > 0
+    finally:
+        await host.shutdown()

@@ -560,6 +560,7 @@ class ChannelService:
         runtime = self._task_agents.dialogue_runtime()
         started_in_runtime = False
         text_chunks: list[str] = []
+        ended_text = ""
         tools_called: list[str] = []
         turn_tokens_used = 0
         quota_exhausted = False
@@ -567,7 +568,7 @@ class ChannelService:
         error_reason = ""
 
         async def _drive_turn() -> None:
-            nonlocal started_in_runtime, turn_tokens_used, quota_exhausted, ended_reason, error_reason
+            nonlocal started_in_runtime, ended_text, turn_tokens_used, quota_exhausted, ended_reason, error_reason
             await runtime.start(spec)
             while True:
                 ev = await event_queue.get()
@@ -591,7 +592,7 @@ class ChannelService:
                 ev = await event_queue.get()
                 ev_type = ev.get("type")
                 if ev_type == "text":
-                    delta = ev.get("text")
+                    delta = ev.get("delta")
                     if isinstance(delta, str) and delta:
                         text_chunks.append(delta)
                 elif ev_type == "tool_start":
@@ -599,10 +600,10 @@ class ChannelService:
                     if tname:
                         tools_called.append(tname)
                 elif ev_type == "usage":
-                    in_tok = int(ev.get("input_tokens") or 0)
-                    out_tok = int(ev.get("output_tokens") or 0)
-                    cache_r = int(ev.get("cache_read_tokens") or 0)
-                    cache_w = int(ev.get("cache_write_tokens") or 0)
+                    in_tok = int(ev.get("input") or 0)
+                    out_tok = int(ev.get("output") or 0)
+                    cache_r = int(ev.get("cache_read") or 0)
+                    cache_w = int(ev.get("cache_write") or 0)
                     ctx_tok = ev.get("context_tokens")
                     is_summary = bool(ev.get("summary"))
                     turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
@@ -628,6 +629,9 @@ class ChannelService:
                         return
                 elif ev_type == "ended":
                     ended_reason = str(ev.get("reason") or "completed")
+                    raw_ended_text = ev.get("text")
+                    if isinstance(raw_ended_text, str) and raw_ended_text.strip():
+                        ended_text = raw_ended_text
                     return
 
         try:
@@ -694,7 +698,7 @@ class ChannelService:
                 session_id=session.id,
                 reason="runtime_error",
             )
-        reply = "".join(text_chunks).strip()
+        reply = (ended_text or "".join(text_chunks)).strip()
         if not reply:
             return DialogueTurnResult(
                 ok=False,
