@@ -46,7 +46,9 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import re
 import time
+import unicodedata
 import weakref
 from datetime import datetime
 from typing import Any
@@ -56,6 +58,7 @@ import numpy as np
 from config import HYBRID_RECALL_BM25_THRESHOLD
 from config.experience_settings import (
     EXPERIENCE_SAME_THING_TITLE_MIN_CHARS,
+    EXPERIENCE_SAME_THING_ALPHABETIC_TITLE_MIN_CHARS,
     TURN_CONTEXT_MAX_EXPERIENCES,
 )
 from config.turn_context_settings import (
@@ -283,21 +286,52 @@ def _is_card(doc: dict) -> bool:
     return doc.get('_tier') == 'experience'
 
 
-def _same_thing(doc: dict, card: dict) -> bool:
-    """Whether a fact is the one-line status of the work a card is about.
+def _written_without_spaces(text: str) -> bool:
+    """Whether the text has Han, kana or hangul, where a title sits inside a run of other characters."""
+    return any(
+        '぀' <= ch <= 'ヿ' or '㐀' <= ch <= '鿿' or '가' <= ch <= '힣'
+        for ch in text
+    )
 
-    Fact extraction keeps "has been following <title> lately" as a fact while
-    the card holds how it went. When both would be shown, the fact adds
-    nothing the card does not say.
+
+def _names_title(text: str, title: str) -> bool:
+    """Whether ``text`` names the work called ``title``.
+
+    A title in Han, kana or hangul is looked for anywhere in the text. A
+    title in an alphabet has to stand as whole words ("Her" is not in "The
+    Other Side") and be long enough to mean the work: "Up" is also just a
+    word.
     """
     from memory.experiences import normalize_title
 
+    folded_title = unicodedata.normalize('NFKC', title).casefold()
+    if _written_without_spaces(folded_title):
+        wanted = normalize_title(title)
+        return len(wanted) >= EXPERIENCE_SAME_THING_TITLE_MIN_CHARS and wanted in normalize_title(text)
+    words = re.findall(r'\w+', folded_title)
+    if sum(len(word) for word in words) < EXPERIENCE_SAME_THING_ALPHABETIC_TITLE_MIN_CHARS:
+        return False
+    pattern = r'(?<!\w)' + r'\W*'.join(re.escape(word) for word in words) + r'(?!\w)'
+    return re.search(pattern, unicodedata.normalize('NFKC', text).casefold()) is not None
+
+
+def _same_thing(doc: dict, card: dict) -> bool:
+    """Whether a fact is the one-line status of the work a card is about.
+
+    Fact extraction keeps "has been following <title> lately" as a fact,
+    dated, while the card holds how it went. When both would be shown, that
+    fact adds nothing the card does not say. Only a dated fact qualifies:
+    "their favourite film is <title>" names the same work but is about the
+    person, and the card does not say it.
+    """
     if doc.get('_tier') not in ('fact', 'fact_archive'):
         return False
-    title = normalize_title(card.get('title'))
-    if len(title) < EXPERIENCE_SAME_THING_TITLE_MIN_CHARS:
+    if not doc.get('event_when_raw'):
         return False
-    return title in normalize_title(doc.get('text'))
+    title, text = card.get('title'), doc.get('text')
+    if not isinstance(title, str) or not isinstance(text, str):
+        return False
+    return _names_title(text, title)
 
 
 def _pick(ranked: list[dict]) -> list[dict]:

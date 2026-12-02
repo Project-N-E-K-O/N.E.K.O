@@ -22,6 +22,7 @@ from memory.thinking_llm import (
 )
 from memory.experiences import (
     SUMMARY_EXPERIENCES_KEY,
+    has_keyed_visit_diary,
     has_user_participation,
     parse_experience_ops,
     render_catalog_line,
@@ -140,6 +141,24 @@ def _is_memo_message(message) -> bool:
             ) if prefix
         )
     return message.content.lstrip().startswith(_MEMO_PREFIXES)
+
+
+def _with_memo_prefix(original, revised):
+    """``revised`` as the memo it replaces: with the memo prefix ``original`` had, if it lost it.
+
+    A review may rewrite the memo and is only told to keep the entry, not
+    its opening words. The memo is recognized by those words, so one saved
+    without them would be cut like an ordinary message from then on.
+    """
+    if not _is_memo_message(original) or _is_memo_message(revised):
+        return revised
+    if not isinstance(revised, SystemMessage) or not isinstance(revised.content, str):
+        return revised
+    content = original.content.lstrip()
+    prefix = next((item for item in _MEMO_PREFIXES if content.startswith(item)), "")
+    if not prefix:
+        return revised
+    return SystemMessage(content=f"{prefix} {revised.content.strip()}")
 
 
 def _detect_recent_prompt_language(text: str) -> str:
@@ -2012,7 +2031,7 @@ class CompressedRecentHistoryManager:
                     if splice_status == 'merged':
                         # The memo is on disk and the file lock is released.
                         await self.acommit_compression_experiences(
-                            lanlan_name, snapshot, compressed_result,
+                            lanlan_name, snapshot, compressed_result, admission_generation,
                         )
         except (MaintenanceModeError, recent_file.RecentFileDeletedError):
             raise
@@ -2338,10 +2357,13 @@ class CompressedRecentHistoryManager:
         )
         # Shared experiences ride this call: only the final Stage-1 prompt asks
         # for them (never a segment or a reduce step), and only when the user
-        # took part in what is being compressed.
+        # took part in what is being compressed. A span holding a visit diary
+        # is not asked either: the diary has its own card, erased with the
+        # person it is about, and a card written from its text would not be.
         wants_experiences = (
             getattr(self, "experience_store", None) is not None
             and has_user_participation(messages)
+            and not has_keyed_visit_diary(messages)
         )
         if wants_experiences:
             prompt += "\n\n" + await self._experience_addendum(lanlan_name, lang)
@@ -2433,7 +2455,9 @@ class CompressedRecentHistoryManager:
             lang, lines, master_name=self.name_mapping['human'], lanlan_name=lanlan_name,
         )
 
-    async def acommit_compression_experiences(self, lanlan_name, snapshot, compressed):
+    async def acommit_compression_experiences(
+        self, lanlan_name, snapshot, compressed, admission_generation=None,
+    ):
         """Write the shared-experience cards of a compression whose memo was just committed.
 
         Both commit paths call this, and only after their commit returned
@@ -2447,18 +2471,37 @@ class CompressedRecentHistoryManager:
         ``snapshot`` is the compressed span (theater capsules are skipped):
         its fingerprint makes a replay a no-op, and its message times date
         the cards.
+
+        ``admission_generation`` is the recent file's generation the
+        compression was admitted under. A character released or deleted
+        since then gets no cards: both callers reach this after awaits, and
+        the write would otherwise bring the directory back. The store also
+        refuses to create that directory for a compression write, which
+        covers a deletion landing after this check.
         """
         store = getattr(self, "experience_store", None)
         ops = getattr(compressed, "experience_ops", None)
         if store is None or not ops:
             return
         try:
+            if (
+                admission_generation is not None
+                and recent_file.capture_recent_generation(admission_generation[0]) != admission_generation
+            ):
+                logger.info(f"[RecentHistory] {lanlan_name} 角色已释放或删除，本轮共同经历不写入")
+                return
             span = [message for message in snapshot if not is_theater_memory_message(message)]
             fingerprint, window = await asyncio.to_thread(
                 lambda: (span_fingerprint(span), span_event_window(span)),
             )
-            outcome = await store.aapply_compression(
-                lanlan_name, ops, fingerprint=fingerprint, event_window=window,
+            # A cancellation (the character being renamed or deleted cancels
+            # its background tasks and then moves the directory) waits for a
+            # write already handed to a worker thread: the cancel is only
+            # reported once nothing can still touch the directory.
+            outcome = await _await_recent_mutation_to_completion(
+                lambda: store.apply_compression(
+                    lanlan_name, ops, fingerprint=fingerprint, event_window=window,
+                ),
             )
             logger.info(
                 f"[RecentHistory] {lanlan_name} 共同经历：新建 {outcome['created']}，"
@@ -3222,6 +3265,7 @@ class CompressedRecentHistoryManager:
                         source_indexes = []
                     else:
                         head = sys_msgs[0] if sys_msgs else (snapshot[0], 0)
+                        head = (_with_memo_prefix(snapshot[0], head[0]), head[1])
                         corrected_messages = [message for message, _ in [head, *others]]
                         source_indexes = [source for _, source in [head, *others]]
 

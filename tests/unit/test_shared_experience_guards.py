@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from config.experience_settings import EXPERIENCE_OPS_PER_COMPRESS_MAX
+
 from config.prompts import prompts_memory as prompts
 from config.prompts.prompts_visit import find_visit_forbidden_terms
 from memory.experiences import EXPERIENCE_COLD_DIRNAME, EXPERIENCES_FILENAME
@@ -250,6 +252,67 @@ def test_every_summary_prompt_keeps_one_structure(table, lang):
     assert re.search(r"======以下为(对话|内容)======\n%s\n======以上为(对话|内容)======", text), "watermark changed"
 
 
+def _memo_label(lang: str) -> str:
+    """What the memo at the head of the history is called in that language (its stored prefix)."""
+    from config.prompts.prompts_sys import MEMORY_MEMO_WITH_SUMMARY
+
+    return MEMORY_MEMO_WITH_SUMMARY[lang].split("{summary}", 1)[0].strip().rstrip(":：").strip()
+
+
+@pytest.mark.parametrize("table", ["RECENT_HISTORY_MANAGER_PROMPT", "DETAILED_RECENT_HISTORY_MANAGER_PROMPT"])
+@pytest.mark.parametrize("lang", LANGS)
+def test_the_divider_rule_is_about_the_memo_only(table, lang):
+    """A user may put a line of dashes in a message; what follows it is not older content."""
+    [rule] = [line for line in SUMMARY_TABLES[table][lang].splitlines() if line.count("`---`") >= 3]
+    assert _memo_label(lang) in rule, "the rule must say whose divider it means"
+    assert rule.count("`---`") == 4, "and that a divider anywhere else is ordinary text"
+
+
+# How long the first pass is told the whole summary may be: unit, counted in characters?, then the
+# number for the everyday prompt and for the detailed one (/renew, /settle).
+LENGTH_UNIT = {
+    "zh": ("字", True), "zh-TW": ("字", True), "ja": ("字", True), "ko": ("자", True),
+    "en": ("words", False), "ru": ("слов", False), "es": ("palabras", False), "pt": ("palavras", False),
+}
+LENGTH_NUMBER = {
+    "RECENT_HISTORY_MANAGER_PROMPT": {
+        "zh": 500, "zh-TW": 500, "ja": 500, "ko": 500, "en": 300, "ru": 220, "es": 280, "pt": 280,
+    },
+    "DETAILED_RECENT_HISTORY_MANAGER_PROMPT": {
+        "zh": 800, "zh-TW": 800, "ja": 800, "ko": 800, "en": 500, "ru": 350, "es": 450, "pt": 450,
+    },
+}
+
+
+@pytest.mark.parametrize("table", ["RECENT_HISTORY_MANAGER_PROMPT", "DETAILED_RECENT_HISTORY_MANAGER_PROMPT"])
+@pytest.mark.parametrize("lang", LANGS)
+def test_the_first_pass_is_told_how_long_the_summary_may_be(table, lang):
+    """The memo is fed back whole, so the model can carry all of it forward.
+
+    Without a length it grows round after round until it passes
+    RECENT_SUMMARY_MAX_TOKENS and every compression pays for a second model
+    call. The stated length, in tokens of that language's own prose, has to
+    stay clear of that size.
+    """
+    from config import RECENT_SUMMARY_MAX_TOKENS
+    from utils.tokenize import count_tokens
+
+    unit, by_characters = LENGTH_UNIT[lang]
+    number = LENGTH_NUMBER[table][lang]
+    prompt = SUMMARY_TABLES[table][lang]
+    [rule] = [line for line in prompt.splitlines() if re.search(rf"{number}\s*{unit}", line)]
+    # The everyday summary is the one a conversation waits for: it is told to be shorter.
+    assert LENGTH_NUMBER["RECENT_HISTORY_MANAGER_PROMPT"][lang] < LENGTH_NUMBER["DETAILED_RECENT_HISTORY_MANAGER_PROMPT"][lang]
+    now, earlier = LEAD_INS[lang]
+    assert earlier.rstrip("：:") in rule, "what to drop first when it does not fit"
+    assert now.rstrip("：:") in rule, "and what to keep"
+
+    prose = re.sub(r"[`\"{}%=\-\[\]]", " ", prompt)
+    units = len(re.sub(r"\s", "", prose)) if by_characters else len(prose.split())
+    tokens_per_unit = count_tokens(prose) / units
+    assert number * tokens_per_unit <= RECENT_SUMMARY_MAX_TOKENS * 0.85
+
+
 @pytest.mark.parametrize("lang", LANGS)
 def test_the_first_pass_says_newer_messages_are_not_shown(lang):
     hint = {
@@ -276,6 +339,8 @@ def test_the_experience_addendum_is_complete_in_every_language(lang):
                   '"progress"', '"summary"', '"outcome"', '"user_reaction"', '"ongoing"', '"completed"',
                   '"video"', '"game"', '"media"', '"activity"', "{CATALOG}", "{MASTER_NAME}", "{LANLAN_NAME}"):
         assert token in template, token
+    assert str(EXPERIENCE_OPS_PER_COMPRESS_MAX) in template, "the cap the parser applies must be stated"
+    assert _memo_label(lang) in template, "it must say the memo is background, not a source of cards"
     assert LEAD_INS[lang][1].rstrip("：:") in template, "it must name the paragraph a finished thing is shortened in"
     assert template.count("======") == 4
 

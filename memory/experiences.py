@@ -25,7 +25,7 @@ Who writes cards:
 
 * the recent-history compression, from an optional ``experiences`` key of the
   summary it already produces (:func:`parse_experience_ops`,
-  :meth:`ExperienceStore.aapply_compression`);
+  :meth:`ExperienceStore.apply_compression`);
 * four structured channels that know exactly what happened: a finished mini
   game, a theater episode the player chose to keep, a visit kept as a diary,
   a video played in watch-together (:meth:`ExperienceStore.aupsert_keyed`).
@@ -52,6 +52,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -72,6 +73,7 @@ from config.experience_settings import (
     EXPERIENCE_FORGET_FENCES_MAX,
     EXPERIENCE_MAX_ACTIVE,
     EXPERIENCE_NOTES_MAX_TOKENS,
+    EXPERIENCE_ONGOING_STALE_DAYS,
     EXPERIENCE_OPS_PER_COMPRESS_MAX,
     EXPERIENCE_OUTCOME_MAX_TOKENS,
     EXPERIENCE_PROGRESS_MAX_TOKENS,
@@ -170,13 +172,47 @@ def has_user_participation(messages: Iterable[Any]) -> bool:
     return False
 
 
+def has_keyed_visit_diary(messages: Iterable[Any]) -> bool:
+    """Whether ``messages`` hold a visit diary (an assistant line keyed ``visit-debrief:*``).
+
+    A diary has its own card, tagged with the person it is about so that
+    forgetting them erases it. A card the summary model wrote from the
+    diary's text would carry no such tag, so a span with a diary in it is
+    not asked for cards at all (periodic fact extraction skips diary bodies
+    for the same reason).
+    """
+    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, VISIT_DIARY_KEY_RE
+
+    for message in messages or ():
+        key = message_metadata(message).get(RECENT_IDEMPOTENCY_META_KEY)
+        if isinstance(key, str) and VISIT_DIARY_KEY_RE.fullmatch(key) is not None:
+            return True
+    return False
+
+
 def span_fingerprint(messages: Iterable[Any]) -> str:
-    """Identity of a compressed span: the same messages give the same value."""
+    """Identity of a compressed span: the same stored messages give the same value.
+
+    Type, text and the times the message itself carries. Two spans that
+    happen to read the same word for word on different days are different
+    spans; the moment of compression is deliberately not part of it, or a
+    replay of one span would look new.
+    """
     digest = hashlib.sha256()
     for message in messages or ():
+        metadata = message_metadata(message)
+        proof = metadata.get("chat_original_source")
+        stamps = (
+            metadata.get("recent_memory_time"),
+            proof.get("originalTime") if isinstance(proof, dict) else None,
+        )
         digest.update(_message_type(message).encode("utf-8"))
         digest.update(b"\x1f")
         digest.update(_message_text(message).encode("utf-8"))
+        for stamp in stamps:
+            digest.update(b"\x1f")
+            if isinstance(stamp, (str, int, float)) and not isinstance(stamp, bool):
+                digest.update(str(stamp).encode("utf-8"))
         digest.update(b"\x1e")
     return digest.hexdigest()[:32]
 
@@ -195,7 +231,7 @@ def _epoch_to_local(value: Any) -> datetime | None:
             # A time without an offset says nothing about which clock wrote it.
             return parsed.astimezone().replace(tzinfo=None) if parsed.tzinfo is not None else None
         value = int(value)
-    if not isinstance(value, (int, float)) or value != value:
+    if not isinstance(value, (int, float)) or math.isnan(value):
         return None
     seconds = float(value) / 1000.0 if value > 1e11 else float(value)
     # 2001 .. 2100: anything else is not a message time.
@@ -283,39 +319,40 @@ def _clean_field(value: Any, name: str) -> str:
     return _whole_characters(truncate_to_tokens(text, _FIELD_CAPS[name])).strip()
 
 
-def _bigrams(text: str) -> set[str]:
-    folded = normalize_title(text)
-    return {folded[index:index + 2] for index in range(len(folded) - 1)}
+_SENTENCE_RE = re.compile(r"[^。！？!?.\n]+[。！？!?.\n]*")
 
 
-def _already_said(base: str, addition: str) -> bool:
-    """Whether ``addition`` repeats a sentence ``base`` already holds, in the same or nearly the same words.
+def _not_yet_said(base: str, addition: str) -> str:
+    """The sentences of ``addition`` that ``base`` does not already hold, in their own words.
 
-    A later summary often restates the same reaction ("their wrist gets
-    sore"); appending every restatement would fill the field with one
-    sentence said several ways.
+    A later summary often repeats a reaction word for word; appending it
+    again would fill the field with one sentence. Sentences are compared
+    whole and for equality only (case, width and punctuation aside):
+    "liked the ending" and "disliked the ending" share most of their
+    characters, and a change of mind must not be dropped as a repeat.
     """
-    if addition in base:
-        return True
-    wanted = _bigrams(addition)
-    if len(wanted) < 4:
-        return False
-    for sentence in re.split(r"[。！？!?.\n]+", base):
-        have = _bigrams(sentence)
-        if have and len(wanted & have) / len(wanted | have) >= 0.6:
-            return True
-    return False
+    said = {normalize_title(sentence) for sentence in _SENTENCE_RE.findall(base)}
+    fresh = []
+    for sentence in _SENTENCE_RE.findall(addition):
+        folded = normalize_title(sentence)
+        if folded and folded not in said:
+            said.add(folded)
+            fresh.append(sentence)
+    return "".join(fresh).strip()
 
 
 def _append_field(existing: Any, addition: str, name: str) -> str:
     """``existing`` followed by ``addition``, keeping the start and the newest part."""
-    from utils.tokenize import count_tokens, truncate_head_tail_tokens
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
 
     base = existing.strip() if isinstance(existing, str) else ""
-    if not addition or _already_said(base, addition):
+    addition = _not_yet_said(base, addition) if addition else ""
+    if not addition:
         return base
     if not base:
-        return addition
+        # The addition may come from a field with a larger cap (a summary
+        # moved into the notes).
+        return _whole_characters(truncate_to_tokens(addition, _FIELD_CAPS[name])).strip()
     wide = _is_wide(base + addition)
     joined = _as_sentence(base, wide) + ("" if wide else " ") + addition
     cap = _FIELD_CAPS[name]
@@ -550,6 +587,11 @@ class ExperienceStore:
         self._config_manager = config_manager
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        # Cold-storage moves (see _move_overflow_to_cold): the characters
+        # this process has moved cards for, and those whose move has not yet
+        # been followed by a successful rewrite of the active file.
+        self._cold_moved: set[str] = set()
+        self._cold_unconfirmed: set[str] = set()
 
     # ── paths and locks ───────────────────────────────────────────
 
@@ -579,24 +621,20 @@ class ExperienceStore:
         write for good. A file that cannot be read at all right now raises,
         and nothing is written over it.
         """
-        path = self.path(name)
-        try:
-            data = read_json_tolerating_replace(path)
-        except FileNotFoundError:
-            return _empty_state()
-        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
-            data = None
-            reason = type(exc).__name__
-        except OSError as exc:
-            raise ExperienceStoreUnreadable(f"{EXPERIENCES_FILENAME}: {type(exc).__name__}") from exc
-        else:
-            reason = "not a card file"
-        state = _normalized_state(data) if data is not None else None
+        state, reason = self._read_state(name)
         if state is not None:
             return state
+        if reason is None:
+            return _empty_state()
+        # Moving the file is a write: refused like one while the cloud save is
+        # being applied, so the path and its content stay as they were.
+        assert_cloudsave_writable(
+            self._config_manager, operation="save",
+            target=f"memory/{name}/{EXPERIENCES_FILENAME}",
+        )
         aside = os.path.join(self.character_dir(name), EXPERIENCE_CORRUPT_FILENAME)
         try:
-            os.replace(path, aside)
+            os.replace(self.path(name), aside)
         except OSError as exc:
             raise ExperienceStoreUnreadable(f"{EXPERIENCES_FILENAME}: {reason}; could not move aside") from exc
         logger.warning(
@@ -605,13 +643,72 @@ class ExperienceStore:
         )
         return _empty_state()
 
-    def _write(self, name: str, state: dict, *, operation: str = "save") -> None:
+    def _read_state(self, name: str) -> tuple[dict | None, str | None]:
+        """``(state, None)``, ``(None, None)`` for no file, or ``(None, why)`` for a file that is not a card file.
+
+        Raises :class:`ExperienceStoreUnreadable` when the file cannot be
+        read at all right now.
+        """
+        try:
+            data = read_json_tolerating_replace(self.path(name))
+        except FileNotFoundError:
+            return None, None
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+            return None, type(exc).__name__
+        except OSError as exc:
+            raise ExperienceStoreUnreadable(f"{EXPERIENCES_FILENAME}: {type(exc).__name__}") from exc
+        state = _normalized_state(data)
+        return (state, None) if state is not None else (None, "not a card file")
+
+    def _load_for_erase(self, name: str) -> dict:
+        """The current state for an erase, which must have looked to report anything.
+
+        No file is an empty state. A file that is there but is not a card
+        file raises and stays where it is: moving it aside and answering
+        "nothing to erase" would report an erase of cards nobody looked at.
+        """
+        state, reason = self._read_state(name)
+        if state is not None:
+            return state
+        if reason is None:
+            return _empty_state()
+        raise ExperienceStoreUnreadable(f"{EXPERIENCES_FILENAME}: {reason}")
+
+    def _drop_set_aside(self, name: str) -> None:
+        """Delete the unusable card file an earlier write moved aside, if there is one.
+
+        Part of every erase: that file cannot be searched for the cards
+        being erased, nothing ever reads it again, and leaving it would keep
+        an unerased copy on disk.
+        """
+        aside = os.path.join(self.character_dir(name), EXPERIENCE_CORRUPT_FILENAME)
+        if not os.path.lexists(aside):
+            return
+        assert_cloudsave_writable(
+            self._config_manager, operation="delete",
+            target=f"memory/{name}/{EXPERIENCE_CORRUPT_FILENAME}",
+        )
+        try:
+            os.remove(aside)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise ExperienceStoreUnreadable(f"{EXPERIENCE_CORRUPT_FILENAME}: could not delete") from exc
+        logger.warning("[Experiences] %s: %s deleted by an erase", name, EXPERIENCE_CORRUPT_FILENAME)
+
+    def _write(self, name: str, state: dict, *, operation: str = "save", create_dir: bool = True) -> None:
+        """Write the state back. ``create_dir=False`` refuses to bring a missing character directory back."""
         assert_cloudsave_writable(
             self._config_manager, operation=operation,
             target=f"memory/{name}/{EXPERIENCES_FILENAME}",
         )
-        os.makedirs(self.character_dir(name), exist_ok=True)
+        if create_dir:
+            os.makedirs(self.character_dir(name), exist_ok=True)
+        elif not os.path.isdir(self.character_dir(name)):
+            raise FileNotFoundError(f"memory/{name}: character directory is gone")
         atomic_write_json(self.path(name), state, indent=2, ensure_ascii=False)
+        # The active file no longer holds what the last move put in cold storage.
+        self._cold_unconfirmed.discard(name)
 
     # ── reads ─────────────────────────────────────────────────────
 
@@ -664,6 +761,12 @@ class ExperienceStore:
         card. ``event_window`` is :func:`span_event_window` of that span.
         Returns ``{"created", "updated", "skipped"}`` counts, with
         ``skipped`` set to ``"replayed"`` for a span seen before.
+
+        Synchronous on purpose, with no coroutine twin: the caller runs it
+        in a worker thread and, when cancelled, waits for it to finish
+        before reporting the cancel (``acommit_compression_experiences``).
+        A plain ``to_thread`` wrapper would let the write go on after a
+        character's tasks were reported cancelled.
         """
         result = {"created": 0, "updated": 0, "skipped": ""}
         if not ops:
@@ -676,6 +779,7 @@ class ExperienceStore:
                 return result
             cards = state["experiences"]
             by_id = {card.get("id"): card for card in cards if isinstance(card.get("id"), str)}
+            touched: list[dict] = []
             for op in ops:
                 target = by_id.get(op["id"]) if op["id"] else None
                 if target is None and op["title"]:
@@ -686,25 +790,21 @@ class ExperienceStore:
                     card = _new_card(op, now, event_window)
                     cards.append(card)
                     by_id[card["id"]] = card
+                    touched.append(card)
                     result["created"] += 1
                 elif _merge_summary_op(target, op, now, event_window):
+                    touched.append(target)
                     result["updated"] += 1
             if not result["created"] and not result["updated"]:
                 return result
             if fingerprint:
                 state["applied_spans"] = (state["applied_spans"] + [fingerprint])[-EXPERIENCE_APPLIED_SPANS_MAX:]
-            self._move_overflow_to_cold(name, state, now)
-            self._write(name, state)
+            self._move_overflow_to_cold(name, state, now, keep=touched)
+            # A compression only happens where the recent history lives: a directory
+            # that is gone means the character was deleted meanwhile, and the
+            # write must not bring it back.
+            self._write(name, state, create_dir=False)
         return result
-
-    async def aapply_compression(
-        self, name: str, ops: list[dict], *, fingerprint: str,
-        event_window: tuple[str, str, bool], now: datetime | None = None,
-    ) -> dict:
-        return await asyncio.to_thread(
-            self.apply_compression, name, ops,
-            fingerprint=fingerprint, event_window=event_window, now=now,
-        )
 
     # ── writes from the structured channels ───────────────────────
 
@@ -712,7 +812,8 @@ class ExperienceStore:
         self, name: str, key: str, *, kind: str, source: str, title: str,
         status: str = "completed", progress: str = "", summary: str = "", outcome: str = "",
         event_start_at: str | None = None, event_end_at: str | None = None,
-        forget_keys: Iterable[str] = (), now: datetime | None = None,
+        forget_keys: Iterable[str] = (), replace_window: bool = False,
+        now: datetime | None = None,
     ) -> tuple[str, str]:
         """Write the card of one structured channel event; the same ``key`` updates the same card.
 
@@ -722,6 +823,11 @@ class ExperienceStore:
         What a conversation added to the card (its notes and the user's
         reaction) is kept; the channel owns the rest. A card the compression
         made for the same title is taken over instead of duplicated.
+
+        The event window normally grows to cover every write of the key.
+        ``replace_window`` sets it to this write's times instead, for a write
+        that takes a later one back (a theater card going back to an earlier
+        capsule must not stay findable under the retracted date).
         """
         if _KEY_RE.fullmatch(str(key or "")) is None:
             raise ValueError("experience_key_invalid")
@@ -761,8 +867,15 @@ class ExperienceStore:
             before = _comparable(card)
             card.update(fields)
             card.update(kind=kind, source=source, upsert_key=key, status=status)
-            card["event_start_at"] = _earlier(card.get("event_start_at"), event_start_at or event_end_at or stamp)
-            card["event_end_at"] = _later(card.get("event_end_at"), event_end_at or event_start_at or stamp)
+            start = event_start_at or event_end_at or stamp
+            end = event_end_at or event_start_at or stamp
+            if replace_window or card.get("event_time_approximate"):
+                # The channel knows when it happened; a window that was only
+                # a compression moment is replaced, not widened.
+                card["event_start_at"], card["event_end_at"] = start, end
+            else:
+                card["event_start_at"] = _earlier(card.get("event_start_at"), start)
+                card["event_end_at"] = _later(card.get("event_end_at"), end)
             card["event_time_approximate"] = False
             merged_keys = sorted({*forget_keys, *(item for item in card.get("forget_keys") or () if isinstance(item, str))})
             if merged_keys:
@@ -771,7 +884,7 @@ class ExperienceStore:
             if not created and _comparable(card) == before:
                 return "unchanged", str(card.get("id") or "")
             card["updated_at"] = stamp
-            self._move_overflow_to_cold(name, state, now)
+            self._move_overflow_to_cold(name, state, now, keep=[card])
             self._write(name, state)
             return ("created" if created else "updated"), str(card["id"])
 
@@ -789,7 +902,10 @@ class ExperienceStore:
         subjects a card was tagged with. Forgetting by subject also fences
         that subject for ``EXPERIENCE_FORGET_FENCE_SECONDS``. Raises
         :class:`ExperienceStoreUnreadable` when a file in the way cannot be
-        read: an erase that could not look must not report success.
+        read: an erase that could not look must not report success. That
+        includes an active file that is not a card file, which is left in
+        place for the next write to set aside. A file an earlier write set
+        aside is deleted here: it cannot be searched and is never read again.
         """
         keys = {str(item) for item in keys if item}
         prefixes = tuple(str(item) for item in key_prefixes if item)
@@ -806,7 +922,12 @@ class ExperienceStore:
                 item for item in tagged if isinstance(item, str)))
 
         with self._lock(name):
-            state = self._load_for_write(name)
+            if not os.path.isdir(self.character_dir(name)):
+                # Nothing was ever kept for this character (or it is gone);
+                # writing a fence would bring its directory back.
+                return 0
+            state = self._load_for_erase(name)
+            self._drop_set_aside(name)
             kept = [card for card in state["experiences"] if not matches(card)]
             removed = len(state["experiences"]) - len(kept)
             changed = bool(removed)
@@ -831,22 +952,40 @@ class ExperienceStore:
 
     # ── cold storage ──────────────────────────────────────────────
 
-    def _move_overflow_to_cold(self, name: str, state: dict, now: datetime) -> None:
-        """Move the oldest finished cards past the cap into today's cold shard.
+    def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> None:
+        """Move the least recently updated cards past the cap into today's cold shard.
+
+        Which cards go: finished ones and ongoing ones nobody has touched
+        for ``EXPERIENCE_ONGOING_STALE_DAYS`` first, oldest update first;
+        an ongoing card still being updated only when nothing else is left.
+        "ongoing" is what a summary writes whenever it is unsure, so without
+        the staleness rule those cards would pile up and push out every
+        finished card the moment it was written. The cards in ``keep`` (the
+        ones this very write created or changed) never go.
 
         Cold is written before the caller rewrites the active file, so a
         crash in between leaves a card in both places rather than in
-        neither; cold is never read back, so the copy is harmless.
+        neither. A move after one whose rewrite was not confirmed (a failed
+        write, or the first move of this process) first drops the cold rows
+        of the same ids, so a retry does not leave two cold copies.
         """
         cards = state["experiences"]
         overflow = len(cards) - EXPERIENCE_MAX_ACTIVE
         if overflow <= 0:
             return
+        kept_now = {id(card) for card in keep}
+        stale_before = now - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
+
+        def updated(card: dict) -> datetime:
+            return _parse_iso(card.get("updated_at")) or datetime.min
 
         def age_key(card: dict):
-            return (card.get("status") == "ongoing", _parse_iso(card.get("updated_at")) or datetime.min)
+            in_use = card.get("status") == "ongoing" and updated(card) >= stale_before
+            return (in_use, updated(card))
 
-        leaving = sorted(cards, key=age_key)[:overflow]
+        leaving = sorted((card for card in cards if id(card) not in kept_now), key=age_key)[:overflow]
+        if not leaving:
+            return
         leaving_ids = {id(card) for card in leaving}
         stamp = now.isoformat()
         rows = [
@@ -857,9 +996,40 @@ class ExperienceStore:
             self._config_manager, operation="save",
             target=f"memory/{name}/{EXPERIENCE_COLD_DIRNAME}",
         )
+        if name not in self._cold_moved or name in self._cold_unconfirmed:
+            self._drop_cold_copies(name, {str(row.get("id")) for row in rows if row.get("id")})
+        self._cold_moved.add(name)
+        self._cold_unconfirmed.add(name)
         append_to_shard_sync(self.cold_dir(name), rows, now=now)
         state["experiences"] = [card for card in cards if id(card) not in leaving_ids]
         logger.info("[Experiences] %s: %d card(s) moved to cold storage", name, len(rows))
+
+    def _drop_cold_copies(self, name: str, card_ids: set[str]) -> None:
+        """Remove cold rows with these card ids, left by a move whose active rewrite never landed.
+
+        Best effort: a shard that cannot be read is skipped (a second copy
+        in cold storage is harmless; failing the card write over it is not).
+        """
+        if not card_ids:
+            return
+        folder = self.cold_dir(name)
+        try:
+            shards = [os.path.join(folder, filename) for filename, _, _ in _list_shard_files(folder)]
+        except OSError:
+            return
+        for shard in shards:
+            try:
+                rows = read_json_tolerating_replace(shard)
+            except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError):
+                continue
+            if not isinstance(rows, list):
+                continue
+            kept = [row for row in rows if not (isinstance(row, dict) and row.get("id") in card_ids)]
+            if len(kept) != len(rows):
+                try:
+                    atomic_write_json(shard, kept, indent=2, ensure_ascii=False)
+                except OSError:
+                    continue
 
     def _remove_cold(self, name: str, matches) -> int:
         folder = self.cold_dir(name)
@@ -1033,13 +1203,27 @@ def _merge_summary_op(card: dict, op: dict, now: datetime, event_window: tuple[s
     _refresh_text(card)
     if _comparable(card) == before:
         return False
-    if not approximate and card.get("event_time_approximate"):
-        # The card was dated by a compression moment; real message times replace it.
+    _merge_event_window(card, start, end, bool(approximate))
+    card["updated_at"] = now.isoformat()
+    return True
+
+
+def _merge_event_window(card: dict, start: str, end: str, approximate: bool) -> None:
+    """Fold a span's window into the card's, never trading a real time for a guessed one.
+
+    * the card has real times, the span only a compression moment: the
+      card keeps its window (the text was updated, the dates are unknown);
+    * the card has only a compression moment, the span real times: the
+      real times replace it;
+    * both real, or both guessed: the window grows to cover both.
+    """
+    has_window = _parse_iso(card.get("event_start_at")) is not None or _parse_iso(card.get("event_end_at")) is not None
+    card_approximate = bool(card.get("event_time_approximate"))
+    if not has_window or (card_approximate and not approximate):
         card["event_start_at"], card["event_end_at"] = start, end
-        card["event_time_approximate"] = False
+        card["event_time_approximate"] = approximate
+    elif approximate and not card_approximate:
+        return
     else:
         card["event_start_at"] = _earlier(card.get("event_start_at"), start)
         card["event_end_at"] = _later(card.get("event_end_at"), end)
-        card["event_time_approximate"] = bool(approximate)
-    card["updated_at"] = now.isoformat()
-    return True

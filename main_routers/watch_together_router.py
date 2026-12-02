@@ -184,12 +184,14 @@ async def watch(request: Request):
         if data.get("action") == "start":
             previous = state.get("watch_together_id")
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
+            # Both set before anything else can run: an event of the new video
+            # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
-            if isinstance(previous, str) and previous:
-                # Switching to another video ends the previous one as an experience.
-                await _record_watch_experience(previous, data)
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
+            if isinstance(previous, str) and previous:
+                # Switching to another video ends the previous one as an experience.
+                _schedule_watch_experience(previous, data)
             return {"id": identifier}
         identifier = data["id"]
         if state.get("watch_together_id") != identifier:
@@ -206,7 +208,7 @@ async def watch(request: Request):
         await asyncio.to_thread(_library_call, "record_watch", identifier, position, safe)
         _count_watch_event(state, identifier, safe["type"])
         if safe["type"] in _EXPERIENCE_EVENTS:
-            await _record_watch_experience(identifier, data)
+            _schedule_watch_experience(identifier, data)
         return {"ok": True}
     except (KeyError, ValueError, TypeError):
         raise HTTPException(400, "Invalid viewing record")
@@ -216,6 +218,45 @@ async def watch(request: Request):
 # of the video, leaving the scene, and a pause (the last thing the scene
 # reports when its window is simply closed).
 _EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
+
+
+# Card writes in flight, one per viewing, and the viewings that reported
+# another event while theirs was running.
+_watch_card_tasks: dict[str, asyncio.Task] = {}
+_watch_card_dirty: set[str] = set()
+
+
+def _schedule_watch_experience(identifier: str, data: dict) -> None:
+    """Write the viewing's card in the background; the request does not wait for memory_server.
+
+    The viewing record is already saved when this is called, and the page
+    is waiting for its answer (a new video cannot start until ``start``
+    returns). One write per viewing runs at a time. It reads the viewing
+    record when it runs, so an event that arrives meanwhile only asks for
+    one more pass: the last pass always sees the latest record, and an
+    earlier slow request can never land after a later one.
+    """
+    running = _watch_card_tasks.get(identifier)
+    if running is not None and not running.done() and running.get_loop() is asyncio.get_running_loop():
+        _watch_card_dirty.add(identifier)
+        return
+    # No write of this viewing is running on this loop (a task left behind by
+    # a loop that has since stopped will never finish and counts as none).
+    request_fields = dict(data)
+
+    async def run() -> None:
+        try:
+            while True:
+                _watch_card_dirty.discard(identifier)
+                await _record_watch_experience(identifier, request_fields)
+                if identifier not in _watch_card_dirty:
+                    return
+        finally:
+            if _watch_card_tasks.get(identifier) is asyncio.current_task():
+                del _watch_card_tasks[identifier]
+                _watch_card_dirty.discard(identifier)
+
+    _watch_card_tasks[identifier] = asyncio.create_task(run())
 
 
 def _clock(seconds: float) -> str:

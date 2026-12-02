@@ -19,6 +19,7 @@ from memory.experiences import (
     ExperienceStore,
     ExperienceStoreUnreadable,
     build_card_text,
+    has_keyed_visit_diary,
     has_user_participation,
     message_time,
     normalize_title,
@@ -42,6 +43,9 @@ def _writable(monkeypatch):
 
 @pytest.fixture
 def store(tmp_path) -> ExperienceStore:
+    # The character directory is there before any card: recent.json lives in
+    # it, and a compression never has to create it.
+    (tmp_path / NAME).mkdir()
     return ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
 
 
@@ -144,6 +148,34 @@ def test_fingerprint_follows_the_messages():
     assert span_fingerprint(one) != span_fingerprint([AIMessage(content="a"), HumanMessage(content="b")])
 
 
+def test_fingerprint_tells_the_same_words_on_two_days_apart():
+    def span(stamp):
+        return [HumanMessage(content="good night", metadata={"recent_memory_time": stamp}),
+                AIMessage(content="sleep well")]
+
+    monday, tuesday = 1_796_000_000_000, 1_796_086_400_000
+    assert span_fingerprint(span(monday)) == span_fingerprint(span(monday))      # a replay is still a replay
+    assert span_fingerprint(span(monday)) != span_fingerprint(span(tuesday))
+    typed = [HumanMessage(content="good night", metadata={"chat_original_source": {"originalTime": monday}})]
+    later = [HumanMessage(content="good night", metadata={"chat_original_source": {"originalTime": tuesday}})]
+    assert span_fingerprint(typed) != span_fingerprint(later)
+    # The two stamps are separate fields: one moving into the other is another span.
+    assert span_fingerprint(typed) != span_fingerprint([HumanMessage(content="good night",
+                                                                     metadata={"recent_memory_time": monday})])
+
+
+def test_a_visit_diary_in_the_span_is_recognized():
+    visit_id = "v" * 22                                    # a visit id is 22 characters
+    diary = AIMessage(content="[20261202 Wed 20:15] We visited.",
+                      metadata={"idempotency_key": f"visit-debrief:{visit_id}"})
+    assert has_keyed_visit_diary([HumanMessage(content="hi"), diary]) is True
+    assert has_keyed_visit_diary([HumanMessage(content="hi"), AIMessage(content="hello")]) is False
+    other = AIMessage(content="facts", metadata={"idempotency_key": f"visit-facts:{visit_id}"})
+    assert has_keyed_visit_diary([other]) is False
+    stored = {"type": "ai", "data": {"content": "d", "metadata": {"idempotency_key": f"visit-debrief:{visit_id}"}}}
+    assert has_keyed_visit_diary([stored]) is True
+
+
 # ── text ───────────────────────────────────────────────────────────────
 
 
@@ -203,18 +235,44 @@ def test_create_then_update_by_id(store):
     assert "第 12 集" in card["text"] and "看完了结局" in card["text"]
 
 
-def test_a_restated_reaction_is_not_appended_again(store):
+def _react(store, card_id, reaction, fingerprint):
+    [update] = parse_experience_ops([{"action": "update", "id": card_id, "user_reaction": reaction}])
+    store.apply_compression(NAME, [update], fingerprint=fingerprint, event_window=WINDOW, now=NOW)
+    return _cards(store)[0]["user_reaction"]
+
+
+def test_a_repeated_reaction_is_not_appended_again(store):
     store.apply_compression(NAME, [_op(title="赤焰山行", kind="game", user_reaction="博士玩动作游戏久了会手腕酸")],
                             fingerprint="a", event_window=WINDOW, now=NOW)
     [card] = _cards(store)
-    for index, restated in enumerate(["博士玩该游戏久了会手腕酸", "博士玩动作游戏久了会手腕酸"]):
-        [update] = parse_experience_ops([{"action": "update", "id": card["id"], "user_reaction": restated}])
-        store.apply_compression(NAME, [update], fingerprint=f"again-{index}", event_window=WINDOW, now=NOW)
-    assert _cards(store)[0]["user_reaction"] == "博士玩动作游戏久了会手腕酸"
+    # The same sentence again, with or without its full stop, and inside a longer answer.
+    for index, repeated in enumerate(["博士玩动作游戏久了会手腕酸", "博士玩动作游戏久了会手腕酸。", "博士玩动作游戏久了会手腕酸！"]):
+        assert _react(store, card["id"], repeated, f"again-{index}") == "博士玩动作游戏久了会手腕酸"
     # Something new about the same game is still added.
-    [update] = parse_experience_ops([{"action": "update", "id": card["id"], "user_reaction": "博士觉得风妖的配乐很好听"}])
-    store.apply_compression(NAME, [update], fingerprint="new", event_window=WINDOW, now=NOW)
-    assert _cards(store)[0]["user_reaction"] == "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听"
+    assert _react(store, card["id"], "博士觉得风妖的配乐很好听", "new") == "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听"
+    # Both sentences once more, in one answer: nothing new in it.
+    assert _react(store, card["id"], "博士觉得风妖的配乐很好听。博士玩动作游戏久了会手腕酸", "both") == \
+        "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听"
+    # An answer that repeats one sentence and adds another: only the new one is added.
+    assert _react(store, card["id"], "博士玩动作游戏久了会手腕酸。博士想把手柄换成摇杆", "mixed") == \
+        "博士玩动作游戏久了会手腕酸。博士觉得风妖的配乐很好听。博士想把手柄换成摇杆"
+
+
+@pytest.mark.parametrize("first,second", [
+    ("I liked the ending", "I disliked the ending"),
+    ("I disliked the ending", "I liked the ending"),
+    ("博士很喜欢这个结局", "博士不喜欢这个结局"),
+    ("博士不喜欢这个结局", "博士喜欢这个结局"),
+    ("不喜欢这个结局", "喜欢这个结局"),          # the new one is even contained in the old one
+])
+def test_a_changed_mind_is_kept_not_taken_for_a_repeat(store, first, second):
+    store.apply_compression(NAME, [_op(title="Dune", user_reaction=first)],
+                            fingerprint="a", event_window=WINDOW, now=NOW)
+    [card] = _cards(store)
+    reaction = _react(store, card["id"], second, "b")
+    # Both are there, the later one after the earlier one ("ends with the
+    # second" alone would also hold for the first when it contains the second).
+    assert reaction.startswith(first) and reaction.endswith(second) and len(reaction) > len(first) + len(second)
 
 
 def test_a_token_cut_never_leaves_half_a_character(store, monkeypatch):
@@ -279,6 +337,67 @@ def test_an_update_for_an_unknown_card_without_a_title_changes_nothing(store):
         "created": 0, "updated": 0, "skipped": "",
     }
     assert not os.path.exists(store.path(NAME))
+
+
+def test_a_real_window_survives_an_undated_update(store):
+    """Day 1 dated, day 5 undated, day 7 dated: the card still starts on day 1."""
+    day1 = ("2026-12-01T19:00:00", "2026-12-01T19:40:00", False)
+    day7 = ("2026-12-07T21:00:00", "2026-12-07T21:30:00", False)
+    store.apply_compression(NAME, [_op(title="Dune")], fingerprint="a", event_window=day1, now=NOW)
+    [card] = _cards(store)
+
+    def update(summary, fingerprint, window):
+        [op] = parse_experience_ops([{"action": "update", "id": card["id"], "summary": summary}])
+        store.apply_compression(NAME, [op], fingerprint=fingerprint, event_window=window, now=NOW)
+        [after] = _cards(store)
+        return after["event_start_at"], after["event_end_at"], after["event_time_approximate"]
+
+    moment = "2026-12-05T10:00:00"
+    assert update("more", "b", (moment, moment, True)) == (*day1[:2], False)      # the text changed, the dates did not
+    assert _cards(store)[0]["summary"].endswith("more")
+    assert update("even more", "c", day7) == (day1[0], day7[1], False)
+
+
+def test_two_compression_moments_stay_approximate(store):
+    first, second = "2026-12-01T10:00:00", "2026-12-05T10:00:00"
+    store.apply_compression(NAME, [_op(title="Dune")], fingerprint="a", event_window=(first, first, True), now=NOW)
+    [card] = _cards(store)
+    [op] = parse_experience_ops([{"action": "update", "id": card["id"], "summary": "more"}])
+    store.apply_compression(NAME, [op], fingerprint="b", event_window=(second, second, True), now=NOW)
+    [card] = _cards(store)
+    assert (card["event_start_at"], card["event_end_at"], card["event_time_approximate"]) == (first, second, True)
+
+
+def test_a_channel_replaces_a_window_that_was_only_a_compression_moment(store):
+    """Taking over a card dated by a compression moment must not call that moment exact."""
+    moment = "2026-12-05T10:00:00"
+    store.apply_compression(NAME, [_op(title="Dune", summary="talked about it")],
+                            fingerprint="a", event_window=(moment, moment, True), now=NOW)
+    _watch(store, event_start_at="2026-12-01T20:00:00", event_end_at="2026-12-01T21:00:00")
+    [card] = _cards(store)
+    assert (card["event_start_at"], card["event_end_at"], card["event_time_approximate"]) == \
+        ("2026-12-01T20:00:00", "2026-12-01T21:00:00", False)
+
+
+def test_a_channel_widens_a_window_of_real_times(store):
+    _watch(store, event_start_at="2026-12-01T20:00:00", event_end_at="2026-12-01T21:00:00")
+    _watch(store, progress="later", event_start_at="2026-12-03T20:00:00", event_end_at="2026-12-03T21:00:00")
+    [card] = _cards(store)
+    assert (card["event_start_at"], card["event_end_at"]) == ("2026-12-01T20:00:00", "2026-12-03T21:00:00")
+
+
+def test_a_write_taken_back_does_not_leave_its_date_on_the_card(store):
+    episode = dict(kind="theater", source="theater", title="A", now=NOW)
+    store.upsert_keyed(NAME, "theater:s:1", summary="first", event_start_at="2026-12-01T20:00:00",
+                       event_end_at="2026-12-01T20:00:00", **episode)
+    store.upsert_keyed(NAME, "theater:s:1", summary="second", event_start_at="2026-12-04T20:00:00",
+                       event_end_at="2026-12-04T20:00:00", **episode)
+    assert _cards(store)[0]["event_end_at"] == "2026-12-04T20:00:00"
+    store.upsert_keyed(NAME, "theater:s:1", summary="first", event_start_at="2026-12-01T20:00:00",
+                       event_end_at="2026-12-01T20:00:00", replace_window=True, **episode)
+    [card] = _cards(store)
+    assert (card["summary"], card["event_start_at"], card["event_end_at"]) == \
+        ("first", "2026-12-01T20:00:00", "2026-12-01T20:00:00")
 
 
 def test_an_approximate_time_is_replaced_by_real_message_times(store):
@@ -361,6 +480,19 @@ def test_a_channel_takes_over_the_card_a_conversation_made_first(store):
     assert card["notes"] == "Talked about wanting to watch it"
 
 
+def test_a_summary_moved_into_the_notes_is_cut_to_the_notes_cap(store, monkeypatch):
+    from utils.tokenize import count_tokens
+
+    monkeypatch.setitem(experiences._FIELD_CAPS, "notes", 6)
+    long_summary = "They talked about the film for a very long time and about everything in it"
+    store.apply_compression(NAME, [_op(title="Dune", summary=long_summary)], fingerprint="a", event_window=WINDOW, now=NOW)
+    assert count_tokens(_cards(store)[0]["summary"]) > 6
+    _watch(store)
+    [card] = _cards(store)
+    assert card["notes"] and count_tokens(card["notes"]) <= 6
+    assert long_summary.startswith(card["notes"])
+
+
 @pytest.mark.parametrize("key", ["", "watch", "watch:", "no colon", "Watch:job", "watch:with space"])
 def test_a_malformed_key_is_refused(store, key):
     with pytest.raises(ValueError):
@@ -385,12 +517,17 @@ def test_remove_by_key_prefix_and_subject(store):
                        forget_keys=["group_chat:neko_visit:pair-1"], now=NOW)
     store.upsert_keyed(NAME, "watch:job-1", kind="video", source="watch_together", title="Dune", now=NOW)
 
-    assert store.remove(NAME, key_prefixes=["theater:story-a:"]) == 2
-    assert store.remove(NAME, keys=["watch:job-1"]) == 1
-    assert store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-2"]) == 0
-    assert store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-1"]) == 1
+    removed = store.remove(NAME, key_prefixes=["theater:story-a:"])
+    assert removed == 2
+    removed = store.remove(NAME, keys=["watch:job-1"])
+    assert removed == 1
+    removed = store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-2"])
+    assert removed == 0
+    removed = store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-1"])
+    assert removed == 1
     assert [card["upsert_key"] for card in _cards(store)] == ["theater:story-ab:s1"]
-    assert store.remove(NAME) == 0
+    removed = store.remove(NAME)
+    assert removed == 0
 
 
 def test_forgetting_a_subject_fences_a_write_already_on_its_way(store, monkeypatch):
@@ -425,9 +562,105 @@ def test_cards_past_the_cap_go_cold_and_can_still_be_erased(store, monkeypatch):
         f"{EXPERIENCE_COLD_DIRNAME}/{shard.name}" for shard in sorted(cold_dir.glob("*.json"))
     ]
 
-    assert store.remove(NAME, keys=["watch:done-0", "watch:done-2"]) == 2
+    removed = store.remove(NAME, keys=["watch:done-0", "watch:done-2"])
+    assert removed == 2
     cold_rows = [row for shard in cold_dir.glob("*.json") for row in json.loads(shard.read_text(encoding="utf-8"))]
     assert [row["upsert_key"] for row in cold_rows] == ["watch:done-1"]
+
+
+def _cold_rows(store) -> list[dict]:
+    return [row for shard in sorted(Path(store.cold_dir(NAME)).glob("*.json"))
+            for row in json.loads(shard.read_text(encoding="utf-8"))]
+
+
+def test_the_card_just_written_never_goes_cold(store, monkeypatch):
+    """A file full of ongoing cards: a finished one written now must not be the one pushed out."""
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 3)
+    for index in range(3):
+        store.upsert_keyed(NAME, f"watch:live-{index}", kind="video", source="watch_together",
+                           title=f"Live {index}", status="ongoing", now=NOW + timedelta(minutes=index))
+    outcome, card_id = store.upsert_keyed(NAME, "game:soccer:1", kind="game", source="game_archive", title="Soccer",
+                                          status="completed", now=NOW + timedelta(hours=1))
+    assert outcome == "created"
+    assert card_id in [card["id"] for card in _cards(store)]
+    assert [row["upsert_key"] for row in _cold_rows(store)] == ["watch:live-0"]
+
+    # The same for cards a compression makes.
+    result = store.apply_compression(NAME, [_op(title="A finished film", status="completed")],
+                                     fingerprint="a", event_window=WINDOW, now=NOW + timedelta(hours=2))
+    assert result["created"] == 1
+    assert "A finished film" in [card["title"] for card in _cards(store)]
+
+
+def test_an_ongoing_card_nobody_touches_goes_before_a_finished_one(store, monkeypatch):
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 2)
+    stale = NOW - timedelta(days=experiences.EXPERIENCE_ONGOING_STALE_DAYS + 30)
+    store.upsert_keyed(NAME, "watch:abandoned", kind="video", source="watch_together", title="Abandoned",
+                       status="ongoing", now=stale)
+    store.upsert_keyed(NAME, "watch:done", kind="video", source="watch_together", title="Done",
+                       status="completed", now=NOW - timedelta(days=10))
+    store.upsert_keyed(NAME, "watch:new", kind="video", source="watch_together", title="New",
+                       status="completed", now=NOW)
+    assert sorted(card["upsert_key"] for card in _cards(store)) == ["watch:done", "watch:new"]
+    assert [row["upsert_key"] for row in _cold_rows(store)] == ["watch:abandoned"]
+
+
+def test_an_ongoing_card_still_in_use_outlives_the_finished_ones(store, monkeypatch):
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 2)
+    store.upsert_keyed(NAME, "watch:live", kind="video", source="watch_together", title="Live",
+                       status="ongoing", now=NOW - timedelta(days=30))
+    store.upsert_keyed(NAME, "watch:done", kind="video", source="watch_together", title="Done",
+                       status="completed", now=NOW - timedelta(days=1))
+    store.upsert_keyed(NAME, "watch:new", kind="video", source="watch_together", title="New",
+                       status="completed", now=NOW)
+    assert sorted(card["upsert_key"] for card in _cards(store)) == ["watch:live", "watch:new"]
+
+
+def test_a_retried_move_leaves_one_cold_copy(store, monkeypatch):
+    """Cold is written, the active rewrite fails, the next write moves the same card again."""
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 1)
+    store.upsert_keyed(NAME, "watch:a", kind="video", source="watch_together", title="A", status="completed", now=NOW)
+    real_write = experiences.atomic_write_json
+    active = os.path.normpath(store.path(NAME))
+
+    def fail_active_once(target, *args, **kwargs):
+        if os.path.normpath(str(target)) == active:
+            monkeypatch.setattr(experiences, "atomic_write_json", real_write)
+            raise OSError("disk hiccup")
+        return real_write(target, *args, **kwargs)
+
+    monkeypatch.setattr(experiences, "atomic_write_json", fail_active_once)
+    later = dict(kind="video", source="watch_together", title="B", status="completed", now=NOW + timedelta(hours=1))
+    with pytest.raises(OSError):
+        store.upsert_keyed(NAME, "watch:b", **later)
+    assert [card["upsert_key"] for card in _cards(store)] == ["watch:a"]          # the rewrite never landed
+    assert [row["upsert_key"] for row in _cold_rows(store)] == ["watch:a"]        # but cold already has it
+
+    assert store.upsert_keyed(NAME, "watch:b", **later)[0] == "created"
+    assert [card["upsert_key"] for card in _cards(store)] == ["watch:b"]
+    assert [row["upsert_key"] for row in _cold_rows(store)] == ["watch:a"]
+
+
+def test_a_move_after_a_restart_does_not_duplicate_what_a_crash_left_in_cold(store, monkeypatch, tmp_path):
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 1)
+    store.upsert_keyed(NAME, "watch:a", kind="video", source="watch_together", title="A", status="completed", now=NOW)
+    [card] = _cards(store)
+    # A previous process wrote the cold copy and died before rewriting the active file.
+    experiences.append_to_shard_sync(store.cold_dir(NAME), [{**card, "archived_at": NOW.isoformat()}], now=NOW)
+    restarted = ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    restarted.upsert_keyed(NAME, "watch:b", kind="video", source="watch_together", title="B", status="completed",
+                           now=NOW + timedelta(hours=1))
+    assert [row["id"] for row in _cold_rows(restarted)] == [card["id"]]
+
+
+def test_an_unreadable_cold_shard_does_not_stop_a_card_from_being_written(store, monkeypatch):
+    monkeypatch.setattr(experiences, "EXPERIENCE_MAX_ACTIVE", 1)
+    store.upsert_keyed(NAME, "watch:a", kind="video", source="watch_together", title="A", now=NOW)
+    Path(store.cold_dir(NAME)).mkdir()
+    (Path(store.cold_dir(NAME)) / "2026-11-01_deadbeef.json").write_text("{not json", encoding="utf-8")
+    assert store.upsert_keyed(NAME, "watch:b", kind="video", source="watch_together", title="B",
+                              now=NOW + timedelta(hours=1))[0] == "created"
+    assert [card["upsert_key"] for card in _cards(store)] == ["watch:b"]
 
 
 def test_an_erase_that_cannot_read_a_cold_shard_fails_without_erasing(store, monkeypatch):
@@ -446,15 +679,53 @@ def test_an_erase_that_cannot_read_a_cold_shard_fails_without_erasing(store, mon
 
 def test_a_missing_file_is_no_cards_and_an_unreadable_one_says_so(store):
     assert _cards(store) == [] and store.active_catalog(NAME) == []
-    os.makedirs(store.character_dir(NAME))
     Path(store.path(NAME)).write_text("[1, 2, 3]", encoding="utf-8")
     with pytest.raises(ExperienceStoreUnreadable):
         _cards(store)
     assert store.active_catalog(NAME) == []
 
 
+@pytest.mark.parametrize("content", ["{broken", "[1, 2, 3]"])
+def test_an_erase_refuses_an_active_file_it_cannot_read(store, content):
+    """Moving it aside and answering "nothing erased" would report an erase nobody did."""
+    Path(store.path(NAME)).write_text(content, encoding="utf-8")
+    with pytest.raises(ExperienceStoreUnreadable):
+        store.remove(NAME, keys=["visit:v1"])
+    with pytest.raises(ExperienceStoreUnreadable):
+        store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-1"])
+    assert Path(store.path(NAME)).read_text(encoding="utf-8") == content
+    assert not (Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME).exists()
+
+
+def test_an_erase_deletes_the_file_a_writer_set_aside(store):
+    """That file cannot be searched for the cards being erased, and nothing reads it again."""
+    Path(store.path(NAME)).write_text('{"experiences": [{"upsert_key": "visit:v1", "title": "A vis', encoding="utf-8")
+    _watch(store)                                              # a writer sets the broken file aside
+    aside = Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME
+    assert aside.exists()
+    removed = store.remove(NAME, keys=["visit:v1"])
+    assert removed == 0
+    assert not aside.exists()
+    assert [card["title"] for card in _cards(store)] == ["Dune"]
+
+
+def test_an_erase_for_a_character_without_a_directory_creates_nothing(tmp_path):
+    store = ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    removed = store.remove(NAME, forget_keys=["group_chat:neko_visit:pair-1"])
+    assert removed == 0
+    assert not (tmp_path / NAME).exists()
+
+
+def test_a_compression_write_does_not_bring_a_deleted_character_back(tmp_path):
+    store = ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    with pytest.raises(FileNotFoundError):
+        store.apply_compression(NAME, [_op(title="Dune")], fingerprint="a", event_window=WINDOW, now=NOW)
+    assert not (tmp_path / NAME).exists()
+    # A channel write is the first thing kept for a new character and may create it.
+    assert _watch(store)[0] == "created"
+
+
 def test_a_writer_moves_an_unusable_file_aside_and_starts_over(store):
-    os.makedirs(store.character_dir(NAME))
     Path(store.path(NAME)).write_text("{broken", encoding="utf-8")
     assert _watch(store)[0] == "created"
     assert [card["title"] for card in _cards(store)] == ["Dune"]
@@ -463,7 +734,6 @@ def test_a_writer_moves_an_unusable_file_aside_and_starts_over(store):
 
 
 def test_unknown_top_level_keys_survive_a_rewrite(store):
-    os.makedirs(store.character_dir(NAME))
     Path(store.path(NAME)).write_text(
         json.dumps({"schema_version": 1, "experiences": [], "from_a_newer_version": {"keep": True}}), encoding="utf-8",
     )
@@ -482,6 +752,22 @@ def test_maintenance_mode_refuses_the_write(store, monkeypatch):
     with pytest.raises(MaintenanceModeError):
         _watch(store)
     assert not os.path.exists(store.path(NAME))
+
+
+def test_maintenance_mode_leaves_an_unusable_file_where_it_is(store, monkeypatch):
+    """Setting the file aside is a write too: refused before anything is moved."""
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    Path(store.path(NAME)).write_text("{broken", encoding="utf-8")
+
+    def refuse(*_args, **kwargs):
+        raise MaintenanceModeError("maintenance", operation=kwargs.get("operation", ""), target=kwargs.get("target", ""))
+
+    monkeypatch.setattr(experiences, "assert_cloudsave_writable", refuse)
+    with pytest.raises(MaintenanceModeError):
+        _watch(store)
+    assert Path(store.path(NAME)).read_text(encoding="utf-8") == "{broken"
+    assert not (Path(store.character_dir(NAME)) / EXPERIENCE_CORRUPT_FILENAME).exists()
 
 
 # ── catalog ────────────────────────────────────────────────────────────

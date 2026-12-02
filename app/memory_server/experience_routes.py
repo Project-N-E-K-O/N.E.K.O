@@ -136,6 +136,14 @@ async def record_theater_experience(lanlan_name: str, capsule, language: str | N
     card holds only the public summary the capsule holds. Best effort: a
     failure costs the card, never the capsule.
     """
+    try:
+        await _write_theater_card(lanlan_name, capsule, language)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[Experiences] {lanlan_name}: theater card not written: {type(exc).__name__}")
+
+
+async def _write_theater_card(lanlan_name: str, capsule, language: str | None, *, replace_window: bool = False) -> None:
+    """Write the card a theater capsule stands for; raises when the write fails."""
     store = _store()
     if store is None or not is_theater_episode_summary(capsule):
         return
@@ -150,17 +158,15 @@ async def record_theater_experience(lanlan_name: str, capsule, language: str | N
     ending = str(metadata.get("ending_title") or "").strip()
     completed = str(metadata.get("episode_status") or "") == "completed"
     performed_at = _iso_or_none(metadata.get("performed_at"))
-    try:
-        await store.aupsert_keyed(
-            lanlan_name, theater_experience_key(story_id, session_id),
-            kind="theater", source="theater", title=title,
-            status="completed" if completed else "ongoing",
-            summary=summary,
-            outcome=get_experience_wording(EXPERIENCE_THEATER_ENDING, language).format(ending=ending) if ending else "",
-            event_start_at=performed_at, event_end_at=performed_at,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"[Experiences] {lanlan_name}: theater card not written: {type(exc).__name__}")
+    await store.aupsert_keyed(
+        lanlan_name, theater_experience_key(story_id, session_id),
+        kind="theater", source="theater", title=title,
+        status="completed" if completed else "ongoing",
+        summary=summary,
+        outcome=get_experience_wording(EXPERIENCE_THEATER_ENDING, language).format(ending=ending) if ending else "",
+        event_start_at=performed_at, event_end_at=performed_at,
+        replace_window=replace_window,
+    )
 
 
 async def sync_theater_experience_after_retract(
@@ -170,9 +176,10 @@ async def sync_theater_experience_after_retract(
 
     Declining takes back one archived range. When an earlier capsule of the
     same session is still there (it was restored), the card goes back to
-    what that capsule says; when none is left, the card goes too. Raises
-    when the card could not be removed, so the retraction is reported as
-    failed and retried.
+    what that capsule says, its date included; when none is left, the card
+    goes too. Raises when the card could not be rewritten or removed, so
+    the retraction is reported as failed and retried: a card that still
+    told the declined episode would outlive the decision.
     """
     store = _store()
     if store is None:
@@ -183,7 +190,7 @@ async def sync_theater_experience_after_retract(
         and theater_memory_episode_key(message) == (story_id, session_id)
     ]
     if surviving:
-        await record_theater_experience(lanlan_name, surviving[-1], language)
+        await _write_theater_card(lanlan_name, surviving[-1], language, replace_window=True)
         return
     await store.aremove(lanlan_name, keys=[theater_experience_key(story_id, session_id)])
 
@@ -211,7 +218,11 @@ async def record_visit_experience(
     ``diary_key`` is the diary's ``visit-debrief:<visit_id>``. The card is
     the diary cut to the summary cap: content the user already read and
     chose to keep. ``forget_keys`` are the visit pair's subject keys, so
-    forgetting that person removes the card. Best effort.
+    forgetting that person removes the card. A diary that arrives without
+    them gets no card: Main leaves them out when the person was forgotten
+    since the visit (its record of who the visit was with is wiped, or the
+    forget is still running), and an untagged card could never be erased
+    with that person. Best effort.
     """
     store = _store()
     visit_id = str(diary_key or "").partition(":")[2]
@@ -219,6 +230,9 @@ async def record_visit_experience(
     if store is None or not visit_id or not text:
         return
     keys = [key for key in (forget_keys or ()) if isinstance(key, str) and 0 < len(key) <= 300][:8]
+    if not keys:
+        logger.info(f"[Experiences] {lanlan_name}: visit card skipped, the diary names no one to forget it with")
+        return
     try:
         outcome, _ = await store.aupsert_keyed(
             lanlan_name, visit_experience_key(visit_id),
@@ -238,6 +252,8 @@ async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
     Called inside the scoped-forget transaction. Only visit cards carry such
     tags (the pair's ``group_chat`` subject), so only that platform's keys
     are looked up and fenced; other subjects never touch the card file.
+    A card has no scope of its own and belongs to the subject's default
+    one, so a forget of any other scope of the same subject leaves it.
     Raises when the erase could not look, which fails the forget for a retry.
     """
     store = _store()
@@ -247,6 +263,7 @@ async def forget_subject_experiences(lanlan_name: str, subjects) -> int:
     keys = sorted({
         subject.key for subject in subjects
         if subject.kind == SUBJECT_GROUP_CHAT and str(subject.subject_id).startswith(prefix)
+        and subject.scope == subject.key
     })
     if not keys:
         return 0

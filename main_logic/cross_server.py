@@ -401,6 +401,18 @@ def _append_user_input_cache_to_history(
     return True
 
 
+def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bool:
+    """Whether the "said while sharing" mark outlives the end of a turn.
+
+    A frame seen during a turn does not carry over to the next user line, so
+    the mark normally ends with the turn. A line the user already said and
+    that is still waiting to be written (they spoke while the reply was
+    running) keeps it until it is written: the turn that ended was the
+    previous one, not theirs.
+    """
+    return bool(marked and pending_user_text)
+
+
 def _assistant_history_message(text, proof, *, system_push: bool = False):
     """Preserve producer identity in the original archive, outside model context.
 
@@ -1498,8 +1510,9 @@ async def run_sync_connector(
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
-                                # A frame seen during this turn does not carry over to the next user line.
-                                user_input_live_vision = False
+                                user_input_live_vision = _live_vision_mark_after_turn_end(
+                                    user_input_live_vision, user_input_cache,
+                                )
                                 # Only kind == 'avatar_interaction' enters isolation; otherwise process as
                                 # proactive / normal.
                                 # Core labels turn-end meta atomically and clears it if user input takes over avatar

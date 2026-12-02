@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -67,7 +67,8 @@ def _keys(store: ExperienceStore, name: str = NAME) -> list[str]:
 # ── theater ────────────────────────────────────────────────────────────
 
 
-def _capsule(story_id="story_rain", session_id="session_rain", *, through=5, ending=""):
+def _capsule(story_id="story_rain", session_id="session_rain", *, through=5, ending="",
+             performed_at="2026-11-30T21:00:00"):
     return SystemMessage(content="两人保住了共同的住处。", metadata={
         "source": "theater_numeric_v2",
         "memory_tier": "episode_summary",
@@ -79,7 +80,7 @@ def _capsule(story_id="story_rain", session_id="session_rain", *, through=5, end
         "ending_title": ending,
         "archive_through_revision": through,
         "episode_summary": "两人保住了共同的住处。",
-        "performed_at": "2026-11-30T21:00:00",
+        "performed_at": performed_at,
     })
 
 
@@ -142,6 +143,58 @@ async def test_declining_the_archive_takes_the_card_back(theater):
     late = await server.cache_conversation(_theater_request(server, _capsule(), "r1"), NAME)
     assert late == {"status": "retracted", "count": 0}
     assert theater.store.load_cards(NAME) == []
+
+
+async def _archive_twice_then_decline_the_second(theater):
+    """Paused at revision 5 on the 30th, finished at revision 9 on the 3rd; the second archive is declined."""
+    server = theater.server
+    await server.cache_conversation(_theater_request(server, _capsule(), "r1"), NAME)
+    await server.cache_conversation(
+        _theater_request(server, _capsule(through=9, ending="雨停了", performed_at="2026-12-03T22:00:00"), "r2"), NAME,
+    )
+    [card] = theater.store.load_cards(NAME)
+    assert card["status"] == "completed" and card["event_end_at"] == "2026-12-03T22:00:00"
+    return await server.retract_theater_episode(NAME, server.TheaterEpisodeRetractRequest(
+        story_id="story_rain", session_id="session_rain", archive_through_revision=9,
+        archive_request_id="r2", archive_attempt=1,
+    ))
+
+
+@pytest.mark.asyncio
+async def test_declining_a_later_archive_puts_the_card_back_to_the_earlier_one(theater):
+    result = await _archive_twice_then_decline_the_second(theater)
+    assert result["ok"] is True
+    [card] = theater.store.load_cards(NAME)
+    assert card["status"] == "ongoing" and card["outcome"] == ""
+    # Its date too: the card must not stay findable under the day of the declined episode.
+    assert (card["event_start_at"], card["event_end_at"]) == ("2026-11-30T21:00:00", "2026-11-30T21:00:00")
+
+
+@pytest.mark.asyncio
+async def test_a_decline_that_cannot_put_the_card_back_fails(theater):
+    """Reported as done, the card would go on telling the episode the player declined."""
+    from fastapi import HTTPException
+
+    real_upsert = theater.store.aupsert_keyed
+    calls = {"count": 0}
+
+    async def fail_the_third(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] >= 3:                    # the two archives land, the write-back does not
+            raise OSError("disk full")
+        return await real_upsert(*args, **kwargs)
+
+    theater.store.aupsert_keyed = fail_the_third
+    with pytest.raises(HTTPException) as caught:
+        await _archive_twice_then_decline_the_second(theater)
+    assert caught.value.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_a_first_archive_whose_card_cannot_be_written_still_keeps_the_capsule(theater):
+    server = theater.server
+    theater.store.aupsert_keyed = AsyncMock(side_effect=OSError("disk full"))
+    assert (await server.cache_conversation(_theater_request(server, _capsule(), "r1"), NAME))["status"] == "cached"
 
 
 @pytest.mark.asyncio
@@ -231,7 +284,8 @@ async def test_a_retried_diary_write_does_not_put_back_a_forgotten_card(visit, m
     from app.memory_server import idempotency
 
     await visit.routes.cache_conversation(_diary(), NAME)
-    assert visit.store.remove(NAME, forget_keys=[PAIR_KEY]) == 1
+    removed = visit.store.remove(NAME, forget_keys=[PAIR_KEY])
+    assert removed == 1
     monkeypatch.setattr(experiences, "EXPERIENCE_FORGET_FENCE_SECONDS", 0)     # not the fence: the retry itself
     if key_record_lost:
         os.remove(idempotency.keys_path(NAME))
@@ -249,6 +303,28 @@ async def test_a_diary_on_its_way_when_the_person_was_forgotten_leaves_no_card(v
     assert pair.key == PAIR_KEY
     assert await experience_routes.forget_subject_experiences(NAME, [pair]) == 0
     assert (await visit.routes.cache_conversation(_diary(), NAME))["status"] == "cached"     # the diary itself lands
+    assert visit.store.load_cards(NAME) == []
+
+
+@pytest.mark.asyncio
+async def test_a_diary_that_names_no_one_gets_no_card(visit):
+    """Main leaves the pair out once the person was forgotten; an untagged card could never be erased with them."""
+    assert (await visit.routes.cache_conversation(_diary(forget_keys=()), NAME))["status"] == "cached"
+    assert visit.store.load_cards(NAME) == []
+
+
+@pytest.mark.asyncio
+async def test_forgetting_another_scope_of_the_pair_leaves_the_card(visit):
+    """A card has no scope of its own: it belongs to the subject's default one."""
+    from app.memory_server import experience_routes
+    from memory.scopes import MemorySubject
+
+    await visit.routes.cache_conversation(_diary(), NAME)
+    narrower = MemorySubject.create("group_chat", "neko_visit:pair-1", scope="group_chat:neko_visit:pair-1:thread-9")
+    assert narrower.key == PAIR_KEY and narrower.scope != narrower.key
+    assert await experience_routes.forget_subject_experiences(NAME, [narrower]) == 0
+    assert len(visit.store.load_cards(NAME)) == 1
+    assert await experience_routes.forget_subject_experiences(NAME, [MemorySubject.group_chat("neko_visit", "pair-1")]) == 1
     assert visit.store.load_cards(NAME) == []
 
 
@@ -292,12 +368,60 @@ async def test_a_forget_that_cannot_erase_the_card_is_not_reported_as_done(env, 
     assert caught.value.status_code == 500
 
 
-def test_the_diary_write_names_the_visit_pair():
-    from main_logic.visit import debrief_writers
+_VISIT_STATE = {"pair_id": "pair-1", "peer_uid": "peer", "own_uid": "me", "own_char_uid": "char"}
+
+
+def _forget_state(monkeypatch, answer):
+    """Stub what Main reads to tell whether this pair is being (or was) forgotten; returns the calls made."""
+    from main_logic.visit import memory_bridge
+    from main_routers.visit_router import runtime as visit_runtime
+
+    asked: list = []
+
+    async def forget_in_progress(config_dir, own_char_uid, peer_uid, *, own_uid):
+        asked.append((config_dir, own_char_uid, peer_uid, own_uid))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(memory_bridge, "forget_in_progress", forget_in_progress)
+    monkeypatch.setattr(visit_runtime, "runtime_deps", lambda: SimpleNamespace(config_dir=lambda: "cfg"))
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_the_diary_names_the_visit_pair(monkeypatch):
     from main_routers.visit_router import debrief
 
-    assert debrief._experience_forget_keys({"pair_id": "pair-1"}) == [PAIR_KEY]
-    assert debrief._experience_forget_keys({"pair_id": None}) == []
+    asked = _forget_state(monkeypatch, False)
+    assert await debrief._experience_forget_keys(_VISIT_STATE) == [PAIR_KEY]
+    assert asked == [("cfg", "char", "peer", "me")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, OSError("unreadable")])
+async def test_a_diary_for_someone_being_forgotten_names_no_one(monkeypatch, answer):
+    """A diary commit retries with no cap; long after the forget it must still not write a card."""
+    from main_routers.visit_router import debrief
+
+    _forget_state(monkeypatch, answer)
+    assert await debrief._experience_forget_keys(_VISIT_STATE) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wiped", ["pair_id", "peer_uid"])
+async def test_a_diary_whose_visit_no_longer_says_who_it_was_with_names_no_one(monkeypatch, wiped):
+    """A finished forget nulls the peer fields of the visit; nothing is left to ask about."""
+    from main_routers.visit_router import debrief
+
+    asked = _forget_state(monkeypatch, False)
+    assert await debrief._experience_forget_keys({**_VISIT_STATE, wiped: None}) == []
+    assert asked == []
+
+
+def test_the_diary_request_carries_the_pair():
+    from main_logic.visit import debrief_writers
+
     body = debrief_writers.cache_request(VISIT, "diary", [PAIR_KEY])
     assert body["experience_forget_keys"] == [PAIR_KEY]
     # Without a pair the body is what it always was.
@@ -432,6 +556,22 @@ async def test_a_finished_game_is_kept_as_a_card(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_game_without_a_summary_is_kept_by_the_records_its_archive_holds(monkeypatch):
+    """The highlight step failed or the game reports no summary: the round still happened."""
+    highlights = {"important_records": ["小明说这球必进", "悠怡扑出了点球", "第三条不用"],
+                  "important_game_events": ["不该用到"], "state_carryback": "", "postgame_tone": "",
+                  "memory_summary": ""}
+    _result, calls = await _submit_game(monkeypatch, {"soccer_game_memory_archive_enabled": True}, highlights=highlights)
+    [(_url, card)] = [call for call in calls if "/experiences/upsert" in call[0]]
+    assert card["summary"] == "小明说这球必进 悠怡扑出了点球"
+
+    events_only = {**highlights, "important_records": []}
+    _result, calls = await _submit_game(monkeypatch, {"soccer_game_memory_archive_enabled": True}, highlights=events_only)
+    [(_url, card)] = [call for call in calls if "/experiences/upsert" in call[0]]
+    assert card["summary"] == "不该用到"
+
+
+@pytest.mark.asyncio
 async def test_a_game_whose_archive_is_off_or_failed_writes_no_card(monkeypatch):
     result, calls = await _submit_game(monkeypatch, {"soccer_game_memory_archive_enabled": False})
     assert result["status"] == "skipped" and calls == []
@@ -554,6 +694,121 @@ async def test_a_video_that_was_only_opened_writes_nothing(monkeypatch):
     assert await _record_watch(monkeypatch, None) == []
 
 
+@pytest.mark.asyncio
+async def test_the_watch_request_does_not_wait_for_the_card(monkeypatch):
+    """The page is waiting for this answer; memory_server may take seconds."""
+    import asyncio
+
+    from main_routers import watch_together_router as router
+
+    started, release, passes = asyncio.Event(), asyncio.Event(), []
+
+    async def slow_write(identifier, data):
+        passes.append(identifier)
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(router, "_record_watch_experience", slow_write)
+    router._schedule_watch_experience("watch-1", {})          # returns at once
+    await started.wait()
+    assert passes == ["watch-1"] and "watch-1" in router._watch_card_tasks
+    # Two more events of the same viewing while that write runs: one more pass, not two more requests.
+    router._schedule_watch_experience("watch-1", {})
+    router._schedule_watch_experience("watch-1", {})
+    task = router._watch_card_tasks["watch-1"]
+    release.set()
+    await task
+    assert passes == ["watch-1", "watch-1"]
+    assert "watch-1" not in router._watch_card_tasks and "watch-1" not in router._watch_card_dirty
+
+
+@pytest.mark.asyncio
+async def test_a_write_left_behind_by_a_stopped_loop_does_not_block_the_next_one(monkeypatch):
+    """A task of a loop that is gone never finishes; it must not make every later event a no-op."""
+    import asyncio
+
+    from main_routers import watch_together_router as router
+
+    async def never():
+        await asyncio.Event().wait()
+
+    other_loop = asyncio.new_event_loop()
+    try:
+        stranded = other_loop.create_task(never())
+        monkeypatch.setitem(router._watch_card_tasks, "watch-9", stranded)
+        written = []
+
+        async def write(identifier, data):
+            written.append(identifier)
+
+        monkeypatch.setattr(router, "_record_watch_experience", write)
+        router._schedule_watch_experience("watch-9", {})
+        task = router._watch_card_tasks["watch-9"]
+        assert task is not stranded
+        await task
+        assert written == ["watch-9"] and "watch-9" not in router._watch_card_tasks
+    finally:
+        stranded.cancel()
+        other_loop.run_until_complete(asyncio.gather(stranded, return_exceptions=True))
+        other_loop.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["pause", "ended", "exit"])
+async def test_an_event_of_the_viewing_answers_before_its_card_is_written(monkeypatch, event):
+    import asyncio
+
+    from main_routers import watch_together_router as router
+
+    release, written = asyncio.Event(), []
+
+    async def slow_write(identifier, data):
+        await release.wait()
+        written.append(identifier)
+
+    state = {"watch_together_id": "watch-1"}
+    monkeypatch.setattr(router, "_active_scene_state", lambda data: state)
+    monkeypatch.setattr(router, "_library_call", lambda name, *args: None)
+    monkeypatch.setattr(router, "_count_watch_event", lambda *args: None)
+    monkeypatch.setattr(router, "_record_watch_experience", slow_write)
+
+    async def body(_request):
+        return {"id": "watch-1", "position": 12.0, "event": {"type": event}}
+
+    monkeypatch.setattr(router, "_same_origin_object", body)
+    assert await asyncio.wait_for(router.watch(SimpleNamespace()), timeout=5) == {"ok": True}
+    assert written == []                           # answered while memory_server is still busy
+    task = router._watch_card_tasks["watch-1"]
+    release.set()
+    await task
+    assert written == ["watch-1"]
+
+
+@pytest.mark.asyncio
+async def test_starting_another_video_sets_its_flags_before_anything_can_wait(monkeypatch):
+    from main_routers import watch_together_router as router
+
+    state = {"watch_together_id": "watch-old", "watch_together_automatic": False}
+    seen: list = []
+    monkeypatch.setattr(router, "_active_scene_state", lambda data: state)
+    monkeypatch.setattr(router, "_library_call", lambda name, *args: "watch-new")
+    monkeypatch.setattr(router, "_schedule_watch_experience",
+                        lambda identifier, data: seen.append((identifier, dict(state))))
+
+    async def must_not_be_awaited(identifier, data):
+        raise AssertionError("the start request must not wait for the previous video's card")
+
+    monkeypatch.setattr(router, "_record_watch_experience", must_not_be_awaited)
+
+    async def body(_request):
+        return {"action": "start", "job": "job-2", "version": "v1", "lanlan_name": NAME, "automatic": True}
+
+    monkeypatch.setattr(router, "_same_origin_object", body)
+    assert await router.watch(SimpleNamespace()) == {"id": "watch-new"}
+    # The previous video's card is asked for with the new video's id and flag already in place.
+    assert seen == [("watch-old", {"watch_together_id": "watch-new", "watch_together_automatic": True})]
+
+
 def test_watch_together_has_no_delete_route():
     """Owner decision of 2026-12-02: no delete for viewing records this round, so no endpoint without an entry."""
     from main_routers import watch_together_router as router
@@ -600,6 +855,10 @@ def test_main_marks_lines_said_while_sharing_and_replies_to_a_push():
         "live_vision", "", "system_push", "",
     ]
     assert LINE_CONTEXT_KEY not in history[1]["metadata"] and LINE_CONTEXT_KEY not in history[3]["metadata"]
+    # The end of a turn ends the mark, unless a line said during that turn is still waiting to be written.
+    assert cross_server._live_vision_mark_after_turn_end(True, "") is False
+    assert cross_server._live_vision_mark_after_turn_end(True, "看这个") is True
+    assert cross_server._live_vision_mark_after_turn_end(False, "看这个") is False
     # A mark on the wrong speaker, or one nobody defined, reads as no mark.
     assert message_line_context({"type": "ai", "data": {"metadata": {LINE_CONTEXT_KEY: "live_vision"}}}, "ai") == ""
     assert message_line_context({"type": "human", "data": {"metadata": {LINE_CONTEXT_KEY: "made_up"}}}, "human") == ""

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -291,7 +292,7 @@ async def test_replaying_a_commit_makes_no_second_card(tmp_path):
 async def test_a_failing_store_never_fails_the_commit(tmp_path):
     manager, _llm, store, recent_path = _make(tmp_path, [{"summary": "kept", "experiences": [CARD]}])
     _write_recent(recent_path, _conversation(pairs=4))
-    store.aapply_compression = AsyncMock(side_effect=OSError("disk full"))
+    store.apply_compression = MagicMock(side_effect=OSError("disk full"))
     await manager.update_history([HumanMessage(content="still here")], NAME)
     assert "kept" in _read_recent(recent_path)[0].content
 
@@ -318,6 +319,7 @@ async def test_the_background_path_writes_cards_only_when_its_memo_merged(status
     from app import memory_server
 
     snapshot = _conversation()
+    generation = ("recent.json", 7)
     result = CompressionResult(SystemMessage(content="memo"), "s", [dict(CARD)])
     manager = MagicMock()
     manager.compress_history = AsyncMock(return_value=result)
@@ -326,32 +328,150 @@ async def test_the_background_path_writes_cards_only_when_its_memo_merged(status
     manager.enforce_hard_cap = AsyncMock()
     review = memory_server.review
     with patch.object(memory_server.runtime, "recent_history_manager", manager), \
+            patch.object(review, "_generation_is_current", lambda _generation: True), \
             patch.object(review, "_record_compress_backup_failure", AsyncMock(return_value=1)), \
             patch.object(review, "_clear_compress_backup_failure", AsyncMock()), \
             patch("app.memory_server.long_term_sync.queue_capture", MagicMock()):
-        await review._run_backup_compress(NAME, snapshot, False)
+        await review._run_backup_compress(NAME, snapshot, False, generation)
 
     if written:
-        manager.acommit_compression_experiences.assert_awaited_once_with(NAME, snapshot, result)
+        # The generation the compression was admitted under goes along: the
+        # commit refuses a character released since.
+        manager.acommit_compression_experiences.assert_awaited_once_with(NAME, snapshot, result, generation)
     else:
         manager.acommit_compression_experiences.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_the_background_path_skips_a_character_released_meanwhile():
-    from app import memory_server
+async def test_no_cards_for_a_character_released_since_the_compression_was_admitted(tmp_path):
+    """Both commit paths reach the card write after awaits; the write would bring the directory back."""
+    manager, _llm, store, recent_path = _make(tmp_path, [{"summary": "s", "experiences": [CARD]}])
+    snapshot = _conversation()
+    compressed = await manager.compress_history(snapshot, NAME)
+    admitted = (recent_path, 3)
+    with patch.object(recent_module.recent_file, "capture_recent_generation", lambda _path: (recent_path, 4)):
+        await manager.acommit_compression_experiences(NAME, snapshot, compressed, admitted)
+    assert store.load_cards(NAME) == []
+    with patch.object(recent_module.recent_file, "capture_recent_generation", lambda _path: admitted):
+        await manager.acommit_compression_experiences(NAME, snapshot, compressed, admitted)
+    assert len(store.load_cards(NAME)) == 1
 
-    result = CompressionResult(SystemMessage(content="memo"), "s", [dict(CARD)])
-    manager = MagicMock()
-    manager.compress_history = AsyncMock(return_value=result)
-    manager.merge_backup_memo = AsyncMock(return_value="merged")
+
+@pytest.mark.asyncio
+async def test_the_foreground_path_hands_its_generation_to_the_card_write(tmp_path):
+    manager, _llm, _store, recent_path = _make(tmp_path, [{"summary": "kept", "experiences": [CARD]}])
+    _write_recent(recent_path, _conversation(pairs=4))
     manager.acommit_compression_experiences = AsyncMock()
-    review = memory_server.review
-    # Current for the merge, released by the time the cards would be written.
-    current = iter([True, False])
-    with patch.object(memory_server.runtime, "recent_history_manager", manager), \
-            patch.object(review, "_generation_is_current", lambda _generation: next(current, False)), \
-            patch.object(review, "_clear_compress_backup_failure", AsyncMock()), \
-            patch("app.memory_server.long_term_sync.queue_capture", MagicMock()):
-        await review._run_backup_compress(NAME, _conversation(), False)
-    manager.acommit_compression_experiences.assert_not_awaited()
+    await manager.update_history([HumanMessage(content="still here")], NAME)
+    [call] = manager.acommit_compression_experiences.await_args_list
+    generation = call.args[3]
+    assert generation is not None
+    assert os.path.normcase(generation[0]) == os.path.normcase(recent_path)
+
+
+@pytest.mark.asyncio
+async def test_a_card_write_for_a_directory_that_is_gone_fails_quietly(tmp_path):
+    """Deleted between the generation check and the write: nothing is created, nothing raised."""
+    import shutil
+
+    manager, _llm, store, _ = _make(tmp_path, [{"summary": "s", "experiences": [CARD]}])
+    snapshot = _conversation()
+    compressed = await manager.compress_history(snapshot, NAME)
+    shutil.rmtree(tmp_path / NAME)
+    await manager.acommit_compression_experiences(NAME, snapshot, compressed)
+    assert not (tmp_path / NAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_commit_waits_for_the_write_it_already_started(tmp_path):
+    """Renaming or deleting a character cancels its tasks, then moves the directory.
+
+    The cancel must not be reported while a worker thread is still writing:
+    whoever cancelled would go on to move a directory that is being written.
+    """
+    import threading
+
+    manager, _llm, store, _ = _make(tmp_path, [{"summary": "s", "experiences": [CARD]}])
+    snapshot = _conversation()
+    compressed = await manager.compress_history(snapshot, NAME)
+    entered, release = threading.Event(), threading.Event()
+    real_apply = store.apply_compression
+
+    def slow_apply(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return real_apply(*args, **kwargs)
+
+    store.apply_compression = slow_apply
+    task = asyncio.ensure_future(manager.acommit_compression_experiences(NAME, snapshot, compressed))
+    assert await asyncio.to_thread(entered.wait, 10)
+    task.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done()                     # the cancel waits for the worker
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(store.load_cards(NAME)) == 1    # and the write it had started is complete
+
+
+# ── what is never asked for cards ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_span_with_a_visit_diary_is_not_asked_for_cards(tmp_path):
+    """The diary has its own card, erased with the person; one written from its text would not be."""
+    manager, llm, _store, _ = _make(tmp_path, [{"summary": "s", "experiences": [CARD]}])
+    diary = AIMessage(content="[20261202 Wed 21:00] We visited a friend and talked about films.",
+                      metadata={"idempotency_key": "visit-debrief:" + "v" * 22})
+    result = await manager.compress_history([*_conversation(), diary], NAME)
+    assert "shared-experience catalog" not in llm.prompts[0]
+    assert result.experience_ops == []          # whatever the model answered
+    assert result[1] == "s"
+
+    result = await manager.compress_history(_conversation(), NAME)
+    assert "shared-experience catalog" in llm.prompts[-1]
+    assert [op["title"] for op in result.experience_ops] == ["Dune"]
+
+
+# ── the memo after a review ────────────────────────────────────────────
+
+
+def test_a_reviewed_memo_keeps_the_words_it_is_recognized_by():
+    original = SystemMessage(content="先前对话的备忘录: 眼下：在看《作品名》。")
+    revised = recent_module._with_memo_prefix(original, SystemMessage(content="眼下：在看《作品名》第二集。"))
+    assert revised.content == "先前对话的备忘录: 眼下：在看《作品名》第二集。"
+    assert recent_module._is_memo_message(revised)
+    # Already a memo, or never one to begin with: left as it is.
+    kept = SystemMessage(content="Memo from prior conversations: Right now: watching.")
+    assert recent_module._with_memo_prefix(original, kept) is kept
+    plain = SystemMessage(content="a system line that is no memo")
+    assert recent_module._with_memo_prefix(plain, SystemMessage(content="x")).content == "x"
+
+
+def test_a_review_that_drops_the_prefix_still_saves_a_memo(tmp_path):
+    """Through review_history itself: the model returns the memo entry without its opening words."""
+    from tests.unit.test_review_history_memo_preservation import _FakeLLM, _make_manager, _read_disk
+
+    dialogue = [HumanMessage(content="hi 1"), HumanMessage(content="hi 2"), AIMessage(content="ai 1"),
+                AIMessage(content="ai 2"), HumanMessage(content="hi 3"), AIMessage(content="ai 3")]
+    snapshot = [SystemMessage(content="先前对话的备忘录: 眼下：在看《作品名》。"), *dialogue]
+    corrected = [{"role": "SYSTEM_MESSAGE", "content": "眼下：在看《作品名》第二集。"}] + [
+        {"role": "Master" if isinstance(message, HumanMessage) else "Xiaoba", "content": message.content}
+        for message in dialogue
+    ]
+    manager, name, _master = _make_manager(tmp_path, snapshot, _FakeLLM(corrected))
+    status, _fingerprint = asyncio.run(manager.review_history(name, snapshot=list(snapshot)))
+    assert status == "patched"
+    saved = _read_disk(manager.log_file_path[name])[0]
+    assert saved.content == "先前对话的备忘录: 眼下：在看《作品名》第二集。"
+    assert recent_module._is_memo_message(saved)
+
+
+def test_a_memo_without_its_prefix_would_be_cut_like_any_message(tmp_path):
+    """Why the prefix matters: only a recognized memo gets the memo budget."""
+    manager, _llm, _store, _ = _make(tmp_path, [{"summary": "s"}])
+    body = "word " * 900
+    recognized = manager._render_message_content(SystemMessage(content="Memo from prior conversations: " + body))
+    unrecognized = manager._render_message_content(SystemMessage(content=body))
+    assert len(recognized) > len(unrecognized) * 1.5

@@ -49,9 +49,17 @@ EXPERIENCE_ENTRY_MAX_TOKENS = 320
 
 # ---- How many cards ----
 EXPERIENCE_MAX_ACTIVE = 200
-"""Cards kept in the active file. Past this, the oldest finished cards move to
-this device's cold shards (``experience_cold/``): not recalled, not in the
-cloud save. Bounds the recall pool and the vector matrix."""
+"""Cards kept in the active file. Past this, the least recently updated cards
+move to this device's cold shards (``experience_cold/``): not recalled, not in
+the cloud save. Finished cards and stale ongoing ones go first. Bounds the
+recall pool and the vector matrix."""
+
+EXPERIENCE_ONGOING_STALE_DAYS = 90
+"""Days without an update after which an "ongoing" card is moved to cold
+storage as readily as a finished one. A summary writes "ongoing" whenever it
+cannot tell, so most cards a conversation makes stay ongoing for good; left
+alone they would fill the active file and push every finished card out the
+moment it was written. A season-long show is still updated well within this."""
 
 EXPERIENCE_OPS_PER_COMPRESS_MAX = 4
 """Card changes accepted from one compression. More than this in one summary
@@ -95,6 +103,11 @@ EXPERIENCE_SAME_THING_TITLE_MIN_CHARS = 2
 """Shortest normalized title that may mark a fact as "the same thing" as a card
 when both would be shown (the fact then gives way). Shorter titles match too
 much to be evidence."""
+
+EXPERIENCE_SAME_THING_ALPHABETIC_TITLE_MIN_CHARS = 4
+"""The same floor for a title written in an alphabet, counted in letters and
+digits. Such a title is matched as whole words, and a two- or three-letter one
+("Up", "Her") is too often just a word of the sentence."""
 
 # ---- Structured channels ----
 EXPERIENCE_CHANNEL_TEXT_MAX_CHARS = 4000

@@ -829,7 +829,8 @@ async def _record_game_shared_experience(archive: dict) -> None:
     Reached only when the archive itself was written, so the game memory
     policy has already said yes: a disabled archive, or one a feature owns,
     returns before the write above. The card is the archive's own
-    ``memory_summary`` and score under ``game:<game_type>:<session_id>``.
+    ``memory_summary`` (or, without one, the records the archive keeps) and
+    score under ``game:<game_type>:<session_id>``.
     """
     try:
         from config.prompts.prompts_memory import (
@@ -843,6 +844,12 @@ async def _record_game_shared_experience(archive: dict) -> None:
         session_id = str(archive.get("session_id") or "").strip()
         highlights = _normalize_game_archive_memory_highlights(archive.get("memory_highlights"))
         summary = str(highlights.get("memory_summary") or highlights.get("state_carryback") or "").strip()
+        if not summary:
+            # No summary was selected (the highlight step failed, or the game
+            # reports none): the records the archive itself keeps still say
+            # what the round was.
+            records = highlights.get("important_records") or highlights.get("important_game_events") or []
+            summary = " ".join(str(item).strip() for item in records[:2] if str(item).strip())
         score_text = _archive_score_text(archive)
         if not game_type or not session_id or not (summary or score_text):
             return
