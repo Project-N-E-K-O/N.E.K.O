@@ -1,0 +1,601 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""In-memory ask-user confirmation card store for self-settings.
+
+Mirrors ``main_logic/nekopower_enable.py`` so cards travel through the same
+``nekopower_question`` WebSocket frame, ``/api/agent/questions`` listing, and
+``/api/agent/commissions/{id}/answer`` endpoint without touching ``agent_server``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import time
+from typing import Any
+import uuid
+
+from config.prompts.prompts_self_settings import (
+    CARD_REPORT_ACCEPTED,
+    CARD_REPORT_DECLINED,
+    CARD_REPORT_EXPIRED,
+    CARD_REPORT_FAILED,
+    CARD_REPORT_NOTE,
+    CARD_REPORT_WORDS,
+    CONFLICT_DRIFT,
+    SELF_SETTINGS_SOURCE_NAME,
+    loc_self_settings,
+    setting_human_label,
+)
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Main")
+
+TASK_ID_PREFIX = "self-settings:"
+CARD_TITLE_KEY = "agent.ask.settings.title"
+CARD_TITLE_FALLBACK = "Confirm setting change"
+CARD_SECONDS = 2 * 60
+
+# Card creation outcomes.
+ASKED = "asked"
+WAITING = "waiting"
+
+# Card answer outcomes.
+ACCEPTED = "accepted"
+DECLINED = "declined"
+WORDS = "words"
+STALE = "stale"
+DRIFTED = "drifted"
+FAILED = "failed"
+
+# Only explicit single-use approval or denial is ever offered; never "always".
+ALLOWED_CARD_OPTIONS: tuple[str, str] = ("once", "deny")
+
+
+@dataclass
+class PendingSettingCard:
+    """One pending self-settings confirmation card waiting for user action."""
+
+    task_id: str
+    question_id: str
+    lanlan_name: str
+    lang: str
+    setting_key: str
+    risk: str
+    via: str
+    target_name: str
+    target_value: Any
+    old_value: Any
+    restarts_session: bool
+    clears_recent_history: bool
+    conflict_warnings: list[dict[str, Any]]
+    diffs: list[dict[str, Any]]
+    short_summary: str
+    cas_revision: int | None = None
+    cas_hash: str | None = None
+    rollback_change_id: str | None = None
+    created_at: float = field(default_factory=time.time)
+    expires_at: float = 0.0
+    expiry_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    question: dict[str, Any] = field(default_factory=dict)
+
+
+_cards: dict[str, PendingSettingCard] = {}
+
+
+def _now(now: float | None) -> float:
+    return time.time() if now is None else float(now)
+
+
+def make_task_id(lanlan_name: str, question_id: str) -> str:
+    """Build the canonical ``self-settings:<lanlan_name>:<question_id>`` identifier."""
+    return f"{TASK_ID_PREFIX}{lanlan_name or ''}:{question_id}"
+
+
+def is_task_id(task_id: Any) -> bool:
+    """Return True if ``task_id`` belongs to the self-settings card store."""
+    return isinstance(task_id, str) and task_id.startswith(TASK_ID_PREFIX)
+
+
+def parse_task_id(task_id: str) -> tuple[str, str]:
+    """Split a self-settings task id into ``(lanlan_name, question_id)``."""
+    if not is_task_id(task_id):
+        return "", ""
+    rest = task_id[len(TASK_ID_PREFIX):]
+    if ":" not in rest:
+        return rest, ""
+    lanlan_name, question_id = rest.rsplit(":", 1)
+    return lanlan_name, question_id
+
+
+def lanlan_of(task_id: str) -> str:
+    """Extract the character name from a self-settings task id."""
+    return parse_task_id(task_id)[0]
+
+
+def _build_question_payload(
+    *,
+    question_id: str,
+    setting_key: str,
+    risk: str,
+    via: str,
+    target_name: str,
+    restarts_session: bool,
+    clears_recent_history: bool,
+    conflict_warnings: list[dict[str, Any]],
+    diffs: list[dict[str, Any]],
+    short_summary: str,
+) -> dict[str, Any]:
+    category = "self_persona" if risk == "persona" else "self_setting"
+    options = list(ALLOWED_CARD_OPTIONS)
+    return {
+        "id": question_id,
+        "kind": "permission",
+        "category": category,
+        "options": options,
+        "choices": list(options),
+        "title_key": CARD_TITLE_KEY,
+        "line": short_summary,
+        "question": short_summary,
+        "detail": {
+            "setting_change": {
+                "setting_key": setting_key,
+                "risk": risk,
+                "via": via,
+                "target_name": target_name,
+                "restarts_session": bool(restarts_session),
+                "clears_recent_history": bool(clears_recent_history),
+                "conflict_warnings": [dict(w) for w in conflict_warnings],
+                "diffs": [dict(d) for d in diffs],
+            }
+        },
+    }
+
+
+def create_card(
+    *,
+    lanlan_name: str,
+    lang: str,
+    setting_key: str,
+    risk: str,
+    via: str,
+    target_name: str,
+    target_value: Any,
+    old_value: Any,
+    restarts_session: bool,
+    clears_recent_history: bool,
+    conflict_warnings: list[dict[str, Any]],
+    diffs: list[dict[str, Any]],
+    short_summary: str,
+    cas_revision: int | None = None,
+    cas_hash: str | None = None,
+    rollback_change_id: str | None = None,
+    now: float | None = None,
+) -> tuple[str, PendingSettingCard]:
+    """Create and store a pending confirmation card unless one already waits for the same key."""
+    current_time = _now(now)
+    withdraw_expired(now=current_time)
+
+    if risk == "persona" and not diffs:
+        raise ValueError("Persona confirmation cards require non-empty diffs")
+
+    for existing in _cards.values():
+        if existing.lanlan_name == (lanlan_name or "") and existing.setting_key == setting_key:
+            return WAITING, existing
+
+    question_id = "ss-" + uuid.uuid4().hex[:12]
+    task_id = make_task_id(lanlan_name or "", question_id)
+    question = _build_question_payload(
+        question_id=question_id,
+        setting_key=setting_key,
+        risk=risk,
+        via=via,
+        target_name=target_name,
+        restarts_session=restarts_session,
+        clears_recent_history=clears_recent_history,
+        conflict_warnings=conflict_warnings,
+        diffs=diffs,
+        short_summary=short_summary,
+    )
+    card = PendingSettingCard(
+        task_id=task_id,
+        question_id=question_id,
+        lanlan_name=lanlan_name or "",
+        lang=lang or "zh",
+        setting_key=setting_key,
+        risk=risk,
+        via=via,
+        target_name=target_name,
+        target_value=target_value,
+        old_value=old_value,
+        restarts_session=bool(restarts_session),
+        clears_recent_history=bool(clears_recent_history),
+        conflict_warnings=[dict(w) for w in conflict_warnings],
+        diffs=[dict(d) for d in diffs],
+        short_summary=short_summary,
+        cas_revision=cas_revision,
+        cas_hash=cas_hash,
+        rollback_change_id=rollback_change_id,
+        created_at=current_time,
+        expires_at=current_time + CARD_SECONDS,
+        question=question,
+    )
+    _cards[task_id] = card
+    return ASKED, card
+
+
+def get_card(task_id: str) -> PendingSettingCard | None:
+    """Look up a waiting card by task id."""
+    return _cards.get(task_id)
+
+
+def card_frame(card: PendingSettingCard) -> dict[str, Any]:
+    """Build the ``nekopower_question`` WebSocket frame for a waiting card."""
+    return {
+        "type": "nekopower_question",
+        "task_id": card.task_id,
+        "title": CARD_TITLE_FALLBACK,
+        "title_key": CARD_TITLE_KEY,
+        "route": None,
+        "lanlan_name": card.lanlan_name,
+        "question": dict(card.question),
+        "question_id": card.question_id,
+    }
+
+
+def card_frames_for(lanlan_name: str, *, now: float | None = None) -> list[dict[str, Any]]:
+    """Return WebSocket frames for every waiting card belonging to ``lanlan_name``."""
+    withdraw_expired(now=now)
+    target = lanlan_name or ""
+    return [card_frame(card) for card in _cards.values() if card.lanlan_name == target]
+
+
+def closed_frame(lanlan_name: str, question_id: str) -> dict[str, Any]:
+    """Build the WebSocket frame that withdraws a card from every open page."""
+    return {
+        "type": "nekopower_question",
+        "task_id": make_task_id(lanlan_name or "", question_id),
+        "title": "",
+        "route": None,
+        "lanlan_name": lanlan_name or "",
+        "question": None,
+        "question_id": question_id,
+    }
+
+
+def waiting_rows(*, now: float | None = None) -> list[dict[str, Any]]:
+    """Return waiting cards in the exact shape expected by ``/api/agent/questions``."""
+    withdraw_expired(now=now)
+    return [
+        {
+            "task_id": card.task_id,
+            "title": CARD_TITLE_FALLBACK,
+            "title_key": CARD_TITLE_KEY,
+            "lanlan_name": card.lanlan_name,
+            "route": None,
+            "question": dict(card.question),
+        }
+        for card in _cards.values()
+    ]
+
+
+def _cancel_expiry_task(card: PendingSettingCard) -> None:
+    task = card.expiry_task
+    card.expiry_task = None
+    if task is not None and not task.done():
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
+
+
+def withdraw(lanlan_name: str, question_id: str) -> PendingSettingCard | None:
+    """Remove a specific waiting card and cancel its expiry timer."""
+    task_id = make_task_id(lanlan_name or "", question_id)
+    card = _cards.pop(task_id, None)
+    if card is not None:
+        _cancel_expiry_task(card)
+    return card
+
+
+def withdraw_expired(*, now: float | None = None) -> list[PendingSettingCard]:
+    """Remove and return all cards whose TTL has elapsed."""
+    current_time = _now(now)
+    expired_ids = [
+        task_id
+        for task_id, card in _cards.items()
+        if card.expires_at <= current_time
+    ]
+    removed: list[PendingSettingCard] = []
+    for task_id in expired_ids:
+        card = _cards.pop(task_id, None)
+        if card is not None:
+            _cancel_expiry_task(card)
+            removed.append(card)
+    return removed
+
+
+def report(lanlan_name: str, text: str, *, lang: str, task_id: str = "") -> dict[str, Any]:
+    """Build a proactive callback payload for ``submit_proactive_callback``."""
+    resolved_task_id = task_id or f"{TASK_ID_PREFIX}{lanlan_name or ''}"
+    return {
+        "event": "agent_task_callback",
+        "origin": "event",
+        "task_id": resolved_task_id,
+        "channel": "self_settings",
+        "status": "completed",
+        "success": True,
+        "summary": text,
+        "detail": "",
+        "source_kind": "unknown",
+        "source_name": loc_self_settings(SELF_SETTINGS_SOURCE_NAME, lang),
+        "delivery_mode": "proactive",
+        "coalesce_key": resolved_task_id,
+        "timestamp": "",
+        "metadata": {"context_type": "self_settings", "lang": lang},
+        "context_type": "self_settings",
+    }
+
+
+def _resolve_manager(lanlan_name: str, session_manager: dict | None) -> Any:
+    if isinstance(session_manager, dict):
+        mgr = session_manager.get(lanlan_name)
+        if mgr is not None:
+            return mgr
+    from main_logic.self_settings import service as _service
+
+    host_sm = _service.resolve_session_manager(session_manager)
+    if isinstance(host_sm, dict):
+        return host_sm.get(lanlan_name)
+    return None
+
+
+async def _send_ws_frame(websocket: Any, frame: dict[str, Any]) -> bool:
+    if websocket is None:
+        return False
+    send_json = getattr(websocket, "send_json", None)
+    if callable(send_json):
+        try:
+            await send_json(frame)
+            return True
+        except Exception as exc:
+            logger.debug("self_settings card ws send_json failed: %s", type(exc).__name__)
+            return False
+    return False
+
+
+def _deliver_callback(
+    lanlan_name: str,
+    text: str,
+    *,
+    lang: str,
+    task_id: str,
+    session_manager: dict | None,
+    note: str = "",
+) -> None:
+    mgr = _resolve_manager(lanlan_name, session_manager)
+    submit = getattr(mgr, "submit_proactive_callback", None) if mgr is not None else None
+    if not callable(submit):
+        return
+    final_text = text
+    clean_note = (note or "").strip()
+    if clean_note:
+        final_text = final_text + " " + loc_self_settings(CARD_REPORT_NOTE, lang).format(text=clean_note)
+    try:
+        submit(report(lanlan_name, final_text, lang=lang, task_id=task_id))
+    except Exception as exc:
+        logger.debug("[%s] self_settings proactive callback failed: %s", lanlan_name, type(exc).__name__)
+
+
+def schedule_expiry(
+    card: PendingSettingCard,
+    *,
+    session_manager: dict | None = None,
+    websocket: Any = None,
+) -> asyncio.Task[None] | None:
+    """Schedule automatic card withdrawal after ``CARD_SECONDS``."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+    async def _expire() -> None:
+        delay = max(0.0, card.expires_at - time.time())
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        removed = withdraw(card.lanlan_name, card.question_id)
+        if removed is None:
+            return
+        mgr = _resolve_manager(card.lanlan_name, session_manager)
+        ws = websocket if websocket is not None else getattr(mgr, "websocket", None)
+        await _send_ws_frame(ws, closed_frame(card.lanlan_name, card.question_id))
+        label = setting_human_label(card.setting_key, card.lang)
+        msg = loc_self_settings(CARD_REPORT_EXPIRED, card.lang).format(label=label)
+        _deliver_callback(
+            card.lanlan_name,
+            msg,
+            lang=card.lang,
+            task_id=card.task_id,
+            session_manager=session_manager,
+        )
+
+    task = loop.create_task(_expire(), name=f"self-settings-expire-{card.question_id}")
+    card.expiry_task = task
+    return task
+
+
+async def answer_card(
+    task_id: str,
+    *,
+    question_id: str = "",
+    choice: str = "",
+    text: str = "",
+    session_manager: dict | None = None,
+) -> dict[str, Any]:
+    """Process a user's answer to a waiting self-settings ask-user card."""
+    withdraw_expired()
+    card = _cards.get(task_id)
+    if card is None:
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": STALE,
+            "detail": {"code": "not_taken"},
+        }
+    if question_id and question_id != card.question_id:
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": STALE,
+            "detail": {"code": "not_taken"},
+        }
+
+    choice_norm = (choice or "").strip().lower()
+    note_text = (text or "").strip()
+
+    # Never allow "always" for self_setting or self_persona cards.
+    if choice_norm in ("once", "yes"):
+        outcome = ACCEPTED
+    elif choice_norm in ("deny", "no"):
+        outcome = DECLINED
+    elif not choice_norm and note_text:
+        outcome = WORDS
+    else:
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": STALE,
+            "detail": {"code": "not_taken"},
+        }
+
+    # Atomically claim the card before awaiting anything.
+    claimed = _cards.pop(task_id, None)
+    if claimed is None:
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": STALE,
+            "detail": {"code": "not_taken"},
+        }
+    _cancel_expiry_task(claimed)
+
+    mgr_before = _resolve_manager(claimed.lanlan_name, session_manager)
+    ws_before = getattr(mgr_before, "websocket", None) if mgr_before is not None else None
+    await _send_ws_frame(ws_before, closed_frame(claimed.lanlan_name, claimed.question_id))
+
+    label = setting_human_label(claimed.setting_key, claimed.lang)
+
+    if outcome == DECLINED:
+        msg = loc_self_settings(CARD_REPORT_DECLINED, claimed.lang).format(label=label)
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+            note=note_text,
+        )
+        return {"success": True, "status_code": 200, "outcome": DECLINED}
+
+    if outcome == WORDS:
+        msg = loc_self_settings(CARD_REPORT_WORDS, claimed.lang).format(
+            label=label,
+            text=note_text,
+        )
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+        )
+        return {"success": True, "status_code": 200, "outcome": WORDS}
+
+    # Approved ("once" / "yes"): verify CAS and execute the mutation.
+    from main_logic.self_settings import service as _service
+
+    apply_res = await _service.apply_approved_card(claimed, session_manager=session_manager)
+    if apply_res.get("drifted"):
+        msg = loc_self_settings(CONFLICT_DRIFT, claimed.lang)
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+        )
+        return {
+            "success": False,
+            "status_code": 409,
+            "outcome": DRIFTED,
+            "detail": {"code": "setting_drifted"},
+        }
+
+    if not apply_res.get("success"):
+        reason = str(apply_res.get("error_summary") or apply_res.get("error") or "failed")
+        msg = loc_self_settings(CARD_REPORT_FAILED, claimed.lang).format(
+            label=label,
+            reason=reason,
+        )
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+            note=note_text,
+        )
+        return {
+            "success": True,
+            "status_code": 200,
+            "outcome": FAILED,
+            "error": reason,
+        }
+
+    summary = str(apply_res.get("summary") or claimed.short_summary)
+    notes = str(apply_res.get("notes") or "").strip()
+    msg = loc_self_settings(CARD_REPORT_ACCEPTED, claimed.lang).format(
+        label=label,
+        summary=summary,
+        notes=notes,
+    ).strip()
+    # Re-resolve manager AFTER apply: persona_preset replaces session_manager[lanlan_name]
+    # with a fresh manager holding reload_pending=True.
+    _deliver_callback(
+        claimed.lanlan_name,
+        msg,
+        lang=claimed.lang,
+        task_id=claimed.task_id,
+        session_manager=session_manager,
+        note=note_text,
+    )
+    return {
+        "success": True,
+        "status_code": 200,
+        "outcome": ACCEPTED,
+        "change": apply_res.get("change"),
+    }
+
+
+def reset_for_tests() -> None:
+    """Clear all pending cards and cancel background expiry timers."""
+    for card in list(_cards.values()):
+        _cancel_expiry_task(card)
+    _cards.clear()

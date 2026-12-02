@@ -1,0 +1,1264 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Comprehensive unit tests for the main-server self-settings engine."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+from pathlib import Path
+import time
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from config.prompts import prompts_self_settings as pss
+from main_logic.self_settings import (
+    ConflictChecker,
+    ConflictSeverity,
+    PROACTIVE_PRESETS,
+    PROACTIVE_WRITABLE_FIELDS,
+    RiskTier,
+    SETTING_SPECS,
+    SelfSettingsLedger,
+    TASK_ID_PREFIX,
+    TOOL_NAME,
+    UI_LOCATIONS,
+    USER_OWNED_FIELDS,
+    WRITABLE_CONVERSATION_SETTING_KEYS,
+    answer_card,
+    build_tool_definition,
+    cards,
+    check_turn_sidecar,
+    configure_host,
+    execute_tool_call,
+    looks_like_self_settings_turn,
+    parser,
+    resolve_setting_spec,
+    rollback_change,
+    service,
+    set_default_ledger,
+    sidecar,
+)
+from main_logic.self_settings.conflicts import (
+    CONFLICT_CONCURRENT_DRIFT,
+    CONFLICT_CUSTOM_PROMPT_PRESET,
+    CONFLICT_DENIED,
+    CONFLICT_GUIDED,
+    CONFLICT_INDEPENDENT_ASR_DISABLED,
+    CONFLICT_PRIVACY_MODE_BLOCKS_VISION,
+    CONFLICT_PROACTIVE_SWITCH_OFF,
+    CONFLICT_VOICE_INCOMPATIBLE_OR_STARTING,
+)
+from main_logic.self_settings.registry import validate_and_coerce_value
+from main_routers import proactive_router
+from main_routers import self_settings_router
+from utils.tokenize import count_tokens
+
+pytestmark = pytest.mark.unit
+
+LANGUAGES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+
+
+class _FakeWebSocket:
+    def __init__(self) -> None:
+        self.frames: list[dict[str, Any]] = []
+
+    async def send_json(self, data: dict[str, Any]) -> None:
+        self.frames.append(data)
+
+
+class _FakeManager:
+    def __init__(self, lanlan_name: str = "Lanlan", *, active: bool = False) -> None:
+        self.lanlan_name = lanlan_name
+        self.websocket = _FakeWebSocket()
+        self.is_active = active
+        self.is_starting = False
+        self.session = object() if active else None
+        self.input_mode = "text"
+        self.user_language = "zh-CN"
+        self.callbacks: list[dict[str, Any]] = []
+        self.ended_calls: list[dict[str, Any]] = []
+        self.session_ended_notified = 0
+        self._reload_pending = False
+
+    def submit_proactive_callback(self, payload: dict[str, Any]) -> None:
+        self.callbacks.append(payload)
+
+    async def send_session_ended_by_server(self) -> None:
+        self.session_ended_notified += 1
+
+    async def end_session(self, *, by_server: bool = True, expected_session: Any = None) -> None:
+        self.ended_calls.append({"by_server": by_server, "expected_session": expected_session})
+        self.is_active = False
+        self.session = None
+
+    def set_user_language(self, lang: str) -> None:
+        self.user_language = lang
+
+
+class _FakeConfigManager:
+    def __init__(self, tmp_path: Path, characters: dict[str, Any]) -> None:
+        self._tmp_path = tmp_path
+        self.memory_dir = tmp_path / "memory"
+        self.memory_dir.mkdir(parents=True, exist_ok=True)
+        self._characters = copy.deepcopy(characters)
+        self._voices: dict[str, dict[str, Any]] = {
+            "yui": {"name": "Yui", "display_name": "温柔女声"},
+            "voice_warm": {"name": "WarmVoice", "display_name": "温暖声音"},
+        }
+        self._valid_voices = {"yui", "voice_warm"}
+
+    def get_data_directory(self) -> str:
+        return str(self._tmp_path)
+
+    async def aload_characters(self) -> dict[str, Any]:
+        return copy.deepcopy(self._characters)
+
+    async def asave_characters(self, data: dict[str, Any]) -> None:
+        self._characters = copy.deepcopy(data)
+
+    def get_voices_for_current_api(self, for_listing: bool = False) -> dict[str, Any]:
+        del for_listing
+        return copy.deepcopy(self._voices)
+
+    def validate_voice_id(self, voice_id: str) -> bool:
+        return voice_id == "" or voice_id in self._valid_voices
+
+    def voice_id_to_storage_value(self, voice_id: str) -> str:
+        return voice_id
+
+    async def aget_core_config(self) -> dict[str, Any]:
+        return {}
+
+    async def aget_model_api_config(self, tier: str) -> dict[str, Any]:
+        assert tier == "recognition"
+        return {
+            "model": "test-recognition-model",
+            "base_url": "http://127.0.0.1:9999/v1",
+            "api_key": "test-key",
+            "provider_type": "openai",
+        }
+
+
+class _FakePrefsStore:
+    def __init__(self, initial: dict[str, Any] | None = None) -> None:
+        self.settings: dict[str, Any] = dict(initial or {"subtitleEnabled": False, "proactiveChatEnabled": True, "proactiveVisionEnabled": True})
+        self.revision = 1
+        self.audit_origins: list[str] = []
+        self.ui_language: str | None = "zh-CN"
+
+    def snapshot(self):
+        return MagicMock(settings=dict(self.settings), revision=self.revision, asr_decision=None, reset=False)
+
+    def save_versioned(
+        self,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int | None = None,
+        asr_decision: Any = None,
+        full_snapshot: bool = False,
+        audit_origin: str = "user",
+    ):
+        del asr_decision, full_snapshot
+        self.audit_origins.append(audit_origin)
+        prev = self.snapshot()
+        if expected_revision is not None and expected_revision != self.revision:
+            return MagicMock(success=False, conflict=True, snapshot=prev, previous=prev)
+        self.settings.update(payload)
+        self.revision += 1
+        return MagicMock(success=True, conflict=False, snapshot=self.snapshot(), previous=prev)
+
+
+@pytest.fixture
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Isolate ledger, preferences, config manager, screenshot store, and cards per test."""
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+
+    ledger = SelfSettingsLedger(tmp_path / "self_settings_ledger.db")
+    set_default_ledger(ledger)
+
+    characters = {
+        "当前猫娘": "Lanlan",
+        "主人": {
+            "档案名": "XiaoMing",
+            "爱好": "摄影",
+            "_reserved": {"marker": "keep-me"},
+        },
+        "猫娘": {
+            "Lanlan": {
+                "档案名": "Lanlan",
+                "_reserved": {"voice_id": "yui"},
+            }
+        },
+    }
+    cm = _FakeConfigManager(tmp_path, characters)
+    prefs = _FakePrefsStore()
+    mgr = _FakeManager("Lanlan", active=True)
+    sm: dict[str, Any] = {"Lanlan": mgr}
+    broadcasts: list[dict[str, Any]] = []
+    screenshot_state = {"enabled": False}
+    noise_calls: list[bool] = []
+    reload_notices: list[str] = []
+    init_calls: list[dict[str, Any]] = []
+    reload_char_calls: list[int] = []
+    char_lang_calls: list[tuple[str, str]] = []
+    ui_lang_calls: list[str] = []
+    cleared_recent: list[str] = []
+
+    async def _aload_snap(*, strict: bool = False):
+        del strict
+        return prefs.snapshot()
+
+    async def _aload_ui_lang():
+        return prefs.ui_language
+
+    async def _asave_ui_lang(lang: str | None) -> bool:
+        prefs.ui_language = lang
+        return True
+
+    async def _fake_broadcast(revision: int, changed_keys: list[str], ui_language: str | None = None) -> None:
+        broadcasts.append({"revision": revision, "changed_keys": list(changed_keys), "ui_language": ui_language})
+
+    async def _fake_apply_nr(enabled: bool) -> None:
+        noise_calls.append(enabled)
+
+    async def _fake_persist_ui_lang(normalized: str) -> dict[str, Any]:
+        ui_lang_calls.append(normalized)
+        prefs.ui_language = normalized
+        return {"success": True, "language": normalized}
+
+    async def _fake_apply_char_lang(name: str, language: str) -> dict[str, Any]:
+        char_lang_calls.append((name, language))
+        old = mgr.user_language
+        mgr.user_language = language
+        return {"success": True, "language": language, "previous_language": old, "changed": True}
+
+    async def _fake_read_char_lang(name: str) -> str | None:
+        del name
+        return mgr.user_language
+
+    async def _fake_send_reload(m: Any, message: str) -> None:
+        del m
+        reload_notices.append(message)
+
+    async def _fake_init_one(name: str, is_new: bool = False, reload_pending: bool = False) -> None:
+        init_calls.append({"name": name, "is_new": is_new, "reload_pending": reload_pending})
+        new_mgr = _FakeManager(name, active=False)
+        new_mgr._reload_pending = reload_pending
+        if reload_pending:
+            new_mgr.websocket = None
+        sm[name] = new_mgr
+
+    async def _fake_reload_chars() -> None:
+        reload_char_calls.append(1)
+
+    async def _fake_clear_recent(cfg_mgr: Any, name: str) -> None:
+        del cfg_mgr
+        cleared_recent.append(name)
+
+    monkeypatch.setattr(service, "aload_global_conversation_settings_snapshot", _aload_snap)
+    monkeypatch.setattr(service, "save_global_conversation_settings_versioned", prefs.save_versioned)
+    monkeypatch.setattr(service, "aload_ui_language_override", _aload_ui_lang)
+    monkeypatch.setattr(service, "asave_ui_language_override", _asave_ui_lang)
+    monkeypatch.setattr(service, "is_local_save_enabled", lambda: screenshot_state["enabled"])
+    monkeypatch.setattr(service, "set_local_save_enabled", lambda v: screenshot_state.__setitem__("enabled", bool(v)))
+    monkeypatch.setattr(service, "is_remote_backend_deployment", lambda: False)
+    monkeypatch.setattr(service, "_notify_settings_changed", _fake_broadcast)
+
+    configure_host(
+        get_config_manager=lambda: cm,
+        get_session_manager=lambda: sm,
+        get_init_one_catgirl=lambda: _fake_init_one,
+        get_initialize_character_data=lambda: _fake_reload_chars,
+        apply_noise_reduction_if_current=_fake_apply_nr,
+        ui_language_sync_lock=lambda: asyncio.Lock(),
+        persist_ui_language_and_sync=_fake_persist_ui_lang,
+        apply_character_language_preference=_fake_apply_char_lang,
+        read_character_language_preference=_fake_read_char_lang,
+        send_reload_page_notice=_fake_send_reload,
+        clear_character_recent_history=_fake_clear_recent,
+    )
+
+    yield {
+        "tmp_path": tmp_path,
+        "ledger": ledger,
+        "cm": cm,
+        "prefs": prefs,
+        "mgr": mgr,
+        "sm": sm,
+        "broadcasts": broadcasts,
+        "screenshot": screenshot_state,
+        "noise_calls": noise_calls,
+        "reload_notices": reload_notices,
+        "init_calls": init_calls,
+        "reload_char_calls": reload_char_calls,
+        "char_lang_calls": char_lang_calls,
+        "ui_lang_calls": ui_lang_calls,
+        "cleared_recent": cleared_recent,
+    }
+
+    cards.reset_for_tests()
+    service.reset_host_for_tests()
+    set_default_ledger(None)
+
+
+# ---------------------------------------------------------------------------
+# 1. Prompts, 8-language parity, forbidden words, and tool token budget
+# ---------------------------------------------------------------------------
+
+
+def test_tool_definition_token_budget_and_no_forbidden_words():
+    counts: dict[str, int] = {}
+    for lang in LANGUAGES:
+        tool = build_tool_definition(lang)
+        assert tool.name == TOOL_NAME
+        assert tool.metadata.get("source") == "builtin"
+        payload = tool.to_openai_chat()
+        compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        lower = compact.lower()
+        assert "master" not in lower
+        assert "familiar" not in lower
+        assert "skill" not in lower
+        assert "deepseek" not in lower
+        tok = count_tokens(compact)
+        counts[lang] = tok
+        assert tok <= 155, (lang, tok, compact)
+
+    assert counts["en"] <= 145, counts
+    assert counts["zh"] <= 145, counts
+
+
+def test_prompts_self_settings_eight_languages_and_no_forbidden_terms():
+    prompt_source = Path(pss.__file__).read_text(encoding="utf-8")
+    assert "master" not in prompt_source.lower()
+    for banned in ("主人", "ご主人", "주인", "хозяин"):
+        assert banned not in prompt_source
+
+    distinct_tables = [
+        pss.SELF_SETTINGS_TOOL_DESCRIPTION,
+        pss.SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
+        pss.SELF_SETTINGS_TOOL_KEY_DESCRIPTION,
+        pss.SELF_SETTINGS_TOOL_VALUE_DESCRIPTION,
+        pss.CONFLICT_PRIVACY_BLOCKS_VISION,
+        pss.CONFLICT_PROACTIVE_MAIN_SWITCH_OFF,
+        pss.CONFLICT_CUSTOM_PROMPT_WITH_PRESET,
+        pss.CONFLICT_VOICE_INCOMPATIBLE,
+        pss.CONFLICT_VOICE_STARTING,
+        pss.CONFLICT_INDEPENDENT_ASR_OFF,
+        pss.CONFLICT_DRIFT,
+        pss.RESULT_GUIDED,
+        pss.RESULT_DENIED,
+        pss.RESULT_APPLIED,
+        pss.RESULT_CARD_ASKED,
+        pss.CARD_REPORT_ACCEPTED,
+        pss.CARD_REPORT_DECLINED,
+        pss.CARD_REPORT_EXPIRED,
+    ]
+    for table in distinct_tables:
+        assert set(table.keys()) == set(LANGUAGES)
+        assert all(isinstance(v, str) and v.strip() for v in table.values())
+        assert len(set(table.values())) == len(LANGUAGES)
+
+    assert set(pss.UI_LOCATION_LABELS.keys()) == set(UI_LOCATIONS)
+    for loc_id, table in pss.UI_LOCATION_LABELS.items():
+        assert set(table.keys()) == set(LANGUAGES), loc_id
+
+
+# ---------------------------------------------------------------------------
+# 2. Registry, risk tiers, and proactive_router parity
+# ---------------------------------------------------------------------------
+
+
+def test_registry_strict_disjointness_and_proactive_parity():
+    assert WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(proactive_router._USER_OWNED_FIELDS)
+    assert WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(USER_OWNED_FIELDS)
+    assert "captureSelfUiMaskEnabled" not in WRITABLE_CONVERSATION_SETTING_KEYS
+    assert PROACTIVE_WRITABLE_FIELDS == proactive_router._PROACTIVE_WRITABLE_FIELDS
+    assert PROACTIVE_PRESETS == proactive_router.PROACTIVE_PRESETS
+
+    for denied_key in (
+        "permissions",
+        "agent_flags",
+        "api_keys",
+        "cookies",
+        "oauth",
+        "proactiveVisionEnabled",
+        "visitEnabled",
+        "visitMemoryEnabled",
+        "captureSelfUiMaskEnabled",
+        "remote_access",
+        "storage_migration",
+        "destructive.delete_character",
+        "current_catgirl",
+        "custom_secret_api_key",
+    ):
+        spec = resolve_setting_spec(denied_key)
+        assert spec is not None and spec.risk == RiskTier.DENIED, denied_key
+        assert spec.ui_location_id in UI_LOCATIONS
+
+    for guided_key in (
+        "character.persona_text",
+        "口癖",
+        "system_prompt",
+        "memory.directive",
+        "core_api",
+        "usage_limit",
+        "landing_settings",
+        "widget_mode",
+        "desktop_settings",
+        "avatar_model",
+        "avatar.lighting",
+        "avatar.touch_set",
+        "memory.review_config",
+        "memory.powerful_memory_config",
+        "nekopower.role_models",
+    ):
+        spec = resolve_setting_spec(guided_key)
+        assert spec is not None and spec.risk == RiskTier.GUIDED, guided_key
+        assert spec.ui_location_id in UI_LOCATIONS
+
+
+def test_registry_value_validation():
+    ok, val, _ = validate_and_coerce_value(SETTING_SPECS["subtitleEnabled"], "true")
+    assert ok and val is True
+    ok, _, _ = validate_and_coerce_value(SETTING_SPECS["subtitleEnabled"], 2)
+    assert not ok
+
+    ok, val, _ = validate_and_coerce_value(SETTING_SPECS["proactiveChatInterval"], "30秒")
+    assert ok and val == 30
+    ok, _, _ = validate_and_coerce_value(SETTING_SPECS["proactiveChatInterval"], True)
+    assert not ok
+    ok, _, _ = validate_and_coerce_value(SETTING_SPECS["proactiveChatInterval"], 0)
+    assert not ok
+
+    ok, val, _ = validate_and_coerce_value(SETTING_SPECS["ui.language"], "日语")
+    assert ok and val == "ja"
+
+    ok, val, _ = validate_and_coerce_value(SETTING_SPECS["user.profile"], '{"爱好": "画画"}')
+    assert ok and val == {"爱好": "画画"}
+    ok, _, err = validate_and_coerce_value(SETTING_SPECS["user.profile"], {"档案名": "Hack"})
+    assert not ok and err == "forbidden_profile_field"
+    ok, _, err = validate_and_coerce_value(SETTING_SPECS["user.profile"], {"_reserved": "x"})
+    assert not ok and err == "forbidden_profile_field"
+
+    ok, val, _ = validate_and_coerce_value(SETTING_SPECS["character.persona_preset"], "default")
+    assert ok and val is None
+
+
+# ---------------------------------------------------------------------------
+# 3. ConflictChecker C1-C8
+# ---------------------------------------------------------------------------
+
+
+def test_conflict_checker_c1_through_c8():
+    checker = ConflictChecker()
+
+    # C1: privacy mode blocks vision proactive chat -> NOTICE, never block.
+    r1 = checker.check(
+        SETTING_SPECS["proactiveVisionChatEnabled"],
+        True,
+        lang="zh",
+        conversation_settings={"proactiveVisionEnabled": False, "proactiveChatEnabled": True},
+    )
+    assert not r1.has_block
+    assert [i.code for i in r1.notices] == [CONFLICT_PRIVACY_MODE_BLOCKS_VISION]
+    assert r1.notices[0].ui_location_id == "privacy"
+
+    r1_mode = checker.check(
+        SETTING_SPECS["proactive.mode"],
+        "frequent",
+        lang="en",
+        conversation_settings={"proactiveVisionEnabled": False, "proactiveChatEnabled": True},
+    )
+    assert [i.code for i in r1_mode.notices] == [CONFLICT_PRIVACY_MODE_BLOCKS_VISION]
+
+    # C2: proactive main switch off -> NOTICE, never auto-enable.
+    r2 = checker.check(
+        SETTING_SPECS["proactiveNewsChatEnabled"],
+        True,
+        lang="en",
+        conversation_settings={"proactiveChatEnabled": False, "proactiveVisionEnabled": True},
+    )
+    assert not r2.has_block
+    assert [i.code for i in r2.notices] == [CONFLICT_PROACTIVE_SWITCH_OFF]
+    assert "master" not in r2.notices[0].summary_for_character.lower()
+    assert "proactiveChatEnabled" not in r2.notices[0].summary_for_character
+
+    # C3: custom prompt conflicts with persona preset -> CONFIRM_CARD.
+    r3_custom = checker.check(
+        SETTING_SPECS["character.persona_preset"],
+        "frail_younger_sister",
+        lang="zh",
+        character_payload={"_reserved": {"system_prompt": "My custom non-default system prompt."}},
+    )
+    assert not r3_custom.has_block
+    assert r3_custom.requires_confirm_card
+    assert [w["code"] for w in r3_custom.card_warnings()] == [CONFLICT_CUSTOM_PROMPT_PRESET]
+
+    r3_clean = checker.check(
+        SETTING_SPECS["character.persona_preset"],
+        "frail_younger_sister",
+        lang="zh",
+        character_payload={"_reserved": {}},
+    )
+    assert not r3_clean.requires_confirm_card
+
+    # C4: voice incompatible or starting -> BLOCK.
+    r4_incompat = checker.check(
+        SETTING_SPECS["character.voice_id"],
+        "bad_voice",
+        lang="en",
+        voice_valid=False,
+    )
+    assert r4_incompat.has_block
+    assert r4_incompat.blocks[0].code == CONFLICT_VOICE_INCOMPATIBLE_OR_STARTING
+    assert r4_incompat.blocks[0].ui_location_id == "api_settings"
+
+    r4_starting = checker.check(
+        SETTING_SPECS["character.voice_id"],
+        "yui",
+        lang="zh",
+        voice_valid=True,
+        voice_session_starting=True,
+    )
+    assert r4_starting.has_block
+    assert r4_starting.blocks[0].code == CONFLICT_VOICE_INCOMPATIBLE_OR_STARTING
+
+    # C5: independent ASR disabled -> NOTICE for confirm card.
+    r5 = checker.check(
+        SETTING_SPECS["independentAsrProviderPreference"],
+        "faster_whisper",
+        lang="en",
+        conversation_settings={"independentAsrEnabled": False},
+    )
+    assert not r5.has_block
+    assert [w["code"] for w in r5.card_warnings()] == [CONFLICT_INDEPENDENT_ASR_DISABLED]
+
+    # C6 / C7: guided & denied -> BLOCK with real UI location and zero internal keys.
+    r6 = checker.check(SETTING_SPECS["visitEnabled"], True, lang="zh")
+    assert r6.has_block and r6.blocks[0].code == CONFLICT_DENIED and r6.blocks[0].ui_location_id == "visit"
+    assert "visitEnabled" not in r6.blocks[0].summary_for_character
+
+    r7 = checker.check(SETTING_SPECS["character.persona_text"], "傲娇", lang="zh")
+    assert r7.has_block and r7.blocks[0].code == CONFLICT_GUIDED and r7.blocks[0].ui_location_id == "character_editor"
+
+    # C8: concurrent drift (including bool vs int type safety).
+    drift = checker.check_drift(expected_value=True, current_value=1, check_value=True, lang="en")
+    assert drift is not None and drift.severity == ConflictSeverity.BLOCK and drift.code == CONFLICT_CONCURRENT_DRIFT
+    assert checker.check_drift(expected_revision=3, current_revision=4, lang="en") is not None
+    assert checker.check_drift(expected_hash="aaa", current_hash="bbb", lang="en") is not None
+    assert checker.check_drift(expected_value=True, current_value=True, check_value=True, lang="en") is None
+
+
+# ---------------------------------------------------------------------------
+# 4. Main tool execution: LOW direct apply vs card degradation vs GET/LIST
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_low_risk_direct_apply_and_audit_origin_and_ws_broadcast(isolated_env):
+    prefs = isolated_env["prefs"]
+    broadcasts = isolated_env["broadcasts"]
+    ledger = isolated_env["ledger"]
+    noise_calls = isolated_env["noise_calls"]
+
+    # Pure list/get MUST return acted=False.
+    text_list, acted_list = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "list"},
+        raw_user_text="你开了哪些功能？",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted_list is False
+    assert "subtitleEnabled" not in text_list
+    assert "master" not in text_list.lower()
+
+    text_get, acted_get = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "get", "key": "subtitleEnabled"},
+        raw_user_text="字幕开了吗",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted_get is False
+    assert "subtitleEnabled" not in text_get
+
+    # Direct apply with user utterance -> audit_origin="system" + WS broadcast + ledger + acted=True.
+    text_set, acted_set = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "subtitleEnabled", "value": "true"},
+        raw_user_text="把字幕打开",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted_set is True
+    assert prefs.settings["subtitleEnabled"] is True
+    assert prefs.audit_origins[-1] == "system"
+    assert len(broadcasts) == 1
+    assert broadcasts[0]["changed_keys"] == ["subtitleEnabled"]
+    assert "subtitleEnabled" not in text_set
+
+    rows = await ledger.list_changes()
+    assert len(rows) == 1
+    assert rows[0]["setting_key"] == "subtitleEnabled"
+    assert rows[0]["old_value"] is False
+    assert rows[0]["new_value"] is True
+    assert rows[0]["via"] == "tool"
+
+    # noiseReductionEnabled triggers runtime hook.
+    _, acted_nr = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "noiseReductionEnabled", "value": "true"},
+        raw_user_text="开一下降噪",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted_nr is True
+    assert noise_calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_low_risk_without_user_utterance_degrades_to_card(isolated_env):
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+
+    text, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "subtitleEnabled", "value": "true"},
+        raw_user_text="",
+        websocket=mgr.websocket,
+        session_manager=isolated_env["sm"],
+    )
+    assert acted is True
+    assert prefs.settings["subtitleEnabled"] is False
+    assert len(mgr.websocket.frames) == 1
+    frame = mgr.websocket.frames[0]
+    assert frame["type"] == "nekopower_question"
+    assert frame["task_id"].startswith(TASK_ID_PREFIX)
+    assert frame["question"]["options"] == ["once", "deny"]
+    assert frame["question"]["choices"] == ["once", "deny"]
+    assert frame["question"]["line"] == frame["question"]["question"]
+    assert "subtitleEnabled" not in text
+
+
+@pytest.mark.asyncio
+async def test_proactive_c1_c2_and_screenshot_remote_guard(isolated_env, monkeypatch: pytest.MonkeyPatch):
+    prefs = isolated_env["prefs"]
+    prefs.settings["proactiveVisionEnabled"] = False
+    prefs.settings["proactiveChatEnabled"] = False
+
+    text, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "proactiveVisionChatEnabled", "value": "true"},
+        raw_user_text="打开看屏幕主动搭话",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted is True
+    assert prefs.settings["proactiveVisionChatEnabled"] is True
+    # Must NEVER auto-flip privacy mode or proactive main switch!
+    assert prefs.settings["proactiveVisionEnabled"] is False
+    assert prefs.settings["proactiveChatEnabled"] is False
+    assert "隐私模式" in text
+    assert "总开关" in text
+
+    # Remote backend blocks local screenshot save.
+    monkeypatch.setattr(service, "is_remote_backend_deployment", lambda: True)
+    text_remote, acted_remote = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "screenshot.local_save_enabled", "value": "true"},
+        raw_user_text="开启截屏本地保存",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted_remote is False
+    assert isolated_env["screenshot"]["enabled"] is False
+    assert "本机部署" in text_remote
+
+
+# ---------------------------------------------------------------------------
+# 5. Medium & Persona cards, CAS drift, reload_pending, and answer_card
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_persona_user_profile_read_merge_cas_and_drift(isolated_env):
+    cm = isolated_env["cm"]
+    mgr = isolated_env["mgr"]
+
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "user.profile", "value": '{"职业": "程序员"}'},
+        raw_user_text="在我的档案里加上职业是程序员",
+        websocket=mgr.websocket,
+        session_manager=isolated_env["sm"],
+    )
+    assert acted is True
+    assert len(cards.waiting_rows()) == 1
+    row = cards.waiting_rows()[0]
+    q = row["question"]
+    assert q["category"] == "self_persona"
+    assert q["options"] == ["once", "deny"]
+    assert q["choices"] == ["once", "deny"]
+    assert q["detail"]["setting_change"]["diffs"] == [{"field": "职业", "before": "", "after": "程序员"}]
+
+    # "always" must NEVER be accepted.
+    always_res = await answer_card(
+        row["task_id"],
+        question_id=q["id"],
+        choice="always",
+        session_manager=isolated_env["sm"],
+    )
+    assert always_res["success"] is False and always_res["status_code"] == 409
+
+    # Approve with "once": untouched fields and _reserved MUST be preserved!
+    ok_res = await answer_card(
+        row["task_id"],
+        question_id=q["id"],
+        choice="once",
+        session_manager=isolated_env["sm"],
+    )
+    assert ok_res["success"] is True and ok_res["outcome"] == cards.ACCEPTED
+    chars = await cm.aload_characters()
+    assert chars["主人"]["职业"] == "程序员"
+    assert chars["主人"]["爱好"] == "摄影"
+    assert chars["主人"]["档案名"] == "XiaoMing"
+    assert chars["主人"]["_reserved"] == {"marker": "keep-me"}
+    assert len(mgr.callbacks) == 1
+    assert mgr.callbacks[0]["channel"] == "self_settings"
+    assert mgr.callbacks[0]["delivery_mode"] == "proactive"
+
+    # Concurrent edit while card waits triggers CAS 409 drift.
+    _, acted2 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "user.profile", "value": '{"爱好": "登山"}'},
+        raw_user_text="把我档案里的爱好改成登山",
+        websocket=mgr.websocket,
+        session_manager=isolated_env["sm"],
+    )
+    assert acted2 is True
+    row2 = cards.waiting_rows()[0]
+    chars_ext = await cm.aload_characters()
+    chars_ext["主人"]["爱好"] = "游泳"
+    await cm.asave_characters(chars_ext)
+
+    drift_res = await answer_card(
+        row2["task_id"],
+        question_id=row2["question"]["id"],
+        choice="once",
+        session_manager=isolated_env["sm"],
+    )
+    assert drift_res["success"] is False
+    assert drift_res["status_code"] == 409
+    assert drift_res["outcome"] == cards.DRIFTED
+    assert (await cm.aload_characters())["主人"]["爱好"] == "游泳"
+
+
+@pytest.mark.asyncio
+async def test_user_rename_and_persona_preset_reload_pending(isolated_env):
+    cm = isolated_env["cm"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # 1. user.rename appends rename event and preserves other profile fields.
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "request": "以后叫我阿明"},
+        raw_user_text="以后叫我阿明",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    row = cards.waiting_rows()[0]
+    assert row["question"]["detail"]["setting_change"]["setting_key"] == "user.rename"
+    ans = await answer_card(row["task_id"], question_id=row["question"]["id"], choice="once", session_manager=sm)
+    assert ans["success"] is True
+    chars = await cm.aload_characters()
+    assert chars["主人"]["档案名"] == "阿明"
+    rename_events = chars["主人"]["_reserved"]["ai_context"]["rename_events"]
+    assert rename_events[-1]["old_name"] == "XiaoMing"
+    assert rename_events[-1]["new_name"] == "阿明"
+
+    # 2. character.persona_preset with C3 warning, reload_pending=True, callback delivered to NEW manager!
+    chars["猫娘"]["Lanlan"]["_reserved"]["system_prompt"] = "Custom handwritten prompt."
+    await cm.asave_characters(chars)
+    _, acted_p = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.persona_preset", "value": "frail_younger_sister"},
+        raw_user_text="换成病弱妹妹人设预设",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted_p is True
+    prow = cards.waiting_rows()[0]
+    sc = prow["question"]["detail"]["setting_change"]
+    assert sc["restarts_session"] is True
+    assert sc["clears_recent_history"] is True
+    assert any(w["code"] == CONFLICT_CUSTOM_PROMPT_PRESET for w in sc["conflict_warnings"])
+
+    old_mgr = sm["Lanlan"]
+    ans_p = await answer_card(prow["task_id"], question_id=prow["question"]["id"], choice="once", session_manager=sm)
+    assert ans_p["success"] is True
+    assert isolated_env["cleared_recent"] == ["Lanlan"]
+    assert len(isolated_env["reload_notices"]) == 1
+    assert isolated_env["init_calls"][-1]["reload_pending"] is True
+    new_mgr = sm["Lanlan"]
+    assert new_mgr is not old_mgr
+    assert new_mgr._reload_pending is True
+    # Proactive callback MUST land on new_mgr so it replays after page reload!
+    assert len(new_mgr.callbacks) == 1
+    assert new_mgr.callbacks[0]["channel"] == "self_settings"
+
+    # 3. Rollback persona preset restores default (None) and clears persona_override.
+    rb_preset = await rollback_change(ans_p["change"]["change_id"], lang="zh", session_manager=sm)
+    assert rb_preset["success"] is True
+    chars_after_rb = await cm.aload_characters()
+    assert "persona_override" not in (chars_after_rb["猫娘"]["Lanlan"].get("_reserved") or {})
+
+    # 4. Rollback user.rename reverses the rename and appends reverse rename event.
+    rb_rename = await rollback_change(ans["change"]["change_id"], lang="zh", session_manager=sm)
+    assert rb_rename["success"] is True
+    chars_after_rename_rb = await cm.aload_characters()
+    assert chars_after_rename_rb["主人"]["档案名"] == "XiaoMing"
+    ev_after = chars_after_rename_rb["主人"]["_reserved"]["ai_context"]["rename_events"][-1]
+    assert ev_after["old_name"] == "阿明" and ev_after["new_name"] == "XiaoMing"
+
+
+@pytest.mark.asyncio
+async def test_ui_language_and_character_language_and_voice_cards(isolated_env):
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # ui.language
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "ui.language", "value": "en"},
+        raw_user_text="把界面语言改成英文",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    row = cards.waiting_rows()[0]
+    sc = row["question"]["detail"]["setting_change"]
+    assert sc["restarts_session"] is True and sc["clears_recent_history"] is True
+    res = await answer_card(row["task_id"], question_id=row["question"]["id"], choice="once", session_manager=sm)
+    assert res["success"] is True
+    assert isolated_env["ui_lang_calls"] == ["en"]
+    assert isolated_env["broadcasts"][-1]["ui_language"] == "en"
+
+    # character.language_preference
+    _, acted2 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.language_preference", "value": "ja"},
+        raw_user_text="以后用日语跟我聊",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted2 is True
+    row2 = cards.waiting_rows()[0]
+    res2 = await answer_card(row2["task_id"], question_id=row2["question"]["id"], choice="once", session_manager=sm)
+    assert res2["success"] is True
+    assert isolated_env["char_lang_calls"] == [("Lanlan", "ja")]
+
+    # character.voice_id by display name + decline path
+    _, acted3 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.voice_id", "value": "温暖声音"},
+        raw_user_text="换成温暖声音",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted3 is True
+    row3 = cards.waiting_rows()[0]
+    assert row3["question"]["detail"]["setting_change"]["restarts_session"] is True
+    assert row3["question"]["detail"]["setting_change"]["clears_recent_history"] is False
+    declined = await answer_card(row3["task_id"], question_id=row3["question"]["id"], choice="deny", session_manager=sm)
+    assert declined["success"] is True and declined["outcome"] == cards.DECLINED
+    assert cards.waiting_rows() == []
+
+    # Expiry check
+    _, card = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "记忆自动召回", "before": "开启", "after": "关闭"}],
+        short_summary="记忆自动召回: 开启 -> 关闭",
+        now=1000.0,
+    )
+    assert len(cards.card_frames_for("Lanlan", now=1050.0)) == 1
+    expired = cards.withdraw_expired(now=1200.0)
+    assert len(expired) == 1 and expired[0].question_id == card.question_id
+    assert cards.card_frames_for("Lanlan", now=1200.0) == []
+
+
+def test_persona_card_forbids_empty_diffs():
+    cards.reset_for_tests()
+    with pytest.raises(ValueError):
+        cards.create_card(
+            lanlan_name="Lanlan",
+            lang="zh",
+            setting_key="user.profile",
+            risk="persona",
+            via="tool",
+            target_name="",
+            target_value={"爱好": "读书"},
+            old_value={},
+            restarts_session=False,
+            clears_recent_history=False,
+            conflict_warnings=[],
+            diffs=[],
+            short_summary="我的档案",
+        )
+
+
+# ---------------------------------------------------------------------------
+# 6. Sidecar prefilter & recognition fallback
+# ---------------------------------------------------------------------------
+
+
+def test_sidecar_prefilter_precision_and_speed():
+    positives = [
+        ("把字幕打开", "好呀"),
+        ("安静点，先别主动找我聊", "知道了"),
+        ("换一个温柔一点的音色", "好的我帮你换"),
+        ("以后叫我阿明", "好的阿明"),
+        ("Turn on subtitles please", "Sure!"),
+        ("プライバシーモードをオフにして", "了解"),
+        ("자막 켜 줘", "알겠어"),
+        ("Включи субтитры", "Хорошо"),
+        ("Activa los subtítulos", "Vale"),
+        ("Ativa as legendas", "Claro"),
+    ]
+    negatives = [
+        ("今天北京天气怎么样？", "今天晴天，气温15度。"),
+        ("帮我写一个 Python 快速排序", "好的，这是快速排序实现。"),
+        ("帮我查一下明天的航班", "我帮你查一下。"),
+        ("午饭吃什么好呢", "要不要试试番茄炒蛋？"),
+        ("帮我总结一下桌面上的 PDF", "好的我看看。"),
+        ("What is the capital of France?", "Paris."),
+        ("Run pytest on tests/unit/test_foo.py", "Running tests now."),
+    ]
+    t0 = time.perf_counter()
+    for u, r in positives:
+        assert looks_like_self_settings_turn(u, r) is True, (u, r)
+    for u, r in negatives:
+        assert looks_like_self_settings_turn(u, r) is False, (u, r)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 50.0
+
+
+@pytest.mark.asyncio
+async def test_sidecar_fallback_none_promised_and_guided(isolated_env, monkeypatch: pytest.MonkeyPatch):
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # 1. Ordinary chat -> prefilter misses, 0 LLM calls, returns False.
+    llm_mock = AsyncMock()
+    monkeypatch.setattr(sidecar, "_evaluate_turn_with_recognition_llm", llm_mock)
+    handled_chat = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="今天天气真好",
+        reply_text="是呀，出去散步吧！",
+        session_manager=sm,
+    )
+    assert handled_chat is False
+    llm_mock.assert_not_awaited()
+
+    # 2. Prefilter hits, LLM says "none" -> returns False so TaskBrain can still run.
+    llm_mock.return_value = {"verdict": "none"}
+    handled_none = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我下载那个电影字幕文件",
+        reply_text="我帮你找一下",
+        session_manager=sm,
+    )
+    assert handled_none is False
+
+    # 3. LLM says "promised" for LOW setting -> silently applied with via="sidecar", returns True.
+    llm_mock.return_value = {
+        "verdict": "promised",
+        "action": "set",
+        "key": "subtitleEnabled",
+        "value": True,
+        "request": "打开字幕",
+    }
+    handled_low = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="把字幕打开",
+        reply_text="好呀，帮你把字幕打开啦",
+        session_manager=sm,
+    )
+    assert handled_low is True
+    assert prefs.settings["subtitleEnabled"] is True
+    rows = await isolated_env["ledger"].list_changes()
+    assert rows[0]["via"] == "sidecar"
+
+    # 4. LLM says "promised" for DENIED privacy mode -> callback correction, disk untouched.
+    llm_mock.return_value = {
+        "verdict": "promised",
+        "action": "set",
+        "key": "proactiveVisionEnabled",
+        "value": True,
+        "request": "关闭隐私模式",
+    }
+    handled_denied = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="关掉隐私模式看看我屏幕",
+        reply_text="好的我帮你关隐私模式",
+        session_manager=sm,
+    )
+    assert handled_denied is True
+    assert len(mgr.callbacks) == 1
+    assert "隐私模式" in mgr.callbacks[-1]["summary"]
+    assert "proactiveVisionEnabled" not in mgr.callbacks[-1]["summary"]
+
+    # 5. LLM says "promised" for MEDIUM setting -> emits confirmation card via sidecar.
+    llm_mock.return_value = {
+        "verdict": "promised",
+        "action": "set",
+        "key": "character.voice_id",
+        "value": "voice_warm",
+        "request": "换成温暖声音",
+    }
+    handled_med = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我换成温暖声音",
+        reply_text="好呀我帮你换声音",
+        session_manager=sm,
+    )
+    assert handled_med is True
+    assert len(cards.waiting_rows()) == 1
+    assert cards.waiting_rows()[0]["question"]["detail"]["setting_change"]["via"] == "sidecar"
+
+    # Answering with words instead of clicking returns WORDS and delivers callback.
+    med_row = cards.waiting_rows()[0]
+    words_res = await answer_card(
+        med_row["task_id"],
+        question_id=med_row["question"]["id"],
+        choice="",
+        text="先别换了",
+        session_manager=sm,
+    )
+    assert words_res["success"] is True and words_res["outcome"] == cards.WORDS
+    # Second answer on the same card returns 409 STALE.
+    stale_res = await answer_card(
+        med_row["task_id"],
+        question_id=med_row["question"]["id"],
+        choice="once",
+        session_manager=sm,
+    )
+    assert stale_res["success"] is False and stale_res["status_code"] == 409 and stale_res["outcome"] == cards.STALE
+
+    # 6. false_refusal & false_done deliver correction callbacks and return True.
+    cb_before = len(mgr.callbacks)
+    llm_mock.return_value = {
+        "verdict": "false_refusal",
+        "action": "set",
+        "key": "subtitleEnabled",
+        "value": True,
+        "request": "打开字幕",
+    }
+    assert await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="把字幕打开",
+        reply_text="抱歉我改不了字幕设置",
+        session_manager=sm,
+    ) is True
+    assert len(mgr.callbacks) == cb_before + 1
+
+    llm_mock.return_value = {
+        "verdict": "false_done",
+        "action": "set",
+        "key": "focusModeEnabled",
+        "value": True,
+        "request": "开启专注模式",
+    }
+    assert await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="开一下专注模式",
+        reply_text="已经帮你开好专注模式了",
+        session_manager=sm,
+    ) is True
+    assert len(mgr.callbacks) == cb_before + 2
+
+
+@pytest.mark.asyncio
+async def test_parser_llm_fallback_uses_recognition_tier_without_temperature(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    captured_kwargs: dict[str, Any] = {}
+
+    class _FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def ainvoke(self, messages):
+            del messages
+            return MagicMock(
+                content='```json\n{"action": "set", "key": "focusCognitionEnabled", "value": true, "confidence": 0.95}\n```'
+            )
+
+    async def _fake_create_chat_llm_async(model, base_url, api_key, **kwargs):
+        captured_kwargs.update({"model": model, "base_url": base_url, "api_key": api_key, **kwargs})
+        return _FakeLLM()
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _fake_create_chat_llm_async)
+    cm = _FakeConfigManager(tmp_path, {})
+
+    intent = await parser.extract_intent_with_llm(
+        action="set",
+        request="帮我多动动脑子认真思考",
+        key=None,
+        value=None,
+        raw_user_text="认真思考模式开起来",
+        config_manager=cm,
+    )
+    assert intent is not None
+    assert intent.used_llm is True
+    assert intent.key == "focusCognitionEnabled"
+    assert intent.value is True
+    assert "temperature" not in captured_kwargs
+    assert captured_kwargs["max_completion_tokens"] > 0
+    assert captured_kwargs["timeout"] > 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Ledger, conversational undo, and REST router endpoints
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_conversational_undo_and_rest_router_rollback_and_drift(isolated_env):
+    prefs = isolated_env["prefs"]
+
+    # Apply a LOW change first.
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "subtitleEnabled", "value": "true"},
+        raw_user_text="打开字幕",
+        session_manager=isolated_env["sm"],
+    )
+    assert acted is True
+    assert prefs.settings["subtitleEnabled"] is True
+
+    # Conversational undo restores False directly.
+    undo_text, undo_acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "undo", "request": "改回去"},
+        raw_user_text="刚才那个改回去",
+        session_manager=isolated_env["sm"],
+    )
+    assert undo_acted is True
+    assert prefs.settings["subtitleEnabled"] is False
+    assert "subtitleEnabled" not in undo_text
+
+    # Apply another change to test REST router list + 409 drift + force rollback.
+    await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "focusModeEnabled", "value": "true"},
+        raw_user_text="开启专注模式",
+        session_manager=isolated_env["sm"],
+    )
+    assert prefs.settings["focusModeEnabled"] is True
+
+    app = FastAPI()
+    app.include_router(self_settings_router.router)
+    # Re-apply isolated test host hooks after router import installed L3 defaults.
+    configure_host(
+        get_config_manager=lambda: isolated_env["cm"],
+        get_session_manager=lambda: isolated_env["sm"],
+    )
+    client = TestClient(app)
+
+    resp_list = client.get("/api/self-settings/changes?limit=10")
+    assert resp_list.status_code == 200
+    body = resp_list.json()
+    assert body["success"] is True
+    assert len(body["changes"]) >= 3
+    focus_change = body["changes"][0]
+    assert focus_change["setting_key"] == "focusModeEnabled"
+    assert focus_change["status"] == "applied"
+
+    # Simulate external drift before rollback -> 409 setting_drifted.
+    prefs.settings["focusModeEnabled"] = False
+    resp_drift = client.post(
+        f"/api/self-settings/changes/{focus_change['change_id']}/rollback",
+        json={"force": False},
+    )
+    assert resp_drift.status_code == 409
+    drift_body = resp_drift.json()
+    assert drift_body["success"] is False
+    assert drift_body["code"] == "setting_drifted"
+    assert drift_body["current_value"] is False
+    assert drift_body["expected_value"] is True
+
+    # Force rollback -> 200 and marks original reverted.
+    resp_force = client.post(
+        f"/api/self-settings/changes/{focus_change['change_id']}/rollback",
+        json={"force": True},
+    )
+    assert resp_force.status_code == 200
+    rb_body = resp_force.json()
+    assert rb_body["success"] is True
+    assert rb_body["change"]["via"] == "rollback"
+    assert rb_body["reverted_change"]["status"] == "reverted"
+
+    # Cross-origin browser request must be rejected with 403.
+    resp_xorigin = client.get(
+        "/api/self-settings/changes",
+        headers={"Origin": "https://evil.example"},
+    )
+    assert resp_xorigin.status_code == 403
+
+    # Waiting questions route returns 200.
+    resp_q = client.get("/api/self-settings/questions")
+    assert resp_q.status_code == 200
+    assert resp_q.json() == {"success": True, "questions": []}
