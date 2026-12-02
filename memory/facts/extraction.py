@@ -173,14 +173,14 @@ class ExtractionMixin:
         to avoid self-cycling (the LLM quoting an existing reflection back as a
         new fact). Returns the raw LLM-extracted list, or None on terminal failure.
 
-        ``treat_malformed_as_failure``: a non-array payload (e.g. ``{"facts":
-        [...]}``) is a model-shape failure, not a confirmed empty extraction.
-        The conversation paths tolerate it as ``[]`` (advance the cursor; the
-        window is lossy but recoverable from live chat). Daily import passes
-        ``True`` so a malformed result becomes a failed day (retryable) rather
-        than being checkpointed in the sidecar as a fact-less day — a sidecar
-        checkpoint would skip the LLM on every later import and silently lose
-        that day's facts (Codex P2).
+        ``treat_malformed_as_failure``: a non-array payload (other than a
+        valid ``{"facts": [...]}`` wrapper, which is deterministically unwrapped
+        below) is a model-shape failure, not a confirmed empty extraction.
+        Path A (``aextract_facts_and_detect_signals``) and daily import pass
+        ``True`` so a malformed result becomes a retryable failure rather than
+        advancing cursors or checkpointing a sidecar as fact-less (Codex P2).
+        Callers that leave the default ``False`` still degrade malformed shapes
+        to ``[]``.
 
         ``speaker_label``: render 'user' turns and the {MASTER_NAME}
         placeholder as this label instead of the configured master name. The
@@ -254,11 +254,13 @@ class ExtractionMixin:
             isinstance(extracted, dict)
             and set(extracted.keys()) == {"facts"}
             and isinstance(extracted["facts"], list)
-            and all(
-                isinstance(item, dict)
-                and isinstance(item.get("text"), str)
-                and bool(item["text"].strip())
-                for item in extracted["facts"]
+            and all(isinstance(item, dict) for item in extracted["facts"])
+            and (
+                not extracted["facts"]
+                or any(
+                    isinstance(item.get("text"), str) and bool(item["text"].strip())
+                    for item in extracted["facts"]
+                )
             )
         ):
             extracted = extracted["facts"]
