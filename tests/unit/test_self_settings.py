@@ -117,6 +117,7 @@ class _FakeManager:
 class _FakeConfigManager:
     def __init__(self, tmp_path: Path, characters: dict[str, Any]) -> None:
         self._tmp_path = tmp_path
+        self.app_docs_dir = tmp_path
         self.memory_dir = tmp_path / "memory"
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         self._characters = copy.deepcopy(characters)
@@ -125,9 +126,6 @@ class _FakeConfigManager:
             "voice_warm": {"name": "WarmVoice", "display_name": "温暖声音"},
         }
         self._valid_voices = {"yui", "voice_warm"}
-
-    def get_data_directory(self) -> str:
-        return str(self._tmp_path)
 
     async def aload_characters(self) -> dict[str, Any]:
         return copy.deepcopy(self._characters)
@@ -1998,4 +1996,205 @@ async def test_ui_language_rollback_clears_override_when_previously_unset(isolat
     assert isolated_env["broadcasts"][-1]["changed_keys"] == ["ui.language"]
     assert isinstance(isolated_env["broadcasts"][-1]["ui_language"], str)
     assert isolated_env["broadcasts"][-1]["ui_language"] != ""
+
+
+@pytest.mark.asyncio
+async def test_default_ledger_path_uses_real_config_manager_app_docs_dir(tmp_path, monkeypatch):
+    """Default SelfSettingsLedger path must work against a real ConfigManager instance (app_docs_dir)."""
+    from main_logic.self_settings import ledger as ledger_mod
+    from utils.config_manager import ConfigManager
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(tmp_path))
+    real_cm = ConfigManager()
+    assert not hasattr(real_cm, "get_data_directory")
+    assert Path(real_cm.app_docs_dir).resolve() == tmp_path.resolve()
+
+    resolved = ledger_mod.default_ledger_path(real_cm)
+    assert resolved == Path(real_cm.app_docs_dir) / ledger_mod.LEDGER_FILENAME
+
+    monkeypatch.setattr(ledger_mod, "get_config_manager", lambda: real_cm)
+    default_ledger = SelfSettingsLedger()
+    assert default_ledger.resolve_db_path() == resolved
+    rec = await default_ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="subtitleEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=False,
+        new_value=True,
+    )
+    assert resolved.exists()
+    loaded = await default_ledger.get_change(rec["change_id"])
+    assert loaded is not None and loaded["setting_key"] == "subtitleEnabled"
+
+
+@pytest.mark.asyncio
+async def test_ui_language_rollback_compensates_on_character_sync_failure(isolated_env):
+    """If character sync fails during ui.language rollback to None, restore previous override and keep ledger applied."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    prefs.ui_language = None
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "ui.language", "value": "en"},
+        raw_user_text="把界面语言改成英文",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    row = cards.waiting_rows()[0]
+    ans = await answer_card(row["task_id"], question_id=row["question"]["id"], choice="once", session_manager=sm)
+    assert ans["success"] is True
+    assert prefs.ui_language == "en"
+    change_id = (await ledger.list_changes(limit=1))[0]["change_id"]
+
+    # Case 1: apply_character_language_preference raises -> compensate override back to "en" & keep status="applied".
+    async def _raise_sync(_name: str, _lang: str):
+        raise RuntimeError("memory_server unreachable")
+
+    configure_host(apply_character_language_preference=_raise_sync)
+    rb_exc = await rollback_change(change_id, lang="zh", session_manager=sm)
+    assert rb_exc["success"] is False
+    assert rb_exc["status_code"] == 500
+    assert prefs.ui_language == "en"
+    rec1 = await ledger.get_change(change_id)
+    assert rec1 is not None and rec1["status"] == "applied"
+
+    # Case 2: apply_character_language_preference returns failure dict -> compensate override back to "en".
+    async def _fail_sync(_name: str, _lang: str):
+        return {"success": False, "error": "sync_rejected"}
+
+    configure_host(apply_character_language_preference=_fail_sync)
+    rb_fail = await rollback_change(change_id, lang="zh", session_manager=sm)
+    assert rb_fail["success"] is False
+    assert rb_fail["code"] == "sync_rejected"
+    assert prefs.ui_language == "en"
+    rec2 = await ledger.get_change(change_id)
+    assert rec2 is not None and rec2["status"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_targeted_undo_resolves_named_setting_instead_of_reverting_unrelated_latest(isolated_env):
+    """Named undo requests must target the named key rather than reverting a newer unrelated key."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # Deterministic parser unit checks for targeted vs generic vs ambiguous undo phrases.
+    p_zh = parser.parse_deterministic(action="undo", request="把字幕改回去", key=None, value=None)
+    assert p_zh is not None and p_zh.action == "undo" and p_zh.key == "subtitleEnabled"
+    p_en = parser.parse_deterministic(action="undo", request="undo the subtitle change", key=None, value=None)
+    assert p_en is not None and p_en.action == "undo" and p_en.key == "subtitleEnabled"
+    p_set_undo = parser.parse_deterministic(action="set", request="把字幕改回去", key=None, value=None)
+    assert p_set_undo is not None and p_set_undo.action == "undo" and p_set_undo.key == "subtitleEnabled"
+    p_voice = parser.parse_deterministic(action="undo", request="把音色改回去", key=None, value=None)
+    assert p_voice is not None and p_voice.action == "undo" and p_voice.key == "character.voice_id"
+    p_generic_zh = parser.parse_deterministic(action="undo", request="把刚才那个改回去", key=None, value=None)
+    assert p_generic_zh is not None and p_generic_zh.action == "undo" and p_generic_zh.key is None
+    p_generic_en = parser.parse_deterministic(action="undo", request="undo that", key=None, value=None)
+    assert p_generic_en is not None and p_generic_en.action == "undo" and p_generic_en.key is None
+    # Unrecognized named setting must return None so LLM parser resolves it rather than undoing unrelated latest.
+    assert parser.parse_deterministic(action="undo", request="undo the mysterious theme tweak", key=None, value=None) is None
+    assert parser.parse_deterministic(action="undo", request="undo unknown", key="unknown_key", value=None) is None
+
+    # End-to-end: change subtitleEnabled first, then focusModeEnabled second; targeted undo reverts ONLY subtitleEnabled.
+    prefs.settings["subtitleEnabled"] = False
+    prefs.settings["focusModeEnabled"] = False
+    _, acted1 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "subtitleEnabled", "value": True},
+        raw_user_text="打开字幕",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted1 is True
+    _, acted2 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "focusModeEnabled", "value": True},
+        raw_user_text="开启专注模式",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted2 is True
+    assert prefs.settings["subtitleEnabled"] is True
+    assert prefs.settings["focusModeEnabled"] is True
+
+    _, undo_acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "undo", "request": "把字幕改回去"},
+        raw_user_text="把字幕改回去",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert undo_acted is True
+    assert prefs.settings["subtitleEnabled"] is False
+    assert prefs.settings["focusModeEnabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_sidecar_discards_stale_write_after_newer_tool_write(isolated_env, monkeypatch):
+    """A slow sidecar from turn 1 must discard its write when turn 2 modifies settings via tool."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    prefs.settings["subtitleEnabled"] = False
+    eval_started = asyncio.Event()
+    eval_release = asyncio.Event()
+
+    async def _slow_eval(*, user_text: str, reply_text: str, config_manager=None):
+        del user_text, reply_text, config_manager
+        eval_started.set()
+        await eval_release.wait()
+        return {
+            "verdict": "promised",
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": True,
+            "request": "打开字幕",
+        }
+
+    monkeypatch.setattr(sidecar, "_evaluate_turn_with_recognition_llm", _slow_eval)
+
+    # Start slow turn-1 sidecar aiming to set subtitleEnabled=True.
+    sidecar_task = asyncio.create_task(
+        check_turn_sidecar(
+            lanlan_name="Lanlan",
+            lang="zh",
+            user_text="帮我把字幕打开",
+            reply_text="好的，马上打开字幕",
+            session_manager=sm,
+        )
+    )
+    await asyncio.wait_for(eval_started.wait(), timeout=2.0)
+
+    # Turn 2 changes settings via tool (e.g. explicitly keeping subtitleEnabled=False / changing focusModeEnabled).
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "focusModeEnabled", "value": True},
+        raw_user_text="打开专注模式",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+
+    # Now turn-1 sidecar finishes: it MUST detect staleness and discard without overwriting subtitleEnabled.
+    eval_release.set()
+    handled = await sidecar_task
+    assert handled is False
+    assert prefs.settings["subtitleEnabled"] is False
+    changes = await ledger.list_changes(limit=10)
+    assert all(c["via"] != "sidecar" for c in changes)
+
 

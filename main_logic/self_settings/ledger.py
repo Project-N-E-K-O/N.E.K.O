@@ -80,6 +80,12 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def default_ledger_path(config_manager: Any = None) -> Path:
+    """Resolve the default SQLite ledger path under ``ConfigManager.app_docs_dir``."""
+    cm = config_manager if config_manager is not None else get_config_manager()
+    return Path(cm.app_docs_dir) / LEDGER_FILENAME
+
+
 class SelfSettingsLedger:
     """Persistent WAL-mode SQLite ledger storing applied and reverted setting changes."""
 
@@ -92,8 +98,7 @@ class SelfSettingsLedger:
         """Resolve the ledger SQLite file path lazily so test isolation redirects take effect."""
         if self._explicit_path is not None:
             return self._explicit_path
-        data_dir = Path(get_config_manager().get_data_directory())
-        return data_dir / LEDGER_FILENAME
+        return default_ledger_path()
 
     def _connect_sync(self) -> sqlite3.Connection:
         path = self.resolve_db_path()

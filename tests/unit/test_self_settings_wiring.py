@@ -1408,3 +1408,101 @@ async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(mo
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
+
+@pytest.mark.asyncio
+async def test_e2e_cross_server_discards_stale_sidecar_after_newer_turn_or_tool_write(tmp_path, monkeypatch):
+    """End-to-end: a slow turn-1 sidecar in cross_server must NOT overwrite settings after turn 2 starts/writes."""
+    from main_logic.self_settings import sidecar as real_sidecar
+
+    mgr = SimpleNamespace(
+        lanlan_name="Lan",
+        agent_flags={"agent_enabled": False},
+        websocket=SimpleNamespace(send_json=AsyncMock()),
+        submit_proactive_callback=lambda _payload: None,
+    )
+    sessions = {"Lan": mgr}
+    _cm, ledger, real_service, real_cards, real_prefs, _router = _setup_real_self_settings_runtime(
+        tmp_path, monkeypatch, session_manager=sessions
+    )
+    real_prefs.save_global_conversation_settings_versioned({"subtitleEnabled": False}, audit_origin="baseline")
+
+    eval_started = asyncio.Event()
+    eval_release = asyncio.Event()
+    taskbrain_calls: list[str] = []
+
+    async def _slow_eval(*, user_text: str, reply_text: str, config_manager=None):
+        del user_text, reply_text, config_manager
+        eval_started.set()
+        await eval_release.wait()
+        return {
+            "verdict": "promised",
+            "action": "set",
+            "key": "subtitleEnabled",
+            "value": True,
+            "request": "打开字幕",
+        }
+
+    async def _memory(*_args, **_kwargs):
+        return True, "", {}
+
+    async def _turn_check(_lanlan_name, trigger, _messages, *, conversation_id=None, language=None):
+        del conversation_id, language
+        taskbrain_calls.append(trigger)
+        return True
+
+    monkeypatch.setattr(real_sidecar, "_evaluate_turn_with_recognition_llm", _slow_eval)
+    monkeypatch.setattr(cross_server, "_post_memory_server", _memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", _turn_check)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            user_language_provider=lambda: "zh",
+            session_manager_provider=lambda: sessions,
+        )
+    )
+    try:
+        # Turn 1 ends without tool call -> triggers slow sidecar intending to set subtitleEnabled=True.
+        queue.put_nowait({"type": "user", "data": {"data": "帮我把字幕打开", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的马上打开", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end"})
+        await asyncio.wait_for(eval_started.wait(), timeout=2.0)
+
+        # Turn 2 begins and runs an explicit tool call keeping subtitleEnabled=False.
+        queue.put_nowait({"type": "user", "data": {"data": "算了关掉字幕吧", "input_type": "transcript"}})
+        _, acted = await real_service.execute_tool_call(
+            lanlan_name="Lan",
+            lang="zh",
+            arguments={"action": "set", "key": "subtitleEnabled", "value": False},
+            raw_user_text="算了关掉字幕吧",
+            websocket=mgr.websocket,
+            session_manager=sessions,
+        )
+        assert acted is True
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好已经关掉了", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end", "acted_through_tools": True})
+        await _drain_queue(queue)
+
+        # Release Turn 1's slow sidecar: it MUST be discarded as stale!
+        eval_release.set()
+        await asyncio.sleep(0.05)
+
+        snap = await real_prefs.aload_global_conversation_settings_snapshot()
+        assert snap.settings["subtitleEnabled"] is False
+        changes = await ledger.list_changes(limit=10)
+        assert all(c["via"] != "sidecar" for c in changes)
+        assert taskbrain_calls == []
+    finally:
+        eval_release.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        real_cards.reset_for_tests()
+        from main_logic.self_settings import ledger as real_ledger_mod
+
+        real_ledger_mod.set_default_ledger(None)
+
+

@@ -24,6 +24,7 @@ call to catch missed promises, false refusals, or false completions.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import json
 import re
 from typing import Any
@@ -44,6 +45,12 @@ from main_logic.self_settings import cards
 from main_logic.self_settings.parser import parse_deterministic, strip_json_fence
 from main_logic.self_settings.registry import resolve_setting_spec
 from main_logic.self_settings import service
+from main_logic.self_settings.service import (
+    bump_turn_generation,
+    capture_sidecar_token,
+    current_turn_generation,
+    is_sidecar_token_stale,
+)
 from utils.logger_config import get_module_logger
 from utils.tokenize import truncate_to_tokens
 
@@ -218,6 +225,7 @@ async def check_turn_sidecar(
     user_text: str,
     reply_text: str,
     session_manager: dict | None = None,
+    is_stale: Callable[[], bool] | None = None,
 ) -> bool:
     """Audit a tool-free turn and supplement missed self-settings actions.
 
@@ -225,9 +233,20 @@ async def check_turn_sidecar(
     (applied/rolled back a setting, sent a confirmation card, or delivered a
     follow-up callback), so ``cross_server`` skips duplicate ``TaskBrain.check_turn``.
     Returns ``False`` when the turn is not handled (prefilter miss, ``none``,
-    invalid/unavailable/failed/drifted action, or undelivered callback).
+    invalid/unavailable/failed/drifted/stale action, or undelivered callback).
     """
     if not looks_like_self_settings_turn(user_text, reply_text):
+        return False
+
+    captured_token = capture_sidecar_token(lanlan_name)
+
+    def _stale() -> bool:
+        return bool(
+            (callable(is_stale) and is_stale())
+            or is_sidecar_token_stale(lanlan_name, captured_token)
+        )
+
+    if _stale():
         return False
 
     norm_lang = normalize_self_settings_lang(lang)
@@ -235,6 +254,9 @@ async def check_turn_sidecar(
         user_text=user_text,
         reply_text=reply_text,
     )
+    if _stale():
+        logger.debug("[%s] self_settings sidecar discarded stale evaluation result", lanlan_name)
+        return False
     if not isinstance(evaluation, dict):
         return False
 
@@ -259,11 +281,15 @@ async def check_turn_sidecar(
             raw_user_text=user_text,
             via="sidecar",
             session_manager=session_manager,
+            abort_if_stale=_stale,
         )
         status = res.get("status")
+        if status == "stale":
+            logger.debug("[%s] self_settings sidecar discarded stale promised write", lanlan_name)
+            return False
         if status == "applied":
             notes = str(res.get("notes") or "").strip()
-            if notes:
+            if notes and not _stale():
                 label = setting_human_label(str(res.get("setting_key") or key_str or ""), norm_lang)
                 msg = loc_self_settings(SIDECAR_NOTICE_FOLLOWUP, norm_lang).format(
                     label=label,
@@ -273,6 +299,8 @@ async def check_turn_sidecar(
             return True
         if status in ("rolled_back", "card_sent") or res.get("acted") is True:
             return True
+        if _stale():
+            return False
         if status == "blocked" or res.get("code") == "remote_backend_unsupported":
             msg = str(res.get("text") or "").strip()
             if msg:
@@ -303,7 +331,7 @@ async def check_turn_sidecar(
                     spec = resolve_setting_spec(det.key)
                     if spec is not None:
                         break
-        if spec is None:
+        if spec is None or _stale():
             return False
         if spec.is_writable:
             label = setting_human_label(spec.key, norm_lang)
@@ -312,6 +340,8 @@ async def check_turn_sidecar(
         return True
 
     # verdict == "false_done": assistant claimed completion without executing a write.
+    if _stale():
+        return False
     spec = resolve_setting_spec(key_str)
     label = setting_human_label(spec.key if spec is not None else (key_str or ""), norm_lang)
     detail = ""

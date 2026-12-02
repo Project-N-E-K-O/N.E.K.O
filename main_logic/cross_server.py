@@ -108,12 +108,13 @@ async def _maybe_run_self_settings_sidecar(
     *,
     language: str | None = None,
     session_manager: dict | None = None,
+    is_stale=None,
 ) -> bool:
     """Run the 0-token self-settings prefilter and conditional sidecar check.
 
-    Returns True when the sidecar handled the turn so the caller skips the
-    duplicate TaskBrain turn check; returns False on prefilter miss, verdict
-    ``none``, missing module, or any error.
+    Returns True when the sidecar handled (or superseded as stale) the turn so
+    the caller skips the duplicate TaskBrain turn check; returns False on
+    prefilter miss, verdict ``none``, missing module, or any error.
     """
     try:
         turn = _turn_to_check(messages)
@@ -128,13 +129,27 @@ async def _maybe_run_self_settings_sidecar(
             return False
         if not self_settings_sidecar.looks_like_self_settings_turn(user_text, reply_text):
             return False
-        handled = await self_settings_sidecar.check_turn_sidecar(
-            lanlan_name=lanlan_name,
-            lang=language or "",
-            user_text=user_text,
-            reply_text=reply_text,
-            session_manager=session_manager,
-        )
+        if callable(is_stale) and is_stale():
+            logger.debug("[%s] self_settings sidecar skipped stale turn before start", lanlan_name)
+            return True
+        call_kwargs: dict = {
+            "lanlan_name": lanlan_name,
+            "lang": language or "",
+            "user_text": user_text,
+            "reply_text": reply_text,
+            "session_manager": session_manager,
+        }
+        try:
+            sig = inspect.signature(self_settings_sidecar.check_turn_sidecar)
+            if "is_stale" in sig.parameters:
+                call_kwargs["is_stale"] = is_stale
+        except (TypeError, ValueError):
+            logger.debug("[%s] could not inspect sidecar signature", lanlan_name)
+        handled = await self_settings_sidecar.check_turn_sidecar(**call_kwargs)
+        if not handled and callable(is_stale) and is_stale():
+            # Prefilter matched self-settings and the turn became stale while running;
+            # suppress stale TaskBrain follow-up for the superseded turn as well.
+            return True
         return bool(handled)
     except Exception as exc:
         logger.debug("[%s] self_settings sidecar check failed: %s", lanlan_name, exc)
@@ -1136,11 +1151,44 @@ async def run_sync_connector(
 
     memory_lane_running: list = []  # The job the lane is executing, if any.
     turn_check_tasks: set[asyncio.Task] = set()
+    sidecar_local_turn_gen = 0
+
+    def _bump_sidecar_turn_generation() -> None:
+        nonlocal sidecar_local_turn_gen
+        sidecar_local_turn_gen += 1
+        try:
+            from main_logic.self_settings import service as _ss_service
+
+            _ss_service.bump_turn_generation(lanlan_name)
+        except Exception:
+            logger.debug("[%s] self_settings turn generation bump skipped", lanlan_name)
+
+    def _capture_sidecar_staleness_probe():
+        expected_local = sidecar_local_turn_gen
+        expected_token = None
+        ss_service = None
+        try:
+            from main_logic.self_settings import service as _ss_service
+
+            ss_service = _ss_service
+            expected_token = _ss_service.capture_sidecar_token(lanlan_name)
+        except Exception:
+            ss_service = None
+
+        def _is_stale() -> bool:
+            if sidecar_local_turn_gen != expected_local:
+                return True
+            if ss_service is not None and expected_token is not None:
+                return bool(ss_service.is_sidecar_token_stale(lanlan_name, expected_token))
+            return False
+
+        return _is_stale
 
     async def _run_turn_end_check(
         recent_messages: list,
         analyze_lang: str | None,
         session_manager_ref,
+        is_stale,
     ) -> None:
         try:
             sidecar_handled = False
@@ -1151,6 +1199,7 @@ async def run_sync_connector(
                         messages=recent_messages,
                         language=analyze_lang,
                         session_manager=session_manager_ref,
+                        is_stale=is_stale,
                     ),
                     timeout=12.0,
                 )
@@ -1196,8 +1245,9 @@ async def run_sync_connector(
         analyze_lang: str | None,
         session_manager_ref,
     ) -> None:
+        is_stale = _capture_sidecar_staleness_probe()
         bg_task = asyncio.create_task(
-            _run_turn_end_check(recent_messages, analyze_lang, session_manager_ref),
+            _run_turn_end_check(recent_messages, analyze_lang, session_manager_ref, is_stale),
             name=f"turn-end-check-{lanlan_name}",
         )
         turn_check_tasks.add(bg_task)
@@ -1482,6 +1532,7 @@ async def run_sync_connector(
                             ):
                                 user_input_live_vision = True
                             if user_input_cache == '':
+                                _bump_sidecar_turn_generation()
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
                             user_input_cache += data
@@ -1785,6 +1836,7 @@ async def run_sync_connector(
                                     ))
 
                             elif message["data"] == 'session end': # Current session ended.
+                                _bump_sidecar_turn_generation()
                                 is_context_reset_barrier = callable(
                                     message.get("_after_memory_settlement")
                                 )

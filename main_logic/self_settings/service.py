@@ -30,7 +30,7 @@ import hashlib
 import inspect
 import json
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
@@ -111,9 +111,47 @@ _PROFILE_NAME_KEY = "\u6863\u6848\u540d"
 
 _conflict_checker = ConflictChecker()
 _fallback_ui_language_lock: asyncio.Lock | None = None
+_turn_generations: dict[str, int] = {}
+_settings_write_generation: int = 0
 
 # Late-binding L3 host hooks installed by main_routers/self_settings_router.py.
 _HOST_HOOKS: dict[str, Any] = {}
+
+
+def current_turn_generation(lanlan_name: str) -> int:
+    """Return the current monotonic turn generation for ``lanlan_name``."""
+    return _turn_generations.get(lanlan_name or "", 0)
+
+
+def bump_turn_generation(lanlan_name: str) -> int:
+    """Advance the monotonic turn generation for ``lanlan_name`` to invalidate stale sidecars."""
+    key = lanlan_name or ""
+    nxt = _turn_generations.get(key, 0) + 1
+    _turn_generations[key] = nxt
+    return nxt
+
+
+def bump_settings_write_generation(lanlan_name: str = "") -> int:
+    """Advance the monotonic settings-write generation after any non-sidecar setting action."""
+    global _settings_write_generation
+    _settings_write_generation += 1
+    if lanlan_name:
+        bump_turn_generation(lanlan_name)
+    return _settings_write_generation
+
+
+def capture_sidecar_token(lanlan_name: str) -> tuple[int, int]:
+    """Snapshot the turn and settings-write generations when scheduling a background sidecar."""
+    return (current_turn_generation(lanlan_name), _settings_write_generation)
+
+
+def is_sidecar_token_stale(lanlan_name: str, token: tuple[int, int]) -> bool:
+    """Return True if a newer turn or a non-sidecar setting write occurred since ``token``."""
+    expected_turn, expected_write = token
+    return (
+        current_turn_generation(lanlan_name) != expected_turn
+        or _settings_write_generation != expected_write
+    )
 
 
 def configure_host(**hooks: Any) -> None:
@@ -733,13 +771,45 @@ async def _apply_setting_mutation(
                     current_name = str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
                     if current_name and current_name in (characters.get(_CHARACTER_CATGIRL_KEY) or {}):
                         try:
-                            await apply_hook(current_name, effective_after)
+                            res = await apply_hook(current_name, effective_after)
                         except Exception as exc:
                             logger.warning(
                                 "[%s] self_settings ui_language rollback character sync failed: %s",
                                 current_name,
                                 exc,
                             )
+                            res = {"success": False, "error": str(exc)}
+                        sync_ok = isinstance(res, dict) and (
+                            res.get("success") is True
+                            or (
+                                res.get("partial_success") is True
+                                and res.get("language") == effective_after
+                            )
+                        )
+                        if not sync_ok:
+                            # Mirror _persist_ui_language_and_sync: restore previous UI override
+                            # if the durable character locale write did not commit.
+                            try:
+                                restored = await asave_ui_language_override(prev_override)
+                            except Exception as restore_exc:
+                                restored = False
+                                logger.error(
+                                    "[%s] self_settings ui_language rollback compensation raised: %s",
+                                    current_name,
+                                    restore_exc,
+                                )
+                            if not restored:
+                                logger.error(
+                                    "[%s] self_settings ui_language rollback failed to restore override %r",
+                                    current_name,
+                                    prev_override,
+                                )
+                            err_msg = (
+                                str(res.get("error") or "ui_language_sync_failed")
+                                if isinstance(res, dict)
+                                else "ui_language_sync_failed"
+                            )
+                            return {"success": False, "error": err_msg}
             else:
                 effective_after = target_value
                 persist_hook = _HOST_HOOKS.get("persist_ui_language_and_sync")
@@ -1169,7 +1239,7 @@ async def apply_approved_card(
     spec = resolve_setting_spec(card.setting_key)
     if spec is None or not spec.is_writable:
         return {"success": False, "error": "unsupported_setting"}
-    return await _apply_setting_mutation(
+    res = await _apply_setting_mutation(
         spec,
         card.target_value,
         lanlan_name=card.lanlan_name,
@@ -1181,6 +1251,9 @@ async def apply_approved_card(
         ledger=ledger,
         rollback_change_id=card.rollback_change_id,
     )
+    if res.get("success"):
+        bump_settings_write_generation(card.lanlan_name)
+    return res
 
 
 async def _emit_confirmation_card(
@@ -1385,6 +1458,7 @@ async def rollback_change(
         }
 
     reverted_record = await active_ledger.get_change(change_id)
+    bump_settings_write_generation(lanlan_name)
     return {
         "success": True,
         "status_code": 200,
@@ -1407,6 +1481,7 @@ async def handle_self_settings_action(
     websocket: Any = None,
     session_manager: dict | None = None,
     ledger: SelfSettingsLedger | None = None,
+    abort_if_stale: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Structured core handler returning text for the LLM, write flag, and metadata."""
     norm_lang = normalize_self_settings_lang(lang)
@@ -1501,6 +1576,9 @@ async def handle_self_settings_action(
                 "text": drift_item.summary_for_character,
                 "acted": False,
             }
+
+        if callable(abort_if_stale) and abort_if_stale():
+            return {"status": "stale", "text": "", "acted": False}
 
         if spec.risk == RiskTier.LOW and has_user_utterance:
             rb = await rollback_change(
@@ -1659,6 +1737,9 @@ async def handle_self_settings_action(
             "acted": False,
         }
 
+    if callable(abort_if_stale) and abort_if_stale():
+        return {"status": "stale", "text": "", "acted": False}
+
     # Direct apply ONLY for LOW risk with explicit current-turn user utterance and no confirm_card conflict.
     if (
         spec.risk == RiskTier.LOW
@@ -1689,6 +1770,8 @@ async def handle_self_settings_action(
                 "text": str(apply_res.get("error_summary") or loc_self_settings(RESULT_INVALID_REQUEST, norm_lang)),
                 "acted": False,
             }
+        if via != "sidecar":
+            bump_settings_write_generation(lanlan_name)
         notes = conflict_report.summary_notes()
         label = setting_human_label(spec.key, norm_lang)
         text = loc_self_settings(RESULT_APPLIED, norm_lang).format(
@@ -1717,6 +1800,8 @@ async def handle_self_settings_action(
         websocket=websocket,
         session_manager=session_manager,
     )
+    if emitted and via != "sidecar":
+        bump_settings_write_generation(lanlan_name)
     return {
         "status": "card_sent" if emitted else "unavailable",
         "setting_key": spec.key,

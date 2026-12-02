@@ -129,6 +129,40 @@ _PROACTIVE_SUBITEM_RE = re.compile(
 
 _PROACTIVE_CONTEXT_RE = re.compile(r"(主动搭话|主動搭話|\bproactive\b)", re.IGNORECASE)
 
+# Non-boolean writable setting patterns used to resolve targeted undo requests (e.g. "把音色改回去").
+_NON_BOOL_SETTING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("proactiveChatInterval", re.compile(r"(主动搭话间隔|主動搭話間隔|搭话间隔|搭話間隔|proactive\s+chat\s+interval)", re.IGNORECASE)),
+    ("proactiveVisionInterval", re.compile(r"(视觉(?:主动)?搭话间隔|視覺(?:主動)?搭話間隔|屏幕搭话间隔|螢幕搭話間隔|vision\s+interval)", re.IGNORECASE)),
+    ("independentAsrProviderPreference", re.compile(r"(语音识别(?:提供方|引擎|服务)|語音辨識(?:提供方|引擎|服務)|asr\s*provider|faster[\s_-]*whisper)", re.IGNORECASE)),
+    ("character.voice_id", re.compile(r"(音色|声音|聲音|配音|\bvoice\b|목소리|голос|\bvoz\b)", re.IGNORECASE)),
+    ("ui.language", re.compile(r"(界面语言|介面語言|显示语言|顯示語言|\bui\s+language\b|\binterface\s+language\b)", re.IGNORECASE)),
+    ("character.language_preference", re.compile(r"(对话语言|對話語言|聊天语言|聊天語言|角色语言|角色語言|语言偏好|語言偏好|\bcharacter\s+language\b|\blanguage\s+preference\b)", re.IGNORECASE)),
+    ("character.persona_preset", _PERSONA_PRESET_PHRASE_RE),
+    ("user.rename", re.compile(r"(称呼|稱呼|昵称|暱稱|名字|档案名|檔案名|叫我|喊我|\bname\b|\bnickname\b|\bcall\s+me\b)", re.IGNORECASE)),
+    ("user.profile", re.compile(r"(个人档案|個人檔案|我的档案|我的檔案|资料|資料|\bprofile\b)", re.IGNORECASE)),
+    ("proactive.mode", re.compile(r"(主动搭话|主動搭話|\bproactive(?:\s+(?:chat|mode))?\b)", re.IGNORECASE)),
+)
+
+# Generic words stripped when deciding whether an untargeted undo phrase has no specific setting reference.
+_GENERIC_UNDO_STRIP_RE = re.compile(
+    r"(?:"
+    r"改回去|撤销|撤回|撤銷|恢复|恢復|还原|還原|帮我|幫我|请|請|把|给|給|"
+    r"刚才改的|剛才改的|刚改的|剛改的|刚才|剛才|刚刚|剛剛|上一次|上一个|上一個|上一条|上一條|上次|最近|"
+    r"那个|那個|这个|這個|那条|那條|这条|這條|设置|設定|修改|改动|改動|变更|變更|操作|一下|吧|了|的|吗|嗎|啊|呀|呢|可以|能|"
+    r"\bundo\b|\brevert\b|\broll\s*back\b|\brollback\b|\bplease\b|\bpls\b|\bjust\b|"
+    r"\bthe\b|\ba\b|\ban\b|\bmy\b|\bthat\b|\bthis\b|\bit\b|\bone\b|"
+    r"\blast\b|\bprevious\b|\brecent\b|\blatest\b|\bprior\b|"
+    r"\bchanges?\b|\bsettings?\b|\bedits?\b|\bupdates?\b|\bactions?\b|\bback\b|\bto\b|\bbefore\b|\bfor\b|\bme\b|\bcan\b|\byou\b|\bcould\b|\bwould\b|"
+    r"元に戻して|元に戻す|元に戻|さっきの|さっき|設定を|設定|を|"
+    r"되돌려줘|되돌려|방금|설정|"
+    r"отмени|отменить|последнее|изменение|настройку|"
+    r"deshacer|revertir|último|cambio|ajuste|"
+    r"desfazer|reverter|última|alteração|ajuste|"
+    r"[\s,.;:!?，。！？、~'\"`()（）「」『』\-_]+"
+    r")",
+    re.IGNORECASE,
+)
+
 _PROTECTED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("proactiveVisionEnabled", re.compile(r"(隐私模式|隱私模式|\bprivacy\s+mode\b|プライバシーモード|개인정보\s*보호\s*모드)", re.IGNORECASE)),
     ("captureSelfUiMaskEnabled", re.compile(r"(截图遮住聊天记录|截圖遮住聊天紀錄|capture\s+self\s+ui\s+mask)", re.IGNORECASE)),
@@ -179,6 +213,55 @@ def _infer_proactive_mode_from_text(text: str) -> str | None:
     return None
 
 
+def _infer_target_setting_key_from_text(text: str) -> str | None:
+    """Resolve a canonical writable setting key referenced inside natural-language text."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    direct = resolve_setting_spec(cleaned)
+    if direct is not None and direct.is_writable:
+        return direct.key
+    has_proactive_context = bool(_PROACTIVE_CONTEXT_RE.search(cleaned))
+    for setting_key, pattern in _BOOL_SETTING_PATTERNS:
+        if setting_key == "focusModeEnabled" and has_proactive_context:
+            continue
+        if pattern.search(cleaned):
+            return setting_key
+    has_proactive_subitem = bool(_PROACTIVE_SUBITEM_RE.search(cleaned))
+    for setting_key, pattern in _NON_BOOL_SETTING_PATTERNS:
+        if setting_key == "proactive.mode" and has_proactive_subitem:
+            continue
+        if pattern.search(cleaned):
+            return setting_key
+    return None
+
+
+def _is_generic_undo_phrase(text: str) -> bool:
+    """Return True when an undo phrase does not name any specific setting."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return True
+    residual = _GENERIC_UNDO_STRIP_RE.sub("", cleaned).strip()
+    return residual == ""
+
+
+def _resolve_undo_intent(*, request: str, key: str | None, target_text: str) -> ParsedIntent | None:
+    """Resolve an undo intent without dropping a named setting target to key=None."""
+    if key and key.strip():
+        spec = resolve_setting_spec(key)
+        if spec is not None:
+            return ParsedIntent(action="undo", key=spec.key, raw_request=request)
+        return None
+    if target_text:
+        inferred_key = _infer_target_setting_key_from_text(target_text)
+        if inferred_key is not None:
+            return ParsedIntent(action="undo", key=inferred_key, raw_request=request)
+        if _is_generic_undo_phrase(target_text):
+            return ParsedIntent(action="undo", key=None, raw_request=request)
+        return None
+    return ParsedIntent(action="undo", key=None, raw_request=request)
+
+
 def parse_deterministic(
     *,
     action: str,
@@ -199,12 +282,7 @@ def parse_deterministic(
         return ParsedIntent(action="list", raw_request=request)
 
     if norm_action == "undo":
-        spec = resolve_setting_spec(key)
-        return ParsedIntent(
-            action="undo",
-            key=spec.key if spec is not None else None,
-            raw_request=request,
-        )
+        return _resolve_undo_intent(request=request, key=key, target_text=target_text)
 
     # Structured key provided directly by the model: zero extra LLM calls.
     if key and key.strip():
@@ -228,7 +306,7 @@ def parse_deterministic(
 
     # Check undo intent phrased under action="set" (never hijack action="get" or wh-questions).
     if norm_action != "get" and _UNDO_RE.search(target_text) and not _WH_QUESTION_RE.search(target_text):
-        return ParsedIntent(action="undo", raw_request=request)
+        return _resolve_undo_intent(request=request, key=key, target_text=target_text)
 
     # Check protected/guided categories before writable patterns so privacy/visit/api_keys are caught immediately.
     is_preset_phrase = bool(_PERSONA_PRESET_PHRASE_RE.search(target_text))
