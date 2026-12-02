@@ -777,7 +777,13 @@ class ChannelService:
         policy: MemoryAccessPolicy,
         language: str | None,
     ) -> DialogueTurnResult:
-        from nekopower.host.templates import TemplateError, builtin_templates
+        from nekopower.host.templates import (
+            MESSENGER_WITHHELD,
+            PROMPT_PROFILES,
+            READ_ONLY_WITHHELD,
+            TemplateError,
+            builtin_templates,
+        )
         from nekopower.runtime.protocol import GatewaySpec, RuntimeLimits, TaskAgentSpec
         from utils.tokenize import truncate_to_tokens
 
@@ -875,7 +881,13 @@ class ChannelService:
         head_digest = hashlib.sha256((instructions or "").encode("utf-8")).hexdigest()[:12]
         head_of = f"messenger:{head_digest}"
 
-        disabled_tools = sorted(template.withheld() | {"report"})
+        builtin_messenger = builtin_templates().get("messenger")
+        baseline_withheld = (
+            builtin_messenger.withheld()
+            if builtin_messenger is not None
+            else frozenset(READ_ONLY_WITHHELD) | frozenset(MESSENGER_WITHHELD)
+        )
+        disabled_tools = sorted(template.withheld() | baseline_withheld | {"report"})
         turn_id = f"dialogue:{session.id}:{uuid.uuid4().hex[:12]}"
         custom_tools = self._build_dialogue_tools(lanlan_name=lanlan_name, language=language, policy=policy)
         budget_state: dict[str, Any] = {
@@ -973,7 +985,8 @@ class ChannelService:
                 "limits": RuntimeLimits(max_turns=min(max_requests, template.max_requests or max_requests)),
             }
             if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}):
-                spec_kwargs["prompt_profile"] = getattr(template, "prompt_profile", "dialogue") or "dialogue"
+                # Hard-enforce dialogue prompt profile regardless of any custom messenger.md override.
+                spec_kwargs["prompt_profile"] = "dialogue" if "dialogue" in PROMPT_PROFILES else PROMPT_PROFILES[0]
             spec = TaskAgentSpec(**spec_kwargs)
 
             self._task_agents.register_dialogue_listener(

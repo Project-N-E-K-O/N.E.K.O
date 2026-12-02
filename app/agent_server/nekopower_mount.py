@@ -608,7 +608,7 @@ async def _record_task_agent_tokens(commission_id: str, input_tokens: int, outpu
     return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 
-async def _check_task_agent_quota(commission_id: str) -> bool:
+async def _check_task_agent_quota(commission_id: str, *, notify_if_exceeded: bool = True) -> bool:
     """Check today's shared free quota state off-loop without consuming a request unit.
 
     Returns False once any daily limit (requests, non-cached input tokens, or output
@@ -622,7 +622,7 @@ async def _check_task_agent_quota(commission_id: str) -> bool:
     get_status = getattr(cm, "aget_agent_quota_status", None)
     if not callable(get_status):
         return True
-    info = await get_status(metered=True, notify_if_exceeded=True)
+    info = await get_status(metered=True, notify_if_exceeded=notify_if_exceeded)
     return not bool(isinstance(info, dict) and info.get("exceeded"))
 
 

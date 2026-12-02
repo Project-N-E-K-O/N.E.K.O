@@ -2391,7 +2391,7 @@ async def handle_proactive_chat(
             is_restricted_screen_only=is_restricted_screen_only,
         )
         messenger_can_see_images = False
-        if vision_content and messenger_candidate and not model_config.has_vision_model:
+        if vision_content and messenger_candidate:
             messenger_can_see_images = await query_messenger_image_support(
                 lanlan_name=lanlan_name,
                 log=logger,
@@ -2786,6 +2786,9 @@ async def handle_proactive_chat(
             is_restricted_screen_only=is_restricted_screen_only,
             window_source_active="window" in sources,
             messenger_privacy_mode_check=_privacy_mode_active_for_round,
+            messenger_supports_images=(
+                messenger_can_see_images if (vision_content and messenger_candidate) else None
+            ),
             log=logger,
         )
         await commitment_offer.record_if_offered()

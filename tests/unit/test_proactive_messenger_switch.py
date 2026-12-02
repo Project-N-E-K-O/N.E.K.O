@@ -1631,3 +1631,93 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     )
     assert res_normal.result is None
     assert res_normal.response_text == "Pass me the jasmine tea when you take a break!"
+
+
+@pytest.mark.asyncio
+async def test_text_only_messenger_with_legacy_vision_runs_text_only_and_preserves_legacy_fallback_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When has_vision_model=True and Messenger is text-only, Messenger runs text-only without screen_section, while legacy fallback still keeps the screenshot."""
+    jpeg_b64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgc="
+
+    # Part A: Text-only Messenger succeeds directly (no images_unsupported fallback, no screen_section, text-only delivery).
+    harness_ok = _build_service_harness(
+        monkeypatch,
+        tmp_path / "case_ok",
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=True,
+        messenger_supports_images=False,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "CodeEditor", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+    res_ok = await _invoke_proactive(harness_ok, enabled_modes=["vision"])
+    assert res_ok.status_code == 200
+    assert res_ok.body["action"] == "chat"
+    assert harness_ok.seen_legacy_messages == []
+
+    messenger_posts = [
+        c for c in harness_ok.post_calls if "/nekopower/dialogue/proactive_turn" in str(c["url"])
+    ]
+    assert len(messenger_posts) == 1
+    payload = messenger_posts[0]["json"]
+    assert payload["images"] == []
+    assert payload["context_tier"] == "activity"
+    # Screen prompt section stripped for text-only Messenger.
+    assert "screenshot" not in payload["prompt_text"].lower()
+    assert (
+        harness_ok.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"]
+        is None
+    )
+    assert res_ok.body.get("screen_observation") is None
+
+    # Part B: Same config, but Messenger falls back -> legacy Phase 2 STILL receives the screenshot and preserves visual delivery.
+    async def _messenger_timeout(_url: str, **_kwargs):
+        return _FakeResponse(
+            status_code=200,
+            json_data={
+                "ok": False,
+                "fallback": True,
+                "text": "",
+                "tool_used": False,
+                "tools_called": [],
+                "session_id": None,
+                "reason": "timeout",
+            },
+        )
+
+    harness_fb = _build_service_harness(
+        monkeypatch,
+        tmp_path / "case_fb",
+        agent_enabled=True,
+        privacy_mode=False,
+        vision_enabled=True,
+        conversation_model_supports_vision=True,
+        messenger_supports_images=False,
+        messenger_post_handler=_messenger_timeout,
+        sources_override=(
+            ["vision"],
+            {"vision": {"window_title": "CodeEditor", "screenshot_b64": jpeg_b64}},
+            False,
+        ),
+        fresh_screenshot_b64=jpeg_b64,
+    )
+    res_fb = await _invoke_proactive(harness_fb, enabled_modes=["vision"])
+    assert res_fb.status_code == 200
+    assert res_fb.body["action"] == "chat"
+    assert len(harness_fb.seen_legacy_messages) == 1
+    human_content = harness_fb.seen_legacy_messages[0][1].content
+    assert isinstance(human_content, list) and any(
+        isinstance(part, dict) and part.get("type") == "image_url" for part in human_content
+    )
+    assert (
+        harness_fb.mgr.finish_proactive_delivery.await_args.kwargs["vision_screenshot_b64"]
+        == jpeg_b64
+    )
+    assert res_fb.body.get("screen_observation") is not None

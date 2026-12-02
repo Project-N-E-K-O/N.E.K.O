@@ -1405,7 +1405,7 @@ describe('several familiars at work in one project', () => {
       loose: [],
       channels: [
         {
-          id: 'cb-1',
+          id: 1,
           lanlan_name: 'Xiao8',
           channel_kind: 'main',
           session_key: 'main',

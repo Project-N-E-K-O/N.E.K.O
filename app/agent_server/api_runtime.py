@@ -1051,6 +1051,26 @@ def _dialogue_fallback(reason: str, *, session_id: Optional[str] = None) -> Dict
     }
 
 
+async def _run_dialogue_quota_check(
+    checker: Any,
+    commission_id: str,
+    *,
+    notify_if_exceeded: bool,
+) -> bool:
+    """Invoke ``_check_task_agent_quota`` forwarding ``notify_if_exceeded`` when supported."""
+    import inspect
+
+    try:
+        params = inspect.signature(checker).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "notify_if_exceeded" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return bool(await checker(commission_id, notify_if_exceeded=notify_if_exceeded))
+    return bool(await checker(commission_id))
+
+
 async def _probe_dialogue_model_caps(
     *,
     lanlan_name: str,
@@ -1125,7 +1145,9 @@ async def nekopower_dialogue_capabilities(
     needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
     if needs_free_quota:
         try:
-            quota_ok = await _check_task_agent_quota("dialogue:proactive")
+            quota_ok = await _run_dialogue_quota_check(
+                _check_task_agent_quota, "dialogue:proactive", notify_if_exceeded=False
+            )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - fail closed when quota cannot be checked
@@ -1154,6 +1176,8 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     from config import nekopower_settings as np_settings
 
     from .nekopower_mount import _check_task_agent_quota
+
+    handler_started = time.monotonic()
 
     body = payload if isinstance(payload, dict) else {}
     lanlan_name = body.get("lanlan_name")
@@ -1209,29 +1233,50 @@ async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
     memory_scope = body.get("memory_scope")
     subjects = body.get("subjects")
     context_tier = body.get("context_tier")
-    timeout_seconds = body.get("timeout_seconds", np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    raw_timeout = body.get("timeout_seconds", np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    try:
+        parsed_timeout = float(raw_timeout) if not isinstance(raw_timeout, bool) else float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    except (TypeError, ValueError):
+        parsed_timeout = float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    if not math.isfinite(parsed_timeout):
+        parsed_timeout = float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    total_budget = max(
+        float(np_settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS),
+        min(parsed_timeout, float(np_settings.DIALOGUE_TURN_MAX_TIMEOUT_SECONDS)),
+    )
     max_output_tokens = body.get("max_output_tokens", np_settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS)
     max_requests = body.get("max_requests", np_settings.DIALOGUE_TURN_MAX_REQUESTS)
     lang = _resolve_session_language(body.get("language"))
 
     try:
-        host = await ready_host()
-        result = await host.run_dialogue_turn(
-            lanlan_name=clean_name,
-            prompt_text=prompt_text.strip(),
-            session_key=clean_key,
-            channel_kind=clean_channel,
-            system_context=system_context if isinstance(system_context, str) else "",
-            images=images if isinstance(images, list) else (),
-            timeout_seconds=timeout_seconds,
-            memory_scope=memory_scope if isinstance(memory_scope, str) and memory_scope.strip() else "main",
-            subjects=subjects if isinstance(subjects, list) else (),
-            context_tier=context_tier.strip() if isinstance(context_tier, str) and context_tier.strip() else "screen",
-            language=lang,
-            max_output_tokens=max_output_tokens,
-            max_requests=max_requests,
+        remaining_for_host = total_budget - (time.monotonic() - handler_started)
+        if remaining_for_host <= 0:
+            return _dialogue_fallback("timeout")
+        host = await asyncio.wait_for(ready_host(), timeout=remaining_for_host)
+        remaining_for_turn = total_budget - (time.monotonic() - handler_started)
+        if remaining_for_turn <= 0:
+            return _dialogue_fallback("timeout")
+        result = await asyncio.wait_for(
+            host.run_dialogue_turn(
+                lanlan_name=clean_name,
+                prompt_text=prompt_text.strip(),
+                session_key=clean_key,
+                channel_kind=clean_channel,
+                system_context=system_context if isinstance(system_context, str) else "",
+                images=images if isinstance(images, list) else (),
+                timeout_seconds=remaining_for_turn,
+                memory_scope=memory_scope if isinstance(memory_scope, str) and memory_scope.strip() else "main",
+                subjects=subjects if isinstance(subjects, list) else (),
+                context_tier=context_tier.strip() if isinstance(context_tier, str) and context_tier.strip() else "screen",
+                language=lang,
+                max_output_tokens=max_output_tokens,
+                max_requests=max_requests,
+            ),
+            timeout=remaining_for_turn,
         )
         return result.to_dict()
+    except asyncio.TimeoutError:
+        return _dialogue_fallback("timeout")
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - never break proactive chat; fall back cleanly

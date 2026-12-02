@@ -427,7 +427,7 @@ export interface BoardProject {
 }
 
 export interface BoardChannel {
-  id: string
+  id: number
   lanlan_name: string
   channel_kind: string
   session_key: string

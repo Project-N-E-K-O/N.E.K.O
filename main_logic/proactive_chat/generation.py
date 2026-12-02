@@ -982,6 +982,7 @@ async def _run_phase2_generation(
     is_restricted_screen_only: bool = False,
     window_source_active: bool = False,
     messenger_privacy_mode_check: Callable[[], Awaitable[bool]] | None = None,
+    messenger_supports_images: bool | None = None,
 ) -> Phase2GuardedOutput:
     """Own Phase 2 messages, model stream, and output guards.
 
@@ -1199,6 +1200,7 @@ async def _run_phase2_generation(
             (not privacy_active)
             and (not vision_declined)
             and live_consent_check()
+            and (messenger_supports_images is not False)
         )
         messenger_payload = build_messenger_turn_payload(
             lanlan_name=lanlan_name,

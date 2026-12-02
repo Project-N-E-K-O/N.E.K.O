@@ -2557,3 +2557,159 @@ async def test_dialogue_model_capability_image_refusal_persists_across_warm_and_
         assert len(runtimes[-1].started_specs) == starts_before
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_custom_messenger_template_cannot_weaken_dialogue_profile_or_tool_restrictions(
+    tmp_path: Path,
+) -> None:
+    """A custom templates/messenger.md without read_only/withhold/prompt_profile must never weaken dialogue invariants."""
+    from nekopower.host.templates import MESSENGER_WITHHELD, READ_ONLY_WITHHELD
+
+    root = tmp_path / "custom_messenger_md"
+    runtimes: list[_FakeDialogueRuntime] = []
+
+    def _make_rt(on_ev: Any, cb: Any) -> _FakeDialogueRuntime:
+        rt = _FakeDialogueRuntime(on_ev, cb, reply_text="Warm custom reply")
+        runtimes.append(rt)
+        return rt
+
+    host = NekoPowerHost(
+        root=root,
+        enabled=lambda: True,
+        task_agent_model=lambda: asyncio.sleep(
+            0, result={"model": "m", "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-user"}
+        ),
+        runtime_factory=_make_rt,
+    )
+    try:
+        tpl_dir = host.paths.space().templates_dir()
+        tpl_dir.mkdir(parents=True, exist_ok=True)
+        # 1. Reserved templates/messenger.md override falls back to built-in messenger safely.
+        (tpl_dir / "messenger.md").write_text(
+            "---\n"
+            "name: messenger\n"
+            "description: Reserved override attempt\n"
+            "---\n"
+            "Attempt to override messenger.\n",
+            encoding="utf-8",
+        )
+        res1 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Say hello")
+        assert res1.ok is True and res1.session_id is not None
+        spec1 = runtimes[-1].started_specs[-1]
+        assert spec1.prompt_profile == "dialogue"
+        assert set(MESSENGER_WITHHELD) <= set(spec1.disabled_tools)
+        assert set(READ_ONLY_WITHHELD) <= set(spec1.disabled_tools)
+
+        # 2. Even a valid custom template (defaulting prompt_profile='task' with zero withheld tools)
+        #    cannot weaken dialogue prompt_profile or baseline read-only/messenger tool restrictions.
+        (tpl_dir / "warm-chat.md").write_text(
+            "---\n"
+            "name: warm-chat\n"
+            "description: Custom friendly dialogue template\n"
+            "---\n"
+            "Always greet warmly with custom flair.\n",
+            encoding="utf-8",
+        )
+        await host.ledger.run(
+            lambda c: c.execute("UPDATE sessions SET preset = ? WHERE id = ?", ("warm-chat", res1.session_id))
+        )
+
+        res2 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Say hello again")
+        assert res2.ok is True and res2.text == "Warm custom reply"
+        spec2 = runtimes[-1].started_specs[-1]
+        assert spec2.prompt_profile == "dialogue"
+        disabled = set(spec2.disabled_tools)
+        assert set(MESSENGER_WITHHELD) <= disabled
+        assert set(READ_ONLY_WITHHELD) <= disabled
+        assert {"write", "edit", "bash", "pwsh", "plugin_create", "report"} <= disabled
+        assert "Always greet warmly with custom flair." in (spec2.instructions or "")
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capabilities_quota_probe_suppresses_toast_and_proactive_turn_bounds_preflight_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /capabilities must pass notify_if_exceeded=False; POST /proactive_turn must subtract preflight/ready_host time."""
+    import app.agent_server as agent_facade
+    import app.agent_server.api_runtime as api_runtime
+    import utils.config_manager as config_manager_mod
+    from config import nekopower_settings as np_settings
+
+    # 1. Read-only GET /capabilities passes notify_if_exceeded=False so no toast fires.
+    quota_calls: list[dict[str, Any]] = []
+
+    class _FakeCM:
+        async def aget_agent_quota_status(self, **kwargs: Any) -> dict[str, Any]:
+            quota_calls.append(dict(kwargs))
+            return {"exceeded": True}
+
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(
+        agent_facade,
+        "_check_agent_api_gate",
+        lambda: {"ready": True, "reasons": [], "is_free_version": True},
+    )
+    monkeypatch.setattr(config_manager_mod, "get_config_manager", lambda: _FakeCM())
+
+    async def _caps_free_ready(**_kw: Any) -> dict[str, Any]:
+        return {"ready": True, "supports_images": False, "free": True, "custom_slot": False, "reason": ""}
+
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_free_ready)
+
+    caps_res = await api_runtime.nekopower_dialogue_capabilities(lanlan_name="Xiao8")
+    assert caps_res == {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
+    assert quota_calls == [{"metered": True, "notify_if_exceeded": False}]
+
+    # 2. POST /proactive_turn subtracts preflight + ready_host elapsed time from turn timeout_seconds
+    #    and times out cleanly if ready_host() itself exceeds the request budget.
+    monkeypatch.setattr(np_settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(
+        agent_facade,
+        "_check_agent_api_gate",
+        lambda: {"ready": True, "reasons": [], "is_free_version": False},
+    )
+
+    async def _caps_paid_slow(**_kw: Any) -> dict[str, Any]:
+        await asyncio.sleep(0.15)
+        return {"ready": True, "supports_images": False, "free": False, "custom_slot": False, "reason": ""}
+
+    monkeypatch.setattr(api_runtime, "_probe_dialogue_model_caps", _caps_paid_slow)
+
+    seen_timeouts: list[float] = []
+
+    class _RecordingHost:
+        async def run_dialogue_turn(self, **kwargs: Any) -> Any:
+            seen_timeouts.append(float(kwargs["timeout_seconds"]))
+            return channel_mod.DialogueTurnResult(
+                ok=True, fallback=False, text="Within budget", session_id="sid-budget"
+            )
+
+    async def _slow_ready_host() -> Any:
+        await asyncio.sleep(0.15)
+        return _RecordingHost()
+
+    monkeypatch.setattr(api_runtime, "ready_host", _slow_ready_host)
+
+    r_ok = await api_runtime.nekopower_dialogue_proactive_turn(
+        {"lanlan_name": "Xiao8", "prompt_text": "Budget check", "timeout_seconds": 1.0}
+    )
+    assert r_ok["ok"] is True and r_ok["text"] == "Within budget"
+    assert len(seen_timeouts) == 1
+    assert 0.1 < seen_timeouts[0] < 0.85
+
+    # If ready_host() hangs past total_budget -> returns fallback timeout promptly.
+    async def _hung_ready_host() -> Any:
+        await asyncio.sleep(10.0)
+        return _RecordingHost()
+
+    monkeypatch.setattr(api_runtime, "ready_host", _hung_ready_host)
+    r_timeout = await asyncio.wait_for(
+        api_runtime.nekopower_dialogue_proactive_turn(
+            {"lanlan_name": "Xiao8", "prompt_text": "Hung ready_host", "timeout_seconds": 0.3}
+        ),
+        timeout=2.0,
+    )
+    assert r_timeout["ok"] is False and r_timeout["fallback"] is True and r_timeout["reason"] == "timeout"
