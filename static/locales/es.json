@@ -4893,7 +4893,95 @@
             "heavyPlanHint": "Plan extenso: revísalo en el chat o en los detalles del familiar",
             "heavyPermissionHint": "Revisa el contenido completo antes de decidir",
             "heavyQuestionsHint": "Requiere varias opciones: complétalo en el chat",
-            "heavyQuestionsSummary": "{{count}} preguntas pendientes"
+            "heavyQuestionsSummary": "{{count}} preguntas pendientes",
+            "settings": {
+                "title": "Cambiar ajuste",
+                "categories": {
+                    "self_setting": "Ajustes propios",
+                    "self_persona": "Perfil y persona"
+                },
+                "risk": {
+                    "low": "Riesgo bajo",
+                    "medium": "Riesgo medio",
+                    "persona": "Perfil y persona"
+                },
+                "before": "Antes",
+                "after": "Después",
+                "diffToggleShow": "Ver cambios",
+                "diffToggleHide": "Ocultar cambios",
+                "diffMissing": "Faltan los detalles del cambio; la aprobación está desactivada por seguridad.",
+                "emptyValue": "(vacío)",
+                "valueOn": "Activado",
+                "valueOff": "Desactivado",
+                "restartsSession": "Este cambio finalizará la sesión de voz o chat actual.",
+                "clearsRecentHistory": "Este cambio borrará el historial de conversación reciente (deshacer no restaurará los mensajes borrados).",
+                "conflicts": {
+                    "privacy_mode_blocks_vision": "El Modo Privacidad está activado, así que el chat proactivo visual no tendrá efecto. Para desactivarlo, cámbialo manualmente en {{location}}.",
+                    "proactive_master_switch_off": "El interruptor general del chat proactivo está desactivado; esta opción se aplicará cuando lo actives (no se activará automáticamente).",
+                    "custom_prompt_conflicts_with_preset": "Esta tarjeta de personaje tiene ajustes personalizados; un preajuste de persona puede entrar en conflicto o sobrescribirlos parcialmente. Para editar los ajustes originales, ve a {{location}}.",
+                    "voice_incompatible_or_starting": "Esta voz no es compatible con la ruta de voz actual o hay una sesión de voz iniciándose. Revisa {{location}} o inténtalo de nuevo más tarde.",
+                    "independent_asr_disabled": "El ASR independiente está desactivado; esta preferencia de proveedor surtirá efecto cuando lo actives.",
+                    "concurrent_drift": "Este ajuste cambió en otro lugar mientras se esperaba confirmación; se canceló la actualización para evitar sobrescribirlo."
+                },
+                "uiLocations": {
+                    "permissions": "Entorno de familiares → Permisos",
+                    "usage_limit": "Entorno de familiares → Contexto y compactación → Límites de uso",
+                    "landing_settings": "Entorno de familiares → Permisos → Integración",
+                    "api_settings": "Claves API",
+                    "privacy": "Modo Privacidad",
+                    "visit": "Visitas → Permitir visitas",
+                    "character_editor": "Configuración de personajes → General (Gestión de tarjetas de personaje)",
+                    "memory_manager": "Explorador de memoria",
+                    "storage": "Selección de ubicación de almacenamiento",
+                    "plugin_manager": "Plugins",
+                    "remote_access": "Ajustes → Avanzado → Acceso remoto",
+                    "widget_mode": "Ajustes → Activar asomarse por el borde",
+                    "desktop_settings": "Bandeja del sistema → Ajustes"
+                },
+                "settingKeys": {
+                    "proactive": {
+                        "mode": "Modo de chat proactivo"
+                    },
+                    "proactiveChatEnabled": "Chat proactivo",
+                    "proactiveVisionChatEnabled": "Compartir pantalla",
+                    "proactiveNewsChatEnabled": "Sitio web de noticias",
+                    "proactiveCommunityChatEnabled": "Universo Miau",
+                    "proactiveVideoChatEnabled": "Sitio web de vídeos",
+                    "proactivePersonalChatEnabled": "Actualizaciones personales",
+                    "proactiveMusicEnabled": "Recomendación musical",
+                    "proactiveMemeEnabled": "Compartir memes",
+                    "proactiveMiniGameInviteEnabled": "Invitaciones a minijuegos",
+                    "proactiveTheaterInviteEnabled": "Teatro",
+                    "proactiveChatInterval": "Intervalo de chat proactivo",
+                    "proactiveVisionInterval": "Intervalo de chat visual",
+                    "subtitleEnabled": "Subtítulos en tiempo real",
+                    "mergeMessagesEnabled": "Fusionar mensajes",
+                    "avatarReactionBubbleEnabled": "Burbuja de expresión",
+                    "slopFilterEnabled": "Expresión natural",
+                    "focusModeEnabled": "Modo enfoque",
+                    "focusCognitionEnabled": "Modo concentración",
+                    "noiseReductionEnabled": "Reducción de ruido",
+                    "voiceInputResourceOptimizationEnabled": "Optimización inteligente de recursos",
+                    "screenshot": {
+                        "local_save_enabled": "Guardar capturas localmente"
+                    },
+                    "character": {
+                        "voice_id": "Voz del personaje",
+                        "language_preference": "Idioma del personaje",
+                        "persona_preset": "Preajuste de persona"
+                    },
+                    "ui": {
+                        "language": "Idioma de la interfaz"
+                    },
+                    "autoMemoryRecallEnabled": "Recordar automáticamente",
+                    "independentAsrEnabled": "ASR independiente",
+                    "independentAsrProviderPreference": "Proveedor de ASR independiente",
+                    "user": {
+                        "profile": "Mi perfil",
+                        "rename": "Mi nombre"
+                    }
+                }
+            }
         },
         "taskOutcome": {
             "statusCompleted": "Completado",

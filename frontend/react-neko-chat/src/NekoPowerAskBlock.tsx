@@ -5,7 +5,21 @@ import { powerDetailRefSchema, type ChatMessage, type MessageAction, type Messag
 
 type AskBlock = Extract<MessageBlock, { type: 'nekopower_ask' }>;
 
-function resolveAskDetailRef(block: AskBlock, fallbackTab: PowerDetailRef['tab']): PowerDetailRef {
+function isSelfSettingsBlock(block: AskBlock): boolean {
+  const question = (block.question && typeof block.question === 'object' ? block.question : {}) as Record<string, unknown>;
+  const detail = (question.detail && typeof question.detail === 'object' ? question.detail : {}) as Record<string, unknown>;
+  return block.taskId.startsWith('self-settings:')
+    || block.questionId.startsWith('self-settings:')
+    || question.domain === 'self_settings'
+    || question.category === 'self_setting'
+    || question.category === 'self_persona'
+    || Boolean(detail.setting_change && typeof detail.setting_change === 'object' && !Array.isArray(detail.setting_change));
+}
+
+function resolveAskDetailRef(block: AskBlock, fallbackTab: PowerDetailRef['tab']): PowerDetailRef | null {
+  // Self-settings confirmation cards live in main_server, not the familiar commission store:
+  // never route them to CommissionDetail.vue (which would 404).
+  if (isSelfSettingsBlock(block)) return null;
   const rawRef = (block.question as Record<string, unknown> | null | undefined)?.commission_ref;
   const parsed = powerDetailRefSchema.safeParse(rawRef);
   if (parsed.success) {
@@ -26,7 +40,9 @@ export const NEKOPOWER_ASK_SETTLE_MS = 900;
 // A command or path longer than this is not read at a glance: it is shown whole before an
 // approval that holds for more than this once is offered.
 const GLANCE_CHARS = 80;
+const SETTING_DIFF_LONG_CHARS = 80;
 const WIDE_CHOICES = ['always', 'session'];
+const SETTING_CHOICES = ['once', 'deny'];
 const CHOICE_WORDS: Record<string, [string, string]> = {
   always: ['agent.ask.always', 'Always allow'],
   session: ['agent.ask.session', 'Allow for this task'],
@@ -35,6 +51,133 @@ const CHOICE_WORDS: Record<string, [string, string]> = {
 };
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+export interface SettingConflictWarning {
+  code: string;
+  uiLocationId: string;
+  message: string;
+}
+
+export interface SettingDiffItem {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface SettingChangeView {
+  settingKey: string;
+  risk: string;
+  isPersona: boolean;
+  via: string;
+  targetName: string;
+  restartsSession: boolean;
+  clearsRecentHistory: boolean;
+  conflictWarnings: SettingConflictWarning[];
+  diffs: SettingDiffItem[];
+  hasLongDiff: boolean;
+}
+
+function formatSettingValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return i18n('agent.ask.settings.emptyValue', '(empty)');
+  }
+  if (typeof value === 'boolean') {
+    return value
+      ? i18n('agent.ask.settings.valueOn', 'On')
+      : i18n('agent.ask.settings.valueOff', 'Off');
+  }
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  try { return JSON.stringify(value); } catch { return String(value); }
+}
+
+function settingFieldLabel(field: string): string {
+  if (!field) return '';
+  return i18n(`agent.ask.settings.settingKeys.${field}`, field);
+}
+
+function settingConflictText(warning: SettingConflictWarning): string {
+  const vars = warning.uiLocationId
+    ? { location: i18n(`agent.ask.settings.uiLocations.${warning.uiLocationId}`, warning.uiLocationId) }
+    : undefined;
+  return i18n(`agent.ask.settings.conflicts.${warning.code}`, warning.message || warning.code, vars);
+}
+
+function settingChangeOf(
+  question: Record<string, unknown>,
+  detail: Record<string, unknown>,
+): SettingChangeView | null {
+  let raw: Record<string, unknown> | null = detail.setting_change && typeof detail.setting_change === 'object' && !Array.isArray(detail.setting_change)
+    ? detail.setting_change as Record<string, unknown>
+    : null;
+  if (!raw && question.domain === 'self_settings') {
+    const merged: Record<string, unknown> = { ...detail, ...question };
+    const hasMeta = Boolean(
+      text(merged.setting_key)
+      || text(merged.warning)
+      || text(merged.risk)
+      || text(merged.action_kind)
+      || merged.restarts_session === true
+      || merged.clears_recent_history === true
+      || Array.isArray(merged.diffs)
+      || Array.isArray(merged.diff_items)
+      || Array.isArray(merged.conflict_warnings),
+    );
+    if (hasMeta) raw = merged;
+  }
+  if (!raw) return null;
+  const category = text(question.category);
+  const risk = text(raw.risk) || (category === 'self_persona' ? 'persona' : 'medium');
+  const isPersona = risk === 'persona' || category === 'self_persona';
+  const conflictWarnings: SettingConflictWarning[] = (Array.isArray(raw.conflict_warnings) ? raw.conflict_warnings : [])
+    .flatMap(item => {
+      if (typeof item === 'string') {
+        const codeOnly = text(item);
+        return codeOnly ? [{ code: codeOnly, uiLocationId: '', message: '' }] : [];
+      }
+      if (!item || typeof item !== 'object') return [];
+      const obj = item as Record<string, unknown>;
+      const code = text(obj.code);
+      if (!code) return [];
+      return [{ code, uiLocationId: text(obj.ui_location_id), message: text(obj.message) }];
+    });
+  const directWarning = text(raw.warning);
+  if (directWarning && !conflictWarnings.some(item => item.message === directWarning)) {
+    conflictWarnings.push({ code: 'warning', uiLocationId: '', message: directWarning });
+  }
+  const rawDiffs = Array.isArray(raw.diffs) ? raw.diffs : (Array.isArray(raw.diff_items) ? raw.diff_items : []);
+  const diffs: SettingDiffItem[] = rawDiffs
+    .flatMap(item => {
+      if (!item || typeof item !== 'object') return [];
+      const obj = item as Record<string, unknown>;
+      const field = text(obj.field) || text(obj.label) || text(obj.key);
+      if (!field) return [];
+      const beforeVal = 'before' in obj ? obj.before : ('old' in obj ? obj.old : obj.old_value);
+      const afterVal = 'after' in obj ? obj.after : ('new' in obj ? obj.new : obj.new_value);
+      return [{
+        field,
+        before: formatSettingValue(beforeVal),
+        after: formatSettingValue(afterVal),
+      }];
+    });
+  const hasLongDiff = diffs.some(
+    item => item.before.length > SETTING_DIFF_LONG_CHARS
+      || item.after.length > SETTING_DIFF_LONG_CHARS
+      || item.before.includes('\n')
+      || item.after.includes('\n'),
+  );
+  return {
+    settingKey: text(raw.setting_key),
+    risk,
+    isPersona,
+    via: text(raw.via) || text(raw.action_kind),
+    targetName: text(raw.target_name),
+    restartsSession: raw.restarts_session === true,
+    clearsRecentHistory: raw.clears_recent_history === true,
+    conflictWarnings,
+    diffs,
+    hasLongDiff,
+  };
+}
 
 // What the user typed and picked for a question that is not answered yet, by task and question.
 // Above the composer one question is shown at a time: one that gives way to another (of another
@@ -112,8 +255,20 @@ function saidHere(question: Record<string, unknown>): { line: string; cut: boole
 /** What a question of a NekoPower commission is shown and answered by. */
 export function askView(question: Record<string, unknown>) {
   const detail = (question.detail && typeof question.detail === 'object' ? question.detail : {}) as Record<string, unknown>;
-  const options = (Array.isArray(question.options) ? question.options : [])
-    .filter((option): option is string => typeof option === 'string' && option in CHOICE_WORDS);
+  const settingChange = settingChangeOf(question, detail);
+  const isSelfSetting = Boolean(settingChange)
+    || question.domain === 'self_settings'
+    || question.category === 'self_setting'
+    || question.category === 'self_persona';
+  const isSelfPersona = Boolean(settingChange?.isPersona) || question.category === 'self_persona';
+  const rawOptions = Array.isArray(question.options)
+    ? question.options
+    : (Array.isArray(question.choices) ? question.choices : []);
+  const options = rawOptions.filter((option): option is string => {
+    if (typeof option !== 'string' || !(option in CHOICE_WORDS)) return false;
+    if (isSelfSetting && !SETTING_CHOICES.includes(option)) return false;
+    return true;
+  });
   const questions: AskQuestion[] = (Array.isArray(question.questions) ? question.questions : []).flatMap((item, index) => {
     if (!item || typeof item !== 'object') return [];
     const asked = item as Record<string, unknown>;
@@ -153,8 +308,9 @@ export function askView(question: Record<string, unknown>) {
     ? Object.fromEntries(Object.entries(rawQuestionParams).map(([k, v]) => [k, String(v ?? '')]))
     : undefined;
   const questionText = questionKey ? i18n(questionKey, text(question.question), questionParams) : text(question.question);
+  const settingFallbackLine = settingChange?.settingKey ? settingFieldLabel(settingChange.settingKey) : '';
   const line = shape === 'permission'
-    ? said.line || whole || text(detail.title) || text(detail.tool) || text(question.category)
+    ? said.line || questionText || settingFallbackLine || whole || text(detail.title) || text(detail.tool) || text(question.category)
     : [questionText, text(question.details)].filter(Boolean).join(' ');
   return {
     shape,
@@ -172,6 +328,9 @@ export function askView(question: Record<string, unknown>) {
     planText: text(question.plan_text),
     planPath: text(question.plan_path),
     planSummary: text(question.plan_summary),
+    settingChange,
+    isSelfSetting,
+    isSelfPersona,
     options,
     questions,
     quick: questions.length === 1 && !questions[0].multi,
@@ -226,6 +385,11 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   // Keep plan text visible by default on pending approvals so a misleading summary cannot hide edits.
   const [planOpen, setPlanOpen] = useState(open);
   useEffect(() => { setPlanOpen(open); }, [draftKey, open]);
+  const defaultSettingDiffOpen = Boolean(
+    open && view.settingChange && (view.settingChange.isPersona || !view.settingChange.hasLongDiff),
+  );
+  const [settingDiffOpen, setSettingDiffOpen] = useState(defaultSettingDiffOpen);
+  useEffect(() => { setSettingDiffOpen(defaultSettingDiffOpen); }, [draftKey, defaultSettingDiffOpen]);
   const [settling, setSettling] = useState(settle);
   useEffect(() => {
     if (!settle) return;
@@ -235,6 +399,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
 
   const isPlanApproval = view.planApproval || Boolean(view.planText);
   const planBlocked = open && isPlanApproval && (!view.planText || !planOpen);
+  const personaDiffMissing = Boolean(view.isSelfPersona && (!view.settingChange || view.settingChange.diffs.length === 0));
+  const planDetailRef = resolveAskDetailRef(block, 'plan');
+  const wideDetailRef = resolveAskDetailRef(block, 'overview');
   const held = !interactive || block.state !== 'pending' || settling;
   const displayQuestionText = (item: AskQuestion) => {
     const trimmedPlan = view.planText.trim();
@@ -251,6 +418,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   const somePicked = Object.values(picked).some(labels => labels.length);
   const give = (given: Record<string, unknown>, allowWhenPlanBlocked = false) => {
     if (held || (planBlocked && !allowWhenPlanBlocked)) return;
+    if (personaDiffMissing && typeof given.choice === 'string' && given.choice !== 'deny') return;
     onAction?.(message, {
       id: 'answer', label: 'answer', action: 'nekopower_ask_answer',
       payload: { taskId: block.taskId, questionId: block.questionId, ...given },
@@ -344,19 +512,21 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
               onClick={() => setPlanOpen(!planOpen)}>
               {planOpen ? i18n('agent.ask.hideWhole', 'Show less') : i18n('agent.ask.showWhole', 'Show all of it')}
             </button>
-            <button
-              type="button"
-              className="nekopower-ask-button is-plain nekopower-ask-detail-link"
-              data-ask-open-detail="plan"
-              disabled={!interactive || !openPowerDetail}
-              {...hit('open-detail-plan')}
-              onClick={() => openPowerDetail?.(resolveAskDetailRef(block, 'plan'))}
-            >
-              {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
-            </button>
+            {planDetailRef ? (
+              <button
+                type="button"
+                className="nekopower-ask-button is-plain nekopower-ask-detail-link"
+                data-ask-open-detail="plan"
+                disabled={!interactive || !openPowerDetail}
+                {...hit('open-detail-plan')}
+                onClick={() => openPowerDetail?.(planDetailRef)}
+              >
+                {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
+              </button>
+            ) : null}
           </div>
         </>
-      ) : isPlanApproval ? (
+      ) : isPlanApproval && planDetailRef ? (
         <div className="nekopower-ask-row">
           <button
             type="button"
@@ -364,12 +534,106 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
             data-ask-open-detail="plan"
             disabled={!interactive || !openPowerDetail}
             {...hit('open-detail-plan')}
-            onClick={() => openPowerDetail?.(resolveAskDetailRef(block, 'plan'))}
+            onClick={() => openPowerDetail?.(planDetailRef)}
           >
             {i18n('agent.ask.openDetailContext', 'View full context in familiar details')} ↗
           </button>
         </div>
       ) : null}
+
+      {view.settingChange || personaDiffMissing ? (() => {
+        const sc = view.settingChange;
+        const warnings: Array<{ code: string; text: string }> = (sc?.conflictWarnings ?? []).map(warning => ({
+          code: warning.code,
+          text: settingConflictText(warning),
+        }));
+        if (sc?.restartsSession) {
+          warnings.push({
+            code: 'restarts_session',
+            text: i18n('agent.ask.settings.restartsSession', 'This change will end the current voice/chat session.'),
+          });
+        }
+        if (sc?.clearsRecentHistory) {
+          warnings.push({
+            code: 'clears_recent_history',
+            text: i18n('agent.ask.settings.clearsRecentHistory', 'This change will clear recent conversation history (undoing will not restore cleared messages).'),
+          });
+        }
+        if (personaDiffMissing) {
+          warnings.push({
+            code: 'diff_missing',
+            text: i18n('agent.ask.settings.diffMissing', 'Change details are missing; approval is disabled for safety.'),
+          });
+        }
+        const keyLabel = sc?.settingKey ? settingFieldLabel(sc.settingKey) : '';
+        const risk = sc?.risk || (view.isSelfPersona ? 'persona' : '');
+        const diffs = sc?.diffs ?? [];
+        return (
+          <div className="nekopower-ask-setting" data-ask-setting="true" data-setting-risk={risk}>
+            {keyLabel || risk ? (
+              <div className="nekopower-ask-setting-meta">
+                {keyLabel ? (
+                  <span className="nekopower-ask-setting-key">
+                    {sc?.targetName ? `${keyLabel} · ${sc.targetName}` : keyLabel}
+                  </span>
+                ) : null}
+                {risk ? (
+                  <span className={`nekopower-ask-setting-badge is-${risk}`} data-setting-risk-badge={risk}>
+                    {i18n(`agent.ask.settings.risk.${risk}`, risk)}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            {warnings.length ? (
+              <div className="nekopower-ask-setting-warnings" role="alert">
+                {warnings.map((warning, index) => (
+                  <p key={`${warning.code}-${index}`} className="nekopower-ask-setting-warning" data-setting-warning={warning.code}>
+                    {warning.text}
+                  </p>
+                ))}
+              </div>
+            ) : null}
+            {diffs.length ? (
+              <>
+                <div className="nekopower-ask-row">
+                  <button
+                    type="button"
+                    className="nekopower-ask-button is-plain"
+                    data-ask-setting-diff="toggle"
+                    aria-expanded={settingDiffOpen}
+                    {...hit('setting-diff')}
+                    onClick={() => setSettingDiffOpen(prev => !prev)}
+                  >
+                    {settingDiffOpen
+                      ? i18n('agent.ask.settings.diffToggleHide', 'Hide changes')
+                      : i18n('agent.ask.settings.diffToggleShow', 'Show changes')}
+                  </button>
+                </div>
+                {settingDiffOpen ? (
+                  <div className="nekopower-ask-setting-diffs" data-ask-setting-diffs="true">
+                    {diffs.map((diff, index) => (
+                      <div key={`${diff.field}-${index}`} className="nekopower-ask-setting-diff-row" data-setting-diff-field={diff.field}>
+                        <span className="nekopower-ask-setting-diff-field">{settingFieldLabel(diff.field)}</span>
+                        <div className="nekopower-ask-setting-diff-values">
+                          <span className="nekopower-ask-setting-diff-before" data-setting-diff-before="true">
+                            <small>{i18n('agent.ask.settings.before', 'Before')}</small>
+                            <code>{diff.before}</code>
+                          </span>
+                          <span className="nekopower-ask-setting-diff-arrow" aria-hidden="true">→</span>
+                          <span className="nekopower-ask-setting-diff-after" data-setting-diff-after="true">
+                            <small>{i18n('agent.ask.settings.after', 'After')}</small>
+                            <code>{diff.after}</code>
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        );
+      })() : null}
 
       {open && view.shape === 'permission' ? (
         <>
@@ -393,7 +657,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
               })
               .map(option => (
                 <button key={option} type="button" className={`nekopower-ask-button${option === 'deny' ? ' is-deny' : ''}`}
-                  disabled={held} data-choice={option} {...hit(`choice:${option}`)}
+                  disabled={held || (personaDiffMissing && option !== 'deny')} data-choice={option} {...hit(`choice:${option}`)}
                   onClick={() => give({ choice: option, note: reply })}>
                   {i18n(CHOICE_WORDS[option][0], CHOICE_WORDS[option][1])}
                 </button>
@@ -402,7 +666,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
           {wholeGateBlocked && hasGatedPermissionChoice ? (
             view.whole ? (
               <p className="nekopower-ask-hint">{i18n('agent.ask.wideHint', 'Wider approvals appear once all of it is shown')}</p>
-            ) : (
+            ) : wideDetailRef ? (
               // Cut or missing full payload: upgrade the dead text into a direct jump to familiar details.
               <button
                 type="button"
@@ -411,10 +675,12 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
                 disabled={!interactive || !openPowerDetail}
                 aria-label={i18n('agent.ask.openDetailAction', 'Open familiar details')}
                 {...hit('open-detail-wide')}
-                onClick={() => openPowerDetail?.(resolveAskDetailRef(block, 'overview'))}
+                onClick={() => openPowerDetail?.(wideDetailRef)}
               >
                 {i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')} ↗
               </button>
+            ) : (
+              <p className="nekopower-ask-hint">{i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')}</p>
             )
           ) : null}
         </>

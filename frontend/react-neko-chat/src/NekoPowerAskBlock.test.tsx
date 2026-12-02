@@ -594,4 +594,163 @@ describe('the question above the composer of the compact chat', () => {
     expect(missing.at('[data-choice="deny"]')).not.toBeNull();
     missing.unmount();
   });
+
+  it('renders setting_change warnings, default-expanded persona diffs, compact hit regions, and strips always', () => {
+    const dict: Record<string, (p?: Record<string, unknown>) => string> = {
+      'agent.ask.settings.title': () => 'Change setting',
+      'agent.ask.settings.settingKeys.character.persona_preset': () => 'Persona preset',
+      'agent.ask.settings.uiLocations.character_editor': () => 'Character Card Manager',
+      'agent.ask.settings.conflicts.custom_prompt_conflicts_with_preset': (p) =>
+        `Conflicts with custom prompt; edit in ${String(p?.location ?? '')}`,
+    };
+    vi.stubGlobal('t', (key: string, params?: Record<string, unknown>) => (dict[key] ? dict[key](params) : key));
+
+    const personaSettingAsk = {
+      kind: 'permission',
+      id: 'q-setting-1',
+      category: 'self_persona',
+      title_key: 'agent.ask.settings.title',
+      choices: ['always', 'session', 'once', 'deny'],
+      question: 'Switch persona preset to Energetic?',
+      detail: {
+        setting_change: {
+          setting_key: 'character.persona_preset',
+          risk: 'persona',
+          via: 'tool',
+          target_name: 'Lan',
+          restarts_session: true,
+          clears_recent_history: true,
+          conflict_warnings: [
+            { code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' },
+          ],
+          diffs: [
+            { field: 'character.persona_preset', before: 'line 1\nline 2', after: 'energetic\npreset' },
+          ],
+        },
+      },
+    };
+
+    const parsed = askView(personaSettingAsk);
+    expect(parsed.shape).toBe('permission');
+    expect(parsed.options).toEqual(['once', 'deny']);
+    expect(parsed.line).toBe('Switch persona preset to Energetic?');
+    expect(parsed.settingChange?.isPersona).toBe(true);
+
+    for (const presentation of ['card', 'bubble'] as const) {
+      const shown = show(ask(personaSettingAsk, {}, 'self-settings:Lan:q-setting-1'), presentation);
+      expect(shown.at('.nekopower-ask-head span').textContent).toBe('Change setting');
+      expect(shown.at('.nekopower-ask-line').textContent).toBe('Switch persona preset to Energetic?');
+      expect([...shown.container.querySelectorAll('[data-choice]')].map(n => n.getAttribute('data-choice')))
+        .toEqual(['once', 'deny']);
+      // Warning banners rendered for conflict_warnings, restarts_session, and clears_recent_history.
+      expect(shown.at('[data-setting-warning="custom_prompt_conflicts_with_preset"]').textContent)
+        .toContain('Character Card Manager');
+      expect(shown.at('[data-setting-warning="restarts_session"]')).toBeTruthy();
+      expect(shown.at('[data-setting-warning="clears_recent_history"]')).toBeTruthy();
+      // Persona diffs are expanded by default, preserve newlines, and collapse via toggle button.
+      expect(shown.at('[data-ask-setting-diffs]')).toBeTruthy();
+      expect(shown.at('[data-setting-diff-before] code').textContent).toBe('line 1\nline 2');
+      expect(shown.at('[data-setting-diff-after] code').textContent).toBe('energetic\npreset');
+      const toggle = shown.at('[data-ask-setting-diff="toggle"]');
+      expect(toggle).toBeTruthy();
+      if (presentation === 'bubble') {
+        expect(toggle.getAttribute('data-compact-hit-region')).toBe('true');
+      }
+      fireEvent.click(toggle);
+      expect(shown.at('[data-ask-setting-diffs]')).toBeNull();
+      fireEvent.click(toggle);
+      expect(shown.at('[data-ask-setting-diffs]')).toBeTruthy();
+      // Self-settings cards must never render familiar CommissionDetail links (which would 404).
+      expect(shown.container.querySelector('[data-ask-open-detail]')).toBeNull();
+      shown.unmount();
+    }
+
+    // Long non-persona diff collapses by default and can be expanded.
+    const longSettingAsk = {
+      kind: 'permission',
+      id: 'q-setting-long',
+      category: 'self_setting',
+      options: ['once', 'deny'],
+      line: 'Update voice setting?',
+      detail: {
+        setting_change: {
+          setting_key: 'character.voice_id',
+          risk: 'medium',
+          via: 'tool',
+          restarts_session: true,
+          clears_recent_history: false,
+          conflict_warnings: [],
+          diffs: [{ field: 'character.voice_id', before: 'a'.repeat(100), after: 'b'.repeat(100) }],
+        },
+      },
+    };
+    const longShown = show(ask(longSettingAsk, {}, 'self-settings:Lan:q-setting-long'), 'card');
+    expect(longShown.at('.nekopower-ask-line').textContent).toBe('Update voice setting?');
+    expect(longShown.at('[data-ask-setting-diffs]')).toBeNull();
+    fireEvent.click(longShown.at('[data-ask-setting-diff="toggle"]'));
+    expect(longShown.at('[data-ask-setting-diffs]')).toBeTruthy();
+    longShown.unmount();
+
+    // Missing diffs on self_persona disables approval while keeping deny clickable.
+    const emptyPersona = show(ask({
+      ...personaSettingAsk,
+      id: 'q-setting-empty-diff',
+      detail: {
+        setting_change: {
+          ...personaSettingAsk.detail.setting_change,
+          diffs: [],
+        },
+      },
+    }, {}, 'self-settings:Lan:q-setting-empty-diff'), 'card');
+    expect((emptyPersona.at('[data-choice="once"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((emptyPersona.at('[data-choice="deny"]') as HTMLButtonElement).disabled).toBe(false);
+    expect(emptyPersona.at('[data-setting-warning="diff_missing"]')).toBeTruthy();
+    emptyPersona.unmount();
+  });
+
+  it('never renders familiar CommissionDetail deep links for self-settings:* or domain=self_settings cards', () => {
+    const onOpenPowerDetail = vi.fn();
+    const cases: Array<{ taskId: string; question: Record<string, unknown> }> = [
+      {
+        taskId: 'self-settings:Lan:q-plan',
+        question: {
+          kind: 'questions',
+          id: 'self-settings:q-plan',
+          domain: 'self_settings',
+          plan_approval: true,
+          plan_text: 'Preset details',
+          warning: 'Irreversible history reset',
+          diff_items: [{ field: 'persona_preset', old: 'default', new: 'gentle' }],
+          questions: [{ id: '0', question: 'Apply?', options: [{ label: 'Approve', role: 'approve' }, { label: 'Cancel', role: 'revise' }] }],
+        },
+      },
+      {
+        taskId: 'self-settings:Lan:q-cut',
+        question: {
+          kind: 'permission',
+          id: 'q-cut',
+          category: 'self_setting',
+          options: ['once', 'deny'],
+          line: 'Change interface language?',
+          line_cut: true,
+          detail: {},
+        },
+      },
+    ];
+
+    for (const item of cases) {
+      const message = ask(item.question, {}, item.taskId);
+      const rendered = render(
+        <MessageBlockView
+          block={message.blocks[0]}
+          message={message}
+          onOpenPowerDetail={onOpenPowerDetail}
+          presentation="card"
+        />,
+      );
+      expect(rendered.container.querySelector('[data-ask-open-detail]')).toBeNull();
+      expect(onOpenPowerDetail).not.toHaveBeenCalled();
+      rendered.unmount();
+    }
+  });
 });

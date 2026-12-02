@@ -43,7 +43,10 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
-import { askLines, askQuestions, askShape, askSummary, askWhole, choiceLabel, confirmation, useTookPlace } from '../ask'
+import {
+  askLines, askOptions, askQuestions, askShape, askSummary, askWhole, blocksBubbleQuickApprove, choiceLabel,
+  confirmation, useTookPlace,
+} from '../ask'
 import type { GivenAnswer } from '../ask'
 
 /**
@@ -69,10 +72,14 @@ const shape = computed(() => askShape(props.ask))
 // Where it can only be answered in words, the line to type them in is there from the start.
 const typing = ref(shape.value === 'words')
 const isPlanApproval = computed(() => Boolean(props.ask.plan_approval) || (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim().length > 0))
-// Persisted cron_schedule prompts must be reviewed in full via "More" (AskBox), never approved from a 2-line bubble.
-const quickChoices = computed(() => QUICK_CHOICES.filter(option => (
-  props.ask.options?.includes(option) && !(props.ask.category === 'cron_schedule' && option !== 'deny')
-)))
+// Persisted cron_schedule prompts, self_persona changes, and self_setting
+// requests with warnings or session/history impact must be reviewed in full via
+// "More" (AskBox), never approved from a 2-line bubble.
+const quickChoices = computed(() => {
+  const offered = askOptions(props.ask)
+  const blocked = blocksBubbleQuickApprove(props.ask)
+  return QUICK_CHOICES.filter(option => offered.includes(option) && !(blocked && option !== 'deny'))
+})
 /** The one question that is answered by picking one of a few options; null where there is more to it. */
 const quickQuestion = computed(() => {
   if (isPlanApproval.value) return null

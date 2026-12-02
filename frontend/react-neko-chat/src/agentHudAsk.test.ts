@@ -519,4 +519,98 @@ describe('what the task agents a task agent started ask', () => {
     head('c1', 'c2').click();
     expect(pressed).not.toHaveBeenCalled();
   });
+
+  it('renders setting_change warnings, persona diffs, collapsible long diffs, suppresses detail 404, and strips always in the task HUD', () => {
+    const words = {
+      'agent.ask.settings.settingKeys.character.persona_preset': 'Persona preset',
+      'agent.ask.settings.uiLocations.character_editor': 'Character Card Manager',
+      'agent.ask.settings.conflicts.custom_prompt_conflicts_with_preset': 'Conflicts with custom prompt in {{location}}',
+      'agent.ask.settings.before': 'Before',
+      'agent.ask.settings.after': 'After',
+    };
+    window.t = key => words[key] || key;
+    try {
+      const personaQuestion = {
+        kind: 'permission',
+        id: 'q-setting-hud',
+        category: 'self_persona',
+        options: ['always', 'once', 'deny'],
+        question: 'Switch persona preset?',
+        detail: {
+          setting_change: {
+            setting_key: 'character.persona_preset',
+            risk: 'persona',
+            restarts_session: true,
+            clears_recent_history: true,
+            conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }],
+            diffs: [{ field: 'character.persona_preset', before: 'default\nline2', after: 'tsundere\nline2' }],
+          },
+        },
+      };
+      expect(window.NekoPowerAsk.buildDetailRef({ taskId: 'self-settings:Lan:1' }, window.NekoPowerAsk.view(personaQuestion))).toBeNull();
+      show([task('self-settings:Lan:1', { status: 'waiting_user', question: personaQuestion })]);
+      const c = card('self-settings:Lan:1');
+      expect(c.querySelector('.task-ask')?.dataset.tier).toBe('light');
+      expect(c.querySelector('.task-ask-line')?.textContent).toBe('Switch persona preset?');
+      expect([...c.querySelectorAll('[data-choice]')].map(n => n.dataset.choice)).toEqual(['once', 'deny']);
+      expect(c.querySelector('[data-ask-action="open-detail"]')).toBeNull();
+      expect(c.querySelector('[data-setting-warning="custom_prompt_conflicts_with_preset"]')?.textContent)
+        .toContain('Character Card Manager');
+      expect(c.querySelector('[data-setting-warning="restarts_session"]')).toBeTruthy();
+      expect(c.querySelector('[data-setting-warning="clears_recent_history"]')).toBeTruthy();
+      const diffsBox = c.querySelector('[data-ask-setting-diffs]');
+      expect(diffsBox.style.display).not.toBe('none');
+      expect(diffsBox.textContent).toContain('default\nline2');
+      expect(diffsBox.textContent).toContain('tsundere\nline2');
+      // Toggle collapses and re-expands diffs.
+      c.querySelector('[data-ask-setting-diff="toggle"]').click();
+      expect(diffsBox.style.display).toBe('none');
+      c.querySelector('[data-ask-setting-diff="toggle"]').click();
+      expect(diffsBox.style.display).not.toBe('none');
+
+      // Long non-persona diff starts collapsed and does not bloat .task-ask-line.
+      const longSettingQuestion = {
+        kind: 'permission',
+        id: 'q-setting-hud-long',
+        category: 'self_setting',
+        choices: ['once', 'deny'],
+        line: 'Change voice?',
+        detail: {
+          setting_change: {
+            setting_key: 'character.voice_id',
+            risk: 'medium',
+            restarts_session: true,
+            clears_recent_history: false,
+            conflict_warnings: [],
+            diffs: [{ field: 'character.voice_id', before: 'x'.repeat(100), after: 'y'.repeat(100) }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:2', { status: 'waiting_user', question: longSettingQuestion })]);
+      const c2 = card('self-settings:Lan:2');
+      expect(c2.querySelector('.task-ask-line')?.textContent).toBe('Change voice?');
+      expect(c2.querySelector('[data-ask-setting-diffs]').style.display).toBe('none');
+      c2.querySelector('[data-ask-setting-diff="toggle"]').click();
+      expect(c2.querySelector('[data-ask-setting-diffs]').style.display).not.toBe('none');
+
+      // Missing persona diffs disables once while keeping deny enabled.
+      const missingPersonaQuestion = {
+        ...personaQuestion,
+        id: 'q-setting-hud-empty',
+        detail: {
+          setting_change: {
+            ...personaQuestion.detail.setting_change,
+            diffs: [],
+          },
+        },
+      };
+      show([task('self-settings:Lan:3', { status: 'waiting_user', question: missingPersonaQuestion })]);
+      const c3 = card('self-settings:Lan:3');
+      expect(c3.querySelector('[data-setting-warning="diff_missing"]')).toBeTruthy();
+      expect(c3.querySelector('[data-choice="once"]').disabled).toBe(true);
+      expect(c3.querySelector('[data-choice="deny"]').disabled).toBe(false);
+    } finally {
+      delete window.t;
+    }
+  });
 });
