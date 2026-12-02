@@ -132,9 +132,8 @@ same IPC trigger machinery used by regular `@plugin_entry`s.
 ::: warning Plugin server only
 `POST /api/tools/register`, `/unregister`, `/clear` and `/release-host`
 accept only requests from the plugin server, which sends its per-launch
-credential in the `X-Neko-Tool-Registration-Token` header. Every other
-caller, including plugin processes and other local processes, receives
-HTTP `403`. Plugins register tools with `@llm_tool` or
+credential in the `X-Neko-Tool-Registration-Token` header. Other callers
+receive HTTP `403`. Plugins register tools with `@llm_tool` or
 `self.register_llm_tool(...)`. `GET /api/tools` needs no credential.
 :::
 

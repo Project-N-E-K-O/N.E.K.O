@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > 这是本地集成协议，不是远程管理 API。所有接口只接受回环地址客户端。回调 URL 也只能使用 HTTP 或 HTTPS，并指向 `localhost`、`127.0.0.0/8`、`::1` 或 IPv4 映射的回环地址。其他调用方收到 HTTP `403`；非回环回调地址会因校验失败收到 HTTP `422`。启用 `NEKO_BEHIND_PROXY` 或 `NEKO_ACTIVITY_TRACKER_REMOTE` 时，本机回环调用方同样需要携带有效的实例凭据（例如 `Authorization: Bearer <instance_key>` 或已配对的会话 Cookie），否则会收到 HTTP `401`。
 
-`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` 另外要求在 `X-Neko-Tool-Registration-Token` 请求头中携带插件服务本次启动的凭据；其他调用方（包括插件进程）一律收到 HTTP `403`。插件通过 `@llm_tool` 注册工具（见[注册 LLM 工具调用](/zh-CN/plugins/tool-calling)）。`GET /api/tools` 不需要凭据。
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` 另外要求在 `X-Neko-Tool-Registration-Token` 请求头中携带插件服务本次启动的凭据；其他调用方收到 HTTP `403`。插件通过 `@llm_tool` 注册工具（见[注册 LLM 工具调用](/zh-CN/plugins/tool-calling)）。`GET /api/tools` 不需要凭据。
 
 注册项只存在于运行时，服务器重启后不会保留。全局注册只应用于请求处理时已经存在的角色会话管理器。
 

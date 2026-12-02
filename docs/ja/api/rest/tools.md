@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > これはローカル統合契約であり、リモート管理 API ではありません。全エンドポイントはループバッククライアントだけを受け入れます。コールバック URL も HTTP/HTTPS で、`localhost`、`127.0.0.0/8`、`::1`、または IPv4-mapped ループバックを指す必要があります。それ以外の呼び出し元には HTTP `403`、非ループバックの URL には検証エラー HTTP `422` が返ります。`NEKO_BEHIND_PROXY` または `NEKO_ACTIVITY_TRACKER_REMOTE` が有効な場合は、ループバックからの呼び出しでも有効なインスタンス認証情報（`Authorization: Bearer <instance_key>` やペアリング済みのセッション Cookie など）が必要となり、未認証の場合は HTTP `401` が返ります。
 
-`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` では、さらに `X-Neko-Tool-Registration-Token` ヘッダーでプラグインサーバーの起動ごとの認証情報が必要です。それ以外の呼び出し元（プラグインプロセスを含む）には HTTP `403` が返ります。プラグインは `@llm_tool` でツールを登録します（[LLM ツール呼び出しの登録](/ja/plugins/tool-calling)を参照）。`GET /api/tools` は認証情報なしで呼び出せます。
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host` では、さらに `X-Neko-Tool-Registration-Token` ヘッダーでプラグインサーバーの起動ごとの認証情報が必要です。それ以外の呼び出し元には HTTP `403` が返ります。プラグインは `@llm_tool` でツールを登録します（[LLM ツール呼び出しの登録](/ja/plugins/tool-calling)を参照）。`GET /api/tools` は認証情報なしで呼び出せます。
 
 登録はランタイム状態であり、サーバー再起動後は残りません。グローバル登録は、リクエスト処理時に存在するキャラクターのセッションマネージャーだけに適用されます。
 

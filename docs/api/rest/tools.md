@@ -5,7 +5,7 @@ The runtime-tools API lets the plugin server register plugin HTTP callbacks as m
 > [!IMPORTANT]
 > This is a local integration contract, not a remote administration API. Every endpoint accepts loopback clients only. Callback URLs are also restricted to `localhost`, `127.0.0.0/8`, `::1`, or an IPv4-mapped loopback address over HTTP or HTTPS. Other callers receive HTTP `403`; non-loopback callback URLs fail validation with HTTP `422`. When `NEKO_BEHIND_PROXY` or `NEKO_ACTIVITY_TRACKER_REMOTE` is enabled, loopback callers must also present valid instance credentials (such as `Authorization: Bearer <instance_key>` or a paired browser session cookie); otherwise requests fail with HTTP `401`.
 
-`POST /api/tools/register`, `/unregister`, `/clear` and `/release-host` additionally require the plugin server's per-launch credential in the `X-Neko-Tool-Registration-Token` header; every other caller, including plugin processes, receives HTTP `403`. Plugins register tools through `@llm_tool` (see [Registering LLM Tool Calls](/plugins/tool-calling)). `GET /api/tools` needs no credential.
+`POST /api/tools/register`, `/unregister`, `/clear` and `/release-host` additionally require the plugin server's per-launch credential in the `X-Neko-Tool-Registration-Token` header; other callers receive HTTP `403`. Plugins register tools through `@llm_tool` (see [Registering LLM Tool Calls](/plugins/tool-calling)). `GET /api/tools` needs no credential.
 
 Registrations are runtime state. They are not persisted across a server restart and a global registration applies only to the character session managers that exist when the request is handled.
 
