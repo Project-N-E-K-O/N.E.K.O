@@ -438,6 +438,69 @@ async def test_handover_waits_for_the_turn_and_blocks_new_input(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_send_opened_before_the_request_is_finished_before_handing_over(monkeypatch) -> None:
+    # A typed send with no session running: start_session goes out first and
+    # its text only seconds later. A request in between must neither hand over
+    # nor drop that text.
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.05)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    await asyncio.sleep(0.1)
+    assert len(a.control("check")) == 1  # the send is still opening: no final check
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "sent before"})
+    await _until(lambda: any(c[0] == "stream_data" for c in manager.calls))
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["sent before"]
+
+    # Once the send is in, the next one is a new turn and is dropped again.
+    a.push({"action": "stream_data", "input_type": "text", "data": "one more"})
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    assert [c[1]["data"] for c in manager.calls if c[0] == "stream_data"] == ["sent before"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_opened_send_whose_text_never_comes_does_not_hold_the_handover(monkeypatch) -> None:
+    monkeypatch.setattr(terminal_control, "TEXT_OPENING_S", 0.1)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_voice_session_start_does_not_open_a_send(monkeypatch) -> None:
+    # Only typed sends wait for their text; a voice start_session keeps the
+    # existing behaviour (idle controller hands over at once).
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "audio"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_take_now_does_not_wait_for_the_turn(monkeypatch) -> None:
     manager = _Manager()
     manager.session = SimpleNamespace(_is_responding=True)
@@ -1024,3 +1087,15 @@ async def test_kicked_readonly_terminal_still_leaves_as_readonly(monkeypatch) ->
     assert websocket_router._ws_disconnect_time.get("Lan") == before
     assert manager.websocket is a
     await _close((a, a_task))
+
+
+def test_gaining_control_does_not_resend_the_pages_goodbye_state() -> None:
+    # A read-only page's goodbye state is stale: the controller may have called
+    # the character back meanwhile. Sending it on promotion put her back to
+    # sleep for everyone, so the catch-up handshake must not send it.
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    start = source.index("window.nekoResendConnectHandshake = function")
+    end = source.index("\n    };", start)
+    assert "goodbye_state" not in source[start:end]

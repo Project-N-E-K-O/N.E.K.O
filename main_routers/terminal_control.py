@@ -110,6 +110,15 @@ SEND_TIMEOUT_S = 10.0
 CLOSE_TIMEOUT_S = 2.0
 CLOSE_CODE_TRY_AGAIN = 1013
 _SEEN_TIDS_MAX = 64
+# A typed send with no session running goes out as start_session first; its
+# stream_data follows only once the session is up, seconds later. The user has
+# already sent the turn by then, so the controller is not idle in between and
+# that stream_data still goes through while handing over. TEXT_OPENING_S bounds
+# a start_session whose text never follows; REPLY_START_GRACE_S covers the
+# moment between an accepted stream_data and the reply being marked in progress.
+TEXT_OPENING_S = 20.0
+REPLY_START_GRACE_S = 3.0
+_TEXT_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 
 _ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _connect_seq = itertools.count(1)
@@ -205,6 +214,10 @@ class _Roster:
     cycle_started: float = 0.0
     poll_task: asyncio.Task | None = None
     switching: bool = False
+    # A send the controller has begun (see TEXT_OPENING_S): monotonic deadline,
+    # and whether its text is still to come after a start_session.
+    opening_until: float = 0.0
+    opening_waits_text: bool = False
 
     def readers(self) -> list[Terminal]:
         return [t for t in self.terminals if t.role == ROLE_READONLY]
@@ -739,12 +752,45 @@ def is_readonly(terminal: Terminal | None) -> bool:
     return terminal is not None and terminal.role in (ROLE_READONLY, ROLE_CLOSING)
 
 
-def input_blocked(terminal: Terminal | None) -> bool:
-    """True while the controller is handing over: no new turn may start."""
+def input_blocked(terminal: Terminal | None, message: dict | None = None) -> bool:
+    """True while the controller is handing over: no new turn may start.
+
+    The text of a send that opened with start_session before the handover
+    began is part of that send, not a new turn, so it is let through.
+    """
     if terminal is None or terminal.role != ROLE_CONTROLLER:
         return False
     roster = _rosters.get(terminal.lanlan_name)
-    return roster is not None and roster.holder is terminal and roster.approved
+    if roster is None or roster.holder is not terminal or not roster.approved:
+        return False
+    if (message is not None and message.get("action") == "stream_data"
+            and roster.opening_waits_text
+            and message.get("input_type") in _TEXT_INPUT_TYPES
+            and time.monotonic() < roster.opening_until):
+        return False
+    return True
+
+
+def note_input(terminal: Terminal | None, message: dict) -> None:
+    """Record a typed send the controller has begun (accepted input only)."""
+    if terminal is None or terminal.role != ROLE_CONTROLLER:
+        return
+    if message.get("input_type") not in _TEXT_INPUT_TYPES:
+        return
+    roster = _rosters.get(terminal.lanlan_name)
+    if roster is None or roster.holder is not terminal:
+        return
+    if message.get("action") == "start_session":
+        roster.opening_waits_text = True
+        roster.opening_until = time.monotonic() + TEXT_OPENING_S
+    else:
+        roster.opening_waits_text = False
+        roster.opening_until = time.monotonic() + REPLY_START_GRACE_S
+
+
+def _clear_opening(roster: _Roster) -> None:
+    roster.opening_until = 0.0
+    roster.opening_waits_text = False
 
 
 def readonly_count(lanlan_name: str) -> int:
@@ -845,10 +891,16 @@ def _holder_idle(roster: _Roster) -> bool:
 
     No reply in progress, no voice playing (reported by the controller's
     ``voice_play_start/end``), and the proactive state machine idle. Read only.
+    A typed send still opening (see TEXT_OPENING_S) also counts as a turn.
     """
+    if time.monotonic() < roster.opening_until:
+        return False
     manager = roster.manager()
     if manager is None:
         return True
+    if roster.opening_waits_text and getattr(manager, "is_starting", False) is True:
+        # A slow session start that outlasts TEXT_OPENING_S: its text is still to come.
+        return False
     try:
         is_voice_playing = getattr(manager, "_is_voice_playing", None)
         if callable(is_voice_playing) and is_voice_playing():
@@ -1107,6 +1159,7 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
         roster.check = None
         roster.approved = False
         roster.take_now = False
+        _clear_opening(roster)
         _install_mirror(roster, new.websocket)
         if previous is not None and previous.role == ROLE_CONTROLLER:
             previous.role = ROLE_READONLY

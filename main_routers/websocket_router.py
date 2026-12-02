@@ -1209,11 +1209,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 continue
             action = message.get("action")
 
-            if action in ("start_session", "stream_data") and _terminals.input_blocked(_terminal):
-                # Another terminal is queued and this one is finishing its
-                # turn before handing over: no new turn may start. Control
-                # messages (end, pause, microphone) keep flowing.
-                continue
+            if action in ("start_session", "stream_data"):
+                if _terminals.input_blocked(_terminal, message):
+                    # Another terminal is queued and this one is finishing its
+                    # turn before handing over: no new turn may start. Control
+                    # messages (end, pause, microphone) keep flowing.
+                    continue
+                _terminals.note_input(_terminal, message)
 
             if action == "reviewed_input_activity":
                 await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],

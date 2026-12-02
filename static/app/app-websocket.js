@@ -7231,38 +7231,11 @@
         if (window.appAudioCapture && typeof window.appAudioCapture.sendVoiceInputControlState === 'function') {
             window.appAudioCapture.sendVoiceInputControlState(true);
         }
-        try {
-            var pendingGoodbye = window.__nekoGoodbyeSilentState;
-            var goodbyeSync = null;
-            if (pendingGoodbye && pendingGoodbye.pending === true) {
-                goodbyeSync = {
-                    active: !!pendingGoodbye.active,
-                    reason: pendingGoodbye.reason || (pendingGoodbye.active ? 'goodbye' : 'return')
-                };
-            }
-            var goodbyeActive = (typeof window.isNekoGoodbyeModeActive === 'function')
-                ? window.isNekoGoodbyeModeActive()
-                : !!((window.live2dManager && window.live2dManager._goodbyeClicked)
-                    || (window.vrmManager && window.vrmManager._goodbyeClicked)
-                    || (window.mmdManager && window.mmdManager._goodbyeClicked));
-            if (!goodbyeSync && goodbyeActive) goodbyeSync = { active: true, reason: 'terminal-control-goodbye' };
-            if (!goodbyeSync && pendingGoodbye && pendingGoodbye.active === true) {
-                goodbyeSync = { active: true, reason: 'terminal-control-goodbye-from-sync' };
-            }
-            if (goodbyeSync) {
-                socket.send(JSON.stringify({
-                    action: 'goodbye_state',
-                    active: goodbyeSync.active,
-                    reason: goodbyeSync.reason
-                }));
-                window.__nekoGoodbyeSilentState = {
-                    active: goodbyeSync.active,
-                    reason: goodbyeSync.reason,
-                    pending: false,
-                    updatedAt: Date.now()
-                };
-            }
-        } catch (_) { /* goodbye sync is best effort, as in onopen */ }
+        // The goodbye state is deliberately not sent, unlike onopen. This page's
+        // goodbye state dates from before it was read-only (or from its own idle
+        // timer): the previous controller may have called the character back
+        // since, and sending it would put her back to sleep for everyone. The
+        // backend keeps the state the previous controller left.
     };
 
     // ========================  Export module  ========================
