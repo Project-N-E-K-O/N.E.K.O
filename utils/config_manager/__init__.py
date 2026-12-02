@@ -385,7 +385,13 @@ def get_plugins_directory(app_name=None):
         # probes, write test) outside the lock instead of stalling other getters.
         manager = ConfigManager(app_name)
     plugins_dir = manager.plugins_dir
-    if not Path(plugins_dir).is_dir():
+    try:
+        plugins_dir_ready = Path(plugins_dir).is_dir()
+    except OSError:
+        # is_dir() re-raises e.g. EACCES on an untraversable root; let the
+        # ensure path below handle and report it as before this fast path existed.
+        plugins_dir_ready = False
+    if not plugins_dir_ready:
         manager.ensure_plugins_directory()
     return plugins_dir
 

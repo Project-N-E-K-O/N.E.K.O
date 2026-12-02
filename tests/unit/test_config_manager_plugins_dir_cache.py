@@ -240,6 +240,38 @@ def test_get_plugins_directory_does_not_reuse_singleton_of_other_app(
     assert config_manager_module._config_manager is other
 
 
+def test_get_plugins_directory_falls_back_to_ensure_when_probe_raises(
+    _isolated_config_manager_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An OSError from the is_dir() fast path (e.g. EACCES) goes to ensure_plugins_directory()."""
+    tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
+    blocked_dir = tmp_path / "blocked_plugins"
+    ensure_calls: list[bool] = []
+
+    class FakeManager:
+        app_name = config_manager_module.APP_NAME
+        plugins_dir = blocked_dir
+
+        def ensure_plugins_directory(self) -> bool:
+            ensure_calls.append(True)
+            return False
+
+    monkeypatch.setattr(config_manager_module, "_config_manager", FakeManager())
+
+    original_is_dir = Path.is_dir
+
+    def raising_is_dir(self):
+        if self == blocked_dir:
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", raising_is_dir)
+
+    assert get_plugins_directory() == blocked_dir
+    assert ensure_calls == [True]
+
+
 def test_app_data_directory_log_is_deduplicated_per_path(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,
