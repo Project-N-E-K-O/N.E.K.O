@@ -1,5 +1,9 @@
 {
     "themePackages": {
+        "intro": "Apply a theme to the chat interface or import a new package.",
+        "active": "In use",
+        "chooseFile": "Choose file",
+        "effectsHint": "Adds glass blur and motion when the theme supports them.",
         "effects": "Enable additional glass and animation effects",
         "title": "Theme packages",
         "current": "Installed themes",
@@ -7,8 +11,9 @@
         "apply": "Apply",
         "import": "Import a theme package",
         "author": "Author",
-        "light": "Light preview",
-        "dark": "Dark preview",
+        "light": "Light color preview",
+        "dark": "Dark color preview",
+        "pending": "Changes ready to apply",
         "install": "Install",
         "partial": "Some settings in this package are unsupported by this version of N.E.K.O. and will be skipped.",
         "installed": "Theme package installed.",

@@ -1,5 +1,11 @@
 (() => {
     'use strict';
+    const uiTheme = new URLSearchParams(location.search).get('ui_theme');
+    if (uiTheme === 'light' || uiTheme === 'dark') document.documentElement.dataset.theme = uiTheme;
+    for (const action of ['minimize', 'maximize']) {
+        const button = document.querySelector(`[data-neko-window-control="${action}"]`);
+        button.hidden = typeof window.nekoWindowControl?.[action] !== 'function';
+    }
     const api = '/api/theme-packages';
     const byId = name => document.getElementById('theme-' + name);
     const selection = byId('selection');
@@ -9,25 +15,43 @@
     const effects = byId('effects');
     const retry = byId('retry');
     const install = byId('install');
+    const cancel = byId('cancel');
     const status = byId('status');
+    const importStatus = byId('import-status');
     const t = key => window.t?.('themePackages.' + key) ?? key;
     const channelName = 'neko:theme-package';
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : null;
     let candidate = null;
     let busy = false;
     let ready = false;
-    let statusKey = '';
     let active = '';
     let activeEffects = false;
 
-    function syncEffects() {
-        effects.checked = selection.value !== '' && selection.value === active && activeEffects;
+    function syncControls() {
+        const pending = ready && (selection.value !== active || effects.checked !== activeEffects);
+        const canSelectTheme = ready && selection.options.length > 1;
+        byId('controls').hidden = !canSelectTheme;
+        byId('apply-footer').hidden = !canSelectTheme && !status.dataset.message;
+        byId('pending').hidden = !pending;
+        selection.disabled = busy || !ready;
+        apply.disabled = busy || !pending;
+        apply.hidden = !canSelectTheme;
         effects.disabled = busy || !ready || !selection.value;
+        retry.hidden = ready || busy;
+        cancel.disabled = install.disabled = busy || !candidate;
+        fileInput.disabled = busy;
     }
 
-    function updateStatus(key) {
-        statusKey = key;
-        status.textContent = key ? t(key) : '';
+    function updateStatus(target, key) {
+        target.dataset.message = key;
+        target.textContent = key ? t(key) : '';
+        target.dataset.tone = !key ? '' : ['installed', 'applied'].includes(key) ? 'success' : 'error';
+    }
+
+    function updateActiveLabel() {
+        const option = Array.from(selection.options).find(item => item.value === active);
+        byId('active-name').textContent = option?.text ?? '';
+        byId('active').hidden = !option;
     }
 
     async function request(path, options = {}) {
@@ -49,23 +73,19 @@
         return response.status === 204 ? null : response.json();
     }
 
-    async function run(operation) {
+    async function run(operation, target = status) {
         if (busy) return;
         busy = true;
-        selection.disabled = apply.disabled = effects.disabled = install.disabled = fileInput.disabled = retry.disabled = true;
-        updateStatus('');
+        updateStatus(target, '');
+        syncControls();
         try {
             await operation();
         } catch (error) {
-            updateStatus(['invalid', 'tooLarge', 'newer', 'changed'].includes(error.message) ? error.message : 'failed');
+            const key = ['invalid', 'tooLarge', 'newer', 'changed'].includes(error.message) ? error.message : 'failed';
+            updateStatus(target, key);
         } finally {
             busy = false;
-            selection.disabled = apply.disabled = !ready;
-            effects.disabled = !ready || !selection.value;
-            retry.hidden = ready;
-            retry.disabled = false;
-            install.disabled = !candidate;
-            fileInput.disabled = false;
+            syncControls();
         }
     }
 
@@ -78,54 +98,79 @@
         active = state.active ?? '';
         activeEffects = state.effects_enabled;
         selection.value = preferred ?? active;
+        effects.checked = selection.value !== '' && selection.value === active && activeEffects;
         ready = true;
-        syncEffects();
+        updateActiveLabel();
     }
 
-    function swatches(mode, colors) {
-        const container = byId('preview-' + mode);
-        container.replaceChildren();
-        for (const value of Object.values(colors)) {
-            const swatch = document.createElement('span');
-            swatch.className = 'swatch';
-            swatch.style.backgroundColor = value;
-            swatch.setAttribute('aria-hidden', 'true');
-            container.append(swatch);
+    function updateSample(mode, colors) {
+        const sample = byId('preview-' + mode);
+        sample.removeAttribute('style');
+        for (const [name, value] of Object.entries(colors)) {
+            sample.style.setProperty(name, value);
         }
-        container.parentElement.hidden = !container.childElementCount;
+        sample.classList.toggle('has-themed-send', Boolean(colors['--nts-send-bg'] || colors['--nts-send-text']));
+        const hasColors = sample.style.length > 0;
+        sample.parentElement.hidden = !hasColors;
+        return hasColors;
+    }
+
+    function closePreview() {
+        candidate = null;
+        preview.hidden = true;
     }
 
     fileInput.addEventListener('change', () => run(async () => {
-        candidate = null;
-        preview.hidden = true;
+        closePreview();
         const file = fileInput.files[0];
+        fileInput.value = '';
         if (!file) return;
         if (file.size > 8 * 1024 * 1024) throw Error('tooLarge');
         const data = await request('/preview', { method: 'POST', type: 'application/zip', body: file });
         candidate = { file, sha256: data.sha256 };
-        byId('preview-name').textContent = data.name;
-        byId('preview-author').textContent = data.author || '—';
+        const name = byId('preview-name');
+        name.textContent = data.name;
+        byId('preview-author').textContent = data.author;
+        byId('preview-attribution').hidden = !data.author;
         const description = byId('preview-description');
         description.textContent = data.description;
         description.hidden = !data.description;
         byId('preview-compatibility').hidden = !data.ignored_fields;
-        swatches('light', data.preview[0]);
-        swatches('dark', data.preview[1]);
+        const hasLight = updateSample('light', data.preview[0]);
+        const hasDark = updateSample('dark', data.preview[1]);
+        byId('preview-modes').hidden = !hasLight && !hasDark;
         preview.hidden = false;
-    }));
-    install.addEventListener('click', () => run(async () => {
+        preview.scrollIntoView({ block: 'nearest' });
+        name.focus({ preventScroll: true });
+    }, importStatus));
+    cancel.addEventListener('click', () => {
+        closePreview();
+        updateStatus(importStatus, '');
+        syncControls();
+        fileInput.focus();
+    });
+    install.addEventListener('click', async () => {
         if (!candidate) return;
-        const { sha256, file } = candidate;
-        await request('/install?sha256=' + encodeURIComponent(sha256), {
-            method: 'POST', type: 'application/zip', body: file,
-        });
-        preview.hidden = true;
-        candidate = null;
-        fileInput.value = '';
-        await refresh(sha256);
-        updateStatus('installed');
-    }));
-    selection.addEventListener('change', syncEffects);
+        await run(async () => {
+            const { sha256, file } = candidate;
+            await request('/install?sha256=' + encodeURIComponent(sha256), {
+                method: 'POST', type: 'application/zip', body: file,
+            });
+            closePreview();
+            await refresh(sha256);
+            updateStatus(importStatus, 'installed');
+        }, importStatus);
+        if (!candidate) (apply.disabled ? fileInput : apply).focus();
+    });
+    function selectionEdited() {
+        updateStatus(status, '');
+        syncControls();
+    }
+    selection.addEventListener('change', () => {
+        effects.checked = selection.value !== '' && selection.value === active && activeEffects;
+        selectionEdited();
+    });
+    effects.addEventListener('change', selectionEdited);
     apply.addEventListener('click', () => run(async () => {
         const next = selection.value || null;
         const effectsEnabled = !!next && effects.checked;
@@ -134,14 +179,16 @@
         });
         active = next ?? '';
         activeEffects = effectsEnabled;
+        updateActiveLabel();
         if (channel) channel.postMessage('selected');
         else localStorage.setItem(channelName, String(Date.now()));
-        updateStatus('applied');
+        updateStatus(status, 'applied');
     }));
     retry.addEventListener('click', () => run(refresh));
     window.addEventListener('localechange', () => {
         if (selection.options.length) selection.options[0].text = t('default');
-        updateStatus(statusKey);
+        updateActiveLabel();
+        for (const target of [status, importStatus]) updateStatus(target, target.dataset.message || '');
     });
     run(refresh);
 })();

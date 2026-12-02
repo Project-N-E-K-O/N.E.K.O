@@ -1,5 +1,9 @@
 {
     "themePackages": {
+        "intro": "自訂聊天介面，或從本機匯入新的主題包。",
+        "active": "使用中",
+        "chooseFile": "選擇檔案",
+        "effectsHint": "主題支援時，啟用額外的模糊和動態效果。",
         "effects": "啟用額外的玻璃與動態效果",
         "title": "主題包",
         "current": "已安裝的主題",
@@ -7,8 +11,9 @@
         "apply": "套用",
         "import": "匯入主題包",
         "author": "作者",
-        "light": "亮色預覽",
-        "dark": "暗色預覽",
+        "light": "亮色配色預覽",
+        "dark": "暗色配色預覽",
+        "pending": "有待套用的變更",
         "install": "安裝",
         "partial": "此主題套件的部分設定不受目前版本的 N.E.K.O. 支援，套用時會略過這些設定。",
         "installed": "主題包已安裝。",

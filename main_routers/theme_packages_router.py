@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 
 from main_routers.local_access import is_direct_loopback_request, is_same_origin_browser_request
+from main_routers.pages_router import _static_assets_ctx
 from main_routers.shared_state import get_templates
 from main_routers.system_router._shared import _validate_local_mutation_request
 from services.theme_packages import MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
@@ -19,6 +20,16 @@ router = APIRouter(tags=["theme-packages"], include_in_schema=False)
 _API = "/api/theme-packages"
 _NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_PREVIEW_FIELDS = (
+    "--nts-accent",
+    "--nts-chat-bg",
+    "--nts-ai-bubble-bg",
+    "--nts-input-bg",
+    "--nts-user-bubble-bg",
+    "--nts-user-bubble-gradient",
+    "--nts-send-bg",
+    "--nts-send-text",
+)
 
 
 class Selection(BaseModel):
@@ -62,7 +73,7 @@ async def _package_body(request: Request) -> bytes:
 
 @router.get("/settings/theme-packages", dependencies=[Depends(_require_local)])
 def settings_page(request: Request):
-    return get_templates().TemplateResponse(request, "templates/theme_packages.html", headers={
+    return get_templates().TemplateResponse(request, "templates/theme_packages.html", _static_assets_ctx(), headers={
         **_NO_STORE,
         "X-Frame-Options": "SAMEORIGIN",
         "Content-Security-Policy": "frame-ancestors 'self'",
@@ -90,7 +101,7 @@ async def preview(request: Request):
         **package.info,
         "ignored_fields": package.ignored_fields,
         "preview": [
-            {key: palette[key] for key in ("--nts-accent", "--nts-chat-bg", "--nts-ai-bubble-bg", "--nts-input-bg") if key in palette}
+            {key: palette[key] for key in _PREVIEW_FIELDS if key in palette}
             for palette in (package.light, package.dark)
         ],
     }, headers=_NO_STORE)

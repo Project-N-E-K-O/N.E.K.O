@@ -1,5 +1,9 @@
 {
     "themePackages": {
+        "intro": "Aplica un tema al chat o importa un paquete nuevo.",
+        "active": "En uso",
+        "chooseFile": "Elegir archivo",
+        "effectsHint": "Añade desenfoque de cristal y animación si el tema los admite.",
         "effects": "Activar efectos adicionales de cristal y animación",
         "title": "Paquetes de temas",
         "current": "Temas instalados",
@@ -7,8 +11,9 @@
         "apply": "Aplicar",
         "import": "Importar un paquete de tema",
         "author": "Autor",
-        "light": "Vista previa clara",
-        "dark": "Vista previa oscura",
+        "light": "Vista previa de colores claros",
+        "dark": "Vista previa de colores oscuros",
+        "pending": "Cambios pendientes de aplicar",
         "install": "Instalar",
         "partial": "Esta versión de N.E.K.O. omitirá los ajustes no compatibles al aplicar este paquete de tema.",
         "installed": "Paquete de tema instalado.",
