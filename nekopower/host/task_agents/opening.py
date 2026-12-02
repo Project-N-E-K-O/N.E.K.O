@@ -899,9 +899,8 @@ class OpeningMixin:
                 f"{_render_notice(*index_parts, SPACE_UPDATES_NOTICE_MAX_TOKENS)}"
             )
             return rendered, delivered_fp
-        single = rules_parts if rules_parts is not None else index_parts
-        assert single is not None
-        return _render_notice(*single, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+        template, paths = rules_parts or index_parts  # type: ignore[misc]
+        return _render_notice(template, paths, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
 
     async def _space_prefetch(
         self,

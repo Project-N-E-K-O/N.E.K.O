@@ -1673,7 +1673,10 @@ SPACE_PREFETCH_MIN_SIMILARITY = 0.35
 """Conservative lexical similarity threshold for zero-LLM overflow prefetch."""
 
 SPACE_UPDATES_NOTICE_MAX_TOKENS = 200
-"""Cap on the cache-preserving change notice appended to reused session openings."""
+"""Cap on the cache-preserving change notice appended to reused session openings.
+
+Counts only the notice text; the data paths it quotes are added whole on top.
+"""
 
 COMPACTION_REREAD_MAX_FILES = 5
 """Most recently read files re-read from disk after in-turn compaction."""
