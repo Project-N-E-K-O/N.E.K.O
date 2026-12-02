@@ -1163,17 +1163,20 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-bubble-assistant {
+  --chat-theme-markdown-text: var(--nts-ai-bubble-text);
   background: var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #fff);
   color: var(--nts-ai-bubble-text, #273042);
 }
 
 .message-bubble-user {
+  --chat-theme-markdown-text: var(--nts-user-bubble-text);
   border-radius: var(--nts-bubble-radius, 16px 8px 16px 16px);
   color: var(--nts-user-bubble-text, #142033);
   background: var(--nts-user-bubble-gradient, none), var(--nts-user-bubble-bg, linear-gradient(135deg, #b9d6ff 0%, #d4e7ff 100%));
 }
 
 .message-bubble-tool {
+  --chat-theme-markdown-text: var(--nts-tool-bubble-text);
   background: var(--nts-tool-bubble-bg, linear-gradient(180deg, #f8fafc 0%, #edf2f8 100%));
   color: var(--nts-tool-bubble-text, #2b3a50);
 }
@@ -1330,7 +1333,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 .message-block-markdown h6 {
   margin: 0 0 0.58rem;
   line-height: 1.3;
-  color: #1f2c42;
+  color: var(--chat-theme-markdown-text, #1f2c42);
 }
 
 .message-block-markdown h1 {
@@ -1360,11 +1363,11 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 .message-block-markdown blockquote {
   padding: 0.2rem 0 0.2rem 0.85rem;
   border-left: 3px solid rgba(79, 115, 176, 0.28);
-  color: #55657d;
+  color: var(--chat-theme-markdown-text, #55657d);
 }
 
 .message-block-markdown a {
-  color: #2f68df;
+  color: var(--chat-theme-markdown-text, #2f68df);
   text-decoration: underline;
   text-underline-offset: 2px;
   word-break: break-all;
@@ -1375,12 +1378,13 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   padding: 0.12rem 0.35rem;
   border-radius: 6px;
   background: rgba(91, 111, 145, 0.12);
-  color: #22324d;
+  color: var(--chat-theme-markdown-text, #22324d);
   font-family: "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
   font-size: 0.84em;
 }
 
 .message-code-block {
+  --chat-theme-markdown-text: initial;
   overflow: hidden;
   border-radius: 12px;
   border: 1px solid rgba(107, 125, 154, 0.16);
@@ -1429,6 +1433,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-block-markdown th {
+  --chat-theme-markdown-text: initial;
   color: #233147;
   font-weight: 700;
   background: rgba(238, 243, 251, 0.92);
@@ -3925,7 +3930,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   font-size: 1.04rem;
   font-weight: 500;
   line-height: 1.35;
-  color: #34536c;
+  color: var(--chat-theme-compact-text, #34536c);
   text-shadow: 0 1px 1px rgba(255, 255, 255, 0.64);
 }
 
@@ -10292,25 +10297,25 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 [data-theme="dark"] .message-block-markdown h4,
 [data-theme="dark"] .message-block-markdown h5,
 [data-theme="dark"] .message-block-markdown h6 {
-  color: #c8d0e0;
+  color: var(--chat-theme-markdown-text, #c8d0e0);
 }
 
 /* --- Markdown 引用 --- */
 [data-theme="dark"] .message-block-markdown blockquote {
   border-left-color: rgba(100, 140, 200, 0.3);
-  color: #9aa0ac;
+  color: var(--chat-theme-markdown-text, #9aa0ac);
 }
 
 /* --- Markdown 链接 --- */
 [data-theme="dark"] .message-block-markdown a {
-  color: #6fa8ff;
+  color: var(--chat-theme-markdown-text, #6fa8ff);
 }
 
 /* --- 行内代码 --- */
 [data-theme="dark"] .message-markdown-inline-code,
 [data-theme="dark"] .message-block-markdown :not(pre)>code {
   background: rgba(100, 120, 160, 0.18);
-  color: #c0cce0;
+  color: var(--chat-theme-markdown-text, #c0cce0);
 }
 
 /* --- 代码块 --- */
@@ -10686,7 +10691,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .compact-chat-capsule-text {
-  color: #e5f2ff;
+  color: var(--chat-theme-compact-text, #e5f2ff);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
 }
 

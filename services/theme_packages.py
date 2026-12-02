@@ -40,9 +40,7 @@ _COLORS = frozenset({
     "--nts-user-bubble-bg", "--nts-user-bubble-text", "--nts-tool-bubble-bg",
     "--nts-tool-bubble-text", "--nts-topbar-bg", "--nts-topbar-text",
     "--nts-glass-tint",
-    "--nts-chrome-bg", "--nts-chrome-surface", "--nts-chrome-surface-2",
-    "--nts-chrome-ink", "--nts-chrome-ink-sub", "--nts-chrome-border",
-    "--nts-accent-ink", "--nts-accent-on", "--nts-accent-soft",
+    "--nts-chrome-surface", "--nts-chrome-ink",
 })
 _CHOICES = {
     "--nts-chat-bg-fit": frozenset({"cover", "contain"}),
@@ -77,6 +75,8 @@ class ThemePackage:
                 if key == _IMAGE_KEY and value != "none":
                     value = f'url("/api/theme-packages/image/{self.info["sha256"]}/{value}")'
                 declarations.append(f"{key}:{value}")
+            if "--nts-chat-bg" in palette and "--nts-ai-bubble-text" in palette:
+                declarations.append("--chat-theme-compact-text:var(--nts-ai-bubble-text)")
             return f"{selector}{{{';'.join(declarations)}}}"
 
         return "\n".join((

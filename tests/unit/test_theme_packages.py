@@ -42,6 +42,32 @@ def test_package_is_data_only_and_falls_back_per_mode():
     assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
 
 
+def test_package_emits_only_consumed_chrome_tokens_and_pairs_compact_text_per_mode():
+    theme = parse_package(pack(
+        light={"--nts-ai-bubble-text": "#fff"},
+        dark={
+            "--nts-chat-bg": "#fff",
+            "--nts-ai-bubble-text": "#161616",
+            "--nts-chrome-surface": "#fff",
+            "--nts-chrome-ink": "#161616",
+            "--nts-chrome-bg": "#ddd",
+            "--nts-chrome-surface-2": "#ddd",
+            "--nts-chrome-ink-sub": "#161616",
+            "--nts-chrome-border": "#161616",
+            "--nts-accent-ink": "#161616",
+            "--nts-accent-on": "#161616",
+            "--nts-accent-soft": "#161616",
+        },
+    ))
+    assert theme.dark == {
+        "--nts-chat-bg": "#fff", "--nts-ai-bubble-text": "#161616",
+        "--nts-chrome-surface": "#fff", "--nts-chrome-ink": "#161616",
+    }
+    light, dark = theme.stylesheet().splitlines()
+    assert "--chat-theme-compact-text" not in light
+    assert "--chat-theme-compact-text:var(--nts-ai-bubble-text)" in dark
+
+
 @pytest.mark.parametrize("value", [
     "#abc; color:red", "var(--x)", "rgb(255,0,1000)", "url(https://neko.test/a)",
     "rgb(100%, 0, 0)", "rgba(255, 0%, 0, 0.5)",

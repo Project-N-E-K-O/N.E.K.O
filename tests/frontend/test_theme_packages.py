@@ -16,7 +16,7 @@ from playwright.sync_api import BrowserContext, Page, expect
 
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
-from services.theme_packages import ThemePackageStore
+from services.theme_packages import ThemePackage, ThemePackageStore
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -53,8 +53,18 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
         <script defer src="/theme-packages.js"></script>
         </head><body>
         <div class="chat-window">
-          <div class="chat-body"><div class="message-bubble message-bubble-user">Hello</div></div>
-          <div class="compact-chat-surface-frame" data-compact-chat-state="default"></div>
+          <div class="chat-body">
+            <div class="message-bubble message-bubble-user">Hello</div>
+            <div class="message-bubble message-bubble-assistant"><div class="message-block-markdown">
+              <h2>Heading</h2><blockquote>Quote</blockquote>
+              <p><a href="#example">Link</a> <code>inline()</code></p>
+              <div class="message-code-block"><pre class="message-markdown-pre"><code>block()</code></pre></div>
+              <table><tr><th><a href="#column">Header link</a></th></tr></table>
+            </div></div>
+          </div>
+          <div class="compact-chat-surface-frame" data-compact-chat-state="default">
+            <div class="compact-chat-capsule-text">Compact preview</div>
+          </div>
         </div>
         </body></html>
     """
@@ -89,20 +99,28 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
 
     sender = context.new_page()
     sender.goto(origin + "/settings/theme-packages")
-    stylesheet = """
-        :root:not([data-theme="dark"]) {
-            --nts-chat-bg: #112233;
-            --nts-user-bubble-bg: #445566;
-            --nts-user-bubble-text: #fff;
-            --nts-chat-blur: blur(8px);
-        }
-        :root[data-theme="dark"] { --nts-chat-bg: #333; }
-    """
+    stylesheet = ThemePackage(
+        info={}, images={},
+        light={
+            "--nts-chat-bg": "#112233",
+            "--nts-user-bubble-bg": "#445566",
+            "--nts-user-bubble-text": "#fff",
+            "--nts-chat-blur": "blur(8px)",
+        },
+        dark={"--nts-chat-bg": "#fff", "--nts-ai-bubble-bg": "#fff", "--nts-ai-bubble-text": "#161616"},
+    ).stylesheet()
     sender.evaluate("new BroadcastChannel('neko:theme-package').postMessage('selected')")
     expect(page.locator(".message-bubble-user")).to_have_css("color", "rgb(255, 255, 255)")
     expect(page.locator(".compact-chat-surface-frame")).to_have_css("backdrop-filter", "blur(8px)")
+    expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(52, 83, 108)")
     page.evaluate("document.documentElement.dataset.theme = 'dark'")
     expect(page.locator(".message-bubble-user")).to_have_css("color", "rgb(216, 230, 255)")
+    expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(22, 22, 22)")
+    for selector in ("h2", "blockquote", "p a", "p code"):
+        expect(page.locator(f".message-block-markdown {selector}")).to_have_css("color", "rgb(22, 22, 22)")
+    expect(page.locator(".message-markdown-pre code")).to_have_css("color", "rgb(192, 204, 224)")
+    expect(page.locator(".message-block-markdown th a")).to_have_css("color", "rgb(111, 168, 255)")
+    expect(page.locator(".message-block-markdown p a")).to_have_css("text-decoration-line", "underline")
 
     stylesheet = ""
     page.evaluate("delete document.documentElement.dataset.theme")
