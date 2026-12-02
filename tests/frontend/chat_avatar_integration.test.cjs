@@ -7223,67 +7223,82 @@ for (const variant of ['changed asset', 'same asset', 'newer owner']) {
         });
 }
 
-test('desktop IPC named VRM preview retries when rollback leaves a prior other owner mounted',
+test('desktop IPC named preview retries when rollback leaves a prior other owner mounted',
     { timeout: 5000 }, async () => {
-        const h = setupReviewWindow('/A'), w = h.window;
-        w.__NEKO_MULTI_WINDOW__ = true;
-        w.__nekoRequestConfigInjection = () => {};
-        const reading = deferred(), page = deferred(), holdA = deferred(), aEntered = deferred();
-        const saved = '/static/vrm/saved.vrm', b = '/static/vrm/B.vrm';
-        let pageReads = 0, failA = true;
-        h.context.fetch = async url => {
+        const h = harness(), w = h.window;
+        const bootGate = deferred(), reading = deferred(), page = deferred(), pausedAtNameWrite = deferred(), resumeNameWrite = deferred();
+        w.__nekoStorageLocationStartupBarrier = bootGate.promise;
+        const saved = '/static/mao_pro/saved.model3.json', b = '/static/mmd/B/model.pmx';
+        let pageReads = 0, failA = true, pausedOnce = false;
+        const startup = startDesktopAvatarBootstrap(h, undefined, async url => {
             if (String(url).startsWith('/api/config/page_config')) {
                 pageReads += 1;
                 if (pageReads === 1) {
                     reading.resolve();
                     await page.promise;
                 }
-                return { ok: true, json: async () => desktopAvatarConfig('A', 'vrm', 0, saved) };
+                return { ok: true, json: async () => desktopAvatarConfig('A', 'live2d', 0, saved) };
             }
             if (url === '/api/characters') {
-                if (!w.appState.isSwitchingCatgirl || w.lanlan_config?.lanlan_name !== 'B') {
-                    return { ok: true, json: async () => ({ '猫娘': {
-                        A: { model_type: 'vrm', vrm: saved, _reserved: { character_uid: UID_A } },
-                        B: { model_type: 'vrm', vrm: b, _reserved: { character_uid: UID_B } },
-                    } }) };
-                }
-                if (failA) {
-                    aEntered.resolve();
-                    await holdA.promise;
-                    return { ok: false, status: 503 };
-                }
                 return { ok: true, json: async () => ({ '猫娘': {
-                    A: { model_type: 'vrm', vrm: saved, _reserved: { character_uid: UID_A } },
-                    B: { model_type: 'vrm', vrm: b, _reserved: { character_uid: UID_B } },
+                    A: { model_type: 'live2d', _reserved: { character_uid: UID_A } },
+                    B: { model_type: 'live3d', live3d_sub_type: 'mmd', mmd: b, _reserved: { character_uid: UID_B } },
                 } }) };
             }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: saved } }) };
+            }
             return { ok: true, json: async () => ({}) };
+        }, true);
+        const origLoadLive2D = w.live2dManager.loadModel.bind(w.live2dManager);
+        w.live2dManager.loadModel = async (...args) => {
+            if (failA) throw new Error('simulated A Live2D load failure');
+            return origLoadLive2D(...args);
         };
-        const paths = reviewFbAttachVrm(h);
-        // First commit an earlier other owner (B/82) so rollback leaves B mounted.
+        w.location = { pathname: '/A', search: '', href: 'https://example.test/A' };
+        w.__NEKO_MULTI_WINDOW__ = true;
+        w.__nekoRequestConfigInjection = () => {};
+        Object.assign(w.lanlan_config, { lanlan_name: '', model_type: '', live3d_sub_type: '' });
+        bootGate.resolve();
+        const origSetTimeout = h.context.setTimeout;
+        h.context.setTimeout = (fn, delay, ...args) => {
+            if (delay === 100 && failA && !pausedOnce && w.lanlan_config?.lanlan_name === 'A') {
+                pausedOnce = true;
+                pausedAtNameWrite.resolve();
+                resumeNameWrite.promise.then(() => fn(...args));
+                return 0;
+            }
+            return origSetTimeout(fn, delay, ...args);
+        };
+        // First commit an earlier MMD owner (B/82); MMD->Live2D defers B's disposal until commit.
         assert.equal(await w.handleCatgirlSwitch('B', '', { switchRevision: 82 }), true);
-        assert.equal(w.vrmManager.currentModel?.url, b);
-        const ready = w.startPageConfigLoad();
+        assert.equal(w.mmdManager.currentModel?.url, b);
+        w.appState.socket = { readyState: 1, close() {} };
         const failingA = w.handleCatgirlSwitch('A', 'B', { switchRevision: 83 });
         try {
-            await aEntered.promise;
-            // Deliver desktop IPC while A/83 is in-flight; A/0 queues behind A/83.
+            // Pause right at handleCatgirlSwitch's 100ms delay: A/83 has already
+            // provisionally written lanlan_name='A' while prior MMD owner B remains mounted.
+            await pausedAtNameWrite.promise;
+            assert.equal(w.lanlan_config.lanlan_name, 'A');
+            assert.equal(w.mmdManager.currentModel?.url, b);
+            // Deliver desktop IPC while A/83 is in-flight; A/0 queues behind A/83
+            // and enters loadPageConfig's originalPinnedModelAttempt branch.
             w.dispatchEvent(new h.context.CustomEvent('neko:config-injected', {
-                detail: { lanlan_name: 'A', switch_revision: 0, model_type: 'vrm' },
+                detail: { lanlan_name: 'A', switch_revision: 0, model_type: 'live2d' },
             }));
             await reading.promise;
             page.resolve();
             for (let i = 0; i < 8 && !w.appState._pendingCatgirlSwitch; i++) await new Promise(setImmediate);
             assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl, 'A');
             assert.equal(w.appState._pendingCatgirlSwitch?.switchRevision, 0);
-            // Let both A/83 and the queued A/0 replay fail so rollback leaves prior owner B mounted.
-            holdA.resolve();
+            // Release the 100ms delay so both A/83 and the queued A/0 replay fail before commit.
+            resumeNameWrite.resolve();
             assert.equal(await failingA, false);
             for (let i = 0; i < 15; i++) {
                 if ([...h.timers.values()].some(t => t.delay === 50)) await advanceModelBootTimer(h, 50);
                 else await new Promise(setImmediate);
             }
-            assert.equal(w.vrmManager.currentModel?.url, b, 'rollback left prior owner B mounted');
+            assert.equal(w.mmdManager.currentModel?.url, b, 'rollback left prior owner B mounted');
             assert.ok(w.__nekoPageModelConfigPending, 'prior mounted owner B must not retire pinned retry');
             // Allow the backoff retry to succeed.
             failA = false;
@@ -7292,12 +7307,12 @@ test('desktop IPC named VRM preview retries when rollback leaves a prior other o
                 if ([...h.timers.values()].some(t => t.delay === 50)) await advanceModelBootTimer(h, 50);
                 else await new Promise(setImmediate);
             }
-            assert.equal(await ready, true);
+            assert.equal(await startup.ready, true);
             assert.equal(w.lanlan_config.lanlan_name, 'A');
-            assert.equal(w.vrmManager.currentModel?.url, saved);
-            assert.deepEqual(paths, [b, saved]);
+            assert.equal(w.live2dManager.currentModel?.url, saved);
+            assert.deepEqual(startup.loads, [b, saved]);
         } finally {
             page.resolve();
-            holdA.resolve();
+            resumeNameWrite.resolve();
         }
     });
