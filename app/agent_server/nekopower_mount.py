@@ -338,6 +338,7 @@ async def _send_updates() -> None:
     while True:
         task = await _updates.get()
         try:
+            doing_only = bool(task.pop("_doing_only", False))
             if task.get("type") == _QUESTION_CLOSED:
                 await _emit_main_event(
                     "nekopower_question",
@@ -359,31 +360,36 @@ async def _send_updates() -> None:
                     if kept is not None:
                         kept.setdefault("params", {})["plugin_name"] = name
             if task.get("type") == "task_agent":
-                # Which familiar works on it and what level that has: counted from the
-                # ledger. Said as None where none does, the page merging what it is sent.
-                found = await _familiar_of(str(task["id"]))
-                if str(task["id"]) in _familiar_unread:
-                    # The reading failed: who was read to work on it before stands, and a card
-                    # that named its familiar goes on naming it. What the view holds now, not
-                    # what this task carried when it was queued: a reading that came in since
-                    # is the later one.
-                    current = hud._tasks.get(task["id"])
-                    if current is not None:
-                        task["familiar"] = current.get("familiar")
-                    else:
-                        task.setdefault("familiar", None)
+                task_id_str = str(task["id"])
+                # High-frequency doing ticks reuse cached familiar/archive metadata once populated.
+                if doing_only and task.get("familiar") is not None and task_id_str not in _familiar_unread:
+                    pass
                 else:
-                    task["familiar"] = found
-                flags = await _archive_flags_of(str(task["id"]))
-                if flags is not None:
-                    task["has_artifacts"] = bool(flags.get("has_artifacts"))
-                    task["has_plan"] = bool(flags.get("has_plan") or task.get("has_plan"))
-                kept = hud._tasks.get(task["id"])
-                if kept is not None:
-                    kept["familiar"] = task["familiar"]
+                    # Which familiar works on it and what level that has: counted from the
+                    # ledger. Said as None where none does, the page merging what it is sent.
+                    found = await _familiar_of(task_id_str)
+                    if task_id_str in _familiar_unread:
+                        # The reading failed: who was read to work on it before stands, and a card
+                        # that named its familiar goes on naming it. What the view holds now, not
+                        # what this task carried when it was queued: a reading that came in since
+                        # is the later one.
+                        current = hud._tasks.get(task["id"])
+                        if current is not None:
+                            task["familiar"] = current.get("familiar")
+                        else:
+                            task.setdefault("familiar", None)
+                    else:
+                        task["familiar"] = found
+                    flags = await _archive_flags_of(task_id_str)
                     if flags is not None:
-                        kept["has_artifacts"] = task["has_artifacts"]
-                        kept["has_plan"] = task["has_plan"]
+                        task["has_artifacts"] = bool(flags.get("has_artifacts"))
+                        task["has_plan"] = bool(flags.get("has_plan") or task.get("has_plan"))
+                    kept = hud._tasks.get(task["id"])
+                    if kept is not None:
+                        kept["familiar"] = task["familiar"]
+                        if flags is not None:
+                            kept["has_artifacts"] = task["has_artifacts"]
+                            kept["has_plan"] = task["has_plan"]
             await _emit_main_event("task_update", task.get("lanlan_name"), task=task)
         except asyncio.CancelledError:
             raise
@@ -452,7 +458,7 @@ async def _read_familiars_again() -> None:
             kept["familiar"] = found
 
 
-def _queue_update(task: Dict[str, Any]) -> None:
+def _queue_update(task: Dict[str, Any], *, doing_only: bool = False) -> None:
     global _updates, _updates_worker
     try:
         loop = asyncio.get_running_loop()
@@ -464,7 +470,10 @@ def _queue_update(task: Dict[str, Any]) -> None:
         _updates_worker = loop.create_task(_send_updates())
         _shared.Modules._persistent_tasks.add(_updates_worker)
         _updates_worker.add_done_callback(_shared.Modules._persistent_tasks.discard)
-    _updates.put_nowait(dict(task, params=dict(task.get("params") or {})))
+    queued = dict(task, params=dict(task.get("params") or {}))
+    if doing_only:
+        queued["_doing_only"] = True
+    _updates.put_nowait(queued)
 
 
 def _on_commission_change(commission: Any, previous: Optional[str]) -> None:
@@ -502,7 +511,7 @@ def _on_doing(commission_id: str, doing_text: str) -> None:
     """A running task agent switched tools: push the throttled ``doing`` line to the HUD."""
     task = hud.doing(commission_id, doing_text)
     if task is not None:
-        _queue_update(task)
+        _queue_update(task, doing_only=True)
 
 
 async def send_report(item: Any) -> bool:

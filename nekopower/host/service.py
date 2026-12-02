@@ -1282,7 +1282,8 @@ class NekoPowerHost:
                 if not has_workdir:
                     roots.append(self.paths.work_dir(commission.id, commission.project))
             except ValueError:
-                pass
+                # Unsafe commission id/project path segments: fall back to already-recorded explicit roots only.
+                logger.debug("commission %s: skipping derived artifact roots due to invalid path segments", commission.id)
         return roots
 
     @staticmethod
@@ -1394,7 +1395,7 @@ class NekoPowerHost:
         ``LookupError("no_diff_file")`` when a requested file patch is missing.
         """
         from nekopower.host.commission_archive import read_diff_snapshot_sync, validate_diff_relpath
-        from nekopower.host.ledger import UNDER_WAY_STATUSES
+        from nekopower.host.ledger import TREE_STATES_WAITING, UNDER_WAY_STATUSES
 
         commission = await self.ledger.get(commission_id)
         if commission is None:
@@ -1416,7 +1417,22 @@ class NekoPowerHost:
             elif commission.status in UNDER_WAY_STATUSES:
                 reason = "not_landed_yet"
             else:
-                reason = "no_changes"
+                waiting_trees = await self.ledger.trees(
+                    commission_id=commission_id, states=TREE_STATES_WAITING
+                )
+                if not waiting_trees and commission.session_id:
+                    session_trees = await self.ledger.trees(
+                        session_id=commission.session_id, states=TREE_STATES_WAITING
+                    )
+                    waiting_trees = [
+                        item for item in session_trees if item.commission_id in (None, "", commission_id)
+                    ]
+                if waiting_trees:
+                    reason = "pending_landing"
+                elif await self._commission_landed_files(commission_id):
+                    reason = "snapshot_missing"
+                else:
+                    reason = "no_changes"
             if rel is not None:
                 raise LookupError(reason)
             return {"available": False, "reason": reason, "files": [], "truncated": False}
@@ -1443,12 +1459,14 @@ class NekoPowerHost:
         entry = patches.get(rel) if isinstance(patches, dict) else None
         if not isinstance(entry, dict):
             raise LookupError("no_diff_file")
+        raw_size = entry.get("size_bytes")
         return {
             "path": rel,
             "patch": str(entry.get("patch") or ""),
             "truncated": bool(entry.get("truncated", False)),
+            "omitted_by_budget": bool(entry.get("omitted_by_budget", False)),
             "binary": bool(entry.get("binary", False)),
-            "size_bytes": int(entry.get("size_bytes") or 0),
+            "size_bytes": None if raw_size is None else int(raw_size),
         }
 
     async def commission_plan(self, commission_id: str) -> dict[str, Any] | None:

@@ -925,11 +925,14 @@ class CallbacksMixin:
         # step count (or title alone when steps cannot be counted); full
         # ``plan_text`` stays on the structured card and in commission_archives.
         if host_title and step_count > 0:
-            prompt_text = f"{texts['header']}: {host_title} ({step_count} steps)"
+            tpl = texts.get("title_with_steps") or "{header}: {title} ({steps} steps)"
+            prompt_text = tpl.format(header=texts["header"], title=host_title, steps=step_count)
         elif host_title:
-            prompt_text = f"{texts['header']}: {host_title}"
+            tpl = texts.get("title_only") or "{header}: {title}"
+            prompt_text = tpl.format(header=texts["header"], title=host_title)
         elif step_count > 0:
-            prompt_text = f"{texts['header']} ({step_count} steps)"
+            tpl = texts.get("steps_only") or "{header} ({steps} steps)"
+            prompt_text = tpl.format(header=texts["header"], steps=step_count)
         elif plan_path:
             prompt_text = texts["fallback_question"].format(path=plan_path)
         else:
@@ -1073,22 +1076,17 @@ class CallbacksMixin:
         if decision in ("approve", "approve_clear") and hasattr(self._ledger, "save_commission_plan_copy"):
             # Re-read plan.md from disk (matching plan.py:258) so edits made by
             # the user while reviewing are persisted in the approved snapshot.
+            # When disk re-read returns None/empty, plan.py refuses to lift the
+            # write lock — never fall back to submitted_plan_copy or stamp
+            # approved=True so archive state stays consistent with runtime.
             disk_plan_on_approve = await asyncio.to_thread(
                 self._read_trusted_plan_copy_sync, plan_path, session_dir or None
             )
-            if disk_plan_on_submit is not None and disk_plan_on_approve is None:
-                # Disk file was removed or emptied during review; plan.py will refuse
-                # to lift the write lock, so do not stamp an approved archive snapshot.
-                final_plan_copy = ""
-            else:
-                final_plan_copy = (
-                    disk_plan_on_approve if disk_plan_on_approve is not None else submitted_plan_copy
-                )
-            if final_plan_copy:
+            if disk_plan_on_approve:
                 try:
                     await self._ledger.save_commission_plan_copy(
                         commission_id,
-                        final_plan_copy,
+                        disk_plan_on_approve,
                         approved=True,
                     )
                 except Exception:  # noqa: BLE001 - archive persistence must not break approval

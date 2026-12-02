@@ -2827,6 +2827,7 @@ class TreeWork:
                         await self._end(
                             commission.id, "done", reason="what it changed was landed at the user's word", text=text,
                             result_summary=self._summary(text),
+                            preserve_archive_full_result=True,
                         )
                     except asyncio.CancelledError:
                         raise

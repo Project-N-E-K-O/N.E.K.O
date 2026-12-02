@@ -1499,6 +1499,7 @@ def test_hud_task_of_a_task_agent_and_of_a_task_not_yet_decided():
         "params": {"description": "sort the photos", "instruction": "sort the photos by month"},
         "lanlan_name": "Lan",
         "question": None,
+        "commission_ref": {"page": "commission", "commission": "c1", "tab": "overview"},
     }
     assert (undecided["type"], undecided["start_time"]) == ("task", "2023-11-14T22:13:20Z")
 

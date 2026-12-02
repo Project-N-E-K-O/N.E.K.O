@@ -58,6 +58,7 @@ from ._shared import (
     _proactive_published_text_chunks,
     _get_chat_locale_text,
 )
+from .callback_render import ws_supports_capability
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -505,6 +506,7 @@ class TurnMixin:
             ws
             and hasattr(ws, "client_state")
             and ws.client_state == ws.client_state.CONNECTED
+            and ws_supports_capability(ws, "spoken_delta")
         ):
             return False
         emotion_pattern = getattr(self, "emotion_pattern", None)
@@ -530,6 +532,7 @@ class TurnMixin:
                     cur_ws
                     and hasattr(cur_ws, "client_state")
                     and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                    and ws_supports_capability(cur_ws, "spoken_delta")
                 ):
                     await cur_ws.send_json(payload)
                     return True
@@ -646,6 +649,7 @@ class TurnMixin:
 
         # With configured TTS, send text to its queue/cache.
         spoken_turn_id: str | None = None
+        tts_accepted = False
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
                 # ``send_lanlan_response`` may await the WebSocket after its
@@ -659,11 +663,13 @@ class TurnMixin:
                     # Ready: send directly.
                     try:
                         self._enqueue_tts_text_chunk(spoken_turn_id, text)
+                        tts_accepted = True
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
                     self.tts_pending_chunks.append((spoken_turn_id, text))
+                    tts_accepted = True
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")
                     # Restart only on the first reply chunk, not every chunk.
@@ -674,10 +680,10 @@ class TurnMixin:
                         self._respawn_tts_worker()
 
             # For TTS-only spoken deltas (e.g., post-cutover summary audio),
-            # emit the lightweight WebSocket frame only AFTER TTS accepted the
-            # chunk so a turn cut while waiting on tts_cache_lock never leaks a
-            # phantom subtitle/capsule delta.
-            if not ui_enabled and getattr(self, "websocket", None) is not None:
+            # emit the lightweight WebSocket frame only AFTER TTS accepted or
+            # buffered the chunk so a cut turn or worker enqueue error never
+            # leaks a phantom subtitle/capsule delta without matching audio.
+            if tts_accepted and not ui_enabled and getattr(self, "websocket", None) is not None:
                 sender = getattr(self, "_send_spoken_only_delta_frame", None)
                 if callable(sender):
                     await sender(
@@ -3085,12 +3091,13 @@ class TurnMixin:
             "turn_id": effective_turn_id,
             "request_id": effective_request_id,
         }
-        if not ui_enabled:
-            message["ui_enabled"] = False
-        if not tts_enabled:
-            message["tts_enabled"] = False
-        if tts_cutover:
-            message["tts_cutover"] = True
+        if ws_supports_capability(getattr(self, "websocket", None), "spoken_delta"):
+            if not ui_enabled:
+                message["ui_enabled"] = False
+            if not tts_enabled:
+                message["tts_enabled"] = False
+            if tts_cutover:
+                message["tts_cutover"] = True
         # Source proof is server-created and immutable for this particular reply.
         proof = mark_turn_origin(self, effective_turn_id, 'chat')
         message['chat_original_source'] = proof

@@ -49,7 +49,8 @@ class _ConnectedWS:
 
     client_state = WebSocketState.CONNECTED
 
-    def __init__(self) -> None:
+    def __init__(self, *, caps: str | None = "task_outcome,spoken_delta") -> None:
+        self.query_params = {"caps": caps} if caps else {}
         self.sent: list[dict[str, Any]] = []
 
     async def send_json(self, payload: dict[str, Any]) -> None:
@@ -365,7 +366,7 @@ async def test_plan_approval_uses_host_title_plus_step_count_and_persists_plan_c
         assert final_archive.plan_copy == edited_plan
         assert final_archive.plan_approved_at is not None
 
-        # When plan has no countable steps, prompt uses title only (no "0 steps").
+        # When plan has no countable steps, prompt uses title only (no "0 steps" / "共 0 步").
         plan_no_steps = session_dir / "plan_plain.md"
         plan_no_steps.write_text("Just clean up the config values.", encoding="utf-8")
         asked_payloads.clear()
@@ -387,33 +388,66 @@ async def test_plan_approval_uses_host_title_plus_step_count_and_persists_plan_c
         prompt2 = asked_payloads[0]["questions"][0]["question"]
         assert "Refactor payment callback" in prompt2
         assert "0 steps" not in prompt2
+        assert "0 步" not in prompt2
         assert "SNEAKY_SUMMARY" not in prompt2
 
-        # If plan.md is deleted during review, approved_at must NOT be stamped.
+        # Chinese locale commission renders localized step count (no English "steps" suffix),
+        # and if plan.md is deleted during review, approved_at must NOT be stamped.
         plan_vanish = session_dir / "plan_vanish.md"
-        plan_vanish.write_text("1. Step one\n", encoding="utf-8")
+        plan_vanish.write_text("1. Step one\n2. Step two\n", encoding="utf-8")
         comm2, _ = await ledger.create(
             lanlan_name="Neko",
-            title="Vanishing plan",
+            title="重构支付回调",
             dispatch_text="vanish",
             source="dispatch",
             route="task_agent",
             session_dir=str(session_dir),
-            lang="en",
+            lang="zh-CN",
         )
+        asked_payloads.clear()
 
-        async def _delete_then_approve(_cid: str, _q: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        async def _delete_then_approve(_cid: str, q: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            asked_payloads.append(q)
             plan_vanish.unlink()
             return {"text": "approve", "choice": None, "selected": None}
 
         harness._ask = _delete_then_approve  # type: ignore[method-assign]
         await harness._cb_plan_approval(
             comm2.id,
-            {"plan_path": str(plan_vanish), "plan_text": "1. Step one\n"},
+            {"plan_path": str(plan_vanish), "plan_text": "1. Step one\n2. Step two\n"},
         )
+        zh_prompt = asked_payloads[0]["questions"][0]["question"]
+        assert "重构支付回调" in zh_prompt
+        assert "共 2 步" in zh_prompt
+        assert "steps" not in zh_prompt
         vanish_archive = await ledger.get_commission_archive(comm2.id)
         assert vanish_archive is not None
         assert vanish_archive.plan_approved_at is None
+
+        # Missing on disk at BOTH submit and approve time (non-empty plan_text payload)
+        # must still NOT stamp approved_at.
+        comm3, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Never-on-disk plan",
+            dispatch_text="missing",
+            source="dispatch",
+            route="task_agent",
+            session_dir=str(session_dir),
+            lang="en",
+        )
+        missing_path = session_dir / "does_not_exist.md"
+
+        async def _approve_missing(_cid: str, _q: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            return {"text": "approve", "choice": None, "selected": None}
+
+        harness._ask = _approve_missing  # type: ignore[method-assign]
+        await harness._cb_plan_approval(
+            comm3.id,
+            {"plan_path": str(missing_path), "plan_text": "1. Ghost step\n"},
+        )
+        missing_archive = await ledger.get_commission_archive(comm3.id)
+        assert missing_archive is not None
+        assert missing_archive.plan_approved_at is None
     finally:
         await ledger.close()
 
@@ -528,3 +562,164 @@ async def test_offline_emit_text_delta_degrades_cleanly_for_legacy_callbacks() -
     client.on_text_delta = _legacy
     await client._emit_text_delta("sum", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
     assert recorded_legacy == [("sum", False, False, True)]
+
+
+@pytest.mark.asyncio
+async def test_legacy_ws_without_spoken_delta_cap_suppresses_spoken_only_frames_and_split_flags() -> None:
+    """Legacy clients without caps=spoken_delta never receive ui_enabled=False gemini_response frames or split keys."""
+    import re
+    from queue import Queue
+    from starlette.datastructures import QueryParams
+
+    from main_logic.core.callback_render import ws_supports_capability
+
+    # Verify capability parser handles Starlette QueryParams (comma/repeated), raw ASGI scope, and legacy absence.
+    assert ws_supports_capability(SimpleNamespace(query_params=QueryParams("caps=task_outcome,spoken_delta")), "spoken_delta") is True
+    assert ws_supports_capability(SimpleNamespace(query_params=QueryParams("caps=task_outcome&caps=spoken_delta")), "task_outcome") is True
+    assert ws_supports_capability(SimpleNamespace(scope={"query_string": b"caps=spoken_delta"}), "spoken_delta") is True
+    assert ws_supports_capability(SimpleNamespace(query_params=QueryParams("")), "spoken_delta") is False
+    assert ws_supports_capability(SimpleNamespace(), "task_outcome") is False
+
+    ws_legacy = _ConnectedWS(caps=None)
+    tts_enqueued: list[tuple[str, str]] = []
+
+    class _LegacyTurnHarness(TurnMixin):
+        def __init__(self) -> None:
+            self.lanlan_name = "Neko"
+            self.master_name = "Master"
+            self.websocket = ws_legacy
+            self.websocket_lock = asyncio.Lock()
+            self.use_tts = True
+            self.tts_ready = True
+            self.tts_thread = SimpleNamespace(is_alive=lambda: True)
+            self.tts_cache_lock = asyncio.Lock()
+            self.tts_pending_chunks: list[tuple[str, str]] = []
+            self.tts_response_queue = Queue()
+            self._takeover_active = False
+            self.current_speech_id = "turn-legacy-7"
+            self._active_text_request_id = "req-legacy"
+            self.emotion_pattern = re.compile(r"<(.*?)>")
+            self.sync_message_queue = Queue()
+            self._current_ai_turn_text = ""
+            self._current_ai_turn_id = ""
+            self._current_ai_turn_started_at = 0.0
+            self._current_ai_turn_reply_owner = None
+            self._current_ai_turn_observation = None
+            self._current_ai_turn_client_owned = False
+            self._current_ai_turn_type = "assistant_message"
+            self._turn_has_spoken = False
+            self.session = None
+            self.state = None
+            self._pending_ai_voice_echo_chunks = deque()
+            self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
+
+        async def _push_focus_thinking(self, _active: bool) -> None:
+            return None
+
+        def _enqueue_tts_text_chunk(self, sid: str, text: str) -> None:
+            tts_enqueued.append((sid, text))
+
+    mgr = _LegacyTurnHarness()
+
+    # 1. Normal chunk -> standard gemini_response, no split flags.
+    await mgr.handle_text_data("Prefix.", True)
+    assert len(ws_legacy.sent) == 1
+    assert "ui_enabled" not in ws_legacy.sent[0]
+    assert "tts_enabled" not in ws_legacy.sent[0]
+    assert "tts_cutover" not in ws_legacy.sent[0]
+
+    # 2. UI-only tail -> standard gemini_response without tts_enabled key; TTS skipped.
+    await mgr.handle_text_data(" Full UI tail.", False, ui_enabled=True, tts_enabled=False)
+    assert len(ws_legacy.sent) == 2
+    assert "tts_enabled" not in ws_legacy.sent[1]
+    assert tts_enqueued == [("turn-legacy-7", "Prefix.")]
+
+    # 3. TTS-only summary cutover -> TTS speaks summary, WS emits NO duplicate gemini_response frame!
+    await mgr.handle_text_data("Spoken summary.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+    assert len(ws_legacy.sent) == 2
+    assert tts_enqueued == [("turn-legacy-7", "Prefix."), ("turn-legacy-7", "Spoken summary.")]
+
+
+def test_select_callbacks_within_token_budget_expands_role_placeholders() -> None:
+    """_select_callbacks_within_token_budget expands {MASTER_NAME}/{LANLAN_NAME} before counting."""
+    long_master = "Commander-of-the-Northern-Observatory-Station-Alpha-Seven"
+    cb1 = {
+        "origin": "task_result",
+        "channel": "task_agent",
+        "spoken_brief": ("{MASTER_NAME} " * 12).strip(),
+    }
+    cb2 = {
+        "origin": "task_result",
+        "channel": "task_agent",
+        "spoken_brief": ("{MASTER_NAME} " * 12).strip(),
+    }
+    # Without placeholder expansion, each raw brief is tiny (~50 tok) so both fit in 260 tok.
+    sel_raw, def_raw = _select_callbacks_within_token_budget([cb1, cb2], total_budget=260)
+    assert len(sel_raw) == 2 and def_raw == []
+
+    # With long master_name expanded, each brief expands near 200+ tok (+48 overhead),
+    # so only the first fits in 260 tok and the second is safely deferred.
+    sel_exp, def_exp = _select_callbacks_within_token_budget(
+        [cb1, cb2],
+        total_budget=260,
+        lanlan_name="Neko",
+        master_name=long_master,
+    )
+    assert len(sel_exp) == 1
+    assert len(def_exp) == 1
+
+
+@pytest.mark.asyncio
+async def test_handle_text_data_suppresses_spoken_only_frame_when_tts_enqueue_fails() -> None:
+    """When _enqueue_tts_text_chunk raises on a ready worker, do not emit an orphan spoken-only WS frame."""
+    import re
+    from queue import Queue
+
+    ws = _ConnectedWS()
+
+    class _FailingTtsTurnHarness(TurnMixin):
+        def __init__(self) -> None:
+            self.lanlan_name = "Neko"
+            self.master_name = "Master"
+            self.websocket = ws
+            self.websocket_lock = asyncio.Lock()
+            self.use_tts = True
+            self.tts_ready = True
+            self.tts_thread = SimpleNamespace(is_alive=lambda: True)
+            self.tts_cache_lock = asyncio.Lock()
+            self.tts_pending_chunks: list[tuple[str, str]] = []
+            self.tts_response_queue = Queue()
+            self._takeover_active = False
+            self.current_speech_id = "turn-err-1"
+            self._active_text_request_id = "req-err"
+            self.emotion_pattern = re.compile(r"<(.*?)>")
+            self.sync_message_queue = Queue()
+            self._current_ai_turn_text = ""
+            self._current_ai_turn_id = ""
+            self._current_ai_turn_started_at = 0.0
+            self._current_ai_turn_reply_owner = None
+            self._current_ai_turn_observation = None
+            self._current_ai_turn_client_owned = False
+            self._current_ai_turn_type = "assistant_message"
+            self._turn_has_spoken = False
+            self.session = None
+            self.state = None
+            self._pending_ai_voice_echo_chunks = deque()
+            self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
+
+        def _enqueue_tts_text_chunk(self, _sid: str, _text: str) -> None:
+            raise RuntimeError("tts worker queue broken")
+
+    mgr = _FailingTtsTurnHarness()
+    await mgr.handle_text_data("Summary with broken TTS.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+    assert ws.sent == []
+
+    # Unready worker buffers into tts_pending_chunks -> spoken-only frame IS emitted normally.
+    mgr.tts_ready = False
+    await mgr.handle_text_data("Buffered summary.", False, ui_enabled=False, tts_enabled=True, tts_cutover=True)
+    assert mgr.tts_pending_chunks == [("turn-err-1", "Buffered summary.")]
+    assert len(ws.sent) == 1
+    assert ws.sent[0]["text"] == "Buffered summary."
+    assert ws.sent[0]["ui_enabled"] is False
+    assert ws.sent[0]["tts_enabled"] is True
+    assert ws.sent[0]["tts_cutover"] is True

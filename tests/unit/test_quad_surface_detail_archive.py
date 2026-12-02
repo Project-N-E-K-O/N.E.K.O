@@ -340,6 +340,9 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
     _git("config", "user.email", "test@example.com")
     _git("config", "user.name", "Test")
     (repo / "tracked.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "a1.py").write_text("other = 1\n", encoding="utf-8")
+    (repo / "src" / "a[1].py").write_text("bracket = 1\n", encoding="utf-8")
     _git("add", ".")
     _git("commit", "-m", "initial")
 
@@ -349,17 +352,22 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
     try:
         (wt.path / "tracked.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
         (wt.path / "new_file.txt").write_text("hello world\n", encoding="utf-8")
+        (wt.path / "src" / "a1.py").write_text("other = 1\nother_extra = 2\n", encoding="utf-8")
+        (wt.path / "src" / "a[1].py").write_text("bracket = 1\nbracket_extra = 2\n", encoding="utf-8")
         (wt.path / "blob.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x01")
         merged = await mgr.merge_back(wt)
         assert merged.status == "landed"
 
         entries = await mgr.capture_diff_entries(wt, merged)
         by_path = {item["path"]: item for item in entries}
-        assert set(by_path) == {"tracked.py", "new_file.txt", "blob.bin"}
+        assert set(by_path) == {"tracked.py", "new_file.txt", "src/a1.py", "src/a[1].py", "blob.bin"}
         assert by_path["tracked.py"]["status"] == "M"
         assert "+y = 2" in by_path["tracked.py"]["patch"]
         assert by_path["new_file.txt"]["status"] == "A"
         assert "+hello world" in by_path["new_file.txt"]["patch"]
+        # Literal pathspec must match src/a[1].py alone and never pull src/a1.py into its patch.
+        assert "+bracket_extra = 2" in by_path["src/a[1].py"]["patch"]
+        assert "other_extra" not in by_path["src/a[1].py"]["patch"]
         assert by_path["blob.bin"]["binary"] is True
         assert by_path["blob.bin"]["patch"] == ""
         assert by_path["blob.bin"]["size_bytes"] == 18
@@ -367,9 +375,246 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
         # Snapshot round-trip via build_bounded_diff_snapshot.
         snap = build_bounded_diff_snapshot("c_git", entries)
         assert snap["truncated"] is False
-        assert len(snap["files"]) == 3
+        assert len(snap["files"]) == 5
+
+        # Per-file cap truncates during capture and propagates truncated=True.
+        import config.nekopower_settings as np_settings
+
+        monkeypatch.setattr(np_settings, "COMMISSION_DIFF_FILE_MAX_BYTES", 40)
+        per_file_entries = await mgr.capture_diff_entries(wt, merged)
+        first_text = next(item for item in per_file_entries if not item["binary"])
+        assert len(first_text["patch"].encode("utf-8")) <= 40
+        assert first_text["truncated"] is True
+        per_file_snap = build_bounded_diff_snapshot("c_git_per_file", per_file_entries)
+        assert per_file_snap["truncated"] is True
+        assert per_file_snap["patches"][first_text["path"]]["truncated"] is True
+
+        # When total diff budget is exhausted during capture, subsequent text files keep explicit truncation flags.
+        monkeypatch.setattr(np_settings, "COMMISSION_DIFF_FILE_MAX_BYTES", 256 * 1024)
+        monkeypatch.setattr(np_settings, "COMMISSION_DIFF_TOTAL_MAX_BYTES", 20)
+        budget_entries = await mgr.capture_diff_entries(wt, merged)
+        text_entries = [item for item in budget_entries if not item["binary"]]
+        assert len(text_entries) == 4
+        assert text_entries[0]["patch"] != ""
+        assert text_entries[0]["omitted_by_budget"] is False
+        assert text_entries[1]["patch"] == ""
+        assert text_entries[1]["truncated"] is True
+        assert text_entries[1]["omitted_by_budget"] is True
+
+        budget_snap = build_bounded_diff_snapshot("c_git_budget", budget_entries, total_max_bytes=20)
+        assert budget_snap["truncated"] is True
+        omitted_patch = budget_snap["patches"][text_entries[1]["path"]]
+        assert omitted_patch["patch"] == ""
+        assert omitted_patch["truncated"] is True
+        assert omitted_patch["omitted_by_budget"] is True
+
+        # If _blob_sizes fails, size_bytes is None (never silently 0).
+        async def _fail_blob_sizes(*_args: object, **_kwargs: object) -> dict[str, int]:
+            return {}
+
+        monkeypatch.setattr(mgr, "_blob_sizes", _fail_blob_sizes)
+        no_size_entries = await mgr.capture_diff_entries(wt, merged)
+        assert all(item["size_bytes"] is None for item in no_size_entries)
     finally:
         await mgr.remove(wt)
+
+
+def test_write_diff_snapshot_guards_metadata_overflow_and_temp_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_dir = tmp_path / "sess_guard"
+    session_dir.mkdir()
+    long_name = "src/" + ("a" * 190) + ".py"
+    entries = [
+        {
+            "path": long_name,
+            "status": "M",
+            "additions": 1,
+            "deletions": 0,
+            "binary": False,
+            "size_bytes": 10,
+            "patch": "",
+        }
+    ]
+    # 1) Metadata exceeds total_max_bytes=128: file entry is dropped, disk JSON fits cap and records truncated=True.
+    saved = write_diff_snapshot_sync(session_dir, "c_meta", entries, total_max_bytes=128)
+    assert saved is not None
+    relpath, written_bytes, truncated = saved
+    assert written_bytes <= 128
+    assert truncated is True
+    loaded = read_diff_snapshot_sync(session_dir, relpath)
+    assert loaded is not None
+    assert loaded["truncated"] is True
+    assert loaded["files"] == []
+
+    # 2) Tiny cap smaller than even empty wrapper refuses to write and returns None.
+    assert write_diff_snapshot_sync(session_dir, "c_tiny", entries, total_max_bytes=16) is None
+    assert not (session_dir / "outputs" / "diff-c_tiny.json").exists()
+
+    # 3) Symlink at diff-<id>.json.tmp is refused without touching target.
+    orig_is_symlink = Path.is_symlink
+
+    def _fake_is_symlink(self: Path) -> bool:
+        if self.name == "diff-c_sym.json.tmp":
+            return True
+        return orig_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+    assert write_diff_snapshot_sync(session_dir, "c_sym", entries, total_max_bytes=4096) is None
+    assert not (session_dir / "outputs" / "diff-c_sym.json").exists()
+
+
+async def test_manual_landing_end_preserves_existing_archived_full_result(tmp_path: Path) -> None:
+    from nekopower.host.service import NekoPowerHost
+
+    host = NekoPowerHost(root=tmp_path / "np_preserve")
+    try:
+        await host.ledger.open()
+        comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Refactor router",
+            dispatch_text="Refactor router",
+            user_text="Refactor router",
+            source="dispatch",
+            route="task_agent",
+        )
+        await host.ledger.transition(comm.id, "working")
+        original_full = "# Detailed Refactor Report\n\nAll 42 unit tests passed across 4 modules."
+        ended_blocked = await host.task_agents._end(
+            comm.id,
+            "blocked",
+            reason="waiting for user to land",
+            text=original_full,
+            result_summary="Waiting to land",
+        )
+        assert ended_blocked is True
+        await host.ledger.transition(comm.id, "working", reason="user asked to land", only_from=("blocked",))
+
+        landing_note = "Merged into the project's directory: router.py."
+        ended_done = await host.task_agents._end(
+            comm.id,
+            "done",
+            reason="what it changed was landed at the user's word",
+            text=landing_note,
+            result_summary=landing_note,
+            preserve_archive_full_result=True,
+        )
+        assert ended_done is True
+
+        done_comm = await host.ledger.get(comm.id)
+        archive = await host.ledger.get_commission_archive(comm.id)
+        assert done_comm is not None
+        assert done_comm.result_summary == landing_note
+        assert archive is not None
+        assert archive.full_result == original_full
+    finally:
+        await host.shutdown()
+
+
+def test_spoken_brief_preserves_narrative_after_non_log_stderr_and_skips_only_log_blocks() -> None:
+    # Counterexample from review: inline narrative mention of stderr must NOT drop trailing prose.
+    narrative = (
+        "\u4fee\u597d\u4e86\u89e3\u6790\u5668\u3002\n"
+        "stderr: \u6d4b\u8bd5\u671f\u95f4\u65e0\u8f93\u51fa\u3002\n"
+        "52 \u4e2a\u6d4b\u8bd5\u5168\u90e8\u901a\u8fc7\uff0c\u6539\u52a8\u5728 parser.py\u3002"
+    )
+    brief_narrative = build_spoken_brief(narrative)
+    assert "\u4fee\u597d\u4e86\u89e3\u6790\u5668" in brief_narrative
+    assert "52" in brief_narrative
+    assert "parser.py" in brief_narrative
+
+    # Confirmed multi-line stderr log dump in the middle drops only the log dump, keeping trailing prose.
+    with_log_dump = (
+        "Ran the parser suite.\n"
+        "stderr:\n"
+        "2026-12-01 10:00:01 ERROR transient socket timeout\n"
+        "2026-12-01 10:00:02 WARN retrying against local fixture\n"
+        "All 52 tests passed after retry."
+    )
+    brief_log = build_spoken_brief(with_log_dump)
+    assert "Ran the parser suite." in brief_log
+    assert "transient socket timeout" not in brief_log
+    assert "All 52 tests passed after retry." in brief_log
+
+    # Mid-text Traceback drops only the traceback block and preserves later summary prose.
+    with_tb = (
+        "Initial run failed.\n"
+        "Traceback (most recent call last):\n"
+        '  File "parser.py", line 42, in parse\n'
+        "    return loads(raw)\n"
+        "ValueError: invalid json\n\n"
+        "Added guard and all checks are green."
+    )
+    brief_tb = build_spoken_brief(with_tb)
+    assert "Initial run failed." in brief_tb
+    assert "Traceback" not in brief_tb
+    assert "Added guard and all checks are green." in brief_tb
+
+
+def test_write_diff_snapshot_merges_multiple_landings_for_same_commission(tmp_path: Path) -> None:
+    session_dir = tmp_path / "sess_multi"
+    session_dir.mkdir()
+
+    # First landing writes A and B (v1).
+    first = write_diff_snapshot_sync(
+        session_dir,
+        "c_multi",
+        [
+            {
+                "path": "src/a.py",
+                "status": "M",
+                "additions": 2,
+                "deletions": 0,
+                "binary": False,
+                "size_bytes": 50,
+                "patch": "@@ -1 +1,3 @@\n+a1\n+a2\n",
+            },
+            {
+                "path": "src/b.py",
+                "status": "M",
+                "additions": 1,
+                "deletions": 0,
+                "binary": False,
+                "size_bytes": 40,
+                "patch": "@@ -1 +1,2 @@\n+b_v1\n",
+            },
+        ],
+    )
+    assert first is not None
+
+    # Second landing for the same commission updates B (v2) and adds C.
+    second = write_diff_snapshot_sync(
+        session_dir,
+        "c_multi",
+        [
+            {
+                "path": "src/b.py",
+                "status": "M",
+                "additions": 3,
+                "deletions": 1,
+                "binary": False,
+                "size_bytes": 60,
+                "patch": "@@ -1 +1,3 @@\n+b_v2\n",
+            },
+            {
+                "path": "src/c.py",
+                "status": "A",
+                "additions": 4,
+                "deletions": 0,
+                "binary": False,
+                "size_bytes": 70,
+                "patch": "@@ -0,0 +1,4 @@\n+c_new\n",
+            },
+        ],
+    )
+    assert second is not None
+    loaded = read_diff_snapshot_sync(session_dir, second[0])
+    assert loaded is not None
+    assert [item["path"] for item in loaded["files"]] == ["src/a.py", "src/b.py", "src/c.py"]
+    assert "+a1" in loaded["patches"]["src/a.py"]["patch"]
+    assert "+b_v2" in loaded["patches"]["src/b.py"]["patch"]
+    assert "+b_v1" not in loaded["patches"]["src/b.py"]["patch"]
+    assert "+c_new" in loaded["patches"]["src/c.py"]["patch"]
 
 
 def test_extract_doing_step_strips_duplicate_commission_title_prefix() -> None:

@@ -182,7 +182,7 @@ async def _forward_binary(request: Request, path: str) -> Response:
         "Cache-Control": "private, max-age=300",
     }
     raw_disposition = answer.headers.get("content-disposition") or ""
-    if raw_disposition and "\r" not in raw_disposition and "\n" not in raw_disposition:
+    if raw_disposition and raw_disposition.isascii() and "\r" not in raw_disposition and "\n" not in raw_disposition:
         headers["Content-Disposition"] = raw_disposition
 
     async def _iter_stream():

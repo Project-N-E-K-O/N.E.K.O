@@ -2544,9 +2544,16 @@ class LifecycleMixin:
             self._check_start_operation()
             self.pending_input_data.clear()
             self._clear_pending_context_appends(release_durable_cached=True)
-        withdraw = getattr(self, "withdraw_staged_task_outcomes", None)
-        if callable(withdraw):
-            await withdraw(mark_committed=True)
+        # Synchronously bump conversation generation and revoke old staged card
+        # eligibility before dispatching bounded-timeout withdraw frames in the
+        # background so slow WebSockets never stall new-dialog startup.
+        schedule_withdraw = getattr(self, "schedule_withdraw_task_outcomes_after_reset", None)
+        if callable(schedule_withdraw):
+            schedule_withdraw()
+        else:
+            invalidate = getattr(self, "invalidate_staged_task_outcomes_for_reset", None)
+            if callable(invalidate):
+                invalidate()
 
     @start_phase
     async def _start_session_activate(
@@ -3222,7 +3229,10 @@ class LifecycleMixin:
             from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
             _extras = list(extras_selected or [])
             selected_all, _ = _select_callbacks_within_token_budget(
-                _extras + candidates, AGENT_CALLBACK_TOTAL_MAX_TOKENS
+                _extras + candidates,
+                AGENT_CALLBACK_TOTAL_MAX_TOKENS,
+                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                master_name=getattr(self, "master_name", "") or "",
             )
             selected = selected_all[len(_extras):]
             if not selected:
@@ -3565,7 +3575,10 @@ class LifecycleMixin:
                 # only what fits, keep the rest for the next hot-swap rather than
                 # dropping it after clearing the queue.
                 _selected, _deferred = _select_callbacks_within_token_budget(
-                    list(self.pending_extra_replies), AGENT_CALLBACK_TOTAL_MAX_TOKENS
+                    list(self.pending_extra_replies),
+                    AGENT_CALLBACK_TOTAL_MAX_TOKENS,
+                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    master_name=getattr(self, "master_name", "") or "",
                 )
                 # Pull-model staleness guard (same contract as the voice/text
                 # delivery points): drop extras whose coalesce_key has a newer

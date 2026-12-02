@@ -48,6 +48,7 @@ import asyncio
 import contextlib
 import filecmp
 import json
+import logging
 import os
 import re
 import shutil
@@ -67,6 +68,8 @@ import config.nekopower_settings as settings
 from nekopower.host import _copy_trees
 from nekopower.host.paths import worktree_name
 from nekopower.host.repo_docs import repository_root
+
+logger = logging.getLogger(__name__)
 
 REF_PREFIX = "refs/nekopower/worktrees/"
 """Refs this module keeps a worktree's commits under: ``<prefix><id>/start``,
@@ -4497,21 +4500,33 @@ class WorktreeManager:
             for name, kind in kinds.items()
         )
 
-    async def _blob_sizes(self, root: Path, ref: str) -> dict[str, int]:
-        """Return ``{path: byte_size}`` for every blob in git tree ``ref``."""
+    async def _blob_sizes(self, root: Path, ref: str, paths: Iterable[str]) -> dict[str, int]:
+        """Return ``{path: byte_size}`` for the requested paths in git tree ``ref``."""
+        query_paths = [path for path in paths if path and "\n" not in path and "\r" not in path]
+        if not query_paths:
+            return {}
+        payload = "".join(f"{ref}:{path}\n" for path in query_paths).encode("utf-8")
         listed = await self._git(
-            root, "ls-tree", "-r", "-l", "-z", ref, check=False, timeout=settings.WORKTREE_GIT_WORK_SECONDS
+            root,
+            "cat-file",
+            "--batch-check=%(objecttype) %(objectsize)",
+            input=payload,
+            check=False,
+            timeout=settings.WORKTREE_GIT_WORK_SECONDS,
         )
         if not listed.ok:
+            logger.warning(
+                "worktree diff blob size lookup failed for %s (%d paths, rc=%s)",
+                ref,
+                len(query_paths),
+                listed.returncode,
+            )
             return {}
         sizes: dict[str, int] = {}
-        for entry in listed.stdout.split(b"\0"):
-            if not entry or b"\t" not in entry:
-                continue
-            meta, raw_name = entry.split(b"\t", 1)
-            parts = meta.split()
-            if len(parts) >= 4 and parts[3].isdigit():
-                sizes[_decode(raw_name)] = int(parts[3])
+        for path, line in zip(query_paths, listed.stdout.splitlines()):
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == b"blob" and parts[1].isdigit():
+                sizes[path] = int(parts[1])
         return sizes
 
     async def capture_diff_entries(
@@ -4523,6 +4538,8 @@ class WorktreeManager:
         snapshots so untracked files are included, hooks stay disabled, and binary
         files record only filename and ``size_bytes``.
         """
+        from nekopower.host.commission_archive import truncate_utf8_bytes
+
         status_codes = {"added": "A", "modified": "M", "deleted": "D"}
         max_files = int(settings.COMMISSION_DIFF_MAX_FILES)
         per_file_cap = int(settings.COMMISSION_DIFF_FILE_MAX_BYTES)
@@ -4534,13 +4551,14 @@ class WorktreeManager:
             entries: list[dict[str, Any]] = []
             for change in result.files[: max_files + 1]:
                 binary = change.added is None and change.deleted is None
-                size_bytes = 0
+                size_bytes: int | None = None
                 if change.status != "deleted":
                     target = worktree.repo_root / change.path
                     try:
                         size_bytes = int((await asyncio.to_thread(target.stat)).st_size)
                     except OSError:
-                        size_bytes = 0
+                        logger.warning("worktree copy diff stat failed for %s", change.path)
+                        size_bytes = None
                 entries.append(
                     {
                         "path": change.path,
@@ -4580,39 +4598,79 @@ class WorktreeManager:
         if not files:
             return []
 
-        new_sizes = await self._blob_sizes(root, new_ref)
-        has_deleted = any(change.status == "deleted" for change in files[: max_files + 1])
-        old_sizes = await self._blob_sizes(root, old_ref) if has_deleted else {}
+        window = files[: max_files + 1]
+        new_paths = [change.path for change in window if change.status != "deleted"]
+        old_paths = [change.path for change in window if change.status == "deleted"]
+        new_sizes = await self._blob_sizes(root, new_ref, new_paths) if new_paths else {}
+        old_sizes = await self._blob_sizes(root, old_ref, old_paths) if old_paths else {}
 
         entries = []
         used_patch_bytes = 0
-        for idx, change in enumerate(files[: max_files + 1]):
+        for idx, change in enumerate(window):
             binary = change.added is None and change.deleted is None
-            size_bytes = old_sizes.get(change.path, 0) if change.status == "deleted" else new_sizes.get(change.path, 0)
+            size_bytes = old_sizes.get(change.path) if change.status == "deleted" else new_sizes.get(change.path)
             patch_text = ""
-            if not binary and idx < max_files and used_patch_bytes < total_cap:
-                diff_run = await self._git(
-                    root,
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-color",
-                    "--no-renames",
-                    "--no-textconv",
-                    old_ref,
-                    new_ref,
-                    "--",
-                    change.path,
-                    check=False,
-                    timeout=settings.WORKTREE_GIT_WORK_SECONDS,
-                )
-                if diff_run.ok and diff_run.stdout:
-                    decoded = diff_run.stdout.decode("utf-8", errors="replace")
-                    if b"\x00" in diff_run.stdout or "\nBinary files " in decoded or decoded.startswith("Binary files "):
-                        binary = True
-                        patch_text = ""
-                    else:
-                        patch_text = decoded
-                        used_patch_bytes += min(len(diff_run.stdout), per_file_cap)
+            patch_truncated = False
+            omitted_by_budget = False
+            if not binary and idx < max_files:
+                if used_patch_bytes < total_cap:
+                    diff_run = await self._git(
+                        root,
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-color",
+                        "--no-renames",
+                        "--no-textconv",
+                        old_ref,
+                        new_ref,
+                        "--",
+                        f":(literal,top){change.path}",
+                        check=False,
+                        timeout=settings.WORKTREE_GIT_WORK_SECONDS,
+                    )
+                    if diff_run.ok and diff_run.stdout:
+                        raw_stdout = diff_run.stdout
+                        if (
+                            b"\x00" in raw_stdout
+                            or b"\nBinary files " in raw_stdout[:4096]
+                            or raw_stdout.startswith(b"Binary files ")
+                        ):
+                            binary = True
+                            patch_text = ""
+                        else:
+                            if len(raw_stdout) > per_file_cap:
+                                chunk = raw_stdout[:per_file_cap]
+                                # Trim any incomplete trailing UTF-8 sequence before decoding.
+                                idx_utf8 = len(chunk) - 1
+                                while (
+                                    idx_utf8 >= 0
+                                    and (chunk[idx_utf8] & 0xC0) == 0x80
+                                    and (len(chunk) - 1 - idx_utf8) < 3
+                                ):
+                                    idx_utf8 -= 1
+                                if idx_utf8 >= 0:
+                                    lead = chunk[idx_utf8]
+                                    if lead < 0x80:
+                                        expected = 1
+                                    elif (lead & 0xE0) == 0xC0:
+                                        expected = 2
+                                    elif (lead & 0xF0) == 0xE0:
+                                        expected = 3
+                                    elif (lead & 0xF8) == 0xF0:
+                                        expected = 4
+                                    else:
+                                        expected = 1
+                                    if len(chunk) - idx_utf8 < expected:
+                                        chunk = chunk[:idx_utf8]
+                                decoded = chunk.decode("utf-8", errors="replace")
+                                patch_text, _ = truncate_utf8_bytes(decoded, per_file_cap)
+                                patch_truncated = True
+                            else:
+                                decoded = raw_stdout.decode("utf-8", errors="replace")
+                                patch_text, patch_truncated = truncate_utf8_bytes(decoded, per_file_cap)
+                            used_patch_bytes += len(patch_text.encode("utf-8"))
+                else:
+                    omitted_by_budget = True
             entries.append(
                 {
                     "path": change.path,
@@ -4622,6 +4680,8 @@ class WorktreeManager:
                     "binary": binary,
                     "size_bytes": size_bytes,
                     "patch": "" if binary else patch_text,
+                    "truncated": (not binary) and (patch_truncated or omitted_by_budget),
+                    "omitted_by_budget": (not binary) and omitted_by_budget,
                 }
             )
         return entries

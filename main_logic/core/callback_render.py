@@ -631,10 +631,18 @@ def _render_pending_extra_replies_by_origin(
     return truncate_to_tokens(rendered, AGENT_CALLBACK_TOTAL_MAX_TOKENS)
 
 
-def _select_callbacks_within_token_budget(callbacks, total_budget):
+def _select_callbacks_within_token_budget(
+    callbacks,
+    total_budget,
+    *,
+    lanlan_name: str = "",
+    master_name: str = "",
+):
     """Greedily take the oldest prefix of ``callbacks`` whose cumulative
     summary/detail token count stays within ``total_budget``.
 
+    Expands ``{LANLAN_NAME}`` / ``{MASTER_NAME}`` placeholders before counting
+    so selection accounts for the same expanded text the renderer emits.
     Returns ``(selected, deferred)``. Always selects at least one item so the
     queue makes forward progress (each item is already per-item capped at
     enqueue). The point: a caller that acks + clears must ack/clear only the
@@ -642,6 +650,16 @@ def _select_callbacks_within_token_budget(callbacks, total_budget):
     callbacks beyond the cap would be acked as delivered but never reach the
     model (see PR review)."""
     from utils.tokenize import count_tokens
+
+    def _expand(raw: str) -> str:
+        if not raw or (not lanlan_name and not master_name):
+            return raw
+        return apply_role_placeholders(
+            raw,
+            lanlan_name=lanlan_name,
+            master_name=master_name,
+        )
+
     # Per-item overhead for the emoji/bullet, the per-group outer header, and the
     # template wrapper that the renderer adds around the body. Over-counting is
     # the SAFE direction: we select fewer, so the rendered instruction stays
@@ -661,7 +679,7 @@ def _select_callbacks_within_token_budget(callbacks, total_budget):
             ):
                 from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
 
-                body_text = (
+                body_text = _expand(
                     cb.get("spoken_brief")
                     or cb.get("summary")
                     or cb.get("detail")
@@ -670,20 +688,72 @@ def _select_callbacks_within_token_budget(callbacks, total_budget):
                 body_tokens = min(count_tokens(body_text), TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS)
             else:
                 body_tokens = (
-                    count_tokens(cb.get("summary") or "")
-                    + count_tokens(cb.get("detail") or "")
+                    count_tokens(_expand(cb.get("summary") or ""))
+                    + count_tokens(_expand(cb.get("detail") or ""))
                 )
             t = (
                 body_tokens
-                + count_tokens(cb.get("error_message") or "")
-                + count_tokens(cb.get("source_name") or "")
-                + count_tokens(cb.get("output_hint") or "")
+                + count_tokens(_expand(cb.get("error_message") or ""))
+                + count_tokens(_expand(cb.get("source_name") or ""))
+                + count_tokens(_expand(cb.get("output_hint") or ""))
                 + _ITEM_OVERHEAD_TOKENS
             )
         else:
-            t = count_tokens(str(cb)) + _ITEM_OVERHEAD_TOKENS
+            t = count_tokens(_expand(str(cb))) + _ITEM_OVERHEAD_TOKENS
         if selected and used + t > total_budget:
             return selected, list(callbacks[i:])
         selected.append(cb)
         used += t
     return selected, []
+
+
+def ws_supports_capability(ws, capability: str) -> bool:
+    """Return True iff the connected WebSocket declared ``capability`` at handshake.
+
+    Frontend clients opt in by appending ``?caps=task_outcome,spoken_delta`` to
+    ``/ws/{lanlan_name}`` (comma-separated or repeated ``caps`` query params).
+    Absent ``caps`` defaults to ``False`` so older frontends keep legacy wire
+    frames without lost images or duplicate spoken-summary bubbles.
+    """
+    target = str(capability or "").strip().lower()
+    if ws is None or not target:
+        return False
+
+    raw_values: list[str] = []
+    qp = getattr(ws, "query_params", None)
+    if qp is not None:
+        getlist = getattr(qp, "getlist", None)
+        if callable(getlist):
+            raw_values.extend(str(v) for v in getlist("caps") if v)
+        elif hasattr(qp, "get"):
+            val = qp.get("caps")
+            if isinstance(val, (list, tuple, set, frozenset)):
+                raw_values.extend(str(v) for v in val if v)
+            elif val:
+                raw_values.append(str(val))
+
+    if not raw_values:
+        scope = getattr(ws, "scope", None)
+        if isinstance(scope, dict):
+            qs = scope.get("query_string")
+            if isinstance(qs, (bytes, bytearray)) and qs:
+                from urllib.parse import parse_qs
+
+                parsed = parse_qs(qs.decode("latin-1", errors="ignore"))
+                raw_values.extend(parsed.get("caps", ()))
+            elif isinstance(qs, str) and qs:
+                from urllib.parse import parse_qs
+
+                parsed = parse_qs(qs)
+                raw_values.extend(parsed.get("caps", ()))
+
+    for raw in raw_values:
+        for token in str(raw).split(","):
+            if token.strip().lower() == target:
+                return True
+
+    explicit = getattr(ws, "client_capabilities", None)
+    if isinstance(explicit, (set, frozenset, list, tuple)):
+        return any(str(item).strip().lower() == target for item in explicit)
+
+    return False

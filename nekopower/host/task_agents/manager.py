@@ -4047,6 +4047,14 @@ class TaskAgentManager(
         if isinstance(last_text, dict):
             last_text.pop(commission_id, None)
 
+    def _doing_now(self) -> float:
+        """Return monotonic event-loop seconds for HUD ``doing`` throttling."""
+        return asyncio.get_running_loop().time()
+
+    def _schedule_doing_timer(self, delay: float, callback: Callable[[], None]) -> Any:
+        """Schedule a trailing HUD ``doing`` callback on the running event loop."""
+        return asyncio.get_running_loop().call_later(delay, callback)
+
     def _schedule_doing_update(self, commission_id: str) -> None:
         """Schedule a throttled (<= 1 Hz) event-driven HUD ``doing`` refresh for ``commission_id``."""
         if getattr(self, "_on_doing", None) is None or getattr(self, "_closed", False):
@@ -4054,11 +4062,10 @@ class TaskAgentManager(
         from config.nekopower_settings import TASK_AGENT_HUD_DOING_THROTTLE_SECONDS
 
         try:
-            loop = asyncio.get_running_loop()
+            now = self._doing_now()
         except RuntimeError:
             return
         throttle = max(0.0, float(TASK_AGENT_HUD_DOING_THROTTLE_SECONDS))
-        now = loop.time()
         last_sent = self._doing_last_sent_at.get(commission_id)
         if last_sent is None or (now - last_sent) >= throttle:
             pending = self._doing_pending_timers.pop(commission_id, None)
@@ -4075,12 +4082,15 @@ class TaskAgentManager(
                 if self._closed or self._on_doing is None:
                     return
                 try:
-                    self._doing_last_sent_at[cid] = asyncio.get_running_loop().time()
+                    self._doing_last_sent_at[cid] = self._doing_now()
                 except RuntimeError:
                     return
                 self._spawn(self._push_doing(cid))
 
-            self._doing_pending_timers[commission_id] = loop.call_later(delay, _fire)
+            try:
+                self._doing_pending_timers[commission_id] = self._schedule_doing_timer(delay, _fire)
+            except RuntimeError:
+                return
 
     async def _push_doing(self, commission_id: str) -> None:
         """Read recent tool calls and emit the deduplicated HUD ``doing`` line."""
@@ -5446,6 +5456,7 @@ class TaskAgentManager(
         has_diff: bool = False,
         landed_files_count: int = 0,
         highlights: Sequence[str] = (),
+        preserve_archive_full_result: bool = False,
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -5484,6 +5495,7 @@ class TaskAgentManager(
             return False
         report = None
         media_artifacts: list[dict[str, Any]] = []
+        existing_archive = None
         if commission.parent_id is None and target != "cancelled":
             # Whoever stopped it knows; the task brain reports a stop when one is due.
             # The commission's own setting decides; the task agent's wish is the fallback.
@@ -5548,11 +5560,27 @@ class TaskAgentManager(
                 has_plan=archive_has_plan,
                 landed_files_count=landed_files_count,
             )
+        elif preserve_archive_full_result:
+            try:
+                existing_archive = await self._ledger.get_commission_archive(commission_id)
+            except Exception:  # noqa: BLE001 - best-effort archive check
+                existing_archive = None
+            if unless is not None and unless():
+                return False
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
         child_tainted = commission_id in self._tainted_commissions or bool(
             commission.session_id and commission.session_id in self._tainted_sessions
         )
+        # Preserve an already-archived full report when a later manual landing
+        # finishes a blocked commission with only a short landing notice.
+        archive_full_result: str | None = text if text else None
+        if (
+            preserve_archive_full_result
+            and existing_archive is not None
+            and existing_archive.full_result
+        ):
+            archive_full_result = None
         # (Nothing is awaited between ``unless`` and here.)
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():
             moved = await self._reporter.transition(
@@ -5560,7 +5588,7 @@ class TaskAgentManager(
                 target,
                 reason=reason,
                 report=report,
-                archive_full_result=text if text else None,
+                archive_full_result=archive_full_result,
                 archive_artifacts=media_artifacts or None,
                 **values,
             )

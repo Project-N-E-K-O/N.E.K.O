@@ -214,10 +214,12 @@ async def test_console_commission_detail_events_diff_plan_and_artifacts(tmp_path
             assert plugin_detail["entry_id"] == "forecast"
 
             # 2) Events pagination directly from Ledger.events.
+            expected_events = await host.ledger.events(comm.id, after=0, limit=100)
             ev1 = (await client.get(f"/console/commissions/{comm.id}/events?after=0&limit=2", headers=headers)).json()
             assert ev1["success"] is True
             assert len(ev1["items"]) == 2
             assert ev1["has_more"] is True
+            assert ev1["next_after"] == ev1["items"][-1]["seq"]
             ev2 = (
                 await client.get(
                     f"/console/commissions/{comm.id}/events?after={ev1['next_after']}&limit=10", headers=headers
@@ -225,7 +227,12 @@ async def test_console_commission_detail_events_diff_plan_and_artifacts(tmp_path
             ).json()
             assert ev2["success"] is True
             assert ev2["has_more"] is False
+            assert len(ev2["items"]) >= 1
             assert all(item["seq"] > ev1["next_after"] for item in ev2["items"])
+            combined_events = ev1["items"] + ev2["items"]
+            assert [(item["seq"], item["kind"], item["payload"]) for item in combined_events] == [
+                (ev.seq, ev.type, ev.payload) for ev in expected_events
+            ]
 
             # 3) Diff list, file patch, and path traversal guard.
             diff_list = (await client.get(f"/console/commissions/{comm.id}/diff", headers=headers)).json()
@@ -279,6 +286,132 @@ async def test_console_commission_detail_events_diff_plan_and_artifacts(tmp_path
         await host.shutdown()
 
 
+async def test_console_artifact_non_ascii_filename_and_omitted_diff_budget_flag(tmp_path: Path) -> None:
+    token = "tok-utf8"
+    headers = {TOKEN_HEADER: token}
+    host, app = await _make_console_app(tmp_path, token=token)
+    try:
+        session_dir = tmp_path / "nekopower" / "task_agents" / "sessions" / "sess_utf8"
+        outputs_dir = session_dir / "outputs"
+        outputs_dir.mkdir(parents=True)
+
+        session = await host.ledger.create_session(
+            name="coder-utf8",
+            lanlan_name="Xiao8",
+            kind="line",
+            project="demo",
+            workdir=str(tmp_path / "work"),
+            session_dir=str(session_dir),
+            preset="coder",
+            seat="tree",
+        )
+        comm, _ = await host.ledger.create(
+            lanlan_name="Xiao8",
+            title="Chinese artifact and budget diff",
+            dispatch_text="Check utf8 and budget",
+            user_text="Check utf8 and budget",
+            source="dispatch",
+            route="task_agent",
+            project="demo",
+            session_dir=str(session_dir),
+            session_id=session.id,
+        )
+        await host.ledger.transition(comm.id, "working")
+
+        # Write diff snapshot with a budget-omitted second file.
+        saved_diff = write_diff_snapshot_sync(
+            session_dir,
+            comm.id,
+            [
+                {
+                    "path": "src/first.py",
+                    "status": "M",
+                    "additions": 2,
+                    "deletions": 0,
+                    "binary": False,
+                    "size_bytes": 40,
+                    "patch": "@@ -1 +1,3 @@\n+line1\n+line2\n",
+                },
+                {
+                    "path": "src/omitted.py",
+                    "status": "M",
+                    "additions": 8,
+                    "deletions": 2,
+                    "binary": False,
+                    "size_bytes": 240,
+                    "patch": "",
+                    "truncated": True,
+                    "omitted_by_budget": True,
+                },
+            ],
+        )
+        assert saved_diff is not None
+        await host.ledger.save_commission_diff_relpath(comm.id, saved_diff[0])
+
+        # Create a PNG with a Chinese filename.
+        png_data = _png_bytes((20, 180, 90))
+        cn_img = outputs_dir / "\u7ed3\u679c.png"
+        cn_img.write_bytes(png_data)
+        await host.ledger.transition(
+            comm.id,
+            "done",
+            reason="done",
+            result_summary="Done",
+            archive_full_result="Done",
+            archive_artifacts=[
+                {
+                    "path": str(cn_img),
+                    "mime": "image/png",
+                    "alt": "Chinese result preview",
+                    "filename": "\u7ed3\u679c.png",
+                    "size_bytes": len(png_data),
+                    "sha256": hashlib.sha256(png_data).hexdigest(),
+                    "width": 8,
+                    "height": 8,
+                }
+            ],
+        )
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1) Non-ASCII artifact filename encodes safely in Latin-1 Content-Disposition with RFC 5987 filename*.
+            arts = (await client.get(f"/console/commissions/{comm.id}/artifacts", headers=headers)).json()
+            assert len(arts["items"]) == 1
+            res = await client.get(arts["items"][0]["preview_url"], headers=headers)
+            assert res.status_code == 200
+            assert res.content == png_data
+            cd = res.headers["content-disposition"]
+            assert cd.isascii()
+            assert 'filename="image.png"' in cd
+            assert "filename*=UTF-8''%E7%BB%93%E6%9E%9C.png" in cd
+
+            # Non-ASCII artifact_id must be rejected with 400.
+            bad_art = await client.get(
+                f"/console/commissions/{comm.id}/artifacts/%E7%BB%93%E6%9E%9C/content",
+                headers=headers,
+            )
+            assert bad_art.status_code == 400
+
+            # 2) Budget-omitted file reports truncated=True and omitted_by_budget=True on single-file diff endpoint.
+            diff_list = (await client.get(f"/console/commissions/{comm.id}/diff", headers=headers)).json()
+            assert diff_list["available"] is True
+            assert diff_list["truncated"] is True
+
+            omitted_res = (
+                await client.get(
+                    f"/console/commissions/{comm.id}/diff",
+                    params={"file": "src/omitted.py"},
+                    headers=headers,
+                )
+            ).json()
+            assert omitted_res["path"] == "src/omitted.py"
+            assert omitted_res["patch"] == ""
+            assert omitted_res["truncated"] is True
+            assert omitted_res["omitted_by_budget"] is True
+    finally:
+        await host.shutdown()
+
+
 async def test_console_plan_falls_back_to_waiting_user_question_and_default_member_diff_reason(tmp_path: Path) -> None:
     token = "tok-plan"
     headers = {TOKEN_HEADER: token}
@@ -319,6 +452,78 @@ async def test_console_plan_falls_back_to_waiting_user_question_and_default_memb
             diff = (await client.get(f"/console/commissions/{comm.id}/diff", headers=headers)).json()
             assert diff["available"] is False
             assert diff["reason"] == "no_worktree_baseline"
+
+            # Tree-seat commissions distinguish pending_landing, snapshot_missing, and no_changes.
+            tree_session = await host.ledger.create_session(
+                name="tree-member",
+                lanlan_name="Xiao8",
+                kind="line",
+                project="demo",
+                workdir=str(tmp_path / "work"),
+                seat="tree",
+            )
+            c_held, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="Held tree work",
+                dispatch_text="Hold",
+                user_text="Hold",
+                source="dispatch",
+                route="task_agent",
+                project="demo",
+                session_id=tree_session.id,
+            )
+            await host.ledger.transition(c_held.id, "working")
+            await host.ledger.transition(c_held.id, "blocked", reason="waiting user")
+            await host.ledger.add_tree(
+                id="wt-held-1",
+                project="demo",
+                project_dir=str(tmp_path / "work"),
+                path=str(tmp_path / "wt1"),
+                workdir=str(tmp_path / "wt1"),
+                session_id=tree_session.id,
+                commission_id=c_held.id,
+                state="held",
+            )
+            d_held = (await client.get(f"/console/commissions/{c_held.id}/diff", headers=headers)).json()
+            assert d_held["available"] is False
+            assert d_held["reason"] == "pending_landing"
+
+            c_missing, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="Landed without snapshot",
+                dispatch_text="Land",
+                user_text="Land",
+                source="dispatch",
+                route="task_agent",
+                project="demo",
+                session_id=tree_session.id,
+            )
+            await host.ledger.transition(c_missing.id, "working")
+            await host.ledger.append_event(
+                c_missing.id,
+                "landed",
+                {"files": [{"path": "src/a.py", "status": "modified", "added": 1, "deleted": 0}]},
+            )
+            await host.ledger.transition(c_missing.id, "done", reason="done")
+            d_missing = (await client.get(f"/console/commissions/{c_missing.id}/diff", headers=headers)).json()
+            assert d_missing["available"] is False
+            assert d_missing["reason"] == "snapshot_missing"
+
+            c_empty, _ = await host.ledger.create(
+                lanlan_name="Xiao8",
+                title="No file edits",
+                dispatch_text="Inspect",
+                user_text="Inspect",
+                source="dispatch",
+                route="task_agent",
+                project="demo",
+                session_id=tree_session.id,
+            )
+            await host.ledger.transition(c_empty.id, "working")
+            await host.ledger.transition(c_empty.id, "done", reason="done")
+            d_empty = (await client.get(f"/console/commissions/{c_empty.id}/diff", headers=headers)).json()
+            assert d_empty["available"] is False
+            assert d_empty["reason"] == "no_changes"
     finally:
         await host.shutdown()
 
@@ -361,14 +566,15 @@ async def test_agent_router_dashboard_deeplink_whitelist(monkeypatch: pytest.Mon
         assert urlparse(r2.headers["location"]).path == "/ui/familiars/commissions/c_8f3a12"
         assert parse_qs(urlparse(r2.headers["location"]).query)["tab"] == ["overview"]
 
-        # Traversal commission id is ignored safely (stays at /ui).
-        r3 = await client.get(
-            "/api/agent/user_plugin/dashboard",
-            params={"page": "commission", "commission": "../evil"},
-        )
-        assert urlparse(r3.headers["location"]).path == "/ui"
+        # Traversal and dot-only commission ids are ignored safely (stays at /ui).
+        for bad_cid in ("../evil", ".", ".."):
+            r3 = await client.get(
+                "/api/agent/user_plugin/dashboard",
+                params={"page": "commission", "commission": bad_cid},
+            )
+            assert urlparse(r3.headers["location"]).path == "/ui"
 
-        # Familiar deep link honors its own 6-tab allowlist and drops commission-only tabs / bad projects.
+        # Familiar deep link honors its own 6-tab allowlist and drops commission-only tabs / bad projects / dot ids.
         r4 = await client.get(
             "/api/agent/user_plugin/dashboard",
             params={"page": "familiar", "project": "my-app", "familiar": "sess_01", "tab": "rules"},
@@ -378,13 +584,14 @@ async def test_agent_router_dashboard_deeplink_whitelist(monkeypatch: pytest.Mon
         qs4 = parse_qs(parsed4.query)
         assert qs4 == {"project": ["my-app"], "familiar": ["sess_01"], "tab": ["rules"]}
 
-        r5 = await client.get(
-            "/api/agent/user_plugin/dashboard",
-            params={"page": "familiar", "project": "../escape", "familiar": "bad/id", "tab": "diff"},
-        )
-        parsed5 = urlparse(r5.headers["location"])
-        assert parsed5.path == "/ui/familiars/space"
-        assert parse_qs(parsed5.query) == {"tab": ["familiars"]}
+        for bad_fid in ("bad/id", ".", ".."):
+            r5 = await client.get(
+                "/api/agent/user_plugin/dashboard",
+                params={"page": "familiar", "project": "../escape", "familiar": bad_fid, "tab": "diff"},
+            )
+            parsed5 = urlparse(r5.headers["location"])
+            assert parsed5.path == "/ui/familiars/space"
+            assert parse_qs(parsed5.query) == {"tab": ["familiars"]}
 
         # Behind reverse proxy uses relative /ui path.
         monkeypatch.setenv("NEKO_BEHIND_PROXY", "1")
@@ -482,9 +689,28 @@ def test_hud_task_and_sub_questions_commission_ref_and_doing() -> None:
 async def test_task_agent_manager_doing_push_is_throttled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import config.nekopower_settings as np_settings
 
-    monkeypatch.setattr(np_settings, "TASK_AGENT_HUD_DOING_THROTTLE_SECONDS", 0.15)
+    monkeypatch.setattr(np_settings, "TASK_AGENT_HUD_DOING_THROTTLE_SECONDS", 1.0)
     seen: list[tuple[str, str]] = []
+    now = [100.0]
+    scheduled: list[tuple[float, Any, SimpleNamespace]] = []
+
+    def _fake_schedule(delay: float, callback: Any) -> SimpleNamespace:
+        handle = SimpleNamespace(cancelled=False)
+        handle.cancel = lambda: setattr(handle, "cancelled", True)
+        scheduled.append((now[0] + delay, callback, handle))
+        return handle
+
     host = NekoPowerHost(root=tmp_path / "np", on_doing=lambda cid, text: seen.append((cid, text)))
+    monkeypatch.setattr(host.task_agents, "_doing_now", lambda: now[0])
+    monkeypatch.setattr(host.task_agents, "_schedule_doing_timer", _fake_schedule)
+
+    async def _drain_tasks() -> None:
+        while True:
+            pending = [task for task in list(host.task_agents._starting) if not task.done()]
+            if not pending:
+                break
+            await asyncio.gather(*pending)
+
     try:
         await host.ledger.open()
         comm, _ = await host.ledger.create(
@@ -497,25 +723,94 @@ async def test_task_agent_manager_doing_push_is_throttled(tmp_path: Path, monkey
         )
         await host.ledger.transition(comm.id, "working")
 
-        # First tool_start pushes immediately.
+        # First tool_start pushes immediately at t=100.0.
         await host.ledger.append_event(comm.id, "tool_start", {"tool_name": "read", "args": {"path": "a.py"}})
         host.task_agents._schedule_doing_update(comm.id)
-        await asyncio.sleep(0.05)
+        await _drain_tasks()
         assert len(seen) == 1
         assert "a.py" in seen[0][1]
         assert not seen[0][1].startswith("Check build")
+        assert scheduled == []
 
-        # Rapid second and third tool_start within throttle window coalesce into one trailing push.
+        # Rapid second and third tool_start within the 1.0s throttle window coalesce into one trailing timer.
+        now[0] = 100.2
         await host.ledger.append_event(comm.id, "tool_start", {"tool_name": "read", "args": {"path": "b.py"}})
         host.task_agents._schedule_doing_update(comm.id)
+        now[0] = 100.5
         await host.ledger.append_event(comm.id, "tool_start", {"tool_name": "read", "args": {"path": "c.py"}})
         host.task_agents._schedule_doing_update(comm.id)
-        await asyncio.sleep(0.04)
+        await _drain_tasks()
         assert len(seen) == 1
+        assert len(scheduled) == 1
+        assert scheduled[0][0] == pytest.approx(101.0)
 
-        # After throttle window expires, trailing update delivers latest tool (c.py).
-        await asyncio.sleep(0.18)
+        # Advance controlled clock to window expiry and fire trailing callback: only latest tool (c.py) pushes.
+        now[0] = 101.0
+        _, cb, handle = scheduled.pop(0)
+        assert handle.cancelled is False
+        cb()
+        await _drain_tasks()
         assert len(seen) == 2
         assert "c.py" in seen[1][1]
     finally:
         await host.shutdown()
+
+
+async def test_doing_only_hud_update_skips_redundant_ledger_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.agent_server import nekopower_mount as mount
+
+    familiar_calls = 0
+    flag_calls = 0
+    emitted: list[dict[str, Any]] = []
+
+    async def _fake_familiar(_cid: str) -> dict[str, Any]:
+        nonlocal familiar_calls
+        familiar_calls += 1
+        return {"session_id": "s1", "preset": "coder", "title": "Coder", "level": 2, "leveled": False, "reached": None}
+
+    async def _fake_flags(_cid: str) -> dict[str, bool]:
+        nonlocal flag_calls
+        flag_calls += 1
+        return {"has_plan": True, "has_diff": False, "has_artifacts": False}
+
+    async def _fake_emit(event: str, lanlan: Any, **kwargs: Any) -> None:
+        emitted.append({"event": event, "lanlan": lanlan, **kwargs})
+
+    monkeypatch.setattr(mount, "_familiar_of", _fake_familiar)
+    monkeypatch.setattr(mount, "_archive_flags_of", _fake_flags)
+    monkeypatch.setattr(mount, "_emit_main_event", _fake_emit)
+    monkeypatch.setattr(mount, "_updates", None)
+    monkeypatch.setattr(mount, "_updates_worker", None)
+    monkeypatch.setattr(mount, "_familiar_unread", set())
+
+    saved_tasks = dict(mount.hud._tasks)
+    mount.hud._tasks.clear()
+    try:
+        mount.hud._tasks["c_fast"] = {
+            "id": "c_fast",
+            "type": "task_agent",
+            "status": "running",
+            "lanlan_name": "Xiao8",
+            "params": {},
+            "familiar": {"session_id": "s1", "preset": "coder", "title": "Coder", "level": 2, "leveled": False, "reached": None},
+            "has_plan": True,
+            "has_artifacts": False,
+        }
+        mount._on_doing("c_fast", "pytest · test_a.py")
+        assert mount._updates is not None
+        await mount._updates.join()
+        assert familiar_calls == 0
+        assert flag_calls == 0
+        assert len(emitted) == 1
+        assert emitted[0]["task"]["doing"] == "pytest · test_a.py"
+        assert "_doing_only" not in emitted[0]["task"]
+    finally:
+        worker = mount._updates_worker
+        if worker is not None and not worker.done():
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+        mount.hud._tasks.clear()
+        mount.hud._tasks.update(saved_tasks)

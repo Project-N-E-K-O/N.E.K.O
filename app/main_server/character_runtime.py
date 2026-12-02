@@ -890,13 +890,19 @@ async def _stage_task_outcome_for_event(
     image_blocks, validated_artifacts, validated_digests = await _collect_validated_task_agent_media(event)
     outcome_block = _build_task_outcome_block(event, validated_artifacts, cb_status=cb_status)
 
-    if hasattr(mgr, "stage_task_outcome"):
+    from main_logic.core.callback_render import ws_supports_capability
+
+    ws = getattr(mgr, "websocket", None)
+    ws_connected = _is_websocket_connected(ws)
+    if hasattr(mgr, "stage_task_outcome") and (
+        ws_supports_capability(ws, "task_outcome") or not ws_connected
+    ):
         if outcome_block is None:
             return None, False, False, False
         if delivery_mode in ("silent", "passive"):
             commit_fn = getattr(mgr, "commit_task_outcome", None)
             if not callable(commit_fn):
-                return outcome_block, False, True, bool(validated_artifacts)
+                return outcome_block, False, False, bool(validated_artifacts)
             try:
                 sent = bool(
                     await commit_fn(
@@ -911,7 +917,13 @@ async def _stage_task_outcome_for_event(
                     exc,
                 )
                 sent = False
-            return outcome_block, sent, True, bool(validated_artifacts)
+            if not sent and delivery_mode == "silent":
+                # Silent deliveries enqueue no LLM callback to carry retries;
+                # buffer the failed standalone card for reconnect flush.
+                remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
+                if callable(remember_fn):
+                    remember_fn(delivery_id, outcome_block)
+            return outcome_block, sent, sent, bool(validated_artifacts)
         try:
             sent = bool(await mgr.stage_task_outcome(delivery_id, outcome_block))
         except Exception as exc:
@@ -922,7 +934,10 @@ async def _stage_task_outcome_for_event(
             sent = False
         return outcome_block, sent, False, bool(validated_artifacts)
 
-    # Compatibility path for legacy unit-test doubles that mock only render_chat_blocks.
+    # Compatibility path for legacy frontends (no ``caps=task_outcome``) or
+    # unit-test doubles mocking only ``render_chat_blocks``: preserve the
+    # pre-PR #4291 ``chat_blocks`` image path so generated images stay visible
+    # in chat and ``output_hint`` remains gated on delivery success.
     if image_blocks and delivery_mode != "silent" and hasattr(mgr, "render_chat_blocks"):
         sent = await _emit_legacy_task_agent_media_chat_blocks(
             event, mgr, image_blocks, validated_digests
@@ -2079,6 +2094,10 @@ async def _handle_agent_event(event: dict):
                         outcome_ready and not outcome_already_committed
                     )
                     callback["_task_outcome_committed"] = bool(outcome_already_committed)
+                    if delivery_mode == "passive" and not outcome_already_committed:
+                        remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
+                        if callable(remember_fn):
+                            remember_fn(outcome_delivery_id, outcome_block, cb=callback)
                 if outcome_ready:
                     from nekopower.host.media_artifacts import MEDIA_ARTIFACTS_OUTPUT_HINT
 
@@ -2232,22 +2251,30 @@ async def _handle_agent_event(event: dict):
             elif (
                 outcome_block is not None
                 and not outcome_already_committed
+                and delivery_mode != "silent"
                 and hasattr(mgr, "commit_task_outcome")
             ):
                 # Empty-text task_result (e.g. error/diff/media-only) skips the
                 # LLM callback branch above; flush any staged companion card as
                 # standalone immediately so it never lingers uncommitted.
+                sent_empty = False
                 try:
-                    await mgr.commit_task_outcome(
-                        outcome_delivery_id,
-                        mode="standalone",
-                        block=outcome_block,
+                    sent_empty = bool(
+                        await mgr.commit_task_outcome(
+                            outcome_delivery_id,
+                            mode="standalone",
+                            block=outcome_block,
+                        )
                     )
                 except Exception as e:
                     logger.warning(
                         "[EventBus] empty-text task_result standalone commit failed: %s",
                         e,
                     )
+                if not sent_empty:
+                    remember_fn = getattr(mgr, "_remember_pending_task_outcome_commit", None)
+                    if callable(remember_fn):
+                        remember_fn(outcome_delivery_id, outcome_block)
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):

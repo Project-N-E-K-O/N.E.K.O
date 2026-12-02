@@ -35,10 +35,10 @@ from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.proactive_delivery import (
     CALLBACK_EXPIRES_AT_KEY,
-    DELIVERY_RETRACTED_KEY,
     ProactiveDeliveryManager,
+    resolve_callback_delivery_ack,
 )
-from main_logic.session_state import ProactivePhase, SessionStateMachine
+from main_logic.session_state import SessionEvent, SessionStateMachine
 from main_routers import agent_media_router
 from nekopower.host.media_artifacts import MEDIA_ARTIFACTS_OUTPUT_HINT
 from nekopower.host.reports import CHANNEL_TASK_AGENT
@@ -47,8 +47,9 @@ from nekopower.host.reports import CHANNEL_TASK_AGENT
 class _ConnectedWS:
     client_state = WebSocketState.CONNECTED
 
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, caps: str | None = "task_outcome,spoken_delta") -> None:
         self.fail = fail
+        self.query_params = {"caps": caps} if caps else {}
         self.sent: list[dict[str, Any]] = []
 
     async def send_json(self, payload: dict[str, Any]) -> None:
@@ -141,7 +142,7 @@ class _OutcomeManager(ProactiveMixin):
 
     async def render_chat_blocks(self, blocks: list[dict[str, Any]], **kwargs: Any) -> bool:
         self.render_chat_blocks_calls.append({"blocks": blocks, **kwargs})
-        return True
+        return bool(self.websocket and not getattr(self.websocket, "fail", False))
 
     async def send_topic_hint(self, *, turn_id: str | None = None) -> bool:
         return False
@@ -275,10 +276,13 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
     mgr = _OutcomeManager(ws)
 
     class _FakeOffline(OmniOfflineClient):
-        def __init__(self, *, speak: bool, delivered: bool) -> None:
-            self.speak = speak
-            self.delivered = delivered
-            self.llm = None
+        @classmethod
+        def create(cls, *, speak: bool, delivered: bool) -> "_FakeOffline":
+            obj = cls.__new__(cls)
+            obj.speak = speak
+            obj.delivered = delivered
+            obj.llm = None
+            return obj
 
         async def prompt_ephemeral(self, instruction, *, images=None, on_committed=None, on_committed_text=None):
             if self.speak and on_committed_text is not None:
@@ -288,7 +292,7 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
             return self.delivered
 
     # 1. Model speaks -> mode="attach" with matching turn_id for merged batch in order.
-    mgr.session = _FakeOffline(speak=True, delivered=True)
+    mgr.session = _FakeOffline.create(speak=True, delivered=True)
     cb_a = {
         "_callback_delivery_id": "del-a",
         "_task_outcome_block": _sample_outcome_block("comm-a"),
@@ -311,7 +315,7 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
     }
     assert await mgr.state.try_start_proactive(session=mgr.session)
     ok = await mgr._deliver_agent_callbacks_text([cb_a, cb_b])
-    await mgr.state.fire(ProactivePhase.IDLE if False else __import__("main_logic.session_state", fromlist=["SessionEvent"]).SessionEvent.PROACTIVE_DONE)
+    await mgr.state.fire(SessionEvent.PROACTIVE_DONE)
     assert ok is True
     commits = [f for f in ws.sent if f.get("type") == "task_outcome_commit"]
     assert [c["delivery_id"] for c in commits] == ["del-a", "del-b"]
@@ -319,7 +323,7 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
 
     # 2. Model ran tool without visible text (delivered=True, text_committed=False) -> mode="standalone" + block.
     ws.sent.clear()
-    mgr.session = _FakeOffline(speak=False, delivered=True)
+    mgr.session = _FakeOffline.create(speak=False, delivered=True)
     cb_silent_model = {
         "_callback_delivery_id": "del-silent",
         "_task_outcome_block": _sample_outcome_block("comm-silent"),
@@ -332,7 +336,7 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
     }
     assert await mgr.state.try_start_proactive(session=mgr.session)
     ok2 = await mgr._deliver_agent_callbacks_text([cb_silent_model])
-    await mgr.state.fire(__import__("main_logic.session_state", fromlist=["SessionEvent"]).SessionEvent.PROACTIVE_DONE)
+    await mgr.state.fire(SessionEvent.PROACTIVE_DONE)
     assert ok2 is True
     commits2 = [f for f in ws.sent if f.get("type") == "task_outcome_commit"]
     assert len(commits2) == 1
@@ -342,7 +346,7 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
 
     # 3. prompt_ephemeral returns False (no output at all) -> mode="standalone" + block.
     ws.sent.clear()
-    mgr.session = _FakeOffline(speak=False, delivered=False)
+    mgr.session = _FakeOffline.create(speak=False, delivered=False)
     cb_no_out = {
         "_callback_delivery_id": "del-none",
         "_task_outcome_block": _sample_outcome_block("comm-none"),
@@ -355,7 +359,7 @@ async def test_proactive_text_delivery_attaches_on_speech_and_falls_back_standal
     }
     assert await mgr.state.try_start_proactive(session=mgr.session)
     ok3 = await mgr._deliver_agent_callbacks_text([cb_no_out])
-    await mgr.state.fire(__import__("main_logic.session_state", fromlist=["SessionEvent"]).SessionEvent.PROACTIVE_DONE)
+    await mgr.state.fire(SessionEvent.PROACTIVE_DONE)
     assert ok3 is False
     commits3 = [f for f in ws.sent if f.get("type") == "task_outcome_commit"]
     assert len(commits3) == 1
@@ -468,13 +472,16 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
     monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.01)
 
     class _FakeRealtime(OmniRealtimeClient):
-        def __init__(self) -> None:
-            self._user_recent_activity_time = 0.0
-            self._user_recent_activity_window = 0.0
-            self._proactive_inject_awaiting_outcome = False
-            self._inject_rejection_handlers: dict[str, Any] = {}
-            self.on_sid_rotate = self._rotate
-            self.injected: list[str] = []
+        @classmethod
+        def create(cls) -> "_FakeRealtime":
+            obj = cls.__new__(cls)
+            obj._user_recent_activity_time = 0.0
+            obj._user_recent_activity_window = 0.0
+            obj._proactive_inject_awaiting_outcome = False
+            obj._inject_rejection_handlers = {}
+            obj.on_sid_rotate = obj._rotate
+            obj.injected = []
+            return obj
 
         async def _rotate(self) -> None:
             mgr.current_speech_id = "voice-turn-99"
@@ -485,7 +492,7 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
         async def inject_text_and_request_response(self, instruction: str, **_kw: Any) -> None:
             self.injected.append(instruction)
 
-    mgr.session = _FakeRealtime()
+    mgr.session = _FakeRealtime.create()
     mgr.pending_agent_callbacks.clear()
     mgr.pending_extra_replies.clear()
     cb_voice = {
@@ -510,7 +517,8 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
     assert mgr.pending_agent_callbacks == []
     assert mgr.pending_extra_replies == []
 
-    # 6. Clear chat (_start_session_reset_state_for_new) withdraws staged card.
+    # 6. Clear chat (_start_session_reset_state_for_new) withdraws queued staged card
+    #    non-blockingly with mark_committed=False so it re-stages and commits in the new session.
     ws.sent.clear()
     cb_clear = {
         "_callback_delivery_id": "del-clear",
@@ -519,7 +527,7 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
         "origin": "task_result",
         "channel": "task_agent",
         "status": "completed",
-        "summary": "Before clear",
+        "summary": "Queued across clear",
     }
     mgr.pending_agent_callbacks = [cb_clear]
     mgr.input_cache_lock = asyncio.Lock()
@@ -528,9 +536,18 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
     mgr._check_start_operation = lambda *_a, **_kw: None
     mgr._clear_pending_context_appends = lambda **_kw: None
     await LifecycleMixin._start_session_reset_state_for_new(mgr)
+    await mgr.flush_bg()
     clear_commits = [f for f in ws.sent if f.get("delivery_id") == "del-clear"]
     assert len(clear_commits) == 1
     assert clear_commits[0]["mode"] == "withdraw"
+    assert cb_clear["_task_outcome_staged"] is False
+    assert not cb_clear.get("_task_outcome_committed")
+    # Delivering the queued callback in the new session re-stages and commits it cleanly.
+    ws.sent.clear()
+    assert await mgr._acommit_callback_task_outcome(cb_clear, mode="attach", turn_id="new-turn-1") is True
+    assert [f.get("type") for f in ws.sent] == ["task_outcome_stage", "task_outcome_commit"]
+    assert ws.sent[1]["mode"] == "attach"
+    assert ws.sent[1]["turn_id"] == "new-turn-1"
     assert cb_clear["_task_outcome_committed"] is True
 
 
@@ -753,3 +770,444 @@ async def test_attach_commit_includes_fallback_block_after_ws_reconnect() -> Non
     assert commit_frames[0]["mode"] == "attach"
     assert commit_frames[0]["turn_id"] == "turn-reconn-9"
     assert commit_frames[0]["block"]["commissionId"] == "comm-reconn"
+
+
+@pytest.mark.asyncio
+async def test_legacy_ws_without_task_outcome_cap_falls_back_to_chat_blocks_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Old frontends without caps=task_outcome keep #4291 chat_blocks image delivery and never receive task_outcome frames."""
+    img_path = tmp_path / "legacy_chart.png"
+    img_bytes = _make_png((20, 14))
+    img_path.write_bytes(img_bytes)
+    img_sha = hashlib.sha256(img_bytes).hexdigest()
+
+    store = agent_media_router.AgentMediaStore()
+    monkeypatch.setattr(agent_media_router, "get_agent_media_store", lambda: store)
+
+    # 1. Legacy WS with validated image -> falls back to render_chat_blocks (chat_blocks), zero task_outcome frames, honest hint.
+    ws_legacy = _ConnectedWS(caps=None)
+    mgr_legacy = _OutcomeManager(ws_legacy)
+    submitted: list[dict[str, Any]] = []
+    mgr_legacy.submit_proactive_callback = lambda cb, **_kw: submitted.append(cb)  # type: ignore[method-assign]
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_legacy if name == "Neko" else None)
+
+    media_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-legacy-img",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Plot metrics",
+        "source_kind": "task_agent",
+        "source_name": "Plot metrics",
+        "text": "Chart generated.",
+        "summary": "Chart generated.",
+        "detail": "Chart generated.",
+        "delivery_mode": "proactive",
+        "output_hint": MEDIA_ARTIFACTS_OUTPUT_HINT,
+        "commission_ref": {"page": "commission", "commission": "comm-legacy-img", "tab": "artifacts"},
+        "media_artifacts": [
+            {
+                "path": str(img_path),
+                "mime": "image/png",
+                "filename": "legacy_chart.png",
+                "alt": "Legacy chart",
+                "size_bytes": len(img_bytes),
+                "sha256": img_sha,
+                "width": 20,
+                "height": 14,
+            }
+        ],
+    }
+
+    await character_runtime._handle_agent_event(media_event)
+
+    assert not any(f.get("type") in ("task_outcome_stage", "task_outcome_commit") for f in ws_legacy.sent)
+    assert len(mgr_legacy.render_chat_blocks_calls) == 1
+    assert mgr_legacy.render_chat_blocks_calls[0]["blocks"][0]["type"] == "image"
+    assert len(submitted) == 1
+    assert submitted[0].get("output_hint") == MEDIA_ARTIFACTS_OUTPUT_HINT
+    assert "_task_outcome_block" not in submitted[0]
+
+    # 2. Legacy WS with non-media diff-only result -> zero task_outcome frames, zero render_chat_blocks, NO phantom output_hint.
+    ws_legacy.sent.clear()
+    mgr_legacy.render_chat_blocks_calls.clear()
+    submitted.clear()
+    diff_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-legacy-diff",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Fix bug",
+        "source_kind": "task_agent",
+        "source_name": "Fix bug",
+        "text": "Bug fixed.",
+        "summary": "Bug fixed.",
+        "detail": "Bug fixed.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "proactive",
+        "commission_ref": {"page": "commission", "commission": "comm-legacy-diff", "tab": "diff"},
+    }
+
+    await character_runtime._handle_agent_event(diff_event)
+
+    assert not any(f.get("type") in ("task_outcome_stage", "task_outcome_commit") for f in ws_legacy.sent)
+    assert mgr_legacy.render_chat_blocks_calls == []
+    assert len(submitted) == 1
+    assert not submitted[0].get("output_hint")
+    # Defense-in-depth: direct stage/commit calls against legacy WS return False.
+    assert await mgr_legacy.stage_task_outcome("del-x", _sample_outcome_block("comm-x")) is False
+    assert await mgr_legacy.commit_task_outcome("del-x", mode="standalone", block=_sample_outcome_block("comm-x")) is False
+
+
+@pytest.mark.asyncio
+async def test_failed_commit_releases_eligibility_and_retries_on_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Offline commit failures never stamp _task_outcome_committed=True and flush once WS reconnects (passive/silent/proactive)."""
+    # 1. Passive delivery while WS disconnected -> _task_outcome_committed=False; reconnect flush delivers once.
+    mgr_passive = _OutcomeManager(ws=None)
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_passive if name == "Neko" else None)
+
+    passive_event: dict[str, Any] = {
+        "event_type": "task_result",
+        "lanlan_name": "Neko",
+        "task_id": "comm-passive-off",
+        "channel": CHANNEL_TASK_AGENT,
+        "status": "completed",
+        "success": True,
+        "title": "Index files",
+        "source_kind": "task_agent",
+        "source_name": "Index files",
+        "text": "Indexed.",
+        "summary": "Indexed.",
+        "detail": "Indexed.",
+        "has_diff": True,
+        "landed_files_count": 1,
+        "delivery_mode": "passive",
+        "commission_ref": {"page": "commission", "commission": "comm-passive-off", "tab": "diff"},
+    }
+    await character_runtime._handle_agent_event(passive_event)
+    assert len(mgr_passive.pending_agent_callbacks) == 1
+    cb_passive = mgr_passive.pending_agent_callbacks[0]
+    assert cb_passive["_task_outcome_committed"] is False
+
+    # 2. Silent delivery while WS disconnected -> buffered in _pending_task_outcome_commits.
+    silent_event = {**passive_event, "task_id": "comm-silent-off", "delivery_mode": "silent"}
+    await character_runtime._handle_agent_event(silent_event)
+
+    # 3. Proactive commit failure while WS failing -> releases eligibility, retries cleanly after reconnect.
+    ws_fail = _ConnectedWS(fail=True)
+    mgr_passive.websocket = ws_fail
+    cb_pro = {
+        "_callback_delivery_id": "del-pro-retry",
+        "_task_outcome_block": _sample_outcome_block("comm-pro-retry"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Proactive retry",
+    }
+    assert await mgr_passive._acommit_callback_task_outcome(cb_pro, mode="standalone") is False
+    assert not cb_pro.get("_task_outcome_committed")
+    assert not cb_pro.get("_task_outcome_committing")
+
+    # WS reconnects -> flush delivers passive, silent, and proactive cards exactly once each.
+    ws_back = _ConnectedWS()
+    mgr_passive.websocket = ws_back
+    flushed = await mgr_passive.flush_pending_task_outcome_commits()
+    assert flushed == 3
+    committed_cids = {
+        f["block"]["commissionId"]
+        for f in ws_back.sent
+        if f.get("type") == "task_outcome_commit" and f.get("mode") == "standalone"
+    }
+    assert committed_cids == {"comm-passive-off", "comm-silent-off", "comm-pro-retry"}
+    assert cb_passive["_task_outcome_committed"] is True
+    assert cb_pro["_task_outcome_committed"] is True
+    # Subsequent flush is a no-op (no duplicates).
+    assert await mgr_passive.flush_pending_task_outcome_commits() == 0
+
+
+@pytest.mark.asyncio
+async def test_prompt_ephemeral_exception_before_output_commits_standalone_while_preserving_retry() -> None:
+    """When prompt_ephemeral raises before visible output, companion cards commit standalone while exception propagates."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+
+    class _ExplodingOffline(OmniOfflineClient):
+        @classmethod
+        def create(cls) -> "_ExplodingOffline":
+            obj = cls.__new__(cls)
+            obj.llm = None
+            return obj
+
+        async def prompt_ephemeral(self, instruction, *, images=None, on_committed=None, on_committed_text=None):
+            raise RuntimeError("upstream LLM 503")
+
+    mgr.session = _ExplodingOffline.create()
+    cb = {
+        "_callback_delivery_id": "del-exc",
+        "_task_outcome_block": _sample_outcome_block("comm-exc"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Finished before LLM outage",
+        "spoken_brief": "Finished before LLM outage",
+    }
+    assert await mgr.state.try_start_proactive(session=mgr.session)
+    with pytest.raises(RuntimeError, match="upstream LLM 503"):
+        await mgr._deliver_agent_callbacks_text([cb])
+    await mgr.state.fire(SessionEvent.PROACTIVE_DONE)
+
+    commits = [f for f in ws.sent if f.get("type") == "task_outcome_commit"]
+    assert len(commits) == 1
+    assert commits[0]["delivery_id"] == "del-exc"
+    assert commits[0]["mode"] == "standalone"
+    assert commits[0]["block"]["commissionId"] == "comm-exc"
+
+
+@pytest.mark.asyncio
+async def test_coalesce_preserves_card_for_different_commission_or_text_only_update() -> None:
+    """Only a newer callback for the SAME commission WITH a replacement card withdraws the older card."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+
+    # 1. Different commission sharing coalesce_key -> old card commits standalone (NEVER withdraw).
+    cb_a = {
+        "_callback_delivery_id": "del-comm-a",
+        "task_id": "comm-A",
+        "coalesce_key": "shared:key",
+        "_task_outcome_block": _sample_outcome_block("comm-A"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "A finished",
+    }
+    cb_b = {
+        "_callback_delivery_id": "del-comm-b",
+        "task_id": "comm-B",
+        "coalesce_key": "shared:key",
+        "_task_outcome_block": _sample_outcome_block("comm-B"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "B finished",
+    }
+    mgr.enqueue_agent_callback(cb_a)
+    mgr.enqueue_agent_callback(cb_b)
+    await mgr.flush_bg()
+    a_commits = [f for f in ws.sent if f.get("delivery_id") == "del-comm-a"]
+    assert len(a_commits) == 1
+    assert a_commits[0]["mode"] == "standalone"
+    assert a_commits[0]["block"]["commissionId"] == "comm-A"
+
+    # 2. Same commission sending a text-only follow-up (no replacement card) -> old screenshot card commits standalone!
+    ws.sent.clear()
+    cb_c_card = {
+        "_callback_delivery_id": "del-comm-c-card",
+        "task_id": "comm-C",
+        "coalesce_key": "comm:C",
+        "_task_outcome_block": _sample_outcome_block("comm-C"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "C with screenshot",
+    }
+    cb_c_text_only = {
+        "task_id": "comm-C",
+        "coalesce_key": "comm:C",
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "C text-only follow-up",
+    }
+    mgr.enqueue_agent_callback(cb_c_card)
+    mgr.enqueue_agent_callback(cb_c_text_only)
+    await mgr.flush_bg()
+    c_commits = [f for f in ws.sent if f.get("delivery_id") == "del-comm-c-card"]
+    assert len(c_commits) == 1
+    assert c_commits[0]["mode"] == "standalone"
+    assert c_commits[0]["block"]["commissionId"] == "comm-C"
+
+    # 3. Pull-model _retract_stale_coalesced with different commission -> standalone, not withdraw.
+    ws.sent.clear()
+    cb_d_old = {
+        "_callback_delivery_id": "del-comm-d",
+        "task_id": "comm-D",
+        "coalesce_key": "pull:key",
+        "_coalesce_submit_seq": 1,
+        "_task_outcome_block": _sample_outcome_block("comm-D"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "D checked out",
+    }
+    cb_e_new = {
+        "_callback_delivery_id": "del-comm-e",
+        "task_id": "comm-E",
+        "coalesce_key": "pull:key",
+        "_coalesce_submit_seq": 2,
+        "_task_outcome_block": _sample_outcome_block("comm-E"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "E newer",
+    }
+    mgr._note_coalesce_submission("pull:key", 2)
+    mgr._note_coalesce_card_submission("pull:key", 2, cb_e_new)
+    assert mgr._retract_stale_coalesced([cb_d_old]) is True
+    await mgr.flush_bg()
+    d_commits = [f for f in ws.sent if f.get("delivery_id") == "del-comm-d"]
+    assert len(d_commits) == 1
+    assert d_commits[0]["mode"] == "standalone"
+
+
+@pytest.mark.asyncio
+async def test_takeover_live_inbox_discard_settle_and_withdraw_close_task_outcome() -> None:
+    """Takeover sink (LiveInbox) discard, settle(True), and withdraw all close staged task_outcome cards cleanly."""
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    inbox_items: list[dict[str, Any]] = []
+    mgr._takeover_active = True
+    mgr._takeover_callback_sink = lambda cb: (inbox_items.append(cb), True)[1]
+
+    # 1. Discarded by inbox (ack False) -> standalone commit.
+    cb_disc = {
+        "_callback_delivery_id": "del-inbox-disc",
+        "_task_outcome_block": _sample_outcome_block("comm-inbox-disc"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Inbox discard",
+    }
+    mgr.submit_proactive_callback(cb_disc)
+    assert len(inbox_items) == 1
+    resolve_callback_delivery_ack(cb_disc, False)
+    await asyncio.sleep(0.01)
+    await mgr.flush_bg()
+    disc_commits = [f for f in ws.sent if f.get("delivery_id") == "del-inbox-disc"]
+    assert len(disc_commits) == 1
+    assert disc_commits[0]["mode"] == "standalone"
+
+    # 2. Taken & settled by takeover route (ack True) -> standalone commit.
+    ws.sent.clear()
+    cb_settle = {
+        "_callback_delivery_id": "del-inbox-settle",
+        "_task_outcome_block": _sample_outcome_block("comm-inbox-settle"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Inbox spoken",
+    }
+    mgr.submit_proactive_callback(cb_settle)
+    resolve_callback_delivery_ack(cb_settle, True)
+    await asyncio.sleep(0.01)
+    await mgr.flush_bg()
+    settle_commits = [f for f in ws.sent if f.get("delivery_id") == "del-inbox-settle"]
+    assert len(settle_commits) == 1
+    assert settle_commits[0]["mode"] == "standalone"
+
+    # 3. Sitting in inbox during character switch -> withdraw_staged_task_outcomes covers tracked inbox callbacks!
+    ws.sent.clear()
+    cb_held = {
+        "_callback_delivery_id": "del-inbox-held",
+        "_task_outcome_block": _sample_outcome_block("comm-inbox-held"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Inbox held",
+    }
+    mgr.submit_proactive_callback(cb_held)
+    withdrawn = await mgr.withdraw_staged_task_outcomes(mark_committed=False)
+    assert withdrawn == 1
+    held_commits = [f for f in ws.sent if f.get("delivery_id") == "del-inbox-held"]
+    assert len(held_commits) == 1
+    assert held_commits[0]["mode"] == "withdraw"
+
+
+@pytest.mark.asyncio
+async def test_clear_chat_non_blocking_withdraw_and_drops_inflight_voice_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_start_session_reset_state_for_new never awaits slow WS withdraw and invalidates in-flight voice ack timers."""
+    ws_slow_gate = asyncio.Event()
+
+    class _SlowWS(_ConnectedWS):
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if payload.get("mode") == "withdraw":
+                await ws_slow_gate.wait()
+            await super().send_json(payload)
+
+    ws = _SlowWS()
+    mgr = _OutcomeManager(ws)
+    monkeypatch.setattr("main_logic.core.proactive._VOICE_PROACTIVE_ACK_GRACE_S", 0.04)
+
+    class _FakeRealtimeGen(OmniRealtimeClient):
+        @classmethod
+        def create(cls) -> "_FakeRealtimeGen":
+            obj = cls.__new__(cls)
+            obj._user_recent_activity_time = 0.0
+            obj._user_recent_activity_window = 0.0
+            obj._proactive_inject_awaiting_outcome = False
+            obj._inject_rejection_handlers = {}
+            obj.on_sid_rotate = obj._rotate
+            return obj
+
+        async def _rotate(self) -> None:
+            mgr.current_speech_id = "old-voice-turn"
+
+        def is_active_response(self) -> bool:
+            return False
+
+        async def inject_text_and_request_response(self, instruction: str, **_kw: Any) -> None:
+            return None
+
+    mgr.session = _FakeRealtimeGen.create()
+    cb_inflight = {
+        "_callback_delivery_id": "del-voice-old",
+        "_task_outcome_block": _sample_outcome_block("comm-voice-old"),
+        "_task_outcome_staged": True,
+        "origin": "task_result",
+        "channel": "task_agent",
+        "status": "completed",
+        "summary": "Old voice turn",
+    }
+    mgr.enqueue_agent_callback(cb_inflight)
+    assert await mgr.trigger_agent_callbacks() is True
+    # Immediately clear chat BEFORE the 40ms ack grace window expires AND while WS withdraw is blocked!
+    mgr.input_cache_lock = asyncio.Lock()
+    mgr.pending_input_data = []
+    mgr._current_start_request = lambda: None
+    mgr._check_start_operation = lambda *_a, **_kw: None
+    mgr._clear_pending_context_appends = lambda **_kw: None
+
+    # Must return immediately even though ws_slow_gate is NOT set!
+    await asyncio.wait_for(LifecycleMixin._start_session_reset_state_for_new(mgr), timeout=0.2)
+
+    # Wait past the 40ms voice ack window -> old in-flight voice timer must NOT emit attach/standalone!
+    await asyncio.sleep(0.08)
+    assert not any(
+        f.get("delivery_id") == "del-voice-old" and f.get("mode") in ("attach", "standalone")
+        for f in ws.sent
+    )
+    ws_slow_gate.set()
+    await mgr.flush_bg()
+    assert any(
+        f.get("delivery_id") == "del-voice-old" and f.get("mode") == "withdraw"
+        for f in ws.sent
+    )

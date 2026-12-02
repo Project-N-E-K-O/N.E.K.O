@@ -586,7 +586,7 @@ async def proxy_cu_availability():
 
 
 
-_DASHBOARD_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_DASHBOARD_ID_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
 _DASHBOARD_COMMISSION_TABS = frozenset({"overview", "trace", "diff", "plan", "artifacts"})
 _DASHBOARD_FAMILIAR_TABS = frozenset({"familiars", "activity", "rules", "notes", "reviews", "preferences"})
 

@@ -42,6 +42,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
@@ -139,6 +140,29 @@ def _measure(paths: list[Path | None], budget: float) -> list[tuple[int | None, 
             whole = False
         measured.append((total, whole))
     return measured
+
+
+def _format_inline_content_disposition(filename: str | None) -> str:
+    """Build a Latin-1-safe ``Content-Disposition`` header with RFC 5987 UTF-8 filename."""
+    raw_name = Path(str(filename or "image").replace("\\", "/")).name
+    cleaned = "".join(ch for ch in raw_name if ch >= " " and ch != "\x7f").strip()
+    if not cleaned or cleaned in (".", ".."):
+        cleaned = "image"
+    cleaned = cleaned[:120]
+    stem, dot, ext = cleaned.rpartition(".")
+    if not dot or not stem:
+        stem, ext = cleaned, ""
+    ascii_stem = "".join(
+        ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_"
+        for ch in stem
+    ).strip("._")
+    ascii_ext = "".join(ch for ch in ext if ch.isascii() and ch.isalnum())[:16]
+    ascii_name = f"{(ascii_stem or 'image')[:100]}{('.' + ascii_ext) if ascii_ext else ''}"
+    utf8_name = "".join(ch if (ch.isalnum() or ch in "._- ") else "_" for ch in cleaned).strip() or ascii_name
+    encoded = quote(utf8_name, safe="._-")
+    if utf8_name == ascii_name and encoded == ascii_name:
+        return f'inline; filename="{ascii_name}"'
+    return f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
 
 
 def build_console_router(
@@ -1851,8 +1875,11 @@ def build_console_router(
         """Stream one validated raster image artifact with strict nosniff headers."""
         from nekopower.host.media_artifacts import SUPPORTED_MEDIA_MIMES
 
-        if not artifact_id or len(artifact_id) > 128 or any(
-            not (ch.isalnum() or ch in "._-") for ch in artifact_id
+        if (
+            not artifact_id
+            or artifact_id in (".", "..")
+            or len(artifact_id) > 128
+            or any(not (ch.isascii() and (ch.isalnum() or ch in "._-")) for ch in artifact_id)
         ):
             raise _refuse(400, "bad_artifact_id")
         host = await get_host()
@@ -1862,7 +1889,7 @@ def build_console_router(
         data, mime, filename = found
         if mime not in SUPPORTED_MEDIA_MIMES:
             raise _refuse(415, "unsupported_media_type")
-        safe_name = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in (filename or "image"))[:120] or "image"
+        disposition = _format_inline_content_disposition(filename)
         return Response(
             content=data,
             media_type=mime,
@@ -1870,7 +1897,7 @@ def build_console_router(
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'none'; sandbox",
                 "Cache-Control": "private, max-age=300",
-                "Content-Disposition": f'inline; filename="{safe_name}"',
+                "Content-Disposition": disposition,
             },
         )
 
