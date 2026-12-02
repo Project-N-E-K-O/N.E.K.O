@@ -831,6 +831,7 @@ class PromotionMergeMixin:
                         entity=target_entity or 'master',
                         source='reflection', source_id=current3['id'],
                         speaker_provenance=current3,
+                        initial_evidence=current3,
                         **promote_kwargs,
                         **counts_kwargs,
                     )
@@ -972,6 +973,8 @@ class PromotionMergeMixin:
                         'disputation': float(
                             current3.get('disputation', 0.0) or 0.0
                         ),
+                        'rein_last_signal_at': current3.get('rein_last_signal_at'),
+                        'disp_last_signal_at': current3.get('disp_last_signal_at'),
                     },
                     source_reflection_id=current3['id'],
                     merged_from_ids=[current3['id']],

@@ -77,7 +77,8 @@ import os
 import re
 import threading
 import time
-from collections import Counter
+import unicodedata
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence
@@ -274,24 +275,34 @@ def _pick_sample_indices(
 ) -> set[int]:
     """Which messages enter the sample.
 
-    Round the sittings, newest first and each from its newest line back, so what
-    the model sees shows how she usually talks and one long evening cannot crowd
-    out the rest. A way of talking that truly recurs turns up in a fair sample
-    many times over; one that does not is not what this review is looking for.
+    Round the sittings newest first. Each round draws from both ends of a
+    sitting — newest tail lines first, then opening head lines — so a tight
+    budget still anchors on the newest sitting's newest lines while longer
+    sittings represent both openings and endings fairly.
     """
     costs = [count_tokens(text) + _LINE_OVERHEAD_TOKENS for text in texts]
     picked: set[int] = set()
     opened: set[int] = set()
     used = 0
-    by_session: dict[int, list[int]] = {}
+    by_session: dict[int, deque[int]] = {}
     for index, session in enumerate(sessions):
-        by_session.setdefault(session, []).append(index)
+        by_session.setdefault(session, deque()).append(index)
     queues = [by_session[session] for session in sorted(by_session, reverse=True)]
+    tail_quota = (_FILL_LINES_PER_ROUND + 1) // 2
     while any(queues):
         for queue in queues:
             taken = 0
-            while queue and taken < _FILL_LINES_PER_ROUND:
+            while queue and taken < tail_quota:
                 index = queue.pop()
+                cost = costs[index] + (0 if sessions[index] in opened else _SESSION_HEADER_TOKENS)
+                if used + cost > budget:
+                    continue
+                picked.add(index)
+                opened.add(sessions[index])
+                used += cost
+                taken += 1
+            while queue and taken < _FILL_LINES_PER_ROUND:
+                index = queue.popleft()
                 cost = costs[index] + (0 if sessions[index] in opened else _SESSION_HEADER_TOKENS)
                 if used + cost > budget:
                     continue
@@ -396,6 +407,40 @@ def _evidence_summary(user: EvidenceCount, reply: EvidenceCount) -> dict[str, in
     }
 
 
+def _is_wide_char(ch: str) -> bool:
+    """Return whether a character belongs to a full-width script (CJK, kana, hangul)."""
+    return unicodedata.east_asian_width(ch) in ("W", "F")
+
+
+def _echo_units(text: str) -> tuple[str, ...]:
+    """Split text into script-aware units for non-spaced echo detection.
+
+    Each full-width character counts as one unit while each contiguous
+    non-wide alphanumeric run (for example ``markdown``) counts as one unit,
+    preventing single Latin technical words from consuming an 8-character
+    CJK echo window while still catching genuine multi-unit copies.
+    """
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    units: list[str] = []
+    buf: list[str] = []
+    for ch in folded:
+        if not ch.isalnum():
+            if buf:
+                units.append("".join(buf))
+                buf.clear()
+            continue
+        if _is_wide_char(ch):
+            if buf:
+                units.append("".join(buf))
+                buf.clear()
+            units.append(ch)
+        else:
+            buf.append(ch)
+    if buf:
+        units.append("".join(buf))
+    return tuple(units)
+
+
 class _ScriptGuard:
     """Tells whether note text carries a line of hers instead of describing a way of talking."""
 
@@ -403,38 +448,41 @@ class _ScriptGuard:
         self._spaced = _short_language(language) in _SPACED_LANGUAGES
         phrases = list(phrases)
         sources = [*replies, *phrases]
-        self._phrases_compact = tuple(filter(None, (_compact(p) for p in phrases)))
+        self._phrases_units = tuple(filter(None, (_echo_units(p) for p in phrases)))
         self._phrases_words = tuple(filter(None, (tuple(_words(p)) for p in phrases)))
-        # Letters and digits only inside each entry, so the newline can never be
-        # part of a run and a run cannot span two replies.
-        self._corpus = "\n".join(_compact(text) for text in sources)
         self._word_runs: set[tuple[str, ...]] = set()
-        if self._spaced:
-            for text in sources:
-                words = _words(text)
-                self._word_runs.update(
-                    tuple(words[i : i + _ECHO_WORDS])
-                    for i in range(len(words) - _ECHO_WORDS + 1)
+        self._unit_runs: set[tuple[str, ...]] = set()
+        for text in sources:
+            words = _words(text)
+            self._word_runs.update(
+                tuple(words[i : i + _ECHO_WORDS])
+                for i in range(len(words) - _ECHO_WORDS + 1)
+            )
+            if not self._spaced:
+                units = _echo_units(text)
+                self._unit_runs.update(
+                    units[i : i + _ECHO_CHARACTERS]
+                    for i in range(len(units) - _ECHO_CHARACTERS + 1)
                 )
 
     def echoes(self, text: str) -> bool:
         if _QUOTE_RE.search(text):
             return True
-        if self._spaced:
-            words = _words(text)
-            if any(
-                tuple(words[i : i + _ECHO_WORDS]) in self._word_runs
-                for i in range(len(words) - _ECHO_WORDS + 1)
-            ):
-                return True
-            return any(_is_sublist(phrase, words) for phrase in self._phrases_words)
-        compact = _compact(text)
+        words = _words(text)
         if any(
-            compact[i : i + _ECHO_CHARACTERS] in self._corpus
-            for i in range(len(compact) - _ECHO_CHARACTERS + 1)
+            tuple(words[i : i + _ECHO_WORDS]) in self._word_runs
+            for i in range(len(words) - _ECHO_WORDS + 1)
         ):
             return True
-        return any(phrase in compact for phrase in self._phrases_compact)
+        if self._spaced:
+            return any(_is_sublist(phrase, words) for phrase in self._phrases_words)
+        units = _echo_units(text)
+        if any(
+            units[i : i + _ECHO_CHARACTERS] in self._unit_runs
+            for i in range(len(units) - _ECHO_CHARACTERS + 1)
+        ):
+            return True
+        return any(_is_sublist(phrase, units) for phrase in self._phrases_units)
 
 
 @dataclass

@@ -25,14 +25,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-
-
-
-
-
-
-
-
+from memory.introspection import is_permanently_suppressed
 
 from ._shared import (
     SUPPRESS_MENTION_LIMIT,
@@ -48,13 +41,13 @@ class MentionsMixin:
         response_text: str,
         stop_names: list[str] | None = None,
     ) -> bool:
-        now_str = datetime.now().isoformat()
         now = datetime.now()
+        now_str = now.isoformat()
         cutoff = now - timedelta(hours=SUPPRESS_WINDOW_HOURS)
         changed = False
 
         for entry in self._collect_all_entries(persona):
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or is_permanently_suppressed(entry):
                 continue
             if entry.get('protected'):
                 continue
@@ -113,7 +106,7 @@ class MentionsMixin:
         changed = False
 
         for entry in self._collect_all_entries(persona):
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or is_permanently_suppressed(entry):
                 continue
 
             mentions = entry.get('recent_mentions', [])

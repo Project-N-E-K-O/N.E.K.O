@@ -322,15 +322,49 @@ def _mention_keywords(text: str, stop_names: Optional[List[str]]) -> set[str]:
     return keywords
 
 
-def _mentions(keywords: set[str], reply_key: str) -> bool:
+def _mention_spaced_words(text_key: str) -> set[str]:
+    """Whole non-wide words extracted from a casefolded reply or entry key."""
+    words: set[str] = set()
+    for run in re.findall(r"\w+", text_key):
+        piece = ""
+        for ch in run + " ":
+            if piece and (_is_wide(ch) != _is_wide(piece[-1]) or ch == " "):
+                if not _is_wide(piece[-1]):
+                    words.add(piece)
+                piece = ""
+            if ch != " ":
+                piece += ch
+    return words
+
+
+def _mentions(
+    keywords: set[str],
+    reply_key: str,
+    *,
+    reply_words: Optional[set[str]] = None,
+) -> bool:
     """Whether a reply repeats enough of an entry's content pieces to have brought it up.
 
     At least ``_MENTION_MIN_HITS`` distinct pieces (all of them for an entry
     with fewer): one shared word ("tomorrow") is small talk, not the matter.
+    Wide-script bigrams match by substring; spaced-script keywords match whole
+    words so "exam" does not match inside "example".
     """
     if not keywords:
         return False
-    hits = sum(1 for keyword in keywords if keyword in reply_key)
+    words = reply_words
+    hits = 0
+    for keyword in keywords:
+        if not keyword:
+            continue
+        if _is_wide(keyword[0]):
+            if keyword in reply_key:
+                hits += 1
+        else:
+            if words is None:
+                words = _mention_spaced_words(reply_key)
+            if keyword in words:
+                hits += 1
     return hits >= min(_MENTION_MIN_HITS, len(keywords))
 
 
@@ -1121,9 +1155,16 @@ class PinnedFactStore:
             return []
         ts = float(now if now is not None else _now())
         reply_key = _mention_text_key(response_text, stop_names)
+        reply_words = _mention_spaced_words(reply_key)
         hit = {
             entry["id"]: entry["rev"] for entry in self.get_active(name, now=ts)
-            if _mentions(_mention_keywords(entry["text"], stop_names), reply_key)
+            if ts >= entry["text_at"]
+            and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
+            and _mentions(
+                _mention_keywords(entry["text"], stop_names),
+                reply_key,
+                reply_words=reply_words,
+            )
         }
         if not hit:
             return []
@@ -1131,7 +1172,12 @@ class PinnedFactStore:
             facts, history, reviewed_at = self._read_unlocked(name)
             found = []
             for entry in facts:
-                if hit.get(entry["id"]) == entry["rev"] and _is_live(entry, ts):
+                if (
+                    hit.get(entry["id"]) == entry["rev"]
+                    and _is_live(entry, ts)
+                    and ts >= entry["text_at"]
+                    and (entry.get("mentioned_at") is None or ts > entry["mentioned_at"])
+                ):
                     if not _in_mention_cooldown(entry, ts):
                         entry["mention_count"] += 1
                     entry["mentioned_at"] = ts
