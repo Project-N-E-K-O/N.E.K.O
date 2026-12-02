@@ -614,7 +614,6 @@ async function _initLive2DModelInner(replacement) {
         // Live2D boot once startup watchdogs have passed. Keep them through
         // rollback, not a successful takeover.
         const entryOwner = window.appCharacter?.committedPageModelAttempt?.();
-        const entryName = window.lanlan_config?.lanlan_name || '';
         do {
             if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
         } while (window.appState?.isSwitchingCatgirl);
@@ -622,7 +621,6 @@ async function _initLive2DModelInner(replacement) {
             || (window.vrmManager && window.vrmManager.currentModel)
             || (window.mmdManager && window.mmdManager.currentModel)
             || window.appCharacter?.committedPageModelAttempt?.() !== entryOwner
-            || (entryName && (window.lanlan_config?.lanlan_name || '') !== entryName)
             || (window.lanlan_config?.model_type || 'live2d').toLowerCase() !== 'live2d'
             || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
     }
