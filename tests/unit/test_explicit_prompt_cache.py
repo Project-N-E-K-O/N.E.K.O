@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 from datetime import date
 from types import SimpleNamespace
@@ -1381,6 +1382,207 @@ async def test_live_frames_marked_ephemeral_until_stripped_and_preserves_other_e
         client._strip_answered_live_frames()
         assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in explicit_live_msg.metadata
         assert explicit_live_msg.metadata.get(CACHE_EPHEMERAL_KEY) is True
+    finally:
+        real_llm.close()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_evicting_active_live_frame_turn_transfers_history_replacement_cleanup(monkeypatch) -> None:
+    """Evicting an in-flight turn transfers history_replacement_text & ephemeral cleanup ownership."""
+    from main_logic.omni_offline_client._media import (
+        _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY,
+        _CACHE_EPHEMERAL_LIVE_FRAMES_KEY,
+    )
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.image_history import image_count
+    from utils.llm_client import CACHE_EPHEMERAL_KEY, ChatOpenAI
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    recorded_requests: list[list[dict]] = []
+    monkeypatch.setattr(
+        "main_logic.omni_offline_client._streaming.fit_images_to_turn_budget",
+        AsyncMock(side_effect=lambda imgs, _limit: (list(imgs), {})),
+    )
+
+    def _bp2_contents(wire: list[dict]) -> list:
+        return [
+            m["content"]
+            for m in wire[1:]
+            if isinstance(m.get("content"), list)
+            and any(isinstance(part, dict) and "cache_control" in part for part in m["content"])
+        ]
+
+    client = _client("openai")
+    real_llm = ChatOpenAI(
+        model="qwen3.8-flash",
+        base_url=dashscope_url,
+        api_key="k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    try:
+        orig_astream = client.llm.astream
+
+        async def _inspect_astream(messages, **overrides):
+            recorded_requests.append(real_llm._params(messages)["messages"])
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _inspect_astream
+        client.script = [
+            [_text("reply B"), _text("", "stop")],
+            [_text("reply C"), _text("", "stop")],
+            [_text("reply A"), _text("", "stop")],
+            [_text("reply probe"), _text("", "stop")],
+        ]
+
+        paused = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _pause_turn_a(_transcript: str) -> None:
+            paused.set()
+            await release.wait()
+
+        task_a = asyncio.create_task(
+            client.stream_text(
+                "Full scaffold prompt A",
+                history_replacement_text="short A",
+                turn_images=[_png_b64(4, 4)],
+                turn_source="screen",
+                turn_source_count=1,
+                turn_image_user_flags=(False,),
+                input_transcript_callback=_pause_turn_a,
+            )
+        )
+        await paused.wait()
+        a_idx = 1
+        original_a = client._conversation_history[a_idx]
+        assert original_a.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY) is True
+        assert original_a.metadata.get(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY) is True
+        assert original_a.metadata.get(CACHE_EPHEMERAL_KEY) is True
+
+        # Two user-photo turns trigger _evict_old_images(keep_turns=2) and evict Turn A while paused.
+        await client.stream_text("photo B", turn_images=[_png_b64(4, 4)], turn_image_user_flags=(True,))
+        await client.stream_text("photo C", turn_images=[_png_b64(4, 4)], turn_image_user_flags=(True,))
+
+        evicted_a = client._conversation_history[a_idx]
+        assert evicted_a is not original_a
+        assert image_count(evicted_a.content) == 0
+        assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in evicted_a.metadata
+        assert evicted_a.metadata.get(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY) is True
+        assert evicted_a.metadata.get(CACHE_EPHEMERAL_KEY) is True
+        assert client._in_flight_user_messages[task_a] is evicted_a
+
+        release.set()
+        await task_a
+
+        final_a = client._conversation_history[a_idx]
+        assert "Full scaffold prompt A" not in str(final_a.content)
+        assert "short A" in str(final_a.content)
+        assert "Historical image attachment record" in str(final_a.content)
+        assert CACHE_EPHEMERAL_KEY not in final_a.metadata
+        assert _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY not in final_a.metadata
+        assert _CACHE_EPHEMERAL_LIVE_FRAMES_KEY not in final_a.metadata
+        assert client._active_user_message_refs == {}
+
+        assert await client.prompt_ephemeral("ephemeral check") is True
+        wire_after = recorded_requests[-1]
+        bp2_texts = " ".join(
+            part.get("text", "")
+            for content in _bp2_contents(wire_after)
+            for part in content
+            if isinstance(part, dict)
+        )
+        assert "photo C" in bp2_texts
+    finally:
+        real_llm.close()
+        await client.close()
+
+
+@pytest.mark.parametrize("exc_cls", [RuntimeError, asyncio.CancelledError])
+@pytest.mark.asyncio
+async def test_input_transcript_callback_failure_cleans_up_history_replacement_and_ephemeral_mark(exc_cls) -> None:
+    """Callback failure/cancellation after append still finalizes history replacement and auto ephemeral mark."""
+    from main_logic.omni_offline_client._media import (
+        _CACHE_EPHEMERAL_CALLER_KEY,
+        _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY,
+    )
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from utils.llm_client import AIMessage, CACHE_EPHEMERAL_KEY, ChatOpenAI, HumanMessage
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    recorded_requests: list[list[dict]] = []
+    client = _client("openai")
+    real_llm = ChatOpenAI(
+        model="qwen3.8-flash",
+        base_url=dashscope_url,
+        api_key="k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    try:
+        orig_astream = client.llm.astream
+
+        async def _inspect_astream(messages, **overrides):
+            recorded_requests.append(real_llm._params(messages)["messages"])
+            async for chunk in orig_astream(messages, **overrides):
+                yield chunk
+
+        client.llm.astream = _inspect_astream
+        client._conversation_history.extend(
+            [
+                HumanMessage(content="earlier durable"),
+                AIMessage(content="earlier answer"),
+            ]
+        )
+
+        async def _failing_callback(_transcript: str) -> None:
+            raise exc_cls("transcript sink failed")
+
+        with pytest.raises(exc_cls):
+            await client.stream_text(
+                "Full dropped document body",
+                history_replacement_text="short summary",
+                input_transcript_callback=_failing_callback,
+            )
+
+        assert recorded_requests == []
+        replaced_msg = client._conversation_history[-1]
+        assert replaced_msg.content == "short summary"
+        assert "Full dropped document body" not in str(client._conversation_history)
+        assert CACHE_EPHEMERAL_KEY not in replaced_msg.metadata
+        assert _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY not in replaced_msg.metadata
+        assert client._active_user_message_refs == {}
+        assert client._in_flight_user_messages == {}
+
+        client.script = [[_text("ephemeral ok"), _text("", "stop")]]
+        assert await client.prompt_ephemeral("ephemeral check") is True
+        wire_next = recorded_requests[-1]
+        bp2_next = [
+            m["content"]
+            for m in wire_next[1:]
+            if isinstance(m.get("content"), list)
+            and any(isinstance(part, dict) and "cache_control" in part for part in m["content"])
+        ]
+        assert bp2_next == [
+            [{"type": "text", "text": "short summary", "cache_control": {"type": "ephemeral"}}]
+        ]
+
+        # Explicit cache_ephemeral=True + failing callback still swaps text & keeps caller ephemeral mark.
+        with pytest.raises(exc_cls):
+            await client.stream_text(
+                "Full explicit body",
+                history_replacement_text="short explicit",
+                cache_ephemeral=True,
+                input_transcript_callback=_failing_callback,
+            )
+        explicit_msg = client._conversation_history[-1]
+        assert explicit_msg.content == "short explicit"
+        assert _CACHE_EPHEMERAL_HISTORY_REPLACE_KEY not in explicit_msg.metadata
+        assert explicit_msg.metadata.get(_CACHE_EPHEMERAL_CALLER_KEY) is True
+        assert explicit_msg.metadata.get(CACHE_EPHEMERAL_KEY) is True
     finally:
         real_llm.close()
         await client.close()

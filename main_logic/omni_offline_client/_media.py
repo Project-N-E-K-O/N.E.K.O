@@ -760,6 +760,21 @@ class _MediaMixin:
                     stripped += count
         return stripped
 
+    def _rebind_active_user_message(self, old, replacement) -> None:
+        """Transfer active turn references and in-flight tracking to an evicted copy."""
+        if old is replacement:
+            return
+        active_refs = getattr(self, "_active_user_message_refs", None)
+        if active_refs:
+            for ref in list(active_refs.values()):
+                if ref[0] is old:
+                    ref[0] = replacement
+        in_flight = getattr(self, "_in_flight_user_messages", None)
+        if in_flight:
+            for task, msg in list(in_flight.items()):
+                if msg is old:
+                    in_flight[task] = replacement
+
     def _evict_old_images(self, keep_turns: int = 2) -> None:
         keep_turns = max(0, keep_turns)
         # Bound retained image turns; older turns keep text and attachment provenance.
@@ -791,6 +806,7 @@ class _MediaMixin:
             self._conversation_history[idx] = replacement
             # This turn's resident knowledge block follows the replaced message.
             self._rebind_resident_anchor(old, replacement)
+            self._rebind_active_user_message(old, replacement)
 
         logger.info(
             f"🖼️ Evicted {evicted_imgs} image(s) from {len(image_turn_indices) - keep_turns} older turn(s); "
