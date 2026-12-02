@@ -237,10 +237,12 @@ function getPluginDashboardRedirectUrl() {
 }
 
 var PLUGIN_DASHBOARD_WINDOW_NAME = 'neko_plugin_dashboard';
+var POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS = 8000;
 var _powerDashboardReadyOrigin = '';
 var _powerDashboardReadyWindow = null;
 var _pendingPowerDetailRef = null;
 var _pendingPowerDetailWindow = null;
+var _pendingPowerDetailAt = 0;
 
 var ALLOWED_POWER_PAGES = {
     'model-api': true,
@@ -306,6 +308,7 @@ function invalidatePowerDashboardHandshake(targetWindow) {
     if (!targetWindow || _pendingPowerDetailWindow === targetWindow) {
         _pendingPowerDetailRef = null;
         _pendingPowerDetailWindow = null;
+        _pendingPowerDetailAt = 0;
     }
 }
 
@@ -341,6 +344,7 @@ window.addEventListener('message', function (event) {
                 const pendingRef = _pendingPowerDetailRef;
                 _pendingPowerDetailRef = null;
                 _pendingPowerDetailWindow = null;
+                _pendingPowerDetailAt = 0;
                 try {
                     opened.postMessage({ type: 'neko:navigate_power', ref: pendingRef }, event.origin);
                 } catch (_) { /* ignore */ }
@@ -369,22 +373,31 @@ window.AgentHUD.openPowerWindow = function (ref) {
     if (normalizedRef) {
         if (existingWindow && !existingWindow.closed) {
             if (_pendingPowerDetailWindow === existingWindow && _powerDashboardReadyWindow !== existingWindow) {
-                // Dashboard window is still booting and has not yet sent neko:power_dashboard_ready.
-                // Update the pending target so the handshake listener delivers the latest ref once mounted.
-                _pendingPowerDetailRef = normalizedRef;
-                if (typeof window.requestOpenedWindowRestore === 'function') {
-                    window.requestOpenedWindowRestore(existingWindow);
+                const pendingAgeMs = Date.now() - _pendingPowerDetailAt;
+                if (_pendingPowerDetailAt > 0 && pendingAgeMs >= 0 && pendingAgeMs < POWER_DASHBOARD_HANDSHAKE_TIMEOUT_MS) {
+                    // Dashboard window is still booting and has not yet sent neko:power_dashboard_ready.
+                    // Update the pending target so the handshake listener delivers the latest ref once mounted.
+                    _pendingPowerDetailRef = normalizedRef;
+                    if (typeof window.requestOpenedWindowRestore === 'function') {
+                        window.requestOpenedWindowRestore(existingWindow);
+                    }
+                    try {
+                        existingWindow.focus();
+                    } catch (_) {}
+                    return existingWindow;
                 }
-                try {
-                    existingWindow.focus();
-                } catch (_) {}
-                return existingWindow;
+                // Handshake timed out (e.g. error page or non-loopback origin): clear stale pending state
+                // and fall through to URL navigation below to self-heal.
+                _pendingPowerDetailRef = null;
+                _pendingPowerDetailWindow = null;
+                _pendingPowerDetailAt = 0;
             }
             const dashboardOrigin = resolvePowerDashboardOrigin(existingWindow);
             if (dashboardOrigin && typeof existingWindow.postMessage === 'function') {
                 try {
                     _pendingPowerDetailRef = null;
                     _pendingPowerDetailWindow = null;
+                    _pendingPowerDetailAt = 0;
                     existingWindow.postMessage({ type: 'neko:navigate_power', ref: normalizedRef }, dashboardOrigin);
                     if (typeof window.requestOpenedWindowRestore === 'function') {
                         window.requestOpenedWindowRestore(existingWindow);
@@ -416,6 +429,7 @@ window.AgentHUD.openPowerWindow = function (ref) {
             if (!window._openedWindows) window._openedWindows = {};
             _pendingPowerDetailRef = normalizedRef;
             _pendingPowerDetailWindow = deepOpened;
+            _pendingPowerDetailAt = Date.now();
             window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = deepOpened;
             try {
                 deepOpened.focus();
@@ -426,6 +440,7 @@ window.AgentHUD.openPowerWindow = function (ref) {
 
     _pendingPowerDetailRef = null;
     _pendingPowerDetailWindow = null;
+    _pendingPowerDetailAt = 0;
     const targetUrl = new URL(getPluginDashboardRedirectUrl(), document.baseURI || window.location.href).toString();
     let openedWindow = null;
     if (typeof window.openOrFocusWindow === 'function') {

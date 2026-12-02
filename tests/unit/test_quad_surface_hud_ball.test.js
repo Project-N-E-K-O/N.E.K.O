@@ -707,6 +707,46 @@ test('AgentHUD invalidates dashboard ready handshake on authentic neko:power_das
     }]);
 });
 
+test('AgentHUD.openPowerWindow falls back to URL navigation once booting handshake exceeds 8s timeout', () => {
+    const originalNow = Date.now;
+    let fakeNow = 1_700_000_000_000;
+    Date.now = () => fakeNow;
+    try {
+        const { win, openedCalls, windowListeners } = loadHudAndAsk();
+
+        // 1. Open dashboard (never sends neko:power_dashboard_ready, e.g. error page or non-loopback host)
+        const handle = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_t1', tab: 'overview' });
+        assert.equal(openedCalls.length, 1);
+
+        // 2. Within 8s (e.g. +3s), second click coalesces pending ref without reopening/reloading URL
+        fakeNow += 3000;
+        const coalesced = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_t2', tab: 'trace' });
+        assert.equal(coalesced, handle);
+        assert.equal(openedCalls.length, 1, 'within 8s timeout, second click updates pending ref without reloading');
+
+        // 3. Past 8s timeout (total +8000ms since initial open), click falls back to fresh URL navigation
+        fakeNow += 5000;
+        const recovered = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_t3', tab: 'diff' });
+        assert.equal(openedCalls.length, 2, 'past 8s timeout, falls back to URL navigation to self-heal');
+        const retryUrl = new URL(openedCalls[1].url);
+        assert.equal(retryUrl.pathname, '/api/agent/user_plugin/dashboard');
+        assert.equal(retryUrl.searchParams.get('commission'), 'c_t3');
+        assert.equal(retryUrl.searchParams.get('tab'), 'diff');
+        assert.equal(openedCalls[1].options.navigateOnReuse, true);
+
+        // 4. If the recovered window later completes ready handshake, it delivers c_t3 (not stale c_t2)
+        for (const fn of windowListeners.get('message') || []) {
+            fn({ source: recovered, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+        }
+        assert.deepEqual(JSON.parse(JSON.stringify(recovered.posted)), [{
+            msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_t3', tab: 'diff' } },
+            origin: 'http://127.0.0.1:48916',
+        }]);
+    } finally {
+        Date.now = originalNow;
+    }
+});
+
 test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
     const { win, body } = loadHudAndAsk();
     const openedRefs = [];
