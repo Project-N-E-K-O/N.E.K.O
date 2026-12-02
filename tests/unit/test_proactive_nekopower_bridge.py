@@ -7,7 +7,6 @@ proactive/plugin memory-ingestion fixes.
 from __future__ import annotations
 
 import queue
-import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -181,6 +180,7 @@ async def test_collect_proactive_candidates_filters_commissions_and_space_strict
     result = await collect_proactive_candidates(host, lanlan_name="小八", now=now)
 
     assert [item["commission_id"] for item in result["task_results"]] == ["c-passive", "c-cron"]
+    assert fake_ledger.select.await_args.kwargs["statuses"] == frozenset({"done"})
     assert set(item["entry_id"] for item in result["space_notes"]) == {
         "ok-verified",
         "ok-fallback-created",
@@ -1752,3 +1752,151 @@ async def test_service_post_generation_preempt_and_vision_revoke_persist_acted_t
     assert phase2_idx < preempt_idx < vision_idx < commit_idx
     assert "_persist_guarded_acted_tool_rounds()" in source[phase2_idx:preempt_idx]
     assert "_persist_guarded_acted_tool_rounds()" in source[preempt_idx:vision_idx]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_phase2_tools_refusal_retries_without_tools_and_sets_session_flags():
+    """When an OpenAI-compatible endpoint rejects `tools` before the first chunk
+    (e.g. Ollama 'does not support tools' or vision 'not supported with images'),
+    Phase 2 retries the round once without tools and updates the matching
+    session refusal flag so later turns skip tools cleanly."""
+
+    class _FailingThenOkLLM:
+        def __init__(self, *, fail_exc: Exception | None = None, text: str = ""):
+            self._fail_exc = fail_exc
+            self._text = text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def astream(self, _messages):
+            if self._fail_exc is not None:
+                raise self._fail_exc
+            yield _FakeChunk(content=self._text)
+
+    registry = ToolRegistry()
+    defn = ToolDefinition(
+        name="recall_memory",
+        description="recall",
+        parameters={"type": "object", "properties": {}},
+        handler=AsyncMock(return_value="ok"),
+        metadata={"source": "builtin"},
+    )
+    registry.register(defn)
+    cfg = ProactiveModelConfig("ollama-local", None, "k", None)
+
+    # Case 1: Model-wide tools refusal ("does not support tools").
+    session1 = SimpleNamespace(
+        _openai_tools_unsupported=False,
+        _openai_tools_unsupported_with_images=False,
+    )
+    mgr1 = SimpleNamespace(
+        lanlan_name="小八",
+        current_speech_id="sid-refuse-model",
+        session=session1,
+        tool_registry=registry,
+        _is_agent_enabled=lambda: False,
+        state=SimpleNamespace(is_proactive_preempted=lambda _sid=None: False),
+        handle_new_message=AsyncMock(),
+    )
+    seen_kwargs1: list[dict] = []
+
+    async def _mk1(**kwargs):
+        seen_kwargs1.append(dict(kwargs))
+        if "tools" in kwargs:
+            return _FailingThenOkLLM(
+                fail_exc=RuntimeError("Error code: 400 - model does not support tools")
+            )
+        return _FailingThenOkLLM(text="你好呀，今天过得怎么样？")
+
+    gen1 = await _generate_phase2_stream(
+        mgr=mgr1,
+        proactive_sid="sid-refuse-model",
+        lanlan_name="小八",
+        messages=[SystemMessage(content="sys"), HumanMessage(content="hi")],
+        make_llm=_mk1,
+        phase2_use_vision=False,
+        phase2_disable_thinking=True,
+        conversation_model="ollama-local",
+        expects_source_tag=False,
+        proactive_lang="zh",
+        master_name="哥哥",
+        human_text="hi",
+        screenshot_b64=None,
+        proactive_tools=[defn.to_openai_chat()],
+        allowed_tool_names=frozenset({"recall_memory"}),
+        allowed_tool_defs={"recall_memory": defn},
+    )
+    assert gen1.result is None
+    assert gen1.response_text == "你好呀，今天过得怎么样？"
+    assert len(seen_kwargs1) == 2
+    assert "tools" in seen_kwargs1[0] and "tools" not in seen_kwargs1[1]
+    assert session1._openai_tools_unsupported is True
+    assert session1._openai_tools_unsupported_with_images is False
+    # Subsequent collection skips tools entirely for this session.
+    schemas1, names1, _ = _collect_proactive_phase2_tools(
+        mgr1, phase2_use_vision=False, model_config=cfg,
+    )
+    assert schemas1 == [] and names1 == frozenset()
+
+    # Case 2: Image-specific refusal ("tool use is not supported with images").
+    session2 = SimpleNamespace(
+        _openai_tools_unsupported=False,
+        _openai_tools_unsupported_with_images=False,
+    )
+    mgr2 = SimpleNamespace(
+        lanlan_name="小八",
+        current_speech_id="sid-refuse-img",
+        session=session2,
+        tool_registry=registry,
+        _is_agent_enabled=lambda: False,
+        state=SimpleNamespace(is_proactive_preempted=lambda _sid=None: False),
+        handle_new_message=AsyncMock(),
+    )
+    seen_kwargs2: list[dict] = []
+
+    async def _mk2(**kwargs):
+        seen_kwargs2.append(dict(kwargs))
+        if "tools" in kwargs:
+            return _FailingThenOkLLM(
+                fail_exc=RuntimeError("400: tool use is not supported with images")
+            )
+        return _FailingThenOkLLM(text="看到屏幕上的画面啦")
+
+    gen2 = await _generate_phase2_stream(
+        mgr=mgr2,
+        proactive_sid="sid-refuse-img",
+        lanlan_name="小八",
+        messages=[SystemMessage(content="sys"), HumanMessage(content="hi")],
+        make_llm=_mk2,
+        phase2_use_vision=True,
+        phase2_disable_thinking=True,
+        conversation_model="vision-model",
+        expects_source_tag=False,
+        proactive_lang="zh",
+        master_name="哥哥",
+        human_text="hi",
+        screenshot_b64="abc",
+        proactive_tools=[defn.to_openai_chat()],
+        allowed_tool_names=frozenset({"recall_memory"}),
+        allowed_tool_defs={"recall_memory": defn},
+    )
+    assert gen2.result is None
+    assert gen2.response_text == "看到屏幕上的画面啦"
+    assert len(seen_kwargs2) == 2
+    assert "tools" in seen_kwargs2[0] and "tools" not in seen_kwargs2[1]
+    assert session2._openai_tools_unsupported is False
+    assert session2._openai_tools_unsupported_with_images is True
+    # Vision rounds now skip tools, while text-only rounds still keep tools!
+    _, names2_vision, _ = _collect_proactive_phase2_tools(
+        mgr2, phase2_use_vision=True, model_config=cfg,
+    )
+    _, names2_text, _ = _collect_proactive_phase2_tools(
+        mgr2, phase2_use_vision=False, model_config=cfg,
+    )
+    assert names2_vision == frozenset()
+    assert names2_text == frozenset({"recall_memory"})

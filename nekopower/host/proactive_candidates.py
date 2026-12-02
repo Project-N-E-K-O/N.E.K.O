@@ -51,7 +51,7 @@ from utils.tokenize import truncate_to_tokens
 
 logger = logging.getLogger(__name__)
 
-_COMPLETED_STATUSES: frozenset[str] = frozenset({"done", "failed"})
+_COMPLETED_STATUSES: frozenset[str] = frozenset({"done"})
 _MAX_LEDGER_SCAN = 24
 _MAX_ACTIVE_PROJECTS_SCAN = 5
 _WHITESPACE_RE = re.compile(r"\s+")
