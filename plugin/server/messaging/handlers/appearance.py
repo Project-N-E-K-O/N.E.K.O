@@ -1,4 +1,4 @@
-"""Private appearance input for the reviewed Theme Studio package."""
+"""Publish typed host appearance data with explicit plugin permission."""
 
 from __future__ import annotations
 
@@ -10,17 +10,20 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from config.appearance import approved_theme_market_id, approved_theme_package_sha256
+from config.appearance import APPEARANCE_MAX_SNAPSHOT_BYTES, APPEARANCE_SNAPSHOT_PATH, APPEARANCE_VERSION_HEADER
 from plugin.core.image_store import get_image_store
 from plugin.core.rpc import RpcContext, RpcRemoteError
+from plugin.sdk.shared.permissions import PERMISSIONS
 from plugin.server.application.install_source import InstallSourceError, get_install_source_manager
 from plugin.server.application.install_source.models import SourceDetailImported, SourceDetailMarket
+from plugin.server.application.plugins import permission_service
+from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.config_paths import _resolve_registered_plugin_config_path
 from plugin.server.infrastructure.mutation_auth import _local_request
+from plugin.server.infrastructure.plugin_permissions import PluginSource
 
-_THEME_PLUGIN_ID = "neko_theme_studio"
+_PERMISSION = PERMISSIONS["plugin_sdk.appearance:publish"].id
 _LEASE_SECONDS = 10
-_MAX_RECORD_BYTES = 4096
 _MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 
@@ -53,6 +56,7 @@ class _Snapshot(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class _Publication:
+    plugin_id: str
     digest: str
     deadline: float
     body: bytes
@@ -63,47 +67,47 @@ router = APIRouter(include_in_schema=False)
 
 
 def _approved_digest(plugin_id: str) -> str | None:
-    if plugin_id != _THEME_PLUGIN_ID:
-        return None
-    expected_digest = approved_theme_package_sha256()
-    expected_market_id = approved_theme_market_id()
-    if expected_digest is None and expected_market_id is None:
-        return None
     manager = get_install_source_manager()
-    if manager is None or manager.is_degraded:
+    if manager is None:
         return None
-    try:
-        manifest = _resolve_registered_plugin_config_path(plugin_id)
-        entry = manager.entry_for_directory(manifest.parent, path_resolved=True) if manifest is not None else None
-    except (TimeoutError, InstallSourceError):
+    if manager.is_degraded:
+        raise InstallSourceError("INSTALL_SOURCE_UNAVAILABLE", "Plugin install source is unavailable")
+    manifest = _resolve_registered_plugin_config_path(plugin_id)
+    if manifest is None:
         return None
+    entry = manager.entry_for_directory(manifest.parent, path_resolved=True)
     if entry is None or entry.removed or entry.root_id != "user" or entry.plugin_id != plugin_id:
         return None
     detail = entry.source_detail
-    if entry.channel == "market" and isinstance(detail, SourceDetailMarket):
-        # Market installs verify the package against the catalog before recording it.
-        # The digest still binds each snapshot to the package currently installed.
-        if detail.plugin_market_id == expected_market_id and detail.package_sha256:
-            return detail.package_sha256
-        actual = detail.package_sha256
-    elif entry.channel == "imported" and isinstance(detail, SourceDetailImported):
-        actual = detail.package_sha256
-    else:
+    if not isinstance(detail, (SourceDetailMarket, SourceDetailImported)) or not detail.package_sha256:
         return None
-    return expected_digest if actual == expected_digest else None
+    source = permission_service.install_permission_source(entry)
+    if source is None:
+        return None
+    record = permission_service.permission_store.read(plugin_id)
+    if PluginSource.from_dict(record.get("source")) != source:
+        return None
+    # A running theme affects the host even when the plugin panel is closed.
+    grant = permission_service.record_states(record, checks_off=False)[_PERMISSION]
+    return detail.package_sha256 if grant.status == "granted" and grant.background else None
 
 
 async def handle_private_appearance(ctx: RpcContext, request: dict[str, object]) -> object:
     """Publish or clear a data-only snapshot using the transport-bound identity."""
     global _publication
-    digest = await asyncio.to_thread(_approved_digest, ctx.from_plugin)
+    plugin_id = ctx.from_plugin
+    try:
+        digest = await asyncio.to_thread(_approved_digest, plugin_id)
+    except (TimeoutError, InstallSourceError, ServerDomainError):
+        raise RpcRemoteError({"code": "PLUGIN_UNAVAILABLE", "message": "Appearance permission is unavailable"}) from None
     if digest is None:
-        raise RpcRemoteError({"code": "PERMISSION_DENIED", "message": "Private appearance provider is not approved"})
+        raise RpcRemoteError({"code": "PERMISSION_DENIED", "message": "Appearance publishing requires an anytime grant"})
     if "snapshot" not in request:
         raise RpcRemoteError({"code": "INVALID_ARGUMENT", "message": "Missing appearance snapshot"})
     snapshot = request["snapshot"]
     if snapshot is None:
-        _publication = None
+        if _publication is not None and _publication.plugin_id == plugin_id:
+            _publication = None
         return {"ok": True}
     try:
         parsed = _Snapshot.model_validate(snapshot)
@@ -115,23 +119,33 @@ async def handle_private_appearance(ctx: RpcContext, request: dict[str, object])
             if image is None or image.mime not in _IMAGE_TYPES or len(image.data) > _MAX_IMAGE_BYTES:
                 raise RpcRemoteError({"code": "INVALID_ARGUMENT", "message": "Unknown or unsupported appearance image"})
     body = parsed.model_dump_json(exclude_none=True).encode("utf-8")
-    if len(body) > _MAX_RECORD_BYTES:
+    if len(body) > APPEARANCE_MAX_SNAPSHOT_BYTES:
         raise RpcRemoteError({"code": "INVALID_ARGUMENT", "message": "Appearance snapshot exceeds its size limit"})
-    _publication = _Publication(digest, time.monotonic() + _LEASE_SECONDS, body)
+    _publication = _Publication(plugin_id, digest, time.monotonic() + _LEASE_SECONDS, body)
     return {"ok": True}
 
 
-@router.get("/_internal/appearance/snapshot")
+@router.get(APPEARANCE_SNAPSHOT_PATH)
 async def private_appearance_snapshot(request: Request) -> Response:
+    global _publication
     if not _local_request(request) or any(h in request.headers for h in ("origin", "referer", "sec-fetch-site")):
         raise HTTPException(status_code=404)
-    published = _publication
+    checked = _publication
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if checked is None or checked.deadline <= time.monotonic():
+        return Response(status_code=204, headers=headers)
+    try:
+        digest = await asyncio.to_thread(_approved_digest, checked.plugin_id)
+    except (TimeoutError, InstallSourceError, ServerDomainError):
+        return Response(status_code=503, headers=headers)
+    published = _publication
     if published is None or published.deadline <= time.monotonic():
         return Response(status_code=204, headers=headers)
-    digest = await asyncio.to_thread(_approved_digest, _THEME_PLUGIN_ID)
-    published = _publication
-    if published is None or digest != published.digest or published.deadline <= time.monotonic():
+    if (published.plugin_id, published.digest) != (checked.plugin_id, checked.digest):
+        # Another provider or package published while this check was running.
+        return Response(status_code=503, headers=headers)
+    if digest != published.digest:
+        _publication = None
         return Response(status_code=204, headers=headers)
-    headers["X-Neko-Appearance-Version"] = "1"
+    headers[APPEARANCE_VERSION_HEADER] = "1"
     return Response(published.body, media_type="application/json", headers=headers)

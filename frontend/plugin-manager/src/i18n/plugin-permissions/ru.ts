@@ -1,6 +1,10 @@
 import type { PermissionLabels } from './en-US'
 
 const labels: PermissionLabels = {
+  plugin_sdk_appearance_publish: {
+    title: 'Изменять внешний вид N.E.K.O',
+    description: 'Может применять темы к питомцу и чату. Выберите «Всегда разрешать», чтобы тема сохранялась после закрытия панели плагина.',
+  },
   plugin_sdk_models_invoke: {
     title: 'Вызов моделей ИИ (может быть платным)',
     description: 'Может вызывать модели ИИ через шлюз моделей N.E.K.O, что может повлечь расходы.',

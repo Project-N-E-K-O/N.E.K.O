@@ -72,7 +72,7 @@
     if (document.hidden || fetching) return;
     clearTimeout(timer);
     fetching = true;
-    let delay = activePollMs;
+    let delay = current ? activePollMs : idlePollMs;
     try {
       const response = await fetch('/api/appearance/theme.json', {
         signal: AbortSignal.timeout(1500),
@@ -85,6 +85,7 @@
           ? await response.json()
           : null;
         applySnapshot(candidate?.version === 1 ? candidate : null);
+        if (current) delay = activePollMs;
       }
     } catch {
       // Keep the last accepted snapshot until it expires, and retry sooner.

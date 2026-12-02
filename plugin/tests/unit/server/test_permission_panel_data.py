@@ -87,6 +87,7 @@ def test_every_permission_has_the_tier_of_the_requirement():
         CONVERSATIONS: "high",
         FS_READ: "medium",
         PUSH: "medium",
+        "plugin_sdk.appearance:publish": "medium",
         LISTEN: "low",
         MODELS: "low",
     }

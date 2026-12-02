@@ -21,6 +21,7 @@ const PERMISSION_IDS = [
   'system.process:spawn',
   'system.env:read',
   'plugin_sdk.main_agent.messages:push',
+  'plugin_sdk.appearance:publish',
 ]
 const LEGACY_NAMES = ['memory.read', 'conversations.read', 'messages.push']
 

@@ -1,6 +1,10 @@
 import type { PermissionLabels } from './en-US'
 
 const labels: PermissionLabels = {
+  plugin_sdk_appearance_publish: {
+    title: 'N.E.K.O の外観を変更する',
+    description: 'デスクトップペットとチャットにテーマを適用できます。「いつでも許可」を選ぶと、プラグインパネルを閉じてもテーマが維持されます。',
+  },
   plugin_sdk_models_invoke: {
     title: 'AI モデルを呼び出す（費用が発生する場合があります）',
     description: 'N.E.K.O のモデルゲートウェイ経由で AI モデルを呼び出すことがあり、利用料金が発生する場合があります。',

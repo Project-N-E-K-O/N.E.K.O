@@ -36,6 +36,7 @@ _SPECS = (
     PermissionSpec("system.process:spawn"),
     PermissionSpec("system.env:read", enforced=False),
     PermissionSpec("plugin_sdk.main_agent.messages:push", enforced=False, legacy_name="messages.push"),
+    PermissionSpec("plugin_sdk.appearance:publish"),
 )
 
 PERMISSIONS: MappingProxyType[str, PermissionSpec] = MappingProxyType({spec.id: spec for spec in _SPECS})
@@ -84,6 +85,7 @@ PERMISSION_TIERS: MappingProxyType[str, str] = MappingProxyType(
         "plugin_sdk.main_agent.conversations:read": TIER_HIGH,
         "system.fs:read": TIER_MEDIUM,
         "plugin_sdk.main_agent.messages:push": TIER_MEDIUM,
+        "plugin_sdk.appearance:publish": TIER_MEDIUM,
         "system.network:listen": TIER_LOW,
         "plugin_sdk.models:invoke": TIER_LOW,
     }
@@ -113,6 +115,7 @@ PRIVACY_GROUPS: tuple[PrivacyGroup, ...] = (
     PrivacyGroup("process_env", ("system.process:spawn", "system.env:read")),
     PrivacyGroup("fs_read", ("system.fs:read",)),
     PrivacyGroup("messages", ("plugin_sdk.main_agent.messages:push",)),
+    PrivacyGroup("appearance", ("plugin_sdk.appearance:publish",)),
     PrivacyGroup("listen", ("system.network:listen",)),
     PrivacyGroup("models", ("plugin_sdk.models:invoke",)),
 )

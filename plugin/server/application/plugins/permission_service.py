@@ -120,7 +120,8 @@ def _candidates_key(candidates: tuple[object, ...]) -> tuple[object, ...]:
     return (candidates, tuple(resolved))
 
 
-def _source_of(entry) -> PluginSource | None:
+def install_permission_source(entry) -> PluginSource | None:
+    """Return the permission source for a caller-validated install record."""
     from plugin.server.application.install_source.models import (
         SourceDetailImported,
         SourceDetailMarket,
@@ -198,7 +199,7 @@ def _resolve_source(
         # directory without an entry must not fall back to another root's
         # entry with the same plugin_id.
         if entry is not None and entry.plugin_id in ("", plugin_id):
-            return _source_of(entry)
+            return install_permission_source(entry)
         return None
     # LockEntry is keyed by directory, so a plugin_id lookup scans every
     # active entry and only trusts a unique match.
@@ -209,7 +210,7 @@ def _resolve_source(
     ]
     if len(matches) != 1:
         return None
-    return _source_of(matches[0])
+    return install_permission_source(matches[0])
 
 
 permission_store = PluginPermissionStore(source_resolver=current_source)
@@ -511,7 +512,7 @@ def bind_entry_permission_source(plugin_id: str, entry) -> None:
     over. A record holding only denials or nothing is left alone. Otherwise
     raises like :func:`bind_permission_source`.
     """
-    source = _source_of(entry)
+    source = install_permission_source(entry)
     if source is not None:
         bind_permission_source(plugin_id, source)
         return

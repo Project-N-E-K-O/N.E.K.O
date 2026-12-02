@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -14,14 +15,16 @@ from app.main_server import appearance_runtime
 from main_routers import pages_router
 from plugin.core.rpc import RpcContext, RpcRemoteError
 from plugin.server.application.install_source.models import SourceDetailImported, SourceDetailMarket
+from plugin.server.application.plugins import permission_service
+from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore
 from plugin.server.messaging.handlers import appearance
 from plugin.server.messaging.handlers.registry import build_request_handlers
 
 pytestmark = pytest.mark.unit
 
-_PLUGIN = "neko_theme_studio"
-_APPROVAL = "NEKO_THEME_STUDIO_APPROVED_PACKAGE_SHA256"
-_MARKET_APPROVAL = "NEKO_THEME_STUDIO_APPROVED_MARKET_ID"
+_PLUGIN = "theme_provider"
+_OTHER_PLUGIN = "other_provider"
+_PERMISSION = "plugin_sdk.appearance:publish"
 _DIGEST = "a" * 64
 _SNAPSHOT = {"version": 1, "light": {"accent": "#1155aa", "panel_opacity": 0.8}, "dark": {"tint": "#aa663355"}}
 _INTERNAL_ROUTE = "/_internal/appearance/snapshot"
@@ -35,12 +38,26 @@ def _caller(plugin_id):
 @pytest.fixture(autouse=True)
 def _clear_state(monkeypatch):
     monkeypatch.setattr(appearance, "_publication", None)
-    monkeypatch.delenv(_APPROVAL, raising=False)
-    monkeypatch.delenv(_MARKET_APPROVAL, raising=False)
 
 
 @pytest.fixture
-def approved_install(monkeypatch, tmp_path):
+def permission_store(monkeypatch, tmp_path):
+    manager = SimpleNamespace(
+        get_runtime_config_path=lambda name: tmp_path / name,
+        save_json_config=lambda name, value: (tmp_path / name).write_text(json.dumps(value), encoding="utf-8"),
+    )
+    store = PluginPermissionStore(manager)
+    monkeypatch.setattr(permission_service, "permission_store", store)
+    return store
+
+
+def _grant(store, entry, *, state="granted", condition="anytime"):
+    store.decide(entry.plugin_id, _PERMISSION, state, condition=condition,
+                 source=permission_service.install_permission_source(entry))
+
+
+@pytest.fixture
+def approved_install(monkeypatch, tmp_path, permission_store):
     manifest = tmp_path / "theme" / "plugin.toml"
     entry = SimpleNamespace(
         plugin_id=_PLUGIN,
@@ -55,14 +72,12 @@ def approved_install(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(appearance, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(appearance, "_resolve_registered_plugin_config_path", lambda _: manifest)
-    monkeypatch.setenv(_APPROVAL, _DIGEST)
+    _grant(permission_store, entry)
     return entry
 
 
 @pytest.fixture
-def market_install(approved_install, monkeypatch):
-    monkeypatch.delenv(_APPROVAL)
-    monkeypatch.setenv(_MARKET_APPROVAL, "42")
+def market_install(approved_install, permission_store):
     approved_install.channel = "market"
     approved_install.source_detail = SourceDetailMarket(
         plugin_market_id="42",
@@ -73,34 +88,33 @@ def market_install(approved_install, monkeypatch):
         channel="stable",
         published_at="2026-01-01T00:00:00Z",
     )
+    _grant(permission_store, approved_install)
     return approved_install
 
 
 @pytest.mark.asyncio
-async def test_rpc_uses_transport_identity_and_requires_a_reviewed_install(approved_install, monkeypatch):
+async def test_rpc_requires_a_source_bound_anytime_grant_for_the_transport_identity(
+    approved_install, permission_store, monkeypatch,
+):
     publish = build_request_handlers()["PRIVATE_APPEARANCE_PUBLISH"]
     request = {"from_plugin": _PLUGIN, "snapshot": _SNAPSHOT}
     with pytest.raises(RpcRemoteError) as denied:
-        await publish(_caller("other_plugin"), request)
+        await publish(_caller(_OTHER_PLUGIN), request)
     assert denied.value.code == "PERMISSION_DENIED"
 
-    monkeypatch.delenv(_APPROVAL)
-    with pytest.raises(RpcRemoteError) as denied:
-        await publish(_caller(_PLUGIN), request)
-    assert denied.value.code == "PERMISSION_DENIED"
-
-    monkeypatch.setenv(_APPROVAL, "b" * 64)
-    with pytest.raises(RpcRemoteError) as denied:
-        await publish(_caller(_PLUGIN), request)
-    assert denied.value.code == "PERMISSION_DENIED"
+    for state, condition in (("denied", "anytime"), ("granted", "in_use")):
+        _grant(permission_store, approved_install, state=state, condition=condition)
+        with pytest.raises(RpcRemoteError) as denied:
+            await publish(_caller(_PLUGIN), request)
+        assert denied.value.code == "PERMISSION_DENIED"
     assert appearance._publication is None
 
-    monkeypatch.setenv(_MARKET_APPROVAL, "42")
+    permission_store.decide(_OTHER_PLUGIN, _PERMISSION, "granted", condition="anytime")
     with pytest.raises(RpcRemoteError) as denied:
-        await publish(_caller(_PLUGIN), request)
+        await publish(_caller(_OTHER_PLUGIN), request)
     assert denied.value.code == "PERMISSION_DENIED"
 
-    monkeypatch.setenv(_APPROVAL, _DIGEST)
+    _grant(permission_store, approved_install)
     assert await publish(_caller(_PLUGIN), request) == {"ok": True}
     monkeypatch.setattr(appearance, "_resolve_registered_plugin_config_path", lambda _: Path("unapproved/plugin.toml"))
     with pytest.raises(RpcRemoteError) as denied:
@@ -110,23 +124,56 @@ async def test_rpc_uses_transport_identity_and_requires_a_reviewed_install(appro
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("listing_id", "digest"), [("43", _DIGEST), ("42", "")])
-async def test_market_approval_requires_the_approved_listing_and_a_package_digest(market_install, listing_id, digest):
+async def test_market_grant_requires_the_same_listing_and_a_package_digest(market_install, listing_id, digest):
     market_install.source_detail = replace(market_install.source_detail, plugin_market_id=listing_id, package_sha256=digest)
     with pytest.raises(RpcRemoteError) as denied:
         await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
     assert denied.value.code == "PERMISSION_DENIED"
 
 
-@pytest.mark.parametrize(("listing_id", "package_pin", "expected"), [
-    ("42", "b" * 64, _DIGEST),
-    ("43", _DIGEST, _DIGEST),
-    ("43", "b" * 64, None),
-])
-def test_market_install_can_match_either_configured_approval(market_install, monkeypatch, listing_id, package_pin, expected):
-    market_install.source_detail = replace(market_install.source_detail, plugin_market_id=listing_id)
-    monkeypatch.setenv(_APPROVAL, package_pin)
+@pytest.mark.asyncio
+async def test_imported_grant_cannot_be_reused_by_a_replacement_package(approved_install):
+    approved_install.source_detail = replace(approved_install.source_detail, package_sha256="b" * 64)
+    with pytest.raises(RpcRemoteError) as denied:
+        await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
+    assert denied.value.code == "PERMISSION_DENIED"
 
-    assert appearance._approved_digest(_PLUGIN) == expected
+
+@pytest.mark.asyncio
+async def test_snapshot_read_retries_if_another_authorized_plugin_publishes(
+    approved_install, permission_store, monkeypatch,
+):
+    other = SimpleNamespace(**{**vars(approved_install), "plugin_id": _OTHER_PLUGIN})
+    entries = {_PLUGIN: approved_install, _OTHER_PLUGIN: other}
+    _grant(permission_store, other)
+    manager = SimpleNamespace(
+        is_degraded=False,
+        entry_for_directory=lambda path, **_: entries[path.name],
+    )
+    monkeypatch.setattr(appearance, "get_install_source_manager", lambda: manager)
+    monkeypatch.setattr(
+        appearance, "_resolve_registered_plugin_config_path", lambda plugin_id: Path(plugin_id) / "plugin.toml",
+    )
+    publish = appearance.handle_private_appearance
+    await publish(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
+    latest = {**_SNAPSHOT, "light": {"accent": "#654321"}}
+
+    async def switch_provider(check, plugin_id):
+        digest = await asyncio.to_thread(check, plugin_id)
+        monkeypatch.setattr(appearance, "asyncio", asyncio)
+        await publish(_caller(_OTHER_PLUGIN), {"snapshot": latest})
+        await publish(_caller(_PLUGIN), {"snapshot": None})
+        return digest
+
+    monkeypatch.setattr(appearance, "asyncio", SimpleNamespace(to_thread=switch_provider))
+    server = FastAPI()
+    server.include_router(appearance.router)
+    transport = httpx.ASGITransport(app=server, client=("127.0.0.1", 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+        assert (await client.get(_INTERNAL_ROUTE)).status_code == 503
+        assert (await client.get(_INTERNAL_ROUTE)).json() == latest
+        _grant(permission_store, other, state="denied")
+        assert (await client.get(_INTERNAL_ROUTE)).status_code == 204
 
 
 @pytest.mark.asyncio
@@ -174,7 +221,7 @@ async def test_rpc_rejects_untyped_or_unknown_theme_data(approved_install, palet
 
 
 @pytest.mark.asyncio
-async def test_host_receives_only_active_private_snapshots(approved_install, monkeypatch):
+async def test_host_receives_only_active_private_snapshots(approved_install, permission_store, monkeypatch):
     plugin_server = FastAPI()
     plugin_server.include_router(appearance.router)
     host = FastAPI()
@@ -201,6 +248,12 @@ async def test_host_receives_only_active_private_snapshots(approved_install, mon
         assert response.json() == _SNAPSHOT
         assert (await upstream.get(_INTERNAL_ROUTE, headers={"Sec-Fetch-Site": "same-origin"})).status_code == 404
 
+        _grant(permission_store, approved_install, state="denied")
+        assert (await viewer.get(_HOST_ROUTE)).status_code == 204
+        _grant(permission_store, approved_install)
+        assert (await viewer.get(_HOST_ROUTE)).status_code == 204
+
+        await appearance.handle_private_appearance(_caller(_PLUGIN), {"snapshot": _SNAPSHOT})
         approved_install.removed = True
         assert (await viewer.get(_HOST_ROUTE)).status_code == 204
         approved_install.removed = False
@@ -261,8 +314,7 @@ async def test_snapshot_read_observes_publication_changed_during_approval(approv
         assert response.json() == latest
 
 
-@pytest.mark.parametrize(("approval", "value"), [(_APPROVAL, _DIGEST), (_MARKET_APPROVAL, "42")])
-def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch, approval, value):
+def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch):
     root = Path(__file__).resolve().parents[2]
     templates = Jinja2Templates(directory=root)
     monkeypatch.setattr(pages_router, "get_templates", lambda: templates)
@@ -270,8 +322,6 @@ def test_only_local_pet_and_chat_pages_load_host_renderer(monkeypatch, approval,
     app.include_router(pages_router.router)
     asset = "/static/js/host-appearance.js"
     with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 40000)) as client:
-        assert asset not in client.get("/").text
-        monkeypatch.setenv(approval, value)
         for endpoint in ("/", "/chat", "/chat_full"):
             response = client.get(endpoint)
             assert response.status_code == 200

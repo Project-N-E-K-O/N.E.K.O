@@ -1,6 +1,10 @@
 import type { PermissionLabels } from './en-US'
 
 const labels: PermissionLabels = {
+  plugin_sdk_appearance_publish: {
+    title: '更改 N.E.K.O 外观',
+    description: '可为桌宠和聊天应用主题。选择「始终允许」后，关闭插件面板也能保留主题。',
+  },
   plugin_sdk_models_invoke: {
     title: '调用 AI 模型（可能产生费用）',
     description: '可能通过 N.E.K.O 的模型网关调用 AI 模型，可能产生用量费用。',
