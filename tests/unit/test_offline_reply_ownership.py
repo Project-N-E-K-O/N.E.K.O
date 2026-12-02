@@ -2031,6 +2031,9 @@ async def test_a_declined_ephemeral_does_nothing_before_declining(monkeypatch, s
 
     if state == "completion_pending":
         async def cleanup(_seq):
+            # The outer active proactive prompt_ephemeral legitimately preloaded
+            # anti-repeat before streaming; assert only the declined inner call.
+            corpus.apreload.reset_mock()
             await callback_arrives()
 
         client._notify_reasoning_done = cleanup

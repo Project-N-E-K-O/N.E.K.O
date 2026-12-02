@@ -2564,6 +2564,48 @@ IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
 generation/editing plugin contract."""
 
 # ---------------------------------------------------------------------------
+# Quad-surface presentation: spoken briefs, commission archives & diffs
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS = 250
+"""Cap on the single spoken brief handed to the main dialogue model for a
+task-agent report across all modes (voice and text). Full output is stored in
+``commission_archives.full_result`` for the commission detail view."""
+
+TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS = 48
+"""Maximum character length of the rule-extracted terminal first-sentence
+summary (``outcome_brief``) shown on HUD cards without an LLM call."""
+
+TASK_AGENT_HUD_DOING_THROTTLE_SECONDS = 1.0
+"""Minimum interval in seconds between event-driven HUD ``doing`` updates for
+one running commission (at most 1 Hz)."""
+
+COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.full_result``;
+larger reports are cut on a UTF-8 boundary with ``full_result_truncated=1``."""
+
+COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.plan_copy``;
+larger plans are cut on a UTF-8 boundary with ``plan_truncated=1``."""
+
+COMMISSION_DIFF_FILE_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size kept per file patch inside one landed diff
+snapshot."""
+
+COMMISSION_DIFF_TOTAL_MAX_BYTES = 2 * 1024 * 1024
+"""Maximum total byte size of a landed diff snapshot written under
+``<session_dir>/outputs/`` for one commission."""
+
+COMMISSION_DIFF_MAX_FILES = 200
+"""Maximum number of changed files recorded inside one landed diff snapshot."""
+
+COMMISSION_EVENTS_DEFAULT_LIMIT = 200
+"""Default page size for ``GET /console/commissions/{commission_id}/events``."""
+
+COMMISSION_EVENTS_MAX_LIMIT = 500
+"""Upper bound on ``limit`` for ``GET /console/commissions/{commission_id}/events``."""
+
+# ---------------------------------------------------------------------------
 # Dialogue / Messenger task-agent sessions (1-per-session silent dialogue)
 # ---------------------------------------------------------------------------
 

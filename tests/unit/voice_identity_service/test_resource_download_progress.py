@@ -9,13 +9,13 @@ from pathlib import Path
 import time
 from urllib.error import URLError
 
-import psutil
 import pytest
 
 from main_logic.voice_identity_service import resource_manager as rm
 from scripts import prepare_speaker_model as speaker
 from scripts import prepare_voice_turn_assets as endpointing
 from tests.fake_clock import patch_module_clock
+from tests.support.worker_process import pinned_process
 
 
 class Response(io.BytesIO):
@@ -137,15 +137,16 @@ async def test_progress_cannot_extend_timeout_or_prevent_physical_retirement(tmp
                                             on_progress=lambda _event: entered.set()))
     try:
         await asyncio.wait_for(entered.wait(), 4)
-        pid = int(marker.read_text(encoding="ascii"))
-        if cancel:
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        else:
-            with pytest.raises(rm.VoiceResourceError, match="resource_prepare_timeout"):
-                await task
-        assert not psutil.pid_exists(pid)
+        # The worker is still streaming progress, so the PID in the marker names it here.
+        with pinned_process(int(marker.read_text(encoding="ascii"))) as worker:
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(rm.VoiceResourceError, match="resource_prepare_timeout"):
+                    await task
+            assert worker.exited()
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

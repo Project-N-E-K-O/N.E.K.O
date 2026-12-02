@@ -68,6 +68,7 @@ from .callback_render import (
     _build_callback_instruction,
     _render_pending_extra_replies_by_origin,
     _select_callbacks_within_token_budget,
+    call_select_callbacks_within_token_budget,
 )
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -638,6 +639,7 @@ class LifecycleMixin:
         self.pending_session_warmed_up_event = None
         self.pending_session_final_prime_complete_event = None
         self.pending_use_tts = None
+        self._pending_tts_disabled = None
 
         if clear_main_cache:
             self.message_cache_for_new_session = []
@@ -1388,7 +1390,35 @@ class LifecycleMixin:
 
         logger.info(f"[语音会话诊断] 开始 start_session: input_mode={input_mode}, new={new}")
         logger.info(f"启动新session: input_mode={input_mode}, new={new}")
+        cur_start_op = self._current_start_request()
+        if new:
+            # Invalidate prior-conversation task_outcome state BEFORE binding
+            # ``self.websocket`` so the websocket setter cannot flush stale
+            # buffered cards from the cleared chat during the config/prepare
+            # awaits below. Mark this start operation so the later
+            # ``_start_session_reset_state_for_new`` phase skips repeating the
+            # generation bump / pending clear within the same ``new=True`` start.
+            schedule_withdraw = getattr(
+                self, "schedule_withdraw_task_outcomes_after_reset", None
+            )
+            if callable(schedule_withdraw):
+                schedule_withdraw()
+            else:
+                invalidate = getattr(
+                    self, "invalidate_staged_task_outcomes_for_reset", None
+                )
+                if callable(invalidate):
+                    invalidate()
+            self._task_outcome_reset_done_for_start_op = (
+                cur_start_op if cur_start_op is not None else "standalone"
+            )
+        else:
+            self._task_outcome_reset_done_for_start_op = None
         self.websocket = websocket
+        if not new:
+            schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)
+            if callable(schedule_flush):
+                schedule_flush()
         self.input_mode = input_mode
         self._reset_voice_echo_suppression_cache()
 
@@ -2544,6 +2574,27 @@ class LifecycleMixin:
             self._check_start_operation()
             self.pending_input_data.clear()
             self._clear_pending_context_appends(release_durable_cached=True)
+        # Synchronously bump conversation generation and revoke old staged card
+        # eligibility before dispatching bounded-timeout withdraw frames in the
+        # background so slow WebSockets never stall new-dialog startup. Skip if
+        # ``_start_session_prepare_runtime`` already completed invalidation for
+        # this exact ``start_session(new=True)`` operation.
+        cur_start_op = self._current_start_request()
+        reset_marker = getattr(self, "_task_outcome_reset_done_for_start_op", None)
+        self._task_outcome_reset_done_for_start_op = None
+        already_invalidated = (
+            reset_marker is cur_start_op
+            if cur_start_op is not None
+            else reset_marker == "standalone"
+        )
+        if not already_invalidated:
+            schedule_withdraw = getattr(self, "schedule_withdraw_task_outcomes_after_reset", None)
+            if callable(schedule_withdraw):
+                schedule_withdraw()
+            else:
+                invalidate = getattr(self, "invalidate_staged_task_outcomes_for_reset", None)
+                if callable(invalidate):
+                    invalidate()
 
     @start_phase
     async def _start_session_activate(
@@ -2705,6 +2756,9 @@ class LifecycleMixin:
                 realtime_config,
                 core_config_snapshot,
                 log_prefix="热切换准备: ",
+            )
+            self._pending_tts_disabled = bool(
+                core_config_snapshot.get('DISABLE_TTS', False)
             )
             
             # Create the pending-session type corresponding to input_mode.
@@ -3116,6 +3170,35 @@ class LifecycleMixin:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered extras: {e}")
 
+    def _swap_prime_spoken_delivery(self) -> bool:
+        """Return whether the hot-swap target session speaks replies aloud."""
+        pending_session = getattr(self, "pending_session", None)
+        pending_use_tts = getattr(self, "pending_use_tts", None)
+        pending_tts_disabled = getattr(self, "_pending_tts_disabled", None)
+        effective_pending_tts = (
+            bool(pending_use_tts) and not bool(pending_tts_disabled)
+            if pending_use_tts is not None and pending_tts_disabled is not None
+            else pending_use_tts
+        )
+        helper = getattr(self, "_is_spoken_callback_delivery", None)
+        if callable(helper):
+            return bool(
+                helper(
+                    self,
+                    session=pending_session,
+                    use_tts=effective_pending_tts,
+                )
+            )
+        if isinstance(pending_session, OmniRealtimeClient):
+            return True
+        if effective_pending_tts is None:
+            if bool(getattr(self, "use_tts", False)):
+                return getattr(self, "_tts_runtime_key", None) != ("disabled",)
+        else:
+            if bool(effective_pending_tts):
+                return True
+        return getattr(self, "input_mode", None) == "audio"
+
     def _select_passive_callbacks_for_swap_prime(
         self,
         extras_selected: list = None,
@@ -3194,8 +3277,12 @@ class LifecycleMixin:
                 return [], ""
             from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
             _extras = list(extras_selected or [])
-            selected_all, _ = _select_callbacks_within_token_budget(
-                _extras + candidates, AGENT_CALLBACK_TOTAL_MAX_TOKENS
+            selected_all, _ = call_select_callbacks_within_token_budget(
+                _select_callbacks_within_token_budget,
+                _extras + candidates,
+                AGENT_CALLBACK_TOTAL_MAX_TOKENS,
+                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                master_name=getattr(self, "master_name", "") or "",
             )
             selected = selected_all[len(_extras):]
             if not selected:
@@ -3210,6 +3297,7 @@ class LifecycleMixin:
                     lanlan_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                     passive=True,
+                    spoken=self._swap_prime_spoken_delivery(),
                 )
             # No await exists between selection and this ownership claim. From
             # here until promote/abort, every queue mutation sees the same
@@ -3273,6 +3361,7 @@ class LifecycleMixin:
             lanlan_name=getattr(self, "lanlan_name", "") or "",
             master_name=getattr(self, "master_name", "") or "",
             passive=True,
+            spoken=self._swap_prime_spoken_delivery(),
         )
 
     @staticmethod
@@ -3310,6 +3399,9 @@ class LifecycleMixin:
             ]
             for cb in removed:
                 resolve_callback_delivery_ack(cb, True)
+            schedule_commit = getattr(self, "_schedule_callback_task_outcome_commit", None)
+            if callable(schedule_commit):
+                schedule_commit(removed, mode="standalone")
             return removed
         except Exception as e:
             logger.warning(f"Final Swap Sequence: passive callback dequeue failed: {e}")
@@ -3532,8 +3624,12 @@ class LifecycleMixin:
                 # Budget-aware selection (mirror of the text-mode drain): render
                 # only what fits, keep the rest for the next hot-swap rather than
                 # dropping it after clearing the queue.
-                _selected, _deferred = _select_callbacks_within_token_budget(
-                    list(self.pending_extra_replies), AGENT_CALLBACK_TOTAL_MAX_TOKENS
+                _selected, _deferred = call_select_callbacks_within_token_budget(
+                    _select_callbacks_within_token_budget,
+                    list(self.pending_extra_replies),
+                    AGENT_CALLBACK_TOTAL_MAX_TOKENS,
+                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    master_name=getattr(self, "master_name", "") or "",
                 )
                 # Pull-model staleness guard (same contract as the voice/text
                 # delivery points): drop extras whose coalesce_key has a newer
@@ -3577,6 +3673,7 @@ class LifecycleMixin:
                     lang=_lang,
                     lanlan_name=self.lanlan_name,
                     master_name=self.master_name,
+                    spoken=self._swap_prime_spoken_delivery(),
                 )
                 # Passive read callbacks piggyback here only by recording budget references (extras take
                 # priority); defer selection until the unified injection point after main prime, narrowing the stale

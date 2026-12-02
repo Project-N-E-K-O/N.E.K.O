@@ -237,10 +237,13 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # and built-in periodic cron jobs are persisted in ``cron_jobs``. 13: the user
 # may set which model one task agent is sent to; nothing of an earlier ledger
 # is rewritten for it. 14: a commission has on record which preset its session
-# had as it was worked on; one of an earlier ledger has none. 15: channel
-# bindings map (lanlan_name, channel_kind, session_key) 1:1 to a dialogue
-# task agent session.)
-_SCHEMA_VERSION = 15
+# had as it was worked on; one of an earlier ledger has none. 15: detail
+# archives (full report text, persisted plan copy, diff snapshot relpath,
+# media artifact metadata) live in the ``commission_archives`` side table
+# without changing ``commissions`` columns. 16: channel bindings map
+# (lanlan_name, channel_kind, session_key) 1:1 to a dialogue task agent
+# session.)
+_SCHEMA_VERSION = 16
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -511,6 +514,17 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
 );
 CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS cron_jobs_by_owner ON cron_jobs (lanlan_name, enabled);
+CREATE TABLE IF NOT EXISTS commission_archives (
+    commission_id TEXT PRIMARY KEY,
+    full_result TEXT,
+    full_result_truncated INTEGER NOT NULL DEFAULT 0,
+    plan_copy TEXT,
+    plan_truncated INTEGER NOT NULL DEFAULT 0,
+    plan_approved_at REAL,
+    diff_relpath TEXT,
+    artifacts_json TEXT,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS channel_bindings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lanlan_name TEXT NOT NULL,
@@ -1009,6 +1023,21 @@ class LedgerEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class CommissionArchive:
+    """One row of ``commission_archives``: unbounded-summary detail kept apart from ``commissions``."""
+
+    commission_id: str
+    full_result: str | None = None
+    full_result_truncated: bool = False
+    plan_copy: str | None = None
+    plan_truncated: bool = False
+    plan_approved_at: float | None = None
+    diff_relpath: str | None = None
+    artifacts: tuple[dict[str, Any], ...] = ()
+    updated_at: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
 class OutboxItem:
     id: int
     commission_id: str | None
@@ -1487,6 +1516,31 @@ def _agent(row: sqlite3.Row | None) -> Agent | None:
     if row is None:
         return None
     return Agent(**{name: row[name] for name in _AGENT_COLUMNS})
+
+
+def _commission_archive(row: sqlite3.Row | None) -> CommissionArchive | None:
+    if row is None:
+        return None
+    raw_artifacts = row["artifacts_json"]
+    parsed_artifacts: tuple[dict[str, Any], ...] = ()
+    if isinstance(raw_artifacts, str) and raw_artifacts:
+        try:
+            loaded = json.loads(raw_artifacts)
+            if isinstance(loaded, list):
+                parsed_artifacts = tuple(item for item in loaded if isinstance(item, dict))
+        except ValueError:
+            parsed_artifacts = ()
+    return CommissionArchive(
+        commission_id=str(row["commission_id"]),
+        full_result=str(row["full_result"]) if row["full_result"] is not None else None,
+        full_result_truncated=bool(row["full_result_truncated"]),
+        plan_copy=str(row["plan_copy"]) if row["plan_copy"] is not None else None,
+        plan_truncated=bool(row["plan_truncated"]),
+        plan_approved_at=float(row["plan_approved_at"]) if row["plan_approved_at"] is not None else None,
+        diff_relpath=str(row["diff_relpath"]) if row["diff_relpath"] is not None else None,
+        artifacts=parsed_artifacts,
+        updated_at=float(row["updated_at"] or 0.0),
+    )
 
 
 def _channel_binding(row: sqlite3.Row | None) -> ChannelBinding | None:
@@ -2882,6 +2936,9 @@ class Ledger:
         only_from: Iterable[str] | None = None,
         unless_waiting_in_tree: bool = False,
         leveled: LevelTold | None = None,
+        archive_full_result: str | None = None,
+        archive_artifacts: list[dict[str, Any]] | None = None,
+        preserve_archive_full_result: bool = False,
         **values: Any,
     ) -> Transition:
         """Move a commission to ``status`` if ``ALLOWED_TRANSITIONS`` permits it.
@@ -2914,6 +2971,10 @@ class Ledger:
         whether a level is reached is known only in this transaction.
         It runs on the ledger's thread. Should it raise, the reports
         are stored as they were given: the move stands either way.
+
+        ``archive_full_result`` and ``archive_artifacts``, when given, are
+        written into ``commission_archives`` in the same transaction as an
+        accepted move and skipped if the move is refused.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -2922,7 +2983,17 @@ class Ledger:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources, unless_waiting_in_tree=unless_waiting_in_tree
             )
-            if not moved.applied or not reports:
+            if not moved.applied:
+                return moved
+            if archive_full_result is not None or archive_artifacts is not None:
+                self._save_archive_full_result_conn(
+                    conn,
+                    commission_id,
+                    full_result=archive_full_result,
+                    artifacts=archive_artifacts,
+                    preserve_existing_full_result=preserve_archive_full_result,
+                )
+            if not reports:
                 return moved
             stored = reports
             if moved.level_up is not None and leveled is not None:
@@ -4352,32 +4423,7 @@ class Ledger:
                     continue
                 commission = min(under, key=rank)
                 in_hand[session.id] = commission
-                raw_events = conn.execute(
-                    "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
-                    "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
-                    (commission.id, int(events_each)),
-                ).fetchall()
-                end_errors: dict[str, bool] = {}
-                started_calls: list[dict[str, Any]] = []
-                for row in raw_events:
-                    payload = _load(row["payload"])
-                    if not isinstance(payload, dict):
-                        continue
-                    if row["type"] == "tool_end":
-                        call_id = str(payload.get("tool_call_id") or "")
-                        if call_id and call_id not in end_errors:
-                            end_errors[call_id] = bool(payload.get("is_error"))
-                    elif row["type"] == "tool_start":
-                        call_id = str(payload.get("tool_call_id") or "")
-                        if call_id:
-                            payload = dict(payload)
-                            if call_id in end_errors:
-                                payload["_settled"] = True
-                                payload["_is_error"] = end_errors[call_id]
-                            else:
-                                payload["_settled"] = False
-                        started_calls.append(payload)
-                tool_calls[commission.id] = tuple(started_calls)
+                tool_calls[commission.id] = self._read_latest_tool_calls_conn(conn, commission.id, int(events_each))
             done = conn.execute(
                 "SELECT project, COUNT(*) AS done FROM commissions WHERE status = 'done' AND parent_id IS NULL "
                 f"AND project IS NOT NULL AND ended_at >= ?{who} GROUP BY project",
@@ -7803,5 +7849,273 @@ class Ledger:
                 "SELECT MIN(next_run_at) AS due FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL"
             ).fetchone()
             return None if row is None or row["due"] is None else float(row["due"])
+
+        return await self.run(work)
+
+    # -- commission archives & tool-call reads --------------------------------
+
+    @staticmethod
+    def _read_latest_tool_calls_conn(
+        conn: sqlite3.Connection, commission_id: str, events_each: int
+    ) -> tuple[dict[str, Any], ...]:
+        """Read the latest ``tool_start`` payloads for ``commission_id`` (newest first) with settlement flags."""
+        raw_events = conn.execute(
+            "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
+            "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
+            (commission_id, max(1, int(events_each))),
+        ).fetchall()
+        end_errors: dict[str, bool] = {}
+        started_calls: list[dict[str, Any]] = []
+        for row in raw_events:
+            payload = _load(row["payload"])
+            if not isinstance(payload, dict):
+                continue
+            if row["type"] == "tool_end":
+                call_id = str(payload.get("tool_call_id") or "")
+                if call_id and call_id not in end_errors:
+                    end_errors[call_id] = bool(payload.get("is_error"))
+            elif row["type"] == "tool_start":
+                call_id = str(payload.get("tool_call_id") or "")
+                if call_id:
+                    payload = dict(payload)
+                    if call_id in end_errors:
+                        payload["_settled"] = True
+                        payload["_is_error"] = end_errors[call_id]
+                    else:
+                        payload["_settled"] = False
+                started_calls.append(payload)
+        return tuple(started_calls)
+
+    async def latest_tool_calls(
+        self, commission_id: str, *, limit: int | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        """Return the latest ``tool_start`` events of one commission (newest first) for HUD ``doing``."""
+        from config.nekopower_settings import BOARD_DOING_EVENTS
+
+        events_each = BOARD_DOING_EVENTS if limit is None else max(1, int(limit))
+        return await self.run(
+            lambda conn: self._read_latest_tool_calls_conn(conn, commission_id, events_each)
+        )
+
+    def _save_archive_full_result_conn(
+        self,
+        conn: sqlite3.Connection,
+        commission_id: str,
+        *,
+        full_result: str | None = None,
+        truncated: bool | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+        preserve_existing_full_result: bool = False,
+    ) -> CommissionArchive:
+        from config.nekopower_settings import COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
+        from nekopower.host.commission_archive import truncate_utf8_bytes
+
+        now = self._clock()
+        existing = conn.execute(
+            "SELECT * FROM commission_archives WHERE commission_id = ?",
+            (commission_id,),
+        ).fetchone()
+        existing_full = existing["full_result"] if existing is not None else None
+        if full_result is not None and not (preserve_existing_full_result and existing_full):
+            bounded_text, cut = truncate_utf8_bytes(full_result, COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES)
+            is_truncated = 1 if (cut or bool(truncated)) else 0
+        elif existing is not None:
+            bounded_text = existing["full_result"]
+            is_truncated = int(existing["full_result_truncated"] or 0)
+        else:
+            bounded_text = None
+            is_truncated = 0
+
+        if artifacts is not None:
+            artifacts_json = _dump([dict(item) for item in artifacts if isinstance(item, dict)])
+        elif existing is not None:
+            artifacts_json = existing["artifacts_json"]
+        else:
+            artifacts_json = None
+
+        if existing is None:
+            conn.execute(
+                "INSERT INTO commission_archives "
+                "(commission_id, full_result, full_result_truncated, plan_copy, plan_truncated, "
+                "plan_approved_at, diff_relpath, artifacts_json, updated_at) "
+                "VALUES (?, ?, ?, NULL, 0, NULL, NULL, ?, ?)",
+                (commission_id, bounded_text, is_truncated, artifacts_json, now),
+            )
+        else:
+            conn.execute(
+                "UPDATE commission_archives SET full_result = ?, full_result_truncated = ?, "
+                "artifacts_json = ?, updated_at = ? WHERE commission_id = ?",
+                (bounded_text, is_truncated, artifacts_json, now, commission_id),
+            )
+        row = conn.execute(
+            "SELECT * FROM commission_archives WHERE commission_id = ?", (commission_id,)
+        ).fetchone()
+        archive = _commission_archive(row)
+        assert archive is not None
+        return archive
+
+    async def save_commission_full_result(
+        self,
+        commission_id: str,
+        full_result: str,
+        *,
+        truncated: bool | None = None,
+        artifacts: list[dict[str, Any]] | None = None,
+    ) -> CommissionArchive:
+        """Persist bounded ``full_result`` (up to 256 KB) in ``commission_archives``."""
+        return await self.run(
+            lambda conn: self._save_archive_full_result_conn(
+                conn,
+                commission_id,
+                full_result=full_result,
+                truncated=truncated,
+                artifacts=artifacts,
+            )
+        )
+
+    async def save_commission_plan_copy(
+        self,
+        commission_id: str,
+        plan_copy: str,
+        *,
+        approved_at: float | None = None,
+        approved: bool = False,
+    ) -> CommissionArchive:
+        """Persist a bounded ``plan_copy`` (up to 256 KB) in ``commission_archives``.
+
+        Called both when ``exit_plan_mode`` submits a plan (``approved_at=None``)
+        and when the user approves it (passing ``approved=True`` or an explicit
+        ``approved_at`` timestamp) so the archived plan reflects any edits made
+        before approval and cannot be overwritten by later plans in the session.
+        """
+        from config.nekopower_settings import COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES
+        from nekopower.host.commission_archive import truncate_utf8_bytes
+
+        bounded_plan, cut = truncate_utf8_bytes(plan_copy, COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES)
+        is_truncated = 1 if cut else 0
+
+        def work(conn: sqlite3.Connection) -> CommissionArchive:
+            now = self._clock()
+            resolved_approved_at = float(approved_at) if approved_at is not None else (now if approved else None)
+            existing = conn.execute(
+                "SELECT 1 FROM commission_archives WHERE commission_id = ?",
+                (commission_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO commission_archives "
+                    "(commission_id, full_result, full_result_truncated, plan_copy, plan_truncated, "
+                    "plan_approved_at, diff_relpath, artifacts_json, updated_at) "
+                    "VALUES (?, NULL, 0, ?, ?, ?, NULL, NULL, ?)",
+                    (commission_id, bounded_plan, is_truncated, resolved_approved_at, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE commission_archives SET plan_copy = ?, plan_truncated = ?, "
+                    "plan_approved_at = ?, updated_at = ? WHERE commission_id = ?",
+                    (bounded_plan, is_truncated, resolved_approved_at, now, commission_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM commission_archives WHERE commission_id = ?", (commission_id,)
+            ).fetchone()
+            archive = _commission_archive(row)
+            assert archive is not None
+            return archive
+
+        return await self.run(work)
+
+    async def save_commission_diff_relpath(self, commission_id: str, diff_relpath: str) -> CommissionArchive:
+        """Record the relative path (under ``<session_dir>``) of a commission's landed diff snapshot."""
+        clean_relpath = str(diff_relpath or "").strip()
+
+        def work(conn: sqlite3.Connection) -> CommissionArchive:
+            now = self._clock()
+            existing = conn.execute(
+                "SELECT 1 FROM commission_archives WHERE commission_id = ?",
+                (commission_id,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO commission_archives "
+                    "(commission_id, full_result, full_result_truncated, plan_copy, plan_truncated, "
+                    "plan_approved_at, diff_relpath, artifacts_json, updated_at) "
+                    "VALUES (?, NULL, 0, NULL, 0, NULL, ?, NULL, ?)",
+                    (commission_id, clean_relpath, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE commission_archives SET diff_relpath = ?, updated_at = ? WHERE commission_id = ?",
+                    (clean_relpath, now, commission_id),
+                )
+            row = conn.execute(
+                "SELECT * FROM commission_archives WHERE commission_id = ?", (commission_id,)
+            ).fetchone()
+            archive = _commission_archive(row)
+            assert archive is not None
+            return archive
+
+        return await self.run(work)
+
+    async def get_commission_archive(self, commission_id: str) -> CommissionArchive | None:
+        """Return the ``CommissionArchive`` side-table row for ``commission_id``, or None."""
+        return await self.run(
+            lambda conn: _commission_archive(
+                conn.execute(
+                    "SELECT * FROM commission_archives WHERE commission_id = ?",
+                    (commission_id,),
+                ).fetchone()
+            )
+        )
+
+    async def get_commission_outbox_artifacts(self, commission_id: str) -> list[dict[str, Any]]:
+        """Read ``media_artifacts`` from the latest ``task_result`` outbox row for ``commission_id``."""
+
+        def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = conn.execute(
+                "SELECT payload FROM outbox WHERE commission_id = ? AND kind = 'task_result' ORDER BY id DESC LIMIT 4",
+                (commission_id,),
+            ).fetchall()
+            for row in rows:
+                payload = _load(row["payload"])
+                if isinstance(payload, dict) and isinstance(payload.get("media_artifacts"), list):
+                    items = [dict(item) for item in payload["media_artifacts"] if isinstance(item, dict)]
+                    if items:
+                        return items
+            return []
+
+        return await self.run(work)
+
+    async def get_commission_archive_flags(self, commission_ids: Iterable[str]) -> dict[str, dict[str, bool]]:
+        """Return ``{commission_id: {has_plan, has_diff, has_artifacts}}`` for the given ids."""
+        wanted = sorted({str(cid) for cid in commission_ids if cid})
+        if not wanted:
+            return {}
+
+        def work(conn: sqlite3.Connection) -> dict[str, dict[str, bool]]:
+            flags: dict[str, dict[str, bool]] = {}
+            for start in range(0, len(wanted), 400):
+                part = wanted[start : start + 400]
+                marks = ", ".join("?" for _ in part)
+                rows = conn.execute(
+                    f"SELECT commission_id, plan_copy, diff_relpath, artifacts_json "
+                    f"FROM commission_archives WHERE commission_id IN ({marks})",
+                    part,
+                ).fetchall()
+                for row in rows:
+                    cid = str(row["commission_id"])
+                    has_artifacts = False
+                    raw_art = row["artifacts_json"]
+                    if isinstance(raw_art, str) and raw_art not in ("", "[]", "null"):
+                        try:
+                            loaded = json.loads(raw_art)
+                            has_artifacts = isinstance(loaded, list) and bool(loaded)
+                        except ValueError:
+                            has_artifacts = False
+                    flags[cid] = {
+                        "has_plan": bool(row["plan_copy"]),
+                        "has_diff": bool(row["diff_relpath"]),
+                        "has_artifacts": has_artifacts,
+                    }
+            return flags
 
         return await self.run(work)

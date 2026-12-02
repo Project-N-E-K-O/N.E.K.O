@@ -1885,6 +1885,9 @@ QUESTION_TEXTS = {
 PLAN_APPROVAL_TEXTS = {
     'zh': {
         "header": "方案审批",
+        "title_with_steps": "{header}：{title}（共 {steps} 步）",
+        "title_only": "{header}：{title}",
+        "steps_only": "{header}（共 {steps} 步）",
         "fallback_question": "请审阅方案文件：{path}",
         "approve_keep_label": "批准并保留上下文（推荐）",
         "approve_keep_desc": "解除只读写入锁，保留当前探索上下文并按此方案开始实施。",
@@ -1895,6 +1898,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'zh-TW': {
         "header": "方案審批",
+        "title_with_steps": "{header}：{title}（共 {steps} 步）",
+        "title_only": "{header}：{title}",
+        "steps_only": "{header}（共 {steps} 步）",
         "fallback_question": "請審閱方案檔案：{path}",
         "approve_keep_label": "批准並保留上下文（建議）",
         "approve_keep_desc": "解除唯讀寫入鎖，保留目前探索上下文並依此方案開始實作。",
@@ -1905,6 +1911,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'en': {
         "header": "Plan Approval",
+        "title_with_steps": "{header}: {title} ({steps} steps)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} ({steps} steps)",
         "fallback_question": "Review plan at {path}",
         "approve_keep_label": "Approve and keep context (Recommended)",
         "approve_keep_desc": "Lift the write lock and implement this plan keeping current exploration context.",
@@ -1915,6 +1924,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'ja': {
         "header": "計画の承認",
+        "title_with_steps": "{header}：{title}（全 {steps} ステップ）",
+        "title_only": "{header}：{title}",
+        "steps_only": "{header}（全 {steps} ステップ）",
         "fallback_question": "計画ファイルを確認してください：{path}",
         "approve_keep_label": "承認してコンテキストを維持（推奨）",
         "approve_keep_desc": "書き込みロックを解除し、現在の探索コンテキストを保ったままこの計画を実行します。",
@@ -1925,6 +1937,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'ko': {
         "header": "계획 승인",
+        "title_with_steps": "{header}: {title} (총 {steps}단계)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} (총 {steps}단계)",
         "fallback_question": "계획 파일을 검토해 주세요: {path}",
         "approve_keep_label": "승인하고 컨텍스트 유지 (권장)",
         "approve_keep_desc": "쓰기 잠금을 해제하고 현재 탐색 컨텍스트를 유지한 채 이 계획을 실행합니다.",
@@ -1935,6 +1950,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'ru': {
         "header": "Согласование плана",
+        "title_with_steps": "{header}: {title} (шагов: {steps})",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} (шагов: {steps})",
         "fallback_question": "Проверьте план: {path}",
         "approve_keep_label": "Одобрить и сохранить контекст (рекомендуется)",
         "approve_keep_desc": "Снять блокировку записи и выполнить план, сохранив текущий контекст исследования.",
@@ -1945,6 +1963,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'es': {
         "header": "Aprobación del plan",
+        "title_with_steps": "{header}: {title} ({steps} pasos)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} ({steps} pasos)",
         "fallback_question": "Revisa el plan en {path}",
         "approve_keep_label": "Aprobar y mantener el contexto (Recomendado)",
         "approve_keep_desc": "Levanta el bloqueo de escritura e implementa este plan conservando el contexto actual.",
@@ -1955,6 +1976,9 @@ PLAN_APPROVAL_TEXTS = {
     },
     'pt': {
         "header": "Aprovação do plano",
+        "title_with_steps": "{header}: {title} ({steps} etapas)",
+        "title_only": "{header}: {title}",
+        "steps_only": "{header} ({steps} etapas)",
         "fallback_question": "Revise o plano em {path}",
         "approve_keep_label": "Aprovar e manter o contexto (Recomendado)",
         "approve_keep_desc": "Libera o bloqueio de escrita e implementa este plano mantendo o contexto atual.",

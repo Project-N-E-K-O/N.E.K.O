@@ -291,9 +291,13 @@ class ExternalFusionMixin:
             # digest; protected data / conversation accumulation / reflection remain untouched).
             section_facts[:] = non_external
             added = 0
+            now_iso = datetime.now().isoformat()
             for item in survivors:
                 entry = self._build_fact_entry(item["text"], "external_import", source_id)
-                entry["reinforcement"] = initial_reinforcement_from_importance(item["importance"])
+                initial_rein = initial_reinforcement_from_importance(item["importance"])
+                entry["reinforcement"] = initial_rein
+                if initial_rein > 0:
+                    entry["rein_last_signal_at"] = now_iso
                 entry["external_import"] = dict(metadata)
                 section_facts.append(entry)
                 added += 1

@@ -30,10 +30,11 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 
 import json
 import os
+import re
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from utils.logger_config import get_module_logger
 from fastapi import APIRouter, Body, Request
@@ -585,6 +586,23 @@ async def proxy_cu_availability():
 
 
 
+_DASHBOARD_ID_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
+_DASHBOARD_COMMISSION_TABS = frozenset({"overview", "trace", "diff", "plan", "artifacts"})
+_DASHBOARD_FAMILIAR_TABS = frozenset({"familiars", "activity", "rules", "notes", "reviews", "preferences"})
+
+
+def _valid_dashboard_project(raw: str) -> str:
+    """Validate optional dashboard ``project`` query value (<=128 chars, no traversal or control chars)."""
+    value = raw.strip()
+    if not value or len(value) > 128:
+        return ""
+    if ".." in value or "/" in value or "\\" in value:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    return value
+
+
 @router.get('/user_plugin/dashboard')
 async def redirect_plugin_dashboard(request: Request):
     # Docker deployment behind an Nginx reverse proxy: use relative path /ui,
@@ -595,12 +613,29 @@ async def redirect_plugin_dashboard(request: Request):
     else:
         user_plugin_base = await _resolve_user_plugin_base()
         target_url = f"{user_plugin_base}/ui"
-    # Only named built-in manager pages may influence this redirect. Reuse the
-    # same runtime endpoint for desktop knowledge entry without a fixed port.
-    page = {"model-api": "/model-api", "knowledge": "/knowledge"}.get(request.query_params.get("page"))
-    if page:
-        target_url += page
     query_params: dict[str, str] = {}
+    # Only named built-in manager pages may influence this redirect. Reuse the
+    # same runtime endpoint for desktop knowledge and commission/familiar deep links
+    # without a fixed port.
+    raw_page = (request.query_params.get("page") or "").strip()
+    if raw_page in ("model-api", "knowledge"):
+        target_url += f"/{raw_page}"
+    elif raw_page == "commission":
+        commission_id = (request.query_params.get("commission") or "").strip()
+        if _DASHBOARD_ID_RE.match(commission_id):
+            target_url += f"/familiars/commissions/{quote(commission_id, safe='')}"
+            raw_tab = (request.query_params.get("tab") or "").strip()
+            query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_COMMISSION_TABS else "overview"
+    elif raw_page == "familiar":
+        target_url += "/familiars/space"
+        project = _valid_dashboard_project(request.query_params.get("project") or "")
+        if project:
+            query_params["project"] = project
+        familiar = (request.query_params.get("familiar") or "").strip()
+        if _DASHBOARD_ID_RE.match(familiar):
+            query_params["familiar"] = familiar
+        raw_tab = (request.query_params.get("tab") or "").strip()
+        query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_FAMILIAR_TABS else "familiars"
     if "v" in request.query_params:
         v = request.query_params["v"].strip()
         if v:
