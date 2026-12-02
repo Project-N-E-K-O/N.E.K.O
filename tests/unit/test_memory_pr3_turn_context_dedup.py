@@ -340,9 +340,12 @@ async def test_excluded_experience_card_blocks_same_event_fact_from_backfilling(
         assert second["memory_ids"] == []
 
         # An undated preference fact naming the same work is NOT a duplicate status
-        # record and stays eligible while the card cools down.
-        pref_fact = _fact("f_pref", "最喜欢的科幻电影《沙丘》第二部结局")
-        fs2, re2, pm2 = _stores(tmp_path, facts=[dated_dup, pref_fact, *bg_facts])
+        # record and stays eligible while the card cools down — even when two higher-
+        # ranked dated duplicates would otherwise fill FALLBACK_BM25_TOP.
+        dated_dup_2 = _fact("f_same_2", "昨晚聊起科幻电影《沙丘》第二部结局科幻电影")
+        dated_dup_2["event_when_raw"] = "昨晚"
+        pref_fact = _fact("f_pref", "一直最喜欢科幻电影《沙丘》第二部结局这部片子")
+        fs2, re2, pm2 = _stores(tmp_path, facts=[dated_dup, dated_dup_2, pref_fact, *bg_facts])
         third = await mtc.amemory_turn_context(
             lanlan_name="小天",
             text=query,

@@ -682,10 +682,25 @@ async def _arecall(
             doc_id = str(doc.get('id') or '').strip()
             return bool(doc_id) and doc_id in excluded_ids
 
+        excluded_cards = (
+            [doc for doc in bm25_pool if _is_card(doc) and _is_excluded(doc)]
+            if excluded_ids
+            else []
+        )
+
+        def _is_skipped(doc: dict) -> bool:
+            if _is_excluded(doc):
+                return True
+            return (
+                bool(excluded_cards)
+                and not _is_card(doc)
+                and any(_same_thing(doc, card) for card in excluded_cards)
+            )
+
         chosen: dict[int, tuple[int, float, dict]] = {}
 
         def offer(doc: dict, strength: int, score: float) -> None:
-            if _is_excluded(doc):
+            if _is_skipped(doc):
                 return
             current = chosen.get(id(doc))
             if current is None or (strength, score) > current[:2]:
@@ -759,7 +774,7 @@ async def _arecall(
 
         bm25_top = [
             (doc, score) for doc, score in bm25_scored
-            if score >= HYBRID_RECALL_BM25_THRESHOLD and not _is_excluded(doc)
+            if score >= HYBRID_RECALL_BM25_THRESHOLD and not _is_skipped(doc)
         ][:PASSIVE_BM25_TOP]
         if thresholds is not None:
             mode = "hybrid"
@@ -767,11 +782,11 @@ async def _arecall(
             for doc, score in cosine:
                 if id(doc) in top_ids and score >= thresholds.dual:
                     offer(doc, 2, score)
-            # Deliberately drop excluded ids before ``leading_take`` so lower-ranked
-            # eligible memories can backfill into the slot without changing the
-            # underlying pool or calibrated background thresholds.
+            # Deliberately drop excluded/shadowed candidates before ``leading_take``
+            # so lower-ranked eligible memories can backfill into the slot without
+            # changing the underlying pool or calibrated background thresholds.
             semantic_candidates = (
-                [pair for pair in cosine if not _is_excluded(pair[0])]
+                [pair for pair in cosine if not _is_skipped(pair[0])]
                 if excluded_ids
                 else cosine
             )
@@ -792,11 +807,6 @@ async def _arecall(
                     if coverage >= TURN_CONTEXT_MEMORY_BM25_MIN_COVERAGE:
                         offer(doc, 2, score)
 
-        excluded_cards = (
-            [doc for doc in bm25_pool if _is_card(doc) and _is_excluded(doc)]
-            if excluded_ids
-            else []
-        )
         ranked = sorted(chosen.values(), key=lambda item: (-item[0], -item[1]))
         picked = _pick(
             [doc for _strength, _score, doc in ranked],
