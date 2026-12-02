@@ -10142,7 +10142,7 @@
         "lockedHint": "点「获取焦点」后可操作",
         "requestControl": "获取焦点",
         "queued": "排队中，对方说完这一轮就交给你",
-        "confirming": "等待对方确认",
+        "confirming": "等待对方确认（对方有未保存的修改，需要对方处理后才能交接）",
         "cancelQueue": "取消排队",
         "takeNow": "立即获取",
         "hideCard": "收起",

@@ -10142,7 +10142,7 @@
         "lockedHint": "Pulsa «Tomar el control» para interactuar",
         "requestControl": "Tomar el control",
         "queued": "En cola: tendrás el control cuando el otro terminal termine este turno",
-        "confirming": "Esperando la confirmación del otro terminal",
+        "confirming": "Esperando la confirmación del otro terminal (tiene cambios sin guardar que debe resolver primero)",
         "cancelQueue": "Salir de la cola",
         "takeNow": "Tomar ahora",
         "hideCard": "Ocultar",

@@ -10142,7 +10142,7 @@
         "lockedHint": "Clique em \"Assumir controle\" para interagir",
         "requestControl": "Assumir controle",
         "queued": "Na fila: você assume quando o outro terminal terminar este turno",
-        "confirming": "Aguardando a confirmação do outro terminal",
+        "confirming": "Aguardando a confirmação do outro terminal (há alterações não salvas que precisam ser resolvidas lá primeiro)",
         "cancelQueue": "Sair da fila",
         "takeNow": "Assumir agora",
         "hideCard": "Ocultar",

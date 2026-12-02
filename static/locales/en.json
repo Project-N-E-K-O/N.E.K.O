@@ -10142,7 +10142,7 @@
         "lockedHint": "Click \"Take control\" to interact",
         "requestControl": "Take control",
         "queued": "Queued: you get control when the other terminal finishes this turn",
-        "confirming": "Waiting for the other terminal to confirm",
+        "confirming": "Waiting for the other terminal to confirm (it has unsaved changes that must be handled there first)",
         "cancelQueue": "Leave queue",
         "takeNow": "Take now",
         "hideCard": "Hide",

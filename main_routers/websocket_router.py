@@ -767,6 +767,17 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # This socket just handed input control to another terminal: drop the
         # registrations that route microphone control and capture requests to
         # it, the same way a disconnect would.
+        #
+        # It also counts as never having engaged voice again. Its microphone
+        # lease is revoked below (or already belongs to another socket), and
+        # each page numbers its lease messages on its own. If this socket got
+        # control back still marked as engaged, its passive snapshot would be
+        # applied to a lease it does not hold and raise the generation past
+        # what the next controller has counted to: that controller's controls
+        # would then be rejected as stale until its page reloads. Starting
+        # voice again claims the lease anew.
+        nonlocal voice_input_claimed
+        voice_input_claimed = False
         registered_voice = _voice_connection_sockets.get(lanlan_name)
         if registered_voice is not None and registered_voice[0] == this_session_id:
             _voice_connection_sockets.pop(lanlan_name, None)

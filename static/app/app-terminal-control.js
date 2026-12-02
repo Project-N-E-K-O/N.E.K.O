@@ -30,6 +30,8 @@
     var MIC_SELECTOR = '#micButton, [id$="-btn-mic"]';
     var COMPOSER_SELECTOR = '#textInputBox, .composer-input';
     var MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
+    // The model manager's save button (templates/model_manager.html).
+    var MODEL_SAVE_BUTTON_ID = 'save-position-btn';
     var SHUTDOWN_BEACON_PATH = '/api/beacon/shutdown';
     var TOAST_MS = 3000;
     var REQUEST_RESET_MS = 10000;
@@ -324,9 +326,13 @@
     function showQueueCard(state) {
         queueState = state;
         clearTimeout(requestResetTimer);
-        fillCard('queue', state === 'confirming'
-            ? tr('confirming', '等待对方确认')
-            : tr('queued', '排队中，对方说完这一轮就交给你'), tr('takeNow', '立即获取'));
+        // While the controller is asked about unsaved changes, taking control at
+        // once is refused (the backend waits for its answer), so no button.
+        if (state === 'confirming') {
+            fillCard('queue', tr('confirming', '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）'));
+            return;
+        }
+        fillCard('queue', tr('queued', '排队中，对方说完这一轮就交给你'), tr('takeNow', '立即获取'));
     }
 
     // Shown by the page lock when a blocked action is tried: the input-area
@@ -430,7 +436,7 @@
     function modelManagerUnsaved(win) {
         try {
             if (win.hasUnsavedChanges !== true) return false;
-            if (!win.document || !win.document.getElementById('savePositionBtn')) return false;
+            if (!win.document || !win.document.getElementById(MODEL_SAVE_BUTTON_ID)) return false;
             // Same check as the model manager's back button: unchanged settings are not unsaved.
             if (win._savedModelSnapshot && !win._modelManagerParameterEditedSinceSave
                     && typeof win.snapshotsEqual === 'function' && typeof win.captureSettingsSnapshot === 'function') {
@@ -501,7 +507,7 @@
             save = false;
         }
         if (check.aborted || !save) return false;
-        try { win.document.getElementById('savePositionBtn').click(); } catch (_) { return false; }
+        try { win.document.getElementById(MODEL_SAVE_BUTTON_ID).click(); } catch (_) { return false; }
         var deadline = Date.now() + SAVE_WAIT_MS;
         while (Date.now() < deadline) {
             await delay(POLL_MS);
@@ -659,8 +665,32 @@
         // our own session ending must not hide the mirrored replies.
         S.suppressAssistantStreamUntilNextSession = false;
         window.isMicStarting = false;
+        // The voice session ended with the handover, but the backend does not
+        // tell this page so: put the buttons back to idle the way a session
+        // ended by the server does (session_ended_by_server, app-websocket.js).
+        // The microphone button stays disabled while recording, and left so it
+        // would ignore every click once control comes back. In goodbye mode the
+        // buttons are the goodbye ones and stay as they are.
+        var goodbye = false;
+        try {
+            goodbye = typeof window.isNekoGoodbyeModeActive === 'function' && !!window.isNekoGoodbyeModeActive();
+        } catch (_) { /* treat as not in goodbye mode */ }
         var mic = document.getElementById('micButton');
-        if (mic) { mic.classList.remove('active'); mic.classList.remove('recording'); }
+        if (mic) {
+            mic.classList.remove('active');
+            mic.classList.remove('recording');
+            if (!goodbye) mic.disabled = false;
+        }
+        var screen = document.getElementById('screenButton');
+        if (screen) screen.classList.remove('active');
+        if (!goodbye) {
+            // Disabled as on a freshly loaded page; the session buttons
+            // (goodbye / return) are left alone.
+            ['muteButton', 'screenButton', 'stopButton'].forEach(function (id) {
+                var button = document.getElementById(id);
+                if (button) button.disabled = true;
+            });
+        }
         var inputArea = document.getElementById('text-input-area');
         if (inputArea) inputArea.classList.remove('hidden');
         try {

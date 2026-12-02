@@ -500,6 +500,83 @@ async def test_voice_session_start_does_not_open_a_send(monkeypatch) -> None:
     await _close((a, a_task), (b, b_task))
 
 
+class _LeaseManager(_Manager):
+    """The microphone lease bookkeeping the router drives (MicLease mixin)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._voice_lease_connection_id = ""
+        self._voice_lease_generation = -1
+
+    def _begin_voice_input_connection(self, connection_id: str) -> bool:
+        if connection_id == self._voice_lease_connection_id:
+            return False
+        self._voice_lease_connection_id = connection_id
+        self._voice_lease_generation = -1
+        return True
+
+    def _set_voice_input_websocket(self, _connection_id, _websocket) -> None:
+        return None
+
+    def _clear_voice_input_websocket(self) -> None:
+        return None
+
+    async def _revoke_voice_input_connection(self, connection_id: str) -> bool:
+        if connection_id != self._voice_lease_connection_id:
+            return False
+        self._voice_lease_connection_id = ""
+        self._voice_lease_generation = -1
+        return True
+
+    async def _handle_voice_input_control(self, _event, lease_generation, **_kwargs) -> bool:
+        if int(lease_generation) <= self._voice_lease_generation:
+            return False
+        self._voice_lease_generation = int(lease_generation)
+        return True
+
+
+def _lease_sync(socket: _LiveSocket, generation: int, *, engaged: bool) -> None:
+    socket.push({
+        "action": "voice_input_control",
+        "event": "lease_sync",
+        "owner": "core",
+        "hard_muted": False,
+        "focus_suppressed": False,
+        "engaged": engaged,
+        "lease_generation": generation,
+    })
+
+
+@pytest.mark.asyncio
+async def test_passive_lease_sync_after_regaining_control_does_not_block_the_next_controller(monkeypatch) -> None:
+    # Each page numbers its lease messages itself. A terminal that used voice,
+    # lost control and got it back must not apply its passive snapshot to the
+    # (revoked) lease: that raised the generation past what the other page had
+    # counted to, and every control from that page was then rejected as stale.
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, _LeaseManager())
+
+    _lease_sync(a, 5, engaged=True)
+    await _until(lambda: manager._voice_lease_generation == 5)
+    await _hand_over(a, b)
+    assert manager._voice_lease_connection_id == ""
+    _lease_sync(b, 1, engaged=True)
+    await _until(lambda: manager._voice_lease_generation == 1)
+    await _hand_over(b, a)
+
+    _lease_sync(a, 9, engaged=False)  # sent by the handshake on regaining control
+    a.push({"action": "ping"})
+    await _until(lambda: {"type": "pong"} in a.frames())
+    assert manager._voice_lease_generation == -1
+    await _hand_over(a, b)
+
+    _lease_sync(b, 2, engaged=False)
+    _lease_sync(b, 3, engaged=True)  # starting voice claims the lease again
+    await _until(lambda: manager._voice_lease_generation == 3)
+    assert not [s for s in manager.statuses if s.get("code") == "VOICE_INPUT_CONTROL_REJECTED"]
+    assert manager._voice_lease_connection_id == str(_ids["Lan"])
+    await _close((a, a_task), (b, b_task))
+
+
 @pytest.mark.asyncio
 async def test_take_now_does_not_wait_for_the_turn(monkeypatch) -> None:
     manager = _Manager()
