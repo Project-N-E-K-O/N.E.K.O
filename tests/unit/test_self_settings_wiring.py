@@ -654,3 +654,46 @@ async def test_tool_calling_aborts_stale_turn_before_writing_and_isolates_acted_
         cards.reset_for_tests()
         service.reset_host_for_tests()
         ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_tool_calling_captures_fallback_turn_id_before_light_bubble_for_unowned_calls(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Unowned calls (reply_owner=None) capture fallback_turn_id before awaiting light_bubble so a turn switch during light_bubble marks them stale."""
+    mgr = _make_session_mixin(agent_enabled=False, lang="en")
+    mgr._register_builtin_tools()
+
+    captured: list[dict[str, Any]] = []
+
+    async def _fake_exec(**kwargs: Any) -> tuple[str, bool]:
+        captured.append(dict(kwargs))
+        if callable(kwargs.get("abort_if_stale")) and kwargs["abort_if_stale"]():
+            return ("", False)
+        return ("card sent", True)
+
+    monkeypatch.setattr(service, "execute_tool_call", _fake_exec)
+
+    async def _light_bubble_that_switches_turn(_lit: bool) -> None:
+        # Simulate a newer turn arriving while light_bubble(True) awaits!
+        mgr.current_speech_id = "turn-voice-2"
+
+    mgr._push_focus_thinking = _light_bubble_that_switches_turn
+    mgr._turn_has_spoken = False
+    mgr.current_speech_id = "turn-voice-1"
+    mgr._latest_user_utterance = "previous utterance"
+    mgr._turn_acted_through_tools = False
+
+    res = await mgr._on_tool_call(
+        ToolCall(
+            call_id="tc-voice-prebubble",
+            name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=None,
+        )
+    )
+    assert len(captured) == 1
+    assert captured[0]["raw_user_text"] == ""
+    assert captured[0]["abort_if_stale"]() is True
+    assert res.output == ""
+    assert mgr._turn_acted_through_tools is False

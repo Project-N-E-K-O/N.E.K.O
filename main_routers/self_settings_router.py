@@ -278,11 +278,14 @@ async def rollback_self_settings_change(change_id: str, request: Request):
     )
     status_code = int(result.get("status_code") or (200 if result.get("success") else 500))
     if result.get("success"):
-        return {
+        resp = {
             "success": True,
             "change": result["change"],
             "reverted_change": result["reverted_change"],
         }
+        if result.get("runtime_sync_failed"):
+            resp["runtime_sync_failed"] = True
+        return resp
     if status_code == 409 and result.get("code") == "setting_drifted":
         return JSONResponse(
             {

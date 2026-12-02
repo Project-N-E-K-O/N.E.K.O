@@ -1591,6 +1591,7 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
 
     # Compensation restore when rolling back ui.language to None and character sync fails.
     prefs.ui_language = "ja"
+    isolated_env["char_langs"]["Lanlan"] = "ja"
     rec = await ledger.record_change(
         lanlan_name="Lanlan",
         setting_key="ui.language",
@@ -1606,13 +1607,19 @@ async def test_invariant_3_ui_language_lock_order_compensation_raw_override_and_
         },
     )
 
+    fail_sync_calls: list[tuple[str, str]] = []
+
     async def _failing_char_sync(_name: str, _lang: str) -> dict[str, Any]:
         assert ui_lang_lock.locked()
+        fail_sync_calls.append((_name, _lang))
         return {"success": False, "error": "char_sync_boom"}
 
     configure_host(apply_character_language_preference=_failing_char_sync)
     rb_fail = await rollback_change(rec["change_id"], force=False, lang="zh", session_manager=sm, ledger=ledger)
     assert rb_fail["success"] is False
+    assert rb_fail["status_code"] == 500
+    assert rb_fail["code"] == "char_sync_boom"
+    assert len(fail_sync_calls) == 1
     # Previous override MUST be restored and ledger entry remains 'applied'!
     assert prefs.ui_language == "ja"
     assert (await ledger.get_change(rec["change_id"]))["status"] == "applied"
@@ -4683,3 +4690,320 @@ async def test_round3_superseded_card_does_not_send_stale_frame_over_successor(
     finally:
         release_close_a.set()
         cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round4_rollback_forwards_runtime_sync_failed_and_honors_abort_if_stale(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """rollback_change forwards runtime_sync_failed (omitting on clean sync) and honors abort_if_stale in LOW undo."""
+    prefs = isolated_env["prefs"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    spec = SETTING_SPECS["noiseReductionEnabled"]
+
+    # Seed an applied change: noiseReductionEnabled True -> False.
+    fwd = await service._apply_setting_mutation(
+        spec,
+        False,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert fwd["success"] is True
+    cid1 = fwd["change"]["change_id"]
+
+    # (a) When post-commit nr_hook raises during rollback, rollback_change returns 200 + runtime_sync_failed=True.
+    async def _boom_nr(_enabled: bool) -> None:
+        raise RuntimeError("audio pipeline offline")
+
+    configure_host(apply_noise_reduction_if_current=_boom_nr)
+    rb_warn = await service.rollback_change(cid1, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_warn["success"] is True and rb_warn["status_code"] == 200
+    assert rb_warn["runtime_sync_failed"] is True
+    assert rb_warn["reverted_change"]["status"] == "reverted"
+    assert prefs.settings["noiseReductionEnabled"] is True
+
+    # Clean rollback omits runtime_sync_failed.
+    async def _ok_nr(_enabled: bool) -> None:
+        return None
+
+    configure_host(apply_noise_reduction_if_current=_ok_nr)
+    fwd2 = await service._apply_setting_mutation(
+        spec,
+        False,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    cid2 = fwd2["change"]["change_id"]
+    rb_clean = await service.rollback_change(cid2, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb_clean["success"] is True and rb_clean["status_code"] == 200
+    assert "runtime_sync_failed" not in rb_clean
+
+    # (b) LOW-risk undo in handle_self_settings_action forwards abort_if_stale into rollback_change
+    # and aborts cleanly if staleness flips while rollback_change reads ledger/state!
+    fwd3 = await service._apply_setting_mutation(
+        spec,
+        False,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    cid3 = fwd3["change"]["change_id"]
+    is_stale = False
+    orig_get_change = ledger.get_change
+
+    async def _get_change_and_turn_stale(change_id: str) -> dict[str, Any] | None:
+        nonlocal is_stale
+        row = await orig_get_change(change_id)
+        is_stale = True
+        return row
+
+    async def _extract_undo(**_kw: Any) -> ExtractedIntent:
+        return ExtractedIntent(
+            action="undo",
+            key="noiseReductionEnabled",
+            value=None,
+            user_requested_this_change=True,
+            used_llm=True,
+        )
+
+    monkeypatch.setattr(service, "extract_self_settings_intent", _extract_undo)
+    monkeypatch.setattr(ledger, "get_change", _get_change_and_turn_stale)
+
+    undo_res = await service.handle_self_settings_action(
+        lanlan_name="Lanlan",
+        lang="en",
+        action="undo",
+        request="undo noise reduction",
+        raw_user_text="undo noise reduction change",
+        session_manager=sm,
+        ledger=ledger,
+        abort_if_stale=lambda: is_stale,
+    )
+    assert undo_res["status"] == "stale"
+    assert undo_res["acted"] is False
+    assert prefs.settings["noiseReductionEnabled"] is False
+    monkeypatch.setattr(ledger, "get_change", orig_get_change)
+    assert (await ledger.get_change(cid3))["status"] == "applied"
+
+
+@pytest.mark.asyncio
+async def test_round4_persona_recent_clear_read_error_vs_ownership_loss_and_card_send_timeout(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Persona recent-clear read failure flags runtime_sync_failed while ownership loss stays clean; hung card WS times out and unlocks."""
+    from utils.persona_presets import list_persona_presets
+
+    p1 = list_persona_presets()[0]["preset_id"]
+    p2 = list_persona_presets()[1]["preset_id"]
+    spec_p = resolve_setting_spec("character.persona_preset")
+    assert spec_p is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    prefs = isolated_env["prefs"]
+
+    # (a) cm.aload_characters() failing inside _do_clear_recent preserves committed persona and flags runtime_sync_failed=True.
+    orig_aload = cm.aload_characters
+    load_count = 0
+
+    async def _fail_on_clear_read() -> dict[str, Any]:
+        nonlocal load_count
+        load_count += 1
+        # Call 1 is inside character_config_mutation_lock save; call 2 is inside _do_clear_recent!
+        if load_count >= 2:
+            raise OSError("transient disk read error during recent clear")
+        return await orig_aload()
+
+    async def _noop_init_one(_name: str, **_kw: Any) -> None:
+        return None
+
+    configure_host(get_init_one_catgirl=lambda: _noop_init_one)
+    monkeypatch.setattr(cm, "aload_characters", _fail_on_clear_read)
+    res_read_err = await service._apply_setting_mutation(
+        spec_p,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_read_err["success"] is True
+    assert res_read_err["runtime_sync_failed"] is True
+    assert res_read_err["change"]["status"] == "applied"
+
+    # (b) Losing ownership before _do_clear_recent skips silently WITHOUT flagging runtime_sync_failed!
+    monkeypatch.setattr(cm, "aload_characters", orig_aload)
+
+    async def _bump_ownership_during_init(_name: str, **_kw: Any) -> None:
+        service._PERSONA_PRESET_OWNERSHIP_SEQ["Lanlan"] = (
+            service._PERSONA_PRESET_OWNERSHIP_SEQ.get("Lanlan", 0) + 1
+        )
+
+    configure_host(get_init_one_catgirl=lambda: _bump_ownership_during_init)
+    res_lost_own = await service._apply_setting_mutation(
+        spec_p,
+        p2,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_lost_own["success"] is True
+    assert "runtime_sync_failed" not in res_lost_own
+
+    # (c) Hung WS in _emit_confirmation_card times out cleanly, withdraws unsent card, releases slot lock for successor.
+    cards.reset_for_tests()
+    monkeypatch.setattr(service, "_CARD_FRAME_SEND_TIMEOUT_SECONDS", 0.05)
+    spec_m = SETTING_SPECS["autoMemoryRecallEnabled"]
+    never_finish = asyncio.Event()
+
+    class _HungWs:
+        async def send_json(self, _payload: dict[str, Any]) -> None:
+            await never_finish.wait()
+
+    class _HealthyWs:
+        def __init__(self) -> None:
+            self.frames: list[dict[str, Any]] = []
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            self.frames.append(payload)
+
+    try:
+        state_m = {"value": True, "cas_revision": prefs.revision, "cas_hash": None, "target_name": ""}
+        _txt, emitted_hung, card_hung = await service._emit_confirmation_card(
+            spec=spec_m,
+            lanlan_name="Lanlan",
+            lang="en",
+            via="tool",
+            target_value=False,
+            state=state_m,
+            conflict_warnings=[],
+            websocket=_HungWs(),
+            session_manager=sm,
+            ledger=ledger,
+        )
+        assert emitted_hung is False and card_hung is None
+        assert cards.waiting_rows() == []
+
+        # Slot lock was released; successor card over a healthy WS emits immediately.
+        healthy_ws = _HealthyWs()
+        _txt2, emitted_ok, card_ok = await asyncio.wait_for(
+            service._emit_confirmation_card(
+                spec=spec_m,
+                lanlan_name="Lanlan",
+                lang="en",
+                via="tool",
+                target_value=False,
+                state=state_m,
+                conflict_warnings=[],
+                websocket=healthy_ws,
+                session_manager=sm,
+                ledger=ledger,
+            ),
+            timeout=1.0,
+        )
+        assert emitted_ok is True and card_ok is not None
+        assert len(healthy_ws.frames) == 1
+    finally:
+        never_finish.set()
+        cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_round4_ui_language_drift_compensation_failure_returns_error_not_clean_drift(
+    isolated_env,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """When ui.language rollback hits racing character drift AND UI override compensation also fails, return 500 error (not 409 clean drift)."""
+    prefs = isolated_env["prefs"]
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    spec = SETTING_SPECS["ui.language"]
+
+    cm.characters["\u732b\u5a18"]["CharA"] = {"_reserved": {}}
+    cm.characters["\u5f53\u524d\u732b\u5a18"] = "CharA"
+    prefs.ui_language = "en"
+    char_lang_state = {"CharA": "en"}
+    _unset = object()
+
+    async def _apply_char_lang(
+        name: str,
+        language: str,
+        *,
+        expected_language: Any = _unset,
+    ) -> dict[str, Any]:
+        cur = char_lang_state.get(name)
+        if expected_language is not _unset and cur != expected_language:
+            return {
+                "success": False,
+                "conflict": True,
+                "drifted": True,
+                "current_value": cur,
+                "previous_language": cur,
+            }
+        char_lang_state[name] = language
+        return {"success": True, "language": language, "previous_language": cur}
+
+    async def _persist_ui_and_sync(normalized: str) -> dict[str, Any]:
+        prefs.ui_language = normalized
+        conv_sync = await _apply_char_lang("CharA", normalized)
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "CharA",
+            "conversation_sync": conv_sync,
+        }
+
+    async def _racing_read(name: str) -> str | None:
+        # Stale pre-read sees "ja", then concurrent writer flips CharA to "ko".
+        char_lang_state[name] = "ko"
+        return "ja"
+
+    configure_host(
+        read_character_language_preference=_racing_read,
+        apply_character_language_preference=_apply_char_lang,
+        persist_ui_language_and_sync=_persist_ui_and_sync,
+    )
+
+    fwd = await service._apply_setting_mutation(
+        spec,
+        "ja",
+        lanlan_name="CharA",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert fwd["success"] is True
+    cid = fwd["change"]["change_id"]
+
+    # Force compensation write back to "ja" to fail (returns False) after rollback saved "en".
+    orig_asave_ui = service.asave_ui_language_override
+
+    async def _fail_on_compensation(val: str | None) -> bool:
+        if val == "ja":
+            return False
+        return await orig_asave_ui(val)
+
+    monkeypatch.setattr(service, "asave_ui_language_override", _fail_on_compensation)
+
+    rb = await service.rollback_change(cid, force=False, lang="en", session_manager=sm, ledger=ledger)
+    assert rb["success"] is False
+    assert rb["status_code"] == 500
+    assert rb["code"] == "ui_language_compensation_failed"
+    assert char_lang_state["CharA"] == "ko"
+    assert (await ledger.get_change(cid))["status"] == "applied"

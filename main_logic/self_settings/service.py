@@ -205,6 +205,7 @@ def configure_host(**hooks: Any) -> None:
 
 
 _CARD_SEND_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+_CARD_FRAME_SEND_TIMEOUT_SECONDS = 5.0
 
 
 def reset_host_for_tests() -> None:
@@ -1005,20 +1006,25 @@ async def _apply_setting_mutation(
                                 char_name,
                                 prev_override,
                             )
-                        err_msg = (
-                            "setting_drifted"
-                            if sync_drifted
-                            else (
+                        # Only report a clean drift (409) when the pre-existing UI override was
+                        # cleanly restored; if compensation itself failed, report an explicit
+                        # error (500) because UI override and character locale are partially split.
+                        clean_drift = bool(sync_drifted and restored)
+                        if clean_drift:
+                            err_msg = "setting_drifted"
+                        elif sync_drifted:
+                            err_msg = "ui_language_compensation_failed"
+                        else:
+                            err_msg = (
                                 str(sync_res.get("error") or "ui_language_sync_failed")
                                 if isinstance(sync_res, dict)
                                 else "ui_language_sync_failed"
                             )
-                        )
                         return (
                             False,
                             sync_res if isinstance(sync_res, dict) else None,
                             err_msg,
-                            sync_drifted,
+                            clean_drift,
                         )
                     return True, sync_res, "", False
 
@@ -1735,15 +1741,17 @@ async def _apply_setting_mutation(
                 ledger_committed = False
                 memory_settled = False
                 recent_cleared = False
+                recent_clear_failed = False
 
                 async def _do_clear_recent() -> None:
-                    nonlocal recent_cleared
+                    nonlocal recent_cleared, recent_clear_failed
                     async with recent_clear_lock, character_config_mutation_lock:
                         if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
                             return
                         try:
                             latest_chars = await cm.aload_characters()
                         except Exception as read_exc:
+                            recent_clear_failed = True
                             logger.warning(
                                 "[%s] self_settings persona_preset recent-clear ownership read failed: %s",
                                 lanlan_name,
@@ -1793,6 +1801,7 @@ async def _apply_setting_mutation(
                                 )
                         except RecentFileDeletedError:
                             return
+                        recent_clear_failed = False
                         recent_cleared = True
 
                 async def _on_memory_settled() -> None:
@@ -2036,6 +2045,8 @@ async def _apply_setting_mutation(
                         lanlan_name,
                         clear_exc,
                     )
+                if recent_clear_failed and not recent_cleared:
+                    runtime_sync_failed = True
 
                 persona_result: dict[str, Any] = {
                     "success": True,
@@ -2212,7 +2223,17 @@ async def _emit_confirmation_card(
         async with slot_lock:
             for old_qid in card.superseded_question_ids:
                 try:
-                    await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+                    await asyncio.wait_for(
+                        ws.send_json(cards.closed_frame(lanlan_name, old_qid)),
+                        timeout=_CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings supersede close send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        old_qid,
+                    )
                 except Exception as exc:
                     logger.debug(
                         "[%s] self_settings supersede close send failed: %s",
@@ -2227,8 +2248,18 @@ async def _emit_confirmation_card(
                 superseded_before_send = True
             else:
                 try:
-                    await ws.send_json(cards.card_frame(card))
+                    await asyncio.wait_for(
+                        ws.send_json(cards.card_frame(card)),
+                        timeout=_CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                    )
                     sent = True
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "[%s] self_settings card send timed out after %.1fs (question_id=%s)",
+                        lanlan_name,
+                        _CARD_FRAME_SEND_TIMEOUT_SECONDS,
+                        card.question_id,
+                    )
                 except Exception as exc:
                     logger.warning("[%s] self_settings card send failed: %s", lanlan_name, type(exc).__name__)
     finally:
@@ -2306,6 +2337,7 @@ async def rollback_change(
     lang: str = "zh",
     session_manager: dict | None = None,
     ledger: SelfSettingsLedger | None = None,
+    abort_if_stale: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Roll back a recorded ledger change after drift verification (used by REST & undo)."""
     active_ledger = ledger or get_default_ledger()
@@ -2332,6 +2364,9 @@ async def rollback_change(
             "current_value": drift_current,
             "expected_value": expected_value,
         }
+
+    if callable(abort_if_stale) and abort_if_stale():
+        return {"success": False, "status_code": 409, "code": "stale"}
 
     apply_res = await _apply_setting_mutation(
         spec,
@@ -2376,13 +2411,16 @@ async def rollback_change(
 
     reverted_record = await active_ledger.get_change(change_id)
     bump_settings_write_generation()
-    return {
+    rollback_resp: dict[str, Any] = {
         "success": True,
         "status_code": 200,
         "change": apply_res["change"],
         "reverted_change": reverted_record,
         "summary": apply_res.get("summary", ""),
     }
+    if apply_res.get("runtime_sync_failed"):
+        rollback_resp["runtime_sync_failed"] = True
+    return rollback_resp
 
 
 async def handle_self_settings_action(
@@ -2546,8 +2584,11 @@ async def handle_self_settings_action(
                 lang=norm_lang,
                 session_manager=session_manager,
                 ledger=active_ledger,
+                abort_if_stale=abort_if_stale,
             )
             if not rb.get("success"):
+                if rb.get("code") == "stale":
+                    return {"status": "stale", "text": "", "acted": False}
                 if rb.get("code") == "setting_drifted":
                     return {
                         "status": "drifted",

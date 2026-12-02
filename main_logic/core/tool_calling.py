@@ -28,7 +28,7 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic import public_knowledge
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
-from main_logic.core._shared import _reply_observation_owner
+from main_logic.core._shared import _reply_observation_owner, _tool_call_fallback_turn_id
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
@@ -229,6 +229,10 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
+        # Capture the current speech_id BEFORE the first await (light_bubble) so
+        # unowned calls (reply_owner=None) still detect a turn switch that happens
+        # while the wait-bubble send is in flight.
+        fallback_turn_id = str(getattr(self, "current_speech_id", "") or "")
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
@@ -253,9 +257,11 @@ class ToolCallingMixin:
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
             owner_token = _reply_observation_owner.set(call.reply_owner)
+            turn_token = _tool_call_fallback_turn_id.set(fallback_turn_id)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
+                _tool_call_fallback_turn_id.reset(turn_token)
                 _reply_observation_owner.reset(owner_token)
         else:
             result = await self.tool_registry.execute(call)
@@ -433,7 +439,8 @@ class ToolCallingMixin:
         owner = _reply_observation_owner.get()
         current_turn = str(getattr(self, "current_speech_id", "") or "")
         owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""
-        origin_turn_id = owner_speech_id or current_turn
+        fallback_turn_id = _tool_call_fallback_turn_id.get() or current_turn
+        origin_turn_id = owner_speech_id or fallback_turn_id
         user_text = (
             getattr(self, "_latest_user_utterance", "")
             if owner is not None and owner_speech_id and owner_speech_id == current_turn

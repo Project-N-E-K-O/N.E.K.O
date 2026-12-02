@@ -384,6 +384,10 @@ class _ReplyTurn:
 
 
 _reply_observation_owner = contextvars.ContextVar("reply_observation_owner", default=None)
+_tool_call_fallback_turn_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "tool_call_fallback_turn_id",
+    default="",
+)
 
 
 def _taken_over_reply_turn(kind) -> _ReplyTurn | None:
