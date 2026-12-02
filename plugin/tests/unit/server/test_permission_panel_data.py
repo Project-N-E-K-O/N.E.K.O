@@ -2873,19 +2873,51 @@ def test_the_gap_file_is_read_with_the_summary(tmp_path):
 
 
 @pytest.mark.parametrize("content", ["not json", "[]", '{"gap_at": "soon"}', "{}"])
-def test_a_gap_file_that_is_not_one_is_ignored(tmp_path, content):
+def test_a_gap_file_that_is_not_one_is_a_gap_of_its_own(tmp_path, content):
+    """Damaged, or a newer build's format: the gap it held is unknown."""
     from plugin.server.application.plugins.permission_usage import GAP_FILE
 
     (tmp_path / "audit").mkdir()
-    (tmp_path / "audit" / GAP_FILE).write_text(content, encoding="utf-8")
+    gap_file = tmp_path / "audit" / GAP_FILE
+    gap_file.write_text(content, encoding="utf-8")
     _summary_path(tmp_path).write_text(json.dumps({
         "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
     }), encoding="utf-8")
-    index = _index(tmp_path)
-    assert index.last_use_since() == NOW - timedelta(days=90)
-    # Moved aside: not read (nor logged) again at the next start.
-    assert not (tmp_path / "audit" / GAP_FILE).exists()
+    index = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert index.last_use_since() == index._created
+    # Moved aside, kept for a look; the gap file now holds this run's start.
     assert (tmp_path / "audit" / (GAP_FILE + ".bad")).read_text(encoding="utf-8") == content
+    assert json.loads(gap_file.read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
+
+
+def test_a_gap_file_busy_for_a_moment_is_read_after_a_retry(tmp_path, monkeypatch):
+    """Windows reports the file busy (e.g. a scanner) on the first open:
+    read on a retry, so the run is not counted as a gap."""
+    import builtins
+
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    gap_file = tmp_path / "audit" / GAP_FILE
+    gap_file.write_text(json.dumps({"gap_at": _ts(timedelta(days=2))}), encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    real_open = builtins.open
+    busy = {"left": 2}  # two short backoffs (15 ms) before the read works
+
+    def flaky(name, *args, **kwargs):
+        if str(name) == str(gap_file) and busy["left"]:
+            busy["left"] -= 1
+            error = PermissionError("busy")
+            error.winerror = 32  # ERROR_SHARING_VIOLATION
+            raise error
+        return real_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", flaky)
+    index = _index(tmp_path, created=NOW - timedelta(minutes=1))
+    assert index.last_use_since() == NOW - timedelta(days=2)
+    assert busy["left"] == 0
 
 
 def test_a_gap_file_that_cannot_be_read_is_a_gap_of_its_own(tmp_path, monkeypatch):

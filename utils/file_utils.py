@@ -729,6 +729,19 @@ def replace_with_busy_retry(temp_path: str | os.PathLike[str], target_path: Path
     _replace_with_busy_retry(str(temp_path), target_path)
 
 
+def read_bytes_with_busy_retry(path: str | os.PathLike[str], limit: int) -> bytes:
+    """Read up to ``limit`` bytes of ``path`` under the bounded Windows
+    "file is busy" retry policy (none on an event loop, see above)."""
+    read: list[bytes] = []
+
+    def attempt() -> None:
+        with open(path, "rb") as stream:
+            read[:] = [stream.read(limit)]
+
+    _with_busy_retry(attempt)
+    return read[0]
+
+
 def unlink_tolerating_replace(path: str | os.PathLike[str], *, missing_ok: bool = False) -> None:
     """Delete a file using the bounded Windows busy retry policy."""
     _with_busy_retry(lambda: Path(path).unlink(missing_ok=missing_ok))
