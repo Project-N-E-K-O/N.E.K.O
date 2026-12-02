@@ -142,7 +142,7 @@ from .characters import CharactersMixin
 from .core_config import CoreConfigMixin
 from .migrations import MigrationsMixin
 from .quota import QuotaMixin, extract_billable_tokens  # noqa: F401
-from .storage_roots import StorageRootsMixin
+from .storage_roots import StorageRootsMixin, reset_announced_app_data_dirs
 from .voice_storage import VoiceStorageMixin
 from .workshop import WorkshopMixin
 
@@ -206,6 +206,17 @@ class ConfigManager(
 # Global configuration-manager instance
 _config_manager = None
 _config_manager_migrated = False
+_config_manager_lock = threading.RLock()
+_config_manager_owned_instance = None
+_config_manager_env_key: tuple[str, str] | None = None
+
+
+def _storage_env_key() -> tuple[str, str]:
+    """Return the storage-root environment tuple that invalidates the cached singleton."""
+    return (
+        os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip(),
+        os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip(),
+    )
 
 
 def _ensure_config_manager_migrated():
@@ -263,20 +274,39 @@ def _ensure_config_manager_migrated():
 
 def reset_config_manager_cache() -> None:
     """Clear the process-local ConfigManager singleton cache."""
-    global _config_manager, _config_manager_migrated
-    _config_manager = None
-    _config_manager_migrated = False
+    global _config_manager, _config_manager_migrated, _config_manager_owned_instance, _config_manager_env_key
+    with _config_manager_lock:
+        _config_manager = None
+        _config_manager_owned_instance = None
+        _config_manager_env_key = None
+        _config_manager_migrated = False
+        reset_announced_app_data_dirs()
 
 
 def get_config_manager(app_name=None, *, migrate=True):
     """Get the config manager singleton, defaulting to APP_NAME from config."""
-    global _config_manager, _config_manager_migrated
-    if _config_manager is None:
-        _config_manager = ConfigManager(app_name)
-        _config_manager_migrated = False
+    global _config_manager, _config_manager_migrated, _config_manager_owned_instance, _config_manager_env_key
+    with _config_manager_lock:
+        env_key = _storage_env_key()
+        if (
+            _config_manager is not None
+            and _config_manager is _config_manager_owned_instance
+            and _config_manager_env_key != env_key
+        ):
+            _config_manager = None
+            _config_manager_owned_instance = None
+            _config_manager_env_key = None
+            _config_manager_migrated = False
+        if _config_manager is None:
+            instance = ConfigManager(app_name)
+            _config_manager = instance
+            _config_manager_owned_instance = instance
+            _config_manager_env_key = env_key
+            _config_manager_migrated = False
+        manager = _config_manager
     if migrate:
         _ensure_config_manager_migrated()
-    return _config_manager
+    return _config_manager if _config_manager is not None else manager
 
 
 def peek_app_docs_dir():
@@ -314,9 +344,19 @@ def get_runtime_config_path(filename):
 
 def get_plugins_directory(app_name=None):
     """Get the user plugin root directory, defaulting to ``plugins`` under the app documents directory."""
-    manager = ConfigManager(app_name)
-    manager.ensure_plugins_directory()
-    return manager.plugins_dir
+    use_singleton = (
+        app_name is None
+        or app_name == APP_NAME
+        or (_config_manager is not None and getattr(_config_manager, "app_name", None) == app_name)
+    )
+    if use_singleton:
+        manager = get_config_manager(app_name, migrate=False)
+    else:
+        manager = ConfigManager(app_name)
+    plugins_dir = manager.plugins_dir
+    if not Path(plugins_dir).exists():
+        manager.ensure_plugins_directory()
+    return plugins_dir
 
 
 PLUGIN_DEV_DIRECTORY_NAME = "plugin_dev"
