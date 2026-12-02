@@ -910,7 +910,10 @@ def test_build_merge_reflection_confirmed_at_chronological_and_auto_confirmed_ru
 
 
 def test_build_merge_reflection_confirmed_at_ignores_non_confirmed_and_logs_unparseable(caplog):
+    from memory._reflection import refine as refine_mod
     from memory._reflection.refine import build_merge_reflection
+
+    assert refine_mod.logger.name.startswith("N.E.K.O.Memory.")
 
     now = datetime(2026, 6, 15, 12, 0, 0)
     kwargs = {"id_factory": lambda text: f"ref_{text}", "normalizer": lambda e: e}
@@ -944,7 +947,7 @@ def test_build_merge_reflection_confirmed_at_ignores_non_confirmed_and_logs_unpa
     assert merged["confirmed_at"] == "2026-04-01T11:00:00+02:00"
 
     # Mixed parseable and unparseable confirmed_at across confirmed sources:
-    # picks the parseable one and emits a debug log for the skipped value.
+    # picks the parseable one and emits a debug log under N.E.K.O.Memory.
     src_bad_ts = {
         "id": "r_bad_ts",
         "text": "user enjoys tea",
@@ -954,7 +957,7 @@ def test_build_merge_reflection_confirmed_at_ignores_non_confirmed_and_logs_unpa
         "source_fact_ids": ["f3"],
     }
     caplog.clear()
-    with caplog.at_level(logging.DEBUG, logger="memory._reflection.refine"):
+    with caplog.at_level(logging.DEBUG, logger=refine_mod.logger.name):
         merged_mixed = build_merge_reflection(
             [src_confirmed, src_bad_ts],
             [],
@@ -969,7 +972,8 @@ def test_build_merge_reflection_confirmed_at_ignores_non_confirmed_and_logs_unpa
         for rec in caplog.records
     )
 
-    # All-unparseable confirmed_at still falls back deterministically and logs debug.
+    # All-unparseable confirmed_at falls back to now.isoformat() so downstream
+    # promotion Pass 2 never stalls on a corrupt timestamp, and logs debug.
     src_bad_ts_2 = {
         "id": "r_bad_ts_2",
         "text": "user brews tea",
@@ -979,7 +983,7 @@ def test_build_merge_reflection_confirmed_at_ignores_non_confirmed_and_logs_unpa
         "source_fact_ids": ["f4"],
     }
     caplog.clear()
-    with caplog.at_level(logging.DEBUG, logger="memory._reflection.refine"):
+    with caplog.at_level(logging.DEBUG, logger=refine_mod.logger.name):
         merged_all_bad = build_merge_reflection(
             [src_bad_ts, src_bad_ts_2],
             [],
@@ -988,7 +992,7 @@ def test_build_merge_reflection_confirmed_at_ignores_non_confirmed_and_logs_unpa
             now,
             **kwargs,
         )
-    assert merged_all_bad["confirmed_at"] == "aaa-invalid"
+    assert merged_all_bad["confirmed_at"] == now.isoformat()
     assert sum("unparseable confirmed_at" in rec.message for rec in caplog.records) == 2
 
 

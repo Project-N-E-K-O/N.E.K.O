@@ -651,10 +651,12 @@ def make_reflection_archive_handler(reflection_engine):
         # 2. If a crash occurred after ``record_and_save`` already wrote
         #    the mutated view and before advancing the sentinel, the entry
         #    is already gone from the active view and ``entry_snapshot`` in
-        #    the event log is its only copy (kept across log compaction
-        #    because ``make_archive_copy_check`` sees the id missing from
-        #    the shard — matching the live path's already-accepted risk
-        #    when shard append fails).
+        #    the event log is its only copy. While the shard remains
+        #    corrupt, ``make_archive_copy_check`` cannot read the shard
+        #    index (returns ``None``) and retains all archive events on
+        #    that side across log compaction; once repaired, retention
+        #    depends on fingerprint matching — matching the live path's
+        #    already-accepted risk when shard append fails.
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -753,8 +755,10 @@ def make_persona_archive_handler(persona_manager):
         # be re-archived automatically; if ``record_and_save`` already
         # wrote the mutated view before crashing prior to updating the
         # sentinel, ``entry_snapshot`` in the event log remains the only
-        # copy (preserved across log compaction by
-        # ``make_archive_copy_check`` because the shard lacks the id).
+        # copy: while the shard is corrupt, ``make_archive_copy_check``
+        # cannot read the shard index (returns ``None``) and retains all
+        # archive events on that side across log compaction; once
+        # repaired, retention depends on fingerprint matching.
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,

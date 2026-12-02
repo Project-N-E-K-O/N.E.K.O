@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-import logging
 
 from memory.evidence import (
     counted_fact_ids,
@@ -23,8 +22,9 @@ from memory.speaker_trust import (
     normalize_trust,
     provenance_of_entries,
 )
+from utils.logger_config import get_module_logger
 
-logger = logging.getLogger(__name__)
+logger = get_module_logger(__name__, "Memory")
 
 _SCOPE_FIELDS = ("subject_kind", "subject_id", "scope")
 _PROVENANCE_KEYS = (
@@ -333,12 +333,10 @@ def build_merge_reflection(
     }
     if best_status == "confirmed":
         confirmed_srcs = [s for s in srcs if s.get("status") == "confirmed"]
-        confirmed_times: list[str] = []
         parsed_confirmed: list[tuple[datetime, str]] = []
         for source in confirmed_srcs:
             ts = source.get("confirmed_at")
             if isinstance(ts, str) and ts.strip():
-                confirmed_times.append(ts)
                 parsed = _parse_oldest_at(ts)
                 if parsed is not None:
                     parsed_confirmed.append(parsed)
@@ -351,8 +349,6 @@ def build_merge_reflection(
                     )
         if parsed_confirmed:
             built["confirmed_at"] = min(parsed_confirmed, key=lambda item: item[0])[1]
-        elif confirmed_times:
-            built["confirmed_at"] = min(confirmed_times)
         else:
             built["confirmed_at"] = now.isoformat()
         if confirmed_srcs and all(s.get("auto_confirmed") for s in confirmed_srcs):

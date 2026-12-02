@@ -465,8 +465,9 @@ class PromotionMixin:
                         # scoped persona entry afterwards, so none is written.
                         continue
                     # Seen in others' words on enough days, the first long
-                    # enough ago. A merge resets confirmed_at but keeps the
-                    # days, so it does not restart the wait.
+                    # enough ago. Scoped promotion gates on observed_days
+                    # (preserved across merges) rather than confirmed_at, so
+                    # a merge does not restart the wait.
                     if not scoped_promotion_ready(r, now):
                         continue
                     # For the log: days since it was first seen.
