@@ -454,18 +454,19 @@ async def test_the_upsert_route(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "experience_store", store)
     body = routes.ExperienceUpsertRequest(
         key="watch:job-1", kind="video", source="watch_together", title="Dune", status="ongoing",
-        progress="watched to 12:30 of 45:00", event_end_at="2026-12-02T12:00:00+00:00",
+        progress="watched to 12:30 of 45:00", event_end_at="2026-12-02T12:00:00+05:00",
     )
     created = await routes.upsert_experience(_request(), NAME, body)
     assert created["ok"] is True and created["result"] == "created"
     assert (await routes.upsert_experience(_request(), NAME, body))["result"] == "unchanged"
     [card] = store.load_cards(NAME)
-    # Stored as naive local time: the moment the request named, without its offset.
+    # Stored as naive local time: the moment the request named, without its offset. (The
+    # request's offset is one no CI machine runs in, so dropping it unconverted shows.)
     from datetime import datetime
 
     stored = datetime.fromisoformat(card["event_end_at"])
     assert card["id"] == created["id"] and stored.tzinfo is None
-    assert stored == datetime.fromisoformat("2026-12-02T12:00:00+00:00").astimezone().replace(tzinfo=None)
+    assert stored == datetime.fromisoformat("2026-12-02T12:00:00+05:00").astimezone().replace(tzinfo=None)
 
     # Main numbers its writes; one that arrives after a later one is refused.
     later = body.model_copy(update={"status": "completed", "progress": "", "writer": "main-1", "sequence": 8})
