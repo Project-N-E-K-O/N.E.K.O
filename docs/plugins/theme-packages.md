@@ -27,17 +27,32 @@ For example, `assets/neko/ui/composer.json` can customize only the light input a
 
 | File under `assets/neko/ui/` | Fields in each mode |
 | --- | --- |
-| `chat.json` | `background`, `panel_background`, `gradient`, `panel_gradient`, `shell_radius`, `panel_radius`, `opacity`, `blur`, `tint`, `shadow`, `image`, `image_fit`, `image_position`, `image_repeat`, `glow_color`, `glow_strength`, `glow_size` |
+| `chat.json` | `background`, `panel_background`, `gradient`, `panel_gradient`, `shell_radius`, `panel_radius`, `corner_style`, `top_fade`, `opacity`, `blur`, `tint`, `shadow`, `image`, `image_fit`, `image_position`, `image_repeat`, `image_brightness`, `glow_color`, `glow_strength`, `glow_size` |
 | `composer.json` | `background`, `text`, `border`, `placeholder`, `radius` |
 | `send.json` | `background`, `text` |
 | `topbar.json` | `background`, `text` |
 | `chrome.json` | `accent`, `surface`, `text` |
-| `bubbles.json` | `radius` |
+| `bubbles.json` | `radius`, `veil` |
 | `assistant-bubble.json`, `user-bubble.json` | `background`, `text`, `gradient`, `border`, `border_width` |
 | `tool-bubble.json` | `background`, `text` |
 | `typography.json` | `family`, `size`, `line_height` |
+| `tool-button.json` | `background`, `text`, `hover` |
+| `code.json`, `status.json`, `chip.json` | `background`, `text` |
+| `attachment.json` | `background`, `radius` |
+| `panel.json` | `background`, `text`, `muted_text`, `separator`, `border`, `border_width` |
+| `popover.json`, `recommendation.json` | `background`, `text`, `border`, `radius` |
+| `dialog.json` | `background`, `text`, `overlay`, `radius` |
+| `message.json` | `link`, `highlight`, `text_gradient`, `accent_background` |
+| `scrollbar.json` | `thumb`, `track` |
+| `glass.json` | `panel_tint`, `highlight`, `rim`, `bubble_tint`, `corner_glow`, `edge_gradient`, `sheen`, `inner_glow`, `lens`, `thickness`, `dispersion`, `filter`, `panel_blur`, `bubble_filter`, `glow_pulse`, `glow_period`, `sweep`, `noise`, `specular`, `ambient`, `caustic` |
 
 Each property takes a JSON string. Colors, sizes, effects and other values use the same validation as the equivalent v1 values below. The `image` field takes a plain path such as `images/chat.webp` or the value `none`. The ZIP may also include `images/` and `README.txt`. Version 2 omits `theme.json`. The preview reports ignored settings when it encounters an unknown resource or field. Invalid values for known fields fail validation.
+
+The user can apply a theme with **Enable additional glass and animation effects** checked. A different package starts with the box unchecked. This enables the glass filters, panel glow animation, and lighting effects for that selection. The full-size panel glow uses `chat.glow_color` and a positive `glass.glow_pulse` from 0 to 1. `glass.glow_period` accepts 2–60 seconds in `s` or `ms`. Sweep and caustics share one animated layer per chat surface. Continuous animation and pointer tracking honor the system's reduced-motion preference. The host suspends glass filters while the full chat message list scrolls.
+
+`glass.filter` and `glass.bubble_filter` accept `none` or one each of `blur()` (0–24px), `saturate()`, `brightness()`, and `contrast()` (0–400%), with functions separated by spaces. `glass.panel_blur` accepts `none` or `blur()` (0–24px). Lighting intensities accept values from 0 to 1.
+
+The static glass intensities accept values from 0 to 1. `chat.corner_style` accepts `round` and `continuous` in renderers that support CSS `corner-shape`. `chat.top_fade` controls the compact history fade from 0 (off) to 1 (native strength). `chat.image_brightness` ranges from 0 (darkest) to 1 (original) when a background image is present. Setting `bubbles.veil` to `"0"` clears the fill and blur of user and assistant bubbles. `"1"` retains their configured or native paint.
 
 ## Version 1 ZIP
 
@@ -90,8 +105,15 @@ Use UTF-8 JSON with unique keys. The package ID is 1–64 characters using lower
 | Chat surface shadow | `--nts-shadow` (`none` or up to four shadow layers with 2–4 lengths in px, rem or em, an optional color and optional `inset`) |
 | Static chat edge glow | `--nts-panel-glow-color` enables the glow. `--nts-panel-glow-strength` (0–1) and `--nts-panel-glow-size` (0–64px) are optional. |
 | Background | `--nts-chat-bg-image`, `--nts-chat-bg-position`, `--nts-chat-bg-repeat`, `--nts-chat-bg-fit` |
+| Tools and content | `--nts-button-bg`, `--nts-button-text`, `--nts-button-hover-bg`, `--nts-code-bg`, `--nts-code-text`, `--nts-image-bg`, `--nts-status-bg`, `--nts-status-text`, `--nts-card-radius` |
+| Panel and overlays | `--nts-panel-bg`, `--nts-panel-text`, `--nts-panel-text-sub`, `--nts-panel-border`, `--nts-panel-border-color`, `--nts-panel-border-width` (0–4px), `--nts-popover-bg`, `--nts-popover-text`, `--nts-popover-border`, `--nts-popover-radius`, `--nts-modal-bg`, `--nts-modal-text`, `--nts-overlay-bg`, `--nts-modal-radius` |
+| Message details | `--nts-rec-bg`, `--nts-rec-text`, `--nts-rec-border`, `--nts-rec-radius`, `--nts-chip-bg`, `--nts-chip-text`, `--nts-link`, `--nts-highlight`, `--nts-accent-bg`, `--nts-text-gradient`, `--nts-scrollbar-thumb`, `--nts-scrollbar-track` |
+| Glass | `--nts-panel-glass-tint`, `--nts-glass-highlight`, `--nts-glass-rim`, `--nts-bubble-glass-tint`, `--nts-panel-corner-glow`, `--nts-panel-edge-gradient`, `--nts-panel-sheen`, `--nts-panel-inner-glow`, `--nts-glass-lens`, `--nts-glass-thickness`, `--nts-glass-dispersion` |
+| Additional glass and animation effects | `--nts-glass-filter`, `--nts-panel-glass-blur`, `--nts-bubble-glass-filter`, `--nts-panel-glow-pulse`, `--nts-panel-glow-speed`, `--nts-glass-sheen`, `--nts-glass-noise`, `--nts-glass-specular`, `--nts-ambient-glow`, `--nts-glass-caustic` |
 
 Colors accept hex, `transparent`, and comma separated `rgb()`, `rgba()`, `hsl()`, or `hsla()`. Linear gradients can have an angle in degrees and two to eight color stops with optional percentages. Background image values use `none` or a reference to a packaged image. Fit accepts `cover` and `contain`. Position accepts `center`, `top`, `bottom`, `left`, and `right`. Repeat accepts `no-repeat`, `repeat`, `repeat-x`, and `repeat-y`.
+
+`--nts-panel-gradient` is an alias for `--nts-chat-panel-gradient`. If both appear in the same palette, the canonical field takes precedence. Panel and bubble outlines use inset shadows and leave the layout dimensions unchanged.
 
 When a palette includes both `--nts-chat-bg` and `--nts-ai-bubble-text`, the compact chat preview uses that text color. Choose a foreground that is legible against both the chat surface and the assistant bubble.
 

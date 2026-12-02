@@ -1,12 +1,13 @@
 """Host settings for installing and selecting local theme packages."""
 
+import asyncio
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field, StrictBool
 
 from main_routers.local_access import is_direct_loopback_request, is_same_origin_browser_request
 from main_routers.shared_state import get_templates
@@ -22,6 +23,7 @@ _Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 class Selection(BaseModel):
     sha256: _Digest | None
+    effects_enabled: StrictBool = False
 
 
 def _store() -> ThemePackageStore:
@@ -70,10 +72,11 @@ def settings_page(request: Request):
 @router.get(_API, dependencies=[Depends(_require_local)])
 def list_packages():
     store = _store()
-    active = store.active()
+    active, effects_enabled = store.active_selection()
     return JSONResponse({
         "packages": store.installed(),
         "active": active.info["sha256"] if active else None,
+        "effects_enabled": effects_enabled,
     }, headers=_NO_STORE)
 
 
@@ -104,18 +107,39 @@ async def install(request: Request, sha256: Annotated[str, Query(pattern=r"^[0-9
 
 
 @router.put(f"{_API}/active", dependencies=[Depends(_require_settings_request)])
-def set_active_package(selection: Selection):
+async def set_active_package(selection: Selection, request: Request):
     try:
-        _store().set_active_package(selection.sha256)
+        await run_in_threadpool(lambda: _store().set_active_package(selection.sha256, selection.effects_enabled))
     except (FileNotFoundError, ThemePackageError):
         raise HTTPException(404) from None
+    event = getattr(request.app.state, "theme_package_changed", None)
+    request.app.state.theme_package_changed = asyncio.Event()
+    if event is not None:
+        event.set()
     return Response(status_code=204, headers=_NO_STORE)
+
+
+@router.get(f"{_API}/changes", dependencies=[Depends(_require_local)])
+async def selection_changes(request: Request):
+    if not is_same_origin_browser_request(request):
+        raise HTTPException(403)
+
+    async def events():
+        state = request.app.state
+        if not hasattr(state, "theme_package_changed"):
+            state.theme_package_changed = asyncio.Event()
+        while True:
+            changed = state.theme_package_changed
+            yield "event: selection\ndata: updated\n\n"
+            await changed.wait()
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=_NO_STORE)
 
 
 @router.get(f"{_API}/active.css", dependencies=[Depends(_require_local)])
 def active_stylesheet():
-    package = _store().active()
-    return Response(package.stylesheet() if package else "", media_type="text/css", headers=_NO_STORE)
+    package, effects_enabled = _store().active_selection()
+    return Response(package.stylesheet(effects_enabled) if package else "", media_type="text/css", headers=_NO_STORE)
 
 
 @router.get(f"{_API}/image/{{digest}}/{{name}}", dependencies=[Depends(_require_local)])

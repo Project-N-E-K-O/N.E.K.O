@@ -1,5 +1,6 @@
 {
     "themePackages": {
+        "effects": "Ativar efeitos adicionais de vidro e animação",
         "title": "Pacotes de temas",
         "current": "Temas instalados",
         "default": "Tema padrão",

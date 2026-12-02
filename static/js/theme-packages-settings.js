@@ -6,6 +6,7 @@
     const fileInput = byId('file');
     const preview = byId('preview');
     const apply = byId('apply');
+    const effects = byId('effects');
     const retry = byId('retry');
     const install = byId('install');
     const status = byId('status');
@@ -16,6 +17,13 @@
     let busy = false;
     let ready = false;
     let statusKey = '';
+    let active = '';
+    let activeEffects = false;
+
+    function syncEffects() {
+        effects.checked = selection.value !== '' && selection.value === active && activeEffects;
+        effects.disabled = busy || !ready || !selection.value;
+    }
 
     function updateStatus(key) {
         statusKey = key;
@@ -44,7 +52,7 @@
     async function run(operation) {
         if (busy) return;
         busy = true;
-        selection.disabled = apply.disabled = install.disabled = fileInput.disabled = retry.disabled = true;
+        selection.disabled = apply.disabled = effects.disabled = install.disabled = fileInput.disabled = retry.disabled = true;
         updateStatus('');
         try {
             await operation();
@@ -53,6 +61,7 @@
         } finally {
             busy = false;
             selection.disabled = apply.disabled = !ready;
+            effects.disabled = !ready || !selection.value;
             retry.hidden = ready;
             retry.disabled = false;
             install.disabled = !candidate;
@@ -66,8 +75,11 @@
         for (const item of state.packages) {
             selection.add(new Option(item.author ? item.name + ' · ' + item.author : item.name, item.sha256));
         }
-        selection.value = preferred ?? state.active ?? '';
+        active = state.active ?? '';
+        activeEffects = state.effects_enabled;
+        selection.value = preferred ?? active;
         ready = true;
+        syncEffects();
     }
 
     function swatches(mode, colors) {
@@ -113,9 +125,15 @@
         await refresh(sha256);
         updateStatus('installed');
     }));
+    selection.addEventListener('change', syncEffects);
     apply.addEventListener('click', () => run(async () => {
         const next = selection.value || null;
-        await request('/active', { method: 'PUT', type: 'application/json', body: JSON.stringify({ sha256: next }) });
+        const effectsEnabled = !!next && effects.checked;
+        await request('/active', {
+            method: 'PUT', type: 'application/json', body: JSON.stringify({ sha256: next, effects_enabled: effectsEnabled }),
+        });
+        active = next ?? '';
+        activeEffects = effectsEnabled;
         if (channel) channel.postMessage('selected');
         else localStorage.setItem(channelName, String(Date.now()));
         updateStatus('applied');

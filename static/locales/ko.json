@@ -1,5 +1,6 @@
 {
     "themePackages": {
+        "effects": "추가 유리 및 애니메이션 효과 사용",
         "title": "테마 팩",
         "current": "설치된 테마",
         "default": "기본 테마",

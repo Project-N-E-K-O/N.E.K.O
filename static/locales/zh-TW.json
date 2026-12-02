@@ -1,5 +1,6 @@
 {
     "themePackages": {
+        "effects": "啟用額外的玻璃與動態效果",
         "title": "主題包",
         "current": "已安裝的主題",
         "default": "預設主題",

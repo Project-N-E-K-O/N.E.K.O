@@ -5,7 +5,7 @@ import socket
 import threading
 import time
 import zipfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import uvicorn
@@ -212,6 +212,10 @@ def test_host_settings_preview_install_apply_and_reset(
     def settings_script():
         return FileResponse(ROOT / "static/js/theme-packages-settings.js", media_type="text/javascript")
 
+    @app.get("/static/js/theme-packages.js")
+    def runtime_script():
+        return FileResponse(ROOT / "static/js/theme-packages.js", media_type="text/javascript")
+
     @app.get("/static/{name}")
     def stub_script(name: str):
         return Response("", media_type="text/javascript")
@@ -225,6 +229,7 @@ def test_host_settings_preview_install_apply_and_reset(
         return FileResponse(ROOT / "frontend/react-neko-chat/src/styles.css", media_type="text/css")
 
     @app.get("/theme-chat-preview")
+    @app.get("/chat_full")
     def chat_preview():
         template_source = (ROOT / "templates/chat.html").read_text(encoding="utf-8")
         desktop_topbar = "\n".join(re.findall(
@@ -234,23 +239,30 @@ def test_host_settings_preview_install_apply_and_reset(
         assert desktop_topbar.count(".window-topbar") == 2
         return Response(f"""
             <!doctype html><link rel="stylesheet" href="/chat-styles.css">
-            <link rel="stylesheet" href="/api/theme-packages/active.css">
+            <link id="neko-theme-package" rel="stylesheet" href="/api/theme-packages/active.css">
+            <script defer src="/static/js/theme-packages.js"></script>
             <style>{desktop_topbar}</style>
             <body class="neko-electron-runtime">
             <div id="react-chat-window-shell" data-chat-surface-mode="full">
               <div class="chat-window"><header class="window-topbar"></header>
-                <div class="chat-body"><div class="message-list">
+                <div class="chat-body"><div class="message-list-shell"><div class="message-list">
                   <div class="message-bubble message-bubble-assistant">Theme bubble</div>
-                </div></div>
+                  <div class="message-code-block"><pre class="message-markdown-pre">Code</pre></div>
+                  <div class="message-block-status tone-warning">Status</div>
+                  <div class="proactive-recommendation proactive-recommendation-card">Recommendation</div>
+                </div></div></div>
                 <button class="send-button-circle" id="full-send" type="submit"><img alt=""></button>
               </div>
             </div>
             <div class="composer-input-shell"><textarea class="composer-input" placeholder="Full"></textarea></div>
+            <button class="composer-tool-btn composer-overflow-btn">Tools</button>
+            <div class="composer-overflow-popover">Menu</div>
             <div class="compact-chat-surface-frame" data-compact-chat-state="input" data-compact-tool-toggle-visible="true">
               <textarea class="composer-input" placeholder="Compact"></textarea>
               <button class="send-button-circle" id="compact-send" type="submit"><img alt=""></button>
               <button class="send-button-circle" id="compact-tools" type="button"><img alt=""></button>
             </div>
+            <div class="compact-export-history-scroll">Compact history</div>
         """, media_type="text/html")
 
     data = io.BytesIO()
@@ -262,13 +274,32 @@ def test_host_settings_preview_install_apply_and_reset(
             }))
         if format_version == 1:
             archive.writestr("theme.json", json.dumps({
-                "vars": {"--nts-chat-bg": "#112233", "--nts-panel-glow-pulse": "0.5"}, "dark_vars": {},
+                "vars": {"--nts-chat-bg": "#112233", "--nts-future-veil": "1"}, "dark_vars": {},
             }))
         elif format_version == 2:
-            archive.writestr("assets/neko/ui/chat.json", '{"light":{"background":"#112233","future":"ignored"}}')
+            archive.writestr("assets/neko/ui/chat.json", json.dumps({"light": {
+                "background": "#112233", "glow_color": "#fff", "corner_style": "continuous", "top_fade": "0",
+                "future": "ignored",
+            }}))
             archive.writestr("assets/neko/ui/composer.json", json.dumps({
                 "light": {"background": "#336699", "border": "#224466", "text": "#112233", "placeholder": "#fff"},
             }))
+            for component, fields in {
+                "tool-button": {"background": "#224466", "hover": "#336699", "text": "#ffffff"},
+                "code": {"background": "#224466", "text": "#ffffff"},
+                "status": {"background": "#336699", "text": "#ffffff"},
+                "panel": {"border": "#224466", "border_width": "2px"},
+                "popover": {"background": "#224466", "text": "#ffffff", "border": "#336699", "radius": "15px"},
+                "recommendation": {"background": "#224466", "text": "#ffffff", "border": "#336699", "radius": "15px"},
+                "glass": {
+                    "filter": "blur(8px) saturate(150%)", "glow_pulse": "0.5", "glow_period": "3s",
+                    "corner_glow": "0.5", "edge_gradient": "0.5", "sheen": "0.5", "inner_glow": "0.5",
+                    "lens": "0.5", "thickness": "0.5", "dispersion": "0.5",
+                    "panel_blur": "blur(4px)", "bubble_filter": "blur(6px)", "sweep": "0.5",
+                    "noise": "0.5", "specular": "0.5", "ambient": "0.5", "caustic": "0.5",
+                },
+            }.items():
+                archive.writestr(f"assets/neko/ui/{component}.json", json.dumps({"light": fields}))
         else:
             gradient = {"angle": 135, "stops": [["#112233", 0], ["#445566", 1]]}
             archive.writestr("theme.json", json.dumps({
@@ -288,7 +319,7 @@ def test_host_settings_preview_install_apply_and_reset(
                 "material": {"preset": "liquid", "quality": "high"},
             }))
 
-    with _serve_app(app) as origin:
+    with _serve_app(app) as origin, ExitStack() as cleanup:
         api = origin + "/api/theme-packages"
         page.goto(origin + "/settings/theme-packages")
         retry = page.locator("#theme-retry")
@@ -311,7 +342,7 @@ def test_host_settings_preview_install_apply_and_reset(
         expect(page.locator("#theme-preview-name")).to_have_text("Local test")
         assert result.value.json()["ignored_fields"] == 1
         expect(page.locator("#theme-preview-compatibility")).to_be_visible()
-        assert page.request.get(api).json() == {"packages": [], "active": None}
+        assert page.request.get(api).json() == {"packages": [], "active": None, "effects_enabled": False}
         page.locator("#theme-install").click()
         label = "Local test" if format_version == "workshop" else "Local test · Neko"
         expect(page.locator("#theme-selection option").last).to_have_text(label)
@@ -319,9 +350,13 @@ def test_host_settings_preview_install_apply_and_reset(
         page.locator("#theme-apply").click()
         expect(page.locator("#theme-status")).to_have_text("applied")
         assert "#112233" in page.request.get(api + "/active.css").text()
+        assert "--nts-glass-filter" not in page.request.get(api + "/active.css").text()
         if format_version == 2:
-            chat = page.context.new_page()
-            chat.goto(origin + "/theme-chat-preview")
+            isolated_context = page.context.browser.new_context()
+            cleanup.callback(isolated_context.close)
+            chat = isolated_context.new_page()
+            chat.add_init_script("window.nekoChatWindow = {}")
+            chat.goto(origin + "/chat_full")
             full_input = chat.get_by_placeholder("Full")
             compact_input = chat.get_by_placeholder("Compact")
             full_shell = chat.locator(".composer-input-shell")
@@ -335,6 +370,33 @@ def test_host_settings_preview_install_apply_and_reset(
             for field in (full_input, compact_input):
                 expect(field).to_have_css("color", "rgb(17, 34, 51)")
                 assert field.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 255, 255)"
+            code = chat.locator(".message-code-block")
+            status = chat.locator(".message-block-status")
+            panel = chat.locator(".message-list")
+            tool = chat.get_by_role("button", name="Tools")
+            popover = chat.locator(".composer-overflow-popover")
+            recommendation = chat.locator(".proactive-recommendation-card")
+            box = panel.bounding_box()
+            for element in (code, tool, popover, recommendation):
+                expect(element).to_have_css("background-color", "rgb(34, 68, 102)")
+            for element in (status, tool, popover, recommendation, code.locator("pre")):
+                expect(element).to_have_css("color", "rgb(255, 255, 255)")
+            expect(status).to_have_css("background-color", "rgb(51, 102, 153)")
+            expect(popover).to_have_css("border-top-left-radius", "15px")
+            expect(recommendation).to_have_css("border-top-color", "rgb(51, 102, 153)")
+            tool.hover()
+            expect(tool).to_have_css("background-color", "rgb(51, 102, 153)")
+            assert "rgb(34, 68, 102) 0px 0px 0px 2px inset" in panel.evaluate("el => getComputedStyle(el).boxShadow")
+            assert "radial-gradient" in panel.evaluate("el => getComputedStyle(el).backgroundImage")
+            assert "0.24" in panel.evaluate("el => getComputedStyle(el).boxShadow")
+            assert "rgba" not in chat.locator(".compact-export-history-scroll").evaluate(
+                "el => getComputedStyle(el).maskImage"
+            )
+            if chat.evaluate("CSS.supports('corner-shape', 'squircle')"):
+                expect(panel).to_have_css("corner-shape", "superellipse(2)")
+            assert "rgb(34, 68, 102) 0px 0px 0px 2px inset" in compact_shell.evaluate(
+                "el => getComputedStyle(el, '::after').boxShadow"
+            )
             chat.evaluate("document.documentElement.style.setProperty('--neko-chat-opacity-factor', '0')")
             assert compact_shell.evaluate("""el => {
                 const ctx = document.createElement('canvas').getContext('2d');
@@ -345,7 +407,40 @@ def test_host_settings_preview_install_apply_and_reset(
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(full_input).to_have_css("color", "rgb(232, 234, 237)")
             expect(compact_input).to_have_css("color", "rgb(233, 244, 255)")
-            chat.close()
+            expect(status).to_have_css("color", "rgb(232, 180, 74)")
+            expect(popover).to_have_css("border-top-left-radius", "12px")
+            expect(panel).to_have_css("box-shadow", "none")
+            assert panel.bounding_box() == box
+            chat.evaluate("delete document.documentElement.dataset.theme")
+            page.locator("#theme-effects").check()
+            page.locator("#theme-apply").click()
+            expect(page.locator("#theme-status")).to_have_text("applied")
+            assert page.request.get(api).json()["effects_enabled"] is True
+            assert "--nts-glass-filter:blur(8px) saturate(150%)" in page.request.get(api + "/active.css").text()
+            expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "blur(8px) saturate(1.5)")
+            expect(panel).to_have_css("backdrop-filter", "blur(4px)")
+            expect(chat.locator(".message-bubble")).to_have_css("backdrop-filter", "blur(6px)")
+            assert "data:image/svg+xml" in chat.locator(".chat-body").evaluate(
+                "el => getComputedStyle(el, '::before').backgroundImage"
+            )
+            assert chat.locator(".chat-body").evaluate(
+                "el => getComputedStyle(el, '::before').animationName"
+            ) == "neko-package-glass"
+            assert compact_shell.evaluate("el => getComputedStyle(el, '::after').animationName") == "neko-package-glass"
+            panel.dispatch_event("scroll")
+            expect(panel).to_have_css("backdrop-filter", "none")
+            expect(panel).to_have_css("backdrop-filter", "blur(4px)")
+            hit = chat.locator(".chat-body").bounding_box()
+            chat.mouse.move(hit["x"] + hit["width"] * .4, hit["y"] + hit["height"] * .4)
+            expect(chat.locator(".chat-body")).to_have_css("--chat-theme-pointer-x", re.compile(r"^\d+"))
+            assert panel.evaluate("el => getComputedStyle(el.parentElement, '::before').animationName") == "neko-package-glow"
+            chat.emulate_media(reduced_motion="reduce")
+            assert panel.evaluate("el => getComputedStyle(el.parentElement, '::before').animationName") == "none"
+            assert chat.locator(".chat-body").evaluate(
+                "el => getComputedStyle(el, '::before').animationName"
+            ) == "none"
+            page.reload()
+            expect(page.locator("#theme-effects")).to_be_checked()
         elif format_version == "workshop":
             chat = page.context.new_page()
             chat.goto(origin + "/theme-chat-preview")
@@ -376,3 +471,9 @@ def test_host_settings_preview_install_apply_and_reset(
         page.locator("#theme-apply").click()
         expect(page.locator("#theme-status")).to_have_text("applied")
         assert page.request.get(api + "/active.css").text() == ""
+        if format_version == 2:
+            expect(panel).to_have_css("box-shadow", "none")
+            expect(popover).to_have_css("border-top-left-radius", "12px")
+            expect(chat.locator(".chat-body")).to_have_css("backdrop-filter", "none")
+            assert panel.bounding_box() == box
+            chat.close()

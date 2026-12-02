@@ -1,5 +1,6 @@
 {
     "themePackages": {
+        "effects": "Enable additional glass and animation effects",
         "title": "Theme packages",
         "current": "Installed themes",
         "default": "Default theme",

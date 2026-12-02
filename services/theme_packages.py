@@ -40,7 +40,26 @@ _GRADIENT = re.compile(r"linear-gradient\((.*)\)")
 _STOP = re.compile(r"(?P<color>.*?)(?:\s+(?P<position>[0-9.]+)%)?")
 _GRADIENTS = frozenset({
     "--nts-chat-gradient", "--nts-chat-panel-gradient", "--nts-ai-bubble-gradient", "--nts-user-bubble-gradient",
+    "--nts-text-gradient",
 })
+_TOKEN_ALIASES = {"--nts-panel-gradient": "--nts-chat-panel-gradient"}
+_GLASS_FILTERS = {"--nts-glass-filter", "--nts-bubble-glass-filter"}
+_FILTER_TERM = re.compile(r"(blur|saturate|brightness|contrast)\(([0-9.]+)(px|%)\)")
+_PULSE_SPEED = "--nts-panel-glow-speed"
+_PULSE_STRENGTH = "--nts-panel-glow-pulse"
+_PANEL_BLUR = "--nts-panel-glass-blur"
+_GLASS_MOTION = {"--nts-glass-sheen", "--nts-glass-caustic"}
+_GLASS_POINTER = {"--nts-glass-specular", "--nts-ambient-glow"}
+_GLASS_NOISE = "--nts-glass-noise"
+_GLASS_LIGHTING = _GLASS_MOTION | _GLASS_POINTER | {_GLASS_NOISE}
+_ADVANCED_EFFECTS = _GLASS_FILTERS | _GLASS_LIGHTING | {_PULSE_SPEED, _PULSE_STRENGTH, _PANEL_BLUR}
+_PANEL_DEPTH = {
+    "--nts-panel-edge-gradient": "--chat-theme-panel-edge",
+    "--nts-panel-inner-glow": "--chat-theme-panel-inner",
+    "--nts-glass-lens": "--chat-theme-glass-lens",
+    "--nts-glass-thickness": "--chat-theme-glass-thickness",
+    "--nts-glass-dispersion": "--chat-theme-glass-dispersion",
+}
 _COLORS = frozenset({
     "--nts-accent", "--nts-chat-bg", "--nts-chat-panel-bg", "--nts-ai-bubble-bg", "--nts-ai-bubble-text",
     "--nts-user-bubble-bg", "--nts-user-bubble-text", "--nts-tool-bubble-bg",
@@ -49,11 +68,21 @@ _COLORS = frozenset({
     "--nts-chrome-surface", "--nts-chrome-ink",
     "--nts-input-bg", "--nts-input-text", "--nts-input-border", "--nts-input-placeholder",
     "--nts-send-bg", "--nts-send-text", "--nts-ai-bubble-border", "--nts-user-bubble-border",
+    "--nts-button-bg", "--nts-button-text", "--nts-button-hover-bg",
+    "--nts-code-bg", "--nts-code-text", "--nts-image-bg", "--nts-status-bg", "--nts-status-text",
+    "--nts-panel-bg", "--nts-panel-text", "--nts-panel-text-sub", "--nts-panel-border",
+    "--nts-panel-border-color", "--nts-popover-bg", "--nts-popover-text", "--nts-popover-border",
+    "--nts-modal-bg", "--nts-modal-text", "--nts-overlay-bg",
+    "--nts-rec-bg", "--nts-rec-text", "--nts-rec-border", "--nts-chip-bg", "--nts-chip-text",
+    "--nts-link", "--nts-highlight", "--nts-accent-bg", "--nts-scrollbar-thumb", "--nts-scrollbar-track",
+    "--nts-panel-glass-tint", "--nts-glass-highlight", "--nts-glass-rim", "--nts-bubble-glass-tint",
 })
 _CHOICES = {
     "--nts-chat-bg-fit": frozenset({"cover", "contain"}),
     "--nts-chat-bg-position": frozenset({"center", "top", "bottom", "left", "right"}),
     "--nts-chat-bg-repeat": frozenset({"no-repeat", "repeat", "repeat-x", "repeat-y"}),
+    "--nts-corner-style": frozenset({"round", "continuous"}),
+    "--nts-bubble-veil": frozenset({"0", "1"}),
 }
 _LIMITS = {
     "--nts-chat-opacity": ("", 1),
@@ -65,18 +94,32 @@ _LIMITS = {
     "--nts-user-bubble-border-width": ("px", 4),
     "--nts-panel-glow-strength": ("", 1),
     "--nts-panel-glow-size": ("px", 64),
+    "--nts-panel-border-width": ("px", 4),
+    "--nts-card-radius": ("px", 40),
+    "--nts-popover-radius": ("px", 40),
+    "--nts-modal-radius": ("px", 40),
+    "--nts-rec-radius": ("px", 40),
+    "--nts-chat-top-fade": ("", 1),
+    "--nts-chat-bg-image-brightness": ("", 1),
+    "--nts-panel-corner-glow": ("", 1),
+    "--nts-panel-sheen": ("", 1),
+    **dict.fromkeys(_PANEL_DEPTH, ("", 1)),
+    **dict.fromkeys(_GLASS_LIGHTING, ("", 1)),
+    _PULSE_STRENGTH: ("", 1),
 }
 _BLUR_KEY = "--nts-chat-blur"
 _IMAGE_KEY = "--nts-chat-bg-image"
 _TYPOGRAPHY = {"--nts-font-family", "--nts-font-size", "--nts-line-height"}
 _SHADOW_KEY = "--nts-shadow"
 _FONT_NAME = r"[\w.-]+(?: +[\w.-]+)*"
-_FONT_FAMILY = re.compile(rf"""{_FONT_NAME}|"{_FONT_NAME}"|'{_FONT_NAME}'""")
+_FONT_IDENT = r"(?:--|-?[^\W\d])[\w-]*"
+_FONT_FAMILY = re.compile(rf"""{_FONT_IDENT}(?: +{_FONT_IDENT})*|"{_FONT_NAME}"|'{_FONT_NAME}'""")
+_RESERVED_FONT_NAMES = {"default", "inherit", "initial", "revert", "revert-layer", "unset"}
 _FONT_SIZE = re.compile(r"([0-9.]+)(px|rem|em)")
 _SHADOW_LENGTH = re.compile(r"(-?[0-9.]+)(px|rem|em)")
 _AT_TOP_LEVEL = r"(?![^()]*\))"
-_TOKENS = _COLORS | _CHOICES.keys() | _LIMITS.keys() | _GRADIENTS | _TYPOGRAPHY | {
-    _BLUR_KEY, _IMAGE_KEY, _SHADOW_KEY,
+_TOKENS = _COLORS | _CHOICES.keys() | _LIMITS.keys() | _GRADIENTS | _TYPOGRAPHY | _GLASS_FILTERS | {
+    _BLUR_KEY, _IMAGE_KEY, _SHADOW_KEY, _PULSE_SPEED, _PANEL_BLUR,
 }
 # Resource names and fields are the pack contract. The CSS names stay internal to the renderer.
 _UI_RESOURCES = {
@@ -87,6 +130,8 @@ _UI_RESOURCES = {
         "panel_gradient": "--nts-chat-panel-gradient",
         "shell_radius": "--nts-shell-radius",
         "panel_radius": "--nts-chat-panel-radius",
+        "corner_style": "--nts-corner-style",
+        "top_fade": "--nts-chat-top-fade",
         "opacity": "--nts-chat-opacity",
         "blur": _BLUR_KEY,
         "tint": "--nts-glass-tint",
@@ -95,6 +140,7 @@ _UI_RESOURCES = {
         "image_fit": "--nts-chat-bg-fit",
         "image_position": "--nts-chat-bg-position",
         "image_repeat": "--nts-chat-bg-repeat",
+        "image_brightness": "--nts-chat-bg-image-brightness",
         "glow_color": "--nts-panel-glow-color",
         "glow_strength": "--nts-panel-glow-strength",
         "glow_size": "--nts-panel-glow-size",
@@ -109,7 +155,7 @@ _UI_RESOURCES = {
     "send": {"background": "--nts-send-bg", "text": "--nts-send-text"},
     "topbar": {"background": "--nts-topbar-bg", "text": "--nts-topbar-text"},
     "chrome": {"accent": "--nts-accent", "surface": "--nts-chrome-surface", "text": "--nts-chrome-ink"},
-    "bubbles": {"radius": "--nts-bubble-radius"},
+    "bubbles": {"radius": "--nts-bubble-radius", "veil": "--nts-bubble-veil"},
     "assistant-bubble": {
         "background": "--nts-ai-bubble-bg", "text": "--nts-ai-bubble-text", "gradient": "--nts-ai-bubble-gradient",
         "border": "--nts-ai-bubble-border", "border_width": "--nts-ai-bubble-border-width",
@@ -120,6 +166,44 @@ _UI_RESOURCES = {
     },
     "tool-bubble": {"background": "--nts-tool-bubble-bg", "text": "--nts-tool-bubble-text"},
     "typography": {"family": "--nts-font-family", "size": "--nts-font-size", "line_height": "--nts-line-height"},
+    "tool-button": {"background": "--nts-button-bg", "text": "--nts-button-text", "hover": "--nts-button-hover-bg"},
+    "code": {"background": "--nts-code-bg", "text": "--nts-code-text"},
+    "attachment": {"background": "--nts-image-bg", "radius": "--nts-card-radius"},
+    "status": {"background": "--nts-status-bg", "text": "--nts-status-text"},
+    "panel": {
+        "background": "--nts-panel-bg", "text": "--nts-panel-text", "muted_text": "--nts-panel-text-sub",
+        "separator": "--nts-panel-border", "border": "--nts-panel-border-color",
+        "border_width": "--nts-panel-border-width",
+    },
+    "popover": {
+        "background": "--nts-popover-bg", "text": "--nts-popover-text", "border": "--nts-popover-border",
+        "radius": "--nts-popover-radius",
+    },
+    "dialog": {
+        "background": "--nts-modal-bg", "text": "--nts-modal-text", "overlay": "--nts-overlay-bg",
+        "radius": "--nts-modal-radius",
+    },
+    "recommendation": {
+        "background": "--nts-rec-bg", "text": "--nts-rec-text", "border": "--nts-rec-border",
+        "radius": "--nts-rec-radius",
+    },
+    "chip": {"background": "--nts-chip-bg", "text": "--nts-chip-text"},
+    "message": {
+        "link": "--nts-link", "highlight": "--nts-highlight", "text_gradient": "--nts-text-gradient",
+        "accent_background": "--nts-accent-bg",
+    },
+    "scrollbar": {"thumb": "--nts-scrollbar-thumb", "track": "--nts-scrollbar-track"},
+    "glass": {
+        "panel_tint": "--nts-panel-glass-tint", "highlight": "--nts-glass-highlight", "rim": "--nts-glass-rim",
+        "bubble_tint": "--nts-bubble-glass-tint", "filter": "--nts-glass-filter",
+        "glow_pulse": _PULSE_STRENGTH, "glow_period": _PULSE_SPEED,
+        "corner_glow": "--nts-panel-corner-glow", "edge_gradient": "--nts-panel-edge-gradient",
+        "sheen": "--nts-panel-sheen", "inner_glow": "--nts-panel-inner-glow",
+        "lens": "--nts-glass-lens", "thickness": "--nts-glass-thickness", "dispersion": "--nts-glass-dispersion",
+        "panel_blur": _PANEL_BLUR, "bubble_filter": "--nts-bubble-glass-filter",
+        "sweep": "--nts-glass-sheen", "noise": _GLASS_NOISE, "specular": "--nts-glass-specular",
+        "ambient": "--nts-ambient-glow", "caustic": "--nts-glass-caustic",
+    },
 }
 _store_lock = threading.Lock()
 
@@ -136,10 +220,12 @@ class ThemePackage:
     images: dict[str, tuple[bytes, str]]
     ignored_fields: int = 0
 
-    def stylesheet(self) -> str:
+    def stylesheet(self, effects_enabled: bool = False) -> str:
         def rule(selector, palette):
             declarations = []
             for key, value in palette.items():
+                if key in _ADVANCED_EFFECTS and not effects_enabled:
+                    continue
                 if key == _IMAGE_KEY and value != "none":
                     value = f'url("/api/theme-packages/image/{self.info["sha256"]}/{value}")'
                 declarations.append(f"{key}:{value}")
@@ -147,6 +233,36 @@ class ThemePackage:
                 declarations.append("--neko-chat-opacity-factor:var(--nts-chat-opacity)!important")
             if "--nts-chat-bg" in palette and "--nts-ai-bubble-text" in palette:
                 declarations.append("--chat-theme-compact-text:var(--nts-ai-bubble-text)")
+            if "--nts-text-gradient" in palette:
+                declarations.append("--chat-theme-gradient-text:transparent")
+            if "--nts-scrollbar-track" in palette:
+                declarations.append('--chat-theme-scroll-track-content:""')
+            if palette.get("--nts-corner-style") == "continuous":
+                declarations.append("--chat-theme-corner-shape:squircle")
+            if palette.get(_IMAGE_KEY, "none") != "none" and "--nts-chat-bg-image-brightness" in palette:
+                declarations.append("--chat-theme-image-shade:var(--chat-theme-brightness-overlay)")
+            if palette.get("--nts-bubble-veil") == "0":
+                declarations.extend(("--chat-theme-bubble-veil:transparent", "--chat-theme-bubble-filter:none"))
+            panel_depth = [f"var({name})" for key, name in _PANEL_DEPTH.items() if float(palette.get(key, "0")) > 0]
+            if panel_depth:
+                declarations.append("--chat-theme-panel-depth:" + ",".join(panel_depth))
+            if (effects_enabled and float(palette.get(_PULSE_STRENGTH, "0")) > 0
+                    and "--nts-panel-glow-color" in palette):
+                declarations.extend((
+                    "--chat-theme-glow-animation:neko-package-glow",
+                    '--chat-theme-glow-content:""',
+                    "--chat-theme-animated-panel-shadow:var(--chat-theme-panel-outline,inset 0 0 transparent)",
+                ))
+            if effects_enabled:
+                lighting = {key for key in _GLASS_LIGHTING if float(palette.get(key, "0")) > 0}
+                if lighting:
+                    declarations.append('--chat-theme-glass-content:""')
+                if lighting & _GLASS_MOTION:
+                    declarations.append("--chat-theme-glass-motion:neko-package-glass")
+                if lighting & _GLASS_POINTER:
+                    declarations.append("--chat-theme-pointer-light:1")
+                if _GLASS_NOISE in lighting:
+                    declarations.append("--chat-theme-noise-image:" + _noise_image(float(palette[_GLASS_NOISE])))
             if "--nts-send-bg" in palette or "--nts-send-text" in palette:
                 declarations.append("--chat-theme-send-image-display:none")
                 declarations.append("--chat-theme-send-glyph-display:block")
@@ -157,6 +273,17 @@ class ThemePackage:
             rule(':root:not([data-theme="dark"])', self.light),
             rule(':root[data-theme="dark"]', self.dark),
         ))
+
+
+def _noise_image(strength: float) -> str:
+    opacity = f"{0.18 * strength:.4f}"
+    return (
+        'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2780%27 '
+        'height=%2780%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 '
+        'baseFrequency=%27.85%27 numOctaves=%272%27 stitchTiles=%27stitch%27/%3E%3C/filter%3E'
+        '%3Crect width=%2780%27 height=%2780%27 filter=%27url(%23n)%27 opacity=%27'
+        + opacity + '%27/%3E%3C/svg%3E")'
+    )
 
 
 def _json_object(data: bytes) -> dict:
@@ -313,7 +440,8 @@ def _gradient(value: str) -> bool:
 
 def _typography(key: str, value: str) -> bool:
     if key == "--nts-font-family":
-        return all(_FONT_FAMILY.fullmatch(part.strip()) for part in value.split(","))
+        names = (part.strip() for part in value.split(","))
+        return all(_FONT_FAMILY.fullmatch(name) and name.lower() not in _RESERVED_FONT_NAMES for name in names)
     if key == "--nts-line-height":
         return bool(_NUMBER.fullmatch(value) and 0.8 <= float(value) <= 3)
     match = _FONT_SIZE.fullmatch(value)
@@ -360,7 +488,10 @@ def _palette(raw: object, images: dict, ignored: set[str]) -> dict[str, str]:
     if not isinstance(raw, dict):
         raise ThemePackageError("invalid")
     result = {}
-    for key, value in raw.items():
+    for name, value in raw.items():
+        key = _TOKEN_ALIASES.get(name, name)
+        if name != key and key in raw:
+            continue
         if key not in _TOKENS:
             ignored.add(key)
             continue
@@ -373,9 +504,16 @@ def _palette(raw: object, images: dict, ignored: set[str]) -> dict[str, str]:
             if value == "none":
                 continue
             valid = _gradient(value)
-        elif key == _BLUR_KEY:
+        elif key in {_BLUR_KEY, _PANEL_BLUR}:
             blur = re.fullmatch(r"blur\(\s*([0-9.]+)px\s*\)", value)
             valid = value == "none" or (blur and _NUMBER.fullmatch(blur[1]) and float(blur[1]) <= 24)
+        elif key in _GLASS_FILTERS:
+            valid = _glass_filter(value)
+        elif key == _PULSE_SPEED:
+            limit = re.fullmatch(r"([0-9.]+)(ms|s)", value)
+            valid = limit and _NUMBER.fullmatch(limit[1]) and (
+                2 <= float(limit[1]) / (1000 if limit[2] == "ms" else 1) <= 60
+            )
         elif key in _CHOICES:
             valid = value in _CHOICES[key]
         elif key in _LIMITS:
@@ -397,6 +535,24 @@ def _palette(raw: object, images: dict, ignored: set[str]) -> dict[str, str]:
             raise ThemePackageError("invalid")
         result[key] = value
     return result
+
+
+def _glass_filter(value: str) -> bool:
+    if value == "none":
+        return True
+    names = set()
+    for part in value.split():
+        match = _FILTER_TERM.fullmatch(part)
+        if not match:
+            return False
+        name, number, unit = match.groups()
+        if name in names or not _NUMBER.fullmatch(number):
+            return False
+        expected_unit, maximum = ("px", 24) if name == "blur" else ("%", 400)
+        if unit != expected_unit or float(number) > maximum:
+            return False
+        names.add(name)
+    return bool(names)
 
 
 def _resource_palettes(entries: dict[str, bytes], ignored: set[str]) -> tuple[dict, dict]:
@@ -666,16 +822,22 @@ class ThemePackageStore:
                 continue
         return sorted(packages, key=lambda item: (item["name"].casefold(), item["sha256"]))
 
-    def active(self) -> ThemePackage | None:
+    def active_selection(self) -> tuple[ThemePackage | None, bool]:
         try:
             with (self.root / "active").open(encoding="ascii") as stream:
-                digest = stream.read(65)
-            return self.get(digest) if digest else None
+                digest, _, effects = stream.read(67).partition("\n")
+            if digest:
+                return self.get(digest), effects == "1"
         except (OSError, UnicodeError, ThemePackageError):
-            return None
+            pass
+        return None, False
 
-    def set_active_package(self, digest: str | None) -> None:
+    def active(self) -> ThemePackage | None:
+        return self.active_selection()[0]
+
+    def set_active_package(self, digest: str | None, effects_enabled: bool = False) -> None:
         with _store_lock:
             if digest is not None:
                 self.get(digest)
-            atomic_write_text(self.root / "active", digest or "")
+            selection = digest + "\n1" if digest and effects_enabled else digest or ""
+            atomic_write_text(self.root / "active", selection)

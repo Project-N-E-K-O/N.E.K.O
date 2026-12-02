@@ -1,5 +1,6 @@
 {
     "themePackages": {
+        "effects": "追加のガラス効果とアニメーションを有効にする",
         "title": "テーマパック",
         "current": "インストール済みのテーマ",
         "default": "既定のテーマ",

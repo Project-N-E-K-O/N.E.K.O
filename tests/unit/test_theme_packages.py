@@ -168,6 +168,9 @@ def test_package_preserves_chat_appearance_settings():
     ("--nts-font-family", "Arial; color:red"),
     ("--nts-font-family", "url(https://neko.test/font)"),
     ("--nts-font-family", "'unclosed"),
+    ("--nts-font-family", "123, monospace"),
+    ("--nts-font-family", "-12px, serif"),
+    ("--nts-font-family", "inherit, serif"),
     ("--nts-font-size", "200px"),
     ("--nts-line-height", "0"),
     ("--nts-shadow", "0 2px 1000px #fff"),
@@ -182,14 +185,49 @@ def test_rejects_invalid_extra_chat_appearance_settings(key, value):
         parse_package(pack(light={key: value}))
 
 
+def test_font_family_allows_quoted_digit_names_and_generic_fallback():
+    family = '"123", Noto Sans, 宋体, monospace'
+    assert parse_package(pack(light={"--nts-font-family": family})).light["--nts-font-family"] == family
+
+
 def test_package_counts_ignored_fields_once_across_palettes_and_warns_for_materials():
     theme = parse_package(pack(
-        light={"--nts-panel-glow-pulse": "0.5"},
-        dark={"--nts-panel-glow-pulse": "0.3", "--nts-panel-glow-speed": "4s"},
+        light={"--nts-future-veil": "1"},
+        dark={"--nts-future-veil": "0", "--nts-future-glow": "0.3"},
         materials={"enabled": True},
     ))
     assert theme.ignored_fields == 3
     assert theme.light == theme.dark == {}
+
+
+def test_advanced_glass_and_glow_require_opt_in_for_the_selected_package(tmp_path):
+    theme_bytes = pack(
+        light={
+            "--nts-glass-filter": "blur(12px) saturate(150%)",
+            "--nts-panel-glow-pulse": "0.5",
+            "--nts-panel-glow-speed": "3200ms",
+            "--nts-panel-glow-color": "#fafafa",
+            "--nts-panel-gradient": "linear-gradient(90deg, #000, #fff)",
+        },
+        dark={"--nts-panel-glow-pulse": "0"},
+    )
+    store = ThemePackageStore(tmp_path)
+    digest = hashlib.sha256(theme_bytes).hexdigest()
+    store.install(theme_bytes, digest)
+    store.set_active_package(digest)
+    package, enabled = store.active_selection()
+    assert not enabled
+    assert "--nts-chat-panel-gradient:linear-gradient" in package.stylesheet()
+    assert "--nts-glass-filter" not in package.stylesheet()
+    assert "--chat-theme-glow-animation" not in package.stylesheet()
+    store.set_active_package(digest, True)
+    package, enabled = store.active_selection()
+    light, dark = package.stylesheet(enabled).splitlines()
+    assert enabled and "--chat-theme-glow-animation:neko-package-glow" in light
+    assert "--nts-glass-filter:blur(12px) saturate(150%)" in light
+    assert "--chat-theme-glow-animation" not in dark
+    store.set_active_package(None, True)
+    assert store.active_selection() == (None, False)
 
 
 def test_package_emits_only_consumed_chrome_tokens_and_pairs_compact_text_per_mode():
@@ -329,7 +367,7 @@ def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(tmp_path,
         assert preview.status_code == 200
         assert preview.json()["sha256"] == digest
         assert preview.json()["ignored_fields"] == 0
-        assert client.get(base).json() == {"packages": [], "active": None}
+        assert client.get(base).json() == {"packages": [], "active": None, "effects_enabled": False}
         assert client.post(base + "/install", params={"sha256": digest}, content=data, headers=zip_headers).status_code == 200
         assert client.get(base + "/active.css").text == ""
         assert client.put(base + "/active", json={"sha256": digest}, headers=headers).status_code == 204

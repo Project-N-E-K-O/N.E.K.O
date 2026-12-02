@@ -1,5 +1,6 @@
 {
     "themePackages": {
+        "effects": "Activar efectos adicionales de cristal y animación",
         "title": "Paquetes de temas",
         "current": "Temas instalados",
         "default": "Tema predeterminado",

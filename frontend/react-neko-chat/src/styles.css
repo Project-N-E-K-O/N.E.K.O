@@ -14,6 +14,42 @@
   --chat-theme-edge-glow: inset 0 0 var(--nts-panel-glow-size, 24px)
     color-mix(in srgb, var(--nts-panel-glow-color)
       calc(100% * var(--nts-panel-glow-strength, 1) * var(--neko-chat-opacity-factor, 1)), transparent);
+  --chat-theme-panel-outline: inset 0 0 0 var(--nts-panel-border-width, 1px) var(--nts-panel-border-color, var(--nts-panel-border));
+  --chat-theme-panel-shadow: var(--chat-theme-panel-outline), var(--chat-theme-edge-glow, inset 0 0 transparent);
+  --chat-theme-panel-edge: inset 0 0 16px color-mix(in srgb, var(--nts-panel-glow-color, white)
+    calc(36% * var(--nts-panel-edge-gradient, 0)), transparent);
+  --chat-theme-panel-inner: inset 0 -4px 10px rgb(0 0 0 / calc(0.24 * var(--nts-panel-inner-glow, 0)));
+  --chat-theme-glass-lens: inset 0 0 5px 1px rgb(255 255 255 / calc(0.42 * var(--nts-glass-lens, 0)));
+  --chat-theme-glass-thickness:
+    inset 0 1px 0 rgb(255 255 255 / calc(0.55 * var(--nts-glass-thickness, 0))),
+    inset 0 -1px 0 rgb(0 0 0 / calc(0.38 * var(--nts-glass-thickness, 0)));
+  --chat-theme-glass-dispersion:
+    inset 1px 1px 0 rgb(255 180 115 / calc(0.48 * var(--nts-glass-dispersion, 0))),
+    inset -1px -1px 0 rgb(120 181 255 / calc(0.48 * var(--nts-glass-dispersion, 0)));
+  --chat-theme-panel-decoration: var(--chat-theme-panel-depth), var(--chat-theme-panel-shadow,
+    var(--chat-theme-edge-glow, inset 0 0 transparent));
+  --chat-theme-panel-sheen: linear-gradient(135deg,
+    rgb(255 255 255 / calc(0.45 * var(--nts-panel-sheen))) 0, transparent 46%);
+  --chat-theme-panel-corner-color: color-mix(in srgb, var(--nts-panel-glow-color, white)
+    calc(45% * var(--nts-panel-corner-glow)), transparent);
+  --chat-theme-panel-corners:
+    radial-gradient(ellipse at top left, var(--chat-theme-panel-corner-color), transparent 42%),
+    radial-gradient(ellipse at top right, var(--chat-theme-panel-corner-color), transparent 42%),
+    radial-gradient(ellipse at bottom left, var(--chat-theme-panel-corner-color), transparent 42%),
+    radial-gradient(ellipse at bottom right, var(--chat-theme-panel-corner-color), transparent 42%);
+  --chat-theme-panel-tint: linear-gradient(var(--nts-panel-glass-tint), var(--nts-panel-glass-tint));
+  --chat-theme-bubble-tint: linear-gradient(var(--nts-bubble-glass-tint), var(--nts-bubble-glass-tint));
+  --chat-theme-history-fade: linear-gradient(to bottom,
+    rgb(0 0 0 / calc(1 - var(--nts-chat-top-fade, 1))) 0,
+    rgb(0 0 0 / calc(1 - 0.22 * var(--nts-chat-top-fade, 1))) 12px, #000 28px);
+  --chat-theme-image-shade-color: rgb(0 0 0 / calc(1 - var(--nts-chat-bg-image-brightness)));
+  --chat-theme-brightness-overlay: linear-gradient(var(--chat-theme-image-shade-color), var(--chat-theme-image-shade-color));
+  --chat-theme-glass-caustic: radial-gradient(ellipse at center,
+    rgb(255 255 255 / calc(0.30 * var(--nts-glass-caustic))), transparent 62%);
+  --chat-theme-glass-sweep: linear-gradient(115deg,
+    transparent 38%, rgb(255 255 255 / calc(0.55 * var(--nts-glass-sheen))) 50%, transparent 62%);
+  --chat-theme-popover-border: 1px solid var(--nts-popover-border);
+  --chat-theme-recommendation-border: 1px solid var(--nts-rec-border);
   --chat-theme-composer-fill: color-mix(in srgb, var(--nts-input-bg)
     calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
   --chat-theme-composer-edge: color-mix(in srgb, var(--nts-input-border)
@@ -653,9 +689,10 @@ svg {
   grid-template-rows: auto 1fr auto;
   overflow: hidden;
   border-radius: var(--nts-shell-radius, 0);
+  corner-shape: var(--chat-theme-corner-shape, round);
   background: transparent;
   box-shadow: var(--nts-shadow, none);
-  --chat-theme-blur: var(--nts-chat-blur, none);
+  --chat-theme-blur: var(--nts-glass-filter, var(--nts-chat-blur, none));
   --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
   --chat-theme-body-fill: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
   --chat-theme-topbar-fill: color-mix(in srgb, var(--nts-topbar-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
@@ -955,12 +992,47 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   padding: 0;
   --chat-body-native-background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
   background-color: var(--chat-theme-body-fill, var(--chat-body-native-background));
-  background-image: var(--chat-theme-tint, none), var(--nts-chat-bg-image, none), var(--nts-chat-gradient, none);
-  background-size: auto, var(--nts-chat-bg-fit, cover), auto;
-  background-position: center, var(--nts-chat-bg-position, center), center;
-  background-repeat: no-repeat, var(--nts-chat-bg-repeat, no-repeat), no-repeat;
+  background-image: var(--chat-theme-tint, none), var(--chat-theme-image-shade, none),
+    var(--nts-chat-bg-image, none), var(--nts-chat-gradient, none);
+  background-size: auto, auto, var(--nts-chat-bg-fit, cover), auto;
+  background-position: center, center, var(--nts-chat-bg-position, center), center;
+  background-repeat: no-repeat, no-repeat, var(--nts-chat-bg-repeat, no-repeat), no-repeat;
   backdrop-filter: var(--chat-theme-blur, none);
   position: relative;
+}
+
+.chat-body::before {
+  content: var(--chat-theme-glass-content, none);
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.chat-body::before,
+.compact-chat-surface-frame::after {
+  --chat-theme-ambient-light: radial-gradient(ellipse at var(--chat-theme-pointer-x, 50%) var(--chat-theme-pointer-y, 0%),
+    rgb(255 255 255 / calc(0.22 * var(--nts-ambient-glow))), transparent 65%);
+  --chat-theme-specular-light: radial-gradient(ellipse at var(--chat-theme-pointer-x, 28%) var(--chat-theme-pointer-y, 14%),
+    rgb(255 255 255 / var(--nts-glass-specular)), transparent 48%);
+  background-image: var(--chat-theme-glass-caustic, none), var(--chat-theme-glass-sweep, none),
+    var(--chat-theme-ambient-light, none), var(--chat-theme-specular-light, none),
+    var(--chat-theme-noise-image, none), var(--chat-theme-panel-overlay, none);
+  background-size: 170% 180%, 220% 100%, auto, auto, 80px 80px, auto;
+  background-position: center;
+  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat, no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-body::before,
+  .compact-chat-surface-frame::after {
+    animation: var(--chat-theme-glass-motion, none) 13s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes neko-package-glass {
+  from { background-position: 20% 75%, 100% 50%, center, center, center, center; }
+  to { background-position: 80% 25%, 0% 50%, center, center, center, center; }
 }
 
 /* Jukebox button — floating at top-right of chat-body */
@@ -987,9 +1059,12 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   gap: 12px;
   scrollbar-width: none;
   border-radius: var(--nts-chat-panel-radius, 0);
-  background-color: color-mix(in srgb, var(--nts-chat-panel-bg, transparent) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
-  background-image: var(--nts-chat-panel-gradient, none);
-  box-shadow: var(--chat-theme-edge-glow, none);
+  corner-shape: var(--chat-theme-corner-shape, round);
+  background-color: color-mix(in srgb, var(--nts-chat-panel-bg, var(--nts-panel-bg, transparent)) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
+  background-image: var(--chat-theme-panel-corners, none), var(--chat-theme-panel-sheen, none),
+    var(--chat-theme-panel-tint, none), var(--nts-chat-panel-gradient, none);
+  box-shadow: var(--chat-theme-panel-decoration, var(--chat-theme-panel-shadow, var(--chat-theme-edge-glow, none)));
+  backdrop-filter: var(--nts-panel-glass-blur, none);
 }
 
 .message-list::-webkit-scrollbar {
@@ -1012,11 +1087,46 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   width: 4px;
   min-height: 28px;
   border-radius: 999px;
-  background: rgba(140, 152, 172, 0.38);
+  background: var(--nts-scrollbar-thumb, rgba(140, 152, 172, 0.38));
   opacity: 0;
   pointer-events: none;
   z-index: 3;
   transition: opacity 0.16s ease;
+}
+
+.message-list-shell::after {
+  content: var(--chat-theme-scroll-track-content, none);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 7px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--nts-scrollbar-track, transparent);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .message-list-shell::before {
+    content: var(--chat-theme-glow-content, none);
+    position: absolute;
+    inset: 0;
+    border-radius: var(--nts-chat-panel-radius, 0);
+    box-shadow: var(--chat-theme-edge-glow, none);
+    pointer-events: none;
+    animation: var(--chat-theme-glow-animation, none) var(--nts-panel-glow-speed, 3.2s) ease-in-out infinite alternate;
+  }
+
+  .message-list-shell > .message-list {
+    --chat-theme-static-panel-shadow: var(--chat-theme-panel-depth), var(--chat-theme-animated-panel-shadow);
+    box-shadow: var(--chat-theme-static-panel-shadow, var(--chat-theme-animated-panel-shadow,
+      var(--chat-theme-panel-decoration, var(--chat-theme-panel-shadow, var(--chat-theme-edge-glow, none)))));
+  }
+}
+
+@keyframes neko-package-glow {
+  from { opacity: calc(1 - var(--nts-panel-glow-pulse, 0)); }
+  to { opacity: 1; }
 }
 
 .message-list-scroll-thumb[data-message-list-scrollbar-visible="true"] {
@@ -1178,20 +1288,31 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-bubble-assistant {
-  --chat-theme-bubble-border: var(--nts-ai-bubble-border);
+  --chat-theme-bubble-border: var(--nts-ai-bubble-border, var(--nts-glass-rim));
   --chat-theme-bubble-border-width: var(--nts-ai-bubble-border-width);
   --chat-theme-markdown-text: var(--nts-ai-bubble-text);
-  background: var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #fff);
+  background: var(--chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none), var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #fff));
   color: var(--nts-ai-bubble-text, #273042);
 }
 
 .message-bubble-user {
-  --chat-theme-bubble-border: var(--nts-user-bubble-border);
+  --chat-theme-bubble-border: var(--nts-user-bubble-border, var(--nts-glass-rim));
   --chat-theme-bubble-border-width: var(--nts-user-bubble-border-width);
   --chat-theme-markdown-text: var(--nts-user-bubble-text);
   border-radius: var(--nts-bubble-radius, 16px 8px 16px 16px);
   color: var(--nts-user-bubble-text, #142033);
-  background: var(--nts-user-bubble-gradient, none), var(--nts-user-bubble-bg, linear-gradient(135deg, #b9d6ff 0%, #d4e7ff 100%));
+  background: var(--chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none), var(--nts-user-bubble-gradient, none),
+    var(--nts-user-bubble-bg, linear-gradient(135deg, #b9d6ff 0%, #d4e7ff 100%)));
+}
+
+:is(.message-bubble-assistant, .message-bubble-user) {
+  backdrop-filter: var(--chat-theme-bubble-filter, var(--nts-bubble-glass-filter, none));
+}
+
+:root[data-neko-theme-scrolling] :is(.chat-body, .message-list, .message-bubble-assistant, .message-bubble-user) {
+  backdrop-filter: none;
 }
 
 .message-bubble-tool {
@@ -1250,6 +1371,23 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   white-space: pre-wrap;
   font-size: var(--nts-font-size, inherit);
   line-height: var(--nts-line-height, inherit);
+}
+
+.message-bubble :is(.message-block-text, .message-block-markdown) {
+  background-image: var(--nts-text-gradient, none);
+  background-clip: text;
+  -webkit-text-fill-color: var(--chat-theme-gradient-text, currentColor);
+}
+
+.message-bubble .message-block-markdown :is(a, code, pre) {
+  -webkit-text-fill-color: currentColor;
+}
+
+@media (forced-colors: active) {
+  .message-bubble :is(.message-block-text, .message-block-markdown) {
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
 }
 
 .message-block-text,
@@ -1388,18 +1526,22 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-block-markdown a {
-  color: var(--chat-theme-markdown-text, #2f68df);
+  color: var(--nts-link, var(--chat-theme-markdown-text, #2f68df));
   text-decoration: underline;
   text-underline-offset: 2px;
   word-break: break-all;
+}
+
+.chat-window ::selection {
+  background-color: var(--nts-highlight, Highlight);
 }
 
 .message-markdown-inline-code,
 .message-block-markdown :not(pre)>code {
   padding: 0.12rem 0.35rem;
   border-radius: 6px;
-  background: rgba(91, 111, 145, 0.12);
-  color: var(--chat-theme-markdown-text, #22324d);
+  background: var(--nts-code-bg, rgba(91, 111, 145, 0.12));
+  color: var(--nts-code-text, var(--chat-theme-markdown-text, #22324d));
   font-family: "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
   font-size: 0.84em;
 }
@@ -1409,13 +1551,13 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   overflow: hidden;
   border-radius: 12px;
   border: 1px solid rgba(107, 125, 154, 0.16);
-  background: linear-gradient(180deg, rgba(241, 245, 251, 0.98), rgba(233, 238, 247, 0.98));
+  background: var(--nts-code-bg, linear-gradient(180deg, rgba(241, 245, 251, 0.98), rgba(233, 238, 247, 0.98)));
 }
 
 .message-code-language {
   padding: 0.45rem 0.75rem;
   border-bottom: 1px solid rgba(107, 125, 154, 0.14);
-  color: #607086;
+  color: var(--nts-code-text, #607086);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -1426,7 +1568,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   margin: 0;
   padding: 0.8rem 0.9rem;
   overflow: auto;
-  color: #1f2c42;
+  color: var(--nts-code-text, #1f2c42);
   font-family: "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
   font-size: 0.8rem;
   line-height: 1.55;
@@ -1481,8 +1623,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   margin: 0;
   max-width: 280px;
   overflow: hidden;
-  border-radius: 12px;
-  background: transparent;
+  border-radius: var(--nts-card-radius, 12px);
+  background: var(--nts-image-bg, transparent);
 }
 
 .message-block-image img {
@@ -1603,7 +1745,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   min-width: min(220px, 100%);
   max-width: 100%;
   padding: 10px;
-  border-radius: 12px;
+  border-radius: var(--nts-card-radius, 12px);
   color: inherit;
   text-decoration: none;
   background: rgba(248, 250, 252, 0.85);
@@ -1643,7 +1785,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-link-url {
-  color: #4e6ea8;
+  color: var(--nts-link, #4e6ea8);
   font-size: 0.78rem;
 }
 
@@ -1654,23 +1796,23 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .message-block-status.tone-info {
-  color: #28589d;
-  background: rgba(70, 129, 227, 0.12);
+  color: var(--nts-status-text, #28589d);
+  background: var(--nts-status-bg, rgba(70, 129, 227, 0.12));
 }
 
 .message-block-status.tone-success {
-  color: #236845;
-  background: rgba(48, 161, 100, 0.12);
+  color: var(--nts-status-text, #236845);
+  background: var(--nts-status-bg, rgba(48, 161, 100, 0.12));
 }
 
 .message-block-status.tone-warning {
-  color: #9a6008;
-  background: rgba(235, 168, 52, 0.16);
+  color: var(--nts-status-text, #9a6008);
+  background: var(--nts-status-bg, rgba(235, 168, 52, 0.16));
 }
 
 .message-block-status.tone-error {
-  color: #a63a3a;
-  background: rgba(223, 91, 91, 0.14);
+  color: var(--nts-status-text, #a63a3a);
+  background: var(--nts-status-bg, rgba(223, 91, 91, 0.14));
 }
 
 .message-block-buttons,
@@ -1753,8 +1895,8 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   border: 1px solid rgba(74, 99, 135, 0.24);
   border-radius: 999px;
   font-size: 0.74rem;
-  color: #2f435e;
-  background: rgba(242, 246, 252, 0.96);
+  color: var(--nts-chip-text, #2f435e);
+  background: var(--nts-chip-bg, rgba(242, 246, 252, 0.96));
   box-shadow: 0 8px 20px rgba(31, 55, 89, 0.14);
 }
 
@@ -2575,13 +2717,14 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   margin: 0;
   border: 0;
   border-radius: 6px;
-  background: transparent;
+  background: var(--nts-button-bg, transparent);
+  color: var(--nts-button-text, var(--nts-popover-text, ButtonText));
   cursor: pointer;
   transition: background 0.15s ease;
 }
 
 .composer-tool-btn:hover {
-  background: rgba(68, 183, 254, 0.1);
+  background: var(--nts-button-hover-bg, rgba(68, 183, 254, 0.1));
 }
 
 .composer-emoji-btn.is-active {
@@ -2761,7 +2904,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
 }
 
 .composer-overflow-btn {
-  color: #4a6478;
+  color: var(--nts-button-text, var(--nts-popover-text, #4a6478));
 }
 
 .composer-overflow-btn svg {
@@ -2788,9 +2931,10 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   padding: 6px;
   /* 0.85 而非 0.96：让 backdrop-filter blur 有可见底色可虚化，
      真正出现毛玻璃效果而不是浪费一层合成开销喵～ */
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(127, 144, 170, 0.18);
-  border-radius: 12px;
+  background: var(--nts-popover-bg, rgba(255, 255, 255, 0.85));
+  color: var(--nts-popover-text, inherit);
+  border: var(--chat-theme-popover-border, 1px solid rgba(127, 144, 170, 0.18));
+  border-radius: var(--nts-popover-radius, 12px);
   box-shadow:
     0 8px 24px rgba(0, 0, 0, 0.12),
     0 2px 6px rgba(0, 0, 0, 0.06);
@@ -3353,7 +3497,7 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
   padding: 0;
   background: transparent;
   box-shadow: none;
-  color: #334;
+  color: var(--nts-panel-text, #334);
   font-size: 12px;
   line-height: 1.4;
   pointer-events: none;
@@ -3386,6 +3530,7 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
 }
 
 .composer-visit-bar-detail {
+  color: var(--nts-panel-text-sub, inherit);
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
@@ -3476,7 +3621,7 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
 }
 
 [data-theme="dark"] .composer-visit-bar {
-  color: #e6ebf2;
+  color: var(--nts-panel-text, #e6ebf2);
 }
 
 [data-theme="dark"] .composer-visit-bar-badge {
@@ -3694,10 +3839,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
     var(--compact-chat-surface-edge-bottom)
     var(--compact-chat-surface-edge-left);
   border-radius: 27px;
+  corner-shape: var(--chat-theme-corner-shape, round);
   background-color: rgba(255, 255, 255, calc(0.035 * var(--neko-chat-opacity-factor, 1)));
   box-shadow: var(--compact-chat-surface-shadow);
-  backdrop-filter: var(--nts-chat-blur, blur(36px) saturate(0.9) contrast(0.78) brightness(1.08));
-  -webkit-backdrop-filter: var(--nts-chat-blur, blur(36px) saturate(0.9) contrast(0.78) brightness(1.08));
+  backdrop-filter: var(--nts-glass-filter, var(--nts-chat-blur, blur(36px) saturate(0.9) contrast(0.78) brightness(1.08)));
+  -webkit-backdrop-filter: var(--nts-glass-filter, var(--nts-chat-blur, blur(36px) saturate(0.9) contrast(0.78) brightness(1.08)));
   transition: height 180ms cubic-bezier(0.22, 0.78, 0.2, 1), border-radius 180ms cubic-bezier(0.22, 0.78, 0.2, 1);
 }
 
@@ -3801,6 +3947,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   inset: 0;
   z-index: 0;
   border-radius: inherit;
+  corner-shape: inherit;
   background: var(--compact-chat-surface-bg);
   pointer-events: none;
 }
@@ -3812,7 +3959,9 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
   background:
     var(--chat-theme-tint, none),
+    var(--chat-theme-image-shade, none),
     var(--nts-chat-bg-image, none) var(--nts-chat-bg-position, center) / var(--nts-chat-bg-fit, cover) var(--nts-chat-bg-repeat, no-repeat),
+    var(--chat-theme-panel-tint, none),
     var(--nts-chat-gradient, none),
     var(--chat-theme-compact-input-fill, var(--chat-theme-compact-background, var(--compact-chat-capsule-surface-bg)));
 }
@@ -3823,10 +3972,15 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   inset: 0;
   z-index: 1;
   border-radius: inherit;
-  background-image: linear-gradient(180deg, var(--compact-chat-surface-glow) 0%, rgba(255, 255, 255, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 16%, transparent 40%, transparent 82%, rgba(115, 181, 229, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 100%);
+  corner-shape: inherit;
+  backdrop-filter: var(--nts-panel-glass-blur, none);
+  --chat-theme-panel-overlay: var(--chat-theme-panel-corners, none), var(--chat-theme-panel-sheen, none),
+    linear-gradient(180deg, var(--compact-chat-surface-glow) 0%, rgba(255, 255, 255, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 16%, transparent 40%, transparent 82%, rgba(115, 181, 229, calc(0.05 * var(--neko-chat-opacity-factor, 1))) 100%);
   box-shadow:
+    var(--chat-theme-panel-outline, inset 0 0 transparent),
+    var(--chat-theme-panel-depth, inset 0 0 transparent),
     var(--chat-theme-edge-glow, inset 0 0 transparent),
-    inset 0 2px 6px var(--compact-chat-highlight-top),
+    inset 0 2px 6px var(--nts-glass-highlight, var(--compact-chat-highlight-top)),
     inset 0 -1px 3px var(--compact-chat-highlight-bottom),
     inset 2px 0 4px var(--compact-chat-highlight-left),
     inset -2px 0 4px var(--compact-chat-highlight-right);
@@ -4231,8 +4385,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   scrollbar-width: none;
   pointer-events: none;
   -webkit-app-region: no-drag;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.78) 12px, #000 28px);
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.78) 12px, #000 28px);
+  -webkit-mask-image: var(--chat-theme-history-fade);
+  mask-image: var(--chat-theme-history-fade);
 }
 
 .compact-export-history-scroll-content {
@@ -5326,8 +5480,8 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   padding: 1px 2px 2px;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.78) 12px, #000 28px);
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.78) 12px, #000 28px);
+  -webkit-mask-image: var(--chat-theme-history-fade);
+  mask-image: var(--chat-theme-history-fade);
 }
 
 .compact-export-preview-fallback {
@@ -5845,7 +5999,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   height: auto;
   transform: none;
   border-radius: inherit;
-  background: var(--compact-tool-button-fill);
+  background: var(--nts-button-bg, var(--compact-tool-button-fill));
   box-shadow: var(--compact-tool-button-shadow);
   filter: drop-shadow(0 4px 10px rgba(20, 36, 64, 0.08));
   z-index: 1;
@@ -5854,7 +6008,7 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 
 .compact-input-tool-fan button.compact-input-tool-item:not(:disabled)[data-compact-tool-pointer-hovered="true"]::after,
 .compact-input-tool-fan .compact-input-tool-item-avatar[data-compact-tool-pointer-hovered="true"]:has(> .composer-emoji-btn:not(:disabled))::after {
-  background: var(--compact-tool-button-hover-fill);
+  background: var(--nts-button-hover-bg, var(--compact-tool-button-hover-fill));
 }
 
 .neko-chat-tooltip {
@@ -10222,7 +10376,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] ::selection {
-  background: rgba(68, 183, 254, 0.4);
+  background: var(--nts-highlight, rgba(68, 183, 254, 0.4));
 }
 
 /* --- 窗口容器 --- */
@@ -10293,7 +10447,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .message-list-scroll-thumb {
-  background: rgba(200, 210, 230, 0.32);
+  background: var(--nts-scrollbar-thumb, rgba(200, 210, 230, 0.32));
 }
 
 /* --- 消息列表 --- */
@@ -10304,12 +10458,15 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 /* --- 消息气泡 --- */
 [data-theme="dark"] .message-bubble-assistant {
-  background: var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #2d2d3c);
+  background: var(--chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none), var(--nts-ai-bubble-gradient, none), var(--nts-ai-bubble-bg, #2d2d3c));
   color: var(--nts-ai-bubble-text, #e8eaed);
 }
 
 [data-theme="dark"] .message-bubble-user {
-  background: var(--nts-user-bubble-gradient, none), var(--nts-user-bubble-bg, linear-gradient(135deg, #1a3a6e 0%, #264a8a 100%));
+  background: var(--chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none), var(--nts-user-bubble-gradient, none),
+    var(--nts-user-bubble-bg, linear-gradient(135deg, #1a3a6e 0%, #264a8a 100%)));
   color: var(--nts-user-bubble-text, #d8e6ff);
 }
 
@@ -10356,29 +10513,29 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 /* --- Markdown 链接 --- */
 [data-theme="dark"] .message-block-markdown a {
-  color: var(--chat-theme-markdown-text, #6fa8ff);
+  color: var(--nts-link, var(--chat-theme-markdown-text, #6fa8ff));
 }
 
 /* --- 行内代码 --- */
 [data-theme="dark"] .message-markdown-inline-code,
 [data-theme="dark"] .message-block-markdown :not(pre)>code {
-  background: rgba(100, 120, 160, 0.18);
-  color: var(--chat-theme-markdown-text, #c0cce0);
+  background: var(--nts-code-bg, rgba(100, 120, 160, 0.18));
+  color: var(--nts-code-text, var(--chat-theme-markdown-text, #c0cce0));
 }
 
 /* --- 代码块 --- */
 [data-theme="dark"] .message-code-block {
   border-color: rgba(255, 255, 255, 0.08);
-  background: linear-gradient(180deg, rgba(25, 25, 38, 0.98), rgba(20, 20, 32, 0.98));
+  background: var(--nts-code-bg, linear-gradient(180deg, rgba(25, 25, 38, 0.98), rgba(20, 20, 32, 0.98)));
 }
 
 [data-theme="dark"] .message-code-language {
   border-bottom-color: rgba(255, 255, 255, 0.06);
-  color: #9aa0ac;
+  color: var(--nts-code-text, #9aa0ac);
 }
 
 [data-theme="dark"] .message-markdown-pre {
-  color: #c0cce0;
+  color: var(--nts-code-text, #c0cce0);
 }
 
 /* --- 表格 --- */
@@ -10412,28 +10569,28 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .message-link-url {
-  color: #6fa8ff;
+  color: var(--nts-link, #6fa8ff);
 }
 
 /* --- 状态块 --- */
 [data-theme="dark"] .message-block-status.tone-info {
-  color: #6fa8ff;
-  background: rgba(68, 130, 230, 0.15);
+  color: var(--nts-status-text, #6fa8ff);
+  background: var(--nts-status-bg, rgba(68, 130, 230, 0.15));
 }
 
 [data-theme="dark"] .message-block-status.tone-success {
-  color: #5ec790;
-  background: rgba(48, 161, 100, 0.15);
+  color: var(--nts-status-text, #5ec790);
+  background: var(--nts-status-bg, rgba(48, 161, 100, 0.15));
 }
 
 [data-theme="dark"] .message-block-status.tone-warning {
-  color: #e8b44a;
-  background: rgba(235, 168, 52, 0.15);
+  color: var(--nts-status-text, #e8b44a);
+  background: var(--nts-status-bg, rgba(235, 168, 52, 0.15));
 }
 
 [data-theme="dark"] .message-block-status.tone-error {
-  color: #e07070;
-  background: rgba(223, 91, 91, 0.15);
+  color: var(--nts-status-text, #e07070);
+  background: var(--nts-status-bg, rgba(223, 91, 91, 0.15));
 }
 
 /* --- 操作按钮 --- */
@@ -10461,8 +10618,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 /* --- 系统芯片 --- */
 [data-theme="dark"] .system-chip {
   border-color: rgba(137, 169, 207, 0.28);
-  color: #edf4ff;
-  background: rgba(30, 42, 59, 0.96);
+  color: var(--nts-chip-text, #edf4ff);
+  background: var(--nts-chip-bg, rgba(30, 42, 59, 0.96));
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
 }
 
@@ -10518,7 +10675,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .composer-tool-btn:hover {
-  background: rgba(68, 183, 254, 0.15);
+  background: var(--nts-button-hover-bg, rgba(68, 183, 254, 0.15));
 }
 
 [data-theme="dark"] .composer-emoji-btn.is-active {
@@ -10541,7 +10698,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 [data-theme="dark"] .composer-overflow-btn {
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--nts-button-text, var(--nts-popover-text, rgba(255, 255, 255, 0.7)));
 }
 
 [data-theme="dark"] .composer-overflow-btn.is-active {
@@ -10553,8 +10710,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
      是级联继承下来的，太高 alpha 会让 blur 看不见还白吃 GPU 合成开销喵。
      色温也微调到 (38,38,58)，对齐 .chat-body / .composer-input-shell 的蓝灰调子，
      避免纯灰底色和下方输入栏色温脱节。 */
-  background: rgba(38, 38, 58, 0.78);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: var(--nts-popover-bg, rgba(38, 38, 58, 0.78));
+  border-color: var(--nts-popover-border, rgba(255, 255, 255, 0.08));
   box-shadow:
     0 8px 24px rgba(0, 0, 0, 0.5),
     0 2px 6px rgba(0, 0, 0, 0.3);
@@ -11224,14 +11381,14 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   padding: 10px 13px;
   border: 1px solid rgba(100, 184, 255, .2);
   border-radius: 16px 16px 16px 4px;
-  background: rgba(255, 255, 255, .96);
-  color: #273042;
+  background: var(--nts-rec-bg, rgba(255, 255, 255, .96));
+  color: var(--nts-rec-text, #273042);
   box-shadow: 0 5px 16px rgba(22, 48, 84, .1);
   z-index: 100001;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
-[data-theme="dark"] .compact-music-recommendation-prompt { background: #252d3d; color: #e6ebf2; }
+[data-theme="dark"] .compact-music-recommendation-prompt { background: var(--nts-rec-bg, #252d3d); color: var(--nts-rec-text, #e6ebf2); }
 /* What a NekoPower commission asks, answered on the card (NekoPowerAskBlock). */
 .nekopower-ask { display: grid; gap: 8px; min-width: 0; max-width: 100%; padding: 10px 12px; border: 1px solid rgba(214, 150, 48, .55); border-radius: 12px; background: rgba(255, 250, 240, .9); color: #2a3142; font-size: 13px; line-height: 1.5; }
 .nekopower-ask-bubble { padding: 0; border: 0; background: none; font-size: 12px; }
@@ -11279,14 +11436,14 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 
 .proactive-recommendation {
-  --recommendation-text: #344b5d;
+  --recommendation-text: var(--nts-rec-text, #344b5d);
   --recommendation-muted: #637987;
   --recommendation-accent: #3c7894;
-  --recommendation-tint: #edf6f9;
+  --recommendation-tint: var(--nts-accent-bg, #edf6f9);
   --recommendation-line: rgba(108, 151, 174, .18);
   display: grid; gap: 14px; min-width: 0; max-width: 100%; color: var(--recommendation-text); overflow-wrap: anywhere;
 }
-.proactive-recommendation-card { box-sizing: border-box; width: 288px; padding: 17px 16px 13px; border: 1px solid var(--recommendation-line); border-radius: 18px; background: #fff; }
+.proactive-recommendation-card { box-sizing: border-box; width: 288px; padding: 17px 16px 13px; border: var(--chat-theme-recommendation-border, 1px solid var(--recommendation-line)); border-radius: var(--nts-rec-radius, 18px); background: var(--nts-rec-bg, #fff); }
 .message-bubble-assistant:has(> .proactive-recommendation-card:only-child) { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .proactive-recommendation-heading { display: flex; gap: 11px; align-items: flex-start; min-width: 0; }
 .proactive-recommendation-heading > div { display: grid; gap: 6px; min-width: 0; flex: 1; }
@@ -11320,8 +11477,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .proactive-recommendation-bubble .proactive-recommendation-icon svg { width: 17px; height: 17px; }
 .proactive-recommendation-bubble .proactive-recommendation-heading strong { font-size: 13px; line-height: 1.65; }
 .compact-proactive-recommendation-prompt:has(> .proactive-recommendation-bubble) { padding: 14px; border-color: rgba(108, 151, 174, .18); box-shadow: 0 4px 14px rgba(34, 64, 82, .07); }
-[data-theme="dark"] .proactive-recommendation { --recommendation-text: #e2e9ee; --recommendation-muted: #9aaab6; --recommendation-accent: #94c5da; --recommendation-tint: #304653; --recommendation-line: #41545f; }
-[data-theme="dark"] .proactive-recommendation-card { background: #28343f; }
+[data-theme="dark"] .proactive-recommendation { --recommendation-text: var(--nts-rec-text, #e2e9ee); --recommendation-muted: #9aaab6; --recommendation-accent: #94c5da; --recommendation-tint: var(--nts-accent-bg, #304653); --recommendation-line: #41545f; }
+[data-theme="dark"] .proactive-recommendation-card { background: var(--nts-rec-bg, #28343f); }
 [data-theme="dark"] .proactive-recommendation .proactive-recommendation-accept { color: #acd3e2; }
 [data-theme="dark"] .proactive-recommendation .proactive-recommendation-skip { color: #a3b3bd; }
 [data-theme="dark"] .proactive-recommendation .proactive-recommendation-action:hover:not(:disabled) { background: #3a5260; }
