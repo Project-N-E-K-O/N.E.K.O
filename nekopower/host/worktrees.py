@@ -4618,19 +4618,19 @@ class WorktreeManager:
             patch_text = ""
             patch_truncated = False
             omitted_by_budget = False
-            oversized_blob = (
-                (change.status == "added" and new_size is not None and new_size > per_file_cap)
-                or (change.status == "deleted" and old_size is not None and old_size > per_file_cap)
-                or (
-                    change.status == "modified"
-                    and (
-                        (old_size is not None and old_size > large_blob_cap)
-                        or (new_size is not None and new_size > large_blob_cap)
-                    )
+            if change.status == "added":
+                skip_diff_by_size = new_size is None or new_size > per_file_cap
+            elif change.status == "deleted":
+                skip_diff_by_size = old_size is None or old_size > per_file_cap
+            else:
+                skip_diff_by_size = (
+                    old_size is None
+                    or new_size is None
+                    or old_size > large_blob_cap
+                    or new_size > large_blob_cap
                 )
-            )
             if not binary and idx < max_files:
-                if oversized_blob:
+                if skip_diff_by_size:
                     patch_truncated = True
                     omitted_by_budget = True
                 elif used_patch_bytes < total_cap:

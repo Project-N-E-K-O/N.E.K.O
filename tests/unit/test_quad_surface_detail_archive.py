@@ -437,7 +437,7 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
         assert omitted_patch["truncated"] is True
         assert omitted_patch["omitted_by_budget"] is True
 
-        # If _blob_sizes fails, size_bytes is None (never silently 0).
+        # If _blob_sizes fails, size_bytes is None (never silently 0) and git diff is skipped conservatively.
         orig_blob_sizes = mgr._blob_sizes
 
         async def _fail_blob_sizes(*_args: object, **_kwargs: object) -> dict[str, int]:
@@ -446,6 +446,14 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
         monkeypatch.setattr(mgr, "_blob_sizes", _fail_blob_sizes)
         no_size_entries = await mgr.capture_diff_entries(wt, merged)
         assert all(item["size_bytes"] is None for item in no_size_entries)
+        for item in no_size_entries:
+            assert item["patch"] == ""
+            if item["binary"]:
+                assert item["truncated"] is False
+                assert item["omitted_by_budget"] is False
+            else:
+                assert item["truncated"] is True
+                assert item["omitted_by_budget"] is True
         monkeypatch.setattr(mgr, "_blob_sizes", orig_blob_sizes)
     finally:
         await mgr.remove(wt)
@@ -483,6 +491,23 @@ async def test_worktree_capture_diff_entries_includes_tracked_untracked_and_bina
         assert by_large["tracked.py"]["patch"] == ""
         assert by_large["tracked.py"]["truncated"] is True
         assert by_large["tracked.py"]["omitted_by_budget"] is True
+
+        # When _blob_sizes fails (unknown sizes), even oversized blobs must skip spawning `git diff`.
+        diff_paths_called.clear()
+
+        async def _fail_blob_sizes_large(*_args: object, **_kwargs: object) -> dict[str, int]:
+            return {}
+
+        monkeypatch.setattr(mgr, "_blob_sizes", _fail_blob_sizes_large)
+        unknown_size_entries = await mgr.capture_diff_entries(wt_large, merged_large)
+        assert diff_paths_called == []
+        by_unknown = {item["path"]: item for item in unknown_size_entries}
+        assert set(by_unknown) == {"small.txt", "big_added.txt", "tracked.py"}
+        for name in ("small.txt", "big_added.txt", "tracked.py"):
+            assert by_unknown[name]["size_bytes"] is None
+            assert by_unknown[name]["patch"] == ""
+            assert by_unknown[name]["truncated"] is True
+            assert by_unknown[name]["omitted_by_budget"] is True
     finally:
         await mgr.remove(wt_large)
 
