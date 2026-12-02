@@ -68,8 +68,8 @@ def _keys(store: ExperienceStore, name: str = NAME) -> list[str]:
 
 
 def _capsule(story_id="story_rain", session_id="session_rain", *, through=5, ending="",
-             performed_at="2026-11-30T21:00:00"):
-    return SystemMessage(content="两人保住了共同的住处。", metadata={
+             performed_at="2026-11-30T21:00:00", summary="两人保住了共同的住处。"):
+    return SystemMessage(content=summary, metadata={
         "source": "theater_numeric_v2",
         "memory_tier": "episode_summary",
         "message_kind": "episode_summary",
@@ -79,7 +79,7 @@ def _capsule(story_id="story_rain", session_id="session_rain", *, through=5, end
         "episode_status": "completed" if ending else "paused",
         "ending_title": ending,
         "archive_through_revision": through,
-        "episode_summary": "两人保住了共同的住处。",
+        "episode_summary": summary,
         "performed_at": performed_at,
     })
 
@@ -150,10 +150,12 @@ async def _archive_twice_then_decline_the_second(theater):
     server = theater.server
     await server.cache_conversation(_theater_request(server, _capsule(), "r1"), NAME)
     await server.cache_conversation(
-        _theater_request(server, _capsule(through=9, ending="雨停了", performed_at="2026-12-03T22:00:00"), "r2"), NAME,
+        _theater_request(server, _capsule(through=9, ending="雨停了", performed_at="2026-12-03T22:00:00",
+                                          summary="雨停之后两人搬去了新家。"), "r2"), NAME,
     )
     [card] = theater.store.load_cards(NAME)
     assert card["status"] == "completed" and card["event_end_at"] == "2026-12-03T22:00:00"
+    assert card["summary"] == "雨停之后两人搬去了新家。"
     return await server.retract_theater_episode(NAME, server.TheaterEpisodeRetractRequest(
         story_id="story_rain", session_id="session_rain", archive_through_revision=9,
         archive_request_id="r2", archive_attempt=1,
@@ -166,6 +168,8 @@ async def test_declining_a_later_archive_puts_the_card_back_to_the_earlier_one(t
     assert result["ok"] is True
     [card] = theater.store.load_cards(NAME)
     assert card["status"] == "ongoing" and card["outcome"] == ""
+    # What it says is the earlier episode again, with nothing left of the declined one.
+    assert card["summary"] == "两人保住了共同的住处。" and "新家" not in card["text"]
     # Its date too: the card must not stay findable under the day of the declined episode.
     assert (card["event_start_at"], card["event_end_at"]) == ("2026-11-30T21:00:00", "2026-11-30T21:00:00")
 

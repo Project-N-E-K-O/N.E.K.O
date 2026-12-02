@@ -179,9 +179,26 @@ def test_a_real_cloud_save_export_carries_active_cards_only(tmp_path, monkeypatc
     assert not any("ZQXCOLDCARD" in text for text in texts.values())
 
 
-def test_the_cloud_save_docs_say_cold_cards_stay_behind():
-    for doc in ("docs/api/rest/cloudsave.md", "docs/zh-CN/api/rest/cloudsave.md", "docs/ja/api/rest/cloudsave.md"):
-        assert f"`{EXPERIENCE_COLD_DIRNAME}/`" in (ROOT / doc).read_text(encoding="utf-8"), doc
+# How each language's cloud-save page opens the sentence listing what a snapshot leaves out.
+COLD_CARDS_LEFT_OUT = {
+    "docs/api/rest/cloudsave.md": "does not include",
+    "docs/zh-CN/api/rest/cloudsave.md": "不包含",
+    "docs/ja/api/rest/cloudsave.md": "含まれません",
+}
+
+
+def _says_cold_cards_stay_behind(text: str, phrase: str) -> bool:
+    """Whether the paragraph naming the cold directory is the one that says what is NOT in a snapshot."""
+    name = f"`{EXPERIENCE_COLD_DIRNAME}/`"
+    return any(name in paragraph and phrase in paragraph for paragraph in text.split("\n\n"))
+
+
+@pytest.mark.parametrize("doc", sorted(COLD_CARDS_LEFT_OUT))
+def test_the_cloud_save_docs_say_cold_cards_stay_behind(doc):
+    phrase = COLD_CARDS_LEFT_OUT[doc]
+    assert _says_cold_cards_stay_behind((ROOT / doc).read_text(encoding="utf-8"), phrase), doc
+    # Naming the directory is not enough: a page that said it IS uploaded names it too.
+    assert not _says_cold_cards_stay_behind(f"The snapshot also uploads `{EXPERIENCE_COLD_DIRNAME}/`.", phrase)
 
 
 # ── fact extraction prompts ────────────────────────────────────────────

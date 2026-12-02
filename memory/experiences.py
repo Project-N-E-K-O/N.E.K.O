@@ -319,7 +319,9 @@ def _clean_field(value: Any, name: str) -> str:
     return _whole_characters(truncate_to_tokens(text, _FIELD_CAPS[name])).strip()
 
 
-_SENTENCE_RE = re.compile(r"[^。！？!?.\n]+[。！？!?.\n]*")
+# A sentence with its closing marks. A full stop ends one only when something
+# other than text follows it: "4.5" and "v1.2" are not two sentences.
+_SENTENCE_RE = re.compile(r"(?:[^。！？!?.\n]|\.(?=\S))+[。！？!?.\n]*")
 
 
 def _fold_in(base: str, addition: str) -> str | None:
@@ -414,12 +416,20 @@ def build_card_text(card: dict) -> str:
     return _whole_characters(truncate_to_tokens(text.strip(), EXPERIENCE_ENTRY_MAX_TOKENS)).strip()
 
 
+_TITLE_SIGNS = frozenset("+#")
+
+
 def normalize_title(title: Any) -> str:
     """A title reduced to what makes two spellings the same work."""
     if not isinstance(title, str):
         return ""
     folded = unicodedata.normalize("NFKC", title).casefold()
-    return "".join(ch for ch in folded if unicodedata.category(ch)[0] not in ("P", "Z", "S", "C"))
+    # Punctuation, spacing and symbols are how one title gets written several
+    # ways. The two kept are part of a name instead: "C" is not "C++" or "C#".
+    return "".join(
+        ch for ch in folded
+        if ch in _TITLE_SIGNS or unicodedata.category(ch)[0] not in ("P", "Z", "S", "C")
+    )
 
 
 def _kind_family(kind: str) -> str:

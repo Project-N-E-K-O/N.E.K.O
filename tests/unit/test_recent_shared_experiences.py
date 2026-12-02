@@ -547,7 +547,8 @@ def test_a_copy_of_the_diary_added_without_a_source_is_not_written(tmp_path):
     status, saved = _review_with_a_diary(
         tmp_path, {}, extra=[{"role": "Xiaoba", "content": "[20261202 Wed 21:00] We visited a friend and talked about films."}],
     )
-    assert status != "patched"
+    # A failure, which backs off; not a wasted review, which may run again at once on the same history.
+    assert status == "failed"
     assert [message.metadata.get("idempotency_key") for message in saved].count(DIARY_KEY) == 1
     assert len(saved) == 7 and saved[2].metadata.get("idempotency_key") == DIARY_KEY
 
@@ -581,6 +582,13 @@ def test_a_memo_past_the_cap_keeps_the_divider_in_front_of_its_older_content(tmp
     assert divider and "---" not in newer and "\n---" not in older
     assert older.startswith("OLDSTART") and older.rstrip().endswith("never mention overtime. CLOSING")
     assert count_tokens(rendered) <= recent_module.RECENT_MEMO_INPUT_MAX_TOKENS + 16
+    # The part before the divider keeps its end too: a request written last there must not be cut off.
+    asked_last = ("Memo from prior conversations: OPENING " + "new " * 1600 + "Master asked: never mention overtime."
+                  + "\n\n---\n\n" + "OLDSTART " + "old " * 100)
+    kept = manager._render_message_content(SystemMessage(content=asked_last))
+    newer, _divider, older = kept.partition("\n\n---\n\n")
+    assert newer.startswith("Memo from prior conversations: OPENING")
+    assert newer.rstrip().endswith("Master asked: never mention overtime.") and older.startswith("OLDSTART")
     # Without a divider there is nothing to keep apart: start and end, as before.
     plain = "Memo from prior conversations: OPENING " + "word " * 3000 + "CLOSING"
     cut = manager._render_message_content(SystemMessage(content=plain))

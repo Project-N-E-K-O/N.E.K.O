@@ -190,6 +190,14 @@ def test_card_text_is_built_by_code_in_the_language_of_its_fields():
     assert build_card_text({"title": "Dune"}) == "Dune"
 
 
+def test_signs_that_belong_to_a_name_keep_two_titles_apart(store):
+    assert len({normalize_title("C"), normalize_title("C++"), normalize_title("C#")}) == 3
+    assert normalize_title("Ｃ＋＋ ") == normalize_title("c++")
+    store.apply_compression(NAME, [_op(title="C", kind="activity"), _op(title="C++", kind="activity")],
+                            fingerprint="a", event_window=WINDOW, now=NOW)
+    assert sorted(card["title"] for card in _cards(store)) == ["C", "C++"]
+
+
 def test_titles_match_across_spelling():
     assert normalize_title("《三体》 动画") == normalize_title("三体动画")
     assert normalize_title("Black Myth: Wukong") == normalize_title("black myth wukong")
@@ -257,6 +265,16 @@ def test_a_repeated_reaction_is_not_appended_again(store):
     # the one said again now after the one it was said after.
     assert _react(store, card["id"], "博士玩动作游戏久了会手腕酸。博士想把手柄换成摇杆", "mixed") == \
         "博士觉得风妖的配乐很好听。博士玩动作游戏久了会手腕酸。博士想把手柄换成摇杆"
+
+
+def test_a_number_with_a_decimal_point_stays_in_one_piece(store):
+    """A full stop inside a number is not the end of a sentence."""
+    store.apply_compression(NAME, [_op(title="Dune", user_reaction="Rated it 4.5 out of 5.")],
+                            fingerprint="a", event_window=WINDOW, now=NOW)
+    [card] = _cards(store)
+    assert _react(store, card["id"], "Loved the soundtrack.", "b") == "Rated it 4.5 out of 5. Loved the soundtrack."
+    assert _react(store, card["id"], "Rated it 4.5 out of 5.", "c") == "Loved the soundtrack. Rated it 4.5 out of 5."
+    assert "4.5" in _cards(store)[0]["text"]
 
 
 def test_a_view_the_user_returns_to_is_the_last_word(store):

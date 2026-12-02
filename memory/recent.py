@@ -159,7 +159,7 @@ def _memo_for_refeed(content: str) -> str:
     model. With a divider, the older content is cut on its own and the
     divider stays in front of it, so what follows is still read as older.
     """
-    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens
 
     cap = RECENT_MEMO_INPUT_MAX_TOKENS
     if not isinstance(content, str) or count_tokens(content) <= cap:
@@ -171,7 +171,12 @@ def _memo_for_refeed(content: str) -> str:
     older = truncate_head_tail_tokens(
         content[divider.end():].strip(), older_budget // 2, older_budget - older_budget // 2,
     )
-    newer = truncate_to_tokens(content[:divider.start()].rstrip(), cap - min(count_tokens(older), older_budget) - 8)
+    # Start and end of the newer part as well: what the summary was told to
+    # keep word for word may be the last thing written before the divider.
+    newer_budget = cap - min(count_tokens(older), older_budget) - 8
+    newer = truncate_head_tail_tokens(
+        content[:divider.start()].rstrip(), newer_budget * 2 // 3, newer_budget - newer_budget * 2 // 3,
+    )
     return f"{newer}\n\n---\n\n{older}"
 
 
@@ -3012,8 +3017,12 @@ class CompressedRecentHistoryManager:
                 # diary may be the diary, or a copy of it, without its key
                 # (the keyed one may even be among those the cut dropped).
                 # There is no telling, so nothing of this review is written.
+                # Reported as a failure, not as a wasted review: a wasted one
+                # may be retried at once, and the same history would get the
+                # same answer and pay for the model again on every trigger.
+                # A failure backs off and gives up on unchanged input.
                 logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里有来源不明的消息，范围内又有串门日记，放弃本次审阅")
-                return ('white', None, 'visit diary not traceable through review')
+                return ('failed', None, 'visit diary not traceable through review')
 
             # Keep the existing splice layout, but carry each retained message's own provenance.
             review_slot_set = set(review_slots)
