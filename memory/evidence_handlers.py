@@ -257,6 +257,13 @@ def make_reflection_evidence_handler(reflection_engine):
     return _apply
 
 
+# Terminal / advanced reflection statuses that an older state-change replay
+# must never downgrade back to an earlier active status.
+_TERMINAL_REFLECTION_STATUSES = frozenset({
+    'promoted', 'merged', 'denied', 'promote_blocked', 'archived',
+})
+
+
 def make_reflection_state_changed_handler(reflection_engine):
     """Build the `reflection.state_changed` apply handler.
 
@@ -296,6 +303,32 @@ def make_reflection_state_changed_handler(reflection_engine):
                 text_state = _REWRITE_SUPERSEDED
             if text_state in (_REWRITE_SUPERSEDED, _REWRITE_UNVERIFIABLE):
                 _log_skipped_rewrite(name, 'reflection.state_changed', rid, text_state)
+                return False
+            current_status = str(r.get('status') or 'pending')
+            from_status = payload.get('from')
+            # Guard against replaying an older state transition over an entry
+            # that has already moved on (e.g. pending -> confirmed replayed
+            # after the entry was promoted). Allow replay only when the view
+            # still holds ``from`` (lost save) or already holds ``to``
+            # (idempotent audit-field completion); for legacy events omitting
+            # ``from``, still refuse to downgrade a terminal status.
+            if isinstance(from_status, str) and from_status:
+                if current_status not in (from_status, to_status):
+                    logger.info(
+                        f"[Reconciler] {name}/reflection.state_changed: {rid} "
+                        f"当前状态为 {current_status!r}，与事件 from={from_status!r}→"
+                        f"to={to_status!r} 不匹配，跳过陈旧状态回放"
+                    )
+                    return False
+            elif (
+                current_status in _TERMINAL_REFLECTION_STATUSES
+                and current_status != to_status
+                and to_status not in _TERMINAL_REFLECTION_STATUSES
+            ):
+                logger.info(
+                    f"[Reconciler] {name}/reflection.state_changed: {rid} "
+                    f"已处于终态 {current_status!r}，拒绝降级为 {to_status!r}"
+                )
                 return False
             if r.get('status') != to_status:
                 r['status'] = to_status

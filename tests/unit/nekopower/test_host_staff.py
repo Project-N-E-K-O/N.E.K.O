@@ -1582,8 +1582,8 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
     await wait_status(host, receipt.commission_id, "done")
 
     # Every request carries one definition: its head, and a line for each group the session has. (A
-    # planner starts no task agents, so it has nothing that looks after them.) Measured: 281 (276
-    # before cron, 255 before tasks).
+    # planner starts no task agents, so it has nothing that looks after them; it reads only, so
+    # it has not the group plugins either.) Measured: 281 (276 before cron, 255 before tasks).
     import json
 
     head = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
@@ -1599,23 +1599,26 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
         line == f"- {name}: {ON_DEMAND_GROUPS[name]['line']}"
         for line, name in zip(lines[1:], ("sessions", "goal", "staff", "tasks"))
     )
-    # With every group there is, as a session that starts task agents carries it. Measured: 319 (314
-    # before cron, 293 with four groups).
+    # With every group there is, as a session that starts task agents carries it. Measured: 394
+    # (319 before the group plugins, 314 before cron, 293 with four groups).
     whole = more_tools_schema(head, {name: group["tools"] for name, group in ON_DEMAND_GROUPS.items()})
-    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 324
-    assert list(ON_DEMAND_GROUPS) == ["sessions", "agents", "goal", "staff", "tasks"]
+    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 400
+    assert list(ON_DEMAND_GROUPS) == ["sessions", "agents", "goal", "staff", "tasks", "plugins"]
     assert {name: set(group["tools"]) for name, group in ON_DEMAND_GROUPS.items()} == {
         "sessions": {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake", "cron"},
         "agents": {"list_agents", "send_message", "interrupt_agent"},
         "goal": {"create_goal", "get_goal", "update_goal"},
         "staff": {"hand", "open", "merge", "retire", "duty", "leader", "project"},
         "tasks": {"task_create", "task_update", "task_list", "task_get"},
+        "plugins": {
+            "plugin_list", "plugin_create", "plugin_adopt", "plugin_check", "plugin_run", "plugin_try", "plugin_dev_mode",
+        },
     }
-    # Asked for, the group is read whole: what is said of it, and each tool with what it takes. Measured: 1350.
+    # Asked for, the group is read whole: what is said of it, and each tool with what it takes. Measured: 1409.
     read = _tool_results(llm.requests[1])
     assert read.startswith("Group staff. ") and "retire: Have a member of your project" in read
     assert '"required":["member","reason"]' in read
-    assert count_tokens(read) <= 1358
+    assert count_tokens(read) <= 1415
     # What is no group and no tool is said so, and so is what a tool is called without.
     said = _tool_results(llm.requests[-1])
     assert "no group 'nothing'; the groups are: sessions, goal, staff, tasks" in said

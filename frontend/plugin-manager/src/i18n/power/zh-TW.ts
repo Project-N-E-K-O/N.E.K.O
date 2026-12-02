@@ -292,6 +292,7 @@ const messages: PowerMessages = {
         other: 'dsh 外掛帶來的工具',
         open_session: '使魔召喚新使魔',
         open_beside: '喵能力另開一隻使魔',
+        plugin_run: '執行使魔寫的外掛的程式碼',
       },
       notes: {
         browser: '批准一次覆蓋整件委託（含續跑與同隊子使魔）。自動模式下，已開啟的可見視窗直接複用不重問；手動關掉瀏覽器後重開仍會詢問，不開視窗模式按每件委託詢問。',
@@ -301,6 +302,7 @@ const messages: PowerMessages = {
         other: '直接放行；可以改成每次都問或禁止。',
         open_session: '貓老大或成員要新召喚一隻長期成員、或者組一支隊伍之前，問一次。使魔臨時起的子使魔不問。',
         open_beside: '沒有貓老大的專案裡，成員正忙又來了不相干的事，另開一隻同時做之前。禁止：一律不另開；一律允許：不問就另開。',
+        plugin_run: '使魔在外掛製作工作台裡寫的外掛，檢查、啟動或重新載入之前（檢查會跑它的測試；執行中的外掛切換開發中會重新載入）。只能是它自己專案的外掛；安裝鎖定的 Python 相依套件每次都會問。「一律允許」對使魔寫的所有外掛都生效。',
       },
     },
     window: {
@@ -843,7 +845,8 @@ const messages: PowerMessages = {
         busy: '接手的那隻使魔手上已經排了好幾件事。',
       },
     },
-    tools: { hand_over: '交給另一隻使魔', start_team: '組隊' },
+    tools: { hand_over: '交給另一隻使魔', start_team: '組隊', plugin_run: '啟動或重新載入外掛', plugin_check: '檢查外掛', plugin_dev_mode: '切換外掛的開發中', plugin_try: '試跑外掛的入口' },
+    permissionsMore: '還有 {n} 項，詳見外掛管理',
     beside: {
       heading: '喵能力在問你',
       question: '正忙的那隻手上有活，新來的這件事看起來和它不相干。要不要另開一隻使魔，在自己的副本裡同時做？',
@@ -865,9 +868,12 @@ const messages: PowerMessages = {
       enable_plugins: '開啟使用者外掛',
       session_action: '對別的使魔做事',
       staffing: '調整專案裡的使魔',
+      plugin_dependencies: '安裝外掛的 Python 相依套件',
       cron_schedule: '管理排程任務',
     },
     facts: {
+      permissions: '還沒決定的權限',
+      project: '專案',
       cwd: '在目錄', title: '做什麼', capability: '能力', content_to: '傳給', used: '已經用了', more: '想再用', key: '伺服器',
       preset: '職能',
       why: '為什麼', by: '誰要召喚',

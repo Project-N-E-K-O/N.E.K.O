@@ -87,6 +87,12 @@ _CHARACTER_RUNTIME_CACHE_EVICTORS = (
         "retire_cached_startup_greeting_history",
         "revive_cached_startup_greeting_history",
     ),
+    (
+        "memory.user_directives",
+        "evict_cached_user_directives",
+        "retire_cached_user_directives",
+        "revive_cached_user_directives",
+    ),
 )
 
 
@@ -131,7 +137,7 @@ def set_character_write_fence(name: str, *, fenced: bool) -> None:
     adding to it. This fence never consults the filesystem, so it holds for
     the whole operation.
 
-    Process-wide rather than per store, deliberately. All three sidecars
+    Process-wide rather than per store, deliberately. All fenced sidecar stores
     have to refuse together or the gap only moves; and a store built DURING
     the fenced window would otherwise start with an empty set of its own --
     the hazard ``_PENDING_RETIREMENTS`` exists to work around for
@@ -154,14 +160,16 @@ def set_character_write_fence(name: str, *, fenced: bool) -> None:
     again -- so a second holder never arises today. A caller that renames
     outside that lock would make the difference live.
 
-    SCOPE, measured rather than assumed: this covers the three sidecar
-    stores and nothing else. Every file-producing call in them goes through
-    ``_write_file_path`` or the corrupt-file backup, and both ask. Other
-    writers under the same ``memory/<name>/`` -- ``user_directives`` and its
-    siblings -- call ``ensure_character_dir`` unconditionally and are NOT
-    fenced, so the harms described at the rename call site remain reachable
-    through them. Closing that means fencing every writer, which is a
-    larger change than this one.
+    SCOPE, measured rather than assumed: this covers the four sidecar stores
+    (``anti_repeat_effects``, ``anti_repeat``, ``startup_greeting_history``,
+    ``user_directives``) plus ``memory.outbox`` on write/compact. Every
+    file-producing call in them checks ``is_character_write_fenced`` via
+    ``_write_file_path`` / ``_write_outbox_path`` or the corrupt-file backup.
+    Other remaining writers under ``memory/<name>/`` still call
+    ``ensure_character_dir`` without consulting this fence, so the harms
+    described at the rename call site remain reachable through those siblings.
+    Closing that means fencing every writer, which is a larger change than
+    this one.
 
     If it ever did leak, the blast radius is bounded: writes are dropped
     while it is up, but the cache keeps them and the first write after the

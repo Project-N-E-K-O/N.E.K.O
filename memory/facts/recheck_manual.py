@@ -49,8 +49,9 @@ class RecheckManualMixin:
         facts = self.load_facts(name)
         return [
             f for f in facts
-            if not f.get('absorbed')
-            and f.get('importance', 0) >= min_importance
+            if isinstance(f, dict)
+            and not f.get('absorbed')
+            and safe_importance(f, 0) >= min_importance
             and entry_matches_subject(f, subject)
         ]
 
@@ -145,7 +146,7 @@ class RecheckManualMixin:
 
     def get_facts_by_entity(self, name: str, entity: str) -> list[dict]:
         facts = self.load_facts(name)
-        return [f for f in facts if f.get('entity') == entity]
+        return [f for f in facts if isinstance(f, dict) and f.get('entity') == entity]
 
     def mark_absorbed(self, name: str, fact_ids: list[str]) -> None:
         """Mark facts as absorbed by a reflection."""
@@ -153,6 +154,8 @@ class RecheckManualMixin:
         id_set = set(fact_ids)
         changed = False
         for f in facts:
+            if not isinstance(f, dict):
+                continue
             if f.get('id') in id_set and not f.get('absorbed'):
                 f['absorbed'] = True
                 changed = True
@@ -175,6 +178,8 @@ class RecheckManualMixin:
         id_set = set(fact_ids)
         changed = False
         for f in facts:
+            if not isinstance(f, dict):
+                continue
             if f.get('id') in id_set and not f.get('signal_processed', False):
                 f['signal_processed'] = True
                 changed = True
@@ -381,7 +386,8 @@ class RecheckManualMixin:
         recheck_mem = (self._recheck_attempts_mem or {}).get(name, {})
         candidates = [
             f for f in facts
-            if (f.get('schema_version') or 1) < MEMORY_SCHEMA_VERSION_CURRENT
+            if isinstance(f, dict)
+            and (safe_int_field(f, 'schema_version', 1) or 1) < MEMORY_SCHEMA_VERSION_CURRENT
             # Retry budget: continuously failing LLM entries stop blocking queue after reaching cap
             # (Codex review on PR #1316 P2, symmetric with reflections).
             and self._recheck_budget_open(
@@ -390,7 +396,7 @@ class RecheckManualMixin:
         ]
         if not candidates:
             return False
-        candidates.sort(key=lambda f: (f.get('created_at', ''), f.get('id', '')))
+        candidates.sort(key=lambda f: (str(f.get('created_at') or ''), str(f.get('id') or '')))
         # Skip malformed candidates (missing id / created_at) instead of
         # aborting the whole call — otherwise a single bad legacy entry at
         # head of FIFO order would starve every later v1 fact forever
@@ -479,12 +485,14 @@ class RecheckManualMixin:
             current = self.load_facts(name)
             found = None
             for f in current:
+                if not isinstance(f, dict):
+                    continue
                 if f.get('id') == fid:
                     found = f
                     break
             if found is None:
                 return False
-            if (found.get('schema_version') or 1) >= MEMORY_SCHEMA_VERSION_CURRENT:
+            if (safe_int_field(found, 'schema_version', 1) or 1) >= MEMORY_SCHEMA_VERSION_CURRENT:
                 return False
             found['event_when_raw'] = event_when_raw
             found['event_start_at'] = event_start_at

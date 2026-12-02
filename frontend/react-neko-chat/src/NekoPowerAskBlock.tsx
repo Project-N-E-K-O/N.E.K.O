@@ -201,7 +201,10 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   const composing = useRef(false);
   useEffect(() => { composing.current = false; }, [block.state]);
   const open = block.state === 'pending' || block.state === 'sending';
-  const defaultWholeOpen = open && view.requireWholeBeforeApprove && Boolean(view.whole);
+  // Shown whole from the start where "once" alone allows all of it: the Python packages a
+  // familiar's plugin locks, asked about each time (one approval installs every one of them).
+  const packages = (block.question as { category?: unknown }).category === 'plugin_dependencies';
+  const defaultWholeOpen = open && (view.requireWholeBeforeApprove || packages) && Boolean(view.whole);
   const [wholeOpen, setWholeOpen] = useState(defaultWholeOpen);
   useEffect(() => { setWholeOpen(defaultWholeOpen); }, [draftKey, defaultWholeOpen]);
   // Keep plan text visible by default on pending approvals so a misleading summary cannot hide edits.

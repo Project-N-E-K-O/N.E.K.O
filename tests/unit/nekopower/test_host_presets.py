@@ -37,7 +37,7 @@ from tests.unit.nekopower.test_host_task_agents import Parent
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
 # (``staff``: the group of ``more_tools`` that changes who works on a project. It keeps the rest of that tool.)
-CHILD_WITHHELD = ["ask_session", "cron", "hand_over", "message_session", "schedule_wake", "staff", "start_team", "subagent"]
+CHILD_WITHHELD = ["ask_session", "cron", "hand_over", "message_session", "plugins", "schedule_wake", "staff", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 
@@ -327,7 +327,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     session = await host.ledger.get_session(sub.session_id)
     assert (session.kind, session.preset, session.parent_id) == ("child", "scout", receipt.commission_id)
     assert sorted(team.child_spec.disabled_tools) == sorted(
-        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson"}
+        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "plugin_create"}
     )
     # Its token for the gateway finds capabilities and calls none; its lead's calls.
     assert (sub.id, True) in issued and (receipt.commission_id, False) in issued
@@ -363,7 +363,7 @@ async def test_an_inspector_runs_commands_writes_no_files_and_is_told_the_rules_
     (sub,) = await host.ledger.select(parent_id=receipt.commission_id)
     assert (await host.ledger.get_session(sub.session_id)).preset == "inspector"
     withheld = set(inspected.child_spec.disabled_tools)
-    assert withheld == {*CHILD_WITHHELD, "write", "edit", "capability_call", "note_lesson"}
+    assert withheld == {*CHILD_WITHHELD, "write", "edit", "capability_call", "note_lesson", "plugin_create"}
     # It has checks to run.
     assert {"bash", "pwsh"} & set(_tools(inspected.child)) and not {"bash", "pwsh"} & withheld
     assert (sub.id, True) in issued
@@ -567,7 +567,7 @@ async def test_a_task_agent_has_no_tool_the_session_that_started_it_is_without(h
 
     (sub,) = await host.ledger.select(parent_id=receipt.commission_id)
     assert (await host.ledger.get_session(sub.session_id)).preset == "worker"
-    assert sorted(team.child_spec.disabled_tools) == sorted({*CHILD_WITHHELD, "write", "edit", "bash", "pwsh"})
+    assert sorted(team.child_spec.disabled_tools) == sorted({*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "plugin_create"})
     assert not {"write", "edit", "bash", "pwsh"} & set(_tools(team.child))
     # Only the tools: it calls capabilities as its starter does, and is a worker in all else.
     assert (sub.id, False) in issued and team.child_spec.limits.max_turns is None

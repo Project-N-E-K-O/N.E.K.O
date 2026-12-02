@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging the chat preview locale key with local screenshot-save privacy settings.
-    const LOCALE_VERSION = '2026-12-02-chat-message-preview-privacy-merge';
+    // Refresh caches after merging the watch-together shared-experience hint key with the chat preview privacy keys.
+    const LOCALE_VERSION = '2026-12-02-shared-experience-copy-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

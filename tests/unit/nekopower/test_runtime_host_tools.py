@@ -299,7 +299,9 @@ async def test_more_tools_names_each_group_in_a_line_and_hands_a_group_over_whol
     definition = _offered(llm)["more_tools"]
     # Every request carries the head and one line for each group, in the order they are written down in.
     lines = definition["description"].split("\n")
-    assert [line.split(":")[0] for line in lines[1:]] == ["- sessions", "- agents", "- goal", "- staff", "- tasks"]
+    assert [line.split(":")[0] for line in lines[1:]] == [
+        "- sessions", "- agents", "- goal", "- staff", "- tasks", "- plugins",
+    ]
     assert all(ON_DEMAND_GROUPS[name]["line"] in definition["description"] for name in ON_DEMAND_GROUPS)
     assert "Not for this session" not in definition["description"]
     # None of what a group holds is a tool of the session, nor said of in its system prompt.

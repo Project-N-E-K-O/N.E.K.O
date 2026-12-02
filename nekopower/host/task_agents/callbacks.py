@@ -749,21 +749,21 @@ class CallbacksMixin:
                     # Not a call that goes through, as the call itself is answered.
                     pass
         if payload.get("tool") == "more_tools" and session_id in self._sessions:
-            # A change to who works on a project that it proposes (the group ``staff``): the
-            # user is asked now, and the call is answered by what they said. Nothing else
-            # that is reached through ``more_tools`` waits for the user.
+            # A change to who works on a project that it proposes (the group ``staff``), or
+            # starting a plugin its project writes (the group ``plugins``): the user is asked
+            # now, and the call is answered by what they said. Nothing else that is reached
+            # through ``more_tools`` waits for the user before it is carried out.
             from nekopower.runtime.tools.host_tools import on_demand_tools
 
             commission = await self._ledger.get(session_id)
             arguments = payload.get("arguments")
             wanted = arguments if isinstance(arguments, dict) else {}
-            if (
-                commission is not None
-                and commission.session_id
-                and on_demand_tools().get(str(wanted.get("tool") or "").strip()) == "staff"
-            ):
+            group = on_demand_tools().get(str(wanted.get("tool") or "").strip())
+            if commission is not None and commission.session_id and group in ("staff", "plugins"):
+                # (Of the group ``plugins``, starting a plugin asks the user: ``PluginDesk``.)
+                ahead = self._cb_staff if group == "staff" else self._cb_plugins
                 try:
-                    await self._cb_staff(
+                    await ahead(
                         commission.session_id,
                         {"tool": wanted.get("tool"), "arguments": wanted.get("arguments")},
                         ahead=True,

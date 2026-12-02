@@ -91,6 +91,7 @@ from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower.host.runtimes import RUNTIME_DSH
 from nekopower.host.delivery import ManagedDelivery
 from nekopower.host.permissions import PermissionGate, PermissionStore
+from nekopower.host.plugin_dev import Workbench
 from nekopower.host.plugin_runs import ClientFactory, PluginCatalog, PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_PLUGIN, CHANNEL_TASK_AGENT, Reporter
@@ -220,11 +221,15 @@ class NekoPowerHost:
         if decision is None and self._decision_llm is None:
             self._decision_llm = ConfiguredDecisionLLM()
         self.short_descriptions = ShortDescriptions(self.paths.short_descriptions_json, self._decision_llm)
+        # The plugin workbench, as the host reaches it: for the plugins task agents write
+        # (``plugin_dev``), and for whom the gateway serves a plugin in development.
+        self.workbench = Workbench(base_url=plugin_base_url, client_factory=client_factory)
         self.registry = CapabilityRegistry(
             self.catalog,
             plugins_enabled=plugins_enabled,
             builtins=builtins,
             short_descriptions=self.short_descriptions,
+            development_owners=self.workbench.familiar_projects,
         )
         self.outbox = OutboxSender(self.ledger, send_report)
         self.reporter = Reporter(self.ledger, self.outbox)
@@ -274,6 +279,7 @@ class NekoPowerHost:
             # from (``role_models.PluginModelSlots``); None: every session
             # is sent to the task agent model, as before there were slots.
             model_slots=model_slots,
+            workbench=self.workbench,
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).

@@ -16,25 +16,12 @@
 
 from __future__ import annotations
 
-
-
-
-
-
-
-
+import hashlib
+import uuid
 from datetime import datetime
-
-
 
 from memory.facts import safe_int_field
 from memory.introspection import is_permanently_suppressed
-
-
-
-
-
-
 
 from ._shared import (
     logger,
@@ -43,17 +30,16 @@ from ._shared import (
 class RefinementMixin:
     @staticmethod
     def _refine_persona_id(text: str) -> str:
-        """Stable salted id for split/merge produced persona entries.
+        """Collision-resistant salted id for split/merge produced persona entries.
 
-        Mirrors `ReflectionEngine._refine_reflection_id` — salted so
-        split-into-N pieces with shared underlying source get distinct
-        ids. Without this, `_normalize_entry(text)` returns `id=''`,
-        making `section_by_id` collapse all newly produced entries
-        and cluster_hash skip / archive paths break (CodeRabbit
-        Major #1392).
+        Mirrors ``ReflectionEngine._refine_reflection_id`` — salted with both
+        timestamp and random UUID hex so rapid calls within the same clock tick
+        or identical texts in a split get distinct ids. Without this,
+        ``_normalize_entry(text)`` returns ``id=''``, making ``section_by_id``
+        collapse all newly produced entries and cluster_hash skip / archive
+        paths break (CodeRabbit Major #1392).
         """
-        import hashlib
-        salt = datetime.now().isoformat()
+        salt = f"{datetime.now().isoformat()}|{uuid.uuid4().hex}"
         return f"per_{hashlib.sha1(f'{text}|{salt}'.encode('utf-8')).hexdigest()[:16]}"
 
     def _apply_refine_modify(
@@ -273,15 +259,18 @@ class RefinementMixin:
         cluster: list[dict],
         actions: list[dict],
         cluster_hash: str,
+        *,
+        text_snapshots: dict[str, str] | None = None,
     ) -> int:
         """Apply the four MemoryRefineEngine action types to the persona.
 
-        Inside the lock: reload → validate → apply → stamp survivors → save.
+        Inside the lock: reload -> validate (including pre-LLM text snapshots,
+        all-or-nothing merge validation, and output-ID collision checks) ->
+        apply -> stamp non-drifted survivors -> save.
         Clusters contain only persona entries (the refine engine never mixes
         facts into the persona pool); protected entries were already filtered at
-        gather time; an extra defensive `protected` check here blocks
-        split/discard/modify actions mistakenly aimed at protected entries
-        (merge likewise excludes protected as a source).
+        gather time; an extra defensive ``protected`` check here blocks
+        split/discard/modify/merge actions aimed at protected entries.
 
         Newly produced entries are deliberately not stamped — they get
         re-examined when the next cron forms new clusters, naturally triggering
@@ -289,6 +278,14 @@ class RefinementMixin:
 
         Returns: number of successfully applied actions."""
         from memory.refine import VALID_REFINE_ACTIONS
+
+        cluster_text_by_id: dict[str, str] = {
+            e.get('id'): e.get('text', '')
+            for e in cluster
+            if isinstance(e, dict) and e.get('id') and 'text' in e
+        }
+        if text_snapshots is not None:
+            cluster_text_by_id.update(text_snapshots)
 
         async with self._get_alock(name):
             # asyncio.Lock is non-reentrant; under lock use _aensure_persona_locked,
@@ -303,9 +300,19 @@ class RefinementMixin:
                 e.get('id') for e in cluster
                 if isinstance(e, dict) and e.get('id')
             }
+            # Detect entries edited during the unlocked LLM window before
+            # applying any mutation or stamping survivors.
+            drifted_ids: set[str] = {
+                eid for eid, snap_text in cluster_text_by_id.items()
+                if eid in section_by_id
+                and (section_by_id[eid].get('text') or '') != (snap_text or '')
+            }
 
             consumed: set[str] = set()  # Source IDs for split / merge / discard.
+            modified: set[str] = set()  # Source IDs modified in place in this batch.
+            retry_ids: set[str] = set()  # Cluster IDs from aborted actions; skip stamping.
             produced: list[dict] = []
+            produced_ids: set[str] = set()
             applied = 0
             now_iso = datetime.now().isoformat()
 
@@ -319,12 +326,23 @@ class RefinementMixin:
 
                 if act == 'split':
                     src_id = act_obj.get('source_id')
-                    if not src_id or src_id not in cluster_ids or src_id in consumed:
+                    if (
+                        not isinstance(src_id, str)
+                        or not src_id
+                        or src_id not in cluster_ids
+                        or src_id in consumed
+                        or src_id in modified
+                    ):
                         continue
                     src = section_by_id.get(src_id)
-                    # A source suppressed since the cluster was gathered must
-                    # not come back as fresh, unflagged pieces.
-                    if not src or src.get('protected') or is_permanently_suppressed(src):
+                    # A source protected, suppressed, or text-drifted since the
+                    # cluster was gathered must not be split on stale text.
+                    if (
+                        not src
+                        or src.get('protected')
+                        or is_permanently_suppressed(src)
+                        or src_id in drifted_ids
+                    ):
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, list) or len(produce) < 2:
@@ -358,49 +376,96 @@ class RefinementMixin:
                         ne['sub_zero_days'] = int(src.get('sub_zero_days', 0) or 0)
                         ne['sub_zero_last_increment_date'] = src.get('sub_zero_last_increment_date')
                         new_entries.append(ne)
+                    new_ids = [ne['id'] for ne in new_entries]
+                    if (
+                        len(set(new_ids)) != len(new_ids)
+                        or any(nid in produced_ids or nid in section_by_id for nid in new_ids)
+                    ):
+                        logger.warning(
+                            f"[Refine apply] persona: split 产物 id 撞车，跳过该 action "
+                            f"(source_id={src_id})"
+                        )
+                        retry_ids.add(src_id)
+                        continue
                     produced.extend(new_entries)
+                    produced_ids.update(new_ids)
                     consumed.add(src_id)
+                    retry_ids.discard(src_id)
                     applied += 1
 
                 elif act == 'merge':
                     src_ids_raw = act_obj.get('source_ids') or []
-                    if not isinstance(src_ids_raw, list):
-                        continue
-                    if any(
-                        is_permanently_suppressed(section_by_id.get(sid))
-                        for sid in src_ids_raw
+                    if (
+                        not isinstance(src_ids_raw, list)
+                        or not all(isinstance(sid, str) and sid for sid in src_ids_raw)
                     ):
-                        # The merged text was written from every source,
-                        # retired one included: dropping that source and
-                        # keeping the text would bring its content back.
                         continue
-                    valid_ids = [
-                        sid for sid in src_ids_raw
-                        if sid in cluster_ids
-                        and sid in section_by_id
-                        and sid not in consumed
-                        and not section_by_id[sid].get('protected')
-                    ]
-                    if len(valid_ids) < 2:
+                    # Deduplicate preserving order before length check so [A, A]
+                    # cannot pass merge validation or duplicate version_history.
+                    unique_ids = list(dict.fromkeys(src_ids_raw))
+                    if len(unique_ids) < 2:
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_ids)
+                        continue
+                    # All-or-nothing merge: the merged text was authored for the
+                    # complete source set. Any out-of-cluster, missing, consumed,
+                    # modified, protected, suppressed, or text-drifted source
+                    # aborts the entire merge action.
+                    if any(
+                        sid not in cluster_ids
+                        or sid not in section_by_id
+                        or sid in consumed
+                        or sid in modified
+                        or section_by_id[sid].get('protected')
+                        or is_permanently_suppressed(section_by_id[sid])
+                        or sid in drifted_ids
+                        for sid in unique_ids
+                    ):
+                        retry_ids.update(sid for sid in unique_ids if sid in cluster_ids)
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, dict):
+                        retry_ids.update(unique_ids)
                         continue
                     text = str(produce.get('text', '')).strip()
                     if not text:
+                        retry_ids.update(unique_ids)
                         continue
-                    produced.append(self._build_refine_merge_entry(
-                        [section_by_id[sid] for sid in valid_ids], text, now_iso,
-                    ))
-                    consumed.update(valid_ids)
+                    merged_entry = self._build_refine_merge_entry(
+                        [section_by_id[sid] for sid in unique_ids], text, now_iso,
+                    )
+                    if (
+                        merged_entry['id'] in produced_ids
+                        or merged_entry['id'] in section_by_id
+                    ):
+                        logger.warning(
+                            f"[Refine apply] persona: merge 产物 id 撞车，跳过该 action "
+                            f"(id={merged_entry['id']})"
+                        )
+                        retry_ids.update(unique_ids)
+                        continue
+                    produced.append(merged_entry)
+                    produced_ids.add(merged_entry['id'])
+                    consumed.update(unique_ids)
+                    retry_ids.difference_update(unique_ids)
                     applied += 1
 
                 elif act == 'modify':
                     src_id = act_obj.get('source_id')
-                    if not src_id or src_id not in cluster_ids or src_id in consumed:
+                    if (
+                        not isinstance(src_id, str)
+                        or not src_id
+                        or src_id not in cluster_ids
+                        or src_id in consumed
+                        or src_id in modified
+                    ):
                         continue
                     src = section_by_id.get(src_id)
-                    if not src or src.get('protected') or is_permanently_suppressed(src):
+                    if (
+                        not src
+                        or src.get('protected')
+                        or is_permanently_suppressed(src)
+                        or src_id in drifted_ids
+                    ):
                         continue
                     produce = act_obj.get('produce')
                     if not isinstance(produce, dict):
@@ -410,16 +475,30 @@ class RefinementMixin:
                         continue
                     reason = str(act_obj.get('reason') or 'refine_modify')
                     self._apply_refine_modify(src, new_text, reason, now_iso)
+                    modified.add(src_id)
+                    retry_ids.discard(src_id)
                     applied += 1
 
                 elif act == 'discard':
                     src_id = act_obj.get('source_id')
-                    if not src_id or src_id not in cluster_ids or src_id in consumed:
+                    if (
+                        not isinstance(src_id, str)
+                        or not src_id
+                        or src_id not in cluster_ids
+                        or src_id in consumed
+                        or src_id in modified
+                    ):
                         continue
                     src = section_by_id.get(src_id)
-                    if not src or src.get('protected') or is_permanently_suppressed(src):
+                    if (
+                        not src
+                        or src.get('protected')
+                        or is_permanently_suppressed(src)
+                        or src_id in drifted_ids
+                    ):
                         continue
                     consumed.add(src_id)
+                    retry_ids.discard(src_id)
                     applied += 1
 
             # Stamp decisions (combined Codex P1 + P2 #1392 semantics):
@@ -444,7 +523,14 @@ class RefinementMixin:
                 if not isinstance(e, dict):
                     continue
                 eid = e.get('id')
-                if eid in cluster_ids and eid not in consumed:
+                # Do not stamp entries whose text drifted during the unlocked LLM
+                # window or whose action was aborted, so the next pass re-judges them.
+                if (
+                    eid in cluster_ids
+                    and eid not in consumed
+                    and eid not in drifted_ids
+                    and eid not in retry_ids
+                ):
                     e['last_refine_cluster_hash'] = cluster_hash
                     e['last_refine_at'] = now_iso
                     # Successful stamp clears Site 4 liveness counters: discard attempts accumulated

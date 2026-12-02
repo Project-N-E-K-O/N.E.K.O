@@ -4,6 +4,7 @@ import type { InjectionKey } from 'vue'
 import { consoleErrorCode } from '@/api/console'
 import type { BoardAsk, CommissionAnswer } from '@/api/console'
 import { describeConsoleError } from './powerFormat'
+import { capabilityMessageKey } from '@/utils/pluginCapabilities'
 
 type Translate = (key: string, named?: Record<string, unknown>) => string
 type Exists = (key: string) => boolean
@@ -268,7 +269,31 @@ export function askWarning(ask: BoardAsk, t: Translate): string | null {
   return adds ? t('power.runtime.plugins.warning') : null
 }
 
-const SHOWN_APART = new Set(['command', 'path', 'tool'])
+const SHOWN_APART = new Set(['command', 'path', 'tool', 'permissions', 'permissions_more'])
+
+/**
+ * The permissions of a plugin a familiar writes that the user has not decided, told with the
+ * question about starting it (told only: they are decided in the plugin manager). Each in the
+ * words of the plugin manager's start dialog: its name, and what the plugin says of it.
+ */
+function permissionsFact(detail: Record<string, unknown>, t: Translate, te: Exists) {
+  const items = (Array.isArray(detail.permissions) ? detail.permissions : [])
+    .filter((item): item is { id?: unknown; reason?: unknown; declared?: unknown } => !!item && typeof item === 'object')
+  if (!items.length) return null
+  const lines = items.map(item => {
+    const id = text(item.id)
+    const key = capabilityMessageKey(id, 'title')
+    const name = te(key) ? t(key) : id
+    const reason = text(item.reason)
+    const says = item.declared !== true
+      ? t('pluginConsent.tab.undeclaredWarning')
+      : reason ? t('pluginConsent.tab.pluginSays', { reason }) : t('pluginConsent.tab.noReason')
+    return `· ${name}: ${says}`
+  })
+  const more = typeof detail.permissions_more === 'number' ? detail.permissions_more : 0
+  if (more > 0) lines.push(t('power.ask.permissionsMore', { n: more }))
+  return { name: 'permissions', label: label('permissions', t, te), value: lines.join('\n') }
+}
 
 /** Return what else a request for approval says, each with its name: where it would run, to whom something goes. */
 export function askFacts(ask: BoardAsk, t: Translate, te: Exists): Array<{ name: string; label: string; value: string }> {
@@ -292,6 +317,8 @@ export function askFacts(ask: BoardAsk, t: Translate, te: Exists): Array<{ name:
     return why ? [{ name: 'why', label: label('why', t, te), value: why }] : []
   }
   const facts = []
+  const told = permissionsFact(detail, t, te)
+  if (told) facts.push(told)
   // A team is said one familiar a line (`members`); its `title` is the same in one line. Where the
   // service names the kind of each apart (`parts`), the kind is said by the name the pages give it.
   const parts = (Array.isArray(detail.parts) ? detail.parts : [])

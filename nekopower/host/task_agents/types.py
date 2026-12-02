@@ -94,13 +94,14 @@ _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # starts none itself, writes to no other session (and asks none anything),
 # hands its result back when its part is done instead of waiting to be
 # woken, and proposes no change to who works on a project (``staff``, a
-# group of ``more_tools``). The same holds for a copy of a session that
+# group of ``more_tools``), nor starts or changes the plugins of a project
+# (``plugins``, another group). The same holds for a copy of a session that
 # answers a question (``_cb_session_ask``), which is started under the one
 # that asked. What it keeps of ``more_tools`` is what finds and reads other
 # sessions. (Without ``subagent`` it has none of what looks after task
 # agents, and it says nothing to the one that started it before it hands
 # back: one result, at the end.)
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff")
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "cron", "staff", "plugins")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8
