@@ -442,7 +442,14 @@ def _render_review_message_content(message) -> tuple[str, bool]:
 
 
 async def review_context_token_count(messages: list) -> int:
-    """Return a stable token-size metric without blocking the event loop."""
+    """Return a stable token-size metric without blocking the event loop.
+
+    Uses the same per-message bounded view sent to ``review_history`` so a
+    single oversized paste does not lock the output-exhaustion breaker. Note:
+    on upgrade, an already-tripped breaker whose recorded minimum used the old
+    unbounded raw count may release once because this bounded count is smaller,
+    which is expected one-time recovery behavior.
+    """
     def _build_text() -> str:
         rows = []
         for index, message in enumerate(messages):
@@ -2483,7 +2490,15 @@ class CompressedRecentHistoryManager:
         chunks = self._split_messages_by_budget(messages, lanlan_name)
         partials = []
         for chunk in chunks:
-            chunk_locale = self._summary_prompt_locale_text(chunk) or overall_locale
+            has_user = any(
+                _message_prompt_role(msg) in {'human', 'user'}
+                for msg in chunk
+            )
+            chunk_locale = (
+                (self._summary_prompt_locale_text(chunk) or overall_locale)
+                if has_user
+                else overall_locale
+            )
             s = await self._invoke_summary_llm(
                 self._build_summary_prompt(
                     self._render_messages_to_text(chunk, lanlan_name),
@@ -3151,13 +3166,11 @@ class CompressedRecentHistoryManager:
                 return ('failed', None, 'ambiguous_review_sources')
             first_source = len(snapshot) - capacity
             truncated_set = set(truncated_source_indexes or ())
-            original_had_trunc_marker = (
-                bool(truncated_set)
-                and any(
-                    _REVIEW_TRUNCATION_SEPARATOR in _review_message_content(msg)
-                    for msg in snapshot
-                )
-            )
+            original_marker_types = {
+                msg.type
+                for msg in snapshot
+                if _REVIEW_TRUNCATION_SEPARATOR in _review_message_content(msg)
+            } if truncated_set else set()
             # A visit diary is known by its idempotency key. The rewritten
             # message has to keep it: later compressions skip a span with a
             # diary when they ask for shared experiences, because a card
@@ -3170,6 +3183,7 @@ class CompressedRecentHistoryManager:
             range_holds_a_diary = bool(diary_keys)
             retained = []
             retained_sources = []
+            restored_truncated = 0
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
@@ -3185,6 +3199,7 @@ class CompressedRecentHistoryManager:
                         # original full content verbatim instead of writing back a preview.
                         orig = snapshot[source_index]
                         replacement = _copy_message_metadata(orig, message_metadata(orig))
+                        restored_truncated += 1
                     sync_metadata = {key: source[key] for key in sync_keys if key in source}
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
@@ -3210,7 +3225,7 @@ class CompressedRecentHistoryManager:
                     source is None and (
                         msg.type in unresolved_truncated_types
                         or (
-                            not original_had_trunc_marker
+                            msg.type not in original_marker_types
                             and _REVIEW_TRUNCATION_SEPARATOR in _review_message_content(msg)
                         )
                     )
@@ -3277,6 +3292,8 @@ class CompressedRecentHistoryManager:
                 f"corrected={len(corrected_messages)}, take={take_count}, "
                 f"history {len(current)}→{len(new_history)}"
             )
+            if restored_truncated:
+                detail += f", restored_truncated={restored_truncated}"
             return ('patched', new_fingerprint, detail)
 
     async def review_history(

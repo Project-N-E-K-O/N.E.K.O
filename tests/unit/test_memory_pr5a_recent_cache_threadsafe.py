@@ -148,6 +148,16 @@ def test_truncate_tail_tokens_heuristic_fallback(monkeypatch):
     assert "旧前缀" not in out
 
 
+def test_truncate_tail_tokens_strips_split_utf8_leading_replacement():
+    # Multi-byte CJK and emoji characters frequently span adjacent BPE tokens;
+    # slicing from the tail across every small budget must never leak U+FFFD.
+    text = "旧聊天前缀😀🎉🔥中文内容一二三四五六七八九十最新结尾保留"
+    for budget in range(1, 25):
+        out = truncate_tail_tokens(text, budget)
+        assert "\ufffd" not in out, f"budget={budget} leaked replacement char: {out!r}"
+        assert count_tokens(out) <= budget
+
+
 @pytest.mark.asyncio
 async def test_atruncate_tail_tokens_matches_sync():
     text = " ".join(f"word{i}" for i in range(60))
@@ -172,6 +182,8 @@ async def test_atruncate_tail_tokens_matches_sync():
         + "\n```\n说明结束。",
         '```json {"summary": "单行围栏内容"} ```',
         'Here is the result: ```json {"summary":"remember this"} ```',
+        'Sure! ```json\n{"summary": "a"}\n```',
+        'Sure! ```json\n{"summary": "code:\\n```python\\nprint(1)\\n```"}\n```',
         'Result: ```{"summary":"compact"}``` thanks!',
         'Note: ```ignore``` Output: ```json {"summary": "code: ```py\\nprint(1)\\n```"} ``` done.',
     ],
@@ -287,6 +299,41 @@ async def test_segmented_compress_reduce_stage_uses_user_locale_text(tmp_path, m
     assert len(prompts_seen) >= 5, "expected map + reduce calls"
     reduce_prompts = prompts_seen[4:]
     assert all("Please summarize the following conversation" in p for p in reduce_prompts)
+
+
+@pytest.mark.asyncio
+async def test_segmented_compress_ai_only_chunk_falls_back_to_overall_user_locale(tmp_path, monkeypatch):
+    """A map chunk containing only English AI quotes must keep the Chinese user locale."""
+    mgr, name = _make_manager(tmp_path)
+    monkeypatch.setattr(recent_module, "RECENT_COMPRESS_INPUT_BUDGET_TOKENS", 30)
+
+    prompts_seen: list[str] = []
+
+    async def _fake_invoke(prompt: str, **_kwargs: Any):
+        prompts_seen.append(prompt)
+        return "简短中文摘要"
+
+    mgr._invoke_summary_llm = _fake_invoke
+    msgs = [
+        HumanMessage(content="今天帮我翻译几段英文资料，先看第一段，顺便整理一下重点吧。"),
+        AIMessage(
+            content=(
+                "Here is the English excerpt discussing distributed consensus algorithms, "
+                "replicated state machines, leader election timeouts, and log compaction."
+            )
+        ),
+        AIMessage(
+            content=(
+                "The second English paragraph explains snapshot transfer, Raft membership "
+                "changes, and linearizable reads across multiple availability zones."
+            )
+        ),
+    ]
+    await mgr._segmented_compress(msgs, name, detailed=False)
+    assert len(prompts_seen) >= 2, "expected at least one AI-only chunk after the Chinese user turn"
+    assert all("请总结以下对话内容" in p for p in prompts_seen), (
+        "AI-only English chunks must inherit the Chinese overall user locale instead of drifting to English"
+    )
 
 
 # ── 5. Tightened nested retries & 4xx fast-fail ─────────────────────────────

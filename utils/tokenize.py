@@ -235,7 +235,13 @@ def truncate_tail_tokens(
     tokens = enc.encode(text, disallowed_special=())
     if len(tokens) <= max_tokens:
         return text
-    return enc.decode(tokens[-max_tokens:])
+    decoded = enc.decode(tokens[-max_tokens:])
+    # Slicing a byte-level BPE stream from the tail can cut inside a multi-byte
+    # UTF-8 character and emit leading U+FFFD replacement chars; strip them unless
+    # the source itself contained U+FFFD.
+    if "\ufffd" in decoded and "\ufffd" not in text:
+        decoded = decoded.lstrip("\ufffd")
+    return decoded
 
 
 async def atruncate_tail_tokens(
