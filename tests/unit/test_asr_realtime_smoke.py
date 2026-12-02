@@ -388,7 +388,7 @@ async def test_openai_smoke_sanitizes_protocol_timeline_and_transcripts(
             (
                 {
                     "type": "session.update",
-                    "requested_model": "gpt-4o-mini-transcribe-2025-12-15",
+                    "requested_model": "gpt-transcribe",
                     "requested_turn_detection": {
                         "type": "server_vad",
                         "silence_duration_ms": 1_000,
@@ -399,7 +399,7 @@ async def test_openai_smoke_sanitizes_protocol_timeline_and_transcripts(
             (
                 {
                     "type": "session.updated",
-                    "accepted_model": "gpt-4o-mini-transcribe-2025-12-15",
+                    "accepted_model": "gpt-transcribe",
                     "accepted_turn_detection": {
                         "type": "server_vad",
                         "silence_duration_ms": 1_000,
@@ -467,7 +467,7 @@ async def test_openai_smoke_sanitizes_protocol_timeline_and_transcripts(
 
     assert result.ok is True
     assert result.client_commit_count == 0
-    assert result.requested_model == "gpt-4o-mini-transcribe-2025-12-15"
+    assert result.requested_model == "gpt-transcribe"
     assert result.accepted_server_vad == {
         "type": "server_vad",
         "silence_duration_ms": 1_000,

@@ -429,6 +429,7 @@ export const chatWindowPropsSchema = z.object({
   exportConversationButtonLabel: z.string().optional(),
   exportConversationButtonAriaLabel: z.string().optional(),
   composerHidden: z.boolean().optional(),
+  goodbyeComposerHidden: z.boolean().optional(),
   composerDisabled: z.boolean().optional(),
   compactInputLocked: z.boolean().optional(),
   catLocalTextOnly: z.boolean().optional(),

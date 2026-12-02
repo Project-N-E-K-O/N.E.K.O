@@ -336,12 +336,23 @@ async def _resolve_corrections_with_subject_locale(lanlan_name: str) -> int:
     )
 
 
-async def _record_pinned_mentions(lanlan_name: str, ai_response: str) -> None:
+async def _record_pinned_mentions(
+    lanlan_name: str,
+    ai_response: str,
+    *,
+    conversation_at: datetime | None = None,
+) -> None:
     """Start the mention cooldown of the pinned entries a reply of hers brought up."""
     store = runtime.pinned_fact_store
     if store is None or not ai_response:
         return
-    await store.arecord_mentions(lanlan_name, ai_response)
+    now = None
+    if conversation_at is not None:
+        try:
+            now = min(conversation_at.timestamp(), time.time())
+        except (OSError, OverflowError, ValueError):
+            now = None
+    await store.arecord_mentions(lanlan_name, ai_response, now=now)
 
 
 @_with_language_context
@@ -434,6 +445,7 @@ async def _run_post_turn_signals(
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 
+    ai_response = ""
     try:
         # 2. Global repetition sniffing: scan AI responses for repeated persona entries +
         #    confirmed reflections (§2.6 five-hour suppression window, orthogonal mechanisms).
@@ -450,7 +462,11 @@ async def _run_post_turn_signals(
         # 2b. The same sniffing for the pinned section (private chat only, like
         #     this whole flow): what she just brought up enters its mention
         #     cooldown, so a resident fact or promise is not raised every turn.
-        await _record_pinned_mentions(lanlan_name, _extract_ai_response(ordinary_messages))
+        await _record_pinned_mentions(
+            lanlan_name,
+            ai_response or _extract_ai_response(ordinary_messages),
+            conversation_at=conversation_at,
+        )
     except Exception as e:
         logger.warning(f"[MemoryServer] 常驻区复读嗅探失败: {type(e).__name__}")
 

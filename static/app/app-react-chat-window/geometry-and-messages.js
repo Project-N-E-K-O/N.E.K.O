@@ -1637,6 +1637,7 @@
             _rollbackKey: I.state._rollbackKey || undefined,
             _avatarToolDeactivationKey: I.state._avatarToolDeactivationKey || undefined,
             composerHidden: I.getEffectiveComposerHidden(),
+            goodbyeComposerHidden: I.state.goodbyeComposerHidden,
             catLocalTextOnly: catLocalTextOnly,
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
             compactMinimizeCancelSeq: I.compactMinimizeCancelSeq,
