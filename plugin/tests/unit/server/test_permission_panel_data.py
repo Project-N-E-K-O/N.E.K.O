@@ -2883,6 +2883,28 @@ def test_a_gap_file_that_is_not_one_is_ignored(tmp_path, content):
     }), encoding="utf-8")
     index = _index(tmp_path)
     assert index.last_use_since() == NOW - timedelta(days=90)
+    # Moved aside: not read (nor logged) again at the next start.
+    assert not (tmp_path / "audit" / GAP_FILE).exists()
+    assert (tmp_path / "audit" / (GAP_FILE + ".bad")).read_text(encoding="utf-8") == content
+
+
+def test_a_gap_file_that_cannot_be_read_is_a_gap_of_its_own(tmp_path, monkeypatch):
+    """E.g. locked for a moment at start: the gap it holds is unknown, so
+    the run is covered only from its own start, and that is saved."""
+    from plugin.server.application.plugins.permission_usage import GAP_FILE
+
+    (tmp_path / "audit").mkdir()
+    gap_file = tmp_path / "audit" / GAP_FILE
+    gap_file.write_text(json.dumps({"gap_at": _ts(timedelta(days=2))}), encoding="utf-8")
+    _summary_path(tmp_path).write_text(json.dumps({
+        "schema_version": 1, "covered_since": _ts(timedelta(days=90)), "gap_at": None, "plugins": {},
+    }), encoding="utf-8")
+    restore = _unreadable(monkeypatch, gap_file, "open")
+    index = _index(tmp_path)
+    assert index.last_use_since() == index._created
+    restore()
+    assert json.loads(gap_file.read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
+    assert json.loads(_summary_path(tmp_path).read_text(encoding="utf-8"))["gap_at"] == index._created.isoformat()
 
 
 def test_a_gap_file_time_after_now_is_taken_as_now(tmp_path):

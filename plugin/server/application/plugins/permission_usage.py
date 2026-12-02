@@ -26,7 +26,11 @@ leaves the audit files as the only source, as before. A run whose audit
 files could not all be read also notes its start in ``usage_gap.json``
 (``GAP_FILE``), apart from the summary, so the gap is kept when the summary
 cannot be read or written in that run. It is not removed: a newer gap
-replaces it, and one older than 30 days no longer matters.
+replaces it. A gap older than 30 days no longer affects the 30-day checks,
+though ``history_since`` / ``last_use_since`` still start no earlier than it
+(as for a gap kept in the summary). A gap file that cannot be read counts as
+a gap of its own, as an audit file that cannot be read does; one that is not
+a gap file is moved aside (``usage_gap.json.bad``).
 
 Lost entries (``note_loss``): what the plugin process could not send or the
 host did not take (``system_use_lost``). An entry the host's audit file
@@ -466,13 +470,13 @@ class UsageIndex:
             if self._seeded:
                 return
             self._ensure_summary()
-            self._load_gap_marker()
+            complete = self._load_gap_marker()
             try:
                 paths = self._files()
             except Exception as exc:
                 logger.warning("permission usage: audit files unavailable: error={}", type(exc).__name__)
                 paths = None
-            complete = paths is not None
+            complete = paths is not None and complete
             for path in paths or ():
                 complete = self._seed_file(path) and complete
             if not complete:
@@ -508,17 +512,20 @@ class UsageIndex:
     def _gap_path(self) -> str:
         return os.path.join(self._audit_directory()[0], GAP_FILE)
 
-    def _load_gap_marker(self) -> None:
-        """Merge the gap file into ``gap_at``. Missing, unreadable or not a
-        gap file: nothing is merged (logged by error type). Never raises."""
+    def _load_gap_marker(self) -> bool:
+        """Merge the gap file into ``gap_at``. False when it exists but could
+        not be read now: the gap it may hold is unknown, so the run counts as
+        one with an unread audit file. Not a gap file: moved aside, nothing
+        merged. Logged by error type. Never raises."""
         try:
-            with open(self._gap_path(), "rb") as stream:
+            path = self._gap_path()
+            with open(path, "rb") as stream:
                 raw = stream.read(_GAP_MAX_BYTES + 1)
         except FileNotFoundError:
-            return
+            return True
         except Exception as exc:
             logger.warning("permission usage: gap file not read: error={}", type(exc).__name__)
-            return
+            return False
         try:
             if len(raw) > _GAP_MAX_BYTES:
                 raise ValueError("gap file too large")
@@ -527,8 +534,12 @@ class UsageIndex:
             if gap is None:
                 raise ValueError("unknown gap file format")
         except Exception as exc:
-            logger.warning("permission usage: gap file not usable: error={}", type(exc).__name__)
-            return
+            logger.warning("permission usage: gap file not usable, moved aside: error={}", type(exc).__name__)
+            try:
+                os.replace(path, path + ".bad")  # kept for a look, never read back
+            except Exception:
+                pass  # read again (and logged) at the next start
+            return True
         # Saved while the clock was ahead: taken as now (see _merge_summary),
         # and written back as now, or each later start would move the gap
         # up to its own "now" again.
@@ -541,6 +552,7 @@ class UsageIndex:
                 self._dirty = True
         if ahead:
             self._save_gap_marker(gap)
+        return True
 
     def _save_gap_marker(self, gap: datetime) -> None:
         """Write the gap file. Never raises."""
