@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -109,10 +110,19 @@ def test_get_config_manager_survives_host_storage_env_refresh(
 
     tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
     # Start from a non-canonical spelling so the re-export changes the raw env string.
-    monkeypatch.setenv(
-        "NEKO_STORAGE_SELECTED_ROOT",
-        str(tmp_path / "selected_a" / "." / "N.E.K.O"),
-    )
+    # Build it as a raw string: pathlib would collapse a "." component before str().
+    raw_selected_root = str(tmp_path / "selected_a") + os.sep + "." + os.sep + "N.E.K.O"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", raw_selected_root)
+
+    original_get_docs = ConfigManager._get_documents_directory
+    probe_calls = 0
+
+    def counting_get_docs(self):
+        nonlocal probe_calls
+        probe_calls += 1
+        return original_get_docs(self)
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", counting_get_docs)
 
     first = get_config_manager(migrate=False)
     first_plugins = Path(get_plugins_directory())
@@ -126,12 +136,15 @@ def test_get_config_manager_survives_host_storage_env_refresh(
         ),
         environ=refreshed_env,
     )
+    assert refreshed_env["NEKO_STORAGE_SELECTED_ROOT"] != raw_selected_root
     for key, value in refreshed_env.items():
         monkeypatch.setenv(key, value)
 
     assert get_config_manager(migrate=False) is first
     assert Path(get_plugins_directory()) == first_plugins
     assert config_manager_module._config_manager is first
+    # No throwaway ConfigManager was built after the re-export: still a single probe.
+    assert probe_calls == 1
 
 
 def test_get_plugins_directory_acquires_singleton_under_lock(
