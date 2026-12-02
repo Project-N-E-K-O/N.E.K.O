@@ -68,6 +68,13 @@ def test_package_emits_only_consumed_chrome_tokens_and_pairs_compact_text_per_mo
     assert "--chat-theme-compact-text:var(--nts-ai-bubble-text)" in dark
 
 
+def test_package_bridges_opacity_only_in_the_mode_that_sets_it():
+    theme = parse_package(pack(light={"--nts-chat-opacity": "0"}, dark={}))
+    light, dark = theme.stylesheet().splitlines()
+    assert "--neko-chat-opacity-factor:var(--nts-chat-opacity)!important" in light
+    assert "--neko-chat-opacity-factor" not in dark
+
+
 @pytest.mark.parametrize("value", [
     "#abc; color:red", "var(--x)", "rgb(255,0,1000)", "url(https://neko.test/a)",
     "rgb(100%, 0, 0)", "rgba(255, 0%, 0, 0.5)",

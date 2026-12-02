@@ -53,6 +53,7 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
         <script defer src="/theme-packages.js"></script>
         </head><body>
         <div class="chat-window">
+          <header class="window-topbar">Chat</header>
           <div class="chat-body">
             <div class="message-bubble message-bubble-user">Hello</div>
             <div class="message-bubble message-bubble-assistant"><div class="message-block-markdown">
@@ -122,9 +123,44 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     expect(page.locator(".message-block-markdown th a")).to_have_css("color", "rgb(111, 168, 255)")
     expect(page.locator(".message-block-markdown p a")).to_have_css("text-decoration-line", "underline")
 
+    stylesheet = ThemePackage(
+        info={}, images={},
+        light={"--nts-chat-opacity": "0"},
+        dark={"--nts-chat-opacity": "0", "--nts-chat-bg": "#fff", "--nts-topbar-bg": "#fff"},
+    ).stylesheet()
+    page.evaluate("""() => {
+        delete document.documentElement.dataset.theme;
+        document.documentElement.style.setProperty('--neko-chat-opacity-factor', '0.6');
+    }""")
+    sender.evaluate("new BroadcastChannel('neko:theme-package').postMessage('selected')")
+    expect(page.locator("html")).to_have_css("--neko-chat-opacity-factor", "0")
+    for dark in (False, True):
+        if dark:
+            page.evaluate("document.documentElement.dataset.theme = 'dark'")
+        visible_fills = page.evaluate(r"""() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            const targets = [
+                ['.chat-body'], ['.window-topbar'], ['.compact-chat-surface-frame'],
+                ['.compact-chat-surface-frame', '::before'], ['.compact-chat-surface-frame', '::after'],
+            ];
+            return targets.filter(([selector, pseudo]) => {
+                const style = getComputedStyle(document.querySelector(selector), pseudo);
+                const colors = [style.backgroundColor, ...(style.backgroundImage.match(/rgba?\([^)]*\)/g) ?? [])];
+                return colors.some(color => {
+                    ctx.clearRect(0, 0, 1, 1);
+                    ctx.fillStyle = color;
+                    ctx.fillRect(0, 0, 1, 1);
+                    return ctx.getImageData(0, 0, 1, 1).data[3] > 0;
+                });
+            });
+        }""")
+        assert visible_fills == []
+
     stylesheet = ""
     page.evaluate("delete document.documentElement.dataset.theme")
     sender.evaluate("new BroadcastChannel('neko:theme-package').postMessage('selected')")
+    expect(page.locator("html")).to_have_css("--neko-chat-opacity-factor", "0.6")
+    page.evaluate("document.documentElement.style.removeProperty('--neko-chat-opacity-factor')")
     expect(page.locator(".chat-body")).to_have_css("background-color", native_fill)
 
 

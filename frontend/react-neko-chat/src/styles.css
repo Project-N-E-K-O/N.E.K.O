@@ -648,6 +648,8 @@ svg {
   background: transparent;
   --chat-theme-blur: var(--nts-chat-blur, none);
   --chat-theme-tint: linear-gradient(var(--nts-glass-tint), var(--nts-glass-tint));
+  --chat-theme-body-fill: color-mix(in srgb, var(--nts-chat-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
+  --chat-theme-topbar-fill: color-mix(in srgb, var(--nts-topbar-bg) calc(100% * var(--nts-chat-opacity, 1)), transparent);
 }
 
 /* Focus 凝神: 极隐"思考微光". A faint, slow-breathing inset glow on the chat
@@ -805,7 +807,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   padding: 10px 14px 8px;
   position: relative;
   border-bottom: 1px solid rgba(255, 255, 255, 0.5);
-  background: var(--nts-topbar-bg, rgba(255, 255, 255, calc(0.75 * var(--neko-chat-opacity-factor, 1))));
+  background: var(--chat-theme-topbar-fill, rgba(255, 255, 255, calc(0.75 * var(--neko-chat-opacity-factor, 1))));
   backdrop-filter: blur(48px) saturate(180%);
   -webkit-backdrop-filter: blur(48px) saturate(180%);
   box-shadow:
@@ -944,7 +946,7 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   min-height: 0;
   padding: 0;
   --chat-body-native-background: rgba(255, 255, 255, calc(0.91 * var(--neko-chat-opacity-factor, 1)));
-  background-color: color-mix(in srgb, var(--nts-chat-bg, var(--chat-body-native-background)) calc(100% * var(--nts-chat-opacity, 1)), transparent);
+  background-color: var(--chat-theme-body-fill, var(--chat-body-native-background));
   background-image: var(--chat-theme-tint, none), var(--nts-chat-bg-image, none);
   background-size: var(--nts-chat-bg-fit, cover);
   background-position: var(--nts-chat-bg-position, center);
@@ -10184,7 +10186,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 [data-theme="dark"] .window-topbar {
   background:
-    var(--nts-topbar-bg, linear-gradient(180deg,
+    var(--chat-theme-topbar-fill, linear-gradient(180deg,
       rgba(50, 50, 72, calc(0.6 * var(--neko-chat-opacity-factor, 1))) 0%,
       rgba(38, 38, 58, calc(0.5 * var(--neko-chat-opacity-factor, 1))) 100%));
   border-bottom-color: rgba(255, 255, 255, 0.12);

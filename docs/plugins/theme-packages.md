@@ -53,6 +53,8 @@ Colors accept hex, `transparent`, and comma separated `rgb()`, `rgba()`, `hsl()`
 
 When a palette includes both `--nts-chat-bg` and `--nts-ai-bubble-text`, the compact chat preview uses that text color. Choose a foreground that is legible against both the chat surface and the assistant bubble.
 
+When set, `--nts-chat-opacity` controls the active palette's chat fills, including native fills used by the top bar and the compact capsule. Without the token, native fills use the user's chat opacity setting.
+
 The ZIP may be at most 8 MiB, contain at most 300 entries, and contain at most 24 MiB of uncompressed data. Each image may be at most 4 MiB and 16 million pixels. Supported images are PNG, JPEG, WebP, and GIF. Filenames use ASCII letters, digits, periods, underscores, and hyphens. JavaScript, stylesheets, external image URLs, and links inside ZIP files are rejected.
 
 The host records the SHA-256 of the exact ZIP bytes. Exporters can download the ZIP from a [hosted static panel](./hosted-ui.md). Applying a package is a user action in host settings.

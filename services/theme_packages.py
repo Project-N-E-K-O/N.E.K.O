@@ -75,6 +75,8 @@ class ThemePackage:
                 if key == _IMAGE_KEY and value != "none":
                     value = f'url("/api/theme-packages/image/{self.info["sha256"]}/{value}")'
                 declarations.append(f"{key}:{value}")
+            if "--nts-chat-opacity" in palette:
+                declarations.append("--neko-chat-opacity-factor:var(--nts-chat-opacity)!important")
             if "--nts-chat-bg" in palette and "--nts-ai-bubble-text" in palette:
                 declarations.append("--chat-theme-compact-text:var(--nts-ai-bubble-text)")
             return f"{selector}{{{';'.join(declarations)}}}"
