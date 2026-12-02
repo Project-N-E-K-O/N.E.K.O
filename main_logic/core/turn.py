@@ -2785,6 +2785,11 @@ class TurnMixin:
             user_message["source"] = source_value
         if isinstance(metadata, dict) and metadata:
             user_message["metadata"] = metadata
+        live_vision_recent = getattr(self, "_live_vision_recent", None)
+        if record_transcript_text and callable(live_vision_recent) and live_vision_recent() is True:
+            # Said while the screen or camera was shared: memory notes it on
+            # the stored line (cross_server), nothing else reads it.
+            user_message["live_vision"] = True
         if not is_voice_source and self._active_text_request_id:
             user_message["request_id"] = self._active_text_request_id
         raw_source = chat_input_source if chat_input_source is not None else source_value

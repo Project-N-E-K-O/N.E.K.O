@@ -354,7 +354,10 @@ def test_memo_dedup_when_llm_returns_multiple_systems(tmp_path):
     sys_msgs = [m for m in final if isinstance(m, SystemMessage)]
     assert len(sys_msgs) == 1, f"应只剩 1 条 system，实际 {len(sys_msgs)}"
     assert isinstance(final[0], SystemMessage)
-    assert final[0].content == "memo v1", "只留首条作为头部 memo"
+    # The first one is kept. It came back without the words a memo is recognized
+    # by, so it gets the prefix of the memo it replaces: saved without it, the
+    # memo would be cut like an ordinary message at the next compression.
+    assert final[0].content == "先前对话的备忘录: memo v1", "只留首条作为头部 memo"
 
 
 def test_memo_preserved_with_concurrent_append(tmp_path):

@@ -518,6 +518,10 @@ class ExternalImportMixin:
                         # Parse failures only: network errors / 429 / 5xx still retry with full backoff,
                         # since a single-fragment batch cannot be split and one hiccup must not drop the whole day.
                         parse_max_retries=1,
+                        # Daily batches are already losslessly chunked to EXTERNAL_IMPORT_DAILY_INPUT_MAX_TOKENS
+                        # and halved on output truncation; bypass lossy per-message/window capping here.
+                        per_message_max_tokens=0,
+                        conversation_max_tokens=0,
                     )
                 has_malformed_elements = (
                     extracted is not None and any(not _persistable_element(f) for f in extracted)
@@ -770,18 +774,15 @@ class ExternalImportMixin:
         messages: list,
         known_pool: list[dict],
     ) -> list[dict] | None:
-        """Stage-1 LLM call for path B: role-tagged conversation + known pool。
+        """Stage-1 LLM call for path B: role-tagged conversation + known pool.
 
         Returns raw LLM-extracted list, or None on terminal failure
         (caller swallows in aextract_facts_with_known_pool)."""
         from config.prompts.prompts_memory import get_fact_extraction_ai_aware_prompt
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping['ai'] = lanlan_name
-        conversation_text = self._format_conversation(messages, name_mapping)
-        from memory.long_term_sync import retirement_source_prompt
-        conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping)
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -789,16 +790,39 @@ class ExternalImportMixin:
             ),
             ui_language=_facts_facade.get_global_language_full(),
         )
+        from memory.long_term_sync import retirement_source_prompt
+        conversation_text, source_instruction = retirement_source_prompt(
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping,
+            lang=prompt_lang)
 
         # Render known pool sorted importance DESC, strongest signals first
-        # for LLM. Caller already capped it; no duplicate cap here.
+        # for LLM, bounded by FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS so verbose
+        # facts cannot blow up the prompt.
+        known_budget = _facts_facade.FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS
         known_lines = []
+        known_used = 0
         for f in known_pool:
             text = f.get('text', '') or ''
             if not text:
                 continue
             imp = f.get('importance', 5)
-            known_lines.append(f"- {text} (importance: {imp})")
+            prefix = "- "
+            suffix = f" (importance: {imp})"
+            line = f"{prefix}{text}{suffix}"
+            line_cost = count_tokens(line) + (1 if known_lines else 0)
+            if known_lines and known_used + line_cost > known_budget:
+                break
+            if not known_lines and line_cost > known_budget:
+                wrapper_cost = count_tokens(prefix) + count_tokens(suffix)
+                if known_budget > wrapper_cost:
+                    body = truncate_to_tokens(text, known_budget - wrapper_cost)
+                    line = f"{prefix}{body}{suffix}"
+                else:
+                    line = truncate_to_tokens(line, known_budget)
+                known_lines.append(line)
+                break
+            known_lines.append(line)
+            known_used += line_cost
         known_block = "\n".join(known_lines) if known_lines else "(none)"
 
         prompt = (

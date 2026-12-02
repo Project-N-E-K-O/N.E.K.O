@@ -357,7 +357,8 @@ def test_atlascloud_effort_table_matches_measurements_and_floor():
     assert table['google/gemini-2.5-flash-lite'] == ('none', 'low')
     assert table['google/gemini-2.5-flash'] == ('minimal', 'low')
     assert table['google/gemini-3.8-flash'] == ('low', 'low')
-    for model in ('google/gemini-3-flash-preview', 'google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash'):
+    for model in ('google/gemini-3-flash-preview', 'google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash',
+                  'google/gemini-3.5-flash-lite'):
         assert table[model] == ('minimal', 'low')
     for model, efforts in table.items():
         assert model in P.MODELS_EXTRA_BODY_MAP

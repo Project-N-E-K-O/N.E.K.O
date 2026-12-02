@@ -67,34 +67,34 @@ helper が **やらない** こと：`main_server` の再起動や初回起動�
 プラグインを reload するか、ツールを登録し直すまで復活しません。安全な手順は
 本ページ末尾の「main_server 再起動時の挙動」を参照してください。
 
-このドキュメントの残りは下層の HTTP コントラクトと、それを直接叩く必要が
-ある場面を説明します。
+このドキュメントの残りは、プラグインサーバーが代わりに使う下層の HTTP
+コントラクトを説明します。
 
 ## アーキテクチャ
 
 統合は 2 層に分かれます：
 
-### 第 1 層 — 生 HTTP（汎用）
+### 第 1 層 — プラグインサーバーから main_server への HTTP（内部）
 
 ```text
 ┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin (process)│ ───────────────────────────▶│  Main Server         │
-│                  │                             │  - ToolRegistry      │
+│  Plugin server   │ ───────────────────────────▶│  Main Server         │
+│                  │  + registration credential  │  - ToolRegistry      │
 │  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /tool_invoke    │       call invocation      │    LLM clients       │
+│  /api/llm-tools/ │       call invocation      │    LLM clients       │
 └──────────────────┘                             └──────────────────────┘
 ```
 
-- プラグインは **HTTP でツールを登録** します
-  （`LLMSessionManager.tool_registry` に格納）
-- LLM がツール呼び出しを発火すると、main_server が **プラグインの
-  `callback_url` に POST**
-- プラグインが JSON 結果を返し、main_server が LLM にフィードバック
-  して生成を続行
+- プラグインサーバーが起動ごとのツール登録認証情報を付けて **HTTP でツールを登録**
+  します（`LLMSessionManager.tool_registry` に格納）
+- LLM がツール呼び出しを発火すると、main_server が **`callback_url` に POST**
+  します。これはプラグインサーバー上のルートです
+- プラグインサーバーが IPC で呼び出しをプラグインに渡し、その JSON 結果を
+  main_server に返し、main_server が LLM にフィードバックして生成を続行
 
-この層はホスト内部の契約で、プラグインのコードからは使いません。直接叩くのは
-ホスト側のコードや、プラグインプロセスの外で動く連携（NekoPluginBase 以外の
-コンテキストからツールを登録する外部サービスなど）だけです。
+この層はホスト内部の契約です。これらのエンドポイントを呼ぶのはプラグインサーバー
+だけで、それ以外の呼び出し元には HTTP `403` が返ります。モデルにツールを提供する
+場合は、プラグインとして第 2 層を使ってください。
 
 ### 第 2 層 — `@llm_tool` SDK helper（プラグインの推奨）
 
@@ -123,13 +123,22 @@ main_server からの dispatch も同じ IPC trigger 配管（`@plugin_entry`
 
 ## 登録エンドポイント
 
+::: warning プラグインサーバー専用
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host`
+はプラグインサーバーからのリクエストだけを受け付けます。プラグインサーバーは
+起動ごとの認証情報を `X-Neko-Tool-Registration-Token` ヘッダーで送ります。
+それ以外の呼び出し元には HTTP `403` が返ります。プラグインは `@llm_tool` または
+`self.register_llm_tool(...)` でツールを登録します。`GET /api/tools` には
+ツール登録の認証情報は不要です。
+:::
+
 ::: warning プラグインのコード向けではない
 プラグインプロセスから `main_server`（や localhost 上の他の N.E.K.O サーバー）を
 直接呼んだり、コールバック受信用に独自の HTTP server を立てたりしないでください。
 ポートやアドレスはインストールや開発インスタンスごとに異なり、これらのエンド
 ポイントは内部用で予告なく変わり、SDK の権限チェックも迂回してしまいます。
 プラグインでは `@llm_tool` か `self.register_llm_tool(...)` を使ってください。
-以下はホスト側と外部連携のための説明です。
+以下はプラグインサーバーが使う内部契約の説明です。
 :::
 
 すべてのエンドポイントは `MAIN_SERVER_PORT`（デフォルト `48911`）に
@@ -163,7 +172,7 @@ TLS を終端し、非公開の HTTP アップストリームが信頼できな�
     },
     "required": ["city"]
   },
-  "callback_url": "http://127.0.0.1:<plugin_port>/tool_invoke",
+  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
   "role": null,
   "source": "my_plugin",
   "timeout_seconds": 30
@@ -259,91 +268,7 @@ LLM がツール呼び出しを発火すると、main_server が `callback_url` 
 
 `callback_url` はループバックアドレス上の任意のパスで OK。`@llm_tool` を使う
 場合、このルートはプラグインサーバーが提供します
-（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。自前の server が必要なのは、
-生 HTTP で登録する外部連携だけです。
-
-## 完全なライフサイクル例（生 HTTP、外部連携向け）
-
-このパターンはプラグインプロセスの外で動く連携向けです。リトライループは
-この例自身の実装です。`@llm_tool` はプラグインに登録、コールバックの
-ルーティング、後片付けを提供しますが、登録は一度だけでリトライはしません。
-
-```python
-import asyncio
-import logging
-import os
-import httpx
-
-# X-Forwarded-*/X-Real-IP/Forwarded なしの直接ループバック接続が必要。NEKO_REQUIRE_HTTPS 有効時は
-# HTTPS エントリを使用（平文 http:// は NEKO_BEHIND_PROXY 有効・外層 TLS 終端・非公開アップストリームかつ Host が https:// の NEKO_INSTANCE_PUBLIC_ORIGIN に一致する場合のみ許可）
-MAIN_SERVER = "http://127.0.0.1:48911"
-MY_PORT = 9876
-TOOL_NAME = "get_weather"
-# NEKO_BEHIND_PROXY または NEKO_ACTIVITY_TRACKER_REMOTE が有効な場合のみ必要
-INSTANCE_KEY = os.environ.get("NEKO_INSTANCE_ACCESS_KEY", "")
-
-async def register_with_retry():
-    """起動時に呼ぶ：main_server が立ち上がるまでリトライで登録（認証拒否時はログを出して終了）。"""
-    payload = {
-        "name": TOOL_NAME,
-        "description": "指定都市の天気を検索する",
-        "parameters": {
-            "type": "object",
-            "properties": {"city": {"type": "string"}},
-            "required": ["city"],
-        },
-        "callback_url": f"http://127.0.0.1:{MY_PORT}/tool_invoke",
-        "role": None,
-        "source": "my_plugin",
-        "timeout_seconds": 30,
-    }
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    async with httpx.AsyncClient(trust_env=False) as client:
-        while True:
-            try:
-                r = await client.post(f"{MAIN_SERVER}/api/tools/register",
-                                       json=payload, headers=headers, timeout=5)
-                if r.status_code in (401, 403):
-                    logging.error("Tool registration rejected with HTTP %s: %s", r.status_code, r.text)
-                    return
-                if r.is_success and r.json().get("ok"):
-                    return
-            except (httpx.ConnectError, httpx.TimeoutException):
-                pass  # main_server がまだ起動していない、後で再試行
-            await asyncio.sleep(2)
-
-async def unregister_on_shutdown() -> bool:
-    """終了前に呼ぶ：ツールを取り消し、LLM が死んだ callback_url に当たらないように。"""
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    try:
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            r = await client.post(f"{MAIN_SERVER}/api/tools/unregister",
-                                  json={"name": TOOL_NAME, "role": None},
-                                  headers=headers)
-            if r.status_code in (401, 403):
-                logging.error("Tool unregistration rejected with HTTP %s: %s", r.status_code, r.text)
-                return False
-            if not r.is_success:
-                logging.error("Tool unregistration failed with HTTP %s: %s", r.status_code, r.text)
-                return False
-            data = r.json()
-            failed_roles = data.get("failed_roles") or []
-            if failed_roles:
-                logging.error("Tool unregistration failed for roles: %s", failed_roles)
-                return False
-            return True
-    except Exception:
-        return False  # main_server も死んでいるなら諦める
-```
-
-これを `NekoPluginBase` プラグインに組み込まないでください。ライフサイクル
-メソッドは `@lifecycle(id=...)` を付けたときだけ実行され（普通の `on_start` /
-`on_shutdown` メソッドは呼ばれません）、`startup` は独立した `asyncio.run` で
-実行されるため、その中で `asyncio.create_task` で作成したタスクは `startup` が
-戻った時点でキャンセルされます。また、プラグインプロセスは `main_server` を呼んだり
-自前の HTTP server を立てたりしてはいけません（「登録エンドポイント」冒頭の警告を
-参照）。プラグインでは `@llm_tool` が登録、コールバックのルーティング、
-後片付けをまとめて行います。
+（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
 
 ## main_server 再起動時の挙動
 
@@ -371,15 +296,13 @@ main_server を自分でポーリングしてもいけません。
 `role` のキャラクターが利用できない）、登録は記録されず、後からツールが自動で
 出てくることもありません。キャラクターが利用可能になってから復旧してください。
 
-プラグインプロセスの外で動く生 HTTP の連携は、自分で対応が必要です：
-
-- **連携が main_server より長生き**（より一般的）：外部プロセスは
-  ハートビート / 接続切断を監視し、復旧後に **再登録** する必要があり
-  ます。最も簡単な方法は、その外部プロセスのバックグラウンドタスクで定期的に
-  `GET /api/tools?role=...` を確認し、無ければ再登録すること
-- **連携が main_server と運命共同体**：外部プロセスが起動時に
-  `register_with_retry` を呼び、main_server と一緒に再起動されるなら、
-  自動的に再登録される
+main_server とプラグインサーバーは同じツール登録認証情報を持つ必要があります。
+`uv run python launcher.py`、マージモード、Docker は 2 つを一緒に起動するので、
+main_server はプラグインサーバーと一緒にしか再起動しません。別々のコマンドで
+起動している場合は、新しい認証情報ファイルのペアで両方を再起動してください
+（CONTRIBUTING を参照）。main_server だけを再起動すると別の認証情報を持つため、
+実行中のプラグインサーバーからの登録は、プラグインサーバーも再起動するまで
+HTTP `403` になります。プラグインの再読み込みでは解決しません。
 
 ## 猫娘切り替え
 

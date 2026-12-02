@@ -509,6 +509,7 @@
     }
 
     function getExternalAvatarScope(preview) {
+        if (preview?.ownsIpcIdentity && !preview.ownsIpcIdentity()) return 'stale';
         const scope = preview?.ipcIdentity || preview?.captureIdentity;
         if (!scope) return 'unverified';
         const config = window.lanlan_config;
@@ -868,8 +869,7 @@
             capturedAt: Date.now(),
             captureIdentity
         };
-        saveToStorage(cachedPreview);
-        syncAvatarToCardDrop(cachedPreview.dataUrl);
+        publishPreview(cachedPreview);
 
         setPreviewImage(cachedPreview.dataUrl);
         setPreviewStatus(
@@ -1454,7 +1454,8 @@
         let cacheKey = getCurrentModelCacheKey();
         let captureIdentity = getFollowerPreviewIdentity(cacheKey);
         const captureRevision = cardDropModelRevision;
-        const prevCachedPreview = cachedPreview ? Object.assign({}, cachedPreview) : null;
+        const previewAtCaptureStart = cachedPreview;
+        const prevCachedPreview = previewAtCaptureStart ? Object.assign({}, previewAtCaptureStart) : null;
         if (showCard) {
             setPreviewVisible(true, trigger);
         }
@@ -1616,6 +1617,22 @@
             }
         } catch (error) {
             if (token !== activeCaptureToken) return;
+            // A fallback request may fail after IPC filled this same popup.
+            // The model cache key alone can be shared by different characters.
+            // For the Pet owner the late IPC completion can satisfy this capture.
+            // Followers keep their committed fallback below but still report the failed refresh.
+            if (!isCardDropIdentityFollowerWindow() && !manualCrop && captureRevision === cardDropModelRevision
+                && cachedPreview !== previewAtCaptureStart
+                && cachedPreview?.ownsIpcIdentity?.() && hasUsableCachedPreview()) {
+                if (showCard || activeCaptureCardVisible) {
+                    setPreviewImage(cachedPreview.dataUrl);
+                    setPreviewStatus(
+                        translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(cachedPreview.modelType)
+                    );
+                    setPreviewNote(translateLabel('chat.avatarPreviewCachedHint', '已显示当前模型的缓存头像，点击刷新可重新生成。'));
+                }
+                return;
+            }
 
             if (showCard || activeCaptureCardVisible) {
                 // A local capture may mask a still-valid portrait from the Pet owner.
@@ -2203,7 +2220,7 @@
      * @param {string} dataUrl - base64 data URL
      * @param {string} [modelType] - 'live2d' | 'vrm' | 'mmd' | 'pngtuber'
      */
-    mod.setExternalAvatar = function setExternalAvatar(dataUrl, modelType) {
+    mod.setExternalAvatar = function setExternalAvatar(dataUrl, modelType, { displayOnly = false, isCurrentIdentity } = {}) {
         externalAvatarDataUrl = dataUrl || '';
         externalAvatarModelType = modelType || '';
         externalAvatarPreview = null;
@@ -2211,15 +2228,20 @@
         // 把 IPC 注入的头像合并进 cachedPreview，让 renderAvatarPreview 的快路径直接命中，
         // 避免弹窗打开时再发一次 IPC（可能超时 → 用户看到失败态）。
         if (externalAvatarDataUrl) {
+            const { lanlan_name: name, switch_revision: revision } = window.lanlan_config || {};
             const key = getCurrentModelCacheKey();
             const follower = isCardDropIdentityFollowerWindow();
             cachedPreview = {
+                ownsIpcIdentity: isCurrentIdentity || (name ? () => {
+                    const current = window.lanlan_config;
+                    return current?.lanlan_name === name && current.switch_revision === revision;
+                } : undefined),
                 cacheKey: key,
                 dataUrl: externalAvatarDataUrl,
                 modelType: externalAvatarModelType || getCurrentModelType(),
                 capturedAt: Date.now(),
                 // Chat followers may show the owner window's portrait but do not own its cache.
-                displayOnly: follower,
+                displayOnly: displayOnly || follower,
                 ipcIdentity: getFollowerPreviewIdentity(key),
             };
             externalAvatarPreview = cachedPreview;
@@ -2283,12 +2305,7 @@
     mod.getCustomEditState = function () { return window.appChatAvatarEditor.getState(); };
 
     window.appChatAvatar = mod;
-
-    // 消费 IPC 暂存的头像数据（neko:config-injected 可能在本脚本加载前触发）
-    if (window.__nekoPendingAvatar) {
-        mod.setExternalAvatar(window.__nekoPendingAvatar.dataUrl, window.__nekoPendingAvatar.modelType);
-        delete window.__nekoPendingAvatar;
-    }
+    window.restorePendingIpcAvatar?.();
     if (window.__nekoPendingTutorialChatIdentity) {
         if (window.__nekoPendingTutorialChatIdentity.active) {
             mod.setTutorialAvatarOverride(

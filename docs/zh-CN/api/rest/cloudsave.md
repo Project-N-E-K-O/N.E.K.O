@@ -57,6 +57,7 @@ facts_archive.json
 subject_forget_tombstones.json
 external_import_state.json
 pinned_facts.json
+shared_experiences.json
 habitual_phrase_overrides.json
 prompt_locale.json
 scoped_prompt_locales.json
@@ -68,7 +69,7 @@ surfaced.json
 time_indexed.db
 ```
 
-快照不包含当前分片归档 `reflection_archive/`、`persona_archive/`，也不包含近期摘要元数据 `recent_meta.json`、恢复状态 `cursors.json`、`outbox.ndjson`、`events.ndjson`、`events_applied.json`，以及 `facts_pending_dedup.json` 等 worker sidecar。这些路径不会上传，也不会在另一台设备上恢复。覆盖前操作备份只用于本地回滚，不会扩大云端覆盖范围。如果云端单元已存在且 `overwrite` 为 false，接口返回 HTTP `409`。
+快照不包含当前分片归档 `reflection_archive/`、`persona_archive/` 和共同经历的冷存分片 `experience_cold/`，也不包含近期摘要元数据 `recent_meta.json`、恢复状态 `cursors.json`、`outbox.ndjson`、`events.ndjson`、`events_applied.json`，以及 `facts_pending_dedup.json` 等 worker sidecar。这些路径不会上传，也不会在另一台设备上恢复。覆盖前操作备份只用于本地回滚，不会扩大云端覆盖范围。如果云端单元已存在且 `overwrite` 为 false，接口返回 HTTP `409`。
 
 ## 下载角色
 

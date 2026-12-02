@@ -15,8 +15,11 @@
 
 """Tool calling router.
 
-Cross-process API for plugins / agent_server / external services to
-register and unregister model-callable tools at runtime. The actual
+Cross-process API for the plugin server (hosted by agent_server) to
+register and unregister model-callable tools at runtime. ``/register``,
+``/unregister``, ``/clear`` and ``/release-host`` require the plugin
+server's credential in the ``X-Neko-Tool-Registration-Token`` header (see
+``utils.tool_registration_credential``); other callers get 403. The actual
 execution path: model emits a tool call → ``OmniOfflineClient`` /
 ``OmniRealtimeClient`` hands it to ``LLMSessionManager._on_tool_call`` →
 ``ToolRegistry.execute`` → either local callable or HTTP POST to the
@@ -85,7 +88,7 @@ import ipaddress
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from main_logic.tool_calling import (
@@ -97,6 +100,7 @@ from main_logic.tool_calling import (
     tool_result_from_envelope,
 )
 from main_routers.cookies_login_router import verify_local_access
+from utils import tool_registration_credential
 from utils.logger_config import get_module_logger
 
 from .shared_state import get_session_manager
@@ -161,6 +165,30 @@ router = APIRouter(
     dependencies=[Depends(verify_local_access)],
 )
 logger = get_module_logger(__name__, "Main")
+
+def require_plugin_server_credential(request: Request) -> None:
+    """Accept a tool registry change only from the plugin server.
+
+    The plugin server sends the per-launch credential from
+    ``utils.tool_registration_credential``; any other caller gets 403.
+    """
+    if not tool_registration_credential.verify(
+        request.headers.get(tool_registration_credential.HEADER)
+    ):
+        logger.warning(
+            "Refused %s: the request did not carry the plugin server credential",
+            request.url.path,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "tool_registration_forbidden",
+                    "detail": "Only the plugin server may change registered tools"},
+            headers={"X-Error-Code": "tool_registration_forbidden"},
+        )
+
+
+_PLUGIN_SERVER_ONLY = [Depends(require_plugin_server_credential)]
+
 
 # Shared HTTP client for plugin callbacks. Created lazily so we don't
 # pay for the connection pool when no remote tools are registered.
@@ -761,7 +789,7 @@ def replay_remote_tools(mgr: Any, role_name: str) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/register")
+@router.post("/register", dependencies=_PLUGIN_SERVER_ONLY)
 async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
     targets = _resolve_target_managers(req.role)
     _ensure_dispatcher_bound([req.role] if req.role else None)
@@ -893,7 +921,7 @@ async def register_tool(req: ToolRegisterRequest) -> Dict[str, Any]:
     }
 
 
-@router.post("/unregister")
+@router.post("/unregister", dependencies=_PLUGIN_SERVER_ONLY)
 async def unregister_tool(req: ToolUnregisterRequest) -> Dict[str, Any]:
     targets = _resolve_target_managers(req.role)
 
@@ -965,7 +993,7 @@ async def unregister_tool(req: ToolUnregisterRequest) -> Dict[str, Any]:
     }
 
 
-@router.post("/clear")
+@router.post("/clear", dependencies=_PLUGIN_SERVER_ONLY)
 async def clear_tools(req: ToolClearRequest) -> Dict[str, Any]:
     targets = _resolve_target_managers(req.role)
     # Plugin stop already clears this source, even when it exposes no tools.
@@ -998,7 +1026,7 @@ async def clear_tools(req: ToolClearRequest) -> Dict[str, Any]:
     }
 
 
-@router.post("/release-host")
+@router.post("/release-host", dependencies=_PLUGIN_SERVER_ONLY)
 async def release_tool_host(req: ToolHostReleaseRequest) -> Dict[str, Any]:
     return {"ok": True, "removed": _evict_tool_host(req.host_instance_id, "host shut down")}
 
