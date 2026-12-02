@@ -40,6 +40,17 @@ _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
 _ANNOUNCED_APP_DATA_DIRS: set[str] = set()
 
 
+def _reset_announced_app_data_lock_after_fork() -> None:
+    """Recreate the announcement lock in a forked child (the holder thread is gone there)."""
+    global _ANNOUNCED_APP_DATA_LOCK
+    _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    # POSIX only, which is also the only place fork exists.
+    os.register_at_fork(after_in_child=_reset_announced_app_data_lock_after_fork)
+
+
 def reset_announced_app_data_dirs() -> None:
     """Clear the per-process announced app-data directory cache."""
     with _ANNOUNCED_APP_DATA_LOCK:

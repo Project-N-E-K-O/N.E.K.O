@@ -209,6 +209,24 @@ _config_manager_migrated = False
 _config_manager_lock = threading.RLock()
 
 
+def _reset_config_manager_lock_after_fork() -> None:
+    """Give a forked child a fresh singleton lock.
+
+    ``app/main_server`` uses the "fork" start method on POSIX and the plugin host
+    spawns from a worker thread, so a child can inherit this lock while another
+    parent thread holds it. The owning thread does not exist in the child, so the
+    inherited lock would never be released; the child has no other threads, so a
+    new lock protects nothing less than the old one did.
+    """
+    global _config_manager_lock
+    _config_manager_lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    # POSIX only, which is also the only place fork exists.
+    os.register_at_fork(after_in_child=_reset_config_manager_lock_after_fork)
+
+
 def _ensure_config_manager_migrated():
     global _config_manager_migrated
     if _config_manager is None or _config_manager_migrated:

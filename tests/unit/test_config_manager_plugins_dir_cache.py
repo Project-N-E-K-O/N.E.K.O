@@ -49,10 +49,9 @@ def _isolated_config_manager_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         reset_config_manager_cache()
 
 
-def test_get_plugins_directory_reuses_singleton_and_logs_once(
+def test_get_plugins_directory_reuses_singleton(
     _isolated_config_manager_env,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Repeated get_plugins_directory / get_plugin_state_root calls reuse one instance."""
     _tmp_path, _appdata_dir, selected_root = _isolated_config_manager_env
@@ -74,10 +73,9 @@ def test_get_plugins_directory_reuses_singleton_and_logs_once(
     assert Path(first).resolve() == expected
     assert Path(second).resolve() == expected
     assert third == expected
+    # One probe means one construction, hence at most one app-data announcement
+    # (the per-path dedup itself is covered by the direct test below).
     assert probe_calls == 1
-
-    captured = capsys.readouterr()
-    assert captured.err.count("Using app data directory:") == 1
 
 
 def test_get_plugins_directory_follows_storage_env_without_replacing_singleton(
@@ -222,19 +220,77 @@ def test_get_plugins_directory_does_not_reuse_singleton_of_other_app(
     assert config_manager_module._config_manager is other
 
 
-def test_direct_config_manager_instances_deduplicate_app_data_log(
+def test_app_data_directory_log_is_deduplicated_per_path(
     _isolated_config_manager_env,
-    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Constructing multiple ConfigManager instances logs a given app data dir once."""
-    ConfigManager()
-    ConfigManager()
+    """The app-data announcement is emitted once per path, across instances and created/existing.
 
-    captured = capsys.readouterr()
-    assert captured.err.count("Using app data directory:") == 1
+    Drives ``_log_app_data_directory_once`` directly with a recorder: tests/conftest.py
+    stubs the root resolution session-wide, so the real probe always lands on one shared
+    per-worker root and stderr from ConfigManager() is not a reliable signal here.
+    """
+    tmp_path, _appdata_dir, _selected_root = _isolated_config_manager_env
+    logged: list[str] = []
+    monkeypatch.setattr(ConfigManager, "_log", lambda self, msg: logged.append(msg))
+
+    first = ConfigManager()
+    second = ConfigManager()
+    first._verbose = True
+    second._verbose = True
+    logged.clear()
+
+    announced_dir = tmp_path / "announced_root"
+    first._log_app_data_directory_once(announced_dir, created=True)
+    second._log_app_data_directory_once(announced_dir, created=False)
+    first._log_app_data_directory_once(announced_dir, created=False)
+    assert len(logged) == 1
+    assert "Using app data directory (created):" in logged[0]
+
+    other_dir = tmp_path / "other_root"
+    second._log_app_data_directory_once(other_dir, created=False)
+    assert len(logged) == 2
 
     reset_config_manager_cache()
-    ConfigManager()
+    first._log_app_data_directory_once(announced_dir, created=False)
+    assert len(logged) == 3
+    assert "Using app data directory:" in logged[2]
 
-    captured_after_reset = capsys.readouterr()
-    assert captured_after_reset.err.count("Using app data directory:") == 1
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="fork semantics are POSIX-only")
+def test_forked_child_gets_fresh_config_manager_lock(_isolated_config_manager_env) -> None:
+    """A child forked while another thread holds the singleton lock can still take it."""
+    import threading
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder() -> None:
+        with config_manager_module._config_manager_lock:
+            held.set()
+            release.wait(timeout=30)
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert held.wait(timeout=10)
+
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - runs in the forked child
+        try:
+            os.close(read_fd)
+            acquired = config_manager_module._config_manager_lock.acquire(timeout=5)
+            os.write(write_fd, b"1" if acquired else b"0")
+        finally:
+            os._exit(0)
+
+    os.close(write_fd)
+    try:
+        child_acquired = os.read(read_fd, 1)
+    finally:
+        os.close(read_fd)
+        os.waitpid(pid, 0)
+        release.set()
+        thread.join(timeout=10)
+
+    assert child_acquired == b"1"
