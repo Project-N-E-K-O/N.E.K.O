@@ -115,10 +115,14 @@ PROACTIVE_SOURCE_HALF_LIFE_BY_KIND: dict[str, float] = {
     'web': 3 * 86400.0,
     'image': 3 * 86400.0,
     'music': 1 * 86400.0,
+    'task_agent': 1 * 86400.0,
+    'space_note': 3 * 86400.0,
 }
 """Per-kind p_skip half-life in seconds outside the hard window.
 - web/image: 3d (news / memes have relatively low repetition costs and gradually return).
 - music: 1d (small library, more frequent rotation).
+- task_agent: 1d (completed passive/cron task results should cool down after one mention).
+- space_note: 3d (vetted task-agent space notes cool down for days after surfacing).
 - Purpose: lookup by system_router._half_life_for."""
 
 PROACTIVE_SOURCE_HALF_LIFE_DEFAULT = 3 * 86400.0
@@ -127,6 +131,27 @@ PROACTIVE_SOURCE_HALF_LIFE_DEFAULT = 3 * 86400.0
 PROACTIVE_SOURCE_FORGET_P = 0.05
 """Forget a source from decay history when p_skip falls below this threshold (naturally bounding file size).
 - With current parameters: forget music after ≈4.5d, web/image after ≈13d."""
+
+PROACTIVE_NEKOPOWER_TASK_TTL_SECONDS = 86400.0
+"""Lookback window in seconds for completed passive/cron commissions eligible as proactive chat cues."""
+
+PROACTIVE_NEKOPOWER_SPACE_NOTE_MAX_AGE_DAYS = 14
+"""Maximum age in days of active task-agent space notes surfaced into proactive chat."""
+
+PROACTIVE_NEKOPOWER_MAX_TASK_RESULTS = 3
+"""Maximum completed passive/cron task results injected into one proactive Phase 2 prompt."""
+
+PROACTIVE_NEKOPOWER_MAX_SPACE_NOTES = 3
+"""Maximum vetted task-agent space notes injected into one proactive Phase 2 prompt."""
+
+PROACTIVE_NEKOPOWER_ITEM_MAX_TOKENS = 90
+"""Per-item token cap applied to each task-agent result or space note before Phase 2 injection."""
+
+PROACTIVE_NEKOPOWER_SECTION_MAX_TOKENS = 360
+"""Aggregate token cap for the entire NekoPower proactive candidate block in Phase 2."""
+
+PROACTIVE_PHASE2_MAX_TOOL_ROUNDS = 2
+"""Maximum sequential built-in tool-calling rounds allowed during proactive Phase 2 generation."""
 
 EMOTION_ANALYSIS_MAX_TOKENS = 64
 """Sentiment-analysis LLM max_completion_tokens.

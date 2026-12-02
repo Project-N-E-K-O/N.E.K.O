@@ -226,6 +226,8 @@ async def _commit_proactive_delivery(
     log: logging.Logger | None = None,
     round_id: str | None = None,
     vision_consent_epoch: int | None = None,
+    tool_rounds: list[dict[str, Any]] | None = None,
+    acted_through_tools: bool = False,
 ) -> DeliveryCommit:
     """Build, feed, and atomically finish one proactive delivery.
 
@@ -318,6 +320,10 @@ async def _commit_proactive_delivery(
                 "[%s] buffered proactive TTS dropped after user interaction or takeover",
                 lanlan_name,
             )
+            if acted_through_tools and tool_rounds:
+                recorder = getattr(mgr, "record_proactive_tool_rounds", None)
+                if callable(recorder):
+                    recorder(tool_rounds)
             if _proactive_turn_still_owned(mgr, proactive_sid):
                 await mgr.handle_new_message()
             return DeliveryCommit(
@@ -336,6 +342,11 @@ async def _commit_proactive_delivery(
                 "[%s] proactive TTS enqueue failed; committing text without audio",
                 lanlan_name,
             )
+        extra_tool_kwargs: dict[str, Any] = {}
+        if tool_rounds:
+            extra_tool_kwargs["tool_rounds"] = tool_rounds
+        if acted_through_tools:
+            extra_tool_kwargs["acted_through_tools"] = True
         committed = await mgr.finish_proactive_delivery(
             response_text,
             expected_speech_id=proactive_sid,
@@ -344,6 +355,7 @@ async def _commit_proactive_delivery(
             source_tag=delivered_tag,
             vision_screenshot_b64=staged_screenshot,
             vision_consent_epoch=vision_consent_epoch,
+            **extra_tool_kwargs,
             **delivery_round,
         )
     except Exception as exc:
@@ -374,6 +386,10 @@ async def _commit_proactive_delivery(
             "[%s] 主动搭话被用户接管，短路下游写入（topic/memory/response）",
             lanlan_name,
         )
+        if acted_through_tools and tool_rounds:
+            recorder = getattr(mgr, "record_proactive_tool_rounds", None)
+            if callable(recorder):
+                recorder(tool_rounds)
         if _proactive_turn_still_owned(mgr, proactive_sid):
             # The TTS chunk was accepted before the final engagement check.
             # Retract it when UI-only engagement invalidates the commit.
@@ -478,6 +494,8 @@ async def _record_committed_delivery(
     has_unfinished_thread: bool,
     surfaced_reflection_ids: list[Any],
     surfaced_commitment_ids: list[Any] | None = None,
+    surfaced_nekopower_tasks: list[dict[str, Any]] | None = None,
+    surfaced_nekopower_space_notes: list[dict[str, Any]] | None = None,
     selected_web_link: dict[str, Any] | None,
     selected_web_topic_key: str | None,
     web_parsed: dict[str, Any] | None,
@@ -606,6 +624,48 @@ async def _record_committed_delivery(
             f"[{lanlan_name}] 已记录表情包 source 衰减历史: "
             f"{selected_meme_topic_key[:16]}"
         )
+
+    # Record NekoPower candidate cooldown & deduplicate pending passive callbacks
+    # only when Phase 2 delivered a plain chat turn (never when a song/meme/web
+    # card took the slot instead).
+    if (
+        delivery.delivered_tag == "CHAT"
+        and source_tag in ("", "CHAT")
+        and not source_links
+    ):
+        consumed_commission_ids: list[str] = []
+        for item in surfaced_nekopower_tasks or ():
+            cand_id = str(item.get("id") or "").strip()
+            if cand_id:
+                await _record_source_used(
+                    url=cand_id,
+                    kind="task_agent",
+                    title=str(item.get("title") or ""),
+                    **state_storage_kwargs,
+                )
+            commission_id = str(item.get("commission_id") or "").strip()
+            if commission_id:
+                consumed_commission_ids.append(commission_id)
+        if consumed_commission_ids:
+            drop_fn = getattr(mgr, "drop_consumed_passive_callbacks", None)
+            if callable(drop_fn):
+                try:
+                    drop_fn(consumed_commission_ids)
+                except Exception as exc:
+                    active_logger.debug(
+                        "[%s] drop_consumed_passive_callbacks failed: %s",
+                        lanlan_name,
+                        exc,
+                    )
+        for item in surfaced_nekopower_space_notes or ():
+            cand_id = str(item.get("id") or "").strip()
+            if cand_id:
+                await _record_source_used(
+                    url=cand_id,
+                    kind="space_note",
+                    title=str(item.get("title") or ""),
+                    **state_storage_kwargs,
+                )
 
     return ProactiveChatResult(
         body=_proactive_chat_body(

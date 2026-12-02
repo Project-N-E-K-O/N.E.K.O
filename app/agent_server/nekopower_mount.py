@@ -904,6 +904,17 @@ async def ledger_exists() -> bool:
         return False
 
 
+async def space_exists() -> bool:
+    """Whether a task agent space directory is there to read, without building the host."""
+    from nekopower.host import mount
+
+    try:
+        return await asyncio.to_thread(lambda: mount.space_path().exists())
+    except Exception as exc:
+        logger.warning("[Agent] looking for the task agent space failed (exc_type=%s)", type(exc).__name__)
+        return False
+
+
 async def stop_everything(reason: str = "Cancelled by user") -> int:
     """Stop every commission that is under way. Returns how many were stopped."""
     global _stops_on_their_way

@@ -525,6 +525,13 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.brief(**kwargs)
 
+    async def proactive_candidates(self, *, lanlan_name: str) -> dict[str, list[dict[str, Any]]]:
+        """Return bounded, read-only passive task results and vetted space notes for proactive chat."""
+        from nekopower.host.proactive_candidates import collect_proactive_candidates
+
+        self._first_use()
+        return await collect_proactive_candidates(self, lanlan_name=lanlan_name)
+
     def start(self) -> None:
         """Begin sending reports an earlier run left unsent, if that has not begun yet.
 

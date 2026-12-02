@@ -29,6 +29,7 @@ from config import (
     PROACTIVE_EXTERNAL_TOTAL_MAX_TOKENS,
     PROACTIVE_PHASE1_FETCH_PER_SOURCE,
     PROACTIVE_PHASE1_TOTAL_TOPICS,
+    TOOL_SERVER_PORT,
 )
 from config.prompts.prompts_proactive import (
     EXTERNAL_TOPIC_FOOTER,
@@ -1770,6 +1771,84 @@ async def handle_proactive_chat(
                 )
             )
 
+        # ========== 3.6 NekoPower passive/cron results + vetted space notes ==========
+        # Read-only bridge over internal HTTP (respects L2/L5 module layering).
+        # Skipped when NekoPower is disabled or activity propensity restricts
+        # proactive speech to screen-only commentary.
+        nekopower_candidates_prompt = ""
+        _surfaced_nekopower_tasks: list[dict[str, Any]] = []
+        _surfaced_nekopower_space_notes: list[dict[str, Any]] = []
+        _nekopower_enabled_for_proactive = False
+        try:
+            _is_agent_enabled_fn = getattr(mgr, "_is_agent_enabled", None)
+            _nekopower_enabled_for_proactive = bool(
+                callable(_is_agent_enabled_fn) and _is_agent_enabled_fn()
+            )
+        except Exception:
+            _nekopower_enabled_for_proactive = False
+        if _allow_reminiscence and _nekopower_enabled_for_proactive:
+            try:
+                from main_logic.topic.hooks import build_nekopower_candidates_prompt
+                from utils.internal_http_client import get_internal_http_client
+
+                _agent_base = f"http://127.0.0.1:{TOOL_SERVER_PORT}"
+                _agent_client = get_internal_http_client()
+                _np_resp = await _agent_client.get(
+                    f"{_agent_base}/nekopower/proactive_candidates",
+                    params={"lanlan_name": lanlan_name},
+                    timeout=2.0,
+                )
+                if _np_resp.status_code == 200:
+                    _np_payload = _np_resp.json()
+                    _raw_np_tasks = [
+                        item
+                        for item in (_np_payload.get("task_results") or [])
+                        if isinstance(item, dict)
+                        and not _should_skip_source(
+                            _source_hash(
+                                str(item.get("id") or ""),
+                                str(item.get("title") or ""),
+                            )
+                        )
+                    ]
+                    _raw_np_notes = [
+                        item
+                        for item in (_np_payload.get("space_notes") or [])
+                        if isinstance(item, dict)
+                        and not _should_skip_source(
+                            _source_hash(
+                                str(item.get("id") or ""),
+                                str(item.get("title") or ""),
+                            )
+                        )
+                    ]
+                    if _raw_np_tasks or _raw_np_notes:
+                        (
+                            nekopower_candidates_prompt,
+                            _surfaced_nekopower_tasks,
+                            _surfaced_nekopower_space_notes,
+                        ) = build_nekopower_candidates_prompt(
+                            topic_hook_lang,
+                            task_results=_raw_np_tasks,
+                            space_notes=_raw_np_notes,
+                        )
+                        if nekopower_candidates_prompt:
+                            print(
+                                f"[{lanlan_name}] NekoPower 主动搭话候选: "
+                                f"task_results={len(_surfaced_nekopower_tasks)}, "
+                                f"space_notes={len(_surfaced_nekopower_space_notes)}"
+                            )
+            except Exception as e:
+                logger.debug(
+                    f"[{lanlan_name}] NekoPower 候选获取失败（不影响主流程）: {e}"
+                )
+            if _round_preempted():
+                return await _end_proactive(
+                    ProactiveChatResult(
+                        body=_proactive_preempted_json("phase1_post_nekopower_candidates")
+                    )
+                )
+
         # ========== 4. Fetch LLM configuration ==========
         # Entire proactive pipeline (Phase1 selection /Phase2 generation /regen) uses conversation tier,
         # not the memory (summary) tier: without thinking, those models struggle to consistently
@@ -2293,6 +2372,7 @@ async def handle_proactive_chat(
             vision_content,
             has_unfinished_thread=_has_unfinished_thread,
             has_due_commitment=bool(_surfaced_commitment_ids),
+            has_nekopower_candidate=bool(nekopower_candidates_prompt),
         )
         if phase1_decision.result is not None:
             print(f"[{lanlan_name}] Phase 1 所有通道均无可用话题")
@@ -2301,7 +2381,7 @@ async def handle_proactive_chat(
             )
         if not phase1_topics and not vision_content:
             print(
-                f"[{lanlan_name}] Phase 1 无话题但有未收尾话题或快到期的承诺，进入 text-only 跟进 Phase 2"
+                f"[{lanlan_name}] Phase 1 无外部话题，但有未收尾话题/到期承诺/NekoPower 候选，进入 text-only Phase 2"
             )
 
         # Phase1 preemption check after topic assembly, before Phase2.
@@ -2559,7 +2639,9 @@ async def handle_proactive_chat(
         # Keep open_threads in activity state section above, outside memory_context.
         phase2_memory_context = memory_context
         if followup_topics_prompt:
-            phase2_memory_context = memory_context + "\n" + followup_topics_prompt
+            phase2_memory_context = phase2_memory_context + "\n" + followup_topics_prompt
+        if nekopower_candidates_prompt:
+            phase2_memory_context = phase2_memory_context + "\n" + nekopower_candidates_prompt
 
         # ── Explicit user topic bans ─────────────────────────────────
         # Phase2 builds its own system prompt, never _build_initial_prompt,
@@ -2775,6 +2857,8 @@ async def handle_proactive_chat(
             log=logger,
             round_id=lifecycle.screenshot_request_id,
             vision_consent_epoch=vision_consent_epoch,
+            tool_rounds=list(getattr(guarded_output, "tool_rounds", ()) or ()),
+            acted_through_tools=bool(getattr(guarded_output, "acted_through_tools", False)),
         )
         if delivery_commit.result is not None:
             return await _end_proactive(
@@ -2806,6 +2890,8 @@ async def handle_proactive_chat(
             has_unfinished_thread=_has_unfinished_thread,
             surfaced_reflection_ids=_surfaced_reflection_ids,
             surfaced_commitment_ids=commitment_offer.unrecorded_ids,
+            surfaced_nekopower_tasks=_surfaced_nekopower_tasks,
+            surfaced_nekopower_space_notes=_surfaced_nekopower_space_notes,
             selected_web_link=selected_web_link,
             selected_web_topic_key=selected_web_topic_key,
             web_parsed=web_parsed,

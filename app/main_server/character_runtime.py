@@ -1700,6 +1700,40 @@ async def _handle_agent_event(event: dict):
                             logger.warning(
                                 "[EventBus] direct task_result reply failed: %s", e
                             )
+                    if delivered:
+                        # Keep direct_reply visible in the active offline session's
+                        # conversation history and anti-repeat corpus, mirroring
+                        # finish_proactive_delivery / prompt_ephemeral.
+                        session = getattr(mgr, "session", None)
+                        if session is not None:
+                            history = getattr(session, "_conversation_history", None)
+                            if isinstance(history, list):
+                                from utils.llm_client import AIMessage
+
+                                history.append(
+                                    AIMessage(
+                                        content=detail_text,
+                                        additional_kwargs={"dialog_source": "plugin_direct_reply"},
+                                    )
+                                )
+                            clear_shot = getattr(session, "set_proactive_screenshot", None)
+                            if callable(clear_shot):
+                                clear_shot(None)
+                        try:
+                            from memory.anti_repeat import get_anti_repeat_corpus
+
+                            corpus = get_anti_repeat_corpus()
+                            staged_ar = corpus.stage_output(
+                                getattr(mgr, "lanlan_name", "") or lanlan or "",
+                                detail_text,
+                                is_proactive=True,
+                            )
+                            corpus.flush_staged_detached(staged_ar)
+                        except Exception as _ar_exc:
+                            logger.debug(
+                                "[EventBus] direct task_result anti-repeat skipped: %s",
+                                type(_ar_exc).__name__,
+                            )
                     if delivered and hasattr(mgr, "handle_proactive_complete"):
                         try:
                             await mgr.handle_proactive_complete(

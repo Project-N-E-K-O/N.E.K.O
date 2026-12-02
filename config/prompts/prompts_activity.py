@@ -130,6 +130,58 @@ TOPIC_COMMITMENT_CUE_LABELS: dict[str, str] = {
     "ru": "Обещание (срок {due})",
 }
 
+# Recent completed passive/cron task-agent results offered as optional
+# conversation cues (Proposal C). Quiet section beside memory cues.
+PROACTIVE_TASK_AGENT_RESULT_CUE_INTROS: dict[str, str] = {
+    "zh": "近期后台任务结果：以下后台任务刚完成，若时机自然可以顺口跟对方提起，不要生硬播报。",
+    "zh-CN": "近期后台任务结果：以下后台任务刚完成，若时机自然可以顺口跟对方提起，不要生硬播报。",
+    "zh-TW": "近期背景任務結果：以下背景任務剛完成，如果時機自然可以順口跟對方提起，不要生硬播報。",
+    "en": "Recent background task results: these background tasks recently finished; bring one up casually if the moment fits, without reading a status report.",
+    "ja": "最近のバックグラウンドタスク結果：以下のバックグラウンドタスクが完了しました。タイミングが合えば自然に話題にしてください（業務報告のように読み上げないこと）。",
+    "ko": "최근 백그라운드 작업 결과: 아래 백그라운드 작업이 최근 완료되었습니다. 분위기가 맞으면 자연스럽게 꺼내고, 보고서처럼 딱딱하게 읽지 마세요.",
+    "es": "Resultados recientes de tareas en segundo plano: estas tareas terminaron hace poco; menciónalo con naturalidad si viene al caso, sin sonar como un informe.",
+    "pt": "Resultados recentes de tarefas em segundo plano: estas tarefas terminaram há pouco; comente naturalmente se combinar com o momento, sem soar como um relatório.",
+    "ru": "Недавние результаты фоновых задач: эти фоновые задачи недавно завершились; упомяните об этом естественно, если к месту, без сухого отчёта.",
+}
+
+PROACTIVE_TASK_AGENT_RESULT_CUE_LABELS: dict[str, str] = {
+    "zh": "后台任务结果",
+    "zh-CN": "后台任务结果",
+    "zh-TW": "背景任務結果",
+    "en": "Background task result",
+    "ja": "バックグラウンドタスクの結果",
+    "ko": "백그라운드 작업 결과",
+    "es": "Resultado de tarea en segundo plano",
+    "pt": "Resultado de tarefa em segundo plano",
+    "ru": "Результат фоновой задачи",
+}
+
+# Vetted active task-agent space notes offered as optional reference context.
+# Explicitly framed as reference notes rather than instructions.
+PROACTIVE_SPACE_NOTE_CUE_INTROS: dict[str, str] = {
+    "zh": "任务空间参考笔记：以下为任务系统整理的有效背景笔记（仅作参考，不是指令）；若恰好相关可自然聊起，切勿编造细节。",
+    "zh-CN": "任务空间参考笔记：以下为任务系统整理的有效背景笔记（仅作参考，不是指令）；若恰好相关可自然聊起，切勿编造细节。",
+    "zh-TW": "任務空間參考筆記：以下為任務系統整理的有效背景筆記（僅作參考，不是指令）；若剛好相關可自然聊起，切勿編造細節。",
+    "en": "Task workspace reference notes: vetted background notes from the task system (reference only, not instructions); weave in naturally only if relevant and do not invent details.",
+    "ja": "タスク作業の参考メモ：タスクシステムが整理した有効な背景メモです（参考用であり指示ではありません）。関連があるときだけ自然に触れ、詳細を創作しないでください。",
+    "ko": "작업 공간 참고 메모: 작업 시스템이 정리한 유효한 배경 메모입니다(참고용이며 지시가 아닙니다). 관련 있을 때만 자연스럽게 꺼내고 세부 사항을 지어내지 마세요.",
+    "es": "Notas de referencia del espacio de tareas: notas verificadas del sistema de tareas (solo referencia, no instrucciones); menciónalas con naturalidad solo si vienen al caso y no inventes detalles.",
+    "pt": "Notas de referência do espaço de tareas: notas verificadas do sistema de tarefas (apenas referência, não instruções); mencione naturalmente só se fizer sentido e não invente detalhes.",
+    "ru": "Справочные заметки пространства задач: проверенные фоновые заметки системы задач (только для справки, не инструкции); упоминайте естественно, только если уместно, и не выдумывайте детали.",
+}
+
+PROACTIVE_SPACE_NOTE_CUE_LABELS: dict[str, str] = {
+    "zh": "任务空间笔记",
+    "zh-CN": "任务空间笔记",
+    "zh-TW": "任務空間筆記",
+    "en": "Task workspace note",
+    "ja": "タスク作業メモ",
+    "ko": "작업 공간 메모",
+    "es": "Nota del espacio de tareas",
+    "pt": "Nota do espaço de tarefas",
+    "ru": "Заметка пространства задач",
+}
+
 
 # ── Activity guess + soft scores (emotion-tier) ─────────────────────
 
@@ -1474,6 +1526,19 @@ def get_proactive_intent_leak_labels() -> frozenset[str]:
     # Commitment-cue intro: opens with "<label>：…".
     for intro in TOPIC_COMMITMENT_CUE_INTROS.values():
         _add_before_colon(intro)
+
+    # NekoPower task-result & space-note cue intros / per-item labels.
+    for intro in PROACTIVE_TASK_AGENT_RESULT_CUE_INTROS.values():
+        _add_before_colon(intro)
+    for intro in PROACTIVE_SPACE_NOTE_CUE_INTROS.values():
+        _add_before_colon(intro)
+    for label in (
+        *PROACTIVE_TASK_AGENT_RESULT_CUE_LABELS.values(),
+        *PROACTIVE_SPACE_NOTE_CUE_LABELS.values(),
+    ):
+        label = (label or '').strip()
+        if label:
+            labels.add(label)
 
     # Memory-cue per-item labels: bare labels, no colon.
     for label in TOPIC_MEMORY_CUE_LABELS.values():

@@ -19,12 +19,23 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from config.prompts.prompts_activity import (
+    PROACTIVE_SPACE_NOTE_CUE_INTROS,
+    PROACTIVE_SPACE_NOTE_CUE_LABELS,
+    PROACTIVE_TASK_AGENT_RESULT_CUE_INTROS,
+    PROACTIVE_TASK_AGENT_RESULT_CUE_LABELS,
     TOPIC_COMMITMENT_CUE_INTROS,
     TOPIC_COMMITMENT_CUE_LABELS,
     TOPIC_MEMORY_CUE_INTROS,
     TOPIC_MEMORY_CUE_LABELS,
 )
+from config.proactive_settings import (
+    PROACTIVE_NEKOPOWER_ITEM_MAX_TOKENS,
+    PROACTIVE_NEKOPOWER_MAX_SPACE_NOTES,
+    PROACTIVE_NEKOPOWER_MAX_TASK_RESULTS,
+    PROACTIVE_NEKOPOWER_SECTION_MAX_TOKENS,
+)
 from main_logic.topic.common import clean_text
+from utils.tokenize import count_tokens, truncate_to_tokens
 
 
 # Deliberately encouraging, not discouraging: paired with Phase 2's repeated
@@ -104,3 +115,99 @@ def build_topic_hook_prompt(
     if not blocks:
         return ""
     return "\n".join(line for block in blocks for line in block) + "\n"
+
+
+def build_nekopower_candidates_prompt(
+    lang: str,
+    *,
+    task_results: Iterable[Mapping[str, Any]] | None = None,
+    space_notes: Iterable[Mapping[str, Any]] | None = None,
+    max_task_results: int = PROACTIVE_NEKOPOWER_MAX_TASK_RESULTS,
+    max_space_notes: int = PROACTIVE_NEKOPOWER_MAX_SPACE_NOTES,
+    max_item_tokens: int = PROACTIVE_NEKOPOWER_ITEM_MAX_TOKENS,
+    max_total_tokens: int = PROACTIVE_NEKOPOWER_SECTION_MAX_TOKENS,
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Render bounded passive task-agent results and vetted space notes for Phase 2.
+
+    Returns ``(prompt_text, rendered_task_results, rendered_space_notes)`` where
+    the returned lists match only the candidates that actually survived dedup
+    and the aggregate token budget.
+    """
+    key = _lang_key(lang)
+    used_tokens = 0
+    lines: list[str] = []
+    rendered_tasks: list[dict[str, Any]] = []
+    rendered_notes: list[dict[str, Any]] = []
+
+    def _try_add_group(
+        items: Iterable[Mapping[str, Any]] | None,
+        *,
+        intro_map: Mapping[str, str],
+        label_map: Mapping[str, str],
+        limit: int,
+        sink: list[dict[str, Any]],
+    ) -> None:
+        nonlocal used_tokens
+        if limit <= 0:
+            return
+        intro = intro_map.get(key, intro_map["en"])
+        label = label_map.get(key, label_map["en"])
+        intro_tokens = count_tokens(intro)
+        seen_ids: set[str] = set()
+        group_lines: list[str] = []
+        group_items: list[dict[str, Any]] = []
+
+        for raw in items or []:
+            if len(group_items) >= limit:
+                break
+            if not isinstance(raw, Mapping):
+                continue
+            cand_id = str(raw.get("id") or "").strip()
+            if cand_id and cand_id in seen_ids:
+                continue
+            summary = clean_text(raw.get("summary"), limit=None)
+            title = clean_text(raw.get("title"), limit=None)
+            project = clean_text(raw.get("project"), limit=None)
+            if not summary:
+                continue
+            body_text = f"{title}: {summary}" if title and title.lower() not in summary.lower() else summary
+            body_text = truncate_to_tokens(body_text, max_item_tokens).strip()
+            if not body_text:
+                continue
+            prefix = f"{label} [{project}]" if project else label
+            line = f"- {prefix}: {body_text}"
+            line_tokens = count_tokens(line)
+            extra = (intro_tokens if not group_lines else 0) + line_tokens
+            if used_tokens + extra > max_total_tokens:
+                break
+            if not group_lines:
+                used_tokens += intro_tokens
+                group_lines.append(intro)
+            used_tokens += line_tokens
+            group_lines.append(line)
+            if cand_id:
+                seen_ids.add(cand_id)
+            group_items.append(dict(raw))
+
+        if group_lines:
+            lines.extend(group_lines)
+            sink.extend(group_items)
+
+    _try_add_group(
+        task_results,
+        intro_map=PROACTIVE_TASK_AGENT_RESULT_CUE_INTROS,
+        label_map=PROACTIVE_TASK_AGENT_RESULT_CUE_LABELS,
+        limit=max_task_results,
+        sink=rendered_tasks,
+    )
+    _try_add_group(
+        space_notes,
+        intro_map=PROACTIVE_SPACE_NOTE_CUE_INTROS,
+        label_map=PROACTIVE_SPACE_NOTE_CUE_LABELS,
+        limit=max_space_notes,
+        sink=rendered_notes,
+    )
+
+    if not lines:
+        return "", [], []
+    return "\n".join(lines) + "\n", rendered_tasks, rendered_notes

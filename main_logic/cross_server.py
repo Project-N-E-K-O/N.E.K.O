@@ -235,23 +235,51 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
         return 0
 
     first_idx = len(chat_history) - consecutive
-    parts = []
-    for msg in chat_history[first_idx:]:
-        try:
-            text = msg['content'][0]['text']
-            if text:
-                parts.append(text)
-        except (KeyError, IndexError, TypeError):
-            pass
+    tail_items = chat_history[first_idx:]
+    non_empty_items = []
+    for msg in tail_items:
+        text = _extract_chat_item_text(msg)
+        if text:
+            non_empty_items.append((msg, text))
 
-    if not parts:
+    if not non_empty_items:
         return 0
 
-    # Keep only the latest proactive message, discarding older redundancy to avoid persistent-memory growth.
-    merged = {**chat_history[-1], 'content': [{'type': 'text', 'text': parts[-1]}]}
-    removed = consecutive - 1
-    chat_history[first_idx:] = [merged]
-    logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+    def _is_agent_callback_msg(msg: dict) -> bool:
+        meta = msg.get('metadata')
+        return isinstance(meta, dict) and meta.get('proactive_kind') == 'agent_callback'
+
+    has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
+    if not has_agent_callback:
+        # Keep only the latest idle proactive message, discarding older redundancy to avoid persistent-memory growth.
+        last_msg, last_text = non_empty_items[-1]
+        merged = {**last_msg, 'content': [{'type': 'text', 'text': last_text}]}
+        removed = consecutive - 1
+        chat_history[first_idx:] = [merged]
+        logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+        return removed
+
+    # Preserve distinct plugin/task-agent callback replies (capped to latest 2)
+    # alongside at most the latest 1 plain idle proactive message in chronological
+    # order so an idle proactive comment never wipes out an unsynced report.
+    callback_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if _is_agent_callback_msg(msg)
+    ][-2:]
+    plain_indices = [
+        idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
+    ][-1:]
+    keep_indices = sorted(set(callback_indices) | set(plain_indices))
+    retained = [
+        {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        for idx in keep_indices
+    ]
+    removed = consecutive - len(retained)
+    if removed <= 0:
+        return 0
+    chat_history[first_idx:] = retained
+    logger.info(
+        f"[cleanup] 精简了 {consecutive} 条未同步连续助手消息，保留 {len(retained)} 条"
+    )
     return removed
 
 
@@ -390,11 +418,17 @@ def _append_user_input_cache_to_history(chat_history: list, text: object, source
     return True
 
 
-def _assistant_history_message(text, proof):
+def _assistant_history_message(text, proof, *, proactive_kind: str | None = None):
     """Preserve producer identity in the original archive, outside model context."""
     item = {'role': 'assistant', 'content': [{'type': 'text', 'text': text}]}
-    item['metadata'] = ({'chat_original_source': dict(proof)} if proof
-                        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()})
+    metadata = (
+        {'chat_original_source': dict(proof)}
+        if proof
+        else {MEMORY_MESSAGE_ID_KEY: _new_memory_message_id()}
+    )
+    if proactive_kind:
+        metadata['proactive_kind'] = proactive_kind
+    item['metadata'] = metadata
     return item
 
 
@@ -1459,7 +1493,16 @@ async def run_sync_connector(
                                 text_output_cache = _normalized_reply(text_output_cache)
                                 if len(text_output_cache) > 0:
                                     chat_history.append(
-                                        _assistant_history_message(text_output_cache, text_output_proof))
+                                        _assistant_history_message(
+                                            text_output_cache,
+                                            text_output_proof,
+                                            proactive_kind=(
+                                                'agent_callback'
+                                                if is_agent_callback_turn_end
+                                                else None
+                                            ),
+                                        )
+                                    )
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
