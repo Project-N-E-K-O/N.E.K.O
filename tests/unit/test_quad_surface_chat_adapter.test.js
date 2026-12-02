@@ -334,6 +334,133 @@ test('failed host writes keep pending attach and staged standalone blocks for re
     assert.equal(h.messages[1].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_retry_attach'), true);
 });
 
+test('renderStructuredGeminiMessage keeps earlier bubbles and outcomes intact when host update or append fails, then collapses on retry', () => {
+    const h = createAdapterHarness({
+        mergeMessages: false,
+        looksLikeStructuredRichText: (text) => typeof text === 'string' && text.includes('```'),
+    });
+    h.window._nekoAssistantTurnId = 't_fail_collapse';
+
+    h.window.createGeminiBubble('First sentence.', { turnId: 't_fail_collapse' });
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_fc1',
+        block: sampleOutcomeBlock({ commissionId: 'c_fc1' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_fc1',
+        mode: 'attach',
+        turn_id: 't_fail_collapse',
+    }), true);
+
+    h.window.createGeminiBubble('Second sentence.', { turnId: 't_fail_collapse' });
+    assert.equal(h.messages.length, 2);
+
+    // Fail the first updateMessage during structured upgrade.
+    let failUpdate = true;
+    const origUpdate = h.host.updateMessage.bind(h.host);
+    h.host.updateMessage = (id, patch) => {
+        if (failUpdate) {
+            failUpdate = false;
+            throw new Error('transient update failure');
+        }
+        return origUpdate(id, patch);
+    };
+
+    h.window._geminiTurnFullText = 'First sentence. Second sentence.';
+    h.window.appendMessage('\n```js\n1 + 1\n```', 'gemini', false);
+
+    // Earlier bubble and window bubble tracking must stay untouched after failure.
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.window.currentTurnGeminiBubbles.length, 2);
+    assert.equal(h.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_fc1'), true);
+
+    // Next structured chunk succeeds, preserves c_fc1, and collapses earlier bubble.
+    h.window.appendMessage('\n// ok', 'gemini', false);
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.window.currentTurnGeminiBubbles.length, 1);
+    assert.equal(h.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_fc1'), true);
+});
+
+test('realistic spoken split mutes earlier bubbles in the same segment without disturbing prior segments on the same turnId', () => {
+    const h = createAdapterHarness({ mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_seg_iso';
+
+    // Segment 1: two bubbles in one split segment
+    h.window.createGeminiBubble('Intro.', { turnId: 't_seg_iso' });
+    h.window._geminiTurnSpokenText = 'Intro.';
+    h.window._geminiTurnSpokenSplit = true;
+    h.window.createGeminiBubble('Long UI table.', { turnId: 't_seg_iso' });
+    h.window.appendMessage('Done', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        tts_cutover: true,
+    });
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages[0].spokenStreamText, '');
+    assert.equal(h.messages[1].spokenStreamText, 'Intro. Done');
+
+    // Segment 2 on the same turnId (isNewMessage = true resets segment bubbles only)
+    h.window.appendMessage('Second segment UI details.', 'gemini', true, { tts_enabled: false });
+    h.window.createGeminiBubble('Second segment UI details.', { turnId: 't_seg_iso' });
+    h.window.appendMessage('Intro. Done again', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    // Segment 1's active bubble keeps its own spokenStreamText untouched!
+    assert.equal(h.messages[1].spokenStreamText, 'Intro. Done');
+    assert.equal(h.messages.at(-1).spokenStreamText, 'Intro. Done again');
+});
+
+test('pending host queue retries failed flush writes up to 3 times without dropping or duplicating standalone/assistant cards', () => {
+    const h = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_queued_flush';
+
+    // Host is not mounted yet: queue both an assistant bubble with attached outcome and a standalone card.
+    h.window.stageReactTaskOutcome({
+        delivery_id: 'd_q_attach',
+        block: sampleOutcomeBlock({ commissionId: 'c_q_attach' }),
+    });
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_q_attach',
+        mode: 'attach',
+        turn_id: 't_queued_flush',
+    }), true);
+    h.window.createGeminiBubble('Queued assistant bubble.', { turnId: 't_queued_flush' });
+
+    assert.equal(h.window.commitReactTaskOutcome({
+        delivery_id: 'd_q_solo',
+        mode: 'standalone',
+        block: sampleOutcomeBlock({ commissionId: 'c_q_solo' }),
+    }), true);
+    assert.equal(h.messages.length, 0);
+
+    // Mount host whose first appendMessage throws, then succeeds on retry.
+    let failFirst = true;
+    const origAppend = h.host.appendMessage.bind(h.host);
+    h.host.appendMessage = (msg) => {
+        if (failFirst) {
+            failFirst = false;
+            throw new Error('transient flush error');
+        }
+        return origAppend(msg);
+    };
+    h.window.reactChatWindowHost = h.host;
+
+    // First flush: first item fails (re-queued), second item succeeds once.
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].id, 'task-outcome-d_q_solo');
+
+    // Second flush: re-queued first item succeeds once, total 2 unique messages, zero duplicates.
+    h.window._tryFlushPendingHostMessages();
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages.filter((m) => m.id === 'task-outcome-d_q_solo').length, 1);
+    assert.equal(
+        h.messages.some((m) => m.role === 'assistant' && m.blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_q_attach')),
+        true,
+    );
+});
+
 test('openReactPowerDetail bridges to AgentHUD.openPowerWindow and returns undefined for Zod void check', () => {
     const h = createAdapterHarness();
     const ref = { page: 'commission', commission: 'c_77', tab: 'diff' };

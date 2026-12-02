@@ -187,14 +187,15 @@
 
       <!-- 1. Overview: full report (<=256 KB) -->
       <section
-        v-if="activeTab === 'overview'"
         id="commission-panel-overview"
         role="tabpanel"
         aria-labelledby="commission-tab-overview"
+        :hidden="activeTab !== 'overview'"
         tabindex="0"
         class="panel"
         data-testid="commission-panel-overview"
       >
+        <template v-if="activeTab === 'overview'">
         <div v-if="detail.dispatch_text || detail.user_text" class="section">
           <h2>{{ t('power.commissions.detail.overview.dispatchHeading') }}</h2>
           <pre class="plain-block">{{ detail.dispatch_text || detail.user_text }}</pre>
@@ -271,18 +272,20 @@
             {{ t('power.commissions.detail.overview.viewArtifacts', { count: detail.artifact_count }) }}
           </el-button>
         </div>
+        </template>
       </section>
 
       <!-- 2. Trace: Ledger.events -->
       <section
-        v-else-if="activeTab === 'trace'"
         id="commission-panel-trace"
         role="tabpanel"
         aria-labelledby="commission-tab-trace"
+        :hidden="activeTab !== 'trace'"
         tabindex="0"
         class="panel"
         data-testid="commission-panel-trace"
       >
+        <template v-if="activeTab === 'trace'">
         <el-alert v-if="traceError" :title="traceError" type="error" :closable="false" show-icon class="block" />
         <p v-if="traceLoading && !traceItems.length" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <p v-else-if="!traceItems.length" class="muted" data-testid="trace-empty">
@@ -312,18 +315,20 @@
             {{ t('power.commissions.detail.trace.loadMore') }}
           </el-button>
         </div>
+        </template>
       </section>
 
       <!-- 3. Diff: per-file patch snapshot -->
       <section
-        v-else-if="activeTab === 'diff'"
         id="commission-panel-diff"
         role="tabpanel"
         aria-labelledby="commission-tab-diff"
+        :hidden="activeTab !== 'diff'"
         tabindex="0"
         class="panel"
         data-testid="commission-panel-diff"
       >
+        <template v-if="activeTab === 'diff'">
         <el-alert v-if="diffError" :title="diffError" type="error" :closable="false" show-icon class="block" />
         <p v-if="diffLoading && !diffSummary" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <div v-else-if="diffSummary && !diffSummary.available" class="empty-box" data-testid="diff-unavailable">
@@ -395,18 +400,20 @@
             </div>
           </div>
         </template>
+        </template>
       </section>
 
       <!-- 4. Plan: persisted plan.md -->
       <section
-        v-else-if="activeTab === 'plan'"
         id="commission-panel-plan"
         role="tabpanel"
         aria-labelledby="commission-tab-plan"
+        :hidden="activeTab !== 'plan'"
         tabindex="0"
         class="panel"
         data-testid="commission-panel-plan"
       >
+        <template v-if="activeTab === 'plan'">
         <el-alert v-if="planError" :title="planError" type="error" :closable="false" show-icon class="block" />
         <p v-if="planLoading && !planView" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <p v-else-if="planView && !planView.available" class="muted" data-testid="plan-unavailable">
@@ -445,18 +452,20 @@
           <!-- eslint-disable-next-line vue/no-v-html -->
           <div v-else class="markdown-body" data-testid="plan-markdown" v-html="renderedPlan" />
         </template>
+        </template>
       </section>
 
       <!-- 5. Artifacts: validated media gallery -->
       <section
-        v-else-if="activeTab === 'artifacts'"
         id="commission-panel-artifacts"
         role="tabpanel"
         aria-labelledby="commission-tab-artifacts"
+        :hidden="activeTab !== 'artifacts'"
         tabindex="0"
         class="panel"
         data-testid="commission-panel-artifacts"
       >
+        <template v-if="activeTab === 'artifacts'">
         <el-alert v-if="artifactsError" :title="artifactsError" type="error" :closable="false" show-icon class="block" />
         <p v-if="artifactsLoading && !artifactsLoaded" class="muted">{{ t('power.commissions.detail.loading') }}</p>
         <p v-else-if="!artifactItems.length" class="muted" data-testid="artifacts-empty">
@@ -495,6 +504,7 @@
             </div>
           </article>
         </div>
+        </template>
       </section>
     </template>
   </div>
@@ -616,6 +626,7 @@ let diffTurn = 0
 let fileDiffTurn = 0
 let planTurn = 0
 let artifactsTurn = 0
+let actionSeq = 0
 
 function renderSafeMarkdown(source: string): string {
   if (!source) return ''
@@ -866,6 +877,13 @@ async function copyText(text: string, key: string) {
 }
 
 function resetTabCaches() {
+  traceTurn += 1
+  diffTurn += 1
+  fileDiffTurn += 1
+  planTurn += 1
+  artifactsTurn += 1
+
+  traceLoading.value = false
   traceLoaded.value = false
   traceItems.value = []
   traceNextAfter.value = null
@@ -873,15 +891,19 @@ function resetTabCaches() {
   traceError.value = ''
   expandedSeqs.value = new Set()
 
+  diffLoading.value = false
   diffSummary.value = null
   diffError.value = ''
   selectedDiffFile.value = ''
+  fileDiffLoading.value = false
   activeFileDiff.value = null
   fileDiffError.value = ''
 
+  planLoading.value = false
   planView.value = null
   planError.value = ''
 
+  artifactsLoading.value = false
   artifactsLoaded.value = false
   artifactItems.value = []
   artifactsError.value = ''
@@ -892,20 +914,22 @@ async function loadDetail() {
   const id = commissionId.value
   const mine = ++detailTurn
   if (!id) {
+    loading.value = false
     detail.value = null
+    error.value = ''
     return
   }
   loading.value = true
   try {
     const res = await getCommissionDetail(id)
-    if (mine !== detailTurn) return
+    if (mine !== detailTurn || commissionId.value !== id) return
     detail.value = res
     error.value = ''
   } catch (failure) {
-    if (mine !== detailTurn) return
+    if (mine !== detailTurn || commissionId.value !== id) return
     error.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === detailTurn) loading.value = false
+    if (mine === detailTurn && commissionId.value === id) loading.value = false
   }
 }
 
@@ -919,17 +943,17 @@ async function loadEvents(append = false) {
       id,
       append && traceNextAfter.value !== null ? { after: traceNextAfter.value } : {},
     )
-    if (mine !== traceTurn) return
+    if (mine !== traceTurn || commissionId.value !== id) return
     traceItems.value = append ? traceItems.value.concat(page.items) : page.items
     traceNextAfter.value = page.next_after
     traceHasMore.value = Boolean(page.has_more)
     traceLoaded.value = true
     traceError.value = ''
   } catch (failure) {
-    if (mine !== traceTurn) return
+    if (mine !== traceTurn || commissionId.value !== id) return
     traceError.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === traceTurn) traceLoading.value = false
+    if (mine === traceTurn && commissionId.value === id) traceLoading.value = false
   }
 }
 
@@ -944,7 +968,7 @@ async function loadDiff() {
   diffLoading.value = true
   try {
     const res = await getCommissionDiff(id)
-    if (mine !== diffTurn) return
+    if (mine !== diffTurn || commissionId.value !== id) return
     diffSummary.value = res
     diffError.value = ''
     if (!res.available || res.files.length === 0) {
@@ -966,10 +990,10 @@ async function loadDiff() {
       }
     }
   } catch (failure) {
-    if (mine !== diffTurn) return
+    if (mine !== diffTurn || commissionId.value !== id) return
     diffError.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === diffTurn) diffLoading.value = false
+    if (mine === diffTurn && commissionId.value === id) diffLoading.value = false
   }
 }
 
@@ -984,13 +1008,13 @@ async function selectDiffFile(file: CommissionDiffFileSummary) {
   fileDiffLoading.value = true
   try {
     const res = await getCommissionFileDiff(id, file.path)
-    if (mine !== fileDiffTurn) return
+    if (mine !== fileDiffTurn || commissionId.value !== id) return
     activeFileDiff.value = res
   } catch (failure) {
-    if (mine !== fileDiffTurn) return
+    if (mine !== fileDiffTurn || commissionId.value !== id) return
     fileDiffError.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === fileDiffTurn) fileDiffLoading.value = false
+    if (mine === fileDiffTurn && commissionId.value === id) fileDiffLoading.value = false
   }
 }
 
@@ -1001,14 +1025,14 @@ async function loadPlan() {
   planLoading.value = true
   try {
     const res = await getCommissionPlan(id)
-    if (mine !== planTurn) return
+    if (mine !== planTurn || commissionId.value !== id) return
     planView.value = res
     planError.value = ''
   } catch (failure) {
-    if (mine !== planTurn) return
+    if (mine !== planTurn || commissionId.value !== id) return
     planError.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === planTurn) planLoading.value = false
+    if (mine === planTurn && commissionId.value === id) planLoading.value = false
   }
 }
 
@@ -1019,16 +1043,16 @@ async function loadArtifacts() {
   artifactsLoading.value = true
   try {
     const res = await getCommissionArtifacts(id)
-    if (mine !== artifactsTurn) return
+    if (mine !== artifactsTurn || commissionId.value !== id) return
     artifactItems.value = Array.isArray(res.items) ? res.items : []
     brokenArtifacts.value = new Set()
     artifactsLoaded.value = true
     artifactsError.value = ''
   } catch (failure) {
-    if (mine !== artifactsTurn) return
+    if (mine !== artifactsTurn || commissionId.value !== id) return
     artifactsError.value = describeConsoleError(failure, t, te)
   } finally {
-    if (mine === artifactsTurn) artifactsLoading.value = false
+    if (mine === artifactsTurn && commissionId.value === id) artifactsLoading.value = false
   }
 }
 
@@ -1099,16 +1123,22 @@ function openFamiliar() {
 }
 
 async function act(name: string, work: () => Promise<unknown>, done = '', words = describeConsoleError) {
+  const targetId = detail.value?.id || commissionId.value
+  const mine = ++actionSeq
+  const isCurrent = () => mine === actionSeq && commissionId.value === targetId
   busy.value = name
   note.value = ''
   let failed = ''
   try {
     await work()
+    if (!isCurrent()) return false
     note.value = done
   } catch (failure) {
+    if (!isCurrent()) return false
     failed = words(failure, t, te)
   }
   await loadDetail()
+  if (!isCurrent()) return false
   if (failed) {
     error.value = failed
   }
@@ -1118,20 +1148,22 @@ async function act(name: string, work: () => Promise<unknown>, done = '', words 
 
 async function tell() {
   if (!detail.value) return
+  const targetId = detail.value.id
   const text = sentence.value.trim()
   if (!text || busy.value) return
   const mine = draft
-  const sent = await act('tell', () => tellCommission(detail.value!.id, text), t('power.space.familiars.sent'))
-  if (sent && draft === mine) sentence.value = ''
+  const sent = await act('tell', () => tellCommission(targetId, text), t('power.space.familiars.sent'))
+  if (sent && commissionId.value === targetId && draft === mine) sentence.value = ''
 }
 
 async function redirect() {
   if (!detail.value) return
+  const targetId = detail.value.id
   const text = sentence.value.trim()
   if (!text || busy.value) return
   const mine = draft
-  const sent = await act('redirect', () => redirectCommission(detail.value!.id, text), t('power.space.familiars.redirected'))
-  if (sent && draft === mine) sentence.value = ''
+  const sent = await act('redirect', () => redirectCommission(targetId, text), t('power.space.familiars.redirected'))
+  if (sent && commissionId.value === targetId && draft === mine) sentence.value = ''
 }
 
 const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
@@ -1146,12 +1178,13 @@ const describeSideAskError: typeof describeConsoleError = (failure, translate, e
 
 async function askSide() {
   if (!detail.value) return
+  const targetId = detail.value.id
   const text = sentence.value.trim()
   if (!text || busy.value) return
   const mine = draft
   let replyText = ''
   const ok = await act('ephemeral', async () => {
-    const res = await askEphemeralCommission(detail.value!.id, text)
+    const res = await askEphemeralCommission(targetId, text)
     const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
     const trimmed = String(res.answer ?? res.text ?? '').trim()
     if (errDetail || res.cancelled || !trimmed) {
@@ -1159,7 +1192,7 @@ async function askSide() {
     }
     replyText = trimmed
   }, '', describeSideAskError)
-  if (ok && replyText) {
+  if (ok && replyText && commissionId.value === targetId) {
     sideAnswer.value = replyText
     if (draft === mine) sentence.value = ''
   }
@@ -1167,23 +1200,30 @@ async function askSide() {
 
 async function answer(given: GivenAnswer) {
   if (!detail.value || !saysSomething(given) || busy.value) return
+  const targetId = detail.value.id
+  const targetTitle = detail.value.title
+  const targetAsk = detail.value.ask ?? null
   let lost = ''
   answered.value = ''
   const took = await act(
     answeringAs(given),
-    async () => { lost = await sendAnswer(detail.value!.id, given, detail.value!.ask ?? null, t) },
+    async () => { lost = await sendAnswer(targetId, given, targetAsk, t) },
     '',
     describeAnswerError,
   )
-  if (took && lost) answered.value = `${detail.value.title}: ${lost}`
+  if (took && lost && commissionId.value === targetId) answered.value = `${targetTitle}: ${lost}`
 }
 
 function stop() {
-  if (!detail.value) return
-  void act('stop', () => stopCommission(detail.value!.id), t('power.space.familiars.stopped'))
+  if (!detail.value || busy.value) return
+  const targetId = detail.value.id
+  void act('stop', () => stopCommission(targetId), t('power.space.familiars.stopped'))
 }
 
 watch(commissionId, () => {
+  actionSeq += 1
+  busy.value = ''
+  error.value = ''
   detail.value = null
   note.value = ''
   answered.value = ''
@@ -1246,6 +1286,7 @@ h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .tab-btn.active { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
 .tab-badge { padding: 0 6px; border-radius: 999px; font-size: 11px; background: var(--el-fill-color); color: var(--el-text-color-secondary); }
 .panel { padding: 16px; border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); background: var(--el-bg-color); }
+.panel[hidden] { display: none; }
 .section { margin-bottom: 16px; }
 .section:last-child { margin-bottom: 0; }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }

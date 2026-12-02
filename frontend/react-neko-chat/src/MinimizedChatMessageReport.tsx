@@ -6,14 +6,12 @@ import type { ChatMessage } from './message-schema';
 type PreviewMessage = { key: string; text: string };
 
 function getMessagePreviewText(message: ChatMessage): string {
-  const spoken = typeof message.spokenStreamText === 'string'
-    ? message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
-    : '';
-  if (spoken) {
+  if (typeof message.spokenStreamText === 'string') {
+    const spoken = message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
     const companionParts = extractBlockPreviewParts(message.blocks, { skipText: true })
       .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
       .filter(Boolean);
-    return [spoken, ...companionParts].join('\n').trim();
+    return [spoken, ...companionParts].filter(Boolean).join('\n').trim();
   }
   return extractBlockPreviewParts(message.blocks)
     .join('\n')

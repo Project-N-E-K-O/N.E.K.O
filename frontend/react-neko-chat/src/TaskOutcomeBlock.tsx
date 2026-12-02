@@ -67,6 +67,18 @@ export default function TaskOutcomeBlock({
 
   const openDetail = (tabOverride?: PowerDetailRef['tab']) => {
     if (!interactive || !openPowerDetail) return;
+    const needsCommissionPage = (tabOverride === 'trace' || tabOverride === 'artifacts') && Boolean(block.commissionId);
+    if (needsCommissionPage && block.detailRef.page !== 'commission') {
+      const targetRef: PowerDetailRef = {
+        page: 'commission',
+        commission: block.commissionId,
+        ...(block.detailRef.familiar ? { familiar: block.detailRef.familiar } : {}),
+        ...(block.detailRef.project ? { project: block.detailRef.project } : {}),
+        tab: tabOverride,
+      };
+      openPowerDetail(targetRef);
+      return;
+    }
     const baseRef: PowerDetailRef = block.detailRef.page === 'commission' && !block.detailRef.commission
       ? { ...block.detailRef, commission: block.commissionId }
       : block.detailRef;

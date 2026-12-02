@@ -622,6 +622,51 @@ test('AgentHUD.openPowerWindow replays pending ref on verified ready handshake, 
     }]);
 });
 
+test('AgentHUD invalidates dashboard ready handshake on forceReloadOnReuse and replays pending detail ref after reload ready', () => {
+    const { win, body, document, openedCalls, windowListeners } = loadHudAndAsk();
+    win.AgentHUD._createToggleItem = () => document.createElement('div');
+    win.AgentHUD._createSidePanelContainer = () => document.createElement('div');
+    win.AgentHUD._attachSidePanelHover = () => {};
+    const popup = document.createElement('div');
+    body.appendChild(popup);
+    win.AgentHUD._createAgentPopupContent(popup);
+
+    // 1. Open dashboard via detail ref and complete initial ready handshake
+    const handle = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_before', tab: 'overview' });
+    const replacedUrls = [];
+    handle.location = {
+        replace(url) { replacedUrls.push(url); },
+        href: '',
+    };
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: handle, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.equal(handle.posted.length, 1);
+
+    // 2. Click side-panel management button (forceReloadOnReuse: true -> location.replace on same handle)
+    const mgmtBtn = body.querySelector('#neko-sidepanel-action-agent-user-plugin-management-panel');
+    assert.ok(mgmtBtn, 'management panel side button rendered');
+    mgmtBtn.click();
+    assert.equal(replacedUrls.length, 1, 'forceReloadOnReuse called location.replace on existing handle');
+
+    // 3. Before the reloaded document sends a fresh ready event, click a detail link:
+    //    must NOT use stale handshake to postMessage, must navigate & queue pending ref instead.
+    const openedBefore = openedCalls.length;
+    const postedBefore = handle.posted.length;
+    const reopened = win.AgentHUD.openPowerWindow({ page: 'commission', commission: 'c_after_reload', tab: 'diff' });
+    assert.equal(handle.posted.length, postedBefore, 'must not drop postMessage against stale pre-reload handshake');
+    assert.equal(openedCalls.length, openedBefore + 1, 'falls back to URL navigation while reloaded window is booting');
+
+    // 4. New ready handshake arrives -> pending ref is immediately replayed to the reloaded window
+    for (const fn of windowListeners.get('message') || []) {
+        fn({ source: reopened, origin: 'http://127.0.0.1:48916', data: { type: 'neko:power_dashboard_ready' } });
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(reopened.posted)), [{
+        msg: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_after_reload', tab: 'diff' } },
+        origin: 'http://127.0.0.1:48916',
+    }]);
+});
+
 test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
     const { win, body } = loadHudAndAsk();
     const openedRefs = [];

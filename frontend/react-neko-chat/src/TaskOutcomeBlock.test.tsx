@@ -132,6 +132,27 @@ describe('task_outcome schema and TaskOutcomeBlock', () => {
     );
     fireEvent.click(container.querySelector('[data-task-outcome-open-detail]') as HTMLButtonElement);
     expect(onOpenPowerDetail).toHaveBeenCalledWith(completedBlock.detailRef);
+
+    // Failed outcome whose detailRef points to familiar page still navigates to commission trace tab
+    onOpenPowerDetail.mockClear();
+    const failedFamiliarBlock = makeOutcomeBlock({
+      commissionId: 'c_fam_fail',
+      status: 'failed',
+      detailRef: { page: 'familiar', familiar: 'f1' },
+    });
+    const failedFamiliarMessage = makeMessage([failedFamiliarBlock]);
+    const { container: failedContainer } = render(
+      <PowerDetailContext.Provider value={onOpenPowerDetail}>
+        <MessageBlockView block={failedFamiliarMessage.blocks[0]} message={failedFamiliarMessage} />
+      </PowerDetailContext.Provider>,
+    );
+    fireEvent.click(failedContainer.querySelector('[data-task-outcome-open-detail]') as HTMLButtonElement);
+    expect(onOpenPowerDetail).toHaveBeenCalledWith({
+      page: 'commission',
+      commission: 'c_fam_fail',
+      familiar: 'f1',
+      tab: 'trace',
+    });
   });
 
   it('renders only allowlisted raster images inline and degrades SVG or missing-mime artifacts to safe deep-link buttons', () => {
@@ -340,6 +361,7 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
   });
 
   it('prefers spokenStreamText over raw body text in Compact caption and minimized preview', () => {
+    vi.useFakeTimers();
     const onMinimizedChatMessageChange = vi.fn();
     const streamingMsg = parseChatMessage({
       id: 'msg-split-1',
@@ -368,6 +390,7 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
   });
 
   it('surfaces latest standalone task_outcome summary in Compact capsule when not streaming', () => {
+    vi.useFakeTimers();
     const standaloneOutcome = parseChatMessage({
       id: 'task-outcome-d2',
       role: 'system',
@@ -381,16 +404,17 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     expect(screen.getByText(/Build release/)).toBeInTheDocument();
   });
 
-  it('merges spokenStreamText per segment without hiding a later streaming segment on the same turnId', () => {
-    const segA1 = parseChatMessage({
+  it('merges spokenStreamText per segment without dropping prefix-similar distinct segments on the same turnId', () => {
+    // 1. Single split segment with muted earlier bubble (spokenStreamText='') + active spoken bubble + subsequent normal segment
+    const segA1Muted = parseChatMessage({
       id: 'msg-seg-a1',
       role: 'assistant',
       author: 'Neko',
       time: '12:06',
       turnId: 'turn-multi',
       status: 'sent',
-      spokenStreamText: 'Segment A',
-      blocks: [{ type: 'text', text: 'Segment A long part 1' }],
+      spokenStreamText: '',
+      blocks: [{ type: 'text', text: 'Segment A raw UI part 1' }],
     });
     const segA2 = parseChatMessage({
       id: 'msg-seg-a2',
@@ -412,12 +436,38 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
       blocks: [{ type: 'text', text: 'Segment B live reply' }],
     });
 
-    const preview = getCompactMessagePreview([segA1, segA2, segB]);
+    const preview = getCompactMessagePreview([segA1Muted, segA2, segB]);
     expect(preview?.isStreaming).toBe(true);
     expect(preview?.fullText).toBe('Segment A summary Segment B live reply');
+
+    // 2. Distinct spoken segments whose texts share a prefix ("Done" + "Done again") must both be preserved
+    const segDone1 = parseChatMessage({
+      id: 'msg-done-1',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:06',
+      turnId: 'turn-prefix',
+      status: 'sent',
+      spokenStreamText: 'Done',
+      blocks: [{ type: 'text', text: 'Long body 1' }],
+    });
+    const segDone2 = parseChatMessage({
+      id: 'msg-done-2',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:06',
+      turnId: 'turn-prefix',
+      status: 'streaming',
+      spokenStreamText: 'Done again',
+      blocks: [{ type: 'text', text: 'Long body 2' }],
+    });
+    const prefixPreview = getCompactMessagePreview([segDone1, segDone2]);
+    expect(prefixPreview?.isStreaming).toBe(true);
+    expect(prefixPreview?.fullText).toBe('Done Done again');
   });
 
   it('lets a newer standalone task_outcome replace an ended compact caption and ended streaming gap', () => {
+    vi.useFakeTimers();
     const priorReply = parseChatMessage({
       id: 'msg-prior',
       role: 'assistant',
@@ -438,14 +488,32 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
 
     const ui = render(<App chatSurfaceMode="compact" messages={[priorReply]} />);
     act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    act(() => {
       window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', { detail: { turnId: 'turn-ended' } }));
+    });
+    act(() => {
       window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
         detail: { turnId: 'turn-ended', segmentId: 'seg-1', text: 'Old finished reply' },
       }));
-      window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-ended' } }));
+      vi.advanceTimersByTime(100);
     });
 
+    // While caption is still streaming, it retains priority over a standalone outcome.
     ui.rerender(<App chatSurfaceMode="compact" messages={[priorReply, standaloneOutcome]} />);
+    expect(screen.queryByText(/Fresh background result/)).toBeNull();
+
+    // Once turn-end arrives, the newer standalone task_outcome replaces the ended caption and ended gap immediately.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-end', { detail: { turnId: 'turn-ended' } }));
+    });
+    expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
+
+    // Advancing timers further must keep the full standalone summary intact without resetting/truncating it.
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
     expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
   });
 });

@@ -706,7 +706,7 @@ function isSpeechPlaybackStateForCompactPreview(
 }
 
 function getMessageBlockPreviewText(message: ChatMessage): string {
-  if (typeof message.spokenStreamText === 'string' && message.spokenStreamText.trim()) {
+  if (typeof message.spokenStreamText === 'string') {
     return normalizeCompactPreviewText(
       message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''),
     );
@@ -792,30 +792,10 @@ export function getCompactMessagePreview(messages: ChatMessage[]): CompactMessag
       }
       turnMessages.unshift(message);
     }
-    let lastWasSpoken = false;
-    let lastSpoken = '';
     for (const message of turnMessages) {
-      const spoken = typeof message.spokenStreamText === 'string'
-        ? normalizeCompactPreviewText(message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''))
-        : '';
-      if (spoken) {
-        if (lastWasSpoken && (spoken.startsWith(lastSpoken) || lastSpoken.startsWith(spoken))) {
-          const longer = spoken.length >= lastSpoken.length ? spoken : lastSpoken;
-          turnTexts[turnTexts.length - 1] = longer;
-          lastSpoken = longer;
-        } else {
-          turnTexts.push(spoken);
-          lastWasSpoken = true;
-          lastSpoken = spoken;
-        }
-        turnAuthor = message.author || turnAuthor;
-        continue;
-      }
       const text = getMessageBlockPreviewText(message);
       if (!text) continue;
       turnTexts.push(text);
-      lastWasSpoken = false;
-      lastSpoken = '';
       turnAuthor = message.author || turnAuthor;
     }
     const turnText = normalizeCompactPreviewText(turnTexts.join(' '));
@@ -2084,6 +2064,9 @@ function CompactChatApp({
       if (!compactPreviewText) {
         return '';
       }
+      if (compactMessagePreview?.isRichCompanion) {
+        return compactPreviewText;
+      }
       return compactPreviewTextVisible || compactPreviewText;
     }
     const visibleLength = Math.min(compactPreviewText.length, compactSpeechVisibleLength);
@@ -2092,6 +2075,7 @@ function CompactChatApp({
     }
     return compactPreviewText.slice(0, visibleLength);
   }, [
+    compactMessagePreview?.isRichCompanion,
     compactPreviewIsStreaming,
     compactPreviewSpeechDuration,
     compactSpeechVisibleLength,
@@ -5064,7 +5048,7 @@ function CompactChatApp({
       return;
     }
 
-    if (compactMessagePreview?.isGuide) {
+    if (compactMessagePreview?.isGuide || compactMessagePreview?.isRichCompanion) {
       setCompactPreviewTextVisible(compactPreviewText);
       previousCompactPreviewTextRef.current = compactPreviewText;
       return;

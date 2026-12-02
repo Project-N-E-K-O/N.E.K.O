@@ -321,19 +321,28 @@ describe('CommissionDetail', () => {
     routeState.query = {}
     await mountDetail()
 
-    // 1. ARIA linkage + roving tabindex + ArrowRight navigation
+    // 1. ARIA linkage for all 5 tabs (all aria-controls targets exist in DOM) + roving tabindex + ArrowRight navigation
+    const allTabs = Array.from(document.querySelectorAll('[role="tab"]')) as HTMLButtonElement[]
+    expect(allTabs).toHaveLength(5)
+    for (const tabEl of allTabs) {
+      const controlsId = tabEl.getAttribute('aria-controls') || ''
+      const controlledPanel = document.getElementById(controlsId)
+      expect(controlledPanel).toBeTruthy()
+      expect(controlledPanel?.getAttribute('role')).toBe('tabpanel')
+      expect(controlledPanel?.getAttribute('aria-labelledby')).toBe(tabEl.id)
+      const isSelected = tabEl.getAttribute('aria-selected') === 'true'
+      expect(controlledPanel?.hidden).toBe(!isSelected)
+    }
     const overviewTab = byTest('commission-tab-overview') as HTMLButtonElement
     const traceTab = byTest('commission-tab-trace') as HTMLButtonElement
-    const overviewPanel = byTest('commission-panel-overview') as HTMLElement
-    expect(overviewTab.getAttribute('aria-controls')).toBe('commission-panel-overview')
     expect(overviewTab.getAttribute('tabindex')).toBe('0')
     expect(traceTab.getAttribute('tabindex')).toBe('-1')
-    expect(overviewPanel.getAttribute('role')).toBe('tabpanel')
-    expect(overviewPanel.getAttribute('aria-labelledby')).toBe('commission-tab-overview')
 
     overviewTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await flush()
     expect(routeState.query.tab).toBe('trace')
+    expect(document.getElementById('commission-panel-trace')?.hidden).toBe(false)
+    expect(document.getElementById('commission-panel-overview')?.hidden).toBe(true)
 
     // 2. Clipboard unavailable does NOT show "Copied"
     byTest('commission-tab-overview')!.click()
@@ -384,5 +393,74 @@ describe('CommissionDetail', () => {
     byTest('commission-detail-retry-refresh')!.click()
     await flush()
     expect(api.stopCommission).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores stale in-flight tab responses and async actions after switching commissions', async () => {
+    let resolvePlanA!: (value: unknown) => void
+    let resolveSideAskA!: (value: unknown) => void
+    const planAPromise = new Promise((resolve) => { resolvePlanA = resolve })
+    const sideAskAPromise = new Promise((resolve) => { resolveSideAskA = resolve })
+
+    api.getCommissionDetail.mockImplementation(async (id: string) => ({
+      id,
+      status: 'working',
+      route: 'task_agent',
+      title: `Commission ${id}`,
+      full_result: `Result ${id}`,
+      full_result_truncated: false,
+      session_id: `sess_${id}`,
+      project: 'demo',
+      familiar: { session_id: `sess_${id}`, preset: 'coder', title: 'Coder', level: 1, leveled: false, reached: null },
+      usage: { requests: 1, tokens: 50, tokens_in: 30, tokens_out: 20 },
+      has_plan: true,
+      has_diff: false,
+      landed_files: [],
+      artifact_count: 0,
+      created_at: 1700000000,
+      started_at: 1700000005,
+    }))
+    api.getCommissionPlan.mockImplementation((id: string) => (
+      id === 'c_A'
+        ? planAPromise
+        : Promise.resolve({ available: true, content: 'Plan for B', truncated: false, approved_at: null })
+    ))
+    api.askEphemeralCommission.mockImplementation(() => sideAskAPromise)
+
+    routeState.params = { id: 'c_A' }
+    routeState.query = { tab: 'plan' }
+    await mountDetail()
+
+    // Trigger side-ask on commission A while plan A is still pending
+    const inputEl = (
+      document.querySelector('input[data-testid="commission-detail-say"]')
+      ?? document.querySelector('[data-testid="commission-detail-say"] input')
+    ) as HTMLInputElement
+    expect(inputEl).toBeTruthy()
+    inputEl.value = 'Quick question for A'
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    byTest('commission-detail-side-ask')!.click()
+    await flush()
+
+    // Switch to commission B before A's plan or side-ask resolves
+    routeState.params = { id: 'c_B' }
+    routeState.query = { tab: 'overview' }
+    await flush()
+    expect(byTest('commission-detail-title')?.textContent).toBe('Commission c_B')
+    const detailCallsBeforeStaleResolve = api.getCommissionDetail.mock.calls.length
+
+    // Now resolve A's stale plan and stale side-ask
+    resolvePlanA({ available: true, content: 'STALE PLAN A', truncated: false, approved_at: null })
+    resolveSideAskA({ answer: 'STALE ANSWER FROM A' })
+    await flush()
+
+    // B must NOT show A's sideAnswer, must NOT trigger extra loadDetail for A, and switching to B's plan tab loads B's plan (not A's)
+    expect(byTest('commission-detail-side-answer')).toBeNull()
+    expect(api.getCommissionDetail.mock.calls.length).toBe(detailCallsBeforeStaleResolve)
+
+    byTest('commission-tab-plan')!.click()
+    await flush()
+    expect(byTest('plan-markdown')?.textContent).toContain('Plan for B')
+    expect(byTest('plan-markdown')?.textContent).not.toContain('STALE PLAN A')
   })
 })

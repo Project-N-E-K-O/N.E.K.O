@@ -298,6 +298,17 @@ function buildPluginDashboardUrl(ref) {
     return target.toString();
 }
 
+function invalidatePowerDashboardHandshake(targetWindow) {
+    if (!targetWindow || _powerDashboardReadyWindow === targetWindow) {
+        _powerDashboardReadyOrigin = '';
+        _powerDashboardReadyWindow = null;
+    }
+    if (!targetWindow || _pendingPowerDetailWindow === targetWindow) {
+        _pendingPowerDetailRef = null;
+        _pendingPowerDetailWindow = null;
+    }
+}
+
 function resolvePowerDashboardOrigin(existingWindow) {
     // Only navigate via postMessage after the matching window has completed its
     // neko:power_dashboard_ready handshake, so messages are never dropped while loading.
@@ -374,6 +385,7 @@ window.AgentHUD.openPowerWindow = function (ref) {
             }
         }
         const deepUrl = buildPluginDashboardUrl(normalizedRef);
+        invalidatePowerDashboardHandshake();
         let deepOpened = null;
         if (typeof window.openOrFocusWindow === 'function') {
             deepOpened = window.openOrFocusWindow(deepUrl, PLUGIN_DASHBOARD_WINDOW_NAME, features, {
@@ -392,8 +404,6 @@ window.AgentHUD.openPowerWindow = function (ref) {
         }
         if (deepOpened) {
             if (!window._openedWindows) window._openedWindows = {};
-            _powerDashboardReadyOrigin = '';
-            _powerDashboardReadyWindow = null;
             _pendingPowerDetailRef = normalizedRef;
             _pendingPowerDetailWindow = deepOpened;
             window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = deepOpened;
@@ -423,8 +433,7 @@ window.AgentHUD.openPowerWindow = function (ref) {
             window._openedWindows = {};
         }
         if (window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] !== openedWindow) {
-            _powerDashboardReadyOrigin = '';
-            _powerDashboardReadyWindow = null;
+            invalidatePowerDashboardHandshake();
         }
         window._openedWindows[PLUGIN_DASHBOARD_WINDOW_NAME] = openedWindow;
         try {
@@ -1031,6 +1040,10 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                     ? appendCacheBuster(absoluteUrl)
                     : absoluteUrl;
                 const existingWindow = window._openedWindows && window._openedWindows[actionConfig.windowName];
+                const isDashboardWindow = actionConfig.windowName === PLUGIN_DASHBOARD_WINDOW_NAME;
+                if (isDashboardWindow && actionConfig.forceReloadOnReuse) {
+                    invalidatePowerDashboardHandshake();
+                }
                 let openedWindow = null;
                 if (actionConfig.forceReloadOnReuse && existingWindow && !existingWindow.closed) {
                     try {
@@ -1053,6 +1066,9 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                 if (openedWindow) {
                     if (!window._openedWindows) {
                         window._openedWindows = {};
+                    }
+                    if (isDashboardWindow && window._openedWindows[actionConfig.windowName] !== openedWindow) {
+                        invalidatePowerDashboardHandshake();
                     }
                     window._openedWindows[actionConfig.windowName] = openedWindow;
                     try {

@@ -564,18 +564,51 @@
             }
             return;
         }
-        // host 就绪，flush 全部并停止重试
+        // host 就绪，flush 全部并停止重试；写入失败项按有界次数（≤3）保留重入队重试，避免丢消息也不重复写入
         if (_pendingFlushTimer) { clearInterval(_pendingFlushTimer); _pendingFlushTimer = null; }
         var batch = _pendingHostMessages.splice(0);
+        var failedRetries = [];
         for (var i = 0; i < batch.length; i++) {
-            if (appendHostMessageSafely(host, batch[i], 'flush_pending_host_message')) {
+            var pendingMsg = batch[i];
+            if (appendHostMessageSafely(host, pendingMsg, 'flush_pending_host_message')) {
                 // Only the assistant actually speaking counts toward the
                 // dialogue achievement. A plugin post queued before the host
                 // mounted would otherwise unlock it here, which the direct
                 // path already declines to do (Codex).
-                if (batch[i] && batch[i].role !== 'system') {
+                if (pendingMsg && pendingMsg.role !== 'system') {
                     markAssistantVisibleResponseForAchievement();
                 }
+            } else if (pendingMsg && typeof pendingMsg === 'object') {
+                var attempts = (pendingMsg._nekoFlushRetryCount || 0) + 1;
+                if (attempts <= 3) {
+                    try {
+                        Object.defineProperty(pendingMsg, '_nekoFlushRetryCount', {
+                            value: attempts,
+                            writable: true,
+                            configurable: true,
+                            enumerable: false
+                        });
+                    } catch (_) {
+                        pendingMsg._nekoFlushRetryCount = attempts;
+                    }
+                    failedRetries.push(pendingMsg);
+                }
+            }
+        }
+        if (failedRetries.length > 0) {
+            for (var r = 0; r < failedRetries.length; r++) {
+                _queuePendingHostMessage(failedRetries[r]);
+            }
+            if (!_pendingFlushTimer && typeof setInterval === 'function') {
+                var _failedRetryTicks = 0;
+                _pendingFlushTimer = setInterval(function () {
+                    _failedRetryTicks++;
+                    if (_failedRetryTicks > 3 || _pendingHostMessages.length === 0) {
+                        clearInterval(_pendingFlushTimer); _pendingFlushTimer = null;
+                        return;
+                    }
+                    _tryFlushPendingHostMessages();
+                }, 250);
             }
         }
     }
@@ -673,12 +706,14 @@
             appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
             if (appendedToHost) {
                 _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+                _muteEarlierSegmentBubblesSpokenText(msgId);
             }
         } else if (msg) {
             // host 尚未初始化，放入待重发队列而非静默丢弃
             console.warn('[ChatAdapter] host not ready, queuing message', msgId);
             _queuePendingHostMessage(msg);
             _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+            _muteEarlierSegmentBubblesSpokenText(msgId);
         }
 
         var ref = createVirtualBubbleRef(msgId);
@@ -772,35 +807,38 @@
         var cleanFullText = normalizeGeminiText(fullText).replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
         if (!cleanFullText) return;
 
-        // 收拢本轮旧气泡（保留最后一个用于升级）；先从将被移除的早期气泡收集全部 task_outcome，
-        // 避免早期句子挂靠的成果卡在折叠删除后永久丢失。
-        var collapsedOutcomeBlocks = [];
-        if (window.currentTurnGeminiBubbles && window.currentTurnGeminiBubbles.length > 1) {
-            var oldBubbles = window.currentTurnGeminiBubbles.slice(0, -1);
-            var survivingBubble = window.currentTurnGeminiBubbles[window.currentTurnGeminiBubbles.length - 1];
-            var oldIds = [];
-            for (var oi = 0; oi < oldBubbles.length; oi++) {
-                var ob = oldBubbles[oi];
-                if (ob && ob.dataset && ob.dataset.reactChatMessageId) {
-                    oldIds.push(ob.dataset.reactChatMessageId);
-                }
+        var existingBubbles = Array.isArray(window.currentTurnGeminiBubbles)
+            ? window.currentTurnGeminiBubbles.slice()
+            : [];
+        var canUpgradeExisting = existingBubbles.length > 0 && Boolean(window.currentGeminiMessage);
+
+        // 先收集待折叠旧气泡上的全部 task_outcome，但不提前删气泡或改窗口状态；
+        // 仅在宿主写入（新建或更新）成功后才提交待附加项并移除旧气泡，避免失败丢卡。
+        var bubblesToRemove = canUpgradeExisting
+            ? (existingBubbles.length > 1 ? existingBubbles.slice(0, -1) : [])
+            : existingBubbles;
+        var survivingBubble = canUpgradeExisting ? existingBubbles[existingBubbles.length - 1] : null;
+        var oldIds = [];
+        for (var oi = 0; oi < bubblesToRemove.length; oi++) {
+            var ob = bubblesToRemove[oi];
+            if (ob && ob.dataset && ob.dataset.reactChatMessageId) {
+                oldIds.push(ob.dataset.reactChatMessageId);
             }
-            collapsedOutcomeBlocks = _collectTaskOutcomeBlocksFromMessageIds(oldIds);
-            for (var bi = 0; bi < oldBubbles.length; bi++) {
-                var oldBubble = oldBubbles[bi];
-                if (typeof host.removeMessage === 'function' && oldBubble && oldBubble.dataset && oldBubble.dataset.reactChatMessageId) {
+        }
+        var collapsedOutcomeBlocks = _collectTaskOutcomeBlocksFromMessageIds(oldIds);
+
+        function removeCollapsedBubbles() {
+            if (typeof host.removeMessage !== 'function') return;
+            for (var bi = 0; bi < bubblesToRemove.length; bi++) {
+                var oldBubble = bubblesToRemove[bi];
+                if (oldBubble && oldBubble.dataset && oldBubble.dataset.reactChatMessageId) {
                     host.removeMessage(oldBubble.dataset.reactChatMessageId);
                 }
-            }
-            window.currentTurnGeminiBubbles = [survivingBubble];
-            if (window.currentGeminiMessage && oldBubbles.indexOf(window.currentGeminiMessage) !== -1) {
-                window.currentGeminiMessage = survivingBubble;
             }
         }
 
         // 无现有气泡 → 创建新的
-        if (!window.currentTurnGeminiBubbles || window.currentTurnGeminiBubbles.length === 0 ||
-            !window.currentGeminiMessage) {
+        if (!canUpgradeExisting) {
             var msgId = nextReactMessageId('assistant');
             var timeStr = getCurrentTimeString();
             var msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanFullText, 'streaming');
@@ -818,18 +856,20 @@
             var appendedToHost = appendHostMessageSafely(host, msg, 'render_structured_gemini_message');
             if (!appendedToHost) return;
             _commitPreparedTaskOutcomes(preparedStructuredNew);
+            removeCollapsedBubbles();
 
             var ref = createVirtualBubbleRef(msgId);
             ref._stableTime = timeStr;
             window.currentGeminiMessage = ref;
-            window.currentTurnGeminiBubbles = window.currentTurnGeminiBubbles || [];
-            window.currentTurnGeminiBubbles.push(ref);
+            window.currentTurnGeminiBubbles = [ref];
             markAssistantVisibleResponseForAchievement();
             return;
         }
 
-        // 升级现有气泡
-        var existing = window.currentGeminiMessage;
+        // 升级现有气泡（若 currentGeminiMessage 指向待折叠旧气泡则对齐到保留气泡）
+        var existing = (bubblesToRemove.indexOf(window.currentGeminiMessage) !== -1 && survivingBubble)
+            ? survivingBubble
+            : window.currentGeminiMessage;
         var msgIdExisting = existing.dataset.reactChatMessageId;
         var stableTime = existing._stableTime || getCurrentTimeString();
         var updatedMsg = buildMessage(msgIdExisting, 'assistant', getCurrentAssistantName(), stableTime, cleanFullText, 'streaming');
@@ -845,6 +885,9 @@
             _applySpokenStreamTextToMessageObject(updatePatch);
             if (_updateHostMessageSafely(host, msgIdExisting, updatePatch, { streamText: true, pendingMusicCommand: window._pendingMusicCommand })) {
                 _commitPreparedTaskOutcomes(mergedStructured.prepared);
+                removeCollapsedBubbles();
+                window.currentTurnGeminiBubbles = [existing];
+                window.currentGeminiMessage = existing;
             }
         }
     }
@@ -1718,9 +1761,27 @@
 
     function _applySpokenStreamTextToMessageObject(messageOrPatch) {
         if (!messageOrPatch || !window._geminiTurnSpokenSplit) return;
-        var spoken = getGeminiTurnSpokenText();
-        if (spoken) {
-            messageOrPatch.spokenStreamText = spoken;
+        messageOrPatch.spokenStreamText = getGeminiTurnSpokenText();
+    }
+
+    // 同一口播分流段内若产生了多个气泡（realistic 模式），只有最新气泡承载该段累计口播文本，
+    // 同段早期气泡置 spokenStreamText='' 静音（不漏出原始界面正文，也不与跨段同前缀文本混淆）。
+    function _muteEarlierSegmentBubblesSpokenText(activeMessageId) {
+        if (!window._geminiTurnSpokenSplit) return;
+        var bubbles = window.currentTurnGeminiBubbles;
+        if (!Array.isArray(bubbles) || bubbles.length === 0) return;
+        var host = getHost();
+        for (var i = 0; i < bubbles.length; i++) {
+            var b = bubbles[i];
+            var bid = b && b.dataset && b.dataset.reactChatMessageId ? b.dataset.reactChatMessageId : '';
+            if (!bid || bid === activeMessageId) continue;
+            var patched = false;
+            if (host && typeof host.updateMessage === 'function') {
+                patched = _updateHostMessageSafely(host, bid, { spokenStreamText: '' });
+            }
+            if (!patched) {
+                _patchPendingHostMessage(bid, { spokenStreamText: '' });
+            }
         }
     }
 
@@ -1736,6 +1797,7 @@
             if (found && found.message) targetId = found.message.id;
         }
         if (!targetId) return;
+        _muteEarlierSegmentBubblesSpokenText(targetId);
         var host = getHost();
         if (host && typeof host.updateMessage === 'function') {
             var updated = host.updateMessage(targetId, { spokenStreamText: spokenText });
