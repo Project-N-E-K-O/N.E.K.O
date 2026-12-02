@@ -225,14 +225,18 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     expect(page.locator(".chat-body")).to_have_css("background-color", native_fill)
 
 
-@pytest.mark.parametrize(("theme_opacity", "expected_alpha"), [(None, 0), ("0.5", 128)])
-def test_themed_backgrounds_use_effective_chat_opacity(page: Page, theme_opacity, expected_alpha):
-    colors = {"--nts-chat-bg": "#112233", "--nts-topbar-bg": "#223344"}
+@pytest.mark.parametrize(("background", "theme_opacity", "expected_alphas"), [
+    ("#112233", None, (0, 255, 255)),
+    ("#112233", "0.5", (128, 128, 128)),
+    ("rgba(17, 34, 51, 0.4)", None, (0, 102, 204)),
+])
+def test_themed_backgrounds_use_effective_chat_opacity(page: Page, background, theme_opacity, expected_alphas):
+    colors = {"--nts-chat-bg": background, "--nts-topbar-bg": background}
     if theme_opacity is not None:
         colors["--nts-chat-opacity"] = theme_opacity
     stylesheet = ThemePackage(info={}, images={}, light=colors, dark=colors).stylesheet()
     page.set_content("""
-        <html style="--neko-chat-opacity-factor:0">
+        <html>
           <div class="chat-window">
             <header class="window-topbar">Chat</header>
             <div class="chat-body"></div>
@@ -242,19 +246,23 @@ def test_themed_backgrounds_use_effective_chat_opacity(page: Page, theme_opacity
     """)
     page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
     page.add_style_tag(content=stylesheet)
+    page.add_script_tag(path=ROOT / "static/theme-manager.js")
+    measure_alphas = """() => {
+        const ctx = document.createElement('canvas').getContext('2d');
+        return [
+            ['.chat-body'], ['.window-topbar'], ['.compact-chat-surface-frame', '::before'],
+        ].map(([selector, pseudo]) => {
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.fillStyle = getComputedStyle(document.querySelector(selector), pseudo).backgroundColor;
+            ctx.fillRect(0, 0, 1, 1);
+            return ctx.getImageData(0, 0, 1, 1).data[3];
+        });
+    }"""
     for mode in ("light", "dark"):
         page.evaluate("mode => document.documentElement.dataset.theme = mode", mode)
-        assert page.evaluate("""() => {
-            const ctx = document.createElement('canvas').getContext('2d');
-            return [
-                ['.chat-body'], ['.window-topbar'], ['.compact-chat-surface-frame', '::before'],
-            ].map(([selector, pseudo]) => {
-                ctx.clearRect(0, 0, 1, 1);
-                ctx.fillStyle = getComputedStyle(document.querySelector(selector), pseudo).backgroundColor;
-                ctx.fillRect(0, 0, 1, 1);
-                return ctx.getImageData(0, 0, 1, 1).data[3];
-            });
-        }""") == [expected_alpha] * 3
+        for value, expected_alpha in zip((0, 50, 100), expected_alphas, strict=True):
+            page.evaluate("value => window.NekoUiOpacityPreferences.set('chat', value)", value)
+            assert page.evaluate(measure_alphas) == [expected_alpha] * 3
 
 
 @pytest.fixture

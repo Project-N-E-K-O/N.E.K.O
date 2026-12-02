@@ -698,6 +698,14 @@ svg {
   --chat-theme-topbar-fill: color-mix(in srgb, var(--nts-topbar-bg) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);
 }
 
+/* Scale the source alpha before clamping so the slider can boost translucent fills. */
+@supports (color: rgb(from #000 r g b / calc(alpha * 2))) {
+  .chat-window {
+    --chat-theme-body-fill: rgb(from var(--nts-chat-bg) r g b / calc(alpha * var(--neko-chat-opacity-factor, 1)));
+    --chat-theme-topbar-fill: rgb(from var(--nts-topbar-bg) r g b / calc(alpha * var(--neko-chat-opacity-factor, 1)));
+  }
+}
+
 /* Focus 凝神: 极隐"思考微光". A faint, slow-breathing inset glow on the chat
    surface while the backend is in Focus (thinking-on). Deliberately subtle —
    see docs/design/focus-truename-mode.md. Inset (not an outer box-shadow) so it
@@ -3970,6 +3978,14 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
     var(--chat-theme-panel-tint, none),
     var(--nts-chat-gradient, none),
     var(--chat-theme-compact-input-fill, var(--chat-theme-compact-background, var(--compact-chat-capsule-surface-bg)));
+}
+
+@supports (color: rgb(from #000 r g b / calc(alpha * 2))) {
+  .compact-chat-surface-frame[data-compact-chat-state="default"]::before,
+  .compact-chat-surface-frame[data-compact-chat-state="options"]::before,
+  .compact-chat-surface-frame[data-compact-chat-state="input"]::before {
+    --chat-theme-compact-background: rgb(from var(--nts-chat-bg) r g b / calc(alpha * var(--neko-chat-opacity-factor, 1)));
+  }
 }
 
 .compact-chat-surface-frame::after {
