@@ -401,6 +401,20 @@ def _append_user_input_cache_to_history(
     return True
 
 
+# A screen or camera frame marks the user lines that arrive within this long
+# after it (the same span main_logic.core uses for a live share).
+_LIVE_FRAME_MARKS_LINES_FOR_SECONDS = 30.0
+
+
+def _live_frame_recent(frame_at: float, now: float) -> bool:
+    """Whether a frame seen at ``frame_at`` still marks a line that arrives at ``now``.
+
+    The frame says what was on screen when it came. A line typed minutes
+    later, after the share ended, has nothing to do with it.
+    """
+    return frame_at > 0.0 and 0.0 <= now - frame_at <= _LIVE_FRAME_MARKS_LINES_FOR_SECONDS
+
+
 def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bool:
     """Whether the "said while sharing" mark outlives the end of a turn.
 
@@ -1048,6 +1062,8 @@ async def run_sync_connector(
     # A live screen / camera frame arrived, or the transcript said so, since
     # the last user line was recorded: that line is marked as said while sharing.
     user_input_live_vision = False
+    # When the last screen / camera frame came in (monotonic; 0.0 = none yet).
+    user_input_live_frame_at = 0.0
     pending_user_images: list = []
     last_synced_index = 0  # Sync only new messages to memory at turn end so memory_browser updates correctly.
     avatar_interaction_memory_cache: dict[str, dict[str, int | str]] = {}
@@ -1343,7 +1359,9 @@ async def run_sync_connector(
                                     user_input_sources.add(source_value)
                                 for source_value in _iter_source_values(transcript_metadata.get("sources")):
                                     user_input_sources.add(source_value)
-                            if message["data"].get("live_vision") is True:
+                            if message["data"].get("live_vision") is True or _live_frame_recent(
+                                user_input_live_frame_at, time.monotonic(),
+                            ):
                                 user_input_live_vision = True
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
@@ -1365,7 +1383,9 @@ async def run_sync_connector(
                         elif input_type in _USER_IMAGE_INPUT_TYPES:
                             if input_type in {"screen", "camera"}:
                                 last_screen = data
-                                user_input_live_vision = True
+                                # Marks the lines said soon after it, not every
+                                # later line until a reply happens to start.
+                                user_input_live_frame_at = time.monotonic()
                             appended_image = _append_pending_user_image(
                                 pending_user_images,
                                 data,

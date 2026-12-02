@@ -752,6 +752,10 @@ async def _submit_game_archive_to_memory(archive: dict) -> dict:
     if not lanlan_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
     if archive.get("memory_cached"):
+        if not archive.get("memory_experience_recorded"):
+            # The archive landed earlier but its card was not confirmed
+            # (memory_server busy or restarting): the same key is written again.
+            await _record_game_shared_experience(archive)
         return dict(archive.get("memory_result") or {"ok": True, "status": "already_cached"})
 
     try:
@@ -852,9 +856,11 @@ async def _record_game_shared_experience(archive: dict) -> None:
             summary = " ".join(str(item).strip() for item in records[:2] if str(item).strip())
         score_text = _archive_score_text(archive)
         if not game_type or not session_id or not (summary or score_text):
+            # Nothing to write is an answer too: a retry would find the same.
+            archive["memory_experience_recorded"] = True
             return
         language = _archive_prompt_language(archive)
-        await upsert_shared_experience(
+        written = await upsert_shared_experience(
             str(archive.get("lanlan_name") or ""),
             key=f"game:{game_type}:{session_id}",
             kind="game",
@@ -864,6 +870,8 @@ async def _record_game_shared_experience(archive: dict) -> None:
             summary=summary,
             outcome=get_experience_wording(EXPERIENCE_GAME_SCORE, language).format(score=score_text) if score_text else "",
         )
+        # None is "not confirmed"; submitting the same archive again retries it.
+        archive["memory_experience_recorded"] = written is not None
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "🎮 游戏共同经历写入失败: game=%s session=%s err=%s",

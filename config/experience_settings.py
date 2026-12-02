@@ -99,16 +99,6 @@ TURN_CONTEXT_MAX_EXPERIENCES = 1
 """Cards among the memories one reply is shown unasked. They share the memory
 kind's TURN_CONTEXT_MAX_ITEMS_PER_KIND slots; this only caps their share."""
 
-EXPERIENCE_SAME_THING_TITLE_MIN_CHARS = 2
-"""Shortest normalized title that may mark a fact as "the same thing" as a card
-when both would be shown (the fact then gives way). Shorter titles match too
-much to be evidence."""
-
-EXPERIENCE_SAME_THING_ALPHABETIC_TITLE_MIN_CHARS = 4
-"""The same floor for a title written in an alphabet, counted in letters and
-digits. Such a title is matched as whole words, and a two- or three-letter one
-("Up", "Her") is too often just a word of the sentence."""
-
 # ---- Structured channels ----
 EXPERIENCE_CHANNEL_TEXT_MAX_CHARS = 4000
 """Longest field a structured channel may send (cut to the token caps above on

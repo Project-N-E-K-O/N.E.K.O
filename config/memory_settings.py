@@ -687,7 +687,9 @@ RECENT_MEMO_INPUT_MAX_TOKENS = 1400
   may be up to RECENT_SUMMARY_MAX_TOKENS + 100 after a second-pass compression.
 - Upstream: a memo this code wrote (at most 1100 summary tokens plus the
   "memo from prior conversations" prefix); the slack covers a hand-edited one.
-- Strategy: kept from the start, cut at the end."""
+- Strategy: whole within the cap. Past it, the first five sevenths and the
+  last two sevenths (1000 and 400 tokens): the older content after the divider
+  sits at the end of a memo and must still reach the model."""
 
 RECENT_COMPRESS_INPUT_BUDGET_TOKENS = 8000
 """Per-segment input token budget for best-effort background compression (segmentation threshold).

@@ -48,7 +48,6 @@ import asyncio
 import itertools
 import re
 import time
-import unicodedata
 import weakref
 from datetime import datetime
 from typing import Any
@@ -56,11 +55,7 @@ from typing import Any
 import numpy as np
 
 from config import HYBRID_RECALL_BM25_THRESHOLD
-from config.experience_settings import (
-    EXPERIENCE_SAME_THING_TITLE_MIN_CHARS,
-    EXPERIENCE_SAME_THING_ALPHABETIC_TITLE_MIN_CHARS,
-    TURN_CONTEXT_MAX_EXPERIENCES,
-)
+from config.experience_settings import TURN_CONTEXT_MAX_EXPERIENCES
 from config.turn_context_settings import (
     TURN_CONTEXT_CALIBRATION_BASE_QUANTILE,
     TURN_CONTEXT_CALIBRATION_BATCH,
@@ -286,33 +281,32 @@ def _is_card(doc: dict) -> bool:
     return doc.get('_tier') == 'experience'
 
 
-def _written_without_spaces(text: str) -> bool:
-    """Whether the text has Han, kana or hangul, where a title sits inside a run of other characters."""
-    return any(
-        '぀' <= ch <= 'ヿ' or '㐀' <= ch <= '鿿' or '가' <= ch <= '힣'
-        for ch in text
-    )
+# A title as a fact writes it: inside the marks that set a work's name apart.
+_QUOTED_TITLE_RE = re.compile(
+    "《([^《》]{1,80})》|〈([^〈〉]{1,80})〉|「([^「」]{1,80})」|『([^『』]{1,80})』"
+    "|“([^“”]{1,80})”|\"([^\"]{1,80})\"|«([^«»]{1,80})»"
+)
 
 
 def _names_title(text: str, title: str) -> bool:
-    """Whether ``text`` names the work called ``title``.
+    """Whether ``text`` names, as a title, the work called ``title``.
 
-    A title in Han, kana or hangul is looked for anywhere in the text. A
-    title in an alphabet has to stand as whole words ("Her" is not in "The
-    Other Side") and be long enough to mean the work: "Up" is also just a
-    word.
+    Only a name the text itself sets apart as a title counts, and it has to
+    be the whole title: "星河" is not "《星河之旅》", "Her" is not in "The
+    Other Side", and a card called "Dunes" says nothing about a fact on sand
+    dunes. A fact that names the work without marking it keeps its place: not
+    being able to tell is not a reason to drop it.
     """
     from memory.experiences import normalize_title
 
-    folded_title = unicodedata.normalize('NFKC', title).casefold()
-    if _written_without_spaces(folded_title):
-        wanted = normalize_title(title)
-        return len(wanted) >= EXPERIENCE_SAME_THING_TITLE_MIN_CHARS and wanted in normalize_title(text)
-    words = re.findall(r'\w+', folded_title)
-    if sum(len(word) for word in words) < EXPERIENCE_SAME_THING_ALPHABETIC_TITLE_MIN_CHARS:
+    wanted = normalize_title(title)
+    if not wanted:
         return False
-    pattern = r'(?<!\w)' + r'\W*'.join(re.escape(word) for word in words) + r'(?!\w)'
-    return re.search(pattern, unicodedata.normalize('NFKC', text).casefold()) is not None
+    for match in _QUOTED_TITLE_RE.finditer(text):
+        named = next((group for group in match.groups() if group), "")
+        if normalize_title(named) == wanted:
+            return True
+    return False
 
 
 def _same_thing(doc: dict, card: dict) -> bool:
@@ -323,6 +317,12 @@ def _same_thing(doc: dict, card: dict) -> bool:
     fact adds nothing the card does not say. Only a dated fact qualifies:
     "their favourite film is <title>" names the same work but is about the
     person, and the card does not say it.
+
+    This is a rule of thumb about one turn's two slots, not a judgement of
+    the fact: the fact stays in memory and is shown whenever the card is
+    not. A dated fact that is about the person after all ("named <title>
+    their favourite last week") gives way too; telling the two apart would
+    take reading the sentence.
     """
     if doc.get('_tier') not in ('fact', 'fact_archive'):
         return False

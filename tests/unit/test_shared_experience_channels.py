@@ -572,6 +572,50 @@ async def test_a_game_without_a_summary_is_kept_by_the_records_its_archive_holds
 
 
 @pytest.mark.asyncio
+async def test_a_game_card_that_was_not_confirmed_is_written_when_the_archive_is_submitted_again(monkeypatch):
+    from main_routers.game_router import archive
+    from utils import internal_http_client
+    from utils.language_utils import language_context
+
+    calls: list = []
+    card_ok = {"value": False}
+
+    class Client:
+        async def post(self, url, **kwargs):
+            calls.append(url)
+            if "/cache/" in url:
+                return _Response({"status": "cached", "count": 1})
+            if not card_ok["value"]:
+                raise ConnectionError("memory server restarting")
+            return _Response({"ok": True, "result": "created", "id": "exp_1"})
+
+    class SessionManager(dict):
+        def get(self, _name):
+            return None
+
+    async def highlights(target):
+        target["memory_highlights"] = {"important_records": [], "important_game_events": [], "state_carryback": "",
+                                       "postgame_tone": "", "memory_summary": "两人踢了一场很胶着的比赛。"}
+        return target["memory_highlights"]
+
+    monkeypatch.setattr(archive, "get_session_manager", SessionManager)
+    monkeypatch.setattr(archive, "_ensure_game_archive_memory_highlights", highlights)
+    monkeypatch.setattr(internal_http_client, "get_internal_http_client", Client)
+    with language_context("zh-CN"):
+        game = archive._build_game_archive({"lanlan_name": NAME, "session_id": "game-1", "game_type": "soccer",
+                                            "soccer_game_memory_archive_enabled": True})
+        first = await archive._submit_game_archive_to_memory(game)
+        assert first["ok"] is True and game["memory_experience_recorded"] is False
+        card_ok["value"] = True
+        again = await archive._submit_game_archive_to_memory(game)
+        assert again == first and game["memory_experience_recorded"] is True
+        await archive._submit_game_archive_to_memory(game)
+    # One archive write; the card asked for twice (refused, then written) and not a third time.
+    assert sum("/cache/" in url for url in calls) == 1
+    assert sum("/experiences/upsert" in url for url in calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_game_whose_archive_is_off_or_failed_writes_no_card(monkeypatch):
     result, calls = await _submit_game(monkeypatch, {"soccer_game_memory_archive_enabled": False})
     assert result["status"] == "skipped" and calls == []
@@ -725,32 +769,72 @@ async def test_the_watch_request_does_not_wait_for_the_card(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_write_left_behind_by_a_stopped_loop_does_not_block_the_next_one(monkeypatch):
     """A task of a loop that is gone never finishes; it must not make every later event a no-op."""
+    from main_routers import watch_together_router as router
+
+    stranded = SimpleNamespace(done=lambda: False, get_loop=lambda: object())     # some other loop's task
+    monkeypatch.setitem(router._watch_card_tasks, "watch-9", stranded)
+    monkeypatch.setattr(router, "_watch_card_tail", [stranded])
+    written = []
+
+    async def write(identifier, data):
+        written.append(identifier)
+
+    monkeypatch.setattr(router, "_record_watch_experience", write)
+    router._schedule_watch_experience("watch-9", {})
+    task = router._watch_card_tasks["watch-9"]
+    assert task is not stranded
+    await task
+    assert written == ["watch-9"] and "watch-9" not in router._watch_card_tasks
+
+
+@pytest.mark.asyncio
+async def test_writes_of_two_viewings_reach_memory_in_the_order_they_were_asked_for(monkeypatch):
+    """Two viewings of one video share a card; the one that was left must not land after the one that replaced it."""
     import asyncio
 
     from main_routers import watch_together_router as router
 
-    async def never():
-        await asyncio.Event().wait()
+    release_old, order = asyncio.Event(), []
+    monkeypatch.setattr(router, "_watch_card_tail", [])
 
-    other_loop = asyncio.new_event_loop()
-    try:
-        stranded = other_loop.create_task(never())
-        monkeypatch.setitem(router._watch_card_tasks, "watch-9", stranded)
-        written = []
+    async def write(identifier, data):
+        if identifier == "watch-old":
+            await release_old.wait()               # memory_server is slow for the first one
+        order.append(identifier)
 
-        async def write(identifier, data):
-            written.append(identifier)
+    monkeypatch.setattr(router, "_record_watch_experience", write)
+    router._schedule_watch_experience("watch-old", {})
+    router._schedule_watch_experience("watch-new", {})
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert order == []                             # the newer write waits behind the older one
+    release_old.set()
+    await router._watch_card_tasks["watch-new"]
+    assert order == ["watch-old", "watch-new"]
 
-        monkeypatch.setattr(router, "_record_watch_experience", write)
-        router._schedule_watch_experience("watch-9", {})
-        task = router._watch_card_tasks["watch-9"]
-        assert task is not stranded
-        await task
-        assert written == ["watch-9"] and "watch-9" not in router._watch_card_tasks
-    finally:
-        stranded.cancel()
-        other_loop.run_until_complete(asyncio.gather(stranded, return_exceptions=True))
-        other_loop.close()
+
+@pytest.mark.asyncio
+async def test_a_start_that_resumes_second_ends_the_viewing_the_first_one_began(monkeypatch):
+    """Two starts overlap; by the time this one resumes, the other has already put its own viewing in place."""
+    from main_routers import watch_together_router as router
+
+    state = {"watch_together_id": "watch-a"}
+    scheduled: list = []
+    monkeypatch.setattr(router, "_active_scene_state", lambda data: state)
+    monkeypatch.setattr(router, "_schedule_watch_experience", lambda identifier, data: scheduled.append(identifier))
+
+    def start_watch(name, *args):
+        state["watch_together_id"] = "watch-b"     # the other start finished while this one waited
+        return "watch-c"
+
+    monkeypatch.setattr(router, "_library_call", start_watch)
+
+    async def body(_request):
+        return {"action": "start", "job": "job-3", "version": "v1", "lanlan_name": NAME}
+
+    monkeypatch.setattr(router, "_same_origin_object", body)
+    assert await router.watch(SimpleNamespace()) == {"id": "watch-c"}
+    assert scheduled == ["watch-b"] and state["watch_together_id"] == "watch-c"
 
 
 @pytest.mark.asyncio
@@ -855,6 +939,10 @@ def test_main_marks_lines_said_while_sharing_and_replies_to_a_push():
         "live_vision", "", "system_push", "",
     ]
     assert LINE_CONTEXT_KEY not in history[1]["metadata"] and LINE_CONTEXT_KEY not in history[3]["metadata"]
+    # A frame marks the lines that arrive soon after it, not a line typed minutes later.
+    assert cross_server._live_frame_recent(0.0, 100.0) is False
+    assert cross_server._live_frame_recent(100.0, 105.0) is True
+    assert cross_server._live_frame_recent(100.0, 100.0 + cross_server._LIVE_FRAME_MARKS_LINES_FOR_SECONDS + 1) is False
     # The end of a turn ends the mark, unless a line said during that turn is still waiting to be written.
     assert cross_server._live_vision_mark_after_turn_end(True, "") is False
     assert cross_server._live_vision_mark_after_turn_end(True, "看这个") is True

@@ -246,9 +246,9 @@ def test_cards_share_the_two_slots_and_take_at_most_one():
 
 def test_a_fact_that_only_names_the_shown_work_gives_way_to_the_card():
     card = _doc("c1", "experience", "《沙丘》（第二部）：两人一起看完了", "《沙丘》")
-    status = _doc("f1", "fact", "用户最近在追沙丘", when=DATED)
+    status = _doc("f1", "fact", "用户最近在追《沙丘》", when=DATED)
     other = _doc("f2", "fact", "用户喜欢喝茶")
-    reflection = _doc("r1", "reflection", "用户聊到沙丘时很兴奋")
+    reflection = _doc("r1", "reflection", "用户聊到《沙丘》时很兴奋")
     # The one-line status says nothing the card does not: its slot goes to the next memory.
     assert [d["id"] for d in mtc._pick([status, card, other])] == ["c1", "f2"]
     assert [d["id"] for d in mtc._pick([card, status])] == ["c1"]
@@ -260,35 +260,34 @@ def test_a_fact_that_only_names_the_shown_work_gives_way_to_the_card():
 def test_a_fact_about_the_person_stays_next_to_the_card_of_the_same_work():
     """The card says they watched it; that it is the user's favourite film is nowhere in the card."""
     card = _doc("c1", "experience", "《沙丘》：两人一起看完了", "《沙丘》")
-    favourite = _doc("f1", "fact", "用户最喜欢的电影是沙丘")
+    favourite = _doc("f1", "fact", "用户最喜欢的电影是《沙丘》")
     assert [d["id"] for d in mtc._pick([favourite, card])] == ["f1", "c1"]
     assert [d["id"] for d in mtc._pick([card, favourite])] == ["c1", "f1"]
 
 
-def test_a_title_in_an_alphabet_is_matched_as_whole_words():
-    her = _doc("c1", "experience", "Her: watched to the end", "Her")
-    other_side = _doc("f1", "fact", "The user has been following The Other Side lately", when=DATED)
-    assert [d["id"] for d in mtc._pick([other_side, her])] == ["f1", "c1"]
-
-    dune = _doc("c2", "experience", "Dune: Part Two: watched to the end", "Dune: Part Two")
-    status = _doc("f2", "fact", "The user is watching DUNE part two this week", when=DATED)
-    tea = _doc("f3", "fact", "The user likes tea")
-    assert [d["id"] for d in mtc._pick([status, dune, tea])] == ["c2", "f3"]
-    sand = _doc("f4", "fact", "The user has been reading about sand dunes lately", when=DATED)
-    assert [d["id"] for d in mtc._pick([sand, _doc("c3", "experience", "Dunes: read together", "Dunes")])] == ["c3"]
-    assert [d["id"] for d in mtc._pick([sand, _doc("c4", "experience", "Dune: watched", "Dune")])] == ["f4", "c4"]
-
-
-def test_a_short_title_in_an_alphabet_is_too_often_just_a_word():
-    up = _doc("c1", "experience", "Up: watched to the end", "Up")
-    habit = _doc("f1", "fact", "The user wakes up at 6 these days", when=DATED)
-    assert [d["id"] for d in mtc._pick([habit, up])] == ["f1", "c1"]
+@pytest.mark.parametrize("title,fact", [
+    ("星河", "用户最近在追《星河之旅》"),                                   # another work whose name starts the same
+    ("星河", "用户最近在追星河"),                                           # not marked as a title: cannot tell
+    ("Her", 'The user has been following "The Other Side" lately'),
+    ("Dunes", "The user has been reading about sand dunes lately"),
+    ("Dune", 'The user is watching "Dune: Part Two" this week'),          # a part of a longer title
+    ("Up", "The user wakes up at 6 these days"),
+    ("X", "用户最近在学 X 光成像"),
+])
+def test_only_a_whole_title_set_apart_as_one_counts(title, fact):
+    card = _doc("c1", "experience", f"{title}: together", title)
+    dated = _doc("f1", "fact", fact, when=DATED)
+    assert [d["id"] for d in mtc._pick([dated, card])] == ["f1", "c1"]
 
 
-def test_a_one_character_title_is_no_evidence_of_the_same_thing():
-    card = _doc("c1", "experience", "X：看完了", "X")
-    fact = _doc("f1", "fact", "用户最近在学 X 光成像", when=DATED)
-    assert [d["id"] for d in mtc._pick([fact, card])] == ["f1", "c1"]
-    home = _doc("c2", "experience", "家：一起看完了", "家")
-    moving = _doc("f2", "fact", "用户最近在装修家里", when=DATED)
-    assert [d["id"] for d in mtc._pick([moving, home])] == ["f2", "c2"]
+@pytest.mark.parametrize("title,fact", [
+    ("Dune: Part Two", 'The user is watching "DUNE part two" this week'),
+    ("Dune: Part Two", "The user is watching “Dune: Part Two” this week"),
+    ("星河之旅", "用户最近在追《星河之旅》"),
+    ("進撃の巨人", "ユーザーは最近『進撃の巨人』を見ている"),
+    ("Up", 'The user watched "Up" again last night'),
+])
+def test_the_whole_title_in_any_of_the_usual_marks_counts(title, fact):
+    card = _doc("c1", "experience", f"{title}: together", title)
+    dated = _doc("f1", "fact", fact, when=DATED)
+    assert [d["id"] for d in mtc._pick([dated, card])] == ["c1"]

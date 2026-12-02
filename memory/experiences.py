@@ -627,7 +627,9 @@ class ExperienceStore:
         if reason is None:
             return _empty_state()
         # Moving the file is a write: refused like one while the cloud save is
-        # being applied, so the path and its content stay as they were.
+        # being applied or the name is fenced, so the path and its content
+        # stay as they were.
+        self._refuse_while_fenced(name)
         assert_cloudsave_writable(
             self._config_manager, operation="save",
             target=f"memory/{name}/{EXPERIENCES_FILENAME}",
@@ -684,6 +686,7 @@ class ExperienceStore:
         aside = os.path.join(self.character_dir(name), EXPERIENCE_CORRUPT_FILENAME)
         if not os.path.lexists(aside):
             return
+        self._refuse_while_fenced(name)
         assert_cloudsave_writable(
             self._config_manager, operation="delete",
             target=f"memory/{name}/{EXPERIENCE_CORRUPT_FILENAME}",
@@ -696,8 +699,23 @@ class ExperienceStore:
             raise ExperienceStoreUnreadable(f"{EXPERIENCE_CORRUPT_FILENAME}: could not delete") from exc
         logger.warning("[Experiences] %s: %s deleted by an erase", name, EXPERIENCE_CORRUPT_FILENAME)
 
+    def _refuse_while_fenced(self, name: str) -> None:
+        """Raise while a rename or delete fences this name (``utils.character_memory``).
+
+        The same process-wide fence the other per-character stores ask
+        before they write. It does not look at the disk, so it also holds
+        when a directory of the same name is already there again: a write
+        that belongs to the identity that used to own the name must not land
+        in the directory of the one that owns it now.
+        """
+        from utils.character_memory import is_character_write_fenced
+
+        if is_character_write_fenced(name):
+            raise ExperienceStoreUnreadable(f"memory/{name}: writes are fenced by a rename or delete")
+
     def _write(self, name: str, state: dict, *, operation: str = "save", create_dir: bool = True) -> None:
         """Write the state back. ``create_dir=False`` refuses to bring a missing character directory back."""
+        self._refuse_while_fenced(name)
         assert_cloudsave_writable(
             self._config_manager, operation=operation,
             target=f"memory/{name}/{EXPERIENCES_FILENAME}",
@@ -707,8 +725,6 @@ class ExperienceStore:
         elif not os.path.isdir(self.character_dir(name)):
             raise FileNotFoundError(f"memory/{name}: character directory is gone")
         atomic_write_json(self.path(name), state, indent=2, ensure_ascii=False)
-        # The active file no longer holds what the last move put in cold storage.
-        self._cold_unconfirmed.discard(name)
 
     # ── reads ─────────────────────────────────────────────────────
 
@@ -782,6 +798,13 @@ class ExperienceStore:
             touched: list[dict] = []
             for op in ops:
                 target = by_id.get(op["id"]) if op["id"] else None
+                if op["id"] and target is None:
+                    # The card this update names was in the catalog the model
+                    # read and is gone now: forgotten since (a person, a
+                    # story), or moved to cold storage. Judging the update by
+                    # its title would write the forgotten card again, without
+                    # the tag it was erased by.
+                    continue
                 if target is None and op["title"]:
                     target = _find_title_match(cards, op["title"], op["kind"], now)
                 if target is None:
@@ -795,15 +818,19 @@ class ExperienceStore:
                 elif _merge_summary_op(target, op, now, event_window):
                     touched.append(target)
                     result["updated"] += 1
-            if not result["created"] and not result["updated"]:
-                return result
+            # Remembered even when it changed nothing: replayed after a later
+            # span moved a card on, it would put the card back where it was.
             if fingerprint:
                 state["applied_spans"] = (state["applied_spans"] + [fingerprint])[-EXPERIENCE_APPLIED_SPANS_MAX:]
-            self._move_overflow_to_cold(name, state, now, keep=touched)
+            elif not result["created"] and not result["updated"]:
+                return result
+            moved = self._move_overflow_to_cold(name, state, now, keep=touched)
             # A compression only happens where the recent history lives: a directory
             # that is gone means the character was deleted meanwhile, and the
             # write must not bring it back.
             self._write(name, state, create_dir=False)
+            if moved:
+                self._cold_unconfirmed.discard(name)
         return result
 
     # ── writes from the structured channels ───────────────────────
@@ -884,8 +911,10 @@ class ExperienceStore:
             if not created and _comparable(card) == before:
                 return "unchanged", str(card.get("id") or "")
             card["updated_at"] = stamp
-            self._move_overflow_to_cold(name, state, now, keep=[card])
+            moved = self._move_overflow_to_cold(name, state, now, keep=[card])
             self._write(name, state)
+            if moved:
+                self._cold_unconfirmed.discard(name)
             return ("created" if created else "updated"), str(card["id"])
 
     async def aupsert_keyed(self, name: str, key: str, **fields: Any) -> tuple[str, str]:
@@ -952,8 +981,8 @@ class ExperienceStore:
 
     # ── cold storage ──────────────────────────────────────────────
 
-    def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> None:
-        """Move the least recently updated cards past the cap into today's cold shard.
+    def _move_overflow_to_cold(self, name: str, state: dict, now: datetime, *, keep: Iterable[dict] = ()) -> bool:
+        """Move the least recently updated cards past the cap into today's cold shard; whether any moved.
 
         Which cards go: finished ones and ongoing ones nobody has touched
         for ``EXPERIENCE_ONGOING_STALE_DAYS`` first, oldest update first;
@@ -967,12 +996,14 @@ class ExperienceStore:
         crash in between leaves a card in both places rather than in
         neither. A move after one whose rewrite was not confirmed (a failed
         write, or the first move of this process) first drops the cold rows
-        of the same ids, so a retry does not leave two cold copies.
+        of the same ids, so a retry does not leave two cold copies. Only the
+        caller's own rewrite confirms a move: a write that happens to land in
+        between (a vector being stamped) still holds the moved cards.
         """
         cards = state["experiences"]
         overflow = len(cards) - EXPERIENCE_MAX_ACTIVE
         if overflow <= 0:
-            return
+            return False
         kept_now = {id(card) for card in keep}
         stale_before = now - timedelta(days=EXPERIENCE_ONGOING_STALE_DAYS)
 
@@ -985,13 +1016,14 @@ class ExperienceStore:
 
         leaving = sorted((card for card in cards if id(card) not in kept_now), key=age_key)[:overflow]
         if not leaving:
-            return
+            return False
         leaving_ids = {id(card) for card in leaving}
         stamp = now.isoformat()
         rows = [
             {**{key: value for key, value in card.items() if key not in _VECTOR_FIELDS}, "archived_at": stamp}
             for card in leaving
         ]
+        self._refuse_while_fenced(name)
         assert_cloudsave_writable(
             self._config_manager, operation="save",
             target=f"memory/{name}/{EXPERIENCE_COLD_DIRNAME}",
@@ -1003,6 +1035,7 @@ class ExperienceStore:
         append_to_shard_sync(self.cold_dir(name), rows, now=now)
         state["experiences"] = [card for card in cards if id(card) not in leaving_ids]
         logger.info("[Experiences] %s: %d card(s) moved to cold storage", name, len(rows))
+        return True
 
     def _drop_cold_copies(self, name: str, card_ids: set[str]) -> None:
         """Remove cold rows with these card ids, left by a move whose active rewrite never landed.
@@ -1053,6 +1086,7 @@ class ExperienceStore:
                 plans.append((shard, kept))
                 removed += len(rows) - len(kept)
         if plans:
+            self._refuse_while_fenced(name)
             assert_cloudsave_writable(
                 self._config_manager, operation="delete",
                 target=f"memory/{name}/{EXPERIENCE_COLD_DIRNAME}",
@@ -1201,9 +1235,11 @@ def _merge_summary_op(card: dict, op: dict, now: datetime, event_window: tuple[s
             card["kind"] = op["kind"]
     card["user_reaction"] = _append_field(card.get("user_reaction"), op["user_reaction"], "user_reaction")
     _refresh_text(card)
+    # Before the comparison: a span that says nothing new can still date the
+    # card (real message times replacing a compression moment).
+    _merge_event_window(card, start, end, bool(approximate))
     if _comparable(card) == before:
         return False
-    _merge_event_window(card, start, end, bool(approximate))
     card["updated_at"] = now.isoformat()
     return True
 

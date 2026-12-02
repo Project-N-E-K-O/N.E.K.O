@@ -182,8 +182,11 @@ async def watch(request: Request):
     state = _active_scene_state(data)
     try:
         if data.get("action") == "start":
-            previous = state.get("watch_together_id")
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
+            # Read only now: two overlapping starts both waited above, and the
+            # one that resumes second replaces what the first one set, not
+            # what was there when both began.
+            previous = state.get("watch_together_id")
             # Both set before anything else can run: an event of the new video
             # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
@@ -224,6 +227,9 @@ _EXPERIENCE_EVENTS = frozenset({"ended", "exit", "pause"})
 # another event while theirs was running.
 _watch_card_tasks: dict[str, asyncio.Task] = {}
 _watch_card_dirty: set[str] = set()
+# The write scheduled last, whatever viewing it belongs to: the next one waits
+# for it, so writes reach memory_server in the order they were asked for.
+_watch_card_tail: list[asyncio.Task] = []
 
 
 def _schedule_watch_experience(identifier: str, data: dict) -> None:
@@ -235,6 +241,12 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
     record when it runs, so an event that arrives meanwhile only asks for
     one more pass: the last pass always sees the latest record, and an
     earlier slow request can never land after a later one.
+
+    Writes of different viewings run one after another in the order they
+    were scheduled. Two viewings of the same video share one card
+    (``watch:<job>``); without the order, the write of the viewing that was
+    just left could land after the write of the one that replaced it and
+    put its older progress back.
     """
     running = _watch_card_tasks.get(identifier)
     if running is not None and not running.done() and running.get_loop() is asyncio.get_running_loop():
@@ -243,9 +255,16 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
     # No write of this viewing is running on this loop (a task left behind by
     # a loop that has since stopped will never finish and counts as none).
     request_fields = dict(data)
+    loop = asyncio.get_running_loop()
+    before = _watch_card_tail[-1] if _watch_card_tail else None
+    if before is not None and (before.done() or before.get_loop() is not loop):
+        before = None
 
     async def run() -> None:
         try:
+            if before is not None:
+                # Its outcome is its own; only the order matters here.
+                await asyncio.wait({before})
             while True:
                 _watch_card_dirty.discard(identifier)
                 await _record_watch_experience(identifier, request_fields)
@@ -256,7 +275,9 @@ def _schedule_watch_experience(identifier: str, data: dict) -> None:
                 del _watch_card_tasks[identifier]
                 _watch_card_dirty.discard(identifier)
 
-    _watch_card_tasks[identifier] = asyncio.create_task(run())
+    task = asyncio.create_task(run())
+    _watch_card_tasks[identifier] = task
+    _watch_card_tail[:] = [task]
 
 
 def _clock(seconds: float) -> str:

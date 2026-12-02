@@ -2109,8 +2109,13 @@ class CompressedRecentHistoryManager:
         if _is_memo_message(msg):
             # The memo is the previous summary, up to RECENT_SUMMARY_MAX_TOKENS + 100
             # long. Cut like an ordinary message it lost its middle paragraphs
-            # every time it was fed back in.
-            return truncate_to_tokens(content, RECENT_MEMO_INPUT_MAX_TOKENS)
+            # every time it was fed back in. Within the cap it goes in whole.
+            # A memo past it (a history review may write one) keeps its end as
+            # well as its start: the older content after the divider sits at
+            # the end, and a request of the user's kept there must still reach
+            # the model.
+            tail = RECENT_MEMO_INPUT_MAX_TOKENS * 2 // 7
+            return truncate_head_tail_tokens(content, RECENT_MEMO_INPUT_MAX_TOKENS - tail, tail)
         half_cap = self._summary_message_half_cap()
         if isinstance(content, str):
             return truncate_head_tail_tokens(content, half_cap, half_cap)
@@ -2942,22 +2947,41 @@ class CompressedRecentHistoryManager:
                 )
                 return ('failed', None, 'ambiguous_review_sources')
             first_source = len(snapshot) - capacity
+            # A visit diary is known by its idempotency key. The rewritten
+            # message has to keep it: later compressions skip a span with a
+            # diary when they ask for shared experiences, because a card
+            # written from the diary's text would not be erased with the
+            # person it is about.
+            diary_keys = {
+                slot: message_metadata(current[slot]).get(recent_file.RECENT_IDEMPOTENCY_META_KEY)
+                for slot in review_slots if has_keyed_visit_diary([current[slot]])
+            }
             retained = []
             for replacement, source_index in zip(corrected_messages, sources, strict=True):
                 if source_index is not None:
                     # Concurrent compression can already have removed part of this snapshot.
                     if source_index < first_source:
                         continue
-                    source = message_metadata(current[review_slots[source_index - first_source]])
+                    source_slot = review_slots[source_index - first_source]
+                    source = message_metadata(current[source_slot])
                     previous = message_metadata(snapshot[source_index])
                     if any(key in previous and previous[key] != source.get(key) for key in sync_keys):
                         return ('failed', None, 'review_source_changed')
                     sync_metadata = {key: source[key] for key in sync_keys if key in source}
+                    diary_key = diary_keys.pop(source_slot, None)
+                    if diary_key is not None:
+                        sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
                     if sync_metadata:
                         replacement = _copy_message_metadata(
                             replacement, {**message_metadata(replacement), **sync_metadata},
                         )
                 retained.append(replacement)
+            if diary_keys and any(source is None for source in sources):
+                # A diary of this range was matched by no rewritten message,
+                # and some rewritten message has no known source: it may be
+                # the diary, now without its key. Not written.
+                logger.info(f"[RecentReview] {lanlan_name}: 审阅结果里认不出串门日记对应哪条，放弃本次审阅")
+                return ('white', None, 'visit diary not traceable through review')
             take_count = min(capacity, len(retained))
             if take_count == 0:
                 return ('white', None, 'review sources no longer present')

@@ -304,10 +304,21 @@ async def test_theater_capsules_are_not_part_of_the_span(tmp_path):
                         metadata={"source": "theater_numeric_v2", "story_id": "s", "session_id": "1"})
     snapshot = _conversation()
     compressed = await manager.compress_history(snapshot, NAME)
+    real_apply, seen = store.apply_compression, []
+
+    def spy(name, ops, **kwargs):
+        outcome = real_apply(name, ops, **kwargs)
+        seen.append((kwargs["fingerprint"], outcome["skipped"]))
+        return outcome
+
+    store.apply_compression = spy
     await manager.acommit_compression_experiences(NAME, [capsule, *snapshot], compressed)
     await manager.acommit_compression_experiences(NAME, snapshot, compressed)        # same span without it
     [card] = store.load_cards(NAME)
     assert card["event_start_at"].startswith("2026-12-02")
+    # The same fingerprint both times, and the second commit stopped by it (not by the title happening to match).
+    [(first, _), (second, skipped)] = seen
+    assert first == second and skipped == "replayed"
 
 
 # ── commit: the background path ────────────────────────────────────────
@@ -466,6 +477,76 @@ def test_a_review_that_drops_the_prefix_still_saves_a_memo(tmp_path):
     saved = _read_disk(manager.log_file_path[name])[0]
     assert saved.content == "先前对话的备忘录: 眼下：在看《作品名》第二集。"
     assert recent_module._is_memo_message(saved)
+
+
+DIARY_KEY = "visit-debrief:" + "v" * 22
+
+
+def _review_with_a_diary(tmp_path, diary_entry, *, another_reply=None):
+    """Run review_history over a history holding one visit diary.
+
+    ``diary_entry`` is what the model returns for the diary, ``another_reply``
+    what it returns for the reply after it (both override the faithful entry).
+    """
+    from tests.unit.test_review_history_memo_preservation import _FakeLLM, _make_manager, _read_disk
+
+    diary = AIMessage(content="[20261202 Wed 21:00] We visited a friend and talked about films.",
+                      metadata={"idempotency_key": DIARY_KEY})
+    snapshot = [HumanMessage(content="hi 1"), AIMessage(content="ai 1"), diary, HumanMessage(content="hi 2"),
+                AIMessage(content="ai 2"), HumanMessage(content="hi 3"), AIMessage(content="ai 3")]
+    corrected = []
+    for index, message in enumerate(snapshot):
+        entry = {"role": "Master" if isinstance(message, HumanMessage) else "Xiaoba", "content": message.content,
+                 "source_index": index}
+        if message is diary:
+            entry = {**entry, **diary_entry}
+        elif index == 4 and another_reply:
+            entry = {**entry, **another_reply}
+        corrected.append({key: value for key, value in entry.items() if value is not None})
+    manager, name, _master = _make_manager(tmp_path, snapshot, _FakeLLM(corrected))
+    status, _fingerprint = asyncio.run(manager.review_history(name, snapshot=list(snapshot)))
+    return status, _read_disk(manager.log_file_path[name])
+
+
+def test_a_reviewed_visit_diary_is_still_known_as_one(tmp_path):
+    """Rewritten by a review, the diary must keep the key later compressions recognize it by."""
+    status, saved = _review_with_a_diary(tmp_path, {"content": "[20261202 Wed 21:00] We visited a friend."})
+    assert status == "patched"
+    assert saved[2].content == "[20261202 Wed 21:00] We visited a friend."
+    assert saved[2].metadata.get("idempotency_key") == DIARY_KEY
+    assert experiences.has_keyed_visit_diary(saved) is True
+    assert [message.metadata.get("idempotency_key") for index, message in enumerate(saved) if index != 2] == [None] * 6
+
+
+def test_a_diary_returned_without_its_source_is_placed_when_only_one_place_is_left(tmp_path):
+    status, saved = _review_with_a_diary(tmp_path, {"content": "We visited a friend.", "source_index": None})
+    assert status == "patched"
+    assert saved[2].content == "We visited a friend." and saved[2].metadata.get("idempotency_key") == DIARY_KEY
+
+
+def test_a_review_that_cannot_say_which_message_is_the_diary_is_not_written(tmp_path):
+    """Two rewritten replies come back without a source: either could be the diary, now without its key."""
+    status, saved = _review_with_a_diary(
+        tmp_path, {"content": "We visited a friend.", "source_index": None},
+        another_reply={"content": "Something else entirely.", "source_index": None},
+    )
+    assert status != "patched"
+    assert saved[2].content == "[20261202 Wed 21:00] We visited a friend and talked about films."
+    assert saved[2].metadata.get("idempotency_key") == DIARY_KEY
+    assert saved[4].content == "ai 2"
+
+
+def test_a_memo_past_the_cap_keeps_its_end_as_well_as_its_start(tmp_path):
+    """The older content after the divider sits at the end; a request kept there must still reach the model."""
+    manager, _llm, _store, _ = _make(tmp_path, [{"summary": "s"}])
+    short = "Memo from prior conversations: Right now: watching.\n\n---\n\nMaster asked: never mention overtime."
+    assert manager._render_message_content(SystemMessage(content=short)) == short
+    long_memo = ("Memo from prior conversations: OPENING " + "word " * 3000
+                 + "\n\n---\n\nMaster asked: never mention overtime. CLOSING")
+    rendered = manager._render_message_content(SystemMessage(content=long_memo))
+    assert rendered.startswith("Memo from prior conversations: OPENING")
+    assert "---" in rendered and rendered.rstrip().endswith("never mention overtime. CLOSING")
+    assert len(rendered) < len(long_memo) / 2
 
 
 def test_a_memo_without_its_prefix_would_be_cut_like_any_message(tmp_path):

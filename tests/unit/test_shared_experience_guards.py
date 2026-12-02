@@ -37,16 +37,23 @@ EXPERIENCE_READERS = {
 }
 
 
-def _imports_experiences(text: str) -> bool:
+def _imports_experiences(text: str, relative: str = "module.py") -> bool:
+    """Whether the source at ``relative`` (a path from the repository root) imports memory.experiences."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return False
+    package = relative.split("/")[:-1]
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.module == "memory.experiences":
+            module = node.module or ""
+            if node.level:
+                # "from ..experiences import x" inside memory/facts/ is memory.experiences.
+                base = package[:len(package) - (node.level - 1)] if node.level - 1 <= len(package) else []
+                module = ".".join([*base, module] if module else base)
+            if module == "memory.experiences":
                 return True
-            if node.module == "memory" and any(item.name == "experiences" for item in node.names):
+            if module == "memory" and any(item.name == "experiences" for item in node.names):
                 return True
         elif isinstance(node, ast.Import):
             if any(item.name == "memory.experiences" for item in node.names):
@@ -65,7 +72,7 @@ def _sources():
 
 def test_only_listed_modules_read_the_cards():
     found = {relative for relative, text in _sources()
-             if relative != "memory/experiences.py" and _imports_experiences(text)}
+             if relative != "memory/experiences.py" and _imports_experiences(text, relative)}
     assert found - set(EXPERIENCE_READERS) == set(), (
         "a new module reads shared experiences. Cards must never feed reflection, persona, the "
         "evidence pipeline or the system prompt; if this reader is none of those, add it to "
@@ -82,6 +89,13 @@ def test_the_reader_guard_sees_every_way_of_importing():
     ):
         assert _imports_experiences(source), source
     assert not _imports_experiences("from memory import facts\nexperiences = []")
+    # Relative imports are resolved against where the file sits.
+    assert _imports_experiences("from ..experiences import read_cards", "memory/facts/extraction.py")
+    assert _imports_experiences("from .experiences import read_cards", "memory/recent.py")
+    assert _imports_experiences("from . import experiences", "memory/recent.py")
+    assert _imports_experiences("from .. import experiences", "memory/facts/extraction.py")
+    assert not _imports_experiences("from .experiences import x", "plugin/some/module.py")
+    assert not _imports_experiences("from ..facts import x", "memory/facts/extraction.py")
     sources = dict(_sources())
     assert _imports_experiences(sources["memory/recent.py"]) and _imports_experiences(sources["memory/hybrid_recall.py"])
 
@@ -203,6 +217,26 @@ def test_every_fact_prompt_separates_people_from_works(table, lang):
     assert "<WHO>" not in text
 
 
+CORRECTION_NOT_EXTRACTED = {
+    "zh": "纠正同样不提取", "zh-TW": "糾正同樣不擷取", "en": "A correction about any of these is not extracted either",
+    "ja": "訂正も抽出しない", "ko": "정정도 추출하지 않음", "ru": "Исправления, касающиеся всего этого, тоже не извлекаются",
+    "es": "Tampoco se extrae una corrección", "pt": "Uma correção sobre qualquer uma dessas coisas também não é extraída",
+}
+
+
+@pytest.mark.parametrize("table", sorted(FACT_TABLES))
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_correction_about_a_work_is_not_a_fact_either(table, lang):
+    """The next rule in the same prompt says every correction is extracted; the boundary comes first.
+
+    "I got it wrong, the leader in the show is B" corrects a detail of the
+    work, not something about the person.
+    """
+    lines = FACT_TABLES[table][lang].splitlines()
+    [inside_a_work] = [line for line in lines if CORRECTION_NOT_EXTRACTED[lang] in line]
+    assert inside_a_work.startswith("  - "), "it belongs to the case about what is inside a work"
+
+
 @pytest.mark.parametrize("lang", LANGS)
 def test_path_b_no_longer_asks_for_what_is_on_the_screen(lang):
     text = prompts.FACT_EXTRACTION_AI_AWARE_PROMPT[lang]
@@ -284,6 +318,13 @@ LENGTH_NUMBER = {
 }
 
 
+VERBATIM_KEPT = {
+    "zh": "原样写入的话保留", "zh-TW": "原樣寫入的話保留", "en": "record verbatim",
+    "ja": "そのまま書くよう求めた発言は残す", "ko": "그대로 적으라고 한 말은 남긴다",
+    "ru": "записывается дословно", "es": "anotar literalmente", "pt": "anotar literalmente",
+}
+
+
 @pytest.mark.parametrize("table", ["RECENT_HISTORY_MANAGER_PROMPT", "DETAILED_RECENT_HISTORY_MANAGER_PROMPT"])
 @pytest.mark.parametrize("lang", LANGS)
 def test_the_first_pass_is_told_how_long_the_summary_may_be(table, lang):
@@ -306,6 +347,9 @@ def test_the_first_pass_is_told_how_long_the_summary_may_be(table, lang):
     now, earlier = LEAD_INS[lang]
     assert earlier.rstrip("：:") in rule, "what to drop first when it does not fit"
     assert now.rstrip("：:") in rule, "and what to keep"
+    # A request the prompt says to record word for word may itself be long:
+    # the length gives way to it, not the other way round.
+    assert VERBATIM_KEPT[lang] in rule
 
     prose = re.sub(r"[`\"{}%=\-\[\]]", " ", prompt)
     units = len(re.sub(r"\s", "", prose)) if by_characters else len(prose.split())
