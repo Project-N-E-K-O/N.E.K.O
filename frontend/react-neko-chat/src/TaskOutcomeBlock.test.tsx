@@ -516,4 +516,60 @@ describe('MinimizedChatMessageReport & Compact caption blind-spot fixes', () => 
     });
     expect(screen.getByText(/Fresh background result/)).toBeInTheDocument();
   });
+
+  it('merges spokenStreamText with non-text companion summaries while keeping muted text excluded', () => {
+    vi.useFakeTimers();
+    const mutedWithOutcome = parseChatMessage({
+      id: 'msg-muted-outcome',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:09',
+      turnId: 'turn-muted-outcome',
+      status: 'sent',
+      spokenStreamText: '',
+      blocks: [
+        { type: 'text', text: 'Muted raw UI body that must stay hidden' },
+        makeOutcomeBlock({ title: 'Deploy build', highlights: ['Uploaded 2 artifacts'] }),
+      ],
+    });
+    const mutedPreview = getCompactMessagePreview([mutedWithOutcome]);
+    expect(mutedPreview?.isRichCompanion).toBe(true);
+    expect(mutedPreview?.text).toBe('Deploy build · Uploaded 2 artifacts');
+    expect(mutedPreview?.text).not.toContain('Muted raw UI body');
+
+    const { unmount } = render(<App chatSurfaceMode="compact" messages={[mutedWithOutcome]} />);
+    expect(screen.getByText(/Deploy build · Uploaded 2 artifacts/)).toBeInTheDocument();
+    expect(screen.queryByText(/Muted raw UI body/)).toBeNull();
+    unmount();
+
+    const spokenWithOutcome = parseChatMessage({
+      id: 'msg-spoken-outcome',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:10',
+      turnId: 'turn-spoken-outcome',
+      status: 'sent',
+      spokenStreamText: 'All checked for you',
+      blocks: [
+        { type: 'text', text: 'Long raw markdown table omitted from compact caption' },
+        makeOutcomeBlock({ title: 'Lint check', highlights: ['Zero errors'] }),
+      ],
+    });
+    const spokenPreview = getCompactMessagePreview([spokenWithOutcome]);
+    expect(spokenPreview?.isRichCompanion).toBe(true);
+    expect(spokenPreview?.text).toBe('All checked for you Lint check · Zero errors');
+    expect(spokenPreview?.text).not.toContain('Long raw markdown table');
+
+    const mutedTextOnly = parseChatMessage({
+      id: 'msg-muted-text-only',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:11',
+      turnId: 'turn-muted-only',
+      status: 'sent',
+      spokenStreamText: '',
+      blocks: [{ type: 'text', text: 'Muted body only' }],
+    });
+    expect(getCompactMessagePreview([mutedTextOnly])).toBeNull();
+  });
 });

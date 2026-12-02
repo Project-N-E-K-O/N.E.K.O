@@ -1022,6 +1022,40 @@ test('markBallBadgeSeen only marks failed/completed tasks for the active charact
     assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
 });
 
+test('closing ball hover preview with >3 failed tasks only marks the 3 displayed failures read and promotes the 4th unread failure first', () => {
+    const web = loadBallAndPreview({ electron: false });
+    const now = Date.now();
+    web.parts.syncMinimizedChatMessage();
+    web.parts.syncAgentTaskBadge([
+        { id: 'fail_1', type: 'task_agent', status: 'failed', terminal_at: now - 4000, outcome_brief: '失败 1', familiar: { title: '甲' } },
+        { id: 'fail_2', type: 'task_agent', status: 'failed', terminal_at: now - 3000, outcome_brief: '失败 2', familiar: { title: '乙' } },
+        { id: 'fail_3', type: 'task_agent', status: 'failed', terminal_at: now - 2000, outcome_brief: '失败 3', familiar: { title: '丙' } },
+        { id: 'fail_4', type: 'task_agent', status: 'failed', terminal_at: now - 1000, outcome_brief: '失败 4', familiar: { title: '丁' } },
+    ]);
+
+    assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    assert.equal(web.parts.getBallTasksPreview().map((item) => item.id).join(','), 'fail_1,fail_2,fail_3');
+
+    // Open preview -> displays first 3 failures, then dismiss preview via close button
+    web.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = web.overlay.querySelector('.neko-minimized-message-frame');
+    assert.ok(frame && frame.hidden === false);
+    frame.querySelector('.neko-minimized-message-close').click();
+
+    // 4th failure was NOT displayed -> badge must stay red '!' with failed_unread === 1,
+    // and fail_4 must be promoted ahead of already-read failures on the next preview!
+    assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.parts.ballBadgeState.counts.failed_unread, 1);
+    assert.equal(web.parts.getBallTasksPreview()[0].id, 'fail_4');
+
+    // Open and close preview a second time -> fail_4 is now displayed and marked read -> badge clears
+    web.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    frame.querySelector('.neko-minimized-message-close').click();
+    assert.equal(web.parts.ballBadgeState.counts.failed_unread, 0);
+    assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), null);
+});
+
 test('app-agent.js stops polling timers when master switch is off and only sticky terminal cards remain, while keeping HUD visible', () => {
     const clearedIntervals = [];
     let intervalSeq = 1;

@@ -20,6 +20,25 @@
     let hovering = false;
     let desktopRequested = false;
     let desktopPinned = false;
+    const previewShownTaskIds = new Set();
+
+    function recordPreviewShownTasks(list) {
+        if (!Array.isArray(list)) return;
+        list.forEach(item => {
+            if (item && item.id != null && String(item.id)) {
+                previewShownTaskIds.add(String(item.id));
+            }
+        });
+    }
+
+    function flushPreviewShownTasksSeen() {
+        if (!previewShownTaskIds.size) return;
+        const seenIds = Array.from(previewShownTaskIds);
+        previewShownTaskIds.clear();
+        if (typeof I.markBallBadgeSeen === 'function') {
+            I.markBallBadgeSeen(seenIds);
+        }
+    }
 
     function isYarnBall() {
         return I.minimized && !I.getShell()?.classList.contains('is-legacy-full-ball');
@@ -72,7 +91,6 @@
         if (!action || typeof action !== 'object') return;
         hovering = false;
         closePreview();
-        if (typeof I.markBallBadgeSeen === 'function') I.markBallBadgeSeen();
         if (action.kind === 'focus_chat') {
             if (typeof I.openWindow === 'function') I.openWindow();
             else if (typeof I.toggleMinimized === 'function' && I.minimized) I.toggleMinimized();
@@ -102,8 +120,10 @@
             desktopPinned = false;
             sendGesture('dismiss');
         }
-        if (wasOpen && typeof I.markBallBadgeSeen === 'function') {
-            I.markBallBadgeSeen();
+        if (wasOpen) {
+            flushPreviewShownTasksSeen();
+        } else {
+            previewShownTaskIds.clear();
         }
     }
 
@@ -112,7 +132,10 @@
             // The desktop shell owns the pinned state and ignores `leave` while pinned.
             // Keep the request alive while pinned so an outside press still sends `dismiss`.
             sendGesture('leave');
-            if (!desktopPinned) desktopRequested = false;
+            if (!desktopPinned) {
+                desktopRequested = false;
+                flushPreviewShownTasksSeen();
+            }
             return;
         }
         if (I.isElectronChatWindow()) return;
@@ -162,6 +185,7 @@
         if (I.isElectronChatWindow()) {
             if (!desktopRequested || gesture === 'pin') desktopPinned = gesture === 'pin';
             desktopRequested = true;
+            recordPreviewShownTasks(getTasksPreview());
             sendGesture(gesture);
             return true;
         }
@@ -187,7 +211,9 @@
         if (!view.isOpen() || gesture === 'pin') {
             panel.dataset.pinned = String(gesture === 'pin');
         }
-        view.update(buildWebPreviewPayload());
+        const webPayload = buildWebPreviewPayload();
+        view.update(webPayload);
+        recordPreviewShownTasks(webPayload.tasks_preview);
         panel.hidden = false;
         placePreview();
         void view.setOpen(true);
@@ -316,13 +342,18 @@
         if (!I.isElectronChatWindow()) {
             if (view?.isOpen()) {
                 if (hasContent) {
-                    view.update(buildWebPreviewPayload());
+                    const updatedPayload = buildWebPreviewPayload();
+                    view.update(updatedPayload);
+                    recordPreviewShownTasks(updatedPayload.tasks_preview);
                     placePreview();
                 } else {
                     closePreview();
                 }
             }
             return;
+        }
+        if (desktopRequested && minimized && hasContent) {
+            recordPreviewShownTasks(tasksPreview);
         }
         const next = minimized && hasContent ? {
             ...(message || { key: '', text: '' }),

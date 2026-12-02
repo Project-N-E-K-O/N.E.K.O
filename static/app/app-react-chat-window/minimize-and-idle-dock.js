@@ -1578,11 +1578,12 @@
                 });
             } else if (status === 'failed' || status === 'blocked') {
                 var fKey = failKeyOf(task);
-                if (!ballReadFailedKeys[fKey]) {
+                var isFailedUnread = !ballReadFailedKeys[fKey];
+                if (isFailedUnread) {
                     failedUnreadCount += 1;
                 }
                 previewCandidates.push({
-                    priority: 1,
+                    priority: isFailedUnread ? 1 : 4,
                     item: {
                         id: String(task.id),
                         status: status,
@@ -1773,12 +1774,20 @@
         }
     }
 
-    function markBallBadgeSeenInternal() {
+    function markBallBadgeSeenInternal(taskIds) {
         var mutated = false;
         var curLanlan = readActiveLanlanFilter();
+        var allowedIds = null;
+        if (Array.isArray(taskIds)) {
+            allowedIds = Object.create(null);
+            taskIds.forEach(function (id) {
+                if (id != null && String(id)) allowedIds[String(id)] = true;
+            });
+        }
         (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
             if (!task || typeof task !== 'object' || !task.id) return;
             if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            if (allowedIds && !allowedIds[String(task.id)]) return;
             if (task.status === 'failed' || task.status === 'blocked') {
                 var fKey = failKeyOf(task);
                 if (!ballReadFailedKeys[fKey]) {
@@ -1826,8 +1835,8 @@
             : [];
     };
 
-    I.markBallBadgeSeen = function markBallBadgeSeen() {
-        if (markBallBadgeSeenInternal()) {
+    I.markBallBadgeSeen = function markBallBadgeSeen(taskIds) {
+        if (markBallBadgeSeenInternal(taskIds)) {
             refreshBallBadgeAndNotify(false);
         }
     };

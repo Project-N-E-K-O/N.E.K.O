@@ -564,10 +564,12 @@
             }
             return;
         }
-        // host 就绪，flush 全部并停止重试；写入失败项按有界次数（≤3）保留重入队重试，避免丢消息也不重复写入
+        // host 就绪，按 FIFO 顺序刷入待发队列；若某条写入失败且未耗尽重试（≤3），
+        // 立刻停止本批后续写入并将失败项及其后同批待发项按原序放回队首，避免同轮气泡乱序；
+        // 已耗尽重试次数的失败项丢弃并继续处理后续消息。
         if (_pendingFlushTimer) { clearInterval(_pendingFlushTimer); _pendingFlushTimer = null; }
         var batch = _pendingHostMessages.splice(0);
-        var failedRetries = [];
+        var remainingBatch = [];
         for (var i = 0; i < batch.length; i++) {
             var pendingMsg = batch[i];
             if (appendHostMessageSafely(host, pendingMsg, 'flush_pending_host_message')) {
@@ -591,13 +593,18 @@
                     } catch (_) {
                         pendingMsg._nekoFlushRetryCount = attempts;
                     }
-                    failedRetries.push(pendingMsg);
+                    remainingBatch = batch.slice(i);
+                    break;
                 }
             }
         }
-        if (failedRetries.length > 0) {
-            for (var r = 0; r < failedRetries.length; r++) {
-                _queuePendingHostMessage(failedRetries[r]);
+        if (remainingBatch.length > 0) {
+            var newlyQueued = _pendingHostMessages.splice(0);
+            for (var r = 0; r < remainingBatch.length; r++) {
+                _queuePendingHostMessage(remainingBatch[r]);
+            }
+            for (var n = 0; n < newlyQueued.length; n++) {
+                _queuePendingHostMessage(newlyQueued[n]);
             }
             if (!_pendingFlushTimer && typeof setInterval === 'function') {
                 var _failedRetryTicks = 0;
@@ -700,13 +707,20 @@
 
         var appendedToHost = false;
         if (msg && host && typeof host.appendMessage === 'function') {
-            // host 就绪，先重放待发队列，再追加新消息
+            // host 就绪，先重放待发队列；若前序待发队列仍有写入失败项等待重试，
+            // 将新消息排在其后保持同轮顺序，否则直接追加到宿主
             _bindPowerDetailBridgeToHost(host);
             _tryFlushPendingHostMessages();
-            appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
-            if (appendedToHost) {
+            if (_pendingHostMessages.length > 0) {
+                _queuePendingHostMessage(msg);
                 _commitPreparedTaskOutcomes(preparedPendingOutcomes);
                 _muteEarlierSegmentBubblesSpokenText(msgId);
+            } else {
+                appendedToHost = appendHostMessageSafely(host, msg, 'create_gemini_bubble');
+                if (appendedToHost) {
+                    _commitPreparedTaskOutcomes(preparedPendingOutcomes);
+                    _muteEarlierSegmentBubblesSpokenText(msgId);
+                }
             }
         } else if (msg) {
             // host 尚未初始化，放入待重发队列而非静默丢弃
@@ -1797,13 +1811,22 @@
             if (found && found.message) targetId = found.message.id;
         }
         if (!targetId) return;
-        _muteEarlierSegmentBubblesSpokenText(targetId);
         var host = getHost();
+        var delivered = false;
         if (host && typeof host.updateMessage === 'function') {
-            var updated = host.updateMessage(targetId, { spokenStreamText: spokenText });
-            if (updated) return;
+            try {
+                delivered = Boolean(host.updateMessage(targetId, { spokenStreamText: spokenText }));
+            } catch (error) {
+                console.warn('[ChatAdapter] host.updateMessage failed', targetId, error);
+                delivered = false;
+            }
         }
-        _patchPendingHostMessage(targetId, { spokenStreamText: spokenText });
+        if (!delivered) {
+            delivered = _patchPendingHostMessage(targetId, { spokenStreamText: spokenText });
+        }
+        if (delivered) {
+            _muteEarlierSegmentBubblesSpokenText(targetId);
+        }
     }
 
     function _storeStagedOutcome(deliveryId, block) {

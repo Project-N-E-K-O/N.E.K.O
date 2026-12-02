@@ -411,11 +411,11 @@ test('realistic spoken split mutes earlier bubbles in the same segment without d
     assert.equal(h.messages.at(-1).spokenStreamText, 'Intro. Done again');
 });
 
-test('pending host queue retries failed flush writes up to 3 times without dropping or duplicating standalone/assistant cards', () => {
+test('pending host queue stops batch on transient failure to preserve FIFO order and drops item only after retries exhaust', () => {
     const h = createAdapterHarness({ hostReady: false, mergeMessages: false });
     h.window._nekoAssistantTurnId = 't_queued_flush';
 
-    // Host is not mounted yet: queue both an assistant bubble with attached outcome and a standalone card.
+    // Host is not mounted yet: queue two same-turn assistant bubbles (A with outcome, B) plus a standalone card.
     h.window.stageReactTaskOutcome({
         delivery_id: 'd_q_attach',
         block: sampleOutcomeBlock({ commissionId: 'c_q_attach' }),
@@ -425,7 +425,8 @@ test('pending host queue retries failed flush writes up to 3 times without dropp
         mode: 'attach',
         turn_id: 't_queued_flush',
     }), true);
-    h.window.createGeminiBubble('Queued assistant bubble.', { turnId: 't_queued_flush' });
+    const bubbleA = h.window.createGeminiBubble('Queued bubble A.', { turnId: 't_queued_flush' });
+    const bubbleB = h.window.createGeminiBubble('Queued bubble B.', { turnId: 't_queued_flush' });
 
     assert.equal(h.window.commitReactTaskOutcome({
         delivery_id: 'd_q_solo',
@@ -434,7 +435,7 @@ test('pending host queue retries failed flush writes up to 3 times without dropp
     }), true);
     assert.equal(h.messages.length, 0);
 
-    // Mount host whose first appendMessage throws, then succeeds on retry.
+    // Mount host whose first appendMessage throws on bubble A, then succeeds on retry.
     let failFirst = true;
     const origAppend = h.host.appendMessage.bind(h.host);
     h.host.appendMessage = (msg) => {
@@ -446,19 +447,90 @@ test('pending host queue retries failed flush writes up to 3 times without dropp
     };
     h.window.reactChatWindowHost = h.host;
 
-    // First flush: first item fails (re-queued), second item succeeds once.
+    // First flush: bubble A fails, so the batch stops immediately and keeps [A, B, solo] in order.
     h.window._tryFlushPendingHostMessages();
-    assert.equal(h.messages.length, 1);
-    assert.equal(h.messages[0].id, 'task-outcome-d_q_solo');
+    assert.equal(h.messages.length, 0);
 
-    // Second flush: re-queued first item succeeds once, total 2 unique messages, zero duplicates.
+    // Second flush: [A, B, solo] flush in exact original FIFO order without reversing A and B.
     h.window._tryFlushPendingHostMessages();
-    assert.equal(h.messages.length, 2);
-    assert.equal(h.messages.filter((m) => m.id === 'task-outcome-d_q_solo').length, 1);
+    assert.equal(h.messages.length, 3);
+    assert.equal(h.messages[0].id, bubbleA.dataset.reactChatMessageId);
+    assert.equal(h.messages[1].id, bubbleB.dataset.reactChatMessageId);
+    assert.equal(h.messages[2].id, 'task-outcome-d_q_solo');
     assert.equal(
-        h.messages.some((m) => m.role === 'assistant' && m.blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_q_attach')),
+        h.messages[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'c_q_attach'),
         true,
     );
+
+    // Now verify an item that permanently fails is dropped after 3 retries and unblocks later queued items.
+    const h2 = createAdapterHarness({ hostReady: false, mergeMessages: false });
+    h2.window._nekoAssistantTurnId = 't_exhaust';
+    const badRef = h2.window.createGeminiBubble('Bad bubble', { turnId: 't_exhaust' });
+    const goodRef = h2.window.createGeminiBubble('Good bubble', { turnId: 't_exhaust' });
+    const badId = badRef.dataset.reactChatMessageId;
+    const goodId = goodRef.dataset.reactChatMessageId;
+    const origAppend2 = h2.host.appendMessage.bind(h2.host);
+    h2.host.appendMessage = (msg) => {
+        if (msg.id === badId) throw new Error('permanent failure');
+        return origAppend2(msg);
+    };
+    h2.window.reactChatWindowHost = h2.host;
+
+    // Attempts 1, 2, 3 keep bad item at head and hold good item behind it.
+    h2.window._tryFlushPendingHostMessages();
+    h2.window._tryFlushPendingHostMessages();
+    h2.window._tryFlushPendingHostMessages();
+    assert.equal(h2.messages.length, 0);
+
+    // Attempt 4 exceeds retry cap (3): bad item is dropped and good item flushes immediately.
+    h2.window._tryFlushPendingHostMessages();
+    assert.equal(h2.messages.length, 1);
+    assert.equal(h2.messages[0].id, goodId);
+});
+
+test('_syncSpokenStreamTextToActiveBubble keeps earlier bubble spokenStreamText when active bubble write fails', () => {
+    const h = createAdapterHarness({ mergeMessages: false });
+    h.window._nekoAssistantTurnId = 't_mute_after_write';
+
+    // Bubble A is written and holds spoken text.
+    h.window.createGeminiBubble('Segment part A.', { turnId: 't_mute_after_write' });
+    h.window.appendMessage('Initial spoken', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+        tts_cutover: true,
+    });
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].spokenStreamText, 'Initial spoken');
+
+    // Bubble B fails host.appendMessage, so B does not exist in host or pending queue.
+    const origAppend = h.host.appendMessage.bind(h.host);
+    let failNextAppend = true;
+    h.host.appendMessage = (msg) => {
+        if (failNextAppend) {
+            failNextAppend = false;
+            throw new Error('append failed for bubble B');
+        }
+        return origAppend(msg);
+    };
+    h.window.createGeminiBubble('Segment part B.', { turnId: 't_mute_after_write' });
+    assert.equal(h.messages.length, 1);
+
+    // Subsequent spoken-only delta targets missing B: A must NOT be muted because B failed to receive it.
+    h.window.appendMessage(' more', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.equal(h.messages[0].spokenStreamText, 'Initial spoken');
+
+    // Once a new bubble C succeeds, C owns the cumulative spoken text and A is muted cleanly.
+    h.window.createGeminiBubble('Segment part C.', { turnId: 't_mute_after_write' });
+    h.window.appendMessage(' final', 'gemini', false, {
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages[0].spokenStreamText, '');
+    assert.equal(h.messages[1].spokenStreamText, 'Initial spoken more final');
 });
 
 test('openReactPowerDetail bridges to AgentHUD.openPowerWindow and returns undefined for Zod void check', () => {

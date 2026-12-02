@@ -707,9 +707,13 @@ function isSpeechPlaybackStateForCompactPreview(
 
 function getMessageBlockPreviewText(message: ChatMessage): string {
   if (typeof message.spokenStreamText === 'string') {
-    return normalizeCompactPreviewText(
-      message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, ''),
-    );
+    const spoken = message.spokenStreamText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
+    const companionParts = Array.isArray(message.blocks)
+      ? extractBlockPreviewParts(message.blocks, { skipText: true })
+          .map((part) => part.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim())
+          .filter(Boolean)
+      : [];
+    return normalizeCompactPreviewText([spoken, ...companionParts].filter(Boolean).join(' '));
   }
   if (!Array.isArray(message.blocks)) {
     return '';
