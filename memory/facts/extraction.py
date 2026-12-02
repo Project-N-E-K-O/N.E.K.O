@@ -257,12 +257,13 @@ class ExtractionMixin:
             and isinstance(extracted["facts"], list)
             and extracted["facts"]
             and all(isinstance(item, dict) for item in extracted["facts"])
-            and any(
-                isinstance(item.get("text"), str) and bool(item["text"].strip())
-                for item in extracted["facts"]
-            )
         ):
-            extracted = extracted["facts"]
+            valid_facts = [
+                item for item in extracted["facts"]
+                if isinstance(item.get("text"), str) and bool(item["text"].strip())
+            ]
+            if valid_facts:
+                extracted = valid_facts
         if not isinstance(extracted, list):
             if treat_malformed_as_failure:
                 _facts_facade.logger.warning(
