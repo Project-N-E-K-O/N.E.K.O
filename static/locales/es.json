@@ -4917,7 +4917,7 @@
                 "clearsRecentHistory": "Este cambio borrará el historial de conversación reciente (deshacer no restaurará los mensajes borrados).",
                 "conflicts": {
                     "privacy_mode_blocks_vision": "El Modo Privacidad está activado, así que el chat proactivo visual no tendrá efecto. Para desactivarlo, cámbialo manualmente en {{location}}.",
-                    "proactive_master_switch_off": "El interruptor general del chat proactivo está desactivado; esta opción se aplicará cuando lo actives (no se activará automáticamente).",
+                    "proactive_main_switch_off": "El interruptor general del chat proactivo está desactivado; esta opción se aplicará cuando lo actives (no se activará automáticamente).",
                     "custom_prompt_conflicts_with_preset": "Esta tarjeta de personaje tiene ajustes personalizados; un preajuste de persona puede entrar en conflicto o sobrescribirlos parcialmente. Para editar los ajustes originales, ve a {{location}}.",
                     "voice_incompatible_or_starting": "Esta voz no es compatible con la ruta de voz actual o hay una sesión de voz iniciándose. Revisa {{location}} o inténtalo de nuevo más tarde.",
                     "independent_asr_disabled": "El ASR independiente está desactivado; esta preferencia de proveedor surtirá efecto cuando lo actives.",

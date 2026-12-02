@@ -1271,7 +1271,7 @@ const messages = {
     },
     conflicts: {
       privacy_mode_blocks_vision: 'Privacy Mode is currently enabled, so visual proactive chat will not take effect until you change it in {location}.',
-      proactive_master_switch_off: 'Proactive chat is currently switched off overall. Only the requested item will be updated; the main switch will stay off.',
+      proactive_main_switch_off: 'Proactive chat is currently switched off overall. Only the requested item will be updated; the main switch will stay off.',
       custom_prompt_conflicts_with_preset: 'This character has a custom system prompt or hand-edited traits, which may overlap or conflict with a persona preset. You can edit the original card in {location}.',
       voice_incompatible_or_starting: 'This voice is not available on the current line, or a voice session is still starting. Check your line settings in {location}.',
       independent_asr_disabled: 'Independent ASR is currently switched off, so the provider preference will only apply once Independent ASR is turned on.',
@@ -1379,7 +1379,7 @@ const messages = {
       already_reverted: 'This setting change has already been reverted.',
       setting_drifted: 'The setting changed since this record was saved.',
       rollback_failed: 'Could not restore this setting. Please try again.',
-      remote_backend: 'The backend runs on another machine, so setting changes can be viewed here but not rolled back.',
+      remote_backend: 'This setting is only supported when running locally and cannot be rolled back on a remote backend.',
     },
   },
 }

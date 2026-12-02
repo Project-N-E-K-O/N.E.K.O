@@ -602,6 +602,8 @@ describe('the question above the composer of the compact chat', () => {
       'agent.ask.settings.uiLocations.character_editor': () => 'Character Card Manager',
       'agent.ask.settings.conflicts.custom_prompt_conflicts_with_preset': (p) =>
         `Conflicts with custom prompt; edit in ${String(p?.location ?? '')}`,
+      'agent.ask.settings.conflicts.proactive_main_switch_off': () =>
+        'Proactive Chat is currently turned off.',
     };
     vi.stubGlobal('t', (key: string, params?: Record<string, unknown>) => (dict[key] ? dict[key](params) : key));
 
@@ -622,6 +624,7 @@ describe('the question above the composer of the compact chat', () => {
           clears_recent_history: true,
           conflict_warnings: [
             { code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' },
+            { code: 'proactive_main_switch_off' },
           ],
           diffs: [
             { field: 'character.persona_preset', before: 'line 1\nline 2', after: 'energetic\npreset' },
@@ -645,6 +648,8 @@ describe('the question above the composer of the compact chat', () => {
       // Warning banners rendered for conflict_warnings, restarts_session, and clears_recent_history.
       expect(shown.at('[data-setting-warning="custom_prompt_conflicts_with_preset"]').textContent)
         .toContain('Character Card Manager');
+      expect(shown.at('[data-setting-warning="proactive_main_switch_off"]').textContent)
+        .toContain('Proactive Chat is currently turned off.');
       expect(shown.at('[data-setting-warning="restarts_session"]')).toBeTruthy();
       expect(shown.at('[data-setting-warning="clears_recent_history"]')).toBeTruthy();
       // Persona diffs are expanded by default, preserve newlines, and collapse via toggle button.

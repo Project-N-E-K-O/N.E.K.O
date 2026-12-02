@@ -1264,7 +1264,7 @@ const messages: PowerMessages = {
     },
     conflicts: {
       privacy_mode_blocks_vision: '当前已开启隐私模式，视觉主动搭话不会生效；如需调整请前往「{location}」。',
-      proactive_master_switch_off: '主动搭话总开关当前是关闭的。本次只会修改你指定的这一项，不会自动打开总开关。',
+      proactive_main_switch_off: '主动搭话总开关当前是关闭的。本次只会修改你指定的这一项，不会自动打开总开关。',
       custom_prompt_conflicts_with_preset: '当前角色卡存在自定义系统提示词或手写设定，切换人设预设可能与之重叠或冲突；原设定可在「{location}」编辑。',
       voice_incompatible_or_starting: '该音色与当前线路不兼容，或语音会话正在启动中；请在「{location}」检查线路配置。',
       independent_asr_disabled: '独立语音识别当前处于关闭状态，引擎偏好会在打开独立语音识别后生效。',
@@ -1372,7 +1372,7 @@ const messages: PowerMessages = {
       already_reverted: '这条变更已经恢复过了。',
       setting_drifted: '该设置自记录后已被修改。',
       rollback_failed: '恢复旧值失败，请稍后再试。',
-      remote_backend: '后端运行在另一台机器上，这里只能查看记录，不能恢复。',
+      remote_backend: '这项设置仅在本地运行时支持，远程后端上无法恢复。',
     },
   },
 }

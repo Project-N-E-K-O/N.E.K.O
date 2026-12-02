@@ -4917,7 +4917,7 @@
                 "clearsRecentHistory": "此更改会清空近期对话记录（撤销无法恢复已清空的对话）。",
                 "conflicts": {
                     "privacy_mode_blocks_vision": "当前已开启隐私模式，视觉主动搭话不会生效。如需关闭隐私模式，请前往「{{location}}」手动调整。",
-                    "proactive_master_switch_off": "主动搭话总开关当前处于关闭状态，此子项将在开启主动搭话后生效（不会自动打开总开关）。",
+                    "proactive_main_switch_off": "主动搭话总开关当前处于关闭状态，此子项将在开启主动搭话后生效（不会自动打开总开关）。",
                     "custom_prompt_conflicts_with_preset": "当前角色卡包含自定义设定，人设预设可能会与手写设定冲突或部分覆盖。如需修改原始设定，请前往「{{location}}」。",
                     "voice_incompatible_or_starting": "该音色与当前语音线路不兼容，或语音会话正在启动中。请检查「{{location}}」或稍后重试。",
                     "independent_asr_disabled": "独立 ASR 当前未开启，此识别引擎偏好将在开启独立 ASR 后生效。",

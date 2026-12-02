@@ -1264,7 +1264,7 @@ const messages: PowerMessages = {
     },
     conflicts: {
       privacy_mode_blocks_vision: 'El modo de privacidad está activado, por lo que el chat proactivo visual no surtirá efecto hasta que lo cambies en «{location}».',
-      proactive_master_switch_off: 'El interruptor general de chat proactivo está desactivado. Solo se actualizará el elemento solicitado y el interruptor general seguirá apagado.',
+      proactive_main_switch_off: 'El interruptor general de chat proactivo está desactivado. Solo se actualizará el elemento solicitado y el interruptor general seguirá apagado.',
       custom_prompt_conflicts_with_preset: 'Este personaje tiene un prompt de sistema personalizado o rasgos editados a mano que pueden solaparse o entrar en conflicto con el preajuste de personalidad. Puedes editar la ficha original en «{location}».',
       voice_incompatible_or_starting: 'Esta voz no es compatible con la línea actual o la sesión de voz aún se está iniciando. Revisa tu configuración en «{location}».',
       independent_asr_disabled: 'El reconocimiento de voz independiente está desactivado, por lo que el motor preferido solo se aplicará cuando lo actives.',
@@ -1372,7 +1372,7 @@ const messages: PowerMessages = {
       already_reverted: 'Este cambio de ajuste ya fue restaurado.',
       setting_drifted: 'El ajuste cambió desde que se guardó este registro.',
       rollback_failed: 'No se pudo restaurar este ajuste. Inténtalo de nuevo.',
-      remote_backend: 'El backend se ejecuta en otra máquina, por lo que aquí solo se pueden ver los registros y no restaurarlos.',
+      remote_backend: 'Este ajuste solo es compatible en ejecución local y no se puede restaurar en un backend remoto.',
     },
   },
 }

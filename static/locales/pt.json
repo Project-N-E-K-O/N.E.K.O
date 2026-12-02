@@ -4917,7 +4917,7 @@
                 "clearsRecentHistory": "Esta alteração limpará o histórico recente de conversas (desfazer não restaurará as mensagens removidas).",
                 "conflicts": {
                     "privacy_mode_blocks_vision": "O Modo Privacidade está ativado, então o bate-papo proativo visual não terá efeito. Para desativá-lo, altere manualmente em {{location}}.",
-                    "proactive_master_switch_off": "O interruptor geral do bate-papo proativo está desativado; esta opção terá efeito quando você ativá-lo (não será ligado automaticamente).",
+                    "proactive_main_switch_off": "O interruptor geral do bate-papo proativo está desativado; esta opção terá efeito quando você ativá-lo (não será ligado automaticamente).",
                     "custom_prompt_conflicts_with_preset": "Este cartão de personagem tem configurações personalizadas; uma predefinição de persona pode conflitar com elas ou sobrescrevê-las parcialmente. Para editar as configurações originais, acesse {{location}}.",
                     "voice_incompatible_or_starting": "Esta voz não é compatível com a rota de voz atual ou uma sessão de voz está iniciando. Verifique {{location}} ou tente novamente em instantes.",
                     "independent_asr_disabled": "O ASR independente está desativado; esta preferência de provedor terá efeito quando você ativá-lo.",

@@ -4917,7 +4917,7 @@
                 "clearsRecentHistory": "This change will clear recent conversation history (undoing will not restore cleared messages).",
                 "conflicts": {
                     "privacy_mode_blocks_vision": "Privacy Mode is currently on, so visual proactive chat will not take effect. To turn off Privacy Mode, change it manually in {{location}}.",
-                    "proactive_master_switch_off": "Proactive Chat is currently turned off. This option will take effect once Proactive Chat is enabled (it will not be turned on automatically).",
+                    "proactive_main_switch_off": "Proactive Chat is currently turned off. This option will take effect once Proactive Chat is enabled (it will not be turned on automatically).",
                     "custom_prompt_conflicts_with_preset": "This character card has custom settings; applying a persona preset may conflict with or partially override them. To edit the original settings, go to {{location}}.",
                     "voice_incompatible_or_starting": "This voice is incompatible with the current voice route, or a voice session is starting. Check {{location}} or try again shortly.",
                     "independent_asr_disabled": "Independent ASR is currently disabled; this recognition provider preference will take effect once Independent ASR is enabled.",

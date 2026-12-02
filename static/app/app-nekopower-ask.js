@@ -36,12 +36,13 @@
     var SETTING_DIFF_LONG_CHARS = 80;
 
     function tr(key, fallback, vars) {
+        var arg = vars ? Object.assign({}, vars, { defaultValue: fallback }) : fallback;
         var text = '';
         try {
-            if (typeof window.safeT === 'function') text = window.safeT(key, fallback);
-            else if (typeof window.t === 'function') text = window.t(key);
+            if (typeof window.safeT === 'function') text = window.safeT(key, arg);
+            else if (typeof window.t === 'function') text = window.t(key, vars ? arg : undefined);
         } catch (_) { text = ''; }
-        if (!text || text === key) text = fallback;
+        if (typeof text !== 'string' || !text || text === key) text = fallback;
         Object.keys(vars || {}).forEach(function (name) {
             text = text.split('{{' + name + '}}').join(String(vars[name])).split('{' + name + '}').join(String(vars[name]));
         });

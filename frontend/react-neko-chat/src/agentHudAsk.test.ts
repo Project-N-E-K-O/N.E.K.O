@@ -613,4 +613,58 @@ describe('what the task agents a task agent started ask', () => {
       delete window.t;
     }
   });
+
+  it('passes interpolation vars through real i18next-like safeT/t so {{location}} and proactive_main_switch_off render cleanly', () => {
+    const words = {
+      'agent.ask.settings.uiLocations.privacy': 'Privacy Settings',
+      'agent.ask.settings.uiLocations.character_editor': 'Character Card Manager',
+      'agent.ask.settings.conflicts.privacy_mode_blocks_vision': 'Privacy mode is active; change it manually in {{location}}.',
+      'agent.ask.settings.conflicts.custom_prompt_conflicts_with_preset': 'Conflicts with custom prompt in {{location}}.',
+      'agent.ask.settings.conflicts.proactive_main_switch_off': 'Proactive Chat is currently turned off.',
+    };
+    // Mimics real i18next.t(key, arg): replaces every {{var}} using arg[var] ?? '' BEFORE returning.
+    const i18nextLikeT = (key, arg) => {
+      const params = arg && typeof arg === 'object' ? arg : null;
+      const fallback = typeof arg === 'string' ? arg : (params && typeof params.defaultValue === 'string' ? params.defaultValue : key);
+      const template = Object.prototype.hasOwnProperty.call(words, key) ? words[key] : fallback;
+      return String(template).replace(/\{\{(\w+)\}\}/g, (_, name) =>
+        params && Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : '');
+    };
+    window.t = i18nextLikeT;
+    window.safeT = (key, arg) => i18nextLikeT(key, arg);
+    try {
+      const conflictQuestion = {
+        kind: 'permission',
+        id: 'q-setting-i18next',
+        category: 'self_setting',
+        options: ['once', 'deny'],
+        line: 'Enable screen vision?',
+        detail: {
+          setting_change: {
+            setting_key: 'proactive.vision_enabled',
+            risk: 'medium',
+            restarts_session: false,
+            clears_recent_history: false,
+            conflict_warnings: [
+              { code: 'privacy_mode_blocks_vision', ui_location_id: 'privacy' },
+              { code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' },
+              { code: 'proactive_main_switch_off' },
+            ],
+            diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }],
+          },
+        },
+      };
+      show([task('self-settings:Lan:i18next', { status: 'waiting_user', question: conflictQuestion })]);
+      const c = card('self-settings:Lan:i18next');
+      expect(c.querySelector('[data-setting-warning="privacy_mode_blocks_vision"]')?.textContent)
+        .toContain('Privacy mode is active; change it manually in Privacy Settings.');
+      expect(c.querySelector('[data-setting-warning="custom_prompt_conflicts_with_preset"]')?.textContent)
+        .toContain('Conflicts with custom prompt in Character Card Manager.');
+      expect(c.querySelector('[data-setting-warning="proactive_main_switch_off"]')?.textContent)
+        .toContain('Proactive Chat is currently turned off.');
+    } finally {
+      delete window.safeT;
+      delete window.t;
+    }
+  });
 });

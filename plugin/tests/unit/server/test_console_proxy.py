@@ -539,6 +539,20 @@ async def test_self_settings_changes_rollback_questions_and_remote_exemptions(ap
                 headers=_page_changes(),
             )
             assert r_slash_rb.status_code == 404
+            for bad_task_ans in (
+                "/console/commissions/task-1%5Cevil/answer",
+                "/console/commissions/task-1%0Aevil/answer",
+            ):
+                r_bad_task = await client.post(
+                    bad_task_ans,
+                    json={"question_id": "a1", "choice": "yes"},
+                    headers=_page_changes(),
+                )
+                assert r_bad_task.status_code == 404, bad_task_ans
+            from fastapi import HTTPException as FastAPIHTTPException
+            with pytest.raises(FastAPIHTTPException) as exc_info:
+                await console_proxy.answer_console_commission(None, "foo/bar")  # type: ignore[arg-type]
+            assert exc_info.value.status_code == 404
             assert len(seen) == seen_before
     finally:
         await upstream.aclose()

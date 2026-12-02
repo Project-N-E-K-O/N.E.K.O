@@ -4917,7 +4917,7 @@
                 "clearsRecentHistory": "이 변경으로 최근 대화 기록이 삭제됩니다(되돌려도 삭제된 대화는 복구되지 않습니다).",
                 "conflicts": {
                     "privacy_mode_blocks_vision": "현재 프라이버시 모드가 켜져 있어 시각 기반 사전 예방적 채팅이 동작하지 않습니다. 끄려면 '{{location}}'에서 직접 변경하세요.",
-                    "proactive_master_switch_off": "사전 예방적 채팅 전체 스위치가 현재 꺼져 있어, 이 항목은 사전 예방적 채팅을 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
+                    "proactive_main_switch_off": "사전 예방적 채팅 전체 스위치가 현재 꺼져 있어, 이 항목은 사전 예방적 채팅을 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
                     "custom_prompt_conflicts_with_preset": "현재 캐릭터 카드에 사용자 지정 설정이 있어 페르소나 프리셋과 충돌하거나 일부 덮어쓸 수 있습니다. 원본 설정을 수정하려면 '{{location}}'으로 이동하세요.",
                     "voice_incompatible_or_starting": "이 음성은 현재 음성 경로와 호환되지 않거나 음성 세션이 시작 중입니다. '{{location}}'을(를) 확인하거나 잠시 후 다시 시도하세요.",
                     "independent_asr_disabled": "독립 ASR이 현재 꺼져 있어, 이 음성 인식 제공자 설정은 독립 ASR을 켠 뒤에 적용됩니다.",

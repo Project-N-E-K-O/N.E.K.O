@@ -750,7 +750,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "29276f6fc9330aa943a260e995a393072dd25f6a0e6eed66173ca6a36d29e6a9"
+LOCALE_KEY_SIGNATURE = "a10f54a5c4e23735ecbbc6bd4f41014cdf6dfbaffdc830ea7187fd21f6aa6924"
 
 
 _BUMP_INSTRUCTIONS = (

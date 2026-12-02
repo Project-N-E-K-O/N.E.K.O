@@ -367,6 +367,7 @@ async def answer_console_commission(request: Request, commission_id: str) -> JSO
     if commission_id.startswith(_MAIN_LOCAL_CARD_PREFIXES):
         encoded_id = _safe_segment(commission_id)
         return await _forward_main(request, f"/api/agent/commissions/{encoded_id}/answer")
+    _safe_segment(commission_id)
     return await _forward(request, f"commissions/{commission_id}/answer")
 
 

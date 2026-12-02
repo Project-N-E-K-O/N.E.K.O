@@ -1264,7 +1264,7 @@ const messages: PowerMessages = {
     },
     conflicts: {
       privacy_mode_blocks_vision: '目前已開啟隱私模式，視覺主動搭話不會生效；如需調整請前往「{location}」。',
-      proactive_master_switch_off: '主動搭話總開關目前是關閉的。本次只會修改你指定的這一項，不會自動開啟總開關。',
+      proactive_main_switch_off: '主動搭話總開關目前是關閉的。本次只會修改你指定的這一項，不會自動開啟總開關。',
       custom_prompt_conflicts_with_preset: '目前角色卡存在自訂系統提示詞或手寫設定，切換人設預設可能與之重疊或衝突；原設定可在「{location}」編輯。',
       voice_incompatible_or_starting: '該音色與目前線路不相容，或語音工作階段正在啟動中；請在「{location}」檢查線路設定。',
       independent_asr_disabled: '獨立語音辨識目前處於關閉狀態，引擎偏好會在開啟獨立語音辨識後生效。',
@@ -1372,7 +1372,7 @@ const messages: PowerMessages = {
       already_reverted: '這筆變更已經還原過了。',
       setting_drifted: '該設定自紀錄後已被修改。',
       rollback_failed: '還原舊值失敗，請稍後再試。',
-      remote_backend: '後端執行在另一台機器上，這裡只能檢視紀錄，不能還原。',
+      remote_backend: '這項設定僅在本地執行時支援，遠端後端上無法還原。',
     },
   },
 }

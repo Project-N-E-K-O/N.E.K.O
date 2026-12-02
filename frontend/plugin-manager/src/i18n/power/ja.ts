@@ -1264,7 +1264,7 @@ const messages: PowerMessages = {
     },
     conflicts: {
       privacy_mode_blocks_vision: '現在プライバシーモードがオンのため、画面認識の自発トークは動作しません。調整するには「{location}」を開いてください。',
-      proactive_master_switch_off: '自発トークのメインスイッチが現在オフです。指定された項目のみ更新され、メインスイッチはオフのまま維持されます。',
+      proactive_main_switch_off: '自発トークのメインスイッチが現在オフです。指定された項目のみ更新され、メインスイッチはオフのまま維持されます。',
       custom_prompt_conflicts_with_preset: 'このキャラクターにはカスタムのシステムプロンプトまたは手入力設定があり、性格プリセットと重複・競合する可能性があります。元の設定は「{location}」で編集できます。',
       voice_incompatible_or_starting: 'この音声は現在の回線で利用できないか、音声セッションが起動中です。「{location}」で回線設定を確認してください。',
       independent_asr_disabled: '独立音声認識が現在オフのため、エンジン設定は独立音声認識をオンにした後で有効になります。',
@@ -1372,7 +1372,7 @@ const messages: PowerMessages = {
       already_reverted: 'この変更はすでに元に戻されています。',
       setting_drifted: '記録後にこの設定が変更されています。',
       rollback_failed: '設定を元に戻せませんでした。しばらくしてから再試行してください。',
-      remote_backend: 'バックエンドが別マシンで稼働しているため、履歴の閲覧のみ可能で復元はできません。',
+      remote_backend: 'この設定はローカル実行時のみ対応しているため、リモートバックエンドでは復元できません。',
     },
   },
 }

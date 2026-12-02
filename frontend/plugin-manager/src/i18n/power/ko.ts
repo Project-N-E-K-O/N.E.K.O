@@ -1264,7 +1264,7 @@ const messages: PowerMessages = {
     },
     conflicts: {
       privacy_mode_blocks_vision: '현재 프라이버시 모드가 켜져 있어 시각 기반 먼저 말 걸기가 동작하지 않습니다. 「{location}」에서 조정해 주세요.',
-      proactive_master_switch_off: '먼저 말 걸기 전체 스위치가 현재 꺼져 있습니다. 요청한 항목만 변경되며 전체 스위치는 꺼진 상태로 유지됩니다.',
+      proactive_main_switch_off: '먼저 말 걸기 전체 스위치가 현재 꺼져 있습니다. 요청한 항목만 변경되며 전체 스위치는 꺼진 상태로 유지됩니다.',
       custom_prompt_conflicts_with_preset: '이 캐릭터에 사용자 지정 시스템 프롬프트나 직접 입력한 설정이 있어 성격 프리셋과 겹치거나 충돌할 수 있습니다. 원본 카드는 「{location}」에서 편집할 수 있습니다.',
       voice_incompatible_or_starting: '현재 회선에서 사용할 수 없는 음성이거나 음성 세션이 시작 중입니다. 「{location}」에서 회선 설정을 확인해 주세요.',
       independent_asr_disabled: '독립 음성 인식이 현재 꺼져 있어, 엔진 선호 설정은 독립 음성 인식을 켠 후에 적용됩니다.',
@@ -1372,7 +1372,7 @@ const messages: PowerMessages = {
       already_reverted: '이 변경은 이미 되돌려졌습니다.',
       setting_drifted: '기록 이후 이 설정이 변경되었습니다.',
       rollback_failed: '이전 값 복원에 실패했습니다. 잠시 후 다시 시도해 주세요.',
-      remote_backend: '백엔드가 다른 머신에서 실행 중이므로 기록 조회만 가능하며 복원할 수 없습니다.',
+      remote_backend: '이 설정은 로컬 실행 시에만 지원되므로 원격 백엔드에서는 복원할 수 없습니다.',
     },
   },
 }

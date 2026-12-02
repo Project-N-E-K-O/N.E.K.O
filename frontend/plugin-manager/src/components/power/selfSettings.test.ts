@@ -187,6 +187,9 @@ describe('ask.ts setting_change helpers', () => {
 
     const c1 = settingConflictText({ code: 'privacy_mode_blocks_vision', ui_location_id: 'privacy' }, i18nEn.t, i18nEn.te)
     expect(c1).toContain(powerEn.settings.uiLocations.privacy)
+    const c2 = settingConflictText({ code: 'proactive_main_switch_off', ui_location_id: '' }, i18nEn.t, i18nEn.te)
+    expect(c2).toBe(powerEn.settings.conflicts.proactive_main_switch_off)
+    expect(c2).not.toBe('proactive_main_switch_off')
 
     const withChoices = { kind: 'permission', choices: ['once', 'deny'] } as unknown as BoardAsk
     expect(askOptions(withChoices)).toEqual(['once', 'deny'])
@@ -637,7 +640,7 @@ describe('8-language power.settings locale parity, focusModeEnabled semantics, a
 
   it('keeps identical key sets across all 8 power locale modules, avoids forbidden terms, and never inverts focusModeEnabled', () => {
     const refPaths = collectLeafPaths(powerEn.settings, 'settings').map(([path]) => path).sort()
-    const forbidden = /\bmaster\b|主人|ご主人|주인|хозяин/i
+    const forbidden = /(?:^|[^a-zA-Z])master(?:[^a-zA-Z]|$)|主人|ご主人|주인|хозяин/i
     const invertedFocusLabel = /允许打断|允許打斷|allow interrupt/i
 
     for (const [locale, messages] of Object.entries(allLocales)) {
@@ -646,9 +649,14 @@ describe('8-language power.settings locale parity, focusModeEnabled semantics, a
       expect(entries.map(([path]) => path).sort(), locale).toEqual(refPaths)
 
       for (const [path, value] of entries) {
+        expect(path, `${locale}.${path}`).not.toMatch(forbidden)
         expect(value.trim().length, `${locale}.${path}`).toBeGreaterThan(0)
         expect(value, `${locale}.${path}`).not.toMatch(forbidden)
       }
+
+      const conflicts = settings.conflicts as Record<string, string>
+      expect(conflicts.proactive_main_switch_off?.trim().length, `${locale}.settings.conflicts.proactive_main_switch_off`).toBeGreaterThan(0)
+      expect((conflicts as Record<string, unknown>).proactive_master_switch_off, `${locale} must not use legacy master key`).toBeUndefined()
 
       const focusLabel = ((settings.keys as Record<string, string>)?.focusModeEnabled) ?? ''
       expect(focusLabel, `${locale}.settings.keys.focusModeEnabled`).not.toMatch(invertedFocusLabel)
