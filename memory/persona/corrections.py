@@ -49,6 +49,10 @@ from utils.file_utils import (
     read_json_async,
     robust_json_loads,
 )
+from utils.tokenize import (
+    take_lines_within_token_budget,
+    truncate_to_tokens,
+)
 
 
 
@@ -59,6 +63,9 @@ from ._shared import (
 _VALID_CORRECTION_ACTIONS = frozenset({
     'merge', 'keep_new', 'keep_old', 'keep_both',
 })
+# Per-side token cap for each old_text / new_text fed into the batch correction
+# prompt; the full batch is then bounded by PERSONA_MERGE_POOL_MAX_TOKENS.
+_CORRECTION_SIDE_MAX_TOKENS = 250
 
 
 def _has_applied_cid(entry_obj: object, target_cid: str) -> bool:
@@ -638,6 +645,10 @@ class CorrectionsMixin:
             # incorrectly.
             allowed_indices = {i for i, _ in pairs}
 
+            from config import (
+                MEMORY_LLM_HARD_TIMEOUT_SECONDS,
+                PERSONA_MERGE_POOL_MAX_TOKENS,
+            )
             from config.prompts.prompts_memory import (
                 get_persona_correction_pair_labels,
             )
@@ -649,13 +660,27 @@ class CorrectionsMixin:
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            batch_text = "\n".join(
-                f"[{i}] {old_label}: {item['old_text']} | "
-                f"{new_label}: {item['new_text']} | old trust="
-                f"{_correction_prompt_trust_band(item, 'old')} | new trust="
-                f"{_correction_prompt_trust_band(item, 'new')}"
-                for i, item in pairs
+            pair_lines: list[str] = []
+            for i, item in pairs:
+                capped_old = truncate_to_tokens(
+                    str(item['old_text']), _CORRECTION_SIDE_MAX_TOKENS,
+                )
+                capped_new = truncate_to_tokens(
+                    str(item['new_text']), _CORRECTION_SIDE_MAX_TOKENS,
+                )
+                pair_lines.append(
+                    f"[{i}] {old_label}: {capped_old} | "
+                    f"{new_label}: {capped_new} | old trust="
+                    f"{_correction_prompt_trust_band(item, 'old')} | new trust="
+                    f"{_correction_prompt_trust_band(item, 'new')}"
+                )
+            kept_lines, dropped_count = take_lines_within_token_budget(
+                pair_lines, PERSONA_MERGE_POOL_MAX_TOKENS,
             )
+            if dropped_count:
+                pairs = pairs[:len(kept_lines)]
+                allowed_indices = {i for i, _ in pairs}
+            batch_text = "\n".join(kept_lines)
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
                 count=len(pairs),
@@ -675,8 +700,7 @@ class CorrectionsMixin:
                 # aapply_signal。
                 # There is no business retry here; one attempt is terminal. Explicitly enable thinking; budget and fallback are in
                 # memory.thinking_llm。
-                from config import MEMORY_LLM_HARD_TIMEOUT_SECONDS
-                resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # correction prompt built from PERSONA_MERGE_POOL_MAX_TOKENS-capped entity pool.
+                resp, _ = await ainvoke_thinking(
                     api_config, prompt,
                     timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS,
                     call_label=f"{name} memory_correction",

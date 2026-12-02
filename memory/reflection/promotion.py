@@ -600,10 +600,14 @@ class PromotionMixin:
             # promoted_ids loses denied changes for pure FACT_REJECTED_CARD batches.
             if transitions:
                 await self.asave_reflections(lanlan_name, reflections)
-                handled_ids = confirmed_ids + promoted_ids + denied_ids
-                if handled_ids:
+                confirmed_or_promoted = confirmed_ids + promoted_ids
+                if confirmed_or_promoted:
                     await self._abatch_mark_surfaced_handled(
-                        lanlan_name, handled_ids, 'confirmed',
+                        lanlan_name, confirmed_or_promoted, 'confirmed',
+                    )
+                if denied_ids:
+                    await self._abatch_mark_surfaced_handled(
+                        lanlan_name, denied_ids, 'denied',
                     )
 
         return transitions

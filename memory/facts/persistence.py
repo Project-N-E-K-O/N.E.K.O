@@ -370,6 +370,8 @@ class PersistenceMixin:
         """Rename v1 entity values ('user'→'master', 'ai'→'neko') in-place."""
         changed = False
         for f in facts:
+            if not isinstance(f, dict):
+                continue
             old = f.get('entity')
             new = cls._ENTITY_RENAMES.get(old)
             if new:
@@ -456,13 +458,18 @@ class PersistenceMixin:
                     disk_ai_disclosure_ids = disk_disclosure_ids - disk_other_source_ids
                     if absorbed_ids or signal_processed_ids:
                         for f in facts:
-                            if f.get('id') in absorbed_ids:
+                            if not isinstance(f, dict):
+                                continue
+                            fid = _readable_fact_id(f)
+                            if fid is None:
+                                continue
+                            if fid in absorbed_ids:
                                 f['absorbed'] = True
                             unsealed = (
-                                f.get('id') in just_unsealed_ids
-                                and f.get('id') in disk_ai_disclosure_ids
+                                fid in just_unsealed_ids
+                                and fid in disk_ai_disclosure_ids
                             )
-                            if f.get('id') in signal_processed_ids and not unsealed:
+                            if fid in signal_processed_ids and not unsealed:
                                 f['signal_processed'] = True
                 _facts_facade.atomic_write_json(path, facts, indent=2, ensure_ascii=False)
             except Exception:

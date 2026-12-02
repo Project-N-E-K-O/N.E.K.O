@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
+from memory._reflection.ontology import validate_reflection_ontology
 from memory.evidence import (
     counted_fact_ids,
     merge_fact_source_counts,
@@ -22,6 +23,7 @@ from memory.speaker_trust import (
     normalize_trust,
     provenance_of_entries,
 )
+from memory.temporal import _parse_iso_safe, explicit_event_window, to_naive_local
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Memory")
@@ -40,12 +42,156 @@ def _parse_oldest_at(value: object) -> tuple[datetime, str] | None:
     """Return ``(naive_local_dt, original_iso)`` when ``value`` is a valid ISO timestamp."""
     if not isinstance(value, str) or not value.strip():
         return None
-    from memory.temporal import _parse_iso_safe, to_naive_local
-
     parsed = to_naive_local(_parse_iso_safe(value))
     if parsed is None:
         return None
     return parsed, value
+
+
+def _normalize_ontology_candidate(value: object) -> str | None:
+    """Return stripped non-empty string for an ontology field, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _resolve_ontology_metadata(
+    entity: str,
+    produce: dict,
+    srcs: list[dict],
+) -> tuple[str | None, str | None]:
+    """Validate ``produce`` ontology fields, falling back to valid source values.
+
+    Validates ``relation_type`` and ``temporal_scope`` independently via
+    ``validate_reflection_ontology`` so one invalid field never discards the
+    other valid field, and never stores bogus or cross-entity ontology strings.
+    """
+    relation_type: str | None = None
+    raw_produce_rt = produce.get("relation_type")
+    cand_rt = _normalize_ontology_candidate(raw_produce_rt)
+    if cand_rt is not None:
+        ok, reason = validate_reflection_ontology(entity, cand_rt, None, "")
+        if ok:
+            relation_type = cand_rt
+        else:
+            logger.debug(
+                "[Refine] Falling back from invalid produce relation_type "
+                "(entity=%s, reason=%s)",
+                entity,
+                reason,
+            )
+    elif raw_produce_rt is not None:
+        logger.debug(
+            "[Refine] Falling back from non-string/empty produce relation_type "
+            "(entity=%s, type=%s)",
+            entity,
+            type(raw_produce_rt).__name__,
+        )
+    if relation_type is None:
+        for source in srcs:
+            if not isinstance(source, dict):
+                continue
+            src_rt = _normalize_ontology_candidate(source.get("relation_type"))
+            if src_rt is not None and validate_reflection_ontology(
+                entity, src_rt, None, "",
+            )[0]:
+                relation_type = src_rt
+                break
+
+    temporal_scope: str | None = None
+    raw_produce_ts = produce.get("temporal_scope")
+    cand_ts = _normalize_ontology_candidate(raw_produce_ts)
+    if cand_ts is not None:
+        ok, reason = validate_reflection_ontology(entity, None, cand_ts, "")
+        if ok:
+            temporal_scope = cand_ts
+        else:
+            logger.debug(
+                "[Refine] Falling back from invalid produce temporal_scope "
+                "(entity=%s, reason=%s)",
+                entity,
+                reason,
+            )
+    elif raw_produce_ts is not None:
+        logger.debug(
+            "[Refine] Falling back from non-string/empty produce temporal_scope "
+            "(entity=%s, type=%s)",
+            entity,
+            type(raw_produce_ts).__name__,
+        )
+    if temporal_scope is None:
+        for source in srcs:
+            if not isinstance(source, dict):
+                continue
+            src_ts = _normalize_ontology_candidate(source.get("temporal_scope"))
+            if src_ts is not None and validate_reflection_ontology(
+                entity, None, src_ts, "",
+            )[0]:
+                temporal_scope = src_ts
+                break
+
+    return relation_type, temporal_scope
+
+
+def _pick_temporal_boundary(values: list[str], *, latest: bool) -> str | None:
+    """Pick an original ISO boundary after ordering represented instants."""
+    parsed: list[tuple[datetime, str]] = []
+    for value in values:
+        item = _parse_oldest_at(value)
+        if item is not None:
+            parsed.append(item)
+    if parsed:
+        pick = max if latest else min
+        return pick(parsed, key=lambda item: item[0])[1]
+    return values[0] if values else None
+
+
+def _latest_temporal_source(srcs: list[dict]) -> dict:
+    """Choose metadata from the newest explicitly windowed source when available."""
+    dated: list[tuple[datetime, dict]] = []
+    for source in srcs:
+        if not isinstance(source, dict):
+            continue
+        start_iso, end_iso = explicit_event_window(source)
+        represented = _parse_oldest_at(start_iso)
+        if represented is None:
+            represented = _parse_oldest_at(end_iso)
+        if represented is not None:
+            dated.append((represented[0], source))
+    if dated:
+        return max(dated, key=lambda item: item[0])[1]
+    return srcs[0] if srcs else {}
+
+
+def _merged_event_window(srcs: list[dict]) -> tuple[str | None, str | None]:
+    """Compute the event time-window union across all merged sources.
+
+    Mirrors ``memory/scoped_refine.py``: uses explicit event windows (excluding
+    synthesis-time ``created_at`` fallbacks), picks the earliest valid
+    ``event_start_at``, and leaves ``event_end_at`` open (``None``) when any
+    explicitly windowed source is open-ended; otherwise picks the latest valid
+    ``event_end_at``.
+    """
+    explicit_windows = [
+        window for window in (
+            explicit_event_window(source)
+            for source in srcs
+            if isinstance(source, dict)
+        )
+        if any(boundary is not None for boundary in window)
+    ]
+    if not explicit_windows:
+        return None, None
+    starts = [start for start, _ in explicit_windows if start]
+    ends = [end for _, end in explicit_windows]
+    merged_start = _pick_temporal_boundary(starts, latest=False)
+    merged_end = (
+        None
+        if (not ends or any(end is None for end in ends))
+        else _pick_temporal_boundary(ends, latest=True)
+    )
+    return merged_start, merged_end
 
 
 def _merged_source_facts_oldest_at(
@@ -237,8 +383,9 @@ def build_split_reflection(
 ) -> dict:
     """Build one reflection produced by a split action."""
     text = str(produce_item.get("text", "")).strip()
-    relation_type = produce_item.get("relation_type") or src.get("relation_type")
-    temporal_scope = produce_item.get("temporal_scope") or src.get("temporal_scope")
+    relation_type, temporal_scope = _resolve_ontology_metadata(
+        entity, produce_item, [src],
+    )
     denominator = max(int(split_count), 2)
     status = src.get("status") or "pending"
     built = {
@@ -295,11 +442,8 @@ def build_merge_reflection(
     caller has them; they join the source accounting.
     """
     text = str(produce.get("text", "")).strip()
-    relation_type = produce.get("relation_type") or (
-        srcs[0].get("relation_type") if srcs else None
-    )
-    temporal_scope = produce.get("temporal_scope") or (
-        srcs[0].get("temporal_scope") if srcs else None
+    relation_type, temporal_scope = _resolve_ontology_metadata(
+        entity, produce, srcs,
     )
     combined_fact_ids: set[str] = set(fact_source_ids)
     for source in srcs:
@@ -315,6 +459,8 @@ def build_merge_reflection(
         default=0.0,
     )
     first = srcs[0] if srcs else {}
+    temporal_source = _latest_temporal_source(srcs)
+    merged_start, merged_end = _merged_event_window(srcs)
     built = {
         "id": id_factory(text),
         "text": text,
@@ -326,9 +472,9 @@ def build_merge_reflection(
         "relation_type": relation_type,
         "temporal_scope": temporal_scope,
         "subject": first.get("subject"),
-        "event_when_raw": first.get("event_when_raw"),
-        "event_start_at": first.get("event_start_at"),
-        "event_end_at": first.get("event_end_at"),
+        "event_when_raw": temporal_source.get("event_when_raw"),
+        "event_start_at": merged_start,
+        "event_end_at": merged_end,
         "schema_version": first.get("schema_version", 2),
     }
     if best_status == "confirmed":

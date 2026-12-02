@@ -1048,7 +1048,16 @@ class WritePipelineMixin:
                     )
 
                 if self._time_indexed is not None:
-                    await self._time_indexed.aindex_fact(lanlan_name, fact_entry['id'], text)
+                    indexed = await self._time_indexed.aindex_fact(
+                        lanlan_name, fact_entry['id'], text,
+                    )
+                    if indexed is False:
+                        _facts_facade.logger.warning(
+                            "[FactStore] %s: FTS 索引事实失败 (fact_id=%s entity=%s)",
+                            lanlan_name,
+                            fact_entry['id'],
+                            fact_entry.get('entity', '?'),
+                        )
 
             # Save additions, source upgrades and reconciled evidence. Without
             # upgrade persistence, B after A hits hash but
@@ -1095,8 +1104,10 @@ class WritePipelineMixin:
                         f"len={len(nf.get('text','') or '')}"
                     )
                 else:
+                    # Never log private fact plaintext via logger: metadata and length only.
                     _facts_facade.logger.debug(
-                        f"   - [{nf.get('entity','?')}/{nf.get('source','?')}] {nf.get('text','')[:80]}"
+                        f"   - [{nf.get('entity','?')}/{nf.get('source','?')}] "
+                        f"len={len(nf.get('text','') or '')}"
                     )
         if upgraded_count:
             _facts_facade.logger.info(

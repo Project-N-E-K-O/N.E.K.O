@@ -66,6 +66,33 @@ def _uid(name):
     return get_character_uid(profile) if isinstance(profile, dict) else None
 
 
+def _cached_uid(name):
+    """Read character UID from ConfigManager's in-memory cache without disk IO.
+
+    Returns ``(has_cache, uid)``. When ``has_cache`` is True, the runtime
+    ``ConfigManager`` owns an in-memory character cache so event-loop callers
+    avoid blocking ``load_characters()``; ``uid`` is the cached UID or ``None``
+    when the cache is cold or does not hold ``name``.
+    """
+    cm = runtime._config_manager
+    cache_lock = getattr(cm, '_characters_cache_lock', None)
+    if cache_lock is None:
+        return False, None
+    with cache_lock:
+        cache = getattr(cm, '_characters_cache', None)
+        if not isinstance(cache, dict):
+            return True, None
+        profile = (cache.get('猫娘') or {}).get(name)
+    return True, (get_character_uid(profile) if isinstance(profile, dict) else None)
+
+
+async def _auid(name):
+    """Resolve character UID asynchronously via ``aload_characters``."""
+    data = await runtime._config_manager.aload_characters()
+    profile = data.get('猫娘', {}).get(name)
+    return get_character_uid(profile) if isinstance(profile, dict) else None
+
+
 def _binding(uid):
     from services.chat_sync.runtime import _BUILTIN_SERVICE_URL
 
@@ -467,41 +494,55 @@ def _raise_lineage(name):
     atomic_write_json(path, state, ensure_ascii=False, indent=2)
 
 
-def queue_capture(name, *, force=False):
-    """Queue after owner locks are released; never await network from organization."""
-    uid = _uid(name)
-    if uid is None:
-        return
-    _capture_intents[uid] = force or _capture_intents.get(uid, False)
-    _capture_requests[name] = _capture_intents[uid] or _capture_requests.get(name, False)
+def _queue_capture_with_uid(name, uid, *, force=False):
+    """Enqueue a local snapshot capture using a known ``uid``, or ``None`` to
+    resolve ``uid`` asynchronously inside the worker task."""
+    if uid is not None:
+        _capture_intents[uid] = force or _capture_intents.get(uid, False)
+        _capture_requests[name] = _capture_intents[uid] or _capture_requests.get(name, False)
+    else:
+        _capture_requests[name] = force or _capture_requests.get(name, False)
     if name in _capture_tasks:
         return
+    resolved = [uid]
 
     async def run():
+        resolved_uid = resolved[0]
+        if resolved_uid is None:
+            resolved_uid = await _auid(name)
+            if resolved_uid is None:
+                _capture_requests.pop(name, None)
+                return
+            resolved[0] = resolved_uid
+            _capture_intents[resolved_uid] = (
+                _capture_requests.get(name, False)
+                or _capture_intents.get(resolved_uid, False)
+            )
+            _capture_requests[name] = _capture_intents[resolved_uid]
         delay = 0.2
         while name in _capture_requests:
             await asyncio.sleep(delay)
             requested = _capture_requests.pop(name)
             try:
-                if not await asyncio.to_thread(_publishable, uid):
+                if not await asyncio.to_thread(_publishable, resolved_uid):
                     # Unsynced characters must not queue behind the owner locks;
                     # _capture would reach the same verdict after taking them.
                     if name not in _capture_requests:
-                        _capture_intents.pop(uid, None)
+                        _capture_intents.pop(resolved_uid, None)
                     delay = 0.2
                     continue
                 # Incorporate downloaded facts before timestamping a new local view.
-                await consume(uid)
+                await consume(resolved_uid)
                 async with _views_locked(name):
-                    captured = await _complete_file_commit(_capture, name, requested, uid, True)
+                    captured = await _complete_file_commit(_capture, name, requested, resolved_uid, True)
                 if captured is not None and name not in _capture_requests:
-                    _capture_intents.pop(uid, None)
+                    _capture_intents.pop(resolved_uid, None)
                 delay = 0.2
             except LongTermMemoryCapacityExceeded:
                 # The same unchanged views cannot succeed on a timer. A later
                 # memory update queues a fresh capture without trimming history.
                 if name not in _capture_requests:
-                    _capture_intents.pop(uid, None)
+                    _capture_intents.pop(resolved_uid, None)
                 delay = 0.2
             except Exception:
                 _capture_requests[name] = requested or _capture_requests.get(name, False)
@@ -514,17 +555,32 @@ def queue_capture(name, *, force=False):
             if task.cancelled():
                 _capture_requests.pop(name, None)
             elif name in _capture_requests:
-                queue_capture(name)
+                _queue_capture_with_uid(name, resolved[0])
     task = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
     _capture_tasks[name] = task
     task.add_done_callback(finished)
 
 
-def queue_capture_after_extraction(name):
-    """Publish what extraction just saved, once the burst of windows settles."""
-    uid = _uid(name)
+def queue_capture(name, *, force=False):
+    """Queue after owner locks are released; never await network from organization."""
+    has_cache, uid = _cached_uid(name)
+    if not has_cache:
+        uid = _uid(name)
+        if uid is None:
+            return
+    _queue_capture_with_uid(name, uid, force=force)
+
+
+async def aqueue_capture(name, *, force=False):
+    """Async twin of ``queue_capture`` that resolves UID via ``aload_characters``."""
+    uid = await _auid(name)
     if uid is None:
         return
+    _queue_capture_with_uid(name, uid, force=force)
+
+
+def _touch_owed_mark(name, uid):
+    """Persist the owed-capture sentinel file for ``uid`` (sync disk IO)."""
     try:
         # The facts and progress are on disk but their snapshot is a minute away. The
         # mark outlives a shutdown in that minute, so the capture is made after restart
@@ -534,6 +590,9 @@ def queue_capture_after_extraction(name):
         owed.touch()
     except OSError:
         logger.debug(f'[LongTermSync] {name}: capture mark not saved')
+
+
+def _spawn_extraction_capture(name, uid=None):
     if name in _extraction_captures:
         return
 
@@ -542,9 +601,33 @@ def queue_capture_after_extraction(name):
             await asyncio.sleep(EXTRACTION_CAPTURE_DELAY_SECONDS)
         finally:
             _extraction_captures.pop(name, None)
-        queue_capture(name)
+        if uid is not None:
+            _queue_capture_with_uid(name, uid)
+        else:
+            await aqueue_capture(name)
 
     _extraction_captures[name] = _track_character_post_turn_task(name, runtime._spawn_background_task(run()))
+
+
+def queue_capture_after_extraction(name):
+    """Publish what extraction just saved, once the burst of windows settles."""
+    has_cache, uid = _cached_uid(name)
+    if not has_cache or uid is None:
+        uid = _uid(name)
+    if uid is None:
+        return
+    _touch_owed_mark(name, uid)
+    _spawn_extraction_capture(name, uid)
+
+
+async def aqueue_capture_after_extraction(name):
+    """Async twin of ``queue_capture_after_extraction`` that keeps UID lookup
+    and owed-mark file IO off the event loop."""
+    uid = await _auid(name)
+    if uid is None:
+        return
+    await asyncio.to_thread(_touch_owed_mark, name, uid)
+    _spawn_extraction_capture(name, uid)
 
 
 def _now_ms():
@@ -691,7 +774,10 @@ def _tend_organizer_state(name, rank):
 async def tend_organizer(name):
     """Claim, renew or release the organizer role for one character when its rules say so."""
     rank = await _organizer_rank()
-    if rank is None or not await asyncio.to_thread(_publishable, _uid(name)):
+    if rank is None:
+        return False
+    uid = await _auid(name)
+    if uid is None or not await asyncio.to_thread(_publishable, uid):
         return False
     async with _views_locked(name):
         def step():
@@ -699,7 +785,7 @@ async def tend_organizer(name):
                 return _tend_organizer_state(name, rank)
         due = await _complete_file_commit(step)
     if due:
-        queue_capture(name)
+        _queue_capture_with_uid(name, uid)
     return due
 
 
@@ -757,7 +843,7 @@ def resume_captures(characters):
             continue
         name = validate_lanlan_name(names[uid])
         if name not in _capture_tasks and runtime._is_character_publication_admitted(name):
-            queue_capture(name, force=force)
+            _queue_capture_with_uid(name, uid, force=force)
 
 
 def _write_snapshot(name, payload, *, check_only=False):
@@ -956,9 +1042,11 @@ def register_replay(reconciler, persona_manager=None, fact_store=None):
 async def consume(uid):
     adapter = DesktopLongTermAdapter(runtime._config_manager)
     path = adapter.incoming_path(uid)
-    if not path.is_file():
-        return False
-    if _authority() is None:
+
+    def _ready():
+        return path.is_file() and _authority() is not None
+
+    if not await asyncio.to_thread(_ready):
         return False
     data = await runtime._config_manager.aload_characters()
     name = next((name for name, profile in data.get('猫娘', {}).items()

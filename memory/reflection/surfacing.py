@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 
 
 from memory.evidence import evidence_score
-
+from memory.introspection import is_permanently_suppressed
 
 
 from utils.file_utils import (
@@ -34,6 +34,10 @@ from utils.file_utils import (
 
 
 from utils.token_tracker import set_call_type
+from utils.tokenize import (
+    take_lines_within_token_budget,
+    truncate_to_tokens,
+)
 
 from memory.persona import (
     SUPPRESS_COOLDOWN_HOURS,
@@ -72,6 +76,11 @@ from ._shared import (
 # surfaced.json or turned into evidence (app/memory_server/post_turn.py).
 # "engaged" = went on with the topic or let it stand, without saying yes.
 REFLECTION_FEEDBACK_KINDS = frozenset({'confirmed', 'engaged', 'denied', 'ignored'})
+# Verdicts accepted by periodic confirmed-reflection rebuttal checks.
+_REBUTTAL_FEEDBACK_KINDS = frozenset({'denied', 'ignored'})
+# Total token cap for user messages fed to feedback/rebuttal checks (each
+# message is first capped individually at RECENT_PER_MESSAGE_MAX_TOKENS).
+_FEEDBACK_MESSAGES_MAX_TOKENS = 4000
 
 
 class SurfacingMixin:
@@ -361,19 +370,33 @@ class SurfacingMixin:
                 await self.asave_reflections(lanlan_name, reflections)
             await self.asave_surfaced(lanlan_name, surfaced)
 
-    async def check_feedback(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
-        """Check if user's recent messages confirm/deny surfaced reflections.
+    async def _snapshot_pending_surfaced_locked(
+        self, lanlan_name: str,
+    ) -> tuple[list[dict], dict[str, object]]:
+        """Snapshot pending surfaced rows while holding the character lock."""
+        surfaced = await self.aload_surfaced(lanlan_name)
+        pending_surfaced = [
+            dict(s) for s in surfaced
+            if isinstance(s, dict)
+            and s.get('feedback') is None
+            and s.get('reflection_id')
+        ]
+        snapshot_surfaced_at = {
+            s['reflection_id']: s.get('surfaced_at')
+            for s in pending_surfaced
+        }
+        return pending_surfaced, snapshot_surfaced_at
 
-        Returns list of {reflection_id, feedback} dicts, or None on LLM/processing failure.
-
-        P2.a.2: this method writes back surfaced.json (line 572), so it must be
-        serialized under the character lock with arecord_surfaced /
-        aconfirm_promotion / areject_promotion.
-        """
-        async with self._get_alock(lanlan_name):
-            return await self._check_feedback_locked(lanlan_name, user_messages)
-
-    async def _check_feedback_locked(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+    async def _run_feedback_check_llm(
+        self, pending_surfaced: list[dict], user_messages: list[str],
+    ) -> list[dict] | None:
+        """Invoke the feedback classification LLM with token-bounded prompt inputs."""
+        from config import (
+            LLM_OUTPUT_GUARD_MAX_TOKENS,
+            RECENT_PER_MESSAGE_MAX_TOKENS,
+            REFLECTION_RENDER_MAX_TOKENS,
+            REFLECTION_TEXT_MAX_TOKENS,
+        )
         from config.prompts.prompts_memory import get_reflection_feedback_prompt
         from utils.language_utils import (
             detect_prompt_language_with_ascii_fallback,
@@ -381,15 +404,28 @@ class SurfacingMixin:
         )
         from utils.llm_client import create_chat_llm_async
 
-        surfaced = await self.aload_surfaced(lanlan_name)
-        pending_surfaced = [s for s in surfaced if s.get('feedback') is None]
-        if not pending_surfaced:
-            return []
-
-        reflections_text = "\n".join(
-            f"- [{s['reflection_id']}] {s['text']}" for s in pending_surfaced
+        reflection_lines = [
+            f"- [{s['reflection_id']}] "
+            f"{truncate_to_tokens(str(s.get('text') or ''), REFLECTION_TEXT_MAX_TOKENS)}"
+            for s in pending_surfaced
+        ]
+        kept_reflection_lines, _ = take_lines_within_token_budget(
+            reflection_lines, REFLECTION_RENDER_MAX_TOKENS,
         )
-        messages_text = "\n".join(user_messages)
+        sent_ids = {
+            s['reflection_id']
+            for s in pending_surfaced[:len(kept_reflection_lines)]
+        }
+        reflections_text = "\n".join(kept_reflection_lines)
+
+        capped_messages = [
+            truncate_to_tokens(str(m or ''), RECENT_PER_MESSAGE_MAX_TOKENS)
+            for m in user_messages
+        ]
+        kept_messages, _ = take_lines_within_token_budget(
+            capped_messages, _FEEDBACK_MESSAGES_MAX_TOKENS,
+        )
+        messages_text = "\n".join(kept_messages)
 
         prompt = get_reflection_feedback_prompt(
             detect_prompt_language_with_ascii_fallback(
@@ -406,7 +442,6 @@ class SurfacingMixin:
             api_config = await self._config_manager.aget_model_api_config('memory')
             # timeout=60: called within a background task; binary-classification prompts and output are small.
             # max_retries=0: disable SDK automatic retries.
-            from config import LLM_OUTPUT_GUARD_MAX_TOKENS
             llm = await create_chat_llm_async(
                 api_config['model'],
                 api_config['base_url'], api_config['api_key'],
@@ -415,7 +450,7 @@ class SurfacingMixin:
                 provider_type=api_config.get('provider_type'),
             )
             try:
-                resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt assembled from token-capped memory components (REFLECTION_*/RECALL_* budgets in the prompt builder).
+                resp = await llm.ainvoke(prompt)
             finally:
                 await llm.aclose()
             raw = resp.content.strip()
@@ -424,33 +459,116 @@ class SurfacingMixin:
             feedbacks = robust_json_loads(raw)
             if not isinstance(feedbacks, list):
                 feedbacks = [feedbacks]
+            return [
+                fb for fb in feedbacks
+                if isinstance(fb, dict)
+                and fb.get('reflection_id') in sent_ids
+                and fb.get('feedback') in REFLECTION_FEEDBACK_KINDS
+            ]
         except Exception as e:
             logger.warning(f"[Reflection] 反馈检查失败: {e}")
             return None  # Unlike [] (no feedback), None means the call failed.
 
-        # Update surfaced records (whitelist valid feedback values)
-        _VALID_FEEDBACK = REFLECTION_FEEDBACK_KINDS
+    async def _apply_check_feedback_locked(
+        self,
+        lanlan_name: str,
+        snapshot_surfaced_at: dict[str, object],
+        feedbacks: list[dict],
+    ) -> list[dict]:
+        """Reload surfaced rows under lock and apply verdicts only to unchanged pending entries."""
+        surfaced = await self.aload_surfaced(lanlan_name)
+        applied: list[dict] = []
+        changed = False
         for fb in feedbacks:
             if not isinstance(fb, dict):
                 continue
             rid = fb.get('reflection_id')
             feedback = fb.get('feedback')
-            if rid and feedback in _VALID_FEEDBACK:
-                for s in surfaced:
-                    if s.get('reflection_id') == rid:
-                        s['feedback'] = feedback
-        await self.asave_surfaced(lanlan_name, surfaced)
+            if not rid or feedback not in REFLECTION_FEEDBACK_KINDS:
+                continue
+            if rid not in snapshot_surfaced_at:
+                continue
+            expected_surfaced_at = snapshot_surfaced_at[rid]
+            matched = False
+            for s in surfaced:
+                if (
+                    isinstance(s, dict)
+                    and s.get('reflection_id') == rid
+                    and s.get('feedback') is None
+                    and s.get('surfaced_at') == expected_surfaced_at
+                ):
+                    s['feedback'] = feedback
+                    changed = True
+                    matched = True
+            if matched:
+                applied.append({'reflection_id': rid, 'feedback': feedback})
+        if changed:
+            await self.asave_surfaced(lanlan_name, surfaced)
+        return applied
 
-        return feedbacks
+    async def check_feedback(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+        """Check if user's recent messages confirm/deny surfaced reflections.
+
+        Returns list of applied {reflection_id, feedback} dicts, or None on
+        LLM/processing failure.
+
+        Three-phase lock discipline:
+          1. Under per-character lock: snapshot pending surfaced rows.
+          2. Outside lock: run the 60s LLM classification call so concurrent
+             arecord_surfaced / aconfirm_promotion / areject_promotion calls
+             are never blocked behind network I/O.
+          3. Under per-character lock: reload surfaced.json and apply valid
+             verdicts only when the entry is still pending with matching
+             ``surfaced_at`` (CAS against concurrent updates).
+        """
+        if not user_messages:
+            return []
+        async with self._get_alock(lanlan_name):
+            pending_surfaced, snapshot_surfaced_at = (
+                await self._snapshot_pending_surfaced_locked(lanlan_name)
+            )
+        if not pending_surfaced:
+            return []
+
+        feedbacks = await self._run_feedback_check_llm(pending_surfaced, user_messages)
+        if feedbacks is None:
+            return None
+
+        async with self._get_alock(lanlan_name):
+            return await self._apply_check_feedback_locked(
+                lanlan_name, snapshot_surfaced_at, feedbacks,
+            )
+
+    async def _check_feedback_locked(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+        """Backwards-compatible inner helper for direct test callers without a lock."""
+        if not user_messages:
+            return []
+        pending_surfaced, snapshot_surfaced_at = (
+            await self._snapshot_pending_surfaced_locked(lanlan_name)
+        )
+        if not pending_surfaced:
+            return []
+        feedbacks = await self._run_feedback_check_llm(pending_surfaced, user_messages)
+        if feedbacks is None:
+            return None
+        return await self._apply_check_feedback_locked(
+            lanlan_name, snapshot_surfaced_at, feedbacks,
+        )
 
     async def check_feedback_for_confirmed(
         self, lanlan_name: str, confirmed: list[dict], user_messages: list[str],
     ) -> list[dict] | None:
         """Check if recent user messages rebut any confirmed reflections.
 
-        Used by periodic rebuttal check (every 5 min). Only returns 'denied' or 'ignored'.
-        Returns None on LLM/processing failure (same convention as check_feedback).
+        Used by periodic rebuttal check (every 3 min). Filters results strictly
+        to reflection IDs present in ``confirmed`` and feedback in
+        ``('denied', 'ignored')``. Returns None on LLM/processing failure.
         """
+        from config import (
+            RECENT_PER_MESSAGE_MAX_TOKENS,
+            REFLECTION_RENDER_MAX_TOKENS,
+            REFLECTION_TEXT_MAX_TOKENS,
+        )
         from config.prompts.prompts_memory import get_reflection_feedback_prompt
         from utils.language_utils import (
             detect_prompt_language_with_ascii_fallback,
@@ -460,10 +578,34 @@ class SurfacingMixin:
         if not confirmed or not user_messages:
             return []
 
-        reflections_text = "\n".join(
-            f"- [{r['id']}] {r['text']}" for r in confirmed
+        eligible = [
+            r for r in confirmed
+            if isinstance(r, dict) and r.get('id')
+        ]
+        if not eligible:
+            return []
+
+        reflection_lines = [
+            f"- [{r['id']}] "
+            f"{truncate_to_tokens(str(r.get('text') or ''), REFLECTION_TEXT_MAX_TOKENS)}"
+            for r in eligible
+        ]
+        kept_reflection_lines, _ = take_lines_within_token_budget(
+            reflection_lines, REFLECTION_RENDER_MAX_TOKENS,
         )
-        messages_text = "\n".join(user_messages)
+        allowed_ids = {
+            r['id'] for r in eligible[:len(kept_reflection_lines)]
+        }
+        reflections_text = "\n".join(kept_reflection_lines)
+
+        capped_messages = [
+            truncate_to_tokens(str(m or ''), RECENT_PER_MESSAGE_MAX_TOKENS)
+            for m in user_messages
+        ]
+        kept_messages, _ = take_lines_within_token_budget(
+            capped_messages, _FEEDBACK_MESSAGES_MAX_TOKENS,
+        )
+        messages_text = "\n".join(kept_messages)
 
         prompt = get_reflection_feedback_prompt(
             detect_prompt_language_with_ascii_fallback(
@@ -485,7 +627,7 @@ class SurfacingMixin:
             # No SDK retries: failures keep cursor unchanged for the next round. Enable thinking explicitly;
             # see memory.thinking_llm for budgets and fallbacks.
             from memory.thinking_llm import ainvoke_thinking
-            resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # prompt assembled from token-capped memory components (REFLECTION_*/RECALL_* budgets in the prompt builder).
+            resp, _ = await ainvoke_thinking(
                 api_config, prompt, timeout=90,
                 call_label="memory_rebuttal_check",
             )
@@ -495,7 +637,12 @@ class SurfacingMixin:
             feedbacks = robust_json_loads(raw)
             if not isinstance(feedbacks, list):
                 feedbacks = [feedbacks]
-            return feedbacks
+            return [
+                fb for fb in feedbacks
+                if isinstance(fb, dict)
+                and fb.get('reflection_id') in allowed_ids
+                and fb.get('feedback') in _REBUTTAL_FEEDBACK_KINDS
+            ]
         except Exception as e:
             logger.warning(f"[Reflection] 反驳检查失败: {e}")
             return None
@@ -544,8 +691,23 @@ class SurfacingMixin:
         self._mark_surfaced_handled(lanlan_name, reflection_id, 'denied')
 
     async def areject_promotion(self, lanlan_name: str, reflection_id: str) -> None:
+        """Mark a reflection as denied under lock, skipping protected or retired rows."""
         async with self._get_alock(lanlan_name):
             reflections = await self.aload_reflections(lanlan_name)
+            target = next(
+                (
+                    r for r in reflections
+                    if isinstance(r, dict) and r.get('id') == reflection_id
+                ),
+                None,
+            )
+            if target is not None and (
+                target.get('protected') or is_permanently_suppressed(target)
+            ):
+                logger.debug(
+                    f"[Reflection] {lanlan_name}: 跳过受保护/已永久压制的反思拒绝 id={reflection_id}"
+                )
+                return
             text = self._apply_promotion_status(reflections, reflection_id, 'denied')
             if text is not None:
                 logger.info(f"[Reflection] {lanlan_name}: 反思被否定 id={reflection_id} len={len(text)}")
