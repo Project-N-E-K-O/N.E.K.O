@@ -59,11 +59,6 @@ ROLE_READONLY = "readonly"
 ROLE_SUPERSEDED = "superseded"
 ROLE_GONE = "gone"
 
-# Read-only terminals may send only these actions; everything else they send
-# is dropped silently (default deny, including actions added upstream later).
-READONLY_ALLOWED_ACTIONS = frozenset({
-    "ping", "telemetry", "reply_tail_capabilities", "language_update", CONTROL_TYPE,
-})
 
 # Display frames copied from the controller's socket to every read-only
 # terminal, unchanged. Default deny: an unknown type is not copied. Audio,
