@@ -1092,7 +1092,11 @@ async def test_capture_intent_survives_rename_or_rollback_reload(owner, monkeypa
     from app.memory_server import post_turn, review
     rt = owner.native.runtime
     # Keep production reload coordination, using only disposable owner managers.
-    for name in ('recent_history_manager', 'settings_manager', 'time_manager', 'cursor_store', 'outbox', 'fact_dedup_resolver'):
+    for name in (
+        'recent_history_manager', 'settings_manager', 'time_manager',
+        'cursor_store', 'outbox', 'fact_dedup_resolver',
+        'pinned_fact_store', 'experience_store',
+    ):
         monkeypatch.setattr(rt, name, None)
     monkeypatch.setattr(rt, 'CompressedRecentHistoryManager', lambda: SimpleNamespace())
     monkeypatch.setattr(rt, 'ImportantSettingsManager', lambda: SimpleNamespace())
