@@ -106,7 +106,8 @@ def _resolve_openai_realtime_base_url(base_url: str | None) -> str:
             if core_url:
                 return core_url
     except Exception:
-        pass
+        # Config lookup may fail in isolated unit/worker contexts; fall back to default URL.
+        logger.debug("Falling back to default OpenAI Realtime TTS URL", exc_info=True)
     return OPENAI_REALTIME_TTS_DEFAULT_URL
 
 
@@ -292,7 +293,8 @@ def openai_realtime_tts_worker(
                 try:
                     await socket.close()
                 except Exception:
-                    pass
+                    # Best-effort teardown on an already closing/broken socket.
+                    logger.debug("Ignoring close error on OpenAI Realtime TTS socket", exc_info=True)
 
         async def ensure_connected() -> tuple[object, bool]:
             nonlocal ws
@@ -311,7 +313,8 @@ def openai_realtime_tts_worker(
                 try:
                     await socket.close()
                 except Exception:
-                    pass
+                    # Preserve the original handshake failure if closing the socket also fails.
+                    logger.debug("Ignoring close error after handshake failure", exc_info=True)
                 raise
             ws = socket
             return ws, False
