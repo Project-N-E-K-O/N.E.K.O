@@ -407,6 +407,14 @@
         }
         return true;
     }
+    function _dispatchConversationSettingsHydrated() {
+        try {
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
+            }
+        } catch (_) {}
+    }
+
     function _mergeConversationSettingsSnapshot(data, preservedKeys) {
         const serverSettings = _serverSettingsForMerge(data);
         if (!serverSettings || typeof serverSettings !== 'object') return;
@@ -502,11 +510,7 @@
                 window.scheduleProactiveChat();
             }
         }
-        try {
-            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
-            }
-        } catch (_) {}
+        _dispatchConversationSettingsHydrated();
     }
     // Bounded gate for the boot settings GET: settings POST bodies are built
     // at send time AFTER awaiting this gate, so once the GET settled the merge
@@ -2741,9 +2745,7 @@
                 // An open voice panel decided its local-ASR switch from the boot
                 // default; let it re-decide now that every server value is merged
                 // into S (dispatching earlier would still show the boot default).
-                try {
-                    window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
-                } catch (_) {}
+                _dispatchConversationSettingsHydrated();
 
                 // 把 branch 暴露给情境弹窗模块（app-context-prompt.js）并广播 settings-ready
                 // 信号——必须放在所有设置合并（server merge + saveSettings）之后。否则被缓存的

@@ -1262,6 +1262,10 @@ const messages: PowerMessages = {
       display_name: '呼び名',
       mode: 'モード',
     },
+    pending: {
+      title: '確認待ちの設定変更（{count}）',
+      hint: '確認待ちの設定変更です。ここで承認または拒否すると、すぐに会話へ通知されます。',
+    },
     history: {
       title: '設定変更履歴',
       hint: '会話を通じて変更された設定・マイプロフィール・性格プリセットの履歴です。いつでも元の値に戻せます。',

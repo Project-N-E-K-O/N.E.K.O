@@ -27,6 +27,30 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="settings-error" />
     <p v-if="note" class="muted status-note" role="status" data-testid="settings-note">{{ note }}</p>
 
+    <section v-if="pendingQuestions.length" class="pending-asks" data-testid="settings-pending-asks">
+      <div class="pending-head">
+        <h3>{{ t('power.settings.pending.title', { count: pendingQuestions.length }) }}</h3>
+        <p class="muted">{{ t('power.settings.pending.hint') }}</p>
+      </div>
+      <div
+        v-for="item in pendingQuestions"
+        :key="`${item.task_id}:${item.question?.id ?? ''}`"
+        class="pending-card"
+        :data-pending-task="item.task_id"
+      >
+        <p v-if="failedOf({ id: item.task_id })" class="pending-error" role="alert" data-testid="settings-pending-error">
+          {{ failedOf({ id: item.task_id }) }}
+        </p>
+        <AskBox
+          v-if="item.question"
+          :ask="item.question"
+          :busy="busyOf({ id: item.task_id })"
+          :place="item.task_id"
+          @answer="answerPending({ id: item.task_id, ask: item.question }, $event)"
+        />
+      </div>
+    </section>
+
     <el-empty v-if="loaded && !changes.length" :description="t('power.settings.history.empty')" data-testid="settings-empty" />
 
     <table v-else-if="changes.length" class="rows" data-testid="settings-table">
@@ -223,14 +247,17 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  extractSettingDrift, listSettingChanges, rollbackSettingChange, selfSettingsErrorCode,
+  extractSettingDrift, isSelfSettingsTaskId, listConsoleQuestions, listSettingChanges, rollbackSettingChange,
+  selfSettingsErrorCode,
 } from '@/api/selfSettings'
-import type { SettingChange } from '@/api/selfSettings'
-import { formatSettingValue, settingKeyLabel } from './ask'
+import type { ConsoleQuestionRow, SettingChange } from '@/api/selfSettings'
+import AskBox from './AskBox.vue'
+import { formatSettingValue, rememberAsks, settingKeyLabel } from './ask'
 import { describeConsoleError } from './powerFormat'
+import { useAskAnswers } from './useAskAnswers'
 
 interface DriftDialogState {
   item: SettingChange
@@ -242,6 +269,7 @@ const DEFAULT_LIMIT = 50
 
 const { t, te, locale } = useI18n()
 const changes = ref<SettingChange[]>([])
+const pendingQuestions = ref<ConsoleQuestionRow[]>([])
 const statusFilter = ref('')
 const loaded = ref(false)
 const loading = ref(false)
@@ -252,6 +280,11 @@ const confirmOpen = ref(false)
 const confirmTarget = ref<SettingChange | null>(null)
 const driftOpen = ref(false)
 const driftState = ref<DriftDialogState | null>(null)
+
+rememberAsks()
+const { busyOf, failedOf, answer: answerPending } = useAskAnswers(async () => {
+  await load()
+})
 
 function riskTagType(risk: string): 'danger' | 'warning' | 'info' {
   if (risk === 'persona') return 'danger'
@@ -332,16 +365,26 @@ async function load() {
   const gen = ++loadGeneration
   loading.value = true
   try {
-    const response = await listSettingChanges({
-      limit: DEFAULT_LIMIT,
-      status: statusFilter.value || undefined,
-    })
+    const [changesOutcome, questionsOutcome] = await Promise.allSettled([
+      listSettingChanges({
+        limit: DEFAULT_LIMIT,
+        status: statusFilter.value || undefined,
+      }),
+      listConsoleQuestions(),
+    ])
     if (gen !== loadGeneration) return
-    changes.value = Array.isArray(response?.changes) ? response.changes : []
-    error.value = ''
-  } catch (failure) {
-    if (gen !== loadGeneration) return
-    error.value = describeError(failure)
+    if (questionsOutcome.status === 'fulfilled') {
+      const rows = Array.isArray(questionsOutcome.value?.questions) ? questionsOutcome.value.questions : []
+      pendingQuestions.value = rows.filter(
+        row => Boolean(row && isSelfSettingsTaskId(row.task_id) && row.question),
+      )
+    }
+    if (changesOutcome.status === 'fulfilled') {
+      changes.value = Array.isArray(changesOutcome.value?.changes) ? changesOutcome.value.changes : []
+      error.value = ''
+    } else {
+      error.value = describeError(changesOutcome.reason)
+    }
   } finally {
     if (gen === loadGeneration) {
       loaded.value = true
@@ -413,7 +456,17 @@ async function executeRollback(item: SettingChange, force: boolean) {
   }
 }
 
-onMounted(load)
+function onVisibilityChange() {
+  if (!document.hidden) void load()
+}
+
+onMounted(() => {
+  void load()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 </script>
 
 <style scoped>
@@ -426,6 +479,10 @@ onMounted(load)
 .small { font-size: 12px; }
 .block { margin-bottom: 12px; }
 .status-note { margin-bottom: 10px; color: var(--el-color-primary); }
+.pending-asks { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--el-color-warning-light-5); background: var(--el-color-warning-light-9); }
+.pending-head h3 { margin: 0 0 2px; font-size: 14px; }
+.pending-card { display: flex; flex-direction: column; gap: 6px; }
+.pending-error { margin: 0; color: var(--el-color-danger); font-size: 13px; }
 .rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
 .rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }

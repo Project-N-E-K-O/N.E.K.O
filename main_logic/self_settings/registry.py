@@ -169,7 +169,41 @@ WRITABLE_CONVERSATION_SETTING_KEYS: frozenset[str] = (
     | _MEDIUM_CONVERSATION_KEYS
 )
 
+# Runtime defaults mirroring static/app/app-settings.js (_defaultConversationSettingsForReset)
+# and static/app/app-state.js so never-persisted keys record concrete rollback values.
+CONVERSATION_SETTING_DEFAULTS: dict[str, Any] = {
+    "proactiveChatEnabled": True,
+    "proactiveVisionChatEnabled": True,
+    "proactiveNewsChatEnabled": False,
+    "proactiveCommunityChatEnabled": False,
+    "proactiveVideoChatEnabled": True,
+    "proactivePersonalChatEnabled": False,
+    "proactiveMusicEnabled": True,
+    "proactiveMemeEnabled": True,
+    "proactiveMiniGameInviteEnabled": True,
+    "proactiveTheaterInviteEnabled": True,
+    "proactiveChatInterval": 15,
+    "proactiveVisionInterval": 10,
+    "subtitleEnabled": False,
+    "mergeMessagesEnabled": False,
+    "avatarReactionBubbleEnabled": True,
+    "slopFilterEnabled": True,
+    "focusModeEnabled": False,
+    "focusCognitionEnabled": True,
+    "noiseReductionEnabled": True,
+    "voiceInputResourceOptimizationEnabled": True,
+    "autoMemoryRecallEnabled": True,
+    "independentAsrEnabled": False,
+    "independentAsrProviderPreference": "auto",
+}
+
 # Import-time invariants: never drift into user-owned or disallowed keys.
+if set(CONVERSATION_SETTING_DEFAULTS) != set(WRITABLE_CONVERSATION_SETTING_KEYS):
+    raise RuntimeError(
+        "CONVERSATION_SETTING_DEFAULTS must match WRITABLE_CONVERSATION_SETTING_KEYS: "
+        f"missing={sorted(WRITABLE_CONVERSATION_SETTING_KEYS - set(CONVERSATION_SETTING_DEFAULTS))}, "
+        f"extra={sorted(set(CONVERSATION_SETTING_DEFAULTS) - WRITABLE_CONVERSATION_SETTING_KEYS)}"
+    )
 if not WRITABLE_CONVERSATION_SETTING_KEYS.isdisjoint(USER_OWNED_FIELDS):
     raise RuntimeError(
         "WRITABLE_CONVERSATION_SETTING_KEYS overlaps USER_OWNED_FIELDS: "
@@ -908,10 +942,18 @@ def value_matches(actual: Any, expected: Any) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
+def effective_conversation_value(settings: Mapping[str, Any], key: str) -> Any:
+    """Return the effective value of a conversation setting, falling back to its runtime default."""
+    val = settings.get(key)
+    if val is None and key in CONVERSATION_SETTING_DEFAULTS:
+        return CONVERSATION_SETTING_DEFAULTS[key]
+    return val
+
+
 def infer_proactive_mode(settings: Mapping[str, Any]) -> str:
     """Infer the active proactive preset name from current global conversation settings."""
     for mode_name, preset in PROACTIVE_PRESETS.items():
-        if all(value_matches(settings.get(k), v) for k, v in preset.items()):
+        if all(value_matches(effective_conversation_value(settings, k), v) for k, v in preset.items()):
             return mode_name
     return "custom"
 

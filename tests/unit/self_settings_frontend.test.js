@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const ROOT = path.resolve(__dirname, '../..');
 const APP_SETTINGS_PATH = path.join(ROOT, 'static', 'app', 'app-settings.js');
 const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
+const APP_ASK_PATH = path.join(ROOT, 'static', 'app', 'app-nekopower-ask.js');
 const POPUP_CONFIG_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup-config.js');
 
 function makeResponse(ok, status, etag, data) {
@@ -380,3 +381,119 @@ test('app-websocket handles conversation_settings_changed before turn gates and 
   assert.match(block, /response\.ui_language/);
   assert.match(block, /window\.changeLanguage/);
 });
+
+test('app-nekopower-ask sync preserves non-local task-agent cards when /api/agent/questions is agent_unreadable', async () => {
+  const messages = [];
+  const nextId = (() => { let n = 0; return () => `msg-${++n}`; })();
+  const chatApi = {
+    getState() { return { messages }; },
+    appendMessage(msg) {
+      const record = Object.assign({ id: msg.id || nextId() }, msg);
+      messages.push(record);
+      return record;
+    },
+    updateMessage(id, patchObj) {
+      const idx = messages.findIndex((m) => m.id === id);
+      if (idx >= 0) messages[idx] = Object.assign({}, messages[idx], patchObj);
+    },
+    removeMessage(id) {
+      const idx = messages.findIndex((m) => m.id === id);
+      if (idx >= 0) messages.splice(idx, 1);
+    },
+  };
+
+  let questionsPayload = { questions: [] };
+  let answerStatus = 504;
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout(fn, ms) {
+      const timer = setTimeout(fn, ms);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      return timer;
+    },
+    clearTimeout,
+    document: { createElement() { return { style: {}, dataset: {}, addEventListener() {}, appendChild() {} }; } },
+    fetch(url, opts) {
+      if (String(url).includes('/api/agent/questions')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => questionsPayload,
+        });
+      }
+      if (opts && opts.method === 'POST') {
+        return Promise.resolve({
+          ok: false,
+          status: answerStatus,
+          json: async () => ({ success: false }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    },
+  };
+  sandbox.window = {
+    lanlan_config: { lanlan_name: 'Lanlan' },
+    reactChatWindowHost: chatApi,
+    t(key, _fb) { return key; },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_ASK_PATH, 'utf8'), sandbox);
+
+  const askApi = sandbox.window.NekoPowerAsk;
+  assert.ok(askApi, 'NekoPowerAsk must initialize');
+
+  // Open one task-agent card AND one local self-settings card.
+  askApi.receive({
+    task_id: 'task-agent-1',
+    title: 'Code task',
+    lanlan_name: 'Lanlan',
+    route: 'task_agent',
+    question: { id: 'q-agent-1', kind: 'permission', options: ['once', 'deny'], question: 'Run shell?' },
+  });
+  askApi.receive({
+    task_id: 'self-settings:Lanlan:ss-old',
+    title: 'Confirm setting change',
+    lanlan_name: 'Lanlan',
+    route: null,
+    question: { id: 'ss-old', kind: 'permission', category: 'self_setting', options: ['once', 'deny'], question: 'Old setting?' },
+  });
+  assert.equal(messages.length, 2);
+
+  // Partial response: agent_server unreadable -> only a NEW local self-settings card is returned.
+  questionsPayload = {
+    agent_unreadable: true,
+    questions: [
+      {
+        task_id: 'self-settings:Lanlan:ss-new',
+        title: 'Confirm setting change',
+        lanlan_name: 'Lanlan',
+        route: null,
+        question: { id: 'ss-new', kind: 'permission', category: 'self_setting', options: ['once', 'deny'], question: 'New setting?' },
+      },
+    ],
+  };
+
+  await askApi.sync();
+
+  const byTaskId = new Map(messages.map((m) => [m.blocks[0].taskId, m.blocks[0]]));
+  // Non-local task-agent card MUST remain pending (not closed by partial local-only response).
+  assert.equal(byTaskId.get('task-agent-1').state, 'pending');
+  // Stale local self-settings card IS closed because main_server is authoritative for local cards.
+  assert.equal(byTaskId.get('self-settings:Lanlan:ss-old').state, 'closed');
+  // New local self-settings card IS displayed.
+  assert.equal(byTaskId.get('self-settings:Lanlan:ss-new').state, 'pending');
+
+  // On 504 ambiguous answer for a non-local card during agent_unreadable, answer() MUST return unsure=true (not gone=true).
+  const resAgent = await askApi.answer('task-agent-1', 'q-agent-1', { choice: 'once' });
+  assert.equal(resAgent.unsure, true);
+  assert.equal(Boolean(resAgent.gone), false);
+
+  // Whereas for an absent local self-settings card during agent_unreadable, main_server IS authoritative -> gone=true.
+  const resLocal = await askApi.answer('self-settings:Lanlan:ss-old', 'ss-old', { choice: 'once' });
+  assert.equal(resLocal.gone, true);
+  assert.equal(Boolean(resLocal.unsure), false);
+});
+

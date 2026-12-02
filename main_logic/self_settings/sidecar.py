@@ -190,12 +190,12 @@ def _submit_sidecar_callback(
     *,
     lang: str,
     session_manager: dict | None,
-) -> None:
+) -> bool:
     sm = service.resolve_session_manager(session_manager)
     mgr = sm.get(lanlan_name)
     submit = getattr(mgr, "submit_proactive_callback", None) if mgr is not None else None
     if not callable(submit):
-        return
+        return False
     try:
         submit(
             cards.report(
@@ -205,8 +205,10 @@ def _submit_sidecar_callback(
                 task_id=f"{cards.TASK_ID_PREFIX}{lanlan_name}:sidecar",
             )
         )
+        return True
     except Exception as exc:
         logger.debug("[%s] self_settings sidecar callback failed: %s", lanlan_name, type(exc).__name__)
+        return False
 
 
 async def check_turn_sidecar(
@@ -219,9 +221,11 @@ async def check_turn_sidecar(
 ) -> bool:
     """Audit a tool-free turn and supplement missed self-settings actions.
 
-    Returns ``True`` when the sidecar took ownership of the turn (so
-    ``cross_server`` skips duplicate ``TaskBrain.check_turn``), or ``False``
-    when the turn is not about self-settings (``none`` or prefilter miss).
+    Returns ``True`` only when the sidecar actually took ownership of the turn
+    (applied/rolled back a setting, sent a confirmation card, or delivered a
+    follow-up callback), so ``cross_server`` skips duplicate ``TaskBrain.check_turn``.
+    Returns ``False`` when the turn is not handled (prefilter miss, ``none``,
+    invalid/unavailable/failed/drifted action, or undelivered callback).
     """
     if not looks_like_self_settings_turn(user_text, reply_text):
         return False
@@ -266,19 +270,23 @@ async def check_turn_sidecar(
                     notice=notes,
                 )
                 _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
-        elif status == "blocked" or res.get("code") == "remote_backend_unsupported":
+            return True
+        if status in ("rolled_back", "card_sent") or res.get("acted") is True:
+            return True
+        if status == "blocked" or res.get("code") == "remote_backend_unsupported":
             msg = str(res.get("text") or "").strip()
             if msg:
-                _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
-        elif status in ("guided", "denied"):
+                return _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
+            return False
+        if status in ("guided", "denied"):
             label = setting_human_label(str(res.get("setting_key") or key_str or ""), norm_lang)
             loc_id = str(res.get("ui_location_id") or "desktop_settings")
             msg = loc_self_settings(SIDECAR_REMIND_GUIDED_OR_DENIED, norm_lang).format(
                 label=label,
                 location=ui_location_label(loc_id, norm_lang),
             )
-            _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
-        return True
+            return _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
+        return False
 
     if verdict == "false_refusal":
         spec = resolve_setting_spec(key_str)
@@ -300,7 +308,7 @@ async def check_turn_sidecar(
         if spec.is_writable:
             label = setting_human_label(spec.key, norm_lang)
             msg = loc_self_settings(SIDECAR_REMIND_FALSE_REFUSAL, norm_lang).format(label=label)
-            _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
+            return _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
         return True
 
     # verdict == "false_done": assistant claimed completion without executing a write.
@@ -319,5 +327,4 @@ async def check_turn_sidecar(
             label=label,
             detail=detail,
         )
-    _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)
-    return True
+    return _submit_sidecar_callback(lanlan_name, msg, lang=norm_lang, session_manager=session_manager)

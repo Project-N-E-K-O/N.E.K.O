@@ -9,6 +9,8 @@ vi.mock('@/utils/request', () => ({ default: requestMock }))
 
 import {
   extractSettingDrift,
+  isSelfSettingsTaskId,
+  listConsoleQuestions,
   listSettingChanges,
   rollbackSettingChange,
   selfSettingsErrorCode,
@@ -89,5 +91,18 @@ describe('selfSettings API client', () => {
     expect(selfSettingsErrorCode({ response: { data: { detail: { code: 'remote_backend' } } } })).toBe('remote_backend')
     expect(selfSettingsErrorCode({ code: 'ERR_BAD_REQUEST' })).toBeNull()
     expect(selfSettingsErrorCode({ code: 'ECONNABORTED' })).toBeNull()
+  })
+
+  it('calls GET /console/questions without trailing slash and identifies self-settings task ids', async () => {
+    requestMock.get.mockResolvedValue({ questions: [], agent_unreadable: true })
+
+    const res = await listConsoleQuestions()
+    expect(requestMock.get).toHaveBeenCalledWith('/console/questions', { suppressErrorMessage: true })
+    expect(res).toEqual({ questions: [], agent_unreadable: true })
+
+    expect(isSelfSettingsTaskId('self-settings:Lanlan:ss-1')).toBe(true)
+    expect(isSelfSettingsTaskId('nekopower-enable:Lanlan:q1')).toBe(false)
+    expect(isSelfSettingsTaskId('task-1')).toBe(false)
+    expect(isSelfSettingsTaskId(null)).toBe(false)
   })
 })

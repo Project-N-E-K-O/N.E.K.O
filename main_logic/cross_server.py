@@ -1135,6 +1135,73 @@ async def run_sync_connector(
     avatar_unsaved_dedupe_entries: dict[int, tuple] = {}
 
     memory_lane_running: list = []  # The job the lane is executing, if any.
+    turn_check_tasks: set[asyncio.Task] = set()
+
+    async def _run_turn_end_check(
+        recent_messages: list,
+        analyze_lang: str | None,
+        session_manager_ref,
+    ) -> None:
+        try:
+            sidecar_handled = False
+            try:
+                sidecar_handled = await asyncio.wait_for(
+                    _maybe_run_self_settings_sidecar(
+                        lanlan_name=lanlan_name,
+                        messages=recent_messages,
+                        language=analyze_lang,
+                        session_manager=session_manager_ref,
+                    ),
+                    timeout=12.0,
+                )
+            except asyncio.TimeoutError:
+                logger.debug(f"[{lanlan_name}] self_settings sidecar timed out; falling through to turn check")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug(f"[{lanlan_name}] self_settings sidecar error: {type(exc).__name__}")
+
+            if sidecar_handled:
+                logger.debug(
+                    f"[{lanlan_name}] self_settings sidecar handled turn (turn_end)"
+                )
+                return
+            if shutdown_event.is_set():
+                return
+            sent = await _publish_turn_check_with_fallback(
+                lanlan_name=lanlan_name,
+                trigger="turn_end",
+                messages=recent_messages,
+                conversation_id=uuid.uuid4().hex,
+                language=analyze_lang,
+            )
+            if sent:
+                logger.debug(
+                    f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent_messages)}"
+                )
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
+        except RuntimeError as e:
+            if "shutdown" in str(e).lower() or "closed" in str(e).lower():
+                logger.info(f"[{lanlan_name}] 进程正在关闭，跳过轮次核对请求")
+            else:
+                logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e}")
+        except Exception as e:
+            logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e}")
+
+    def _spawn_turn_end_check(
+        recent_messages: list,
+        analyze_lang: str | None,
+        session_manager_ref,
+    ) -> None:
+        bg_task = asyncio.create_task(
+            _run_turn_end_check(recent_messages, analyze_lang, session_manager_ref),
+            name=f"turn-end-check-{lanlan_name}",
+        )
+        turn_check_tasks.add(bg_task)
+        bg_task.add_done_callback(turn_check_tasks.discard)
 
     async def _run_memory_lane():
         while True:
@@ -1688,27 +1755,11 @@ async def run_sync_connector(
                                             and not is_agent_callback_turn_end
                                             and not acted_through_tools
                                         ):
-                                            _analyze_lang = _current_analyze_language()
-                                            sidecar_handled = await _maybe_run_self_settings_sidecar(
-                                                lanlan_name=lanlan_name,
-                                                messages=recent,
-                                                language=_analyze_lang,
-                                                session_manager=_current_session_manager(),
+                                            _spawn_turn_end_check(
+                                                list(recent),
+                                                _current_analyze_language(),
+                                                _current_session_manager(),
                                             )
-                                            if sidecar_handled:
-                                                logger.debug(
-                                                    f"[{lanlan_name}] self_settings sidecar handled turn (turn_end)"
-                                                )
-                                            else:
-                                                sent = await _publish_turn_check_with_fallback(
-                                                    lanlan_name=lanlan_name,
-                                                    trigger="turn_end",
-                                                    messages=recent,
-                                                    conversation_id=uuid.uuid4().hex,
-                                                    language=_analyze_lang,
-                                                )
-                                                if sent:
-                                                    logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:
@@ -1887,6 +1938,12 @@ async def run_sync_connector(
     except asyncio.CancelledError:
         raise
     finally:
+        if turn_check_tasks:
+            pending_turn_checks = list(turn_check_tasks)
+            for check_task in pending_turn_checks:
+                check_task.cancel()
+            await asyncio.gather(*pending_turn_checks, return_exceptions=True)
+            turn_check_tasks.clear()
         # Give queued writes (a session-end settlement, say) a bounded chance to go out. The
         # character stop path waits 3 s for this task, so leave room for the cleanup below; what
         # is still queued after that is dropped, and a pending barrier falls back to its caller's

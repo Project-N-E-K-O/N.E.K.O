@@ -263,7 +263,10 @@ async def read_console_questions(request: Request) -> JSONResponse:
             continue
         seen.add(key)
         merged.append(row)
-    return JSONResponse({"questions": merged}, status_code=200)
+    payload: dict[str, Any] = {"questions": merged}
+    if agent_questions is None:
+        payload["agent_unreadable"] = True
+    return JSONResponse(payload, status_code=200)
 
 
 @router.post("/commissions/{commission_id}/answer", dependencies=[Depends(require_plugin_mutation_access)])

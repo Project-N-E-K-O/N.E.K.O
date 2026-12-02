@@ -74,6 +74,17 @@ _UNDO_RE = re.compile(
     r"(改回去|撤销|撤回|恢复刚才|还原刚才|撤銷|還原|\bundo\b|\brevert\b|\broll\s*back\b|元に戻|되돌려|отмени|deshacer|desfazer)",
     re.IGNORECASE,
 )
+_WH_QUESTION_RE = re.compile(
+    r"(什么|什麼|啥|哪个|哪個|哪些|多少|谁|誰|怎么回事|怎麼回事|"
+    r"\bwhat\b|\bwhich\b|\bwho\b|\bwhose\b|何|どれ|무엇|뭐|что|qué|o\s+que)",
+    re.IGNORECASE,
+)
+_RENAME_INTERROGATIVE_CANDIDATE_RE = re.compile(
+    r"(什么|什麼|啥|哪个|哪個|谁|誰|怎么|怎麼|吗|嗎|呢|吧|\?|？|"
+    r"\bwhat\b|\bwho\b|\bwhich\b|\bhow\b|\banything\b|\bsomething\b)",
+    re.IGNORECASE,
+)
+_RENAME_QUERY_RE = re.compile(r"(叫我|喊我|称呼我|稱呼我|\bcall\s+me\b)", re.IGNORECASE)
 _RENAME_PATTERNS = (
     re.compile(r"(?:以后|以後|今后|今後)?\s*(?:请|請)?(?:叫我|喊我|称呼我为?|稱呼我為?)\s*[「『\"'“‘]?([^\s，。！？,!?\"'」』”’]{1,24})[」』\"'”’]?"),
     re.compile(r"\bcall\s+me\s+[\"']?([A-Za-z0-9_\- ]{1,24})[\"']?(?:[.!?,]|$)", re.IGNORECASE),
@@ -215,8 +226,8 @@ def parse_deterministic(
     if not target_text:
         return None
 
-    # Check undo intent phrased under action="set".
-    if _UNDO_RE.search(target_text):
+    # Check undo intent phrased under action="set" (never hijack action="get" or wh-questions).
+    if norm_action != "get" and _UNDO_RE.search(target_text) and not _WH_QUESTION_RE.search(target_text):
         return ParsedIntent(action="undo", raw_request=request)
 
     # Check protected/guided categories before writable patterns so privacy/visit/api_keys are caught immediately.
@@ -227,18 +238,22 @@ def parse_deterministic(
         if pattern.search(target_text):
             return ParsedIntent(action=norm_action, key=protected_key, value=value, raw_request=request)
 
-    # Check user.rename patterns ("以后叫我阿明", "call me Alice").
-    for pat in _RENAME_PATTERNS:
-        m = pat.search(target_text)
-        if m:
-            candidate = m.group(1).strip()
-            if candidate:
-                return ParsedIntent(
-                    action="set",
-                    key="user.rename",
-                    value=candidate,
-                    raw_request=request,
-                )
+    # Check user.rename patterns ("以后叫我阿明", "call me Alice") without hijacking reads or questions.
+    if norm_action == "get":
+        if _RENAME_QUERY_RE.search(target_text):
+            return ParsedIntent(action="get", key="user.rename", raw_request=request)
+    elif not _WH_QUESTION_RE.search(target_text):
+        for pat in _RENAME_PATTERNS:
+            m = pat.search(target_text)
+            if m:
+                candidate = m.group(1).strip()
+                if candidate and not _RENAME_INTERROGATIVE_CANDIDATE_RE.search(candidate):
+                    return ParsedIntent(
+                        action="set",
+                        key="user.rename",
+                        value=candidate,
+                        raw_request=request,
+                    )
 
     # Check specific boolean settings before proactive.mode so sub-item toggles
     # ("关掉看屏幕主动搭话", "关闭新闻主动搭话") are never hijacked into proactive.mode="off".

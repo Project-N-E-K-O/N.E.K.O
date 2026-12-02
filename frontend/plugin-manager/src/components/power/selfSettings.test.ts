@@ -31,6 +31,7 @@ import {
 
 const selfSettingsApi = vi.hoisted(() => ({
   listSettingChanges: vi.fn(),
+  listConsoleQuestions: vi.fn(),
   rollbackSettingChange: vi.fn(),
 }))
 
@@ -39,11 +40,13 @@ vi.mock('@/api/selfSettings', async () => {
   return {
     ...actual,
     listSettingChanges: selfSettingsApi.listSettingChanges,
+    listConsoleQuestions: selfSettingsApi.listConsoleQuestions,
     rollbackSettingChange: selfSettingsApi.rollbackSettingChange,
   }
 })
 
 const consoleApi = vi.hoisted(() => ({
+  answerCommission: vi.fn(),
   getRuntime: vi.fn(async () => ({
     dsh: {
       version: '0.2.1', supported: true, installed: false, downloading: false,
@@ -121,6 +124,8 @@ beforeEach(() => {
     }
   })
   vi.clearAllMocks()
+  selfSettingsApi.listConsoleQuestions.mockResolvedValue({ questions: [] })
+  consoleApi.answerCommission.mockResolvedValue({ success: true })
   routeState.query = {}
 })
 
@@ -513,6 +518,61 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     await click(document.body.querySelector('[data-testid="settings-drift-force"]'))
     expect(selfSettingsApi.rollbackSettingChange).toHaveBeenNthCalledWith(2, 'chg-low-1', { force: true })
     expect(container.querySelector('[data-testid="settings-note"]')?.textContent).toContain(powerEn.settings.keys.subtitleEnabled)
+  })
+
+  it('fetches /console/questions, renders pending self-settings AskBox cards even with agent_unreadable, and reloads after answering', async () => {
+    const pendingAsk: BoardAsk = {
+      id: 'ss-pending-1',
+      kind: 'permission',
+      category: 'self_setting',
+      question: 'Enable auto memory recall?',
+      options: ['once', 'deny'],
+      detail: {
+        setting_change: {
+          setting_key: 'autoMemoryRecallEnabled',
+          risk: 'medium',
+          via: 'tool',
+          target_name: 'Lanlan',
+          restarts_session: false,
+          clears_recent_history: false,
+          conflict_warnings: [],
+          diffs: [{ field: 'autoMemoryRecallEnabled', before: false, after: true }],
+        },
+      },
+    }
+
+    selfSettingsApi.listConsoleQuestions
+      .mockResolvedValueOnce({
+        agent_unreadable: true,
+        questions: [
+          { task_id: 'self-settings:Lanlan:ss-pending-1', lanlan_name: 'Lanlan', question: pendingAsk },
+          { task_id: 'task-agent-other', lanlan_name: 'Lanlan', question: { id: 'q-other', kind: 'permission', options: ['once', 'deny'] } },
+        ],
+      })
+      .mockResolvedValueOnce({ agent_unreadable: true, questions: [] })
+    selfSettingsApi.listSettingChanges
+      .mockResolvedValueOnce({ success: true, changes: [] })
+      .mockResolvedValueOnce({ success: true, changes: [sampleLowChange] })
+
+    const { container } = await mount(SettingChangesTab)
+
+    const pendingSection = container.querySelector('[data-testid="settings-pending-asks"]')
+    expect(pendingSection).toBeTruthy()
+    expect(pendingSection?.querySelector('[data-pending-task="self-settings:Lanlan:ss-pending-1"]')).toBeTruthy()
+    // Non-self-settings questions are left for the familiar views, not duplicated here.
+    expect(pendingSection?.querySelector('[data-pending-task="task-agent-other"]')).toBeNull()
+
+    await click(pendingSection?.querySelector('[data-choice="once"]'))
+    expect(consoleApi.answerCommission).toHaveBeenCalledWith('self-settings:Lanlan:ss-pending-1', {
+      text: undefined,
+      choice: 'once',
+      selected: undefined,
+      note: undefined,
+      question_id: 'ss-pending-1',
+    })
+    // Answering reloads both pending questions (card disappears) and change history (new row appears).
+    expect(container.querySelector('[data-testid="settings-pending-asks"]')).toBeNull()
+    expect(container.querySelector('[data-change-id="chg-low-1"]')).toBeTruthy()
   })
 })
 

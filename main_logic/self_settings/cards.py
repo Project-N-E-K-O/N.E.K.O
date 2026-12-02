@@ -41,6 +41,7 @@ from config.prompts.prompts_self_settings import (
     loc_self_settings,
     setting_human_label,
 )
+from main_logic.self_settings.registry import value_matches
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -92,6 +93,7 @@ class PendingSettingCard:
     expires_at: float = 0.0
     expiry_task: asyncio.Task[None] | None = field(default=None, repr=False)
     question: dict[str, Any] = field(default_factory=dict)
+    superseded_question_ids: list[str] = field(default_factory=list, repr=False)
 
 
 _cards: dict[str, PendingSettingCard] = {}
@@ -99,6 +101,10 @@ _cards: dict[str, PendingSettingCard] = {}
 
 def _now(now: float | None) -> float:
     return time.time() if now is None else float(now)
+
+
+def _is_expired(card: PendingSettingCard, current_time: float) -> bool:
+    return card.expires_at <= current_time
 
 
 def make_task_id(lanlan_name: str, question_id: str) -> str:
@@ -186,16 +192,24 @@ def create_card(
     rollback_change_id: str | None = None,
     now: float | None = None,
 ) -> tuple[str, PendingSettingCard]:
-    """Create and store a pending confirmation card unless one already waits for the same key."""
+    """Create and store a pending confirmation card, superseding any different pending target for the same key."""
     current_time = _now(now)
-    withdraw_expired(now=current_time)
+    withdraw_expired(now=now)
 
     if risk == "persona" and not diffs:
         raise ValueError("Persona confirmation cards require non-empty diffs")
 
-    for existing in _cards.values():
+    superseded_qids: list[str] = []
+    for existing_task_id, existing in list(_cards.items()):
         if existing.lanlan_name == (lanlan_name or "") and existing.setting_key == setting_key:
-            return WAITING, existing
+            if _is_expired(existing, current_time):
+                continue
+            if value_matches(existing.target_value, target_value):
+                return WAITING, existing
+            removed = _cards.pop(existing_task_id, None)
+            if removed is not None:
+                _cancel_expiry_task(removed)
+                superseded_qids.append(removed.question_id)
 
     question_id = "ss-" + uuid.uuid4().hex[:12]
     task_id = make_task_id(lanlan_name or "", question_id)
@@ -233,6 +247,7 @@ def create_card(
         created_at=current_time,
         expires_at=current_time + CARD_SECONDS,
         question=question,
+        superseded_question_ids=superseded_qids,
     )
     _cards[task_id] = card
     return ASKED, card
@@ -259,9 +274,14 @@ def card_frame(card: PendingSettingCard) -> dict[str, Any]:
 
 def card_frames_for(lanlan_name: str, *, now: float | None = None) -> list[dict[str, Any]]:
     """Return WebSocket frames for every waiting card belonging to ``lanlan_name``."""
+    current_time = _now(now)
     withdraw_expired(now=now)
     target = lanlan_name or ""
-    return [card_frame(card) for card in _cards.values() if card.lanlan_name == target]
+    return [
+        card_frame(card)
+        for card in _cards.values()
+        if card.lanlan_name == target and not _is_expired(card, current_time)
+    ]
 
 
 def closed_frame(lanlan_name: str, question_id: str) -> dict[str, Any]:
@@ -279,6 +299,7 @@ def closed_frame(lanlan_name: str, question_id: str) -> dict[str, Any]:
 
 def waiting_rows(*, now: float | None = None) -> list[dict[str, Any]]:
     """Return waiting cards in the exact shape expected by ``/api/agent/questions``."""
+    current_time = _now(now)
     withdraw_expired(now=now)
     return [
         {
@@ -290,6 +311,7 @@ def waiting_rows(*, now: float | None = None) -> list[dict[str, Any]]:
             "question": dict(card.question),
         }
         for card in _cards.values()
+        if not _is_expired(card, current_time)
     ]
 
 
@@ -315,12 +337,13 @@ def withdraw(lanlan_name: str, question_id: str) -> PendingSettingCard | None:
 
 
 def withdraw_expired(*, now: float | None = None) -> list[PendingSettingCard]:
-    """Remove and return all cards whose TTL has elapsed."""
+    """Remove and return expired cards that are not owned by an active expiry task."""
     current_time = _now(now)
     expired_ids = [
         task_id
         for task_id, card in _cards.items()
-        if card.expires_at <= current_time
+        if _is_expired(card, current_time)
+        and (now is not None or card.expiry_task is None or card.expiry_task.done())
     ]
     removed: list[PendingSettingCard] = []
     for task_id in expired_ids:
@@ -456,9 +479,10 @@ async def answer_card(
     session_manager: dict | None = None,
 ) -> dict[str, Any]:
     """Process a user's answer to a waiting self-settings ask-user card."""
+    current_time = _now(None)
     withdraw_expired()
     card = _cards.get(task_id)
-    if card is None:
+    if card is None or _is_expired(card, current_time):
         return {
             "success": False,
             "status_code": 409,
@@ -537,7 +561,34 @@ async def answer_card(
     # Approved ("once" / "yes"): verify CAS and execute the mutation.
     from main_logic.self_settings import service as _service
 
-    apply_res = await _service.apply_approved_card(claimed, session_manager=session_manager)
+    try:
+        apply_res = await _service.apply_approved_card(claimed, session_manager=session_manager)
+    except Exception as exc:
+        logger.warning(
+            "[%s] self_settings apply_approved_card raised %s: %s",
+            claimed.lanlan_name,
+            type(exc).__name__,
+            exc,
+        )
+        reason = type(exc).__name__
+        msg = loc_self_settings(CARD_REPORT_FAILED, claimed.lang).format(
+            label=label,
+            reason=reason,
+        )
+        _deliver_callback(
+            claimed.lanlan_name,
+            msg,
+            lang=claimed.lang,
+            task_id=claimed.task_id,
+            session_manager=session_manager,
+            note=note_text,
+        )
+        return {
+            "success": True,
+            "status_code": 200,
+            "outcome": FAILED,
+            "error": reason,
+        }
     if apply_res.get("drifted"):
         msg = loc_self_settings(CONFLICT_DRIFT, claimed.lang)
         _deliver_callback(

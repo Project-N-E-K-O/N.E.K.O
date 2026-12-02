@@ -1262,6 +1262,10 @@ const messages: PowerMessages = {
       display_name: 'Nome',
       mode: 'Modo',
     },
+    pending: {
+      title: 'Confirmações pendentes ({count})',
+      hint: 'Alterações de ajustes aguardando sua confirmação. Aprovar ou recusar aqui notifica a conversa imediatamente.',
+    },
     history: {
       title: 'Histórico de alterações de ajustes',
       hint: 'Todas as alterações de ajustes, meu perfil e predefinição de personalidade feitas na conversa são registradas aqui e podem ser restauradas.',

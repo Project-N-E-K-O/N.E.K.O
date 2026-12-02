@@ -1262,6 +1262,10 @@ const messages: PowerMessages = {
       display_name: '호칭',
       mode: '모드',
     },
+    pending: {
+      title: '확인 대기 중인 설정 변경 ({count})',
+      hint: '확인을 기다리는 설정 변경입니다. 여기서 승인하거나 거절하면 대화에 즉시 전달됩니다.',
+    },
     history: {
       title: '설정 변경 기록',
       hint: '대화를 통해 변경된 설정, 내 프로필 및 성격 프리셋 내역이 기록되며 언제든 이전 값으로 되돌릴 수 있습니다.',

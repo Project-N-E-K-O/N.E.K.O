@@ -63,10 +63,12 @@ from main_logic.self_settings.conflicts import ConflictChecker
 from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledger
 from main_logic.self_settings.parser import parse_self_settings_intent
 from main_logic.self_settings.registry import (
+    CONVERSATION_SETTING_DEFAULTS,
     PROACTIVE_PRESETS,
     RiskTier,
     SETTING_SPECS,
     SettingSpec,
+    effective_conversation_value,
     infer_proactive_mode,
     resolve_setting_spec,
     validate_and_coerce_value,
@@ -418,7 +420,7 @@ async def _read_current_setting_state(
 
     if spec.storage == "conversation":
         return {
-            "value": conv.get(spec.key),
+            "value": effective_conversation_value(conv, spec.key),
             "conversation_settings": conv,
             "cas_revision": conv_snapshot.revision,
             "cas_hash": None,
@@ -589,7 +591,11 @@ async def _apply_setting_mutation(
         if spec.storage == "proactive_mode":
             if isinstance(target_value, dict):
                 fields_payload = {
-                    k: v
+                    k: (
+                        CONVERSATION_SETTING_DEFAULTS[k]
+                        if v is None and k in CONVERSATION_SETTING_DEFAULTS
+                        else v
+                    )
                     for k, v in target_value.items()
                     if k in SETTING_SPECS and SETTING_SPECS[k].storage == "conversation"
                 }
@@ -600,7 +606,12 @@ async def _apply_setting_mutation(
             else:
                 return {"success": False, "error": "invalid_proactive_mode"}
         else:
-            fields_payload = {spec.key: target_value}
+            resolved_target = (
+                CONVERSATION_SETTING_DEFAULTS[spec.key]
+                if target_value is None and spec.key in CONVERSATION_SETTING_DEFAULTS
+                else target_value
+            )
+            fields_payload = {spec.key: resolved_target}
 
         write_result = await asyncio.to_thread(
             save_global_conversation_settings_versioned,
@@ -635,15 +646,18 @@ async def _apply_setting_mutation(
 
         if spec.storage == "proactive_mode":
             prev_mode = infer_proactive_mode(prev_settings)
-            old_val: Any = (
-                prev_mode
-                if prev_mode != "custom"
-                else {k: prev_settings.get(k) for k in fields_payload}
-            )
+            prev_preset_keys = set(PROACTIVE_PRESETS.get(prev_mode, ()))
+            if prev_mode != "custom" and set(fields_payload) == prev_preset_keys:
+                old_val: Any = prev_mode
+            else:
+                old_val = {
+                    k: effective_conversation_value(prev_settings, k)
+                    for k in fields_payload
+                }
             new_val: Any = target_value if isinstance(target_value, str) else dict(fields_payload)
         else:
-            old_val = prev_settings.get(spec.key)
-            new_val = next_settings.get(spec.key)
+            old_val = effective_conversation_value(prev_settings, spec.key)
+            new_val = effective_conversation_value(next_settings, spec.key)
 
         change = await active_ledger.record_change(
             lanlan_name=lanlan_name,
@@ -706,45 +720,67 @@ async def _apply_setting_mutation(
             prev_override = await aload_ui_language_override()
             if cas_hash is not None and _json_hash(prev_override) != cas_hash:
                 return {"success": False, "drifted": True}
-            old_effective = prev_override or get_global_language_full()
-            persist_hook = _HOST_HOOKS.get("persist_ui_language_and_sync")
-            if callable(persist_hook):
-                res = await persist_hook(target_value)
-                status_code = getattr(res, "status_code", 200)
-                if isinstance(res, dict):
-                    ok = res.get("success") is True
-                    err_msg = str(res.get("error") or "ui_language_sync_failed")
-                else:
-                    ok = 200 <= status_code < 300
-                    err_msg = f"ui_language_sync_status_{status_code}"
-                if not ok:
-                    return {"success": False, "error": err_msg}
-            else:
-                saved = await asave_ui_language_override(target_value)
+            old_display = prev_override or get_global_language_full()
+            if target_value is None:
+                # Roll back to unset override (follow system language).
+                saved = await asave_ui_language_override(None)
                 if not saved:
                     return {"success": False, "error": "ui_language_save_failed"}
+                effective_after = get_global_language_full()
+                apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
+                if callable(apply_hook):
+                    characters = await cm.aload_characters()
+                    current_name = str(characters.get(_CHARACTER_CURRENT_KEY) or "").strip()
+                    if current_name and current_name in (characters.get(_CHARACTER_CATGIRL_KEY) or {}):
+                        try:
+                            await apply_hook(current_name, effective_after)
+                        except Exception as exc:
+                            logger.warning(
+                                "[%s] self_settings ui_language rollback character sync failed: %s",
+                                current_name,
+                                exc,
+                            )
+            else:
+                effective_after = target_value
+                persist_hook = _HOST_HOOKS.get("persist_ui_language_and_sync")
+                if callable(persist_hook):
+                    res = await persist_hook(target_value)
+                    status_code = getattr(res, "status_code", 200)
+                    if isinstance(res, dict):
+                        ok = res.get("success") is True
+                        err_msg = str(res.get("error") or "ui_language_sync_failed")
+                    else:
+                        ok = 200 <= status_code < 300
+                        err_msg = f"ui_language_sync_status_{status_code}"
+                    if not ok:
+                        return {"success": False, "error": err_msg}
+                else:
+                    saved = await asave_ui_language_override(target_value)
+                    if not saved:
+                        return {"success": False, "error": "ui_language_save_failed"}
 
         snap = await aload_global_conversation_settings_snapshot()
-        await _notify_settings_changed(snap.revision, ["ui.language"], ui_language=target_value)
+        await _notify_settings_changed(snap.revision, ["ui.language"], ui_language=effective_after)
         change = await active_ledger.record_change(
             lanlan_name=lanlan_name,
             setting_key=spec.key,
             target_scope="global",
             risk=spec.risk.value,
             via=via,
-            old_value=old_effective,
+            old_value=prev_override,
             new_value=target_value,
             restarts_session=True,
             clears_recent_history=True,
         )
         if rollback_change_id:
             await active_ledger.mark_reverted(rollback_change_id, change["change_id"])
+        new_display = target_value if target_value is not None else _format_value_display(spec, None, lang)
         return {
             "success": True,
             "change": change,
-            "old_value": old_effective,
+            "old_value": prev_override,
             "new_value": target_value,
-            "summary": f"{old_effective} -> {target_value}",
+            "summary": f"{old_display} -> {new_display}",
         }
 
     # 4. Character language preference.
@@ -1208,6 +1244,12 @@ async def _emit_confirmation_card(
     if outcome == cards.WAITING:
         return loc_self_settings(RESULT_CARD_WAITING, lang).format(label=label), True, card
 
+    for old_qid in card.superseded_question_ids:
+        try:
+            await ws.send_json(cards.closed_frame(lanlan_name, old_qid))
+        except Exception as exc:
+            logger.debug("[%s] self_settings supersede close send failed: %s", lanlan_name, type(exc).__name__)
+
     sent = False
     try:
         await ws.send_json(cards.card_frame(card))
@@ -1247,12 +1289,12 @@ async def _handle_list_settings(
 
     rows = [
         ("proactive.mode", mode),
-        ("subtitleEnabled", conv.get("subtitleEnabled", True)),
-        ("focusModeEnabled", conv.get("focusModeEnabled", False)),
-        ("focusCognitionEnabled", conv.get("focusCognitionEnabled", False)),
-        ("noiseReductionEnabled", conv.get("noiseReductionEnabled", False)),
-        ("autoMemoryRecallEnabled", conv.get("autoMemoryRecallEnabled", True)),
-        ("independentAsrEnabled", conv.get("independentAsrEnabled", False)),
+        ("subtitleEnabled", effective_conversation_value(conv, "subtitleEnabled")),
+        ("focusModeEnabled", effective_conversation_value(conv, "focusModeEnabled")),
+        ("focusCognitionEnabled", effective_conversation_value(conv, "focusCognitionEnabled")),
+        ("noiseReductionEnabled", effective_conversation_value(conv, "noiseReductionEnabled")),
+        ("autoMemoryRecallEnabled", effective_conversation_value(conv, "autoMemoryRecallEnabled")),
+        ("independentAsrEnabled", effective_conversation_value(conv, "independentAsrEnabled")),
         ("character.voice_id", voice_id or None),
         ("ui.language", ui_lang),
         ("character.persona_preset", preset_id or None),
@@ -1275,7 +1317,9 @@ def _extract_comparable_current_value(
         return {k: current_value.get(k, "") for k in expected_value}
     if spec.key == "proactive.mode" and isinstance(expected_value, dict):
         raw_conv = state.get("raw_settings") or {}
-        return {k: raw_conv.get(k) for k in expected_value}
+        return {k: effective_conversation_value(raw_conv, k) for k in expected_value}
+    if spec.key == "ui.language" and expected_value is None:
+        return state.get("raw_override")
     return current_value
 
 

@@ -1269,6 +1269,10 @@ const messages = {
       display_name: 'Display name',
       mode: 'Mode',
     },
+    pending: {
+      title: 'Pending confirmations ({count})',
+      hint: 'Setting changes waiting for your confirmation. Approving or declining here notifies the conversation right away.',
+    },
     history: {
       title: 'Setting change history',
       hint: 'Every setting, profile, and persona preset change made through conversation is logged here and can be restored.',

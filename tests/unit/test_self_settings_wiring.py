@@ -459,9 +459,9 @@ async def test_agent_router_merges_self_settings_questions_and_routes_answers(mo
                 return SimpleNamespace(is_success=False, status_code=503)
 
         monkeypatch.setattr(agent_router, "_get_http_client", lambda: _DownClient())
-        assert await agent_router.proxy_questions() == {"questions": [ss_row]}
+        assert await agent_router.proxy_questions() == {"questions": [ss_row], "agent_unreadable": True}
         monkeypatch.setattr(agent_router, "_get_http_client", lambda: _ErrorClient())
-        assert await agent_router.proxy_questions() == {"questions": [ss_row]}
+        assert await agent_router.proxy_questions() == {"questions": [ss_row], "agent_unreadable": True}
         # With no waiting local cards, tool_server outage still surfaces 502.
         cards_mod.waiting_rows = lambda: []
         down_empty = await agent_router.proxy_questions()
@@ -789,10 +789,11 @@ async def test_console_proxy_routes_self_settings_ledger_questions_and_answers(m
             assert r_q.status_code == 200
             assert [row["task_id"] for row in r_q.json()["questions"]] == ["task-1", "self-settings:Lan:q1"]
 
-            # Even when agent_server is down (NekoPower OFF), self-settings cards still come back.
+            # Even when agent_server is down (NekoPower OFF), self-settings cards still come back marked agent_unreadable.
             agent_down = True
             r_q_off = await client.get("/console/questions", headers=read_headers)
             assert r_q_off.status_code == 200
+            assert r_q_off.json()["agent_unreadable"] is True
             assert [row["task_id"] for row in r_q_off.json()["questions"]] == ["self-settings:Lan:q1"]
             agent_down = False
 
@@ -1341,3 +1342,74 @@ async def test_e2e_cross_server_real_sidecar_prefilter_promised_and_suppression(
         from main_logic.self_settings import ledger as real_ledger_mod
 
         real_ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.asyncio
+async def test_cross_server_slow_sidecar_does_not_block_queue_or_memory_cache(monkeypatch):
+    """A slow sidecar LLM call must run off the sync connector loop without stalling subsequent turns."""
+    sidecar_started = asyncio.Event()
+    sidecar_release = asyncio.Event()
+    memory_calls: list[list[dict]] = []
+    taskbrain_calls: list[str] = []
+
+    def _prefilter(_user_text: str, _reply_text: str) -> bool:
+        return True
+
+    async def _slow_sidecar(*, lanlan_name: str, lang: str, user_text: str, reply_text: str, session_manager=None) -> bool:
+        del lanlan_name, lang, user_text, reply_text, session_manager
+        sidecar_started.set()
+        await sidecar_release.wait()
+        return True
+
+    sidecar_mod = types.ModuleType("main_logic.self_settings.sidecar")
+    sidecar_mod.looks_like_self_settings_turn = _prefilter
+    sidecar_mod.check_turn_sidecar = _slow_sidecar
+    _install_fake_self_settings(monkeypatch, sidecar_mod=sidecar_mod)
+
+    async def _memory(_endpoint, _lanlan_name, messages, **_kwargs):
+        memory_calls.append(list(messages))
+        return True, "", {}
+
+    async def _turn_check(_lanlan_name, trigger, _messages, *, conversation_id=None, language=None):
+        del conversation_id, language
+        taskbrain_calls.append(trigger)
+        return True
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", _memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", _turn_check)
+
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue,
+            "Lan",
+            config={"monitor": False, "bullet": False},
+            user_language_provider=lambda: "zh",
+        )
+    )
+    try:
+        # Turn 1 triggers slow sidecar.
+        queue.put_nowait({"type": "user", "data": {"data": "帮我打开字幕", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "好的", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end"})
+        await asyncio.wait_for(sidecar_started.wait(), timeout=2.0)
+
+        # While sidecar is still blocked, turn 1's memory write AND turn 2 must proceed immediately!
+        queue.put_nowait({"type": "user", "data": {"data": "继续聊下一句", "input_type": "transcript"}})
+        queue.put_nowait({"type": "json", "data": {"type": "gemini_response", "text": "收到啦", "isNewMessage": True}})
+        queue.put_nowait({"type": "system", "data": "turn end", "acted_through_tools": True})
+        await _drain_queue(queue)
+
+        assert len(memory_calls) >= 2
+        assert not sidecar_release.is_set()
+        sidecar_release.set()
+        await asyncio.sleep(0.05)
+        assert taskbrain_calls == []
+    finally:
+        sidecar_release.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+

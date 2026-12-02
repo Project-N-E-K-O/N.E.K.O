@@ -1596,3 +1596,406 @@ async def test_card_expiry_uses_live_host_manager_and_persona_failure_rolls_back
     assert ans["error"] == "persona_preset_apply_failed"
     chars = await cm.aload_characters()
     assert "persona_override" not in (chars["猫娘"]["Lanlan"].get("_reserved") or {})
+
+
+@pytest.mark.asyncio
+async def test_proactive_mode_off_preserves_custom_intervals_on_rollback(isolated_env):
+    """Switching off -> normal must snapshot custom intervals so undo/rollback restores them."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # Baseline: proactive.mode == "off" (all 10 bools False) with custom intervals 42 / 27.
+    prefs.settings.clear()
+    prefs.settings.update(PROACTIVE_PRESETS["off"])
+    prefs.settings["proactiveChatInterval"] = 42
+    prefs.settings["proactiveVisionInterval"] = 27
+    prefs.settings["proactiveVisionEnabled"] = True
+
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "proactive.mode", "value": "normal"},
+        raw_user_text="主动搭话切回正常模式",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    assert prefs.settings["proactiveChatInterval"] == 15
+    assert prefs.settings["proactiveVisionInterval"] == 10
+
+    rows = await ledger.list_changes(limit=5)
+    assert len(rows) == 1
+    assert isinstance(rows[0]["old_value"], dict)
+    assert rows[0]["old_value"]["proactiveChatInterval"] == 42
+    assert rows[0]["old_value"]["proactiveVisionInterval"] == 27
+
+    rb = await rollback_change(rows[0]["change_id"], lang="zh", session_manager=sm)
+    assert rb["success"] is True
+    assert prefs.settings["proactiveChatEnabled"] is False
+    assert prefs.settings["proactiveChatInterval"] == 42
+    assert prefs.settings["proactiveVisionInterval"] == 27
+
+    # Also normal -> off only records the 10 touched bools so intervals edited while off stay intact.
+    prefs.settings.clear()
+    prefs.settings.update(PROACTIVE_PRESETS["normal"])
+    prefs.settings["proactiveVisionEnabled"] = True
+    _, acted2 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "proactive.mode", "value": "off"},
+        raw_user_text="关闭主动搭话",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted2 is True
+    latest = (await ledger.list_changes(limit=1))[0]
+    assert isinstance(latest["old_value"], dict)
+    assert "proactiveChatInterval" not in latest["old_value"]
+    assert "proactiveVisionInterval" not in latest["old_value"]
+    prefs.settings["proactiveChatInterval"] = 33
+    rb2 = await rollback_change(latest["change_id"], lang="zh", session_manager=sm)
+    assert rb2["success"] is True
+    assert prefs.settings["proactiveChatEnabled"] is True
+    assert prefs.settings["proactiveChatInterval"] == 33
+
+
+@pytest.mark.asyncio
+async def test_unset_conversation_settings_record_effective_defaults_and_rollback(isolated_env):
+    """Never-saved conversation settings must record concrete runtime defaults instead of None."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    # Empty persisted store: neither subtitleEnabled (default False) nor slopFilterEnabled (default True) exists yet.
+    prefs.settings.clear()
+
+    _, acted1 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "subtitleEnabled", "value": True},
+        raw_user_text="打开字幕",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted1 is True
+    sub_row = (await ledger.list_changes(limit=1))[0]
+    assert sub_row["old_value"] is False
+    assert sub_row["new_value"] is True
+
+    rb1 = await rollback_change(sub_row["change_id"], lang="zh", session_manager=sm)
+    assert rb1["success"] is True
+    assert prefs.settings["subtitleEnabled"] is False
+
+    _, acted2 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "slopFilterEnabled", "value": False},
+        raw_user_text="关闭反套话",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted2 is True
+    slop_row = (await ledger.list_changes(limit=1))[0]
+    assert slop_row["old_value"] is True
+    assert slop_row["new_value"] is False
+
+    rb2 = await rollback_change(slop_row["change_id"], lang="zh", session_manager=sm)
+    assert rb2["success"] is True
+    assert prefs.settings["slopFilterEnabled"] is True
+
+    # Defensive fallback: even a legacy ledger entry with old_value=None restores the concrete default.
+    legacy = await ledger.record_change(
+        lanlan_name="Lanlan",
+        setting_key="mergeMessagesEnabled",
+        target_scope="global",
+        risk="low",
+        via="tool",
+        old_value=None,
+        new_value=True,
+    )
+    prefs.settings["mergeMessagesEnabled"] = True
+    rb_legacy = await rollback_change(legacy["change_id"], lang="zh", session_manager=sm)
+    assert rb_legacy["success"] is True
+    assert prefs.settings["mergeMessagesEnabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_sidecar_returns_false_when_not_acted_or_callback_undelivered(isolated_env, monkeypatch):
+    """Sidecar must NOT suppress TaskBrain when promised fails/invalid/unavailable or callback cannot be delivered."""
+    sm = isolated_env["sm"]
+    mgr = isolated_env["mgr"]
+
+    # 1. Promised verdict with invalid/unresolvable action -> returns False.
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "promised",
+            "action": "set",
+            "key": "nonexistent_setting_xyz",
+            "value": True,
+            "request": "改一个不存在的设置",
+        }),
+    )
+    monkeypatch.setattr(parser, "extract_intent_with_llm", AsyncMock(return_value=None))
+    handled_invalid = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="帮我改一下这个设置",
+        reply_text="好的我帮你改一下设置",
+        session_manager=sm,
+    )
+    assert handled_invalid is False
+
+    # 2. Promised MEDIUM setting when websocket is unavailable -> card cannot be emitted -> returns False.
+    mgr.websocket = None
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "promised",
+            "action": "set",
+            "key": "autoMemoryRecallEnabled",
+            "value": False,
+            "request": "关闭记忆自动召回",
+        }),
+    )
+    handled_unavail = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="关掉记忆自动召回",
+        reply_text="好的我马上关掉记忆自动召回",
+        session_manager=sm,
+    )
+    assert handled_unavail is False
+
+    # 3. Denied / false_done / false_refusal with missing session manager (callback undelivered) -> returns False.
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "promised",
+            "action": "set",
+            "key": "proactiveVisionEnabled",
+            "value": False,
+            "request": "关闭隐私模式",
+        }),
+    )
+    handled_no_mgr = await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="关掉隐私模式看看我屏幕",
+        reply_text="好的我帮你关隐私模式",
+        session_manager={},
+    )
+    assert handled_no_mgr is False
+
+    monkeypatch.setattr(
+        sidecar,
+        "_evaluate_turn_with_recognition_llm",
+        AsyncMock(return_value={
+            "verdict": "false_done",
+            "action": "set",
+            "key": "subtitleEnabled",
+            "request": "打开字幕",
+        }),
+    )
+    assert await check_turn_sidecar(
+        lanlan_name="Lanlan",
+        lang="zh",
+        user_text="把字幕打开",
+        reply_text="已经打开字幕了",
+        session_manager={},
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_superseding_waiting_card_when_target_value_changes(isolated_env):
+    """Requesting a different target value for the same setting replaces the waiting card and closes the old one."""
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # 1. Request voice A ("yui" -> "voice_warm").
+    _, acted1 = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.voice_id", "value": "voice_warm"},
+        raw_user_text="换成温暖声音",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted1 is True
+    row_a = cards.waiting_rows()[0]
+    qid_a = row_a["question"]["id"]
+
+    # 2. Repeat exact same target value -> deduplicates (WAITING, same card).
+    _, acted_dup = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.voice_id", "value": "voice_warm"},
+        raw_user_text="换成温暖声音",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted_dup is True
+    assert len(cards.waiting_rows()) == 1
+    assert cards.waiting_rows()[0]["question"]["id"] == qid_a
+
+    # 3. Request different target value ("yui") -> supersedes card A, closes A on WS, opens card B.
+    _, acted_b = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "character.voice_id", "value": "yui"},
+        raw_user_text="还是换成温柔女声吧",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted_b is True
+    assert len(cards.waiting_rows()) == 1
+    row_b = cards.waiting_rows()[0]
+    qid_b = row_b["question"]["id"]
+    assert qid_b != qid_a
+    # Old card must have received a closed frame over WS and be stale if answered.
+    closed_frames = [f for f in mgr.websocket.frames if f.get("question") is None and f.get("question_id") == qid_a]
+    assert len(closed_frames) == 1
+    stale_a = await answer_card(row_a["task_id"], question_id=qid_a, choice="once", session_manager=sm)
+    assert stale_a["success"] is False and stale_a["outcome"] == cards.STALE
+
+    # Approving card B applies the new target value ("yui").
+    ok_b = await answer_card(row_b["task_id"], question_id=qid_b, choice="once", session_manager=sm)
+    assert ok_b["success"] is True and ok_b["outcome"] == cards.ACCEPTED
+
+
+def test_parser_guards_undo_and_rename_on_get_and_interrogatives():
+    """action='get' and interrogative questions must never be hijacked into undo or user.rename writes."""
+    # action="get" asking how the user is called resolves to get user.rename, never set.
+    r1 = parser.parse_deterministic(action="get", request="你平时叫我什么名字", key=None, value=None)
+    assert r1 is not None and r1.action == "get" and r1.key == "user.rename"
+
+    # action="get" mentioning undo must NOT become action="undo".
+    r2 = parser.parse_deterministic(action="get", request="上次撤销了什么", key=None, value=None)
+    assert r2 is None or r2.action != "undo"
+
+    # Interrogative phrasing even under action="set" must NOT capture "什么名字" or "阿明吗" as rename value.
+    assert parser.parse_deterministic(action="set", request="你平时叫我什么名字？", key=None, value=None) is None
+    assert parser.parse_deterministic(action="set", request="what do you call me?", key=None, value=None) is None
+    assert parser.parse_deterministic(action="set", request="以后可以叫我阿明吗？", key=None, value=None) is None
+
+    # Legitimate rename & undo commands still parse deterministically.
+    ok_rename = parser.parse_deterministic(action="set", request="以后叫我阿明", key=None, value=None)
+    assert ok_rename is not None and ok_rename.action == "set" and ok_rename.key == "user.rename" and ok_rename.value == "阿明"
+    ok_en = parser.parse_deterministic(action="set", request="call me Alice", key=None, value=None)
+    assert ok_en is not None and ok_en.action == "set" and ok_en.key == "user.rename" and ok_en.value == "Alice"
+    ok_undo = parser.parse_deterministic(action="set", request="把刚才改的改回去", key=None, value=None)
+    assert ok_undo is not None and ok_undo.action == "undo"
+
+
+@pytest.mark.asyncio
+async def test_answer_card_catches_unexpected_apply_exception(isolated_env, monkeypatch):
+    """Unexpected exceptions inside apply_approved_card must return FAILED + deliver callback instead of 500."""
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "autoMemoryRecallEnabled", "value": False},
+        raw_user_text="关闭记忆自动召回",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    row = cards.waiting_rows()[0]
+
+    async def _raise_boom(*_args, **_kwargs):
+        raise RuntimeError("unexpected storage crash")
+
+    monkeypatch.setattr(service, "apply_approved_card", _raise_boom)
+    res = await answer_card(row["task_id"], question_id=row["question"]["id"], choice="once", session_manager=sm)
+    assert res["success"] is True
+    assert res["status_code"] == 200
+    assert res["outcome"] == cards.FAILED
+    assert res["error"] == "RuntimeError"
+    assert len(mgr.callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_withdraw_expired_preserves_active_expiry_task_while_hiding_expired_card(isolated_env):
+    """withdraw_expired() must not cancel an active expiry task so WS close + expired callback still fire."""
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+
+    # Create a card that is already past expires_at with an active expiry task scheduled.
+    _, card = cards.create_card(
+        lanlan_name="Lanlan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="tool",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "开启", "after": "关闭"}],
+        short_summary="记忆自动召回: 开启 -> 关闭",
+        now=time.time() - cards.CARD_SECONDS + 0.05,
+    )
+    task = cards.schedule_expiry(card, session_manager=sm, websocket=mgr.websocket)
+    assert task is not None
+    # Simulate clock having reached expires_at right before _expire() wakes up.
+    card.expires_at = time.time() - 0.01
+
+    # withdraw_expired() with no explicit clock must NOT pop/cancel the card owned by the active task.
+    assert cards.withdraw_expired() == []
+    assert not task.cancelled()
+    # Yet waiting_rows / card_frames_for / answer_card must NOT serve or accept the expired card.
+    assert cards.waiting_rows() == []
+    assert cards.card_frames_for("Lanlan") == []
+    stale = await answer_card(card.task_id, question_id=card.question_id, choice="once", session_manager=sm)
+    assert stale["success"] is False and stale["outcome"] == cards.STALE
+
+    # Letting the active task finish delivers both the WS close frame and the expired callback.
+    await task
+    assert any(f.get("question") is None and f.get("question_id") == card.question_id for f in mgr.websocket.frames)
+    assert len(mgr.callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_ui_language_rollback_clears_override_when_previously_unset(isolated_env):
+    """Rolling back ui.language when no manual override existed before must clear override back to None."""
+    prefs = isolated_env["prefs"]
+    mgr = isolated_env["mgr"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+
+    prefs.ui_language = None
+    _, acted = await execute_tool_call(
+        lanlan_name="Lanlan",
+        lang="zh",
+        arguments={"action": "set", "key": "ui.language", "value": "en"},
+        raw_user_text="把界面语言改成英文",
+        websocket=mgr.websocket,
+        session_manager=sm,
+    )
+    assert acted is True
+    row = cards.waiting_rows()[0]
+    ans = await answer_card(row["task_id"], question_id=row["question"]["id"], choice="once", session_manager=sm)
+    assert ans["success"] is True
+    assert prefs.ui_language == "en"
+
+    changes = await ledger.list_changes(limit=1)
+    assert changes[0]["old_value"] is None
+    assert changes[0]["new_value"] == "en"
+
+    rb = await rollback_change(changes[0]["change_id"], lang="zh", session_manager=sm)
+    assert rb["success"] is True
+    assert prefs.ui_language is None
+    assert isolated_env["broadcasts"][-1]["changed_keys"] == ["ui.language"]
+    assert isinstance(isolated_env["broadcasts"][-1]["ui_language"], str)
+    assert isolated_env["broadcasts"][-1]["ui_language"] != ""
+

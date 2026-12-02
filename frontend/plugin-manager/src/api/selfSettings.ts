@@ -8,12 +8,33 @@
  */
 import request from '@/utils/request'
 import type { ErrorDisplayRequestConfig } from '@/utils/request'
+import type { BoardAsk } from '@/api/console'
 
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
+
+export const SELF_SETTINGS_TASK_ID_PREFIX = 'self-settings:'
 
 export type SettingChangeRisk = 'low' | 'medium' | 'persona' | (string & {})
 export type SettingChangeVia = 'tool' | 'sidecar' | 'rollback' | (string & {})
 export type SettingChangeStatus = 'applied' | 'reverted' | (string & {})
+
+export interface ConsoleQuestionRow {
+  task_id: string
+  title?: string
+  title_key?: string
+  lanlan_name?: string
+  route?: string | null
+  question?: BoardAsk | null
+}
+
+export interface ListConsoleQuestionsResponse {
+  questions: ConsoleQuestionRow[]
+  agent_unreadable?: boolean
+}
+
+export function isSelfSettingsTaskId(taskId: unknown): taskId is string {
+  return typeof taskId === 'string' && taskId.startsWith(SELF_SETTINGS_TASK_ID_PREFIX)
+}
 
 export interface SettingChange {
   change_id: string
@@ -73,6 +94,12 @@ export function listSettingChanges(params: ListSettingChangesParams = {}): Promi
     ...quiet,
     params: query,
   }) as Promise<ListSettingChangesResponse>
+}
+
+export function listConsoleQuestions(): Promise<ListConsoleQuestionsResponse> {
+  return request.get<ListConsoleQuestionsResponse, ListConsoleQuestionsResponse>('/console/questions', {
+    ...quiet,
+  }) as Promise<ListConsoleQuestionsResponse>
 }
 
 export function rollbackSettingChange(

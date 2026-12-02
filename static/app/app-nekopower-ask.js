@@ -335,13 +335,20 @@
         return waits ? { ok: false, stale: false, noteLost: false } : { ok: false, stale: false, noteLost: false, gone: true };
     }
 
+    function isLocalTaskId(taskId) {
+        var id = String(taskId || '');
+        return id.indexOf('self-settings:') === 0 || id.indexOf('nekopower-enable:') === 0;
+    }
+
     /** Whether a task still waits with this very question: true, false, or null where that cannot be read. */
     async function whetherWaits(taskId, questionId) {
-        var rows = await waiting();
-        if (!rows) return null;
-        return rows.some(function (row) {
+        var snapshot = await readWaiting();
+        if (!snapshot) return null;
+        var found = snapshot.rows.some(function (row) {
             return row && String(row.task_id) === String(taskId) && view(row.question).id === (questionId || '');
         });
+        if (!found && snapshot.agentUnreadable && !isLocalTaskId(taskId)) return null;
+        return found;
     }
 
     /**
@@ -362,8 +369,8 @@
         }, looks < RECHECKS ? RECHECK_MS : RECHECK_SLOW_MS);
     }
 
-    /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
-    async function waiting() {
+    /** Read waiting questions along with whether agent_server was unreadable (partial local-only response). */
+    async function readWaiting() {
         var gate = typeof AbortController === 'function' ? new AbortController() : null;
         var timer = null;
         // Given up on after a while: not read, which is not the same as nothing waiting.
@@ -378,14 +385,23 @@
                 var response = await fetch('/api/agent/questions', gate ? { cache: 'no-store', signal: gate.signal } : { cache: 'no-store' });
                 if (!response.ok) return null;
                 var result = await response.json();
-                return Array.isArray(result && result.questions) ? result.questions : [];
+                return {
+                    rows: Array.isArray(result && result.questions) ? result.questions : [],
+                    agentUnreadable: Boolean(result && result.agent_unreadable)
+                };
             } catch (_) {
                 return null;
             }
         })();
-        var rows = await Promise.race([read, deadline]);
+        var snapshot = await Promise.race([read, deadline]);
         clearTimeout(timer);
-        return rows;
+        return snapshot;
+    }
+
+    /** What commissions ask right now, read from the agent process: `[{task_id, title, question, route}]`. */
+    async function waiting() {
+        var snapshot = await readWaiting();
+        return snapshot ? snapshot.rows : null;
     }
 
     // ------------------------------------------------------------------------------------
@@ -1088,11 +1104,13 @@
         }
         var since = tellings;
         var mine = character();
-        syncing = waiting().then(function (rows) {
+        syncing = readWaiting().then(function (snapshot) {
             syncing = null;
             var rerun = again || mine !== character();
             again = false;
-            if (rows && mine === character()) {
+            if (snapshot && mine === character()) {
+                var rows = snapshot.rows;
+                var agentUnreadable = snapshot.agentUnreadable;
                 var asked = new Map();
                 rows.forEach(function (row) {
                     if (row && row.task_id && row.question) asked.set(String(row.task_id), row);
@@ -1117,12 +1135,16 @@
                         return;
                     }
                     if (fresh(taskId)) return;
+                    // Partial response (agent_server unreadable, only local cards returned): never
+                    // prematurely close non-local task-agent cards that were absent from the read.
+                    if (agentUnreadable && !isLocalTaskId(taskId)) return;
                     if (!row || view(row.question).id !== open.get(taskId).questionId) close(taskId);
                 });
                 // What waits for the chat window to be there, likewise: one that is over is not shown then.
                 queued = queued.filter(function (args) {
                     var row = asked.get(args[0]);
                     if (ofAnother(mine, (row && row.lanlan_name) || args[4])) return false;
+                    if (agentUnreadable && !isLocalTaskId(args[0])) return true;
                     if (fresh(args[0]) || (row && view(row.question).id === view(args[2]).id)) return true;
                     // The read lists it no more: it is over, and a late report of it is not shown.
                     setOver(view(args[2]).id);

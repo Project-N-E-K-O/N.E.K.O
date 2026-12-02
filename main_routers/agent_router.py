@@ -757,12 +757,12 @@ async def proxy_questions(local_only: bool = False):
         )
         if not r.is_success:
             if local_rows:
-                return {"questions": local_rows}
+                return {"questions": local_rows, "agent_unreadable": True}
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
         return {"questions": (r.json().get("questions") or []) + local_rows}
     except Exception as e:
         if local_rows:
-            return {"questions": local_rows}
+            return {"questions": local_rows, "agent_unreadable": True}
         return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
 
 

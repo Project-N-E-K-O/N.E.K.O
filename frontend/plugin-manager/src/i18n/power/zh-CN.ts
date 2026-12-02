@@ -1262,6 +1262,10 @@ const messages: PowerMessages = {
       display_name: '称呼',
       mode: '模式',
     },
+    pending: {
+      title: '待确认设置变更（{count}）',
+      hint: '正在等待你确认的设置变更；在这里确认或拒绝后，会立即通知对话。',
+    },
     history: {
       title: '设置变更记录',
       hint: '记录在对话中修改过的各项设置、我的档案与人设预设，随时可一键恢复旧值。',
