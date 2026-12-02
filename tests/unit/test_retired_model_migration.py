@@ -35,7 +35,22 @@ def config_manager(clean_user_data_dir):
 
     manager = get_config_manager('N.E.K.O')
     manager.config_dir.mkdir(parents=True, exist_ok=True)
-    return manager
+    manager.ensure_local_state_directory()
+    # clean_user_data_dir is shared by the whole session: start each case from no
+    # saved files and put back whatever was there afterwards, so neither side
+    # sees the other's core_config.json / subscriptions.json.
+    files = (manager.config_dir / 'core_config.json', manager.local_state_dir / 'subscriptions.json')
+    saved = {path: (path.read_bytes() if path.exists() else None) for path in files}
+    for path in files:
+        path.unlink(missing_ok=True)
+    manager._core_config_cache = None
+    yield manager
+    for path, data in saved.items():
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(data)
+    manager._core_config_cache = None
 
 
 def _write_core_config(manager, config):
