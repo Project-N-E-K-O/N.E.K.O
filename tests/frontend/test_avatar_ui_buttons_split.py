@@ -119,17 +119,20 @@ def test_chat_theme_preserves_native_avatar_popup_colors(page: Page, theme: str,
 
 @pytest.mark.parametrize(("theme", "bubble", "background", "foreground"), [
     ("dark", "assistant", "#ffffff", "rgb(0, 0, 0)"),
-    ("light", "user", "#191919", "rgb(255, 255, 255)"),
+    ("light", "user", "#22324d", "rgb(255, 255, 255)"),
+    ("light", "assistant", "#2f68df", "rgb(255, 255, 255)"),
 ])
-def test_themed_markdown_headings_and_quotes_follow_bubble_foreground(
+def test_themed_markdown_foregrounds_follow_the_bubble_without_changing_native_blocks(
     page: Page, theme: str, bubble: str, background: str, foreground: str,
 ):
     page.set_content(f"""
         <div class="message-bubble-{bubble}">
             <div class="message-block-markdown">
-                <h2>Heading</h2>
+                <h2>Heading <a href="#fragment">heading link</a></h2>
                 <blockquote><p>Quoted text</p></blockquote>
-                <div class="message-code-block"><pre class="message-markdown-pre"><code>example</code></pre></div>
+                <p><code id="inline">inline</code></p>
+                <div class="message-code-block"><pre class="message-markdown-pre"><code id="fenced">example</code></pre></div>
+                <table><thead><tr><th><a id="table-link" href="#header">table link</a></th></tr></thead></table>
             </div>
         </div>
     """)
@@ -138,10 +141,14 @@ def test_themed_markdown_headings_and_quotes_follow_bubble_foreground(
     page.evaluate("theme => { document.documentElement.dataset.theme = theme }", theme)
     heading = page.locator("h2")
     quote = page.locator("blockquote")
-    code = page.locator("code")
+    inline = page.locator("#inline")
+    heading_link = heading.locator("a")
+    code = page.locator("#fenced")
+    table_link = page.locator("#table-link")
     native_heading = heading.evaluate("node => getComputedStyle(node).color")
     native_quote = quote.evaluate("node => getComputedStyle(node).color")
     native_code = code.evaluate("node => getComputedStyle(node).color")
+    native_table_link = table_link.evaluate("node => getComputedStyle(node).color")
 
     page.evaluate("""([bubble, background, foreground]) => {
         const root = document.documentElement;
@@ -155,7 +162,11 @@ def test_themed_markdown_headings_and_quotes_follow_bubble_foreground(
     page.evaluate("bubble => { document.documentElement.dataset.nekoAppearance = 'text ' + bubble + '_bubble' }", bubble)
     expect(heading).to_have_css("color", foreground)
     expect(quote).to_have_css("color", foreground)
+    expect(inline).to_have_css("color", foreground)
+    expect(heading_link).to_have_css("color", foreground)
+    expect(heading_link).to_have_css("text-decoration-line", "underline")
     expect(code).to_have_css("color", native_code)
+    expect(table_link).to_have_css("color", native_table_link)
 
 
 @pytest.mark.parametrize(("theme", "surface", "foreground"), [
